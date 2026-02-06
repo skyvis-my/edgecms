@@ -1,7 +1,7 @@
-import { z } from 'zod'
-import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { showSubmittedData } from '@/lib/show-submitted-data'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
+import { SelectDropdown } from '@/components/select-dropdown'
 import { Button } from '@/components/ui/button'
 import {
   Form,
@@ -22,8 +22,8 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
-import { SelectDropdown } from '@/components/select-dropdown'
-import { type Task } from '../data/schema'
+import { showSubmittedData } from '@/lib/show-submitted-data'
+import type { Task } from '../data/schema'
 
 type TaskMutateDrawerProps = {
   open: boolean
@@ -39,11 +39,7 @@ const formSchema = z.object({
 })
 type TaskForm = z.infer<typeof formSchema>
 
-export function TasksMutateDrawer({
-  open,
-  onOpenChange,
-  currentRow,
-}: TaskMutateDrawerProps) {
+export function TasksMutateDrawer({ open, onOpenChange, currentRow }: TaskMutateDrawerProps) {
   const isUpdate = !!currentRow
 
   const form = useForm<TaskForm>({
@@ -138,9 +134,7 @@ export function TasksMutateDrawer({
                         <FormControl>
                           <RadioGroupItem value='documentation' />
                         </FormControl>
-                        <FormLabel className='font-normal'>
-                          Documentation
-                        </FormLabel>
+                        <FormLabel className='font-normal'>Documentation</FormLabel>
                       </FormItem>
                       <FormItem className='flex items-center'>
                         <FormControl>

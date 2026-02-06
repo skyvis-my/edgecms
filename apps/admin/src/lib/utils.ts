@@ -5,7 +5,7 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-export function sleep(ms: number = 1000) {
+export function sleep(ms = 1000) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 

@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import { fonts } from '@/config/fonts'
-import { getCookie, setCookie, removeCookie } from '@/lib/cookies'
+import { getCookie, removeCookie, setCookie } from '@/lib/cookies'
 
 type Font = (typeof fonts)[number]
 
@@ -43,9 +43,7 @@ export function FontProvider({ children }: { children: React.ReactNode }) {
     _setFont(fonts[0])
   }
 
-  return (
-    <FontContext value={{ font, setFont, resetFont }}>{children}</FontContext>
-  )
+  return <FontContext value={{ font, setFont, resetFont }}>{children}</FontContext>
 }
 
 // eslint-disable-next-line react-refresh/only-export-components

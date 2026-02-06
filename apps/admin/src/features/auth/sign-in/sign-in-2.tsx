@@ -25,17 +25,11 @@ export function SignIn2() {
           <UserAuthForm />
           <p className='px-8 text-center text-sm text-muted-foreground'>
             By clicking sign in, you agree to our{' '}
-            <a
-              href='/terms'
-              className='underline underline-offset-4 hover:text-primary'
-            >
+            <a href='/terms' className='underline underline-offset-4 hover:text-primary'>
               Terms of Service
             </a>{' '}
             and{' '}
-            <a
-              href='/privacy'
-              className='underline underline-offset-4 hover:text-primary'
-            >
+            <a href='/privacy' className='underline underline-offset-4 hover:text-primary'>
               Privacy Policy
             </a>
             .

@@ -1,9 +1,9 @@
-import { type ColumnDef } from '@tanstack/react-table'
+import type { ColumnDef } from '@tanstack/react-table'
+import { DataTableColumnHeader } from '@/components/data-table'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
-import { DataTableColumnHeader } from '@/components/data-table'
 import { labels, priorities, statuses } from '../data/data'
-import { type Task } from '../data/schema'
+import type { Task } from '../data/schema'
 import { DataTableRowActions } from './data-table-row-actions'
 
 export const tasksColumns: ColumnDef<Task>[] = [
@@ -12,8 +12,7 @@ export const tasksColumns: ColumnDef<Task>[] = [
     header: ({ table }) => (
       <Checkbox
         checked={
-          table.getIsAllPageRowsSelected() ||
-          (table.getIsSomePageRowsSelected() && 'indeterminate')
+          table.getIsAllPageRowsSelected() || (table.getIsSomePageRowsSelected() && 'indeterminate')
         }
         onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
         aria-label='Select all'
@@ -33,18 +32,14 @@ export const tasksColumns: ColumnDef<Task>[] = [
   },
   {
     accessorKey: 'id',
-    header: ({ column }) => (
-      <DataTableColumnHeader column={column} title='Task' />
-    ),
+    header: ({ column }) => <DataTableColumnHeader column={column} title='Task' />,
     cell: ({ row }) => <div className='w-[80px]'>{row.getValue('id')}</div>,
     enableSorting: false,
     enableHiding: false,
   },
   {
     accessorKey: 'title',
-    header: ({ column }) => (
-      <DataTableColumnHeader column={column} title='Title' />
-    ),
+    header: ({ column }) => <DataTableColumnHeader column={column} title='Title' />,
     meta: {
       className: 'ps-1 max-w-0 w-2/3',
       tdClassName: 'ps-4',
@@ -62,14 +57,10 @@ export const tasksColumns: ColumnDef<Task>[] = [
   },
   {
     accessorKey: 'status',
-    header: ({ column }) => (
-      <DataTableColumnHeader column={column} title='Status' />
-    ),
+    header: ({ column }) => <DataTableColumnHeader column={column} title='Status' />,
     meta: { className: 'ps-1', tdClassName: 'ps-4' },
     cell: ({ row }) => {
-      const status = statuses.find(
-        (status) => status.value === row.getValue('status')
-      )
+      const status = statuses.find((status) => status.value === row.getValue('status'))
 
       if (!status) {
         return null
@@ -77,9 +68,7 @@ export const tasksColumns: ColumnDef<Task>[] = [
 
       return (
         <div className='flex w-[100px] items-center gap-2'>
-          {status.icon && (
-            <status.icon className='size-4 text-muted-foreground' />
-          )}
+          {status.icon && <status.icon className='size-4 text-muted-foreground' />}
           <span>{status.label}</span>
         </div>
       )
@@ -90,14 +79,10 @@ export const tasksColumns: ColumnDef<Task>[] = [
   },
   {
     accessorKey: 'priority',
-    header: ({ column }) => (
-      <DataTableColumnHeader column={column} title='Priority' />
-    ),
+    header: ({ column }) => <DataTableColumnHeader column={column} title='Priority' />,
     meta: { className: 'ps-1', tdClassName: 'ps-3' },
     cell: ({ row }) => {
-      const priority = priorities.find(
-        (priority) => priority.value === row.getValue('priority')
-      )
+      const priority = priorities.find((priority) => priority.value === row.getValue('priority'))
 
       if (!priority) {
         return null
@@ -105,9 +90,7 @@ export const tasksColumns: ColumnDef<Task>[] = [
 
       return (
         <div className='flex items-center gap-2'>
-          {priority.icon && (
-            <priority.icon className='size-4 text-muted-foreground' />
-          )}
+          {priority.icon && <priority.icon className='size-4 text-muted-foreground' />}
           <span>{priority.label}</span>
         </div>
       )

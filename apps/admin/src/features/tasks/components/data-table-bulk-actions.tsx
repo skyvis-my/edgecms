@@ -1,8 +1,8 @@
+import type { Table } from '@tanstack/react-table'
+import { ArrowUpDown, CircleArrowUp, Download, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { type Table } from '@tanstack/react-table'
-import { Trash2, CircleArrowUp, ArrowUpDown, Download } from 'lucide-react'
 import { toast } from 'sonner'
-import { sleep } from '@/lib/utils'
+import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
 import { Button } from '@/components/ui/button'
 import {
   DropdownMenu,
@@ -10,23 +10,17 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import { DataTableBulkActions as BulkActionsToolbar } from '@/components/data-table'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { sleep } from '@/lib/utils'
 import { priorities, statuses } from '../data/data'
-import { type Task } from '../data/schema'
+import type { Task } from '../data/schema'
 import { TasksMultiDeleteDialog } from './tasks-multi-delete-dialog'
 
 type DataTableBulkActionsProps<TData> = {
   table: Table<TData>
 }
 
-export function DataTableBulkActions<TData>({
-  table,
-}: DataTableBulkActionsProps<TData>) {
+export function DataTableBulkActions<TData>({ table }: DataTableBulkActionsProps<TData>) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const selectedRows = table.getFilteredSelectedRowModel().rows
 
@@ -99,9 +93,7 @@ export function DataTableBulkActions<TData>({
                 defaultValue={status.value}
                 onClick={() => handleBulkStatusChange(status.value)}
               >
-                {status.icon && (
-                  <status.icon className='size-4 text-muted-foreground' />
-                )}
+                {status.icon && <status.icon className='size-4 text-muted-foreground' />}
                 {status.label}
               </DropdownMenuItem>
             ))}
@@ -135,9 +127,7 @@ export function DataTableBulkActions<TData>({
                 defaultValue={priority.value}
                 onClick={() => handleBulkPriorityChange(priority.value)}
               >
-                {priority.icon && (
-                  <priority.icon className='size-4 text-muted-foreground' />
-                )}
+                {priority.icon && <priority.icon className='size-4 text-muted-foreground' />}
                 {priority.label}
               </DropdownMenuItem>
             ))}

@@ -1,5 +1,5 @@
-import * as React from 'react'
 import { ChevronsUpDown, Plus } from 'lucide-react'
+import * as React from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -41,9 +41,7 @@ export function TeamSwitcher({ teams }: TeamSwitcherProps) {
                 <activeTeam.logo className='size-4' />
               </div>
               <div className='grid flex-1 text-start text-sm leading-tight'>
-                <span className='truncate font-semibold'>
-                  {activeTeam.name}
-                </span>
+                <span className='truncate font-semibold'>{activeTeam.name}</span>
                 <span className='truncate text-xs'>{activeTeam.plan}</span>
               </div>
               <ChevronsUpDown className='ms-auto' />
@@ -55,9 +53,7 @@ export function TeamSwitcher({ teams }: TeamSwitcherProps) {
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}
           >
-            <DropdownMenuLabel className='text-xs text-muted-foreground'>
-              Teams
-            </DropdownMenuLabel>
+            <DropdownMenuLabel className='text-xs text-muted-foreground'>Teams</DropdownMenuLabel>
             {teams.map((team, index) => (
               <DropdownMenuItem
                 key={team.name}

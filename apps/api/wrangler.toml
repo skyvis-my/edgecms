@@ -1,0 +1,59 @@
+name = "edgecms-api"
+main = "src/main.ts"
+compatibility_date = "2025-04-01"
+compatibility_flags = ["nodejs_compat"]
+account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
+
+# Assets - serve admin SPA from Worker
+# [assets]
+# directory = "../admin/dist"
+
+# D1 Database
+[[d1_databases]]
+binding = "DB"
+database_name = "edgecms-db"
+database_id = "c428802d-3272-4cb0-a1f4-4b0a41cdae05"
+
+# KV Namespace
+[[kv_namespaces]]
+binding = "CACHE"
+id = "18e8d489286649ef9594510295ca55d4"
+
+# R2 Bucket
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edgecms-media"
+
+# --- Environment Overrides ---
+
+[env.staging]
+name = "edgecms-api-staging"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "edgecms-db-staging"
+database_id = "STAGING_DATABASE_ID"
+
+[[env.staging.kv_namespaces]]
+binding = "CACHE"
+id = "STAGING_KV_NAMESPACE_ID"
+
+[[env.staging.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edgecms-media-staging"
+
+[env.production]
+name = "edgecms-api-production"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "edgecms-db-production"
+database_id = "PRODUCTION_DATABASE_ID"
+
+[[env.production.kv_namespaces]]
+binding = "CACHE"
+id = "PRODUCTION_KV_NAMESPACE_ID"
+
+[[env.production.r2_buckets]]
+binding = "MEDIA"
+bucket_name = "edgecms-media-production"

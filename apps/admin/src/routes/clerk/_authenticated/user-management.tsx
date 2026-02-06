@@ -1,20 +1,16 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useState } from 'react'
-import {
-  createFileRoute,
-  Link,
-  useNavigate,
-  useRouter,
-} from '@tanstack/react-router'
-import { SignedIn, useAuth, UserButton } from '@clerk/clerk-react'
+
+import { SignedIn, UserButton, useAuth } from '@clerk/clerk-react'
+import { createFileRoute, Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { ExternalLink, Loader2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { ClerkLogo } from '@/assets/clerk-logo'
-import { Button } from '@/components/ui/button'
 import { Header } from '@/components/layout/header'
 import { Main } from '@/components/layout/main'
 import { LearnMore } from '@/components/learn-more'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { Button } from '@/components/ui/button'
 import { UsersDialogs } from '@/features/users/components/users-dialogs'
 import { UsersPrimaryButtons } from '@/features/users/components/users-primary-buttons'
 import { UsersProvider } from '@/features/users/components/users-provider'
@@ -45,59 +41,51 @@ function UserManagement() {
   }
 
   return (
-    <>
-      <SignedIn>
-        <UsersProvider>
-          <Header fixed>
-            <Search />
-            <div className='ms-auto flex items-center space-x-4'>
-              <ThemeSwitch />
-              <UserButton />
-            </div>
-          </Header>
+    <SignedIn>
+      <UsersProvider>
+        <Header fixed>
+          <Search />
+          <div className='ms-auto flex items-center space-x-4'>
+            <ThemeSwitch />
+            <UserButton />
+          </div>
+        </Header>
 
-          <Main>
-            <div className='mb-2 flex flex-wrap items-center justify-between space-y-2'>
-              <div>
-                <h2 className='text-2xl font-bold tracking-tight'>User List</h2>
-                <div className='flex gap-1'>
-                  <p className='text-muted-foreground'>
-                    Manage your users and their roles here.
+        <Main>
+          <div className='mb-2 flex flex-wrap items-center justify-between space-y-2'>
+            <div>
+              <h2 className='text-2xl font-bold tracking-tight'>User List</h2>
+              <div className='flex gap-1'>
+                <p className='text-muted-foreground'>Manage your users and their roles here.</p>
+                <LearnMore open={opened} onOpenChange={setOpened} contentProps={{ side: 'right' }}>
+                  <p>
+                    This is the same as{' '}
+                    <Link
+                      to='/users'
+                      className='text-blue-500 underline decoration-dashed underline-offset-2'
+                    >
+                      '/users'
+                    </Link>
                   </p>
-                  <LearnMore
-                    open={opened}
-                    onOpenChange={setOpened}
-                    contentProps={{ side: 'right' }}
-                  >
-                    <p>
-                      This is the same as{' '}
-                      <Link
-                        to='/users'
-                        className='text-blue-500 underline decoration-dashed underline-offset-2'
-                      >
-                        '/users'
-                      </Link>
-                    </p>
 
-                    <p className='mt-4'>
-                      You can sign out or manage/delete your account via the
-                      User Profile menu in the top-right corner of the page.
-                      <ExternalLink className='inline-block size-4' />
-                    </p>
-                  </LearnMore>
-                </div>
+                  <p className='mt-4'>
+                    You can sign out or manage/delete your account via the User Profile menu in the
+                    top-right corner of the page.
+                    <ExternalLink className='inline-block size-4' />
+                  </p>
+                </LearnMore>
               </div>
-              <UsersPrimaryButtons />
             </div>
-            <div className='-mx-4 flex-1 overflow-auto px-4 py-1 lg:flex-row lg:space-y-0 lg:space-x-12'>
-              <UsersTable data={users} navigate={navigate} search={search} />
-            </div>
-          </Main>
+            <UsersPrimaryButtons />
+          </div>
+          <div className='-mx-4 flex-1 overflow-auto px-4 py-1 lg:flex-row lg:space-y-0 lg:space-x-12'>
+            <UsersTable data={users} navigate={navigate} search={search} />
+          </div>
+        </Main>
 
-          <UsersDialogs />
-        </UsersProvider>
-      </SignedIn>
-    </>
+        <UsersDialogs />
+      </UsersProvider>
+    </SignedIn>
   )
 }
 
@@ -148,8 +136,8 @@ function Unauthorized() {
               <p>You must first sign in using Clerk to access this route. </p>
 
               <p className='mt-4'>
-                After signing in, you'll be able to sign out or delete your
-                account via the User Profile dropdown on this page.
+                After signing in, you'll be able to sign out or delete your account via the User
+                Profile dropdown on this page.
               </p>
             </LearnMore>
           </sup>
@@ -168,9 +156,7 @@ function Unauthorized() {
           {!cancelled && !opened && (
             <>
               <p>
-                {countdown > 0
-                  ? `Redirecting to Sign In page in ${countdown}s`
-                  : `Redirecting...`}
+                {countdown > 0 ? `Redirecting to Sign In page in ${countdown}s` : 'Redirecting...'}
               </p>
               <Button variant='link' onClick={() => setCancelled(true)}>
                 Cancel Redirect

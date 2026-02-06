@@ -27,7 +27,7 @@
 ### Task 1.3 – ElysiaJS CMS Worker Setup - Agent_Backend_Foundation
 **Objective:** Strip RealWorld API code and configure ElysiaJS with Cloudflare Workers adapter as clean CMS Worker.
 **Output:** Clean ElysiaJS Worker entry point with health endpoint and OpenAPI docs.
-**Guidance:** **Depends on: Task 1.1 Output** (wrangler.toml with bindings). Remove all existing feature modules.
+**Guidance:** **Depends on: Task 1.1 Output by Agent_Infra** (wrangler.toml with bindings). Remove all existing feature modules.
 
 1. Remove all existing RealWorld feature modules (`users/`, `articles/`, `comments/`, `profiles/`, `tags/`), their Drizzle schemas, and migration files from `apps/api/src/`
 2. Configure ElysiaJS with `@elysiajs/cloudflare-worker` adapter in `apps/api/src/main.ts`; set up Worker `fetch` handler export
@@ -66,7 +66,7 @@
 ### Task 1.7 – Admin Build Pipeline & Worker Serving - Agent_Frontend_Core
 **Objective:** Configure admin SPA to build and be served from the CMS Worker; strip RealWorld-specific pages.
 **Output:** Vite build outputting to `apps/admin/dist/`, Worker static file serving, clean admin shell.
-**Guidance:** **Depends on: Task 1.3 Output** (Worker exists to add static serving route).
+**Guidance:** **Depends on: Task 1.3 Output by Agent_Backend_Foundation** (Worker exists to add static serving route).
 
 1. Remove RealWorld-specific feature directories from `apps/admin/src/features/` (tasks, chats, apps) and their routes; retain dashboard, auth, settings, users, and error pages as scaffolding
 2. Update Vite build config to output to `apps/admin/dist/` with appropriate base path and asset settings for Worker serving
@@ -76,7 +76,7 @@
 ### Task 1.8 – Admin Auth Client Integration - Agent_Frontend_Core
 **Objective:** Replace Clerk with better-auth React client for login, session, and route protection.
 **Output:** Auth flows wired to better-auth endpoints, updated auth store, protected route guards.
-**Guidance:** **Depends on: Task 1.5 Output** (backend auth endpoints) and **Task 1.7 Output** (admin shell cleaned up).
+**Guidance:** **Depends on: Task 1.5 Output by Agent_Backend_Foundation** (backend auth endpoints) and **Task 1.7 Output** (admin shell cleaned up).
 
 1. Remove `@clerk/clerk-react` dependency and all Clerk-specific routes/components from `apps/admin`; clean up Clerk environment variables
 2. Install `better-auth/react` client and configure auth client instance pointing to CMS Worker auth endpoints (`/api/auth/*`)
@@ -108,7 +108,7 @@
 ### Task 2.3 – Collection Manager Admin UI - Agent_Frontend_Core
 **Objective:** Build admin interface for managing collections (content types) with dynamic field editor.
 **Output:** Collection list page, create/edit form with field editor, delete confirmation.
-**Guidance:** **Depends on: Task 2.2 Output** (API endpoints). Use existing data-table and shadcn/ui components.
+**Guidance:** **Depends on: Task 2.2 Output by Agent_Backend_Foundation** (API endpoints). Use existing data-table and shadcn/ui components.
 
 1. Create `src/features/collections/` directory with TanStack Router route files under `_authenticated/collections/` (index, create, edit by ID)
 2. Build collection list page using existing data-table components: columns for name, slug, singleton flag, field count, actions (edit, delete); TanStack Query hooks for fetching collections
@@ -118,7 +118,7 @@
 ### Task 2.4 – Entry Editor Admin UI - Agent_Frontend_Core
 **Objective:** Build admin interface for managing entries with dynamic form rendering based on collection schema.
 **Output:** Entry list page (scoped to collection), dynamic entry form, field renderer registry.
-**Guidance:** **Depends on: Task 2.2 Output** (API endpoints) and **Task 2.3 Output** (collection context).
+**Guidance:** **Depends on: Task 2.2 Output by Agent_Backend_Foundation** (API endpoints) and **Task 2.3 Output** (collection context).
 
 1. Create `src/features/entries/` directory with TanStack Router route files under `_authenticated/collections/$collectionId/entries/` (index, create, edit by ID)
 2. Build entry list page scoped to collection: data table with columns dynamically generated from collection field definitions, pagination, status badge, actions (edit, delete)
@@ -130,14 +130,14 @@
 ### Task 3.1 – Relations D1 Schema & Service - Agent_Backend_Features
 **Objective:** Create relations table and service layer for managing entry relationships with populate resolver.
 **Output:** Relations Drizzle schema, relation service, populate resolver with depth limiting, migration.
-**Guidance:** **Depends on: Task 2.1 Output** (entries table for foreign keys). Supports one-to-one, one-to-many, many-to-many.
+**Guidance:** **Depends on: Task 2.1 Output by Agent_Backend_Foundation** (entries table for foreign keys). Supports one-to-one, one-to-many, many-to-many.
 
 - Create `src/relations/relations.schema.ts` with Drizzle D1 table: `relations` (id, source_entry_id, target_entry_id, source_collection_id, target_collection_id, relation_type enum [one-to-one, one-to-many, many-to-many], field_name, sort_order, timestamps)
 - Create `src/relations/relations.service.ts` with link, unlink, and query operations; enforce relation type constraints (e.g., one-to-one uniqueness)
 - Implement populate resolver in `src/relations/relations.resolver.ts` that recursively resolves related entries with configurable depth limit (default 1, max 3)
 - Generate D1 migration and add ArkType schemas for relation input/output validation
 
-### Task 3.2 – Relations API Endpoints - Agent_Backend
+### Task 3.2 – Relations API Endpoints - Agent_Backend_Features
 **Objective:** Expose relation operations as API endpoints and integrate populate into entry queries.
 **Output:** Relations controller with link/unlink/query endpoints; entry endpoints enhanced with populate support.
 **Guidance:** **Depends on: Task 3.1 Output** (relations table and service).
@@ -146,10 +146,10 @@
 - Extend entries controller GET endpoints to accept `?populate=fieldName&depth=N` query params, using the populate resolver to inline related entries in responses
 - Apply ArkType validation on all relation endpoints; enforce that source/target collections have matching relation field definitions
 
-### Task 3.3 – Relationship Admin UI Components - Agent_Frontend
+### Task 3.3 – Relationship Admin UI Components - Agent_Frontend_Advanced
 **Objective:** Build relation picker and display components; integrate into entry form field renderer.
 **Output:** Relation picker (search/select), related entries display, field renderer integration.
-**Guidance:** **Depends on: Task 3.2 Output** (API endpoints) and **Task 2.4 Output** (field renderer registry).
+**Guidance:** **Depends on: Task 3.2 Output by Agent_Backend_Features** (API endpoints) and **Task 2.4 Output by Agent_Frontend_Core** (field renderer registry).
 
 1. Build relation picker component (`src/features/entries/components/relation-picker.tsx`): searchable combobox that queries entries from the target collection, supports single select (one-to-one) and multi-select (one-to-many, many-to-many) modes
 2. Build related entries display component: show linked entries as cards/chips with name and collection, support reordering (for ordered relations) and unlinking
@@ -157,20 +157,20 @@
 
 ## Phase 4: Per-field Localization
 
-### Task 4.1 – Localization Backend Service - Agent_Backend
+### Task 4.1 – Localization Backend Service - Agent_Backend_Features
 **Objective:** Implement locale-aware field storage, retrieval, and filtering in entries and collections services.
 **Output:** Locale management on collections, localized field read/write, locale-filtered API responses.
-**Guidance:** **Depends on: Task 2.1 and Task 2.2 Output** (collections/entries schema and API). Localized fields stored as `{ locale: value }` JSON.
+**Guidance:** **Depends on: Task 2.1 and Task 2.2 Output by Agent_Backend_Foundation** (collections/entries schema and API). Localized fields stored as `{ locale: value }` JSON.
 
 1. Enhance collections service to manage locale configuration: validate `default_locale` and `supported_locales` on collection create/update; add migration if schema changes needed
 2. Update entries service to handle localized field storage: on create/update, validate that localized fields contain only supported locale keys; store as `{ locale: value }` JSON structure for fields marked `localizable: true`
 3. Add `?locale=xx` query parameter to entries GET endpoints: when specified, flatten localized fields to single-locale values in response; when omitted, return full locale map
 4. Add ArkType schemas for locale-aware entry input (accepts `{ en: "...", fr: "..." }` shape) and locale-filtered output (flat single-locale response)
 
-### Task 4.2 – Localization Admin UI - Agent_Frontend
+### Task 4.2 – Localization Admin UI - Agent_Frontend_Advanced
 **Objective:** Build locale switching, per-field locale editing, and locale configuration in the admin.
 **Output:** Locale switcher component, locale-aware entry form, locale management in collection settings.
-**Guidance:** **Depends on: Task 4.1 Output** (locale-aware API) and **Task 2.4 Output** (entry form).
+**Guidance:** **Depends on: Task 4.1 Output by Agent_Backend_Features** (locale-aware API) and **Task 2.4 Output by Agent_Frontend_Core** (entry form).
 
 1. Build locale switcher component (`src/features/entries/components/locale-switcher.tsx`): dropdown/tabs showing collection's supported locales, active locale state, visual indicator for fields missing translations in current locale
 2. Update entry form rendering: for localizable fields, show content for the active locale; add locale badge on localizable field labels; on save, merge edited locale data into the full locale map without overwriting other locales
@@ -178,20 +178,20 @@
 
 ## Phase 5: Command Engine
 
-### Task 5.1 – Command Type Definitions & ArkType Schemas - Agent_Backend
+### Task 5.1 – Command Type Definitions & ArkType Schemas - Agent_Backend_Features
 **Objective:** Define all command types and envelope structure as ArkType schemas shared across backend and admin.
 **Output:** ArkType schemas for all Phase 1 command types, envelope wrapper, shared exports.
-**Guidance:** **Depends on: Task 2.1 and Task 3.1 Output** (entry/relation shapes inform command payloads). Central to the CMS's mutation model.
+**Guidance:** **Depends on: Task 2.1 Output by Agent_Backend_Foundation** and **Task 3.1 Output** (entry/relation shapes inform command payloads). Central to the CMS's mutation model.
 
 - Define ArkType schemas for all Phase 1 command types in `src/commands/schemas/`: `createEntry`, `updateEntry`, `deleteEntry`, `bulkUpdate`, `updateSingleton`, `linkRelation`, `unlinkRelation`, `publishNow`, `unpublishNow` — each with typed payload matching the target operation
 - Define command envelope schema in `src/commands/schemas/envelope.ts`: wraps any command with `actor` (userId, source: "admin"|"ai"|"sync"), `optimisticVersion` (for conflict detection), `transactionId` (for grouping), `dryRun` (boolean), `timestamp`
 - Define `transaction` command schema that groups multiple commands with atomic execution semantics
 - Export all command schemas from `src/shared/schemas/commands.ts` for admin consumption
 
-### Task 5.2 – Command Execution Engine - Agent_Backend
+### Task 5.2 – Command Execution Engine - Agent_Backend_Features
 **Objective:** Build the deterministic command processor with handler routing, transaction support, and audit logging.
 **Output:** Command engine, type-specific handlers, processed_commands and audit_log tables.
-**Guidance:** **Depends on: Task 5.1 Output** (command schemas) and **Task 2.2 Output** (entries service). High-complexity task — handlers call existing services.
+**Guidance:** **Depends on: Task 5.1 Output** (command schemas) and **Task 2.2 Output by Agent_Backend_Foundation** (entries service). High-complexity task — handlers call existing services.
 
 1. Create `src/commands/commands.schema.ts` with Drizzle D1 table: `processed_commands` (id, command_type, payload JSON, actor JSON, result JSON, status enum [success, failed, dry_run], executed_at) and `audit_log` (id, command_id FK, entity_type, entity_id, action, changes JSON, timestamp)
 2. Build command engine core (`src/commands/engine.ts`): accepts validated command envelopes, routes to type-specific handlers, wraps execution in D1 transaction, records to processed_commands and audit_log
@@ -199,7 +199,7 @@
 4. Implement transaction command handler: accepts array of commands, executes all within a single D1 transaction, rolls back on any failure
 5. Generate D1 migration for processed_commands and audit_log tables
 
-### Task 5.3 – Command Dry-Run & Diff Service - Agent_Backend
+### Task 5.3 – Command Dry-Run & Diff Service - Agent_Backend_Features
 **Objective:** Implement dry-run mode that generates field-level diffs without executing mutations.
 **Output:** Diff service, dry-run engine pathway, diff response schema.
 **Guidance:** **Depends on: Task 5.2 Output** (command engine).
@@ -208,7 +208,7 @@
 - Integrate dry-run pathway into command engine: when envelope has `dryRun: true`, run validation and diff generation but skip actual DB mutations; record in processed_commands with `dry_run` status
 - Define ArkType schema for diff response: `{ field: string, before: any, after: any, action: "add"|"update"|"remove" }[]` — export for admin consumption
 
-### Task 5.4 – Command API Endpoint - Agent_Backend
+### Task 5.4 – Command API Endpoint - Agent_Backend_Features
 **Objective:** Expose the command engine as a single POST endpoint for all mutations.
 **Output:** Commands controller with validation, error handling, and structured responses.
 **Guidance:** **Depends on: Task 5.2 Output** (engine) and **Task 5.3 Output** (diff service). Admin routes all mutations through this endpoint.
@@ -217,10 +217,10 @@
 - Implement proper error handling: validation errors (400), optimistic version conflicts (409), authorization errors (403), engine failures (500); all errors include structured response
 - Mark direct CRUD endpoints from Phase 2 as internal-only (used by command handlers); admin should route all mutations through the commands endpoint
 
-### Task 5.5 – Admin Command Integration - Agent_Frontend
+### Task 5.5 – Admin Command Integration - Agent_Frontend_Core
 **Objective:** Refactor admin mutations to use command endpoint; add diff preview capability.
 **Output:** Command builder utilities, updated mutation hooks, diff preview component.
-**Guidance:** **Depends on: Task 5.4 Output** (command API endpoint). All admin mutations must go through commands.
+**Guidance:** **Depends on: Task 5.4 Output by Agent_Backend_Features** (command API endpoint). All admin mutations must go through commands.
 
 1. Create command builder utilities (`src/features/commands/command-builder.ts`): helper functions that construct typed command envelopes from form data (e.g., `buildCreateEntryCommand(collectionId, data, actor)`)
 2. Update all admin mutation hooks (entry create/update/delete, relation link/unlink) to use `POST /api/admin/commands` with constructed command envelopes instead of direct CRUD endpoints
@@ -229,27 +229,27 @@
 
 ## Phase 6: Caching & Snapshots
 
-### Task 6.1 – Snapshot Generation Service - Agent_Backend
+### Task 6.1 – Snapshot Generation Service - Agent_Backend_Platform
 **Objective:** Build snapshot generator that creates pre-computed JSON snapshots of published content with resolved relations and localized fields.
 **Output:** Snapshot service, per-collection per-locale snapshots, cache tag tracking table.
-**Guidance:** **Depends on: Task 3.1 Output** (populate resolver) and **Task 4.1 Output** (locale-aware entries). Snapshots are the primary cache unit.
+**Guidance:** **Depends on: Task 3.1 Output by Agent_Backend_Features** (populate resolver) and **Task 4.1 Output by Agent_Backend_Features** (locale-aware entries). Snapshots are the primary cache unit.
 
 - Create `src/cache/snapshot.service.ts`: builds JSON snapshots per collection per locale; queries published entries, resolves relations (using populate resolver from Task 3.1), flattens localized fields to target locale
 - Implement list and single-entry snapshot generation: list snapshots include paginated entry arrays; single-entry snapshots include full resolved content
 - Create `src/cache/cache-tags.schema.ts` with Drizzle D1 table: `cache_tags` (id, tag, snapshot_key, created_at) for tracking which snapshots are affected by which entities
 - Generate cache tags during snapshot build (e.g., `collection:articles`, `entry:abc123`, `locale:en`) to enable selective invalidation
 
-### Task 6.2 – KV Storage & Cache Invalidation - Agent_Backend
+### Task 6.2 – KV Storage & Cache Invalidation - Agent_Backend_Platform
 **Objective:** Store snapshots in KV with versioned keys; implement tag-based invalidation triggered by command execution.
 **Output:** KV service, versioned key scheme, invalidation service wired to command engine.
-**Guidance:** **Depends on: Task 6.1 Output** (snapshot service/cache tags) and **Task 5.2 Output** (command engine for hooks). Invalidation is the critical correctness path.
+**Guidance:** **Depends on: Task 6.1 Output** (snapshot service/cache tags) and **Task 5.2 Output by Agent_Backend_Features** (command engine for hooks). Invalidation is the critical correctness path.
 
 1. Create `src/cache/kv.service.ts`: abstracts KV read/write operations; stores serialized snapshots with versioned keys (e.g., `snapshot:v{version}:articles:en:list`)
 2. Implement versioned key scheme: version counter increments on invalidation; stale keys are cleaned up lazily or via periodic cleanup
 3. Create `src/cache/invalidation.service.ts`: given a set of cache tags (from command execution), identify affected snapshot keys and invalidate them by incrementing version; supports stale-while-revalidate by keeping old snapshots readable during rebuild
 4. Wire invalidation service into command engine: after successful command execution (non-dry-run), extract affected entity IDs, compute cache tags, trigger selective invalidation and snapshot regeneration
 
-### Task 6.3 – Public API with CDN Caching - Agent_Backend
+### Task 6.3 – Public API with CDN Caching - Agent_Backend_Platform
 **Objective:** Create public read API serving cached snapshots with CDN cache headers and multi-tier fallback.
 **Output:** Public collection/entry endpoints, CDN cache-control headers, KV→D1 fallback.
 **Guidance:** **Depends on: Task 6.1 Output** (snapshot service) and **Task 6.2 Output** (KV layer). Target >90% CDN cache hit ratio.
@@ -261,37 +261,37 @@
 
 ## Phase 7: Offline Sync
 
-### Task 7.1 – Sync Backend Endpoints & Change Log - Agent_Backend
+### Task 7.1 – Sync Backend Endpoints & Change Log - Agent_Backend_Platform
 **Objective:** Create change log table and sync endpoints for the offline-first cursor-based protocol.
 **Output:** change_log table, pull/push sync endpoints, server-side conflict detection.
-**Guidance:** **Depends on: Task 5.2 Output** (command engine for change log recording). Sync protocol is cursor-based with per-command conflict status.
+**Guidance:** **Depends on: Task 5.2 Output by Agent_Backend_Features** (command engine for change log recording). Sync protocol is cursor-based with per-command conflict status.
 
 1. Create `src/sync/sync.schema.ts` with Drizzle D1 table: `change_log` (id, sequence auto-increment, entity_type, entity_id, command_id FK, change_type enum, payload JSON, timestamp); index on sequence for cursor queries
 2. Wire change log recording into command engine: after each successful command execution, append change log entry with the affected entity and change details
 3. Create `src/sync/sync.controller.ts` with `GET /api/admin/sync/pull?cursor=N&limit=100`: returns change log entries after cursor, includes new cursor value for next pull; `POST /api/admin/sync/push`: accepts batch of command envelopes from offline queue
 4. Implement server-side conflict detection on push: for each pushed command, compare optimistic version with current version; return per-command success/conflict status with current server state for conflicting entries
 
-### Task 7.2 – Dexie Local Store Setup - Agent_Frontend
+### Task 7.2 – Dexie Local Store Setup - Agent_Frontend_Advanced
 **Objective:** Set up Dexie IndexedDB database in the admin for offline data, command queue, and sync state.
 **Output:** Dexie database with tables mirroring server state, command queue, sync state tracking.
-**Guidance:** **Depends on: Task 2.1 Output** (entry/collection shapes for local schema). Install Dexie and define offline-first data model.
+**Guidance:** **Depends on: Task 2.1 Output by Agent_Backend_Foundation** (entry/collection shapes for local schema). Install Dexie and define offline-first data model.
 
 - Install Dexie and create `src/features/sync/local-db.ts`: define Dexie database with tables mirroring server: `collections` (cached collection definitions), `entries` (cached entries with full locale data), `relations` (cached relations)
 - Add `command_queue` table: stores command envelopes created offline with status (pending, syncing, synced, conflicted), created_at, synced_at
 - Add `sync_state` table: stores last sync cursor, last sync timestamp, sync status (idle, syncing, error), per-collection sync metadata
 - Implement Dexie version migrations for schema evolution; initialize database on admin app startup
 
-### Task 7.3 – Sync Engine Client - Agent_Frontend
+### Task 7.3 – Sync Engine Client - Agent_Frontend_Advanced
 **Objective:** Build bidirectional sync engine managing push/pull between Dexie and server with retry logic.
 **Output:** Sync engine with push/pull, automatic scheduling, exponential backoff, TanStack Query integration.
-**Guidance:** **Depends on: Task 7.1 Output** (sync endpoints) and **Task 7.2 Output** (Dexie store). Core offline-first infrastructure.
+**Guidance:** **Depends on: Task 7.1 Output by Agent_Backend_Platform** (sync endpoints) and **Task 7.2 Output** (Dexie store). Core offline-first infrastructure.
 
 1. Create `src/features/sync/sync-engine.ts` push logic: drain command_queue entries with status "pending", batch POST to `/api/admin/sync/push`, update queue status based on per-command response (synced or conflicted)
 2. Implement pull logic: call `GET /api/admin/sync/pull` with stored cursor, apply incoming changes to Dexie tables (upsert entries, update relations), advance cursor in sync_state
 3. Implement sync scheduler: automatic sync on reconnect (online event), periodic background sync (configurable interval), manual trigger; exponential backoff on failures; sync status exposed via Zustand store
 4. Integrate with admin app: wrap TanStack Query with Dexie-first reads (read from local store, background sync), queue mutations to command_queue when offline, flush on reconnect
 
-### Task 7.4 – Conflict Resolution UI - Agent_Frontend
+### Task 7.4 – Conflict Resolution UI - Agent_Frontend_Advanced
 **Objective:** Build UI for viewing and resolving sync conflicts with per-field merge controls.
 **Output:** Conflict list page, side-by-side resolution view, sync status indicator.
 **Guidance:** **Depends on: Task 7.3 Output** (sync engine exposes conflict state). Per-locale conflict resolution for localized fields.
@@ -302,17 +302,17 @@
 
 ## Phase 8: Scheduled Publishing
 
-### Task 8.1 – Lifecycle State Machine - Agent_Backend
+### Task 8.1 – Lifecycle State Machine - Agent_Backend_Platform
 **Objective:** Implement entry lifecycle state machine with valid transitions and schedule-related command handlers.
 **Output:** Lifecycle service, schedule fields on entries, publishNow/schedulePublish/unpublishNow handlers.
-**Guidance:** **Depends on: Task 5.2 Output** (command engine) and **Task 6.2 Output** (cache invalidation). Publishing triggers snapshot regeneration.
+**Guidance:** **Depends on: Task 5.2 Output by Agent_Backend_Features** (command engine) and **Task 6.2 Output** (cache invalidation). Publishing triggers snapshot regeneration.
 
 - Create `src/scheduling/lifecycle.service.ts`: define valid state transitions (draft→scheduled, draft→published, scheduled→published, published→archived, scheduled→draft, published→draft); reject invalid transitions with descriptive errors
 - Add `scheduled_publish_at` and `scheduled_unpublish_at` nullable timestamp fields to entries table via migration; status enum already includes draft/scheduled/published/archived
 - Implement command handlers for `schedulePublish` (sets schedule timestamps, transitions to "scheduled"), `publishNow` (transitions to "published", triggers cache invalidation), `unpublishNow` (transitions to "draft" or "archived")
 - Wire lifecycle transitions into cache invalidation: publishing/unpublishing triggers snapshot regeneration for affected collection/locale combinations
 
-### Task 8.2 – Scheduler Worker - Agent_Backend
+### Task 8.2 – Scheduler Worker - Agent_Backend_Platform
 **Objective:** Create separate Cloudflare Worker with Cron Triggers to process due scheduled entries.
 **Output:** Scheduler Worker entry point, cron handler, due entry processing logic.
 **Guidance:** **Depends on: Task 8.1 Output** (lifecycle service/handlers) and **Task 1.1 Output** (wrangler.scheduler.toml). Deploys independently from CMS Worker.
@@ -322,10 +322,10 @@
 3. For each due entry, execute the appropriate command (publishNow or unpublishNow) through the command engine; log results and handle failures (retry on next cron tick)
 4. Configure `wrangler.scheduler.toml` with cron trigger schedule (e.g., `*/1 * * * *` for every minute); ensure separate deployment from CMS Worker
 
-### Task 8.3 – Publishing Workflow Admin UI - Agent_Frontend
+### Task 8.3 – Publishing Workflow Admin UI - Agent_Frontend_Advanced
 **Objective:** Build admin UI for scheduling and managing entry publication lifecycle.
 **Output:** Status badges, schedule picker, publish actions, publishing overview page.
-**Guidance:** **Depends on: Task 8.1 Output** (lifecycle API) and **Task 5.5 Output** (command builder utilities).
+**Guidance:** **Depends on: Task 8.1 Output by Agent_Backend_Platform** (lifecycle API) and **Task 5.5 Output by Agent_Frontend_Core** (command builder utilities).
 
 1. Add entry status badge component to entry list and entry editor: color-coded status (draft=gray, scheduled=blue, published=green, archived=yellow); show scheduled dates when applicable
 2. Build schedule picker component: date/time pickers for `scheduled_publish_at` and `scheduled_unpublish_at`; integrate into entry editor sidebar panel

@@ -1,7 +1,6 @@
-import { z } from 'zod'
-import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
-import { showSubmittedData } from '@/lib/show-submitted-data'
+import { useForm } from 'react-hook-form'
+import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -21,6 +20,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { showSubmittedData } from '@/lib/show-submitted-data'
 
 const formSchema = z.object({
   file: z
@@ -28,10 +28,7 @@ const formSchema = z.object({
     .refine((files) => files.length > 0, {
       message: 'Please upload a file',
     })
-    .refine(
-      (files) => ['text/csv'].includes(files?.[0]?.type),
-      'Please upload csv format.'
-    ),
+    .refine((files) => ['text/csv'].includes(files?.[0]?.type), 'Please upload csv format.'),
 })
 
 type TaskImportDialogProps = {
@@ -39,10 +36,7 @@ type TaskImportDialogProps = {
   onOpenChange: (open: boolean) => void
 }
 
-export function TasksImportDialog({
-  open,
-  onOpenChange,
-}: TaskImportDialogProps) {
+export function TasksImportDialog({ open, onOpenChange }: TaskImportDialogProps) {
   const form = useForm<z.infer<typeof formSchema>>({
     resolver: zodResolver(formSchema),
     defaultValues: { file: undefined },
@@ -53,7 +47,7 @@ export function TasksImportDialog({
   const onSubmit = () => {
     const file = form.getValues('file')
 
-    if (file && file[0]) {
+    if (file?.[0]) {
       const fileDetails = {
         name: file[0].name,
         size: file[0].size,
@@ -75,9 +69,7 @@ export function TasksImportDialog({
       <DialogContent className='gap-2 sm:max-w-sm'>
         <DialogHeader className='text-start'>
           <DialogTitle>Import Tasks</DialogTitle>
-          <DialogDescription>
-            Import tasks quickly from a CSV file.
-          </DialogDescription>
+          <DialogDescription>Import tasks quickly from a CSV file.</DialogDescription>
         </DialogHeader>
         <Form {...form}>
           <form id='task-import-form' onSubmit={form.handleSubmit(onSubmit)}>

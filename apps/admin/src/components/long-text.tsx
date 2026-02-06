@@ -1,16 +1,7 @@
 import { useRef, useState } from 'react'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 
 type LongTextProps = {
   children: React.ReactNode
@@ -18,11 +9,7 @@ type LongTextProps = {
   contentClassName?: string
 }
 
-export function LongText({
-  children,
-  className = '',
-  contentClassName = '',
-}: LongTextProps) {
+export function LongText({ children, className = '', contentClassName = '' }: LongTextProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [isOverflown, setIsOverflown] = useState(false)
 

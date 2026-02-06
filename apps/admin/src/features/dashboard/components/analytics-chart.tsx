@@ -42,19 +42,8 @@ export function AnalyticsChart() {
   return (
     <ResponsiveContainer width='100%' height={300}>
       <AreaChart data={data}>
-        <XAxis
-          dataKey='name'
-          stroke='#888888'
-          fontSize={12}
-          tickLine={false}
-          axisLine={false}
-        />
-        <YAxis
-          stroke='#888888'
-          fontSize={12}
-          tickLine={false}
-          axisLine={false}
-        />
+        <XAxis dataKey='name' stroke='#888888' fontSize={12} tickLine={false} axisLine={false} />
+        <YAxis stroke='#888888' fontSize={12} tickLine={false} axisLine={false} />
         <Area
           type='monotone'
           dataKey='clicks'

@@ -1,13 +1,13 @@
 'use client'
 
-import { useState } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { showSubmittedData } from '@/lib/show-submitted-data'
+import { useState } from 'react'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ConfirmDialog } from '@/components/confirm-dialog'
-import { type User } from '../data/schema'
+import { showSubmittedData } from '@/lib/show-submitted-data'
+import type { User } from '../data/schema'
 
 type UserDeleteDialogProps = {
   open: boolean
@@ -15,11 +15,7 @@ type UserDeleteDialogProps = {
   currentRow: User
 }
 
-export function UsersDeleteDialog({
-  open,
-  onOpenChange,
-  currentRow,
-}: UserDeleteDialogProps) {
+export function UsersDeleteDialog({ open, onOpenChange, currentRow }: UserDeleteDialogProps) {
   const [value, setValue] = useState('')
 
   const handleDelete = () => {
@@ -37,24 +33,18 @@ export function UsersDeleteDialog({
       disabled={value.trim() !== currentRow.username}
       title={
         <span className='text-destructive'>
-          <AlertTriangle
-            className='me-1 inline-block stroke-destructive'
-            size={18}
-          />{' '}
-          Delete User
+          <AlertTriangle className='me-1 inline-block stroke-destructive' size={18} /> Delete User
         </span>
       }
       desc={
         <div className='space-y-4'>
           <p className='mb-2'>
-            Are you sure you want to delete{' '}
-            <span className='font-bold'>{currentRow.username}</span>?
+            Are you sure you want to delete <span className='font-bold'>{currentRow.username}</span>
+            ?
             <br />
             This action will permanently remove the user with the role of{' '}
-            <span className='font-bold'>
-              {currentRow.role.toUpperCase()}
-            </span>{' '}
-            from the system. This cannot be undone.
+            <span className='font-bold'>{currentRow.role.toUpperCase()}</span> from the system. This
+            cannot be undone.
           </p>
 
           <Label className='my-2'>

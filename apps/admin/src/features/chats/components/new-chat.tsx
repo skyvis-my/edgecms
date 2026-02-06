@@ -1,6 +1,5 @@
-import { useState } from 'react'
 import { Check, X } from 'lucide-react'
-import { showSubmittedData } from '@/lib/show-submitted-data'
+import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -11,13 +10,9 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
-import { type ChatUser } from '../data/chat-types'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { showSubmittedData } from '@/lib/show-submitted-data'
+import type { ChatUser } from '../data/chat-types'
 
 type User = Omit<ChatUser, 'messages'>
 
@@ -62,6 +57,7 @@ export function NewChat({ users, onOpenChange, open }: NewChatProps) {
               <Badge key={user.id} variant='default'>
                 {user.fullName}
                 <button
+                  type='button'
                   className='ms-1 rounded-full ring-offset-background outline-hidden focus:ring-2 focus:ring-ring focus:ring-offset-2'
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
@@ -76,10 +72,7 @@ export function NewChat({ users, onOpenChange, open }: NewChatProps) {
             ))}
           </div>
           <Command className='rounded-lg border'>
-            <CommandInput
-              placeholder='Search people...'
-              className='text-foreground'
-            />
+            <CommandInput placeholder='Search people...' className='text-foreground' />
             <CommandList>
               <CommandEmpty>No people found.</CommandEmpty>
               <CommandGroup>
@@ -96,18 +89,12 @@ export function NewChat({ users, onOpenChange, open }: NewChatProps) {
                         className='h-8 w-8 rounded-full'
                       />
                       <div className='flex flex-col'>
-                        <span className='text-sm font-medium'>
-                          {user.fullName}
-                        </span>
-                        <span className='text-xs text-accent-foreground/70'>
-                          {user.username}
-                        </span>
+                        <span className='text-sm font-medium'>{user.fullName}</span>
+                        <span className='text-xs text-accent-foreground/70'>{user.username}</span>
                       </div>
                     </div>
 
-                    {selectedUsers.find((u) => u.id === user.id) && (
-                      <Check className='h-4 w-4' />
-                    )}
+                    {selectedUsers.find((u) => u.id === user.id) && <Check className='h-4 w-4' />}
                   </CommandItem>
                 ))}
               </CommandGroup>

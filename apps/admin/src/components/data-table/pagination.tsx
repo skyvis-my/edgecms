@@ -4,8 +4,7 @@ import {
   DoubleArrowLeftIcon,
   DoubleArrowRightIcon,
 } from '@radix-ui/react-icons'
-import { type Table } from '@tanstack/react-table'
-import { cn, getPageNumbers } from '@/lib/utils'
+import type { Table } from '@tanstack/react-table'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -14,16 +13,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { cn, getPageNumbers } from '@/lib/utils'
 
 type DataTablePaginationProps<TData> = {
   table: Table<TData>
   className?: string
 }
 
-export function DataTablePagination<TData>({
-  table,
-  className,
-}: DataTablePaginationProps<TData>) {
+export function DataTablePagination<TData>({ table, className }: DataTablePaginationProps<TData>) {
   const currentPage = table.getState().pagination.pageIndex + 1
   const totalPages = table.getPageCount()
   const pageNumbers = getPageNumbers(currentPage, totalPages)
@@ -89,6 +86,7 @@ export function DataTablePagination<TData>({
 
           {/* Page number buttons */}
           {pageNumbers.map((pageNumber, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: composite key with pageNumber for stable pagination rendering
             <div key={`${pageNumber}-${index}`} className='flex items-center'>
               {pageNumber === '...' ? (
                 <span className='px-1 text-sm text-muted-foreground'>...</span>

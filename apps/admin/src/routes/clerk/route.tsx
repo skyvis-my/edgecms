@@ -1,14 +1,15 @@
 /* eslint-disable react-refresh/only-export-components */
-import { createFileRoute, Outlet } from '@tanstack/react-router'
+
 import { ClerkProvider } from '@clerk/clerk-react'
+import { createFileRoute, Outlet } from '@tanstack/react-router'
 import { ExternalLink, Key } from 'lucide-react'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Separator } from '@/components/ui/separator'
-import { SidebarTrigger } from '@/components/ui/sidebar'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { Main } from '@/components/layout/main'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Separator } from '@/components/ui/separator'
+import { SidebarTrigger } from '@/components/ui/sidebar'
 
 export const Route = createFileRoute('/clerk')({
   component: RouteComponent,
@@ -37,8 +38,7 @@ function RouteComponent() {
 }
 
 function MissingClerkPubKey() {
-  const codeBlock =
-    'bg-foreground/10 rounded-sm py-0.5 px-1 text-xs text-foreground font-bold'
+  const codeBlock = 'bg-foreground/10 rounded-sm py-0.5 px-1 text-xs text-foreground font-bold'
   return (
     <AuthenticatedLayout>
       <div className='bg-backgroundh-16 flex justify-between p-4'>
@@ -55,8 +55,8 @@ function MissingClerkPubKey() {
             <AlertTitle>No Publishable Key Found!</AlertTitle>
             <AlertDescription>
               <p className='text-balance'>
-                You need to generate a publishable key from Clerk and put it
-                inside the <code className={codeBlock}>.env</code> file.
+                You need to generate a publishable key from Clerk and put it inside the{' '}
+                <code className={codeBlock}>.env</code> file.
               </p>
             </AlertDescription>
           </Alert>
@@ -70,6 +70,7 @@ function MissingClerkPubKey() {
                   href='https://go.clerk.com/GttUAaK'
                   target='_blank'
                   className='underline decoration-dashed underline-offset-4 hover:decoration-solid'
+                  rel='noopener'
                 >
                   Clerk
                   <sup>
@@ -79,16 +80,14 @@ function MissingClerkPubKey() {
                 Dashboard, navigate to the API keys page.
               </li>
               <li>
-                In the <strong>Quick Copy</strong> section, copy your Clerk
-                Publishable Key.
+                In the <strong>Quick Copy</strong> section, copy your Clerk Publishable Key.
               </li>
               <li>
                 Rename <code className={codeBlock}>.env.example</code> to{' '}
                 <code className={codeBlock}>.env</code>
               </li>
               <li>
-                Paste your key into your <code className={codeBlock}>.env</code>{' '}
-                file.
+                Paste your key into your <code className={codeBlock}>.env</code> file.
               </li>
             </ol>
             <p>The final result should resemble the following:</p>
@@ -112,19 +111,16 @@ function MissingClerkPubKey() {
             <AlertDescription>
               <p className='text-balance'>
                 The Clerk integration lives entirely inside{' '}
-                <code className={codeBlock}>src/routes/clerk</code>. If you plan
-                to use Clerk as your auth service, you might want to place{' '}
-                <code className={codeBlock}>ClerkProvider</code> at the root
-                route.
+                <code className={codeBlock}>src/routes/clerk</code>. If you plan to use Clerk as
+                your auth service, you might want to place{' '}
+                <code className={codeBlock}>ClerkProvider</code> at the root route.
               </p>
               <p>
-                However, if you don't plan to use Clerk, you can safely remove
-                this directory and related dependency_{' '}
-                <code className={codeBlock}>@clerk/clerk-react</code>.
+                However, if you don't plan to use Clerk, you can safely remove this directory and
+                related dependency_ <code className={codeBlock}>@clerk/clerk-react</code>.
               </p>
               <p className='mt-2 text-sm'>
-                This setup is modular by design and won't affect the rest of the
-                application.
+                This setup is modular by design and won't affect the rest of the application.
               </p>
             </AlertDescription>
           </Alert>

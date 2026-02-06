@@ -1,6 +1,6 @@
-import { type SVGProps } from 'react'
-import { Root as Radio, Item } from '@radix-ui/react-radio-group'
+import { Item, Root as Radio } from '@radix-ui/react-radio-group'
 import { CircleCheck, RotateCcw, Settings } from 'lucide-react'
+import type { SVGProps } from 'react'
 import { IconDir } from '@/assets/custom/icon-dir'
 import { IconLayoutCompact } from '@/assets/custom/icon-layout-compact'
 import { IconLayoutDefault } from '@/assets/custom/icon-layout-default'
@@ -11,10 +11,6 @@ import { IconSidebarSidebar } from '@/assets/custom/icon-sidebar-sidebar'
 import { IconThemeDark } from '@/assets/custom/icon-theme-dark'
 import { IconThemeLight } from '@/assets/custom/icon-theme-light'
 import { IconThemeSystem } from '@/assets/custom/icon-theme-system'
-import { cn } from '@/lib/utils'
-import { useDirection } from '@/context/direction-provider'
-import { type Collapsible, useLayout } from '@/context/layout-provider'
-import { useTheme } from '@/context/theme-provider'
 import { Button } from '@/components/ui/button'
 import {
   Sheet,
@@ -25,6 +21,10 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/ui/sheet'
+import { useDirection } from '@/context/direction-provider'
+import { type Collapsible, useLayout } from '@/context/layout-provider'
+import { useTheme } from '@/context/theme-provider'
+import { cn } from '@/lib/utils'
 import { useSidebar } from './ui/sidebar'
 
 export function ConfigDrawer() {
@@ -100,12 +100,7 @@ function SectionTitle({
     >
       {title}
       {showReset && onReset && (
-        <Button
-          size='icon'
-          variant='secondary'
-          className='size-4 rounded-full'
-          onClick={onReset}
-        >
+        <Button size='icon' variant='secondary' className='size-4 rounded-full' onClick={onReset}>
           <RotateCcw className='size-3' />
         </Button>
       )}
@@ -157,11 +152,7 @@ function RadioGroupItem({
           aria-hidden='true'
         />
       </div>
-      <div
-        className='mt-1 text-xs'
-        id={`${item.value}-description`}
-        aria-live='polite'
-      >
+      <div className='mt-1 text-xs' id={`${item.value}-description`} aria-live='polite'>
         {item.label}
       </div>
     </Item>
@@ -331,16 +322,12 @@ function DirConfig() {
           {
             value: 'ltr',
             label: 'Left to Right',
-            icon: (props: SVGProps<SVGSVGElement>) => (
-              <IconDir dir='ltr' {...props} />
-            ),
+            icon: (props: SVGProps<SVGSVGElement>) => <IconDir dir='ltr' {...props} />,
           },
           {
             value: 'rtl',
             label: 'Right to Left',
-            icon: (props: SVGProps<SVGSVGElement>) => (
-              <IconDir dir='rtl' {...props} />
-            ),
+            icon: (props: SVGProps<SVGSVGElement>) => <IconDir dir='rtl' {...props} />,
           },
         ].map((item) => (
           <RadioGroupItem key={item.value} item={item} />

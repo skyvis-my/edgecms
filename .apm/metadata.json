@@ -1,12 +1,9 @@
 {
-  "cliVersion": "0.5.4",
-  "templateVersion": "v0.5.4+templates.1",
-  "assistants": [
-    "GitHub Copilot",
-    "Claude Code",
-    "Gemini CLI",
-    "opencode"
-  ],
-  "installedAt": "2026-02-06T13:19:28.733Z",
-  "lastUpdated": "2026-02-06T13:19:45.135Z"
+  "source": "official",
+  "repository": "sdi2200262/agentic-project-management",
+  "releaseVersion": "v1.0.0-test-2",
+  "cliVersion": "1.0.0-test-1",
+  "assistants": ["claude"],
+  "installedAt": "2026-02-06T14:02:27.704Z",
+  "lastUpdated": "2026-02-06T14:02:27.704Z"
 }

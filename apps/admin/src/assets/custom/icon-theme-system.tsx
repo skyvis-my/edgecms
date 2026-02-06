@@ -1,10 +1,7 @@
-import { type SVGProps } from 'react'
+import type { SVGProps } from 'react'
 import { cn } from '@/lib/utils'
 
-export function IconThemeSystem({
-  className,
-  ...props
-}: SVGProps<SVGSVGElement>) {
+export function IconThemeSystem({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
     <svg
       data-name='icon-theme-system'

@@ -1,6 +1,6 @@
 import { SearchIcon } from 'lucide-react'
-import { cn } from '@/lib/utils'
 import { useSearch } from '@/context/search-provider'
+import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
 
 type SearchProps = {
@@ -9,10 +9,7 @@ type SearchProps = {
   placeholder?: string
 }
 
-export function Search({
-  className = '',
-  placeholder = 'Search',
-}: SearchProps) {
+export function Search({ className = '', placeholder = 'Search' }: SearchProps) {
   const { setOpen } = useSearch()
   return (
     <Button

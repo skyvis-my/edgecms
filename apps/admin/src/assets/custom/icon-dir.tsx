@@ -1,6 +1,6 @@
-import { type SVGProps } from 'react'
+import type { SVGProps } from 'react'
+import type { Direction } from '@/context/direction-provider'
 import { cn } from '@/lib/utils'
-import { type Direction } from '@/context/direction-provider'
 
 type IconDirProps = SVGProps<SVGSVGElement> & {
   dir: Direction
@@ -45,12 +45,7 @@ export function IconDir({ dir, className, ...props }: IconDirProps) {
       />
       <g strokeLinecap='round' strokeMiterlimit={10}>
         <circle cx={7.51} cy={7.4} r={2.54} opacity={0.8} />
-        <path
-          fill='none'
-          opacity={0.8}
-          strokeWidth='2px'
-          d='M12.06 6.14L17.78 6.14'
-        />
+        <path fill='none' opacity={0.8} strokeWidth='2px' d='M12.06 6.14L17.78 6.14' />
         <path fill='none' opacity={0.6} d='M11.85 8.79L16.91 8.79' />
       </g>
       <path
