@@ -37,3 +37,4 @@ yarn-error.log*
 # build files
 server
 
+.wrangler/*
