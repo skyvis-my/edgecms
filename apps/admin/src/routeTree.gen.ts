@@ -21,10 +21,14 @@ import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as authOtpRouteImport } from './routes/(auth)/otp'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
 import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
+import { Route as AuthenticatedWebhooksIndexRouteImport } from './routes/_authenticated/webhooks/index'
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
+import { Route as AuthenticatedPublishingIndexRouteImport } from './routes/_authenticated/publishing/index'
 import { Route as AuthenticatedCollectionsIndexRouteImport } from './routes/_authenticated/collections/index'
+import { Route as AuthenticatedWebhooksNewRouteImport } from './routes/_authenticated/webhooks/new'
+import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
 import { Route as AuthenticatedSettingsNotificationsRouteImport } from './routes/_authenticated/settings/notifications'
 import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_authenticated/settings/display'
 import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
@@ -32,6 +36,9 @@ import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_auth
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedCollectionsCreateRouteImport } from './routes/_authenticated/collections/create'
 import { Route as AuthenticatedCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/index'
+import { Route as AuthenticatedAdminTenantsIndexRouteImport } from './routes/_authenticated/admin/tenants/index'
+import { Route as AuthenticatedAdminTenantsNewRouteImport } from './routes/_authenticated/admin/tenants/new'
+import { Route as AuthenticatedAdminTenantsTenantSlugRouteImport } from './routes/_authenticated/admin/tenants/$tenantSlug'
 import { Route as AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/index'
 import { Route as AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/collections/$collectionId/entries/create'
 import { Route as AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/$entryId/index'
@@ -96,6 +103,12 @@ const AuthenticatedSettingsRouteRoute =
     path: '/settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedWebhooksIndexRoute =
+  AuthenticatedWebhooksIndexRouteImport.update({
+    id: '/webhooks/',
+    path: '/webhooks/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedUsersIndexRoute = AuthenticatedUsersIndexRouteImport.update({
   id: '/users/',
   path: '/users/',
@@ -112,10 +125,28 @@ const AuthenticatedSettingsIndexRoute =
     path: '/',
     getParentRoute: () => AuthenticatedSettingsRouteRoute,
   } as any)
+const AuthenticatedPublishingIndexRoute =
+  AuthenticatedPublishingIndexRouteImport.update({
+    id: '/publishing/',
+    path: '/publishing/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedCollectionsIndexRoute =
   AuthenticatedCollectionsIndexRouteImport.update({
     id: '/collections/',
     path: '/collections/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedWebhooksNewRoute =
+  AuthenticatedWebhooksNewRouteImport.update({
+    id: '/webhooks/new',
+    path: '/webhooks/new',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedWebhooksWebhookIdRoute =
+  AuthenticatedWebhooksWebhookIdRouteImport.update({
+    id: '/webhooks/$webhookId',
+    path: '/webhooks/$webhookId',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedSettingsNotificationsRoute =
@@ -160,6 +191,24 @@ const AuthenticatedCollectionsCollectionIdIndexRoute =
     path: '/collections/$collectionId/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedAdminTenantsIndexRoute =
+  AuthenticatedAdminTenantsIndexRouteImport.update({
+    id: '/admin/tenants/',
+    path: '/admin/tenants/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedAdminTenantsNewRoute =
+  AuthenticatedAdminTenantsNewRouteImport.update({
+    id: '/admin/tenants/new',
+    path: '/admin/tenants/new',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedAdminTenantsTenantSlugRoute =
+  AuthenticatedAdminTenantsTenantSlugRouteImport.update({
+    id: '/admin/tenants/$tenantSlug',
+    path: '/admin/tenants/$tenantSlug',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedCollectionsCollectionIdEntriesIndexRoute =
   AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport.update({
     id: '/collections/$collectionId/entries/',
@@ -197,10 +246,17 @@ export interface FileRoutesByFullPath {
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
+  '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/collections/': typeof AuthenticatedCollectionsIndexRoute
+  '/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
   '/sync/': typeof AuthenticatedSyncIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
+  '/webhooks/': typeof AuthenticatedWebhooksIndexRoute
+  '/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
+  '/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
   '/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
   '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
   '/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
@@ -223,10 +279,17 @@ export interface FileRoutesByTo {
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
+  '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/collections': typeof AuthenticatedCollectionsIndexRoute
+  '/publishing': typeof AuthenticatedPublishingIndexRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
   '/sync': typeof AuthenticatedSyncIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
+  '/webhooks': typeof AuthenticatedWebhooksIndexRoute
+  '/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
+  '/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/admin/tenants': typeof AuthenticatedAdminTenantsIndexRoute
   '/collections/$collectionId': typeof AuthenticatedCollectionsCollectionIdIndexRoute
   '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
   '/collections/$collectionId/entries': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
@@ -252,10 +315,17 @@ export interface FileRoutesById {
   '/_authenticated/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/_authenticated/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/_authenticated/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/_authenticated/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
+  '/_authenticated/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/_authenticated/collections/': typeof AuthenticatedCollectionsIndexRoute
+  '/_authenticated/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
   '/_authenticated/sync/': typeof AuthenticatedSyncIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
+  '/_authenticated/webhooks/': typeof AuthenticatedWebhooksIndexRoute
+  '/_authenticated/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
+  '/_authenticated/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/_authenticated/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
   '/_authenticated/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
   '/_authenticated/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
   '/_authenticated/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
@@ -281,10 +351,17 @@ export interface FileRouteTypes {
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/webhooks/$webhookId'
+    | '/webhooks/new'
     | '/collections/'
+    | '/publishing/'
     | '/settings/'
     | '/sync/'
     | '/users/'
+    | '/webhooks/'
+    | '/admin/tenants/$tenantSlug'
+    | '/admin/tenants/new'
+    | '/admin/tenants/'
     | '/collections/$collectionId/'
     | '/collections/$collectionId/entries/create'
     | '/collections/$collectionId/entries/'
@@ -307,10 +384,17 @@ export interface FileRouteTypes {
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/webhooks/$webhookId'
+    | '/webhooks/new'
     | '/collections'
+    | '/publishing'
     | '/settings'
     | '/sync'
     | '/users'
+    | '/webhooks'
+    | '/admin/tenants/$tenantSlug'
+    | '/admin/tenants/new'
+    | '/admin/tenants'
     | '/collections/$collectionId'
     | '/collections/$collectionId/entries/create'
     | '/collections/$collectionId/entries'
@@ -335,10 +419,17 @@ export interface FileRouteTypes {
     | '/_authenticated/settings/appearance'
     | '/_authenticated/settings/display'
     | '/_authenticated/settings/notifications'
+    | '/_authenticated/webhooks/$webhookId'
+    | '/_authenticated/webhooks/new'
     | '/_authenticated/collections/'
+    | '/_authenticated/publishing/'
     | '/_authenticated/settings/'
     | '/_authenticated/sync/'
     | '/_authenticated/users/'
+    | '/_authenticated/webhooks/'
+    | '/_authenticated/admin/tenants/$tenantSlug'
+    | '/_authenticated/admin/tenants/new'
+    | '/_authenticated/admin/tenants/'
     | '/_authenticated/collections/$collectionId/'
     | '/_authenticated/collections/$collectionId/entries/create'
     | '/_authenticated/collections/$collectionId/entries/'
@@ -444,6 +535,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/webhooks/': {
+      id: '/_authenticated/webhooks/'
+      path: '/webhooks'
+      fullPath: '/webhooks/'
+      preLoaderRoute: typeof AuthenticatedWebhooksIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/users/': {
       id: '/_authenticated/users/'
       path: '/users'
@@ -465,11 +563,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
+    '/_authenticated/publishing/': {
+      id: '/_authenticated/publishing/'
+      path: '/publishing'
+      fullPath: '/publishing/'
+      preLoaderRoute: typeof AuthenticatedPublishingIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/collections/': {
       id: '/_authenticated/collections/'
       path: '/collections'
       fullPath: '/collections/'
       preLoaderRoute: typeof AuthenticatedCollectionsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/webhooks/new': {
+      id: '/_authenticated/webhooks/new'
+      path: '/webhooks/new'
+      fullPath: '/webhooks/new'
+      preLoaderRoute: typeof AuthenticatedWebhooksNewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/webhooks/$webhookId': {
+      id: '/_authenticated/webhooks/$webhookId'
+      path: '/webhooks/$webhookId'
+      fullPath: '/webhooks/$webhookId'
+      preLoaderRoute: typeof AuthenticatedWebhooksWebhookIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/notifications': {
@@ -519,6 +638,27 @@ declare module '@tanstack/react-router' {
       path: '/collections/$collectionId'
       fullPath: '/collections/$collectionId/'
       preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/admin/tenants/': {
+      id: '/_authenticated/admin/tenants/'
+      path: '/admin/tenants'
+      fullPath: '/admin/tenants/'
+      preLoaderRoute: typeof AuthenticatedAdminTenantsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/admin/tenants/new': {
+      id: '/_authenticated/admin/tenants/new'
+      path: '/admin/tenants/new'
+      fullPath: '/admin/tenants/new'
+      preLoaderRoute: typeof AuthenticatedAdminTenantsNewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/admin/tenants/$tenantSlug': {
+      id: '/_authenticated/admin/tenants/$tenantSlug'
+      path: '/admin/tenants/$tenantSlug'
+      fullPath: '/admin/tenants/$tenantSlug'
+      preLoaderRoute: typeof AuthenticatedAdminTenantsTenantSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/collections/$collectionId/entries/': {
@@ -573,9 +713,16 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedCollectionsCreateRoute: typeof AuthenticatedCollectionsCreateRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
+  AuthenticatedWebhooksWebhookIdRoute: typeof AuthenticatedWebhooksWebhookIdRoute
+  AuthenticatedWebhooksNewRoute: typeof AuthenticatedWebhooksNewRoute
   AuthenticatedCollectionsIndexRoute: typeof AuthenticatedCollectionsIndexRoute
+  AuthenticatedPublishingIndexRoute: typeof AuthenticatedPublishingIndexRoute
   AuthenticatedSyncIndexRoute: typeof AuthenticatedSyncIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
+  AuthenticatedWebhooksIndexRoute: typeof AuthenticatedWebhooksIndexRoute
+  AuthenticatedAdminTenantsTenantSlugRoute: typeof AuthenticatedAdminTenantsTenantSlugRoute
+  AuthenticatedAdminTenantsNewRoute: typeof AuthenticatedAdminTenantsNewRoute
+  AuthenticatedAdminTenantsIndexRoute: typeof AuthenticatedAdminTenantsIndexRoute
   AuthenticatedCollectionsCollectionIdIndexRoute: typeof AuthenticatedCollectionsCollectionIdIndexRoute
   AuthenticatedCollectionsCollectionIdEntriesCreateRoute: typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
   AuthenticatedCollectionsCollectionIdEntriesIndexRoute: typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
@@ -587,9 +734,17 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedCollectionsCreateRoute: AuthenticatedCollectionsCreateRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
+  AuthenticatedWebhooksWebhookIdRoute: AuthenticatedWebhooksWebhookIdRoute,
+  AuthenticatedWebhooksNewRoute: AuthenticatedWebhooksNewRoute,
   AuthenticatedCollectionsIndexRoute: AuthenticatedCollectionsIndexRoute,
+  AuthenticatedPublishingIndexRoute: AuthenticatedPublishingIndexRoute,
   AuthenticatedSyncIndexRoute: AuthenticatedSyncIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
+  AuthenticatedWebhooksIndexRoute: AuthenticatedWebhooksIndexRoute,
+  AuthenticatedAdminTenantsTenantSlugRoute:
+    AuthenticatedAdminTenantsTenantSlugRoute,
+  AuthenticatedAdminTenantsNewRoute: AuthenticatedAdminTenantsNewRoute,
+  AuthenticatedAdminTenantsIndexRoute: AuthenticatedAdminTenantsIndexRoute,
   AuthenticatedCollectionsCollectionIdIndexRoute:
     AuthenticatedCollectionsCollectionIdIndexRoute,
   AuthenticatedCollectionsCollectionIdEntriesCreateRoute:

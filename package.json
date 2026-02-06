@@ -18,6 +18,10 @@
     "format": "biome format --write .",
     "format:check": "biome format .",
     "typecheck": "bun run --filter '*' typecheck",
+    "test": "bun test",
+    "test:watch": "bun test --watch",
+    "test:api": "bun run --filter api test",
+    "test:admin": "bun run --filter admin test",
     "clean": "bun run --filter '*' clean && rm -rf node_modules"
   },
   "devDependencies": {

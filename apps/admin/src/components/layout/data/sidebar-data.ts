@@ -1,6 +1,8 @@
 import {
   Bell,
+  Building2,
   Bug,
+  CalendarClock,
   Command,
   Construction,
   Database,
@@ -16,6 +18,7 @@ import {
   UserCog,
   Users,
   UserX,
+  Webhook,
   Wrench,
 } from 'lucide-react'
 import type { SidebarData } from '../types'
@@ -52,6 +55,16 @@ export const sidebarData: SidebarData = {
           url: '/collections',
           icon: Database,
         },
+        {
+          title: 'Publishing',
+          url: '/publishing',
+          icon: CalendarClock,
+        },
+        {
+          title: 'Webhooks',
+          url: '/webhooks',
+          icon: Webhook,
+        },
       ],
     },
     {
@@ -61,6 +74,16 @@ export const sidebarData: SidebarData = {
           title: 'Sync',
           url: '/sync',
           icon: RefreshCw,
+        },
+      ],
+    },
+    {
+      title: 'Administration',
+      items: [
+        {
+          title: 'Tenants',
+          url: '/admin/tenants',
+          icon: Building2,
         },
       ],
     },

@@ -1,4 +1,6 @@
-import axios, { type AxiosError } from 'axios'
+import axios, { type AxiosError, type InternalAxiosRequestConfig } from 'axios'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
+import { prefixTenantPath } from './tenant-path'
 
 /**
  * API response envelope structure from the server
@@ -20,6 +22,7 @@ type ApiResponse<T> =
  * Axios instance configured for EdgeCMS API calls
  * - Base URL: /api (same-origin)
  * - Auth: Automatic via same-origin cookies (better-auth session)
+ * - Tenant routing: Automatically prefixes admin routes with tenant context
  * - Response unwrapping: Automatically extracts data from success envelope
  */
 export const apiClient = axios.create({
@@ -28,6 +31,17 @@ export const apiClient = axios.create({
     'Content-Type': 'application/json',
   },
   withCredentials: true,
+})
+
+/**
+ * Request interceptor to handle tenant-scoped routing
+ * - If an active tenant is set, prefix /admin/* routes with /tenants/:tenantSlug/
+ * - Global admin routes (/admin/tenants/*) and auth routes are not affected
+ */
+apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
+  const url = config.url || ''
+  config.url = prefixTenantPath(url, getCurrentTenantSlug())
+  return config
 })
 
 /**

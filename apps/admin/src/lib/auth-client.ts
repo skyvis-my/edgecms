@@ -1,5 +1,13 @@
 import { createAuthClient } from 'better-auth/react'
 
+function resolveAuthBaseUrl() {
+  const origin = globalThis.location?.origin
+  if (origin && origin !== 'null') {
+    return origin
+  }
+  return 'http://localhost'
+}
+
 /**
  * better-auth React client for the admin SPA.
  *
@@ -15,7 +23,7 @@ import { createAuthClient } from 'better-auth/react'
  * - `authClient.getSession()` for imperative session checks
  */
 export const authClient = createAuthClient({
-  baseURL: '/',
+  baseURL: resolveAuthBaseUrl(),
 })
 
 /**
