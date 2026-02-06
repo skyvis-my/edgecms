@@ -3,7 +3,11 @@ import { Elysia } from 'elysia'
 import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { collectionsController } from '@/collections/collections.controller'
+import { commandsController } from '@/commands/commands.controller'
 import { entriesController } from '@/entries/entries.controller'
+import { publicController } from '@/public/public.controller'
+import { relationsController } from '@/relations/relations.controller'
+import { syncController } from '@/sync/sync.controller'
 
 /**
  * Cloudflare Worker environment bindings.
@@ -44,8 +48,12 @@ const app = new Elysia({ adapter: CloudflareAdapter })
     })
   )
   .use(betterAuthPlugin)
+  .use(publicController)
   .use(collectionsController)
+  .use(commandsController)
   .use(entriesController)
+  .use(relationsController)
+  .use(syncController)
   .get('/api/health', () => ({
     status: 'ok' as const,
     timestamp: new Date().toISOString(),

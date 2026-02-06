@@ -1,4 +1,4 @@
-import { type } from "arktype";
+import { type } from 'arktype'
 
 /**
  * Supported CMS field type identifiers.
@@ -17,20 +17,20 @@ import { type } from "arktype";
  */
 export const fieldType = type(
   "'text' | 'richtext' | 'number' | 'boolean' | 'date' | 'media' | 'relation' | 'json'"
-);
+)
 
-export type FieldType = typeof fieldType.infer;
+export type FieldType = typeof fieldType.infer
 
 /**
  * Array of all supported field type values, useful for iteration and validation.
  */
 export const FIELD_TYPES = [
-  "text",
-  "richtext",
-  "number",
-  "boolean",
-  "date",
-  "media",
-  "relation",
-  "json",
-] as const satisfies readonly FieldType[];
+  'text',
+  'richtext',
+  'number',
+  'boolean',
+  'date',
+  'media',
+  'relation',
+  'json',
+] as const satisfies readonly FieldType[]

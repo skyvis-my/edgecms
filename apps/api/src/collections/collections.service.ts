@@ -1,5 +1,5 @@
 import type { Database } from '@/database/db'
-import { collectionsRepository, type CollectionRow } from './collections.repository'
+import { type CollectionRow, collectionsRepository } from './collections.repository'
 
 /** Result types for service operations. */
 export type ServiceResult<T> =
@@ -80,11 +80,42 @@ export const collectionsService = {
   /** Create a new collection with auto-generated slug and ID. */
   async create(db: Database, input: CreateCollectionInput): Promise<ServiceResult<CollectionRow>> {
     // Generate slug from name
-    let baseSlug = slugify(input.name)
+    const baseSlug = slugify(input.name)
     if (!baseSlug) {
       return {
         success: false,
         error: { code: 'VALIDATION_ERROR', message: 'Name must produce a valid slug' },
+      }
+    }
+
+    // Validate locale configuration
+    const defaultLocale = input.defaultLocale ?? 'en'
+    const supportedLocales = input.supportedLocales ?? ['en']
+
+    if (!defaultLocale || defaultLocale.trim().length === 0) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'defaultLocale must be a non-empty string' },
+      }
+    }
+
+    if (!supportedLocales || supportedLocales.length === 0) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'supportedLocales must be a non-empty array',
+        },
+      }
+    }
+
+    if (!supportedLocales.includes(defaultLocale)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
+        },
       }
     }
 
@@ -105,8 +136,8 @@ export const collectionsService = {
       slug,
       singleton: input.singleton ?? false,
       fields: input.fields,
-      defaultLocale: input.defaultLocale ?? 'en',
-      supportedLocales: input.supportedLocales ?? ['en'],
+      defaultLocale,
+      supportedLocales,
       createdAt: now,
       updatedAt: now,
     })
@@ -118,13 +149,48 @@ export const collectionsService = {
   async update(
     db: Database,
     id: string,
-    input: UpdateCollectionInput,
+    input: UpdateCollectionInput
   ): Promise<ServiceResult<CollectionRow>> {
     const existing = await collectionsRepository.findById(db, id)
     if (!existing) {
       return {
         success: false,
         error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+
+    // Validate locale configuration if being updated
+    const defaultLocale = input.defaultLocale ?? existing.defaultLocale
+    const supportedLocales = input.supportedLocales ?? existing.supportedLocales
+
+    if (input.defaultLocale !== undefined) {
+      if (!input.defaultLocale || input.defaultLocale.trim().length === 0) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'defaultLocale must be a non-empty string' },
+        }
+      }
+    }
+
+    if (input.supportedLocales !== undefined) {
+      if (!input.supportedLocales || input.supportedLocales.length === 0) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'supportedLocales must be a non-empty array',
+          },
+        }
+      }
+    }
+
+    if (!supportedLocales.includes(defaultLocale)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
+        },
       }
     }
 

@@ -1,7 +1,7 @@
-import { Elysia, t } from 'elysia'
 import { env } from 'cloudflare:workers'
-import { createDb } from '@/database/db'
+import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { createDb } from '@/database/db'
 import type { Env } from '@/main'
 import { collectionsService } from './collections.service'
 
@@ -10,6 +10,10 @@ import { collectionsService } from './collections.service'
  *
  * All routes are protected with `{ auth: true }` and return responses
  * in the standard API envelope format.
+ *
+ * Note: These endpoints provide direct CRUD access for internal use and reads.
+ * For admin mutations with versioning and audit logging, prefer using the
+ * command endpoint at POST /api/admin/commands.
  *
  * Registered under `/api/admin/collections` in the main app.
  */
@@ -29,7 +33,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true },
+    { auth: true }
   )
 
   /**
@@ -45,7 +49,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true },
+    { auth: true }
   )
 
   /**
@@ -75,12 +79,12 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
             required: t.Boolean(),
             localizable: t.Boolean(),
             options: t.Optional(t.Record(t.String(), t.Unknown())),
-          }),
+          })
         ),
         defaultLocale: t.Optional(t.String()),
         supportedLocales: t.Optional(t.Array(t.String())),
       }),
-    },
+    }
   )
 
   /**
@@ -110,13 +114,13 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
               required: t.Boolean(),
               localizable: t.Boolean(),
               options: t.Optional(t.Record(t.String(), t.Unknown())),
-            }),
-          ),
+            })
+          )
         ),
         defaultLocale: t.Optional(t.String()),
         supportedLocales: t.Optional(t.Array(t.String())),
       }),
-    },
+    }
   )
 
   /**
@@ -133,5 +137,5 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true },
+    { auth: true }
   )

@@ -1,0 +1,142 @@
+import { env } from 'cloudflare:workers'
+import { Elysia, t } from 'elysia'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { createDb } from '@/database/db'
+import type { Env } from '@/main'
+import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import { type CommandContext, executeCommand } from './engine'
+
+/**
+ * ElysiaJS controller for the command engine.
+ *
+ * All CMS mutations go through this single endpoint, which validates
+ * the command envelope and delegates execution to the command engine.
+ *
+ * Registered under `/api/admin/commands` in the main app.
+ */
+export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
+  .use(betterAuthPlugin)
+
+  /**
+   * POST / — Execute a command through the command engine.
+   *
+   * This is the main entry point for all CMS mutations. Admin mutations
+   * should prefer this endpoint over direct CRUD operations to ensure
+   * proper versioning, audit logging, and command replay.
+   *
+   * Security: The authenticated user's ID overrides the actor.userId from
+   * the request body to prevent impersonation.
+   *
+   * Error handling maps engine failures to HTTP status codes:
+   * - VERSION_CONFLICT → 409
+   * - NOT_FOUND → 404
+   * - VALIDATION_ERROR, INVALID_COMMAND_TYPE → 400
+   * - UNAUTHORIZED → 403
+   * - Other errors → 500
+   */
+  .post(
+    '/',
+    async ({ body, user, set }) => {
+      const workerEnv = env as unknown as Env
+      const db = createDb(workerEnv.DB)
+
+      // Build command envelope — override actor.userId with authenticated user for security
+      const envelope: CommandEnvelope = {
+        type: body.type as CommandEnvelope['type'],
+        payload: body.payload,
+        actor: {
+          userId: user.id,
+          source: body.actor.source as 'admin' | 'ai' | 'sync',
+        },
+        optimisticVersion: body.optimisticVersion,
+        transactionId: body.transactionId,
+        dryRun: body.dryRun,
+        timestamp: body.timestamp,
+      }
+
+      // Construct command context with KV namespace for cache invalidation
+      const ctx: CommandContext = {
+        db,
+        actor: envelope.actor,
+        kv: workerEnv.CACHE,
+      }
+
+      // Execute command through engine
+      const result: CommandResult = await executeCommand(ctx, envelope)
+
+      // Map result status to HTTP status code
+      if (result.status === 'success') {
+        // Special case: createEntry returns 201 Created
+        if (result.type === 'createEntry') {
+          set.status = 201
+        } else {
+          set.status = 200
+        }
+        return { success: true as const, data: result }
+      }
+
+      if (result.status === 'dry_run') {
+        set.status = 200
+        return { success: true as const, data: result }
+      }
+
+      // Error handling — map error codes to HTTP status
+      if (result.error) {
+        switch (result.error.code) {
+          case 'VERSION_CONFLICT':
+            set.status = 409
+            break
+          case 'NOT_FOUND':
+            set.status = 404
+            break
+          case 'VALIDATION_ERROR':
+          case 'INVALID_COMMAND_TYPE':
+          case 'UNKNOWN_COMMAND':
+            set.status = 400
+            break
+          case 'UNAUTHORIZED':
+            set.status = 403
+            break
+          default:
+            set.status = 500
+        }
+        return { success: false as const, error: result.error }
+      }
+
+      // Fallback error for unexpected states
+      set.status = 500
+      return {
+        success: false as const,
+        error: {
+          code: 'INTERNAL_ERROR',
+          message: 'Command execution failed with unknown error',
+        },
+      }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        type: t.Union([
+          t.Literal('createEntry'),
+          t.Literal('updateEntry'),
+          t.Literal('deleteEntry'),
+          t.Literal('bulkUpdate'),
+          t.Literal('updateSingleton'),
+          t.Literal('linkRelation'),
+          t.Literal('unlinkRelation'),
+          t.Literal('publishNow'),
+          t.Literal('unpublishNow'),
+          t.Literal('transaction'),
+        ]),
+        payload: t.Record(t.String(), t.Unknown()),
+        actor: t.Object({
+          userId: t.String({ minLength: 1 }),
+          source: t.Union([t.Literal('admin'), t.Literal('ai'), t.Literal('sync')]),
+        }),
+        optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
+        transactionId: t.Optional(t.String({ minLength: 1 })),
+        dryRun: t.Optional(t.Boolean()),
+        timestamp: t.String(),
+      }),
+    }
+  )

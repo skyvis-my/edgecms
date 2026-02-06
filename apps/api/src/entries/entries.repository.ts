@@ -1,6 +1,6 @@
-import { eq, and, sql, desc } from 'drizzle-orm'
-import { entries, entryVersions } from '@/database/schema'
+import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { entries, entryVersions } from '@/database/schema'
 
 /** Row type inferred from the entries table. */
 export type EntryRow = typeof entries.$inferSelect
@@ -33,7 +33,7 @@ export const entriesRepository = {
   /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,
-    filters: EntryFilters = {},
+    filters: EntryFilters = {}
   ): Promise<{ rows: EntryRow[]; total: number }> {
     const { collectionId, status, page = 1, perPage = 20 } = filters
     const conditions = []
@@ -49,10 +49,7 @@ export const entriesRepository = {
     const offset = (page - 1) * perPage
 
     // Get total count
-    const countResult = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(entries)
-      .where(where)
+    const countResult = await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
     const total = countResult[0]?.count ?? 0
 
     // Get paginated rows
@@ -77,7 +74,7 @@ export const entriesRepository = {
   async findByCollectionAndSlug(
     db: Database,
     collectionId: string,
-    slug: string,
+    slug: string
   ): Promise<EntryRow | undefined> {
     const rows = await db
       .select()
@@ -97,22 +94,15 @@ export const entriesRepository = {
   async update(
     db: Database,
     id: string,
-    data: Partial<Omit<EntryInsert, 'id'>>,
+    data: Partial<Omit<EntryInsert, 'id'>>
   ): Promise<EntryRow | undefined> {
-    const rows = await db
-      .update(entries)
-      .set(data)
-      .where(eq(entries.id, id))
-      .returning()
+    const rows = await db.update(entries).set(data).where(eq(entries.id, id)).returning()
     return rows[0]
   },
 
   /** Delete an entry by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string): Promise<boolean> {
-    const rows = await db
-      .delete(entries)
-      .where(eq(entries.id, id))
-      .returning({ id: entries.id })
+    const rows = await db.delete(entries).where(eq(entries.id, id)).returning({ id: entries.id })
     return rows.length > 0
   },
 

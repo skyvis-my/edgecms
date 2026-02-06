@@ -215,7 +215,60 @@ When the coordination decision determines a follow-up is needed:
 
 ---
 
-## 4. Content Guidelines
+## 4. Parallel Batch Dispatch
+
+### 4.1 Dependency Graph Analysis
+
+Before dispatching, the Manager builds a dependency graph for the current phase:
+
+1. Parse all tasks in the target phase from the Implementation Plan.
+2. Identify dependencies (both intra-phase and cross-phase).
+3. Cross-phase dependencies are satisfied by definition (prior phase completed).
+4. Group intra-phase tasks into parallel batches:
+   - **Batch 1:** Tasks with no intra-phase dependencies (all ready immediately).
+   - **Batch 2:** Tasks whose dependencies are all in Batch 1.
+   - **Batch N:** Tasks whose dependencies are all in prior batches.
+5. Present the batch plan before dispatching:
+   ```
+   Phase N batch plan:
+   Batch 1: Task N.A, Task N.B (no deps)
+   Batch 2: Task N.C (deps: N.A), Task N.D (deps: N.A)
+   Batch 3: Task N.E (deps: N.C, N.D)
+   ```
+
+### 4.2 Batch Dispatch Procedure
+
+For each batch:
+
+1. **Prepare all prompts first.** Run §3.1–§3.3 for every task in the batch before dispatching any. This ensures consistent context analysis across the batch.
+2. **Dispatch all tasks simultaneously.** Issue multiple `Task` tool calls in a single message:
+   ```
+   Task(subagent_type="general-purpose", model=sonnet, description="Task N.A title", prompt=<prompt_A>)
+   Task(subagent_type="general-purpose", model=sonnet, description="Task N.B title", prompt=<prompt_B>)
+   ```
+   Claude Code executes these in parallel, returning results as they complete.
+3. **Mark all batch tasks as `in_progress`** via `TaskUpdate` before or alongside dispatch.
+4. **Collect all results.** Wait for all subagents in the batch to return before proceeding.
+5. **Process results sequentially.** For each result:
+   - Write Memory Log (per coordination skill §3.2)
+   - Make Coordination Decision (per coordination skill §3.3)
+   - Mark task completed or schedule follow-up
+6. **Proceed to next batch** once all tasks in the current batch are resolved (completed or followed-up).
+
+### 4.3 Batch Size Limits
+
+- **Maximum parallel tasks per batch:** 5. If a batch has more than 5 independent tasks, split into sub-batches of 5.
+- **Rationale:** Claude Code can handle multiple simultaneous `Task` calls, but too many saturate the context with pending results.
+
+### 4.4 Cross-Batch Follow-Ups
+
+If a task in Batch N fails and needs a follow-up:
+- The follow-up dispatch does NOT block the next batch (unless other tasks depend on the failed task).
+- Track follow-ups separately and resolve them before any task that depends on them.
+
+---
+
+## 5. Content Guidelines
 
 ### 4.1 Prompt Quality
 - **Self-contained:** Subagent should never need to ask "where do I find X?"

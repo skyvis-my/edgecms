@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm'
-import { collections } from '@/database/schema'
 import type { Database } from '@/database/db'
+import { collections } from '@/database/schema'
 
 /** Row type inferred from the collections table. */
 export type CollectionRow = typeof collections.$inferSelect
@@ -43,13 +43,9 @@ export const collectionsRepository = {
   async update(
     db: Database,
     id: string,
-    data: Partial<Omit<CollectionInsert, 'id'>>,
+    data: Partial<Omit<CollectionInsert, 'id'>>
   ): Promise<CollectionRow | undefined> {
-    const rows = await db
-      .update(collections)
-      .set(data)
-      .where(eq(collections.id, id))
-      .returning()
+    const rows = await db.update(collections).set(data).where(eq(collections.id, id)).returning()
     return rows[0]
   },
 

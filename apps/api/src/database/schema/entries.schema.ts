@@ -30,7 +30,7 @@ export const entries = sqliteTable(
     uniqueIndex('entries_collection_slug_unique').on(table.collectionId, table.slug),
     index('entries_collectionId_idx').on(table.collectionId),
     index('entries_status_idx').on(table.status),
-  ],
+  ]
 )
 
 /**
@@ -57,5 +57,5 @@ export const entryVersions = sqliteTable(
   (table) => [
     uniqueIndex('entry_versions_entry_version_unique').on(table.entryId, table.version),
     index('entry_versions_entryId_idx').on(table.entryId),
-  ],
+  ]
 )

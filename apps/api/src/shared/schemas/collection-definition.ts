@@ -1,6 +1,6 @@
-import { type } from "arktype";
-import { id, slug, timestamp } from "./common";
-import { fieldType } from "./field-types";
+import { type } from 'arktype'
+import { id, slug, timestamp } from './common'
+import { fieldType } from './field-types'
 
 /**
  * Collection and field definition schemas for EdgeCMS.
@@ -21,14 +21,14 @@ import { fieldType } from "./field-types";
  *   allowed formats for media, target collection for relations)
  */
 export const fieldDefinition = type({
-  name: "string",
+  name: 'string',
   type: fieldType,
-  required: "boolean",
-  localizable: "boolean",
-  "options?": "Record<string, unknown>",
-});
+  required: 'boolean',
+  localizable: 'boolean',
+  'options?': 'Record<string, unknown>',
+})
 
-export type FieldDefinition = typeof fieldDefinition.infer;
+export type FieldDefinition = typeof fieldDefinition.infer
 
 /**
  * A collection definition — the top-level content type configuration.
@@ -40,14 +40,14 @@ export type FieldDefinition = typeof fieldDefinition.infer;
  */
 export const collectionDefinition = type({
   id,
-  name: "string",
+  name: 'string',
   slug,
-  singleton: "boolean",
+  singleton: 'boolean',
   fields: fieldDefinition.array(),
-  defaultLocale: "string",
-  supportedLocales: "string[]",
+  defaultLocale: 'string',
+  supportedLocales: 'string[]',
   createdAt: timestamp,
   updatedAt: timestamp,
-});
+})
 
-export type CollectionDefinition = typeof collectionDefinition.infer;
+export type CollectionDefinition = typeof collectionDefinition.infer

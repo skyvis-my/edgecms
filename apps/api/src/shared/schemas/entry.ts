@@ -1,5 +1,5 @@
-import { type } from "arktype";
-import { id, slug, timestamp } from "./common";
+import { type } from 'arktype'
+import { id, slug, timestamp } from './common'
 
 /**
  * Content entry schemas for EdgeCMS.
@@ -18,11 +18,9 @@ import { id, slug, timestamp } from "./common";
  * - published: live and publicly accessible via the delivery API
  * - archived:  removed from public view but retained for history
  */
-export const entryStatus = type(
-  "'draft' | 'scheduled' | 'published' | 'archived'"
-);
+export const entryStatus = type("'draft' | 'scheduled' | 'published' | 'archived'")
 
-export type EntryStatus = typeof entryStatus.infer;
+export type EntryStatus = typeof entryStatus.infer
 
 /**
  * A content entry within a collection.
@@ -38,10 +36,10 @@ export const entry = type({
   collectionId: id,
   slug,
   status: entryStatus,
-  data: "Record<string, unknown>",
-  version: "number.integer >= 1",
+  data: 'Record<string, unknown>',
+  version: 'number.integer >= 1',
   createdAt: timestamp,
   updatedAt: timestamp,
-});
+})
 
-export type Entry = typeof entry.infer;
+export type Entry = typeof entry.infer

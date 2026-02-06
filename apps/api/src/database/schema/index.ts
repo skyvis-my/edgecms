@@ -5,5 +5,9 @@
  * module (via drizzle.config.ts) to generate SQL migrations.
  */
 export * from './auth.schema'
+export * from './cache.schema'
 export * from './collections.schema'
+export * from './commands.schema'
 export * from './entries.schema'
+export * from './relations.schema'
+export * from './sync.schema'

@@ -108,4 +108,68 @@ Routes requiring auth use the `{ auth: true }` macro which resolves `user` and `
 
 ## APM System
 
-This project uses APM 2.0 for task orchestration. Commands: `/apm-plan`, `/apm-run`, `/apm-review`. Coordination artifacts live in `.apm/` (Implementation Plan, Specifications, Memory logs).
+This project uses APM 3.0 for task orchestration with phase-scoped context and parallel batch dispatch.
+
+**Commands:** `/apm-plan`, `/apm-run`, `/apm-review`
+
+**Automated execution:**
+```bash
+./scripts/apm-orchestrate.sh    # Runs all phases unattended (fresh session per phase)
+```
+
+**How it works:**
+- `apm-orchestrate.sh` loops through phases, launching a fresh `claude -p` session per phase
+- Each session only loads the current phase's tasks (clean context)
+- Independent tasks within a phase are dispatched to subagents in parallel batches
+- `.apm/phase-status.json` tracks progress across sessions
+- A `Stop` hook prevents the Manager from exiting mid-phase
+- A `PreCompact` hook focuses auto-compaction on current phase context
+
+**Coordination artifacts:** `.apm/Implementation_Plan.md`, `.apm/Specifications.md`, `.apm/Memory/Memory_Root.md`, `.apm/phase-status.json`
+
+**Skills:** `.claude/skills/` (context-gathering, coordination, delegate-debug, delegate-research, task-dispatch, work-breakdown)
+
+APM_STANDARDS {
+
+## Testing
+
+- **Framework:** Vitest for all unit and integration tests
+- **File pattern:** Colocated test files using `*.test.ts` (backend) and `*.test.tsx` (frontend components)
+- **Backend tests:** Place `{feature}.service.test.ts` and `{feature}.repository.test.ts` alongside source files in the feature directory
+- **Frontend tests:** Place `{component}.test.tsx` alongside source files in the feature/component directory
+- **Coverage:** All new code must have tests. Backfill tests for existing Phase 1-7 code
+- **Test naming:** Use descriptive `describe`/`it` blocks: `describe('CollectionService')` → `it('creates a collection with valid fields')`
+- **Mocking:** Use Vitest's built-in mocking for D1, KV, and R2 bindings. Use `miniflare` for integration tests requiring Workers runtime
+
+## AI Prompt Organization
+
+- AI system prompts and tool definitions stored as separate files in `apps/api/src/ai/prompts/`
+- Tool definitions use ArkType schemas (not Zod) for unified schema consistency across UI, API, and AI
+- Prompt files named by purpose: `system.ts`, `tools/{command-type}.ts`
+
+## Multi-Tenant Routing
+
+| Route Pattern | Scope | Purpose |
+|---|---|---|
+| `/api/admin/...` | Global super-admin | Tenant CRUD, global user management |
+| `/api/tenants/:tenantSlug/admin/...` | Tenant-scoped admin | Collections, entries, commands, sync within tenant |
+| `/api/tenants/:tenantSlug/public/...` | Tenant-scoped public | Cached public read API per tenant |
+| `/api/auth/...` | Global | Authentication (shared across tenants) |
+
+## Webhook Event Naming
+
+- Dot-notation format: `{entity}.{action}` (e.g., `entry.created`, `entry.updated`, `entry.deleted`)
+- Lifecycle events: `entry.published`, `entry.unpublished`, `entry.scheduled`
+- Relation events: `relation.linked`, `relation.unlinked`
+- Schema events: `collection.created`, `collection.updated`, `collection.deleted`
+- Bulk events: `entry.bulk_updated`
+
+## Cloudflare Bindings (Phase 2 additions)
+
+- `WEBHOOK_QUEUE` — Cloudflare Queue for webhook delivery
+- `CF_API_TOKEN` — Secret for Cloudflare API (runtime D1/KV/R2 provisioning)
+- `AI_GATEWAY_URL` — Cloudflare AI Gateway endpoint
+- `QWEN_API_KEY` — Qwen (DashScope) API key
+- `GEMINI_API_KEY` — Google Gemini API key (fallback)
+
+} //APM_STANDARDS

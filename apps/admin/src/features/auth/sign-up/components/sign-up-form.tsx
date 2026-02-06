@@ -21,9 +21,7 @@ import { cn } from '@/lib/utils'
 
 const formSchema = z
   .object({
-    name: z
-      .string()
-      .min(1, 'Please enter your name'),
+    name: z.string().min(1, 'Please enter your name'),
     email: z.email({
       error: (iss) => (iss.input === '' ? 'Please enter your email' : undefined),
     }),

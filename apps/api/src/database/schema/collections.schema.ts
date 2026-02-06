@@ -35,7 +35,5 @@ export const collections = sqliteTable(
     /** ISO 8601 timestamp. */
     updatedAt: text('updatedAt').notNull(),
   },
-  (table) => [
-    uniqueIndex('collections_slug_unique').on(table.slug),
-  ],
+  (table) => [uniqueIndex('collections_slug_unique').on(table.slug)]
 )

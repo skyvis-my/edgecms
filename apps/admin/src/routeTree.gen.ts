@@ -22,12 +22,19 @@ import { Route as authOtpRouteImport } from './routes/(auth)/otp'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
 import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
+import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
+import { Route as AuthenticatedCollectionsIndexRouteImport } from './routes/_authenticated/collections/index'
 import { Route as AuthenticatedSettingsNotificationsRouteImport } from './routes/_authenticated/settings/notifications'
 import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_authenticated/settings/display'
 import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
 import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
+import { Route as AuthenticatedCollectionsCreateRouteImport } from './routes/_authenticated/collections/create'
+import { Route as AuthenticatedCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/index'
+import { Route as AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/index'
+import { Route as AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/collections/$collectionId/entries/create'
+import { Route as AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/$entryId/index'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
@@ -94,11 +101,22 @@ const AuthenticatedUsersIndexRoute = AuthenticatedUsersIndexRouteImport.update({
   path: '/users/',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSyncIndexRoute = AuthenticatedSyncIndexRouteImport.update({
+  id: '/sync/',
+  path: '/sync/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedSettingsIndexRoute =
   AuthenticatedSettingsIndexRouteImport.update({
     id: '/',
     path: '/',
     getParentRoute: () => AuthenticatedSettingsRouteRoute,
+  } as any)
+const AuthenticatedCollectionsIndexRoute =
+  AuthenticatedCollectionsIndexRouteImport.update({
+    id: '/collections/',
+    path: '/collections/',
+    getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedSettingsNotificationsRoute =
   AuthenticatedSettingsNotificationsRouteImport.update({
@@ -130,6 +148,36 @@ const AuthenticatedErrorsErrorRoute =
     path: '/errors/$error',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedCollectionsCreateRoute =
+  AuthenticatedCollectionsCreateRouteImport.update({
+    id: '/collections/create',
+    path: '/collections/create',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCollectionsCollectionIdIndexRoute =
+  AuthenticatedCollectionsCollectionIdIndexRouteImport.update({
+    id: '/collections/$collectionId/',
+    path: '/collections/$collectionId/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCollectionsCollectionIdEntriesIndexRoute =
+  AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport.update({
+    id: '/collections/$collectionId/entries/',
+    path: '/collections/$collectionId/entries/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCollectionsCollectionIdEntriesCreateRoute =
+  AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport.update({
+    id: '/collections/$collectionId/entries/create',
+    path: '/collections/$collectionId/entries/create',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute =
+  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport.update({
+    id: '/collections/$collectionId/entries/$entryId/',
+    path: '/collections/$collectionId/entries/$entryId/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
@@ -143,13 +191,20 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
+  '/collections/create': typeof AuthenticatedCollectionsCreateRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/collections/': typeof AuthenticatedCollectionsIndexRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
+  '/sync/': typeof AuthenticatedSyncIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
+  '/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
+  '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
+  '/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
+  '/collections/$collectionId/entries/$entryId/': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/forgot-password': typeof authForgotPasswordRoute
@@ -162,13 +217,20 @@ export interface FileRoutesByTo {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/': typeof AuthenticatedIndexRoute
+  '/collections/create': typeof AuthenticatedCollectionsCreateRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/collections': typeof AuthenticatedCollectionsIndexRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
+  '/sync': typeof AuthenticatedSyncIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
+  '/collections/$collectionId': typeof AuthenticatedCollectionsCollectionIdIndexRoute
+  '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
+  '/collections/$collectionId/entries': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
+  '/collections/$collectionId/entries/$entryId': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -184,13 +246,20 @@ export interface FileRoutesById {
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/_authenticated/collections/create': typeof AuthenticatedCollectionsCreateRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/_authenticated/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/_authenticated/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/_authenticated/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/_authenticated/collections/': typeof AuthenticatedCollectionsIndexRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
+  '/_authenticated/sync/': typeof AuthenticatedSyncIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
+  '/_authenticated/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
+  '/_authenticated/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
+  '/_authenticated/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
+  '/_authenticated/collections/$collectionId/entries/$entryId/': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -206,13 +275,20 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
+    | '/collections/create'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/collections/'
     | '/settings/'
+    | '/sync/'
     | '/users/'
+    | '/collections/$collectionId/'
+    | '/collections/$collectionId/entries/create'
+    | '/collections/$collectionId/entries/'
+    | '/collections/$collectionId/entries/$entryId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/forgot-password'
@@ -225,13 +301,20 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/'
+    | '/collections/create'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/collections'
     | '/settings'
+    | '/sync'
     | '/users'
+    | '/collections/$collectionId'
+    | '/collections/$collectionId/entries/create'
+    | '/collections/$collectionId/entries'
+    | '/collections/$collectionId/entries/$entryId'
   id:
     | '__root__'
     | '/_authenticated'
@@ -246,13 +329,20 @@ export interface FileRouteTypes {
     | '/(errors)/500'
     | '/(errors)/503'
     | '/_authenticated/'
+    | '/_authenticated/collections/create'
     | '/_authenticated/errors/$error'
     | '/_authenticated/settings/account'
     | '/_authenticated/settings/appearance'
     | '/_authenticated/settings/display'
     | '/_authenticated/settings/notifications'
+    | '/_authenticated/collections/'
     | '/_authenticated/settings/'
+    | '/_authenticated/sync/'
     | '/_authenticated/users/'
+    | '/_authenticated/collections/$collectionId/'
+    | '/_authenticated/collections/$collectionId/entries/create'
+    | '/_authenticated/collections/$collectionId/entries/'
+    | '/_authenticated/collections/$collectionId/entries/$entryId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -361,12 +451,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedUsersIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/sync/': {
+      id: '/_authenticated/sync/'
+      path: '/sync'
+      fullPath: '/sync/'
+      preLoaderRoute: typeof AuthenticatedSyncIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/settings/': {
       id: '/_authenticated/settings/'
       path: '/'
       fullPath: '/settings/'
       preLoaderRoute: typeof AuthenticatedSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
+    }
+    '/_authenticated/collections/': {
+      id: '/_authenticated/collections/'
+      path: '/collections'
+      fullPath: '/collections/'
+      preLoaderRoute: typeof AuthenticatedCollectionsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/notifications': {
       id: '/_authenticated/settings/notifications'
@@ -403,6 +507,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/collections/create': {
+      id: '/_authenticated/collections/create'
+      path: '/collections/create'
+      fullPath: '/collections/create'
+      preLoaderRoute: typeof AuthenticatedCollectionsCreateRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/collections/$collectionId/': {
+      id: '/_authenticated/collections/$collectionId/'
+      path: '/collections/$collectionId'
+      fullPath: '/collections/$collectionId/'
+      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/collections/$collectionId/entries/': {
+      id: '/_authenticated/collections/$collectionId/entries/'
+      path: '/collections/$collectionId/entries'
+      fullPath: '/collections/$collectionId/entries/'
+      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/collections/$collectionId/entries/create': {
+      id: '/_authenticated/collections/$collectionId/entries/create'
+      path: '/collections/$collectionId/entries/create'
+      fullPath: '/collections/$collectionId/entries/create'
+      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/collections/$collectionId/entries/$entryId/': {
+      id: '/_authenticated/collections/$collectionId/entries/$entryId/'
+      path: '/collections/$collectionId/entries/$entryId'
+      fullPath: '/collections/$collectionId/entries/$entryId/'
+      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
   }
 }
 
@@ -432,15 +571,33 @@ const AuthenticatedSettingsRouteRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSettingsRouteRoute: typeof AuthenticatedSettingsRouteRouteWithChildren
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
+  AuthenticatedCollectionsCreateRoute: typeof AuthenticatedCollectionsCreateRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
+  AuthenticatedCollectionsIndexRoute: typeof AuthenticatedCollectionsIndexRoute
+  AuthenticatedSyncIndexRoute: typeof AuthenticatedSyncIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
+  AuthenticatedCollectionsCollectionIdIndexRoute: typeof AuthenticatedCollectionsCollectionIdIndexRoute
+  AuthenticatedCollectionsCollectionIdEntriesCreateRoute: typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
+  AuthenticatedCollectionsCollectionIdEntriesIndexRoute: typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
+  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute: typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSettingsRouteRoute: AuthenticatedSettingsRouteRouteWithChildren,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedCollectionsCreateRoute: AuthenticatedCollectionsCreateRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
+  AuthenticatedCollectionsIndexRoute: AuthenticatedCollectionsIndexRoute,
+  AuthenticatedSyncIndexRoute: AuthenticatedSyncIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
+  AuthenticatedCollectionsCollectionIdIndexRoute:
+    AuthenticatedCollectionsCollectionIdIndexRoute,
+  AuthenticatedCollectionsCollectionIdEntriesCreateRoute:
+    AuthenticatedCollectionsCollectionIdEntriesCreateRoute,
+  AuthenticatedCollectionsCollectionIdEntriesIndexRoute:
+    AuthenticatedCollectionsCollectionIdEntriesIndexRoute,
+  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute:
+    AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =

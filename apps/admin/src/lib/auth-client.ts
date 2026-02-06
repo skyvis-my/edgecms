@@ -21,10 +21,4 @@ export const authClient = createAuthClient({
 /**
  * Convenience re-exports for common auth operations.
  */
-export const {
-  signIn,
-  signUp,
-  signOut,
-  useSession,
-  getSession,
-} = authClient
+export const { signIn, signUp, signOut, useSession, getSession } = authClient

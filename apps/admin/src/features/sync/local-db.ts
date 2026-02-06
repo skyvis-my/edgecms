@@ -1,0 +1,139 @@
+import Dexie, { type Table } from 'dexie'
+
+/**
+ * Field definition structure matching the API collections schema
+ */
+export interface FieldDefinition {
+  name: string
+  type: string
+  required: boolean
+  localizable: boolean
+  options?: Record<string, unknown>
+}
+
+/**
+ * Local collection structure mirroring the server schema
+ */
+export interface LocalCollection {
+  id: string
+  name: string
+  slug: string
+  singleton: boolean
+  fields: FieldDefinition[]
+  defaultLocale: string
+  supportedLocales: string[]
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * Local entry structure mirroring the server schema
+ */
+export interface LocalEntry {
+  id: string
+  collectionId: string
+  slug: string
+  status: string
+  data: Record<string, unknown>
+  version: number
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * Local relation structure mirroring the server schema
+ */
+export interface LocalRelation {
+  id: string
+  sourceEntryId: string
+  targetEntryId: string
+  sourceCollectionId: string
+  targetCollectionId: string
+  relationType: string
+  fieldName: string
+  sortOrder: number
+  createdAt: string
+  updatedAt: string
+}
+
+/**
+ * Command queue item for offline command storage and sync
+ */
+export interface CommandQueueItem {
+  id?: number // Auto-incremented by Dexie
+  envelope: Record<string, unknown> // Command envelope
+  status: 'pending' | 'syncing' | 'synced' | 'conflicted'
+  createdAt: string
+  syncedAt?: string
+  error?: string
+  serverState?: Record<string, unknown> // For conflict resolution
+}
+
+/**
+ * Sync state tracking for collections and global sync cursor
+ */
+export interface SyncState {
+  id: string // 'global' or collection-specific key
+  cursor: number
+  lastSyncAt: string
+  status: 'idle' | 'syncing' | 'error'
+  errorMessage?: string
+}
+
+/**
+ * EdgeCMS IndexedDB database for offline-first data storage
+ *
+ * Stores collections, entries, relations, command queue, and sync state.
+ * Enables offline editing with eventual consistency sync.
+ */
+class EdgeCMSDatabase extends Dexie {
+  collections!: Table<LocalCollection, string>
+  entries!: Table<LocalEntry, string>
+  relations!: Table<LocalRelation, string>
+  commandQueue!: Table<CommandQueueItem, number>
+  syncState!: Table<SyncState, string>
+
+  constructor() {
+    super('edgecms')
+
+    // Version 1 schema with indexes for efficient querying
+    this.version(1).stores({
+      collections: 'id, slug',
+      entries: 'id, collectionId, slug, status, [collectionId+status]',
+      relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+      commandQueue: '++id, status, createdAt',
+      syncState: 'id',
+    })
+  }
+}
+
+// Singleton database instance
+const db = new EdgeCMSDatabase()
+
+/**
+ * Initialize the database with default sync state if needed
+ */
+async function initializeDatabase(): Promise<void> {
+  // Check if global sync state exists
+  const globalState = await db.syncState.get('global')
+
+  if (!globalState) {
+    // Create initial sync state
+    await db.syncState.put({
+      id: 'global',
+      cursor: 0,
+      lastSyncAt: '',
+      status: 'idle',
+    })
+  }
+}
+
+// Initialize database on module load
+initializeDatabase().catch((err) => {
+  console.error('Failed to initialize EdgeCMS database:', err)
+})
+
+// Export the singleton instance and types
+export { db }
+export type { EdgeCMSDatabase }
+export default db

@@ -35,7 +35,7 @@ export function createAuth(
   options?: {
     secret?: string
     baseURL?: string
-  },
+  }
 ) {
   const db = drizzle(d1, { schema })
 

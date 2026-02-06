@@ -1,8 +1,9 @@
-import { Elysia, t } from 'elysia'
 import { env } from 'cloudflare:workers'
-import { createDb } from '@/database/db'
+import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { createDb } from '@/database/db'
 import type { Env } from '@/main'
+import { relationsResolver } from '@/relations/relations.resolver'
 import { entriesService } from './entries.service'
 
 /**
@@ -11,6 +12,10 @@ import { entriesService } from './entries.service'
  * All routes are protected with `{ auth: true }` and return responses
  * in the standard API envelope format.
  *
+ * Note: These endpoints provide direct CRUD access for internal use and reads.
+ * For admin mutations with versioning and audit logging, prefer using the
+ * command endpoint at POST /api/admin/commands.
+ *
  * Registered under `/api/admin/entries` in the main app.
  */
 export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
@@ -18,7 +23,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
 
   /**
    * GET / — List entries with optional filtering.
-   * Query params: collectionId, status, page, perPage
+   * Query params: collectionId, status, page, perPage, populate, depth, locale
    */
   .get(
     '/',
@@ -29,14 +34,31 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         status: query.status,
         page: query.page ? Number(query.page) : undefined,
         perPage: query.perPage ? Number(query.perPage) : undefined,
+        locale: query.locale,
       }
-      const result = await entriesService.findAll(db, filters)
+      const result = await entriesService.findAllWithLocale(db, filters)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
+
+      // Handle populate if requested
+      let entries = result.data.entries
+      if (query.populate) {
+        const fieldNames = query.populate.split(',').map((f) => f.trim())
+        const depth = query.depth ? Number(query.depth) : 1
+        const maxDepth = Math.min(Math.max(depth, 1), 3) // Clamp between 1 and 3
+
+        // Populate each entry in the list
+        entries = await Promise.all(
+          result.data.entries.map(async (entry) => {
+            return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth)
+          })
+        )
+      }
+
       return {
         success: true as const,
-        data: result.data.entries,
+        data: entries,
         meta: {
           pagination: {
             total: result.data.total,
@@ -54,24 +76,46 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         status: t.Optional(t.String()),
         page: t.Optional(t.String()),
         perPage: t.Optional(t.String()),
+        populate: t.Optional(t.String()),
+        depth: t.Optional(t.String()),
+        locale: t.Optional(t.String()),
       }),
-    },
+    }
   )
 
   /**
    * GET /:id — Get an entry by ID.
+   * Optional query params: populate (comma-separated field names), depth (1-3), locale
    */
   .get(
     '/:id',
-    async ({ params }) => {
+    async ({ params, query }) => {
       const db = createDb((env as unknown as Env).DB)
-      const result = await entriesService.findById(db, params.id)
+      const result = await entriesService.findByIdWithLocale(db, params.id, query.locale)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
-      return { success: true as const, data: result.data }
+
+      // Handle populate if requested
+      let entry = result.data
+      if (query.populate) {
+        const fieldNames = query.populate.split(',').map((f) => f.trim())
+        const depth = query.depth ? Number(query.depth) : 1
+        const maxDepth = Math.min(Math.max(depth, 1), 3) // Clamp between 1 and 3
+
+        entry = await relationsResolver.populate(db, entry, fieldNames, 1, maxDepth)
+      }
+
+      return { success: true as const, data: entry }
     },
-    { auth: true },
+    {
+      auth: true,
+      query: t.Object({
+        populate: t.Optional(t.String()),
+        depth: t.Optional(t.String()),
+        locale: t.Optional(t.String()),
+      }),
+    }
   )
 
   /**
@@ -97,7 +141,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         status: t.Optional(t.String()),
         data: t.Record(t.String(), t.Unknown()),
       }),
-    },
+    }
   )
 
   /**
@@ -121,7 +165,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         status: t.Optional(t.String()),
         data: t.Optional(t.Record(t.String(), t.Unknown())),
       }),
-    },
+    }
   )
 
   /**
@@ -138,5 +182,5 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true },
+    { auth: true }
   )

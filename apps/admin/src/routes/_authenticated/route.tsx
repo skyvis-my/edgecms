@@ -1,6 +1,6 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { authClient } from '@/lib/auth-client'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { authClient } from '@/lib/auth-client'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {

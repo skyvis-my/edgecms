@@ -1,7 +1,7 @@
-import { Elysia } from 'elysia'
 import { env } from 'cloudflare:workers'
-import { createAuth } from './auth'
+import { Elysia } from 'elysia'
 import type { Env } from '../main'
+import { createAuth } from './auth'
 
 /**
  * Elysia plugin that integrates better-auth with the CMS Worker.

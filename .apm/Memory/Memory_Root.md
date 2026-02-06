@@ -27,3 +27,116 @@
 - Task_Log_01_06_Shared_ArkType_Schema_Foundation.md - Success
 - Task_Log_01_07_Admin_Build_Pipeline_Worker_Serving.md - Success
 - Task_Log_01_08_Admin_Auth_Client_Integration.md - Success
+
+## Phase 2 – Collections & Entries Summary
+
+**Outcome:** All 4 tasks completed successfully. Core CMS content modeling is fully operational: D1 schemas for collections/entries/entry_versions, full CRUD REST API with auth-protected endpoints, admin Collection Manager with dynamic field editor, and admin Entry Editor with dynamic form rendering based on collection schemas.
+
+**Notes:**
+- Two timestamp strategies coexist: auth tables use integer (unix ms), content tables use text (ISO 8601). Downstream consumers must be aware (Task 2.1).
+- Elysia `betterAuthPlugin` must be `.use()`'d in each controller instance for the `auth` macro — macros are scoped per Elysia instance (Task 2.2).
+- Entry version snapshots created only on update (not initial create) to avoid unique constraint violations (Task 2.2).
+- Controllers use TypeBox (`t`) for request validation; ArkType schemas remain for cross-boundary/shared validation (Task 2.2).
+- Centralized axios API client created at `src/lib/api-client.ts` with response envelope unwrapping — all future features should use this (Task 2.3).
+- First TanStack Query hooks established with query key factory pattern — follow `collectionsKeys`/`entriesKeys` pattern (Task 2.3/2.4).
+- Field renderer registry maps all 8 field types to UI components; `media` and `relation` are placeholders for Phase 3+ (Task 2.4).
+- Dynamic columns in entry list show first 3 fields to avoid overflow (Task 2.4).
+
+**Agents Involved:** Agent_Backend_Foundation, Agent_Frontend_Core
+
+**Task Memory Logs:**
+- Task_Log_02_01_Collections_Entries_D1_Schema.md - Success
+- Task_Log_02_02_Collections_Entries_CRUD_API.md - Success
+- Task_Log_02_03_Collection_Manager_Admin_UI.md - Success
+- Task_Log_02_04_Entry_Editor_Admin_UI.md - Success
+
+## Phase 3 – Relationships Summary
+
+**Outcome:** All 3 tasks completed successfully. Full relationship system operational: relations D1 table with cascade deletes and cardinality constraints, link/unlink/query API endpoints, populate resolver with recursive depth limiting and circular reference prevention, and admin relation picker with searchable combobox integrated into the entry form field renderer.
+
+**Notes:**
+- Relations schema placed in `database/schema/` (not `relations/`) to match Drizzle Kit discovery convention (Task 3.1).
+- Populate resolver uses visited set to prevent infinite loops from circular many-to-many references (Task 3.1).
+- Populate depth clamped 1-3 for safety; accepts comma-separated field names (Task 3.2).
+- Relation fields require `targetCollectionId` and `relationType` in `field.options` — error shown if missing (Task 3.3).
+- For new entries (no entryId), relations tracked locally — links created after entry save is a deferred enhancement (Task 3.3).
+
+**Agents Involved:** Agent_Backend_Features, Agent_Frontend_Advanced
+
+**Task Memory Logs:**
+- Task_Log_03_01_Relations_D1_Schema_Service.md - Success
+- Task_Log_03_02_Relations_API_Endpoints.md - Success
+- Task_Log_03_03_Relationship_Admin_UI.md - Success
+
+## Phase 4 – Per-field Localization Summary
+
+**Outcome:** All 2 tasks completed successfully. Locale-aware content system operational: collections validate locale configuration, entries store localizable fields as `{ locale: value }` objects, GET endpoints support `?locale=xx` flattening with fallback to defaultLocale, and admin entry form has locale switcher with missing translation indicators.
+
+**Notes:**
+- Mixed field storage: localizable fields as `{ en: "value" }`, non-localizable as plain values in same entry data object.
+- Locale flattening falls back to defaultLocale, then null, if requested locale missing for a field.
+- Slug generation uses defaultLocale's value for localized title/name fields.
+- Collection form already had locale config fields from Phase 2; verified working correctly.
+
+**Agents Involved:** Agent_Backend_Features, Agent_Frontend_Advanced
+
+**Task Memory Logs:**
+- Task_Log_04_01_Localization_Backend_Service.md - Success
+- Task_Log_04_02_Localization_Admin_UI.md - Success
+
+## Phase 5 – Command Engine Summary
+
+**Outcome:** All 5 tasks completed successfully. Full command-based mutation system operational: ArkType schemas for all command types, deterministic engine with handler routing and audit logging, dry-run with field-level diff computation, single POST /api/admin/commands endpoint, and admin fully migrated to command-based mutations with diff preview.
+
+**Notes:**
+- D1 doesn't support true SQL rollback; transaction handler executes sequentially and reports partial failures (Task 5.2).
+- Dry-run pathway is fully isolated — handlers never called when dryRun=true (Task 5.3).
+- actor.userId overridden server-side with authenticated session user — client cannot impersonate (Task 5.4).
+- VERSION_CONFLICT→409, NOT_FOUND→404, VALIDATION_ERROR→400 status mapping (Task 5.4).
+- Optimistic version tracking integrated into update flow for concurrent modification detection (Task 5.5).
+
+**Agents Involved:** Agent_Backend_Features, Agent_Frontend_Core
+
+**Task Memory Logs:**
+- Task_Log_05_01_Command_Type_Definitions.md - Success
+- Task_Log_05_02_Command_Execution_Engine.md - Success
+- Task_Log_05_03_Dry_Run_Diff_Service.md - Success
+- Task_Log_05_04_Command_API_Endpoint.md - Success
+- Task_Log_05_05_Admin_Command_Integration.md - Success
+
+## Phase 6 – Caching & Snapshots Summary
+
+**Outcome:** All 3 tasks completed successfully. Multi-tier caching system operational: snapshot generator produces pre-computed JSON with resolved relations and flattened locale fields, KV storage with versioned keys and tag-based invalidation wired into command engine, and public read-only API with CDN cache headers serving cached snapshots.
+
+**Notes:**
+- Versioned key strategy: increment version counter to invalidate, old keys expire via TTL (Task 6.2).
+- Invalidation is non-blocking: failures logged but don't fail commands (Task 6.2).
+- Multi-tier cache: KV 1hr → CDN 5min → Browser 1min with stale-while-revalidate 5min (Task 6.3).
+- Snapshot keys include pagination params for per-page caching (Task 6.3).
+- Public API endpoints: `/api/public/:collection`, `/api/public/:collection/:idOrSlug`, `/api/public/singleton/:collection` (Task 6.3).
+
+**Agents Involved:** Agent_Backend_Platform
+
+**Task Memory Logs:**
+- Task_Log_06_01_Snapshot_Generation_Service.md - Success
+- Task_Log_06_02_KV_Storage_Invalidation.md - Success
+- Task_Log_06_03_Public_API_CDN_Caching.md - Success
+
+## Phase 7 – Offline Sync Summary
+
+**Outcome:** All 4 tasks completed successfully (7.1+7.2 dispatched in parallel). Full offline-first sync system operational: change_log table with cursor-based protocol, pull/push sync endpoints with conflict detection, Dexie IndexedDB local store with 5 tables, bidirectional sync engine with push-before-pull strategy and exponential backoff, auto-scheduling (30s + reconnect), Zustand sync state store, and conflict resolution UI with per-field merge controls.
+
+**Notes:**
+- Change log uses auto-increment sequence as sync cursor (Task 7.1).
+- Push-before-pull strategy: local changes sent before fetching server updates (Task 7.3).
+- Exponential backoff: 1s→2s→4s→8s→16s→max 60s on failures (Task 7.3).
+- Dexie live queries (`useLiveQuery`) provide reactive conflict tracking (Task 7.4).
+- dexie-react-hooks@4.2.0 added for reactive queries (Task 7.4).
+
+**Agents Involved:** Agent_Backend_Platform, Agent_Frontend_Advanced
+
+**Task Memory Logs:**
+- Task_Log_07_01_Sync_Backend_Change_Log.md - Success
+- Task_Log_07_02_Dexie_Local_Store.md - Success
+- Task_Log_07_03_Sync_Engine_Client.md - Success
+- Task_Log_07_04_Conflict_Resolution_UI.md - Success

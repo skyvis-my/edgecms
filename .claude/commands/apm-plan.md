@@ -53,14 +53,30 @@ Perform the following actions:
      - **activeForm:** Present-continuous form of the task title (e.g., "Implementing user authentication")
 3. After all tasks are created, set up dependency chains:
    - For each task with Dependencies (not "None"), use `TaskUpdate` with `addBlockedBy` referencing the native task IDs of the dependency tasks.
-4. Present the populated task list to the User:
+4. Generate `.apm/phase-status.json` for the phase orchestrator:
+   - Count the number of phases (top-level `## Phase N` headings) in the Implementation Plan.
+   - Write the file:
+     ```json
+     {
+       "next_phase": 1,
+       "total_phases": <count>,
+       "completed_phases": [],
+       "current_status": "idle",
+       "last_updated": "<ISO8601 timestamp>"
+     }
+     ```
+5. Present the populated task list to the User:
    ```
-   **Planning Phase complete.** Implementation Plan approved and [N] tasks populated.
+   **Planning Phase complete.** Implementation Plan approved and [N] tasks populated across [P] phases.
 
    Task summary:
    [List tasks with IDs, subjects, and blocked-by relationships]
 
-   **Next:** Run `/apm-run` to begin execution. The Manager will coordinate task dispatch to subagents automatically.
+   Phase status file created: `.apm/phase-status.json`
+
+   **Next:**
+   - **Automated:** Run `./scripts/apm-orchestrate.sh` to execute all phases automatically with fresh context per phase.
+   - **Interactive:** Run `/apm-run` to execute interactively with phase-scoped batching.
    ```
 
 ---

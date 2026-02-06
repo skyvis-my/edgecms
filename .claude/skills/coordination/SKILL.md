@@ -292,7 +292,61 @@ Create the empty stage directory: `.apm/Memory/Stage_<NN>_<Slug>/`
 
 ---
 
-## 4. Content Guidelines
+## 4. Phase Execution Protocol
+
+### 4.1 Phase-Scoped Bootstrap
+
+When the Manager is invoked with a specific phase (e.g., `phase:3`):
+
+1. Read `.apm/Implementation_Plan.md` — extract only the target phase's tasks.
+2. Read `.apm/Memory/Memory_Root.md` — get stage summaries from prior phases for cross-phase dependency context.
+3. Read `.apm/Specifications.md` — only sections relevant to the target phase.
+4. Read `.apm/phase-status.json` — confirm the target phase is correct.
+5. **Do NOT** read memory logs from prior phases unless a specific task has a cross-phase dependency that requires it.
+6. If the stage directory does not exist, create it per §3.6.
+
+### 4.2 Batch Result Collection
+
+When multiple subagents return from a parallel batch dispatch:
+
+1. Collect all results before processing any coordination decisions.
+2. For each result in the batch (process sequentially):
+   a. Write Memory Log per §3.2.
+   b. Make Coordination Decision per §3.3.
+   c. Mark task completed or schedule follow-up.
+3. After all batch results are processed:
+   - Check if any follow-ups are needed.
+   - Dispatch follow-ups before proceeding to the next batch (unless the follow-up doesn't block dependent tasks).
+   - Recompute the dependency graph to identify the next ready batch.
+
+### 4.3 Phase Exit Protocol
+
+Execute when all tasks in the current phase are complete:
+
+1. Write Stage Summary to Memory Root per §3.5.
+2. Read `.apm/phase-status.json`.
+3. Update the file:
+   - Append current phase to `completed_phases` array with timestamp.
+   - If this is the last phase (`next_phase == total_phases`), set `next_phase` to `"complete"`.
+   - Otherwise, increment `next_phase` by 1.
+   - Set `current_status` to `"phase_complete"`.
+   - Update `last_updated` timestamp.
+4. Write the updated `.apm/phase-status.json`.
+5. Stop responding. The Stop hook will check `current_status` and allow exit. The orchestrator script will launch a fresh session for the next phase.
+
+### 4.4 Phase Failure Protocol
+
+If a task cannot be completed after follow-up attempts:
+
+1. Write the failure details to the Memory Log.
+2. Update `.apm/phase-status.json`:
+   - Set `current_status` to `"failed"`.
+   - Add `failure_reason` field with a description.
+3. Stop responding. The orchestrator script will detect the non-complete status and pause for manual intervention.
+
+---
+
+## 5. Content Guidelines
 
 ### 4.1 Memory Log Quality
 - **Include:** Outcomes, key decisions, validation results, artifacts produced

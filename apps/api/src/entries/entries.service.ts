@@ -1,6 +1,6 @@
-import type { Database } from '@/database/db'
 import { collectionsRepository } from '@/collections/collections.repository'
-import { entriesRepository, type EntryRow, type EntryFilters } from './entries.repository'
+import type { Database } from '@/database/db'
+import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 
 /** Result types for service operations. */
 export type ServiceResult<T> =
@@ -39,13 +39,106 @@ function slugify(value: string): string {
 /**
  * Try to derive a slug from entry data fields.
  * Looks for a "title" or "name" field to auto-generate from.
+ * If the field is localized, uses the default locale value.
  */
-function deriveSlugFromData(data: Record<string, unknown>): string | null {
+function deriveSlugFromData(data: Record<string, unknown>, defaultLocale?: string): string | null {
   const candidate = data['title'] ?? data['name']
+
+  // If the field is a string, use it directly
   if (typeof candidate === 'string' && candidate.length > 0) {
     return slugify(candidate)
   }
+
+  // If the field is an object (localized), extract the default locale value
+  if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+    const localeValue = (candidate as Record<string, unknown>)[defaultLocale ?? 'en']
+    if (typeof localeValue === 'string' && localeValue.length > 0) {
+      return slugify(localeValue)
+    }
+  }
+
   return null
+}
+
+/**
+ * Validate that localized field data matches the collection's field definitions.
+ * Ensures localizable fields store values as locale objects with valid locale keys.
+ */
+function validateLocalizedFields(
+  data: Record<string, unknown>,
+  fields: Array<{ name: string; localizable: boolean }>,
+  supportedLocales: string[]
+): { valid: true } | { valid: false; error: string } {
+  for (const field of fields) {
+    const value = data[field.name]
+
+    // Skip if field is not present (required validation happens elsewhere)
+    if (value === undefined) continue
+
+    if (field.localizable) {
+      // Localizable fields must be objects
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return {
+          valid: false,
+          error: `Field '${field.name}' is localizable and must be an object with locale keys (e.g., { en: "value", fr: "valeur" })`,
+        }
+      }
+
+      // Validate that all locale keys are in supportedLocales
+      const localeObj = value as Record<string, unknown>
+      const localeKeys = Object.keys(localeObj)
+
+      if (localeKeys.length === 0) {
+        return {
+          valid: false,
+          error: `Field '${field.name}' is localizable but has no locale values`,
+        }
+      }
+
+      for (const localeKey of localeKeys) {
+        if (!supportedLocales.includes(localeKey)) {
+          return {
+            valid: false,
+            error: `Field '${field.name}' contains unsupported locale '${localeKey}'. Supported locales: ${supportedLocales.join(', ')}`,
+          }
+        }
+      }
+    }
+    // Non-localizable fields should not be objects with locale keys
+    // (unless they're intentionally storing structured data like JSON field type)
+    // We don't enforce this strictly as JSON fields can store arbitrary objects
+  }
+
+  return { valid: true }
+}
+
+/**
+ * Flatten localized fields in entry data for a specific locale.
+ * For localizable fields, extracts the value for the requested locale,
+ * falling back to the default locale if not found.
+ */
+function flattenLocaleFields(
+  data: Record<string, unknown>,
+  fields: Array<{ name: string; localizable: boolean }>,
+  locale: string,
+  defaultLocale: string
+): Record<string, unknown> {
+  const flattened: Record<string, unknown> = {}
+
+  for (const [key, value] of Object.entries(data)) {
+    const fieldDef = fields.find((f) => f.name === key)
+
+    if (fieldDef?.localizable && value && typeof value === 'object' && !Array.isArray(value)) {
+      // This is a localizable field - extract the requested locale
+      const localeObj = value as Record<string, unknown>
+      flattened[key] = localeObj[locale] ?? localeObj[defaultLocale] ?? null
+    } else {
+      // Non-localizable field or field not in definition - keep as-is
+      flattened[key] = value
+    }
+  }
+
+  return flattened
 }
 
 /**
@@ -58,7 +151,7 @@ export const entriesService = {
   /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,
-    filters: EntryFilters = {},
+    filters: EntryFilters = {}
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
     // If collectionId is specified, validate it exists
     if (filters.collectionId) {
@@ -72,7 +165,10 @@ export const entriesService = {
     }
 
     // Validate status filter if provided
-    if (filters.status && !VALID_STATUSES.includes(filters.status as typeof VALID_STATUSES[number])) {
+    if (
+      filters.status &&
+      !VALID_STATUSES.includes(filters.status as (typeof VALID_STATUSES)[number])
+    ) {
       return {
         success: false,
         error: {
@@ -104,8 +200,131 @@ export const entriesService = {
     return { success: true, data: entry }
   },
 
+  /**
+   * Get an entry by ID with optional locale flattening.
+   * If locale is provided, localizable fields are flattened to show only that locale's values.
+   */
+  async findByIdWithLocale(
+    db: Database,
+    id: string,
+    locale?: string
+  ): Promise<ServiceResult<EntryRow>> {
+    const entry = await entriesRepository.findById(db, id)
+    if (!entry) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
+      }
+    }
+
+    // If no locale specified, return as-is
+    if (!locale) {
+      return { success: true, data: entry }
+    }
+
+    // Fetch collection to get field definitions and default locale
+    const collection = await collectionsRepository.findById(db, entry.collectionId)
+    if (!collection) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Collection '${entry.collectionId}' not found` },
+      }
+    }
+
+    // Flatten localized fields
+    const flattenedData = flattenLocaleFields(
+      entry.data,
+      collection.fields,
+      locale,
+      collection.defaultLocale
+    )
+
+    return {
+      success: true,
+      data: {
+        ...entry,
+        data: flattenedData,
+      },
+    }
+  },
+
+  /**
+   * List entries with optional locale flattening.
+   * If locale is provided, localizable fields are flattened to show only that locale's values.
+   */
+  async findAllWithLocale(
+    db: Database,
+    filters: EntryFilters & { locale?: string } = {}
+  ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
+    // Extract locale from filters
+    const { locale, ...entryFilters } = filters
+
+    // Get entries using existing findAll logic
+    const result = await entriesService.findAll(db, entryFilters)
+    if (!result.success) {
+      return result
+    }
+
+    // If no locale specified, return as-is
+    if (!locale) {
+      return result
+    }
+
+    // Flatten entries by locale
+    // Group entries by collection to minimize collection lookups
+    const collectionCache = new Map<
+      string,
+      Awaited<ReturnType<typeof collectionsRepository.findById>>
+    >()
+
+    const flattenedEntries = await Promise.all(
+      result.data.entries.map(async (entry) => {
+        // Get or fetch collection
+        let collection = collectionCache.get(entry.collectionId)
+        if (!collection) {
+          collection = await collectionsRepository.findById(db, entry.collectionId)
+          if (collection) {
+            collectionCache.set(entry.collectionId, collection)
+          }
+        }
+
+        if (!collection) {
+          // Return entry as-is if collection not found
+          return entry
+        }
+
+        // Flatten localized fields
+        const flattenedData = flattenLocaleFields(
+          entry.data,
+          collection.fields,
+          locale,
+          collection.defaultLocale
+        )
+
+        return {
+          ...entry,
+          data: flattenedData,
+        }
+      })
+    )
+
+    return {
+      success: true,
+      data: {
+        entries: flattenedEntries,
+        total: result.data.total,
+        page: result.data.page,
+        perPage: result.data.perPage,
+      },
+    }
+  },
+
   /** Create a new entry with auto-generated slug and ID. */
-  async create(db: Database, input: CreateEntryInput, userId?: string): Promise<ServiceResult<EntryRow>> {
+  async create(
+    db: Database,
+    input: CreateEntryInput,
+    userId?: string
+  ): Promise<ServiceResult<EntryRow>> {
     // Validate collection exists
     const collection = await collectionsRepository.findById(db, input.collectionId)
     if (!collection) {
@@ -115,9 +334,22 @@ export const entriesService = {
       }
     }
 
+    // Validate localized fields
+    const localeValidation = validateLocalizedFields(
+      input.data,
+      collection.fields,
+      collection.supportedLocales
+    )
+    if (!localeValidation.valid) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: localeValidation.error },
+      }
+    }
+
     // Validate status if provided
     const status = input.status ?? 'draft'
-    if (!VALID_STATUSES.includes(status as typeof VALID_STATUSES[number])) {
+    if (!VALID_STATUSES.includes(status as (typeof VALID_STATUSES)[number])) {
       return {
         success: false,
         error: {
@@ -128,7 +360,9 @@ export const entriesService = {
     }
 
     // Generate slug: use provided slug, derive from data, or generate UUID-based
-    let slug = input.slug ? slugify(input.slug) : deriveSlugFromData(input.data)
+    let slug = input.slug
+      ? slugify(input.slug)
+      : deriveSlugFromData(input.data, collection.defaultLocale)
     if (!slug) {
       slug = crypto.randomUUID().slice(0, 8)
     }
@@ -163,7 +397,7 @@ export const entriesService = {
     db: Database,
     id: string,
     input: UpdateEntryInput,
-    userId?: string,
+    userId?: string
   ): Promise<ServiceResult<EntryRow>> {
     const existing = await entriesRepository.findById(db, id)
     if (!existing) {
@@ -173,8 +407,32 @@ export const entriesService = {
       }
     }
 
+    // Fetch collection to validate localized fields
+    const collection = await collectionsRepository.findById(db, existing.collectionId)
+    if (!collection) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Collection '${existing.collectionId}' not found` },
+      }
+    }
+
+    // Validate localized fields if data is being updated
+    if (input.data) {
+      const localeValidation = validateLocalizedFields(
+        input.data,
+        collection.fields,
+        collection.supportedLocales
+      )
+      if (!localeValidation.valid) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: localeValidation.error },
+        }
+      }
+    }
+
     // Validate status if provided
-    if (input.status && !VALID_STATUSES.includes(input.status as typeof VALID_STATUSES[number])) {
+    if (input.status && !VALID_STATUSES.includes(input.status as (typeof VALID_STATUSES)[number])) {
       return {
         success: false,
         error: {
@@ -190,7 +448,7 @@ export const entriesService = {
       const conflict = await entriesRepository.findByCollectionAndSlug(
         db,
         existing.collectionId,
-        slugified,
+        slugified
       )
       if (conflict && conflict.id !== id) {
         return {
