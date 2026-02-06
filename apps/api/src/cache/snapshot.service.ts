@@ -26,6 +26,7 @@ export interface ListSnapshot {
   }>
   generatedAt: string
   total: number
+  tenantSlug?: string
 }
 
 /**
@@ -48,6 +49,7 @@ export interface EntrySnapshot {
     updatedAt: string
   }
   generatedAt: string
+  tenantSlug?: string
 }
 
 /**
@@ -98,12 +100,14 @@ export const snapshotService = {
    * @param db - Database instance
    * @param collectionSlug - Slug of the collection to generate snapshot for
    * @param locale - Locale to flatten localized fields to
+   * @param tenantSlug - Optional tenant slug for tenant context metadata
    * @returns List snapshot structure ready for KV storage
    */
   async generateListSnapshot(
     db: Database,
     collectionSlug: string,
-    locale: string
+    locale: string,
+    tenantSlug?: string
   ): Promise<ListSnapshot | null> {
     // Fetch the collection definition by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug)
@@ -154,6 +158,7 @@ export const snapshotService = {
       entries: processedEntries,
       generatedAt: new Date().toISOString(),
       total: processedEntries.length,
+      ...(tenantSlug && { tenantSlug }),
     }
   },
 
@@ -170,13 +175,15 @@ export const snapshotService = {
    * @param collectionSlug - Slug of the collection
    * @param entryIdOrSlug - Entry ID or slug to generate snapshot for
    * @param locale - Locale to flatten localized fields to
+   * @param tenantSlug - Optional tenant slug for tenant context metadata
    * @returns Entry snapshot structure ready for KV storage, or null if not found
    */
   async generateEntrySnapshot(
     db: Database,
     collectionSlug: string,
     entryIdOrSlug: string,
-    locale: string
+    locale: string,
+    tenantSlug?: string
   ): Promise<EntrySnapshot | null> {
     // Fetch the collection by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug)
@@ -226,6 +233,7 @@ export const snapshotService = {
         updatedAt: entry.updatedAt,
       },
       generatedAt: new Date().toISOString(),
+      ...(tenantSlug && { tenantSlug }),
     }
   },
 

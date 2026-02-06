@@ -19,28 +19,56 @@ import { snapshotService } from './snapshot.service'
  */
 
 /**
- * Extract collection slug and locale from a snapshot key.
+ * Extract tenant slug, collection slug, and locale from a snapshot key.
  *
  * Snapshot keys follow these patterns:
- * - `snapshot:{collectionSlug}:{locale}:list`
- * - `snapshot:{collectionSlug}:{locale}:entry:{entrySlug}`
+ * - Single-tenant: `snapshot:{collectionSlug}:{locale}:list`
+ * - Multi-tenant: `{tenantSlug}:snapshot:{collectionSlug}:{locale}:list`
  *
- * @param snapshotKey - Base snapshot key (without version prefix)
- * @returns Object with collectionSlug and locale, or null if parsing fails
+ * @param snapshotKey - Base snapshot key (may have tenant and/or version prefix)
+ * @returns Object with tenantSlug, collectionSlug, and locale, or null if parsing fails
  */
-function parseSnapshotKey(snapshotKey: string): { collectionSlug: string; locale: string } | null {
-  // Remove version prefix if present (e.g., 'v1:snapshot:...' -> 'snapshot:...')
-  const baseKey = snapshotKey.startsWith('v') ? snapshotKey.split(':', 2)[1] : snapshotKey
+function parseSnapshotKey(snapshotKey: string): {
+  tenantSlug?: string
+  collectionSlug: string
+  locale: string
+} | null {
+  let key = snapshotKey
 
-  // Expected format: snapshot:{collectionSlug}:{locale}:list or snapshot:{collectionSlug}:{locale}:entry:{entrySlug}
-  const parts = baseKey?.split(':')
-  if (!parts || parts.length < 4 || parts[0] !== 'snapshot' || !parts[1] || !parts[2]) {
+  // Remove version prefix if present at the start
+  // Patterns: 'v1:snapshot:...' or 'acme:v1:snapshot:...'
+  if (key.match(/^v\d+:/)) {
+    // Single-tenant versioned: 'v1:snapshot:...'
+    key = key.replace(/^v\d+:/, '')
+  } else if (key.match(/^[^:]+:v\d+:/)) {
+    // Multi-tenant versioned: 'acme:v1:snapshot:...'
+    key = key.replace(/:v\d+:/, ':')
+  }
+
+  // Now parse: either 'snapshot:...' or 'tenantSlug:snapshot:...'
+  const parts = key.split(':')
+  if (!parts || parts.length < 4) {
+    return null
+  }
+
+  let tenantSlug: string | undefined
+  let startIdx = 0
+
+  // If first part is not 'snapshot', it's a tenant slug
+  if (parts[0] !== 'snapshot') {
+    tenantSlug = parts[0]
+    startIdx = 1
+  }
+
+  // Now parse: snapshot:{collectionSlug}:{locale}:...
+  if (parts[startIdx] !== 'snapshot' || !parts[startIdx + 1] || !parts[startIdx + 2]) {
     return null
   }
 
   return {
-    collectionSlug: parts[1],
-    locale: parts[2],
+    tenantSlug,
+    collectionSlug: parts[startIdx + 1] as string,
+    locale: parts[startIdx + 2] as string,
   }
 }
 
@@ -79,36 +107,58 @@ export async function invalidateByTags(
     }
   }
 
-  // Step 2: Parse keys to extract unique collection+locale pairs
-  const collectionLocalePairs = new Set<string>()
+  // Step 2: Parse keys to extract unique tenant+collection+locale tuples
+  const tuples = new Set<string>()
   for (const key of affectedKeys) {
     const parsed = parseSnapshotKey(key)
     if (parsed) {
-      collectionLocalePairs.add(`${parsed.collectionSlug}:${parsed.locale}`)
+      const tuple = parsed.tenantSlug
+        ? `${parsed.tenantSlug}:${parsed.collectionSlug}:${parsed.locale}`
+        : `${parsed.collectionSlug}:${parsed.locale}`
+      tuples.add(tuple)
     }
   }
 
-  // Step 3: Increment version counter for each collection+locale pair
+  // Step 3: Increment version counter for each tenant+collection+locale tuple
   const invalidatedKeys: string[] = []
-  for (const pair of collectionLocalePairs) {
-    const parts = pair.split(':')
-    if (parts.length < 2 || !parts[0] || !parts[1]) {
+  for (const tuple of tuples) {
+    const parts = tuple.split(':')
+    let tenantSlug: string | undefined
+    let collectionSlug: string
+    let locale: string
+
+    if (parts.length === 3) {
+      // Multi-tenant: tenantSlug:collectionSlug:locale
+      tenantSlug = parts[0]
+      collectionSlug = parts[1] as string
+      locale = parts[2] as string
+    } else if (parts.length === 2) {
+      // Single-tenant: collectionSlug:locale
+      collectionSlug = parts[0] as string
+      locale = parts[1] as string
+    } else {
       continue
     }
-    const collectionSlug = parts[0]
-    const locale = parts[1]
+
     try {
-      await kvService.incrementVersion(kv, collectionSlug, locale)
-      // Record all keys affected by this collection+locale for logging
+      await kvService.incrementVersion(kv, collectionSlug, locale, tenantSlug)
+      // Record all keys affected by this tuple for logging
       for (const key of affectedKeys) {
         const parsed = parseSnapshotKey(key)
-        if (parsed?.collectionSlug === collectionSlug && parsed?.locale === locale) {
+        if (
+          parsed?.collectionSlug === collectionSlug &&
+          parsed?.locale === locale &&
+          parsed?.tenantSlug === tenantSlug
+        ) {
           invalidatedKeys.push(key)
         }
       }
     } catch (err) {
+      const logTuple = tenantSlug
+        ? `${tenantSlug}:${collectionSlug}:${locale}`
+        : `${collectionSlug}:${locale}`
       console.error(
-        `Failed to increment version for ${collectionSlug}:${locale}`,
+        `Failed to increment version for ${logTuple}`,
         err instanceof Error ? err.message : err
       )
       // Continue with remaining invalidations even if one fails

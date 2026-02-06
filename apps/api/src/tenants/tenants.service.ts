@@ -1,0 +1,406 @@
+import type { Database } from '@/database/db'
+import {
+  deprovisionTenant as deprovisionTenantResources,
+  provisionTenant as provisionTenantResources,
+  type TenantResources,
+} from './provisioning.service'
+import { type TenantRow, tenantsRepository } from './tenants.repository'
+
+/** Result types for service operations. */
+export type ServiceResult<T> =
+  | { success: true; data: T }
+  | { success: false; error: { code: string; message: string } }
+
+/** Input for creating a tenant. */
+export interface CreateTenantInput {
+  name: string
+  slug: string
+}
+
+/** Input for updating a tenant. */
+export interface UpdateTenantInput {
+  name?: string
+  slug?: string
+  status?: string
+}
+
+/** Input for provisioning tenant resources. */
+export interface ProvisionTenantInput {
+  accountId: string
+  apiToken: string
+}
+
+/** Input for adding a user to a tenant. */
+export interface AddUserToTenantInput {
+  userId: string
+  role: string
+}
+
+/** Valid tenant user roles. */
+const VALID_ROLES = ['owner', 'admin', 'member'] as const
+export type TenantRole = (typeof VALID_ROLES)[number]
+
+/**
+ * Validate a tenant slug.
+ * Slugs must be lowercase alphanumeric with hyphens, no leading/trailing hyphens.
+ */
+function validateSlug(slug: string): boolean {
+  return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)
+}
+
+/**
+ * Validate a tenant role.
+ */
+function validateRole(role: string): role is TenantRole {
+  return VALID_ROLES.includes(role as TenantRole)
+}
+
+/**
+ * Business logic layer for tenant management.
+ *
+ * Orchestrates repository calls with validation, slug checking,
+ * and error handling.
+ */
+export const tenantsService = {
+  /** List all tenants. */
+  async findAll(db: Database): Promise<ServiceResult<TenantRow[]>> {
+    const data = await tenantsRepository.findAll(db)
+    return { success: true, data }
+  },
+
+  /** Get a tenant by ID or slug. */
+  async findByIdOrSlug(db: Database, idOrSlug: string): Promise<ServiceResult<TenantRow>> {
+    // Try by ID first, then by slug
+    const byId = await tenantsRepository.findById(db, idOrSlug)
+    if (byId) return { success: true, data: byId }
+
+    const bySlug = await tenantsRepository.findBySlug(db, idOrSlug)
+    if (bySlug) return { success: true, data: bySlug }
+
+    return {
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Tenant '${idOrSlug}' not found` },
+    }
+  },
+
+  /** Create a new tenant with validation. */
+  async create(db: Database, input: CreateTenantInput): Promise<ServiceResult<TenantRow>> {
+    // Validate slug format
+    if (!validateSlug(input.slug)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
+        },
+      }
+    }
+
+    // Check for slug conflicts
+    const existing = await tenantsRepository.findBySlug(db, input.slug)
+    if (existing) {
+      return {
+        success: false,
+        error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
+      }
+    }
+
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+
+    const row = await tenantsRepository.create(db, {
+      id,
+      name: input.name,
+      slug: input.slug,
+      status: 'active',
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    return { success: true, data: row }
+  },
+
+  /** Update an existing tenant by ID. */
+  async update(
+    db: Database,
+    id: string,
+    input: UpdateTenantInput
+  ): Promise<ServiceResult<TenantRow>> {
+    const existing = await tenantsRepository.findById(db, id)
+    if (!existing) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${id}' not found` },
+      }
+    }
+
+    // Validate slug if being updated
+    if (input.slug !== undefined) {
+      if (!validateSlug(input.slug)) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message:
+              'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
+          },
+        }
+      }
+
+      // Check for slug conflicts (excluding current tenant)
+      const conflict = await tenantsRepository.findBySlug(db, input.slug)
+      if (conflict && conflict.id !== id) {
+        return {
+          success: false,
+          error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
+        }
+      }
+    }
+
+    // Validate status if being updated
+    if (input.status !== undefined && !['active', 'inactive', 'suspended'].includes(input.status)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: "Status must be 'active', 'inactive', or 'suspended'",
+        },
+      }
+    }
+
+    const now = new Date().toISOString()
+    const updated = await tenantsRepository.update(db, id, {
+      ...input,
+      updatedAt: now,
+    })
+
+    if (!updated) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${id}' not found` },
+      }
+    }
+
+    return { success: true, data: updated }
+  },
+
+  /** Delete a tenant by ID. */
+  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+    const deleted = await tenantsRepository.deleteById(db, id)
+    if (!deleted) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${id}' not found` },
+      }
+    }
+    return { success: true, data: { id } }
+  },
+
+  /** Get all tenants a user belongs to. */
+  async findUserTenants(db: Database, userId: string): Promise<ServiceResult<TenantRow[]>> {
+    const data = await tenantsRepository.findUserTenants(db, userId)
+    return { success: true, data }
+  },
+
+  /** Get all users in a tenant with their roles. */
+  async findTenantUsers(
+    db: Database,
+    tenantId: string
+  ): Promise<
+    ServiceResult<Array<{ tenantId: string; userId: string; role: string; createdAt: string }>>
+  > {
+    const tenant = await tenantsRepository.findById(db, tenantId)
+    if (!tenant) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${tenantId}' not found` },
+      }
+    }
+
+    const data = await tenantsRepository.findTenantUsers(db, tenantId)
+    return { success: true, data }
+  },
+
+  /** Add a user to a tenant with a specific role. */
+  async addUserToTenant(
+    db: Database,
+    tenantId: string,
+    input: AddUserToTenantInput
+  ): Promise<ServiceResult<{ tenantId: string; userId: string; role: string }>> {
+    // Check tenant exists
+    const tenant = await tenantsRepository.findById(db, tenantId)
+    if (!tenant) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${tenantId}' not found` },
+      }
+    }
+
+    // Validate role
+    if (!validateRole(input.role)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Role must be one of: ${VALID_ROLES.join(', ')}`,
+        },
+      }
+    }
+
+    // Check if user is already a member
+    const existing = await tenantsRepository.findTenantUser(db, tenantId, input.userId)
+    if (existing) {
+      return {
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: `User '${input.userId}' is already a member of tenant '${tenantId}'`,
+        },
+      }
+    }
+
+    const now = new Date().toISOString()
+    const row = await tenantsRepository.addUserToTenant(db, {
+      tenantId,
+      userId: input.userId,
+      role: input.role,
+      createdAt: now,
+    })
+
+    return { success: true, data: row }
+  },
+
+  /** Remove a user from a tenant. */
+  async removeUserFromTenant(
+    db: Database,
+    tenantId: string,
+    userId: string
+  ): Promise<ServiceResult<{ tenantId: string; userId: string }>> {
+    const deleted = await tenantsRepository.removeUserFromTenant(db, tenantId, userId)
+    if (!deleted) {
+      return {
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `User '${userId}' is not a member of tenant '${tenantId}'`,
+        },
+      }
+    }
+    return { success: true, data: { tenantId, userId } }
+  },
+
+  /** Update a user's role in a tenant. */
+  async updateUserRole(
+    db: Database,
+    tenantId: string,
+    userId: string,
+    role: string
+  ): Promise<ServiceResult<{ tenantId: string; userId: string; role: string }>> {
+    // Validate role
+    if (!validateRole(role)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Role must be one of: ${VALID_ROLES.join(', ')}`,
+        },
+      }
+    }
+
+    const updated = await tenantsRepository.updateUserRole(db, tenantId, userId, role)
+    if (!updated) {
+      return {
+        success: false,
+        error: {
+          code: 'NOT_FOUND',
+          message: `User '${userId}' is not a member of tenant '${tenantId}'`,
+        },
+      }
+    }
+
+    return { success: true, data: updated }
+  },
+
+  /**
+   * Provision Cloudflare resources (D1, KV, R2) for a tenant.
+   *
+   * This should be called after tenant creation to provision dedicated resources.
+   * Requires CF_API_TOKEN and CLOUDFLARE_ACCOUNT_ID environment variables.
+   */
+  async provision(
+    db: Database,
+    tenantId: string,
+    input: ProvisionTenantInput
+  ): Promise<ServiceResult<TenantResources>> {
+    const tenant = await tenantsRepository.findById(db, tenantId)
+    if (!tenant) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${tenantId}' not found` },
+      }
+    }
+
+    // Check if resources already exist
+    const existing = await tenantsRepository.getResources(db, tenantId)
+    if (existing?.d1DatabaseId || existing?.kvNamespaceId || existing?.r2BucketName) {
+      return {
+        success: false,
+        error: {
+          code: 'CONFLICT',
+          message: `Tenant '${tenantId}' already has provisioned resources`,
+        },
+      }
+    }
+
+    try {
+      const resources = await provisionTenantResources(
+        db,
+        input.accountId,
+        tenant.slug,
+        tenantId,
+        input.apiToken
+      )
+      return { success: true, data: resources }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: 'PROVISIONING_ERROR',
+          message: error instanceof Error ? error.message : 'Unknown provisioning error',
+        },
+      }
+    }
+  },
+
+  /**
+   * Deprovision Cloudflare resources for a tenant.
+   *
+   * This deletes the D1, KV, and R2 resources associated with the tenant.
+   */
+  async deprovision(
+    db: Database,
+    tenantId: string,
+    input: ProvisionTenantInput
+  ): Promise<ServiceResult<{ id: string }>> {
+    const tenant = await tenantsRepository.findById(db, tenantId)
+    if (!tenant) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${tenantId}' not found` },
+      }
+    }
+
+    try {
+      await deprovisionTenantResources(db, input.accountId, tenant.slug, tenantId, input.apiToken)
+      return { success: true, data: { id: tenantId } }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: 'DEPROVISIONING_ERROR',
+          message: error instanceof Error ? error.message : 'Unknown deprovisioning error',
+        },
+      }
+    }
+  },
+}

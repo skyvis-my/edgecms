@@ -3,9 +3,10 @@ import { Elysia, t } from 'elysia'
 import { kvService } from '@/cache/kv.service'
 import { snapshotService } from '@/cache/snapshot.service'
 import { collectionsRepository } from '@/collections/collections.repository'
-import { createDb } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/main'
+import { computeDynamicTTL } from '@/scheduling/ttl.service'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 
 /**
  * Public read-only API controller serving cached snapshots with CDN cache headers.
@@ -36,21 +37,24 @@ export const publicController = new Elysia({ prefix: '/api/public' })
    */
   .get(
     '/:collection',
-    async ({ params, query, set }) => {
+    async (ctx) => {
+      const { params, query, set } = ctx
       const { collection: collectionSlug } = params
       const locale = (query.locale as string) || 'en'
       const page = Number.parseInt((query.page as string) || '1', 10)
       const perPage = Number.parseInt((query.perPage as string) || '20', 10)
 
-      const db = createDb((env as unknown as Env).DB)
-      const kv = (env as unknown as Env).CACHE
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      const tenantSlug = tenantCtx?.tenant.slug
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale)
-      const versionedKey = kvService.getVersionedKey(baseKey, version)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -60,7 +64,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         const generatedSnapshot = await snapshotService.generateListSnapshot(
           db,
           collectionSlug,
-          locale
+          locale,
+          tenantSlug
         )
 
         if (!generatedSnapshot) {
@@ -69,22 +74,39 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           return { error: 'Collection not found' }
         }
 
-        // Store in KV with 1 hour TTL
-        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, 3600)
+        // Get collection to compute dynamic TTL
+        const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+        if (!collection) {
+          set.status = 404
+          set.headers['Cache-Control'] = 'public, max-age=10'
+          return { error: 'Collection not found' }
+        }
+
+        // Compute dynamic TTL based on pending transitions
+        const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+
+        // Store in KV with dynamic TTL
+        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
 
         // Store cache tags for invalidation
-        const collection = await collectionsRepository.findBySlug(db, collectionSlug)
-        if (collection) {
-          const tags = snapshotService.generateCacheTags(collection.id, undefined, locale)
-          await snapshotService.storeCacheTags(db, versionedKey, tags)
-        }
+        const tags = snapshotService.generateCacheTags(collection.id, undefined, locale)
+        await snapshotService.storeCacheTags(db, versionedKey, tags)
 
         snapshot = generatedSnapshot
       }
 
-      // Set CDN cache headers
-      set.headers['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300'
-      set.headers['CDN-Cache-Control'] = 'public, max-age=300'
+      // Compute dynamic cache header TTL
+      const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+      const browserTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 60), 60)
+        : 60
+      const cdnTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 300), 300)
+        : 300
+
+      // Set CDN cache headers with dynamic TTL
+      set.headers['Cache-Control'] = `public, max-age=${browserTTL}, stale-while-revalidate=300`
+      set.headers['CDN-Cache-Control'] = `public, max-age=${cdnTTL}`
       set.headers.Vary = 'Accept-Encoding'
       set.headers['Cache-Tag'] = `collection:${collectionSlug},locale:${locale}`
 
@@ -114,22 +136,25 @@ export const publicController = new Elysia({ prefix: '/api/public' })
    */
   .get(
     '/:collection/:idOrSlug',
-    async ({ params, query, set }) => {
+    async (ctx) => {
+      const { params, query, set } = ctx
       const { collection: collectionSlug, idOrSlug } = params
       const locale = (query.locale as string) || 'en'
       const populateParam = (query.populate as string) || ''
       const depthParam = Number.parseInt((query.depth as string) || '1', 10)
       const depth = Math.min(Math.max(depthParam, 1), 3) // Clamp between 1-3
 
-      const db = createDb((env as unknown as Env).DB)
-      const kv = (env as unknown as Env).CACHE
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      const tenantSlug = tenantCtx?.tenant.slug
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${populateParam}:${depth}`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale)
-      const versionedKey = kvService.getVersionedKey(baseKey, version)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -140,7 +165,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           db,
           collectionSlug,
           idOrSlug,
-          locale
+          locale,
+          tenantSlug
         )
 
         if (!generatedSnapshot) {
@@ -149,26 +175,43 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           return { error: 'Entry not found or not published' }
         }
 
-        // Store in KV with 1 hour TTL
-        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, 3600)
+        // Get collection to compute dynamic TTL
+        const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+        if (!collection) {
+          set.status = 404
+          set.headers['Cache-Control'] = 'public, max-age=10'
+          return { error: 'Collection not found' }
+        }
+
+        // Compute dynamic TTL based on pending transitions
+        const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+
+        // Store in KV with dynamic TTL
+        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
 
         // Store cache tags for invalidation
-        const collection = await collectionsRepository.findBySlug(db, collectionSlug)
-        if (collection) {
-          const tags = snapshotService.generateCacheTags(
-            collection.id,
-            generatedSnapshot.entry.id,
-            locale
-          )
-          await snapshotService.storeCacheTags(db, versionedKey, tags)
-        }
+        const tags = snapshotService.generateCacheTags(
+          collection.id,
+          generatedSnapshot.entry.id,
+          locale
+        )
+        await snapshotService.storeCacheTags(db, versionedKey, tags)
 
         snapshot = generatedSnapshot
       }
 
-      // Set CDN cache headers
-      set.headers['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300'
-      set.headers['CDN-Cache-Control'] = 'public, max-age=300'
+      // Compute dynamic cache header TTL
+      const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+      const browserTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 60), 60)
+        : 60
+      const cdnTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 300), 300)
+        : 300
+
+      // Set CDN cache headers with dynamic TTL
+      set.headers['Cache-Control'] = `public, max-age=${browserTTL}, stale-while-revalidate=300`
+      set.headers['CDN-Cache-Control'] = `public, max-age=${cdnTTL}`
       set.headers.Vary = 'Accept-Encoding'
       set.headers['Cache-Tag'] = `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`
 
@@ -199,19 +242,22 @@ export const publicController = new Elysia({ prefix: '/api/public' })
    */
   .get(
     '/singleton/:collection',
-    async ({ params, query, set }) => {
+    async (ctx) => {
+      const { params, query, set } = ctx
       const { collection: collectionSlug } = params
       const locale = (query.locale as string) || 'en'
 
-      const db = createDb((env as unknown as Env).DB)
-      const kv = (env as unknown as Env).CACHE
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      const tenantSlug = tenantCtx?.tenant.slug
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale)
-      const versionedKey = kvService.getVersionedKey(baseKey, version)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -253,7 +299,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           db,
           collectionSlug,
           entry.id,
-          locale
+          locale,
+          tenantSlug
         )
 
         if (!generatedSnapshot) {
@@ -262,8 +309,11 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           return { error: 'Failed to generate snapshot' }
         }
 
-        // Store in KV with 1 hour TTL
-        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, 3600)
+        // Compute dynamic TTL based on pending transitions
+        const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+
+        // Store in KV with dynamic TTL
+        await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
 
         // Store cache tags for invalidation
         const tags = snapshotService.generateCacheTags(collection.id, entry.id, locale)
@@ -272,9 +322,18 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         snapshot = generatedSnapshot
       }
 
-      // Set CDN cache headers
-      set.headers['Cache-Control'] = 'public, max-age=60, stale-while-revalidate=300'
-      set.headers['CDN-Cache-Control'] = 'public, max-age=300'
+      // Compute dynamic cache header TTL
+      const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+      const browserTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 60), 60)
+        : 60
+      const cdnTTL = collection
+        ? Math.min(await computeDynamicTTL(db, collection.id, 300), 300)
+        : 300
+
+      // Set CDN cache headers with dynamic TTL
+      set.headers['Cache-Control'] = `public, max-age=${browserTTL}, stale-while-revalidate=300`
+      set.headers['CDN-Cache-Control'] = `public, max-age=${cdnTTL}`
       set.headers.Vary = 'Accept-Encoding'
       set.headers['Cache-Tag'] = `collection:${collectionSlug},locale:${locale}`
 

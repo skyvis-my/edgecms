@@ -1,0 +1,80 @@
+import { env } from 'cloudflare:workers'
+import { Elysia } from 'elysia'
+import { createDb } from '@/database/db'
+import type { Env } from '@/main'
+import type { TenantContext } from './tenant-context'
+import { tenantsRepository } from './tenants.repository'
+
+/**
+ * Tenant resolution middleware for ElysiaJS.
+ *
+ * This middleware extracts the tenant slug from the URL path, validates
+ * the tenant exists and is active, and resolves tenant-specific resource
+ * bindings (D1/KV/R2).
+ *
+ * Route pattern: `/api/tenants/:tenantSlug/*`
+ *
+ * Behavior:
+ * - Extracts `tenantSlug` from path params
+ * - Looks up tenant in the global database
+ * - Returns 404 if tenant not found
+ * - Returns 403 if tenant status is not 'active'
+ * - Resolves resource IDs from tenant_resources table
+ * - Attaches `tenant` context to the request for downstream handlers
+ *
+ * NOTE: In the current phase, resource IDs are just metadata stored in the
+ * database. Actual runtime binding resolution (connecting to provisioned
+ * D1/KV/R2 resources) will be implemented when the provisioning service
+ * (Task 6.3) is ready.
+ */
+export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' }).derive(
+  { as: 'scoped' },
+  async ({ params, set }): Promise<{ tenant?: TenantContext }> => {
+    // Extract tenant slug from path params
+    const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
+
+    // If no tenantSlug in params, this is not a tenant-scoped route
+    // Return empty context (will be ignored by non-tenant routes)
+    if (!tenantSlug) {
+      return {}
+    }
+
+    // Get global database binding
+    const db = createDb((env as unknown as Env).DB)
+
+    // Lookup tenant by slug
+    const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
+
+    // Tenant not found
+    if (!tenant) {
+      set.status = 404
+      throw new Error(`Tenant '${tenantSlug}' not found`)
+    }
+
+    // Check tenant status
+    if (tenant.status !== 'active') {
+      set.status = 403
+      throw new Error(`Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
+    }
+
+    // Resolve resource IDs from tenant_resources table
+    const resources = await tenantsRepository.getResources(db, tenant.id)
+
+    // Attach tenant context to request
+    return {
+      tenant: {
+        tenant: {
+          id: tenant.id,
+          slug: tenant.slug,
+          name: tenant.name,
+          status: tenant.status,
+        },
+        resources: {
+          d1DatabaseId: resources?.d1DatabaseId ?? undefined,
+          kvNamespaceId: resources?.kvNamespaceId ?? undefined,
+          r2BucketName: resources?.r2BucketName ?? undefined,
+        },
+      },
+    }
+  }
+)

@@ -1,0 +1,638 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { tenantsService } from './tenants.service'
+
+// Mock the repository module
+vi.mock('./tenants.repository', () => ({
+  tenantsRepository: {
+    findAll: vi.fn(),
+    findById: vi.fn(),
+    findBySlug: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    deleteById: vi.fn(),
+    findUserTenants: vi.fn(),
+    findTenantUsers: vi.fn(),
+    findTenantUser: vi.fn(),
+    addUserToTenant: vi.fn(),
+    removeUserFromTenant: vi.fn(),
+    updateUserRole: vi.fn(),
+    getResources: vi.fn(),
+    setResources: vi.fn(),
+    deleteResources: vi.fn(),
+  },
+}))
+
+import type { Database } from '@/database/db'
+// Import after mocking
+import { tenantsRepository } from './tenants.repository'
+
+const mockRepo = tenantsRepository
+
+describe('TenantsService', () => {
+  const db = {} as Database
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    // Mock crypto.randomUUID
+    global.crypto = Object.assign({}, global.crypto, {
+      randomUUID: vi.fn().mockReturnValue('mock-uuid'),
+    }) as any
+  })
+
+  describe('create', () => {
+    it('creates a tenant with valid slug', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      const created = {
+        id: 'mock-uuid',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      mockRepo.create.mockResolvedValue(created)
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+      })
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.slug).toBe('acme-corp')
+        expect(result.data.name).toBe('Acme Corp')
+        expect(result.data.status).toBe('active')
+      }
+    })
+
+    it('rejects invalid slug format', async () => {
+      const result = await tenantsService.create(db, {
+        name: 'Test',
+        slug: 'Invalid_Slug',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('lowercase alphanumeric')
+      }
+    })
+
+    it('rejects slug with leading hyphen', async () => {
+      const result = await tenantsService.create(db, {
+        name: 'Test',
+        slug: '-invalid',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it('rejects slug with trailing hyphen', async () => {
+      const result = await tenantsService.create(db, {
+        name: 'Test',
+        slug: 'invalid-',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it('rejects duplicate slug', async () => {
+      const existing = {
+        id: 'existing-id',
+        slug: 'acme-corp',
+        name: 'Existing Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      mockRepo.findBySlug.mockResolvedValue(existing)
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('CONFLICT')
+        expect(result.error.message).toContain('already exists')
+      }
+    })
+  })
+
+  describe('update', () => {
+    it('updates tenant name', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const updated = { ...existingTenant, name: 'New Name' }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.update.mockResolvedValue(updated)
+
+      const result = await tenantsService.update(db, 'test-id', {
+        name: 'New Name',
+      })
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.name).toBe('New Name')
+      }
+    })
+
+    it('rejects invalid status', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+
+      const result = await tenantsService.update(db, 'test-id', {
+        status: 'invalid-status',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it('returns error for non-existent tenant', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.update(db, 'non-existent', {
+        name: 'New Name',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('addUserToTenant', () => {
+    it('adds a user with valid role', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const membership = {
+        tenantId: 'test-id',
+        userId: 'user-id',
+        role: 'member',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUser.mockResolvedValue(undefined)
+      mockRepo.addUserToTenant.mockResolvedValue(membership)
+
+      const result = await tenantsService.addUserToTenant(db, 'test-id', {
+        userId: 'user-id',
+        role: 'member',
+      })
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.role).toBe('member')
+      }
+    })
+
+    it('rejects invalid role', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+
+      const result = await tenantsService.addUserToTenant(db, 'test-id', {
+        userId: 'user-id',
+        role: 'invalid-role',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('owner, admin, member')
+      }
+    })
+
+    it('rejects duplicate membership', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      const existingMembership = {
+        tenantId: 'test-id',
+        userId: 'user-id',
+        role: 'member',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUser.mockResolvedValue(existingMembership)
+
+      const result = await tenantsService.addUserToTenant(db, 'test-id', {
+        userId: 'user-id',
+        role: 'member',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('CONFLICT')
+        expect(result.error.message).toContain('already a member')
+      }
+    })
+  })
+
+  describe('removeUserFromTenant', () => {
+    it('removes a user from tenant', async () => {
+      mockRepo.removeUserFromTenant.mockResolvedValue(true)
+
+      const result = await tenantsService.removeUserFromTenant(db, 'test-id', 'user-id')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.tenantId).toBe('test-id')
+        expect(result.data.userId).toBe('user-id')
+      }
+    })
+
+    it('returns error when user is not a member', async () => {
+      mockRepo.removeUserFromTenant.mockResolvedValue(false)
+
+      const result = await tenantsService.removeUserFromTenant(db, 'test-id', 'user-id')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('findTenantUsers', () => {
+    it('returns users for an existing tenant', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const users = [
+        {
+          tenantId: 'test-id',
+          userId: 'user-1',
+          role: 'owner',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          tenantId: 'test-id',
+          userId: 'user-2',
+          role: 'member',
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUsers.mockResolvedValue(users)
+
+      const result = await tenantsService.findTenantUsers(db, 'test-id')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data).toHaveLength(2)
+        expect(result.data[0].role).toBe('owner')
+      }
+    })
+
+    it('returns NOT_FOUND for non-existent tenant', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.findTenantUsers(db, 'non-existent')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('updateUserRole', () => {
+    it('updates a user role successfully', async () => {
+      const updated = {
+        tenantId: 'test-id',
+        userId: 'user-id',
+        role: 'admin',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.updateUserRole.mockResolvedValue(updated)
+
+      const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'admin')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.role).toBe('admin')
+      }
+    })
+
+    it('rejects invalid role', async () => {
+      const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'superadmin')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('owner, admin, member')
+      }
+    })
+
+    it('returns NOT_FOUND when user is not a member', async () => {
+      mockRepo.updateUserRole.mockResolvedValue(undefined)
+
+      const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'admin')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('findAll', () => {
+    it('returns all tenants', async () => {
+      const tenants = [
+        {
+          id: 't1',
+          slug: 'first',
+          name: 'First',
+          status: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          id: 't2',
+          slug: 'second',
+          name: 'Second',
+          status: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+
+      mockRepo.findAll.mockResolvedValue(tenants)
+
+      const result = await tenantsService.findAll(db)
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data).toHaveLength(2)
+      }
+    })
+  })
+
+  describe('findByIdOrSlug', () => {
+    it('finds by ID first', async () => {
+      const tenant = {
+        id: 'uuid-123',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+
+      const result = await tenantsService.findByIdOrSlug(db, 'uuid-123')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.id).toBe('uuid-123')
+      }
+      expect(mockRepo.findBySlug).not.toHaveBeenCalled()
+    })
+
+    it('falls back to slug when ID not found', async () => {
+      const tenant = {
+        id: 'uuid-123',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(undefined)
+      mockRepo.findBySlug.mockResolvedValue(tenant)
+
+      const result = await tenantsService.findByIdOrSlug(db, 'acme')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.slug).toBe('acme')
+      }
+    })
+
+    it('returns NOT_FOUND when neither ID nor slug matches', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+
+      const result = await tenantsService.findByIdOrSlug(db, 'nonexistent')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('deleteById', () => {
+    it('deletes an existing tenant', async () => {
+      mockRepo.deleteById.mockResolvedValue(true)
+
+      const result = await tenantsService.deleteById(db, 'test-id')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.id).toBe('test-id')
+      }
+    })
+
+    it('returns NOT_FOUND for non-existent tenant', async () => {
+      mockRepo.deleteById.mockResolvedValue(false)
+
+      const result = await tenantsService.deleteById(db, 'non-existent')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+
+  describe('update slug conflict detection', () => {
+    it('allows updating slug when no conflict', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'old-slug',
+        name: 'Test',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.findBySlug.mockResolvedValue(undefined) // No conflict
+      mockRepo.update.mockResolvedValue({ ...existingTenant, slug: 'new-slug' })
+
+      const result = await tenantsService.update(db, 'test-id', { slug: 'new-slug' })
+
+      expect(result.success).toBe(true)
+    })
+
+    it('rejects slug that conflicts with another tenant', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'old-slug',
+        name: 'Test',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const conflictingTenant = {
+        id: 'other-id',
+        slug: 'taken-slug',
+        name: 'Other',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.findBySlug.mockResolvedValue(conflictingTenant)
+
+      const result = await tenantsService.update(db, 'test-id', { slug: 'taken-slug' })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('CONFLICT')
+      }
+    })
+
+    it('allows updating to same slug (self-conflict is OK)', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'same-slug',
+        name: 'Test',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.findBySlug.mockResolvedValue(existingTenant) // Self-conflict
+      mockRepo.update.mockResolvedValue(existingTenant)
+
+      const result = await tenantsService.update(db, 'test-id', { slug: 'same-slug' })
+
+      expect(result.success).toBe(true)
+    })
+  })
+
+  describe('provision', () => {
+    it('returns NOT_FOUND when tenant does not exist', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.provision(db, 'non-existent', {
+        accountId: 'acc-123',
+        apiToken: 'token',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+
+    it('returns CONFLICT when resources already provisioned', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.getResources.mockResolvedValue({
+        tenantId: 'test-id',
+        d1DatabaseId: 'already-provisioned',
+        kvNamespaceId: null,
+        r2BucketName: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      })
+
+      const result = await tenantsService.provision(db, 'test-id', {
+        accountId: 'acc-123',
+        apiToken: 'token',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('CONFLICT')
+        expect(result.error.message).toContain('already has provisioned resources')
+      }
+    })
+  })
+
+  describe('deprovision', () => {
+    it('returns NOT_FOUND when tenant does not exist', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.deprovision(db, 'non-existent', {
+        accountId: 'acc-123',
+        apiToken: 'token',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+  })
+})

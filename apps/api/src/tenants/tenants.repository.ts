@@ -1,0 +1,176 @@
+import { and, eq } from 'drizzle-orm'
+import type { Database } from '@/database/db'
+import { tenantResources, tenants, tenantUsers } from '@/database/schema'
+
+/** Row type inferred from the tenants table. */
+export type TenantRow = typeof tenants.$inferSelect
+
+/** Insert type inferred from the tenants table. */
+export type TenantInsert = typeof tenants.$inferInsert
+
+/** Row type inferred from the tenant_users table. */
+export type TenantUserRow = typeof tenantUsers.$inferSelect
+
+/** Insert type inferred from the tenant_users table. */
+export type TenantUserInsert = typeof tenantUsers.$inferInsert
+
+/** Row type inferred from the tenant_resources table. */
+export type TenantResourceRow = typeof tenantResources.$inferSelect
+
+/** Insert type inferred from the tenant_resources table. */
+export type TenantResourceInsert = typeof tenantResources.$inferInsert
+
+/**
+ * Data access layer for tenant management.
+ *
+ * Provides CRUD operations for tenants, user membership, and resource tracking.
+ */
+export const tenantsRepository = {
+  /** List all tenants ordered by creation date (newest first). */
+  async findAll(db: Database): Promise<TenantRow[]> {
+    return db.select().from(tenants).all()
+  },
+
+  /** Find a single tenant by its primary key. */
+  async findById(db: Database, id: string): Promise<TenantRow | undefined> {
+    const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
+    return rows[0]
+  },
+
+  /** Find a single tenant by its unique slug. */
+  async findBySlug(db: Database, slug: string): Promise<TenantRow | undefined> {
+    const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
+    return rows[0]
+  },
+
+  /** Insert a new tenant row. */
+  async create(db: Database, data: TenantInsert): Promise<TenantRow> {
+    const rows = await db.insert(tenants).values(data).returning()
+    return rows[0]!
+  },
+
+  /** Update an existing tenant by ID. Returns the updated row or undefined if not found. */
+  async update(
+    db: Database,
+    id: string,
+    data: Partial<Omit<TenantInsert, 'id'>>
+  ): Promise<TenantRow | undefined> {
+    const rows = await db.update(tenants).set(data).where(eq(tenants.id, id)).returning()
+    return rows[0]
+  },
+
+  /** Delete a tenant by ID. Returns true if a row was deleted. */
+  async deleteById(db: Database, id: string): Promise<boolean> {
+    const rows = await db.delete(tenants).where(eq(tenants.id, id)).returning({ id: tenants.id })
+    return rows.length > 0
+  },
+
+  /** Find all tenants a user belongs to. */
+  async findUserTenants(db: Database, userId: string): Promise<TenantRow[]> {
+    const results = await db
+      .select({ tenant: tenants })
+      .from(tenantUsers)
+      .innerJoin(tenants, eq(tenantUsers.tenantId, tenants.id))
+      .where(eq(tenantUsers.userId, userId))
+      .all()
+
+    return results.map((r) => r.tenant)
+  },
+
+  /** Find all users in a tenant with their roles. */
+  async findTenantUsers(db: Database, tenantId: string): Promise<TenantUserRow[]> {
+    return db.select().from(tenantUsers).where(eq(tenantUsers.tenantId, tenantId)).all()
+  },
+
+  /** Check if a user is a member of a tenant. */
+  async findTenantUser(
+    db: Database,
+    tenantId: string,
+    userId: string
+  ): Promise<TenantUserRow | undefined> {
+    const rows = await db
+      .select()
+      .from(tenantUsers)
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.userId, userId)))
+      .limit(1)
+    return rows[0]
+  },
+
+  /** Add a user to a tenant with a specific role. */
+  async addUserToTenant(db: Database, data: TenantUserInsert): Promise<TenantUserRow> {
+    const rows = await db.insert(tenantUsers).values(data).returning()
+    return rows[0]!
+  },
+
+  /** Remove a user from a tenant. Returns true if a row was deleted. */
+  async removeUserFromTenant(db: Database, tenantId: string, userId: string): Promise<boolean> {
+    const rows = await db
+      .delete(tenantUsers)
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.userId, userId)))
+      .returning({ tenantId: tenantUsers.tenantId })
+    return rows.length > 0
+  },
+
+  /** Update a user's role in a tenant. */
+  async updateUserRole(
+    db: Database,
+    tenantId: string,
+    userId: string,
+    role: string
+  ): Promise<TenantUserRow | undefined> {
+    const rows = await db
+      .update(tenantUsers)
+      .set({ role })
+      .where(and(eq(tenantUsers.tenantId, tenantId), eq(tenantUsers.userId, userId)))
+      .returning()
+    return rows[0]
+  },
+
+  /** Get resource IDs for a tenant. */
+  async getResources(db: Database, tenantId: string): Promise<TenantResourceRow | undefined> {
+    const rows = await db
+      .select()
+      .from(tenantResources)
+      .where(eq(tenantResources.tenantId, tenantId))
+      .limit(1)
+    return rows[0]
+  },
+
+  /** Delete resource IDs for a tenant. Returns true if a row was deleted. */
+  async deleteResources(db: Database, tenantId: string): Promise<boolean> {
+    const rows = await db
+      .delete(tenantResources)
+      .where(eq(tenantResources.tenantId, tenantId))
+      .returning({ tenantId: tenantResources.tenantId })
+    return rows.length > 0
+  },
+
+  /** Set or update resource IDs for a tenant. */
+  async setResources(
+    db: Database,
+    tenantId: string,
+    data: Omit<TenantResourceInsert, 'tenantId'>
+  ): Promise<TenantResourceRow> {
+    const existing = await this.getResources(db, tenantId)
+
+    if (existing) {
+      const rows = await db
+        .update(tenantResources)
+        .set({ ...data, updatedAt: new Date().toISOString() })
+        .where(eq(tenantResources.tenantId, tenantId))
+        .returning()
+      return rows[0]!
+    }
+
+    const rows = await db
+      .insert(tenantResources)
+      .values({
+        tenantId,
+        ...data,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      })
+      .returning()
+    return rows[0]!
+  },
+}

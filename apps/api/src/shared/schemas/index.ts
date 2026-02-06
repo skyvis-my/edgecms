@@ -83,3 +83,60 @@ export {
 export type { LinkRelationInput, Relation, RelationType, UnlinkRelationInput } from './relation'
 // Relations
 export { linkRelationInput, relation, relationType, unlinkRelationInput } from './relation'
+export type {
+  AddUserToTenantInput,
+  CreateTenantInput,
+  Tenant,
+  TenantResources,
+  TenantRole,
+  TenantStatus,
+  TenantUser,
+  UpdateTenantInput,
+} from './tenant'
+// Tenants
+export {
+  addUserToTenantInput,
+  createTenantInput,
+  tenant,
+  tenantResources,
+  tenantRole,
+  tenantStatus,
+  tenantUser,
+  updateTenantInput,
+} from './tenant'
+export type {
+  DiffAction,
+  EntryVersion,
+  RollbackResponse,
+  VersionDiffEntry,
+  VersionListResponse,
+} from './version'
+// Versions
+export {
+  diffAction,
+  entryVersion,
+  rollbackResponse,
+  versionDiffEntry,
+  versionListResponse,
+} from './version'
+export type {
+  CreateWebhookPayload,
+  DeliveryStatus,
+  RetryBackoff,
+  RetryConfig,
+  UpdateWebhookPayload,
+  WebhookDelivery,
+  WebhookEventPayload,
+  WebhookEventType,
+} from './webhook'
+// Webhooks
+export {
+  createWebhookPayload,
+  deliveryStatus,
+  retryBackoff,
+  retryConfig,
+  updateWebhookPayload,
+  webhookDelivery,
+  webhookEventPayload,
+  webhookEventType,
+} from './webhook'

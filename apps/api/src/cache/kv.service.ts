@@ -29,14 +29,18 @@ export const kvService = {
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
    * @param locale - Locale code
+   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
    * @returns Current version number (defaults to 1)
    */
   async getCurrentVersion(
     kv: KVNamespace,
     collectionSlug: string,
-    locale: string
+    locale: string,
+    tenantSlug?: string
   ): Promise<number> {
-    const versionKey = `version:${collectionSlug}:${locale}`
+    const versionKey = tenantSlug
+      ? `${tenantSlug}:version:${collectionSlug}:${locale}`
+      : `version:${collectionSlug}:${locale}`
     const versionStr = await kv.get(versionKey)
     return versionStr ? Number.parseInt(versionStr, 10) : 1
   },
@@ -50,12 +54,20 @@ export const kvService = {
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
    * @param locale - Locale code
+   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
    * @returns The new version number after increment
    */
-  async incrementVersion(kv: KVNamespace, collectionSlug: string, locale: string): Promise<number> {
-    const currentVersion = await this.getCurrentVersion(kv, collectionSlug, locale)
+  async incrementVersion(
+    kv: KVNamespace,
+    collectionSlug: string,
+    locale: string,
+    tenantSlug?: string
+  ): Promise<number> {
+    const currentVersion = await this.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
     const newVersion = currentVersion + 1
-    const versionKey = `version:${collectionSlug}:${locale}`
+    const versionKey = tenantSlug
+      ? `${tenantSlug}:version:${collectionSlug}:${locale}`
+      : `version:${collectionSlug}:${locale}`
 
     // Store the new version number (no TTL — version counters persist indefinitely)
     await kv.put(versionKey, newVersion.toString())
@@ -65,14 +77,16 @@ export const kvService = {
   /**
    * Generate a versioned key for a snapshot.
    *
-   * Versioned keys follow the pattern: `v{version}:{baseKey}`
+   * Versioned keys follow the pattern: `v{version}:{baseKey}` (single-tenant)
+   * or `{tenantSlug}:v{version}:{baseKey}` (multi-tenant)
    *
    * @param baseKey - Base snapshot key (e.g., 'snapshot:articles:en:list')
    * @param version - Version number
-   * @returns Versioned key (e.g., 'v1:snapshot:articles:en:list')
+   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
+   * @returns Versioned key (e.g., 'v1:snapshot:articles:en:list' or 'acme:v1:snapshot:articles:en:list')
    */
-  getVersionedKey(baseKey: string, version: number): string {
-    return `v${version}:${baseKey}`
+  getVersionedKey(baseKey: string, version: number, tenantSlug?: string): string {
+    return tenantSlug ? `${tenantSlug}:v${version}:${baseKey}` : `v${version}:${baseKey}`
   },
 
   /**
@@ -99,17 +113,23 @@ export const kvService = {
   /**
    * Store a snapshot in KV with an optional TTL.
    *
-   * Snapshots are serialized as JSON and stored with a default TTL of 1 hour.
+   * Snapshots are serialized as JSON and stored with a TTL.
    * Stale snapshots (old versions) will expire naturally based on their TTL.
+   *
+   * The TTL should be computed dynamically based on pending publish/unpublish transitions
+   * to ensure the cache expires before content changes. Use computeDynamicTTL from
+   * @/scheduling/ttl.service to compute the appropriate TTL.
    *
    * @param kv - KV namespace binding
    * @param key - Versioned or unversioned key
    * @param data - Snapshot data to serialize
-   * @param ttl - Time-to-live in seconds (default: 3600 = 1 hour)
+   * @param ttl - Time-to-live in seconds (should be computed dynamically)
    */
-  async putSnapshot(kv: KVNamespace, key: string, data: unknown, ttl = 3600): Promise<void> {
+  async putSnapshot(kv: KVNamespace, key: string, data: unknown, ttl: number): Promise<void> {
+    // Clamp TTL between min (60s) and max (3600s) for safety
+    const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
-    await kv.put(key, serialized, { expirationTtl: ttl })
+    await kv.put(key, serialized, { expirationTtl: boundedTTL })
   },
 
   /**

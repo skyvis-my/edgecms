@@ -1,9 +1,9 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { createDb } from '@/database/db'
 import type { Env } from '@/main'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { type CommandContext, executeCommand } from './engine'
 
 /**
@@ -36,9 +36,11 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
    */
   .post(
     '/',
-    async ({ body, user, set }) => {
+    async (elysiaCtx) => {
+      const { body, user, set } = elysiaCtx
       const workerEnv = env as unknown as Env
-      const db = createDb(workerEnv.DB)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
       // Build command envelope — override actor.userId with authenticated user for security
       const envelope: CommandEnvelope = {
@@ -46,7 +48,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
         payload: body.payload,
         actor: {
           userId: user.id,
-          source: body.actor.source as 'admin' | 'ai' | 'sync',
+          source: body.actor.source as 'admin' | 'ai' | 'sync' | 'scheduler',
         },
         optimisticVersion: body.optimisticVersion,
         transactionId: body.transactionId,
@@ -58,7 +60,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
       const ctx: CommandContext = {
         db,
         actor: envelope.actor,
-        kv: workerEnv.CACHE,
+        kv,
       }
 
       // Execute command through engine
@@ -131,7 +133,12 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
         payload: t.Record(t.String(), t.Unknown()),
         actor: t.Object({
           userId: t.String({ minLength: 1 }),
-          source: t.Union([t.Literal('admin'), t.Literal('ai'), t.Literal('sync')]),
+          source: t.Union([
+            t.Literal('admin'),
+            t.Literal('ai'),
+            t.Literal('sync'),
+            t.Literal('scheduler'),
+          ]),
         }),
         optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
         transactionId: t.Optional(t.String({ minLength: 1 })),

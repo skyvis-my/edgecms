@@ -1,0 +1,231 @@
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { Elysia } from 'elysia'
+import type { TenantContext } from './tenant-context'
+
+// Mock modules using Bun's mock.module (must be before dynamic imports)
+mock.module('cloudflare:workers', () => ({
+  env: {
+    DB: {},
+  },
+}))
+
+mock.module('@/database/db', () => ({
+  createDb: () => ({}),
+}))
+
+const mockFindBySlug = vi.fn()
+const mockGetResources = vi.fn()
+
+mock.module('./tenants.repository', () => ({
+  tenantsRepository: {
+    findBySlug: mockFindBySlug,
+    getResources: mockGetResources,
+  },
+}))
+
+// Import after mocking
+const { tenantMiddleware } = await import('./tenant.middleware')
+
+describe('Tenant Middleware', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('should resolve valid tenant slug to context', async () => {
+    const mockTenant = {
+      id: 'tenant-123',
+      slug: 'acme',
+      name: 'Acme Corp',
+      status: 'active',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    const mockResources = {
+      tenantId: 'tenant-123',
+      d1DatabaseId: 'd1-123',
+      kvNamespaceId: 'kv-456',
+      r2BucketName: 'r2-789',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    mockFindBySlug.mockResolvedValue(mockTenant)
+    mockGetResources.mockResolvedValue(mockResources)
+
+    const app = new Elysia()
+      .use(tenantMiddleware)
+      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+        tenant,
+      }))
+
+    const response = await app.handle(
+      new Request('http://localhost/test/acme', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const data = await response.json()
+    expect(data).toMatchObject({
+      tenant: {
+        tenant: {
+          id: 'tenant-123',
+          slug: 'acme',
+          name: 'Acme Corp',
+          status: 'active',
+        },
+        resources: {
+          d1DatabaseId: 'd1-123',
+          kvNamespaceId: 'kv-456',
+          r2BucketName: 'r2-789',
+        },
+      },
+    })
+  })
+
+  it('should return 404 for unknown tenant slug', async () => {
+    mockFindBySlug.mockResolvedValue(undefined)
+
+    const app = new Elysia()
+      .use(tenantMiddleware)
+      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+        tenant,
+      }))
+
+    const response = await app.handle(
+      new Request('http://localhost/test/unknown', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(404)
+    expect(mockFindBySlug).toHaveBeenCalledWith({}, 'unknown')
+  })
+
+  it('should return 403 for inactive tenant', async () => {
+    const mockTenant = {
+      id: 'tenant-456',
+      slug: 'suspended',
+      name: 'Suspended Corp',
+      status: 'inactive',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    mockFindBySlug.mockResolvedValue(mockTenant)
+
+    const app = new Elysia()
+      .use(tenantMiddleware)
+      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+        tenant,
+      }))
+
+    const response = await app.handle(
+      new Request('http://localhost/test/suspended', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(403)
+  })
+
+  it('should handle tenant with missing resources', async () => {
+    const mockTenant = {
+      id: 'tenant-789',
+      slug: 'newcorp',
+      name: 'New Corp',
+      status: 'active',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    mockFindBySlug.mockResolvedValue(mockTenant)
+    mockGetResources.mockResolvedValue(undefined)
+
+    const app = new Elysia()
+      .use(tenantMiddleware)
+      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+        tenant,
+      }))
+
+    const response = await app.handle(
+      new Request('http://localhost/test/newcorp', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const data = (await response.json()) as { tenant?: TenantContext }
+    expect(data.tenant?.resources).toEqual({
+      d1DatabaseId: undefined,
+      kvNamespaceId: undefined,
+      r2BucketName: undefined,
+    })
+  })
+
+  it('should not call tenant lookup for routes without tenantSlug param', async () => {
+    vi.clearAllMocks()
+
+    const app = new Elysia().use(tenantMiddleware).get('/status', () => ({
+      status: 'ok',
+    }))
+
+    await app.handle(
+      new Request('http://localhost/status', {
+        method: 'GET',
+      })
+    )
+
+    expect(mockFindBySlug).not.toHaveBeenCalled()
+  })
+
+  it('should expose tenant context to downstream handlers', async () => {
+    const mockTenant = {
+      id: 'tenant-999',
+      slug: 'testcorp',
+      name: 'Test Corp',
+      status: 'active',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    const mockResources = {
+      tenantId: 'tenant-999',
+      d1DatabaseId: 'd1-test',
+      kvNamespaceId: 'kv-test',
+      r2BucketName: 'r2-test',
+      createdAt: '2026-02-07T00:00:00Z',
+      updatedAt: '2026-02-07T00:00:00Z',
+    }
+
+    mockFindBySlug.mockResolvedValue(mockTenant)
+    mockGetResources.mockResolvedValue(mockResources)
+
+    const app = new Elysia()
+      .use(tenantMiddleware)
+      .get('/test/:tenantSlug/data', ({ tenant }: { tenant?: TenantContext }) => ({
+        tenantId: tenant?.tenant.id,
+        tenantName: tenant?.tenant.name,
+        hasD1: !!tenant?.resources.d1DatabaseId,
+        hasKV: !!tenant?.resources.kvNamespaceId,
+        hasR2: !!tenant?.resources.r2BucketName,
+      }))
+
+    const response = await app.handle(
+      new Request('http://localhost/test/testcorp/data', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const data = await response.json()
+    expect(data).toEqual({
+      tenantId: 'tenant-999',
+      tenantName: 'Test Corp',
+      hasD1: true,
+      hasKV: true,
+      hasR2: true,
+    })
+  })
+})

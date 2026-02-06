@@ -1,8 +1,8 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { createDb } from '@/database/db'
 import type { Env } from '@/main'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { relationsService } from './relations.service'
 
 /**
@@ -22,24 +22,26 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
    */
   .post(
     '/link',
-    async ({ body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await relationsService.link(db, body)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await relationsService.link(db, ctx.body)
       if (!result.success) {
         if (result.error.code === 'NOT_FOUND') {
-          set.status = 404
+          ctx.set.status = 404
         } else if (
           result.error.code === 'CARDINALITY_VIOLATION' ||
           result.error.code === 'DUPLICATE_RELATION' ||
           result.error.code === 'VALIDATION_ERROR'
         ) {
-          set.status = 400
+          ctx.set.status = 400
         } else {
-          set.status = 400
+          ctx.set.status = 400
         }
         return { success: false as const, error: result.error }
       }
-      set.status = 201
+      ctx.set.status = 201
       return { success: true as const, data: result.data }
     },
     {
@@ -66,11 +68,13 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
    */
   .post(
     '/unlink',
-    async ({ body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await relationsService.unlink(db, body)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await relationsService.unlink(db, ctx.body)
       if (!result.success) {
-        set.status = 404
+        ctx.set.status = 404
         return { success: false as const, error: result.error }
       }
       return { success: true as const, data: result.data }
@@ -92,12 +96,14 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
    */
   .get(
     '/:entryId',
-    async ({ params, query }) => {
-      const db = createDb((env as unknown as Env).DB)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const result = await relationsService.getRelationsForEntry(
         db,
-        params.entryId,
-        query.fieldName
+        ctx.params.entryId,
+        ctx.query.fieldName
       )
       if (!result.success) {
         return { success: false as const, error: result.error }

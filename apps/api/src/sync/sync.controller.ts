@@ -3,10 +3,10 @@ import { gt } from 'drizzle-orm'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { executeCommand } from '@/commands/engine'
-import { createDb } from '@/database/db'
 import { changeLog } from '@/database/schema'
 import type { Env } from '@/main'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 
 /**
  * ElysiaJS controller for offline-first sync endpoints.
@@ -38,8 +38,11 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
    */
   .get(
     '/pull',
-    async ({ query }) => {
-      const db = createDb((env as unknown as Env).DB)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const { query } = ctx
       const cursor = query.cursor ?? 0
       const limit = Math.min(query.limit ?? 100, 500)
 
@@ -103,9 +106,11 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
    */
   .post(
     '/push',
-    async ({ body, user, set }) => {
-      const db = createDb((env as unknown as Env).DB)
+    async (elysiaCtx) => {
+      const { body, user, set } = elysiaCtx
       const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
       const { commands } = body
 
       if (!commands || commands.length === 0) {
@@ -143,7 +148,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
             const ctx = {
               db,
               actor: enrichedCommand.actor,
-              kv: workerEnv.CACHE,
+              kv,
             }
 
             const result = await executeCommand(ctx, enrichedCommand)

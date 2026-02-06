@@ -1,8 +1,8 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { createDb } from '@/database/db'
 import type { Env } from '@/main'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { collectionsService } from './collections.service'
 
 /**
@@ -25,8 +25,10 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    */
   .get(
     '/',
-    async () => {
-      const db = createDb((env as unknown as Env).DB)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const result = await collectionsService.findAll(db)
       if (!result.success) {
         return { success: false as const, error: result.error }
@@ -41,9 +43,11 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    */
   .get(
     '/:id',
-    async ({ params }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await collectionsService.findByIdOrSlug(db, params.id)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await collectionsService.findByIdOrSlug(db, ctx.params.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -57,14 +61,16 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    */
   .post(
     '/',
-    async ({ body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await collectionsService.create(db, body)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await collectionsService.create(db, ctx.body)
       if (!result.success) {
-        set.status = 400
+        ctx.set.status = 400
         return { success: false as const, error: result.error }
       }
-      set.status = 201
+      ctx.set.status = 201
       return { success: true as const, data: result.data }
     },
     {
@@ -92,11 +98,13 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    */
   .put(
     '/:id',
-    async ({ params, body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await collectionsService.update(db, params.id, body)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await collectionsService.update(db, ctx.params.id, ctx.body)
       if (!result.success) {
-        set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+        ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
       }
       return { success: true as const, data: result.data }
@@ -128,11 +136,13 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    */
   .delete(
     '/:id',
-    async ({ params, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      const result = await collectionsService.deleteById(db, params.id)
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await collectionsService.deleteById(db, ctx.params.id)
       if (!result.success) {
-        set.status = 404
+        ctx.set.status = 404
         return { success: false as const, error: result.error }
       }
       return { success: true as const, data: result.data }
