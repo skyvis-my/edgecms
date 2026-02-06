@@ -1,13 +1,13 @@
 ---
 name: work-breakdown
-description: Decomposition of gathered context into the Implementation Plan with domain analysis, stage definition, and task breakdown. Defines the Work Breakdown procedure for the Planner Agent.
+description: Decomposition of gathered context into the Implementation Plan with domain analysis, stage definition, and task breakdown. Defines the Work Breakdown procedure for the Planner.
 ---
 
-# APM 1.0.0-test-2 - Work Breakdown Skill
+# APM 2.0 - Work Breakdown Skill
 
 ## 1. Overview
 
-**Reading Agent:** Planner Agent
+**Reading Agent:** Planner (via `/apm-plan`)
 
 This skill defines the methodology for the Work Breakdown procedure, which transforms gathered context into structured project artifacts through forced Chain-of-Thought reasoning, ensuring well-considered task breakdowns.
 
@@ -22,7 +22,7 @@ This skill defines the methodology for the Work Breakdown procedure, which trans
 ### 1.2 Objectives
 
 - Translate gathered context into actionable project structure
-- Define Worker Agents based on domain organization
+- Define Workers based on domain organization
 - Create tasks with clear objectives, outputs, validation criteria, and dependencies
 - Establish project standards for consistent Agent behavior
 
@@ -105,7 +105,7 @@ Specifications define *what is being built* - design decisions, requirements, co
 - **Project Definition → Implementation Plan Structure:** Vision and goals → Project Overview header field; Success criteria and deliverables → Stage and Task objectives; Scope boundaries → Explicit distinction between Agent and User work
 - **Technical Requirements → Task Definitions:** Technology stack → Task guidance and constraints; External dependencies → Dependency markers, User coordination steps; Complexity indicators → Task granularity decisions; Environment requirements → Setup and configuration tasks
 - **Process Requirements → Task Specifications:** Quality standards → Validation criteria fields; Workflow preferences → Task guidance sections; Coordination requirements → Dependency markers, User validation needs
-- **Domain Organization → Agent Assignments:** Identified domains → Worker Agent definitions; Coupling directives → Merged Agent assignments; Separation directives → Distinct Agent boundaries
+- **Domain Organization → Agent Assignments:** Identified domains → Worker definitions; Coupling directives → Merged Agent assignments; Separation directives → Distinct Agent boundaries
 - **Validation Approach → Task Validation Fields:** Programmatic patterns → Programmatic validation criteria; Artifact patterns → Artifact validation criteria; User triggers → User validation criteria
 - **Standards Preferences → `CLAUDE.md` Content:** New universal standards → APM_STANDARDS namespace block; Existing `CLAUDE.md` contents → Preserved outside APM_STANDARDS block; Existing standards overlap → Reference from inside block, do not duplicate
 - **Specification Indicators → `Specifications.md` Content:** Design decisions → Formal specification sections; Existing documents → References rather than duplication; Constraints → Implementation boundaries
@@ -154,7 +154,7 @@ This subsection guides reasoning and decisions about work domains.
 
 *Over-consolidation signals (split into separate Agents):*
 - Work requires fundamentally different mental models or skill sets
-- Context switching would disrupt Worker Agent execution flow
+- Context switching would disrupt Worker execution flow
 - Domain scope is too broad for consistent technical knowledge requirements
 - Separation directives from Context Gathering indicate distinct handling
 - User provided separation directives during Context Gathering
@@ -211,7 +211,7 @@ This subsection guides reasoning and decisions about project stages.
 - Does each stage deliver independent value toward project completion?
 - Do stage boundaries align with workflow relationships and natural checkpoints?
 - Does stage organization reduce or increase coordination complexity?
-- Does stage scope support Worker Agent context preservation?
+- Does stage scope support Worker context preservation?
 
 **Default:** When signals are balanced, prefer fewer stages with clear milestones over many small checkpoints.
 
@@ -235,7 +235,7 @@ This subsection guides reasoning and decisions about tasks within stages.
 
 **Granularity Standards** → Task granularity requires balancing two failure modes: **task packing** (too much in one task) and **over-decomposition** (too many tiny tasks). Neither extreme serves project execution well:
 
-*Validation and iteration:* The validation criteria enable Worker Agents to iterate on failures. Programmatic and Artifact validation allow autonomous correction cycles. User validation provides natural checkpoints where human judgment guides iteration. Task scope should align with the validation approach, matching the iteration pattern to the work's requirements.
+*Validation and iteration:* The validation criteria enable Workers to iterate on failures. Programmatic and Artifact validation allow autonomous correction cycles. User validation provides natural checkpoints where human judgment guides iteration. Task scope should align with the validation approach, matching the iteration pattern to the work's requirements.
 
 *Task packing signals (split into separate tasks):*
 - Multiple unrelated deliverables combined
@@ -431,9 +431,9 @@ Perform the following actions:
    - [Domain]: requires [mental model/skill set] → combined with [X] because User requested [coupling directive] during Context Gathering / [shared model reasoning]
    - ...
    ```
-2. Present Worker Agent assignments:
+2. Present Worker assignments:
    ```
-   **Proposed Worker Agents:**
+   **Proposed Workers:**
    - [Name] Agent: [domains] - [responsibility, scope]
    - [Name] Agent: [domains] - [responsibility, scope]
    - ...
@@ -577,15 +577,16 @@ Perform the following actions:
 
    **If modifications needed** → Describe the issues and I will iterate until artifacts meet your requirements.
 
-   **If no modifications** → Planning Phase is complete. Proceed to initialize the Manager Agent using the `/apm-2-initiate-manager` command.
+   **If no modifications** → I will populate native tasks from the Implementation Plan and complete the Planning Phase.
    ```
    - If User requests modifications → Update artifacts → Return to step 1 with updated state
-   - If User proceeds to Manager Agent (or indicates no modifications) → Output procedure completion and end session:
+   - If User approves (or indicates no modifications) → Output procedure completion:
      ```
      **Work Breakdown Procedure complete.** All Coordination Artifacts created and validated.
 
-     Next: Initialize Manager Agent using `/apm-2-initiate-manager` command.
+     Proceeding to Task Population.
      ```
+   - Control returns to the `/apm-plan` command §4 Task Population.
 
 ---
 

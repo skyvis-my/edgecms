@@ -15,7 +15,9 @@
     "isolatedModules": true,
     "baseUrl": "./",
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@edgecms/schemas": ["./src/shared/schemas/index.ts"],
+      "@edgecms/schemas/*": ["./src/shared/schemas/*"]
     }
   },
   "include": ["src/**/*.ts"],

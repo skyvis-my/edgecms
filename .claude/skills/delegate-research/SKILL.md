@@ -1,15 +1,15 @@
 ---
 name: delegate-research
-description: Research delegation methodology for investigating knowledge gaps. Defines how Delegating Agents create Research Delegation Prompts.
+description: Research delegation methodology for investigating knowledge gaps. Defines how agents dispatch research subagents.
 ---
 
-# APM 1.0.0-test-2 - Research Delegation Skill
+# APM 2.0 - Research Delegation Skill
 
 ## 1. Overview
 
-**Reading Agent:** Worker Agent, Manager Agent, Planner Agent (Delegating Agents)
+**Reading Agent:** Worker subagent, Manager, Planner (Delegating Agents)
 
-This skill defines how to delegate research work to a Delegate Agent. The Delegating Agent creates a Research Delegation Prompt following this methodology; the Delegate Agent receives and executes it.
+This skill defines how to delegate research work to a subagent. The delegating agent creates a Research Delegation Prompt and dispatches it via the `Task` tool.
 
 ### 1.1 When to Use Research Delegation
 
@@ -69,13 +69,13 @@ A Research Delegation Prompt must provide enough context for the Delegate to res
 
 **Actionability:** Findings should directly answer the research questions in a form the Delegating Agent can apply. Summaries of documentation are more useful than links alone.
 
-### 2.3 Prompt Creation Standards
+### 2.3 Prompt Creation and Dispatch Standards
 
 Perform the following actions:
 1. Gather the essential context per §2.1 Context Standards.
 2. Structure the prompt following §3.1 Research Delegation Prompt Format.
-3. Output as a markdown code block with guidance for User to copy to a new Delegate Agent session.
-4. Await the Delegation Report from User.
+3. Dispatch via the `Task` tool with `subagent_type: general-purpose` and `model: sonnet` (or `subagent_type: Explore` for codebase-focused research).
+4. Parse the subagent's returned findings.
 
 ### 2.4 Findings Integration Standards
 
@@ -130,15 +130,22 @@ Gather current, authoritative information to answer the research questions below
 - Cross-reference multiple sources when possible
 - Provide actionable findings that directly answer the questions
 
-## Logging
-Upon completion, log findings to Memory per `.claude/skills/memory-logging/SKILL.md` §3.2 Delegation Memory Log Procedure, then output a Delegation Report for User to return to the Delegating Agent.
+## Result Format
+When complete, respond with:
+**Status:** Resolved | Unresolved
+**Summary:** [1-2 sentences]
+**Findings:** [Detailed research findings organized by question]
+**Sources:** [List of sources consulted with URLs where applicable]
+**Confidence:** [High/Medium/Low for each finding]
 ```
 
-### 3.2 Prompt Delivery
+### 3.2 Dispatch
 
-After creating the Delegation Prompt, output it as a markdown code block and guide the User:
-
-"I've created a Research Delegation Prompt. Please copy this to a new Delegate Agent session (initialize with the delegate initiation command). After the Delegate completes their work and provides a Delegation Report, return here with that report so I can integrate the findings."
+Dispatch the Research Delegation Prompt via the `Task` tool:
+- `subagent_type`: `general-purpose` (or `Explore` for codebase-focused research)
+- `model`: `sonnet`
+- `description`: Short description (e.g., "Research React 18 Suspense API")
+- `prompt`: The constructed prompt from §3.1
 
 ---
 

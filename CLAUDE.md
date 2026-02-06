@@ -1,0 +1,111 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Project Overview
+
+EdgeCMS is an AI-native, offline-first headless CMS built for Cloudflare Workers. It uses a Bun workspace monorepo with two apps: a React admin SPA and an ElysiaJS API running on Workers.
+
+## Commands
+
+```bash
+# Development
+bun run dev              # Start both admin (5173) and API (8787) dev servers
+bun run dev:admin        # Admin only
+bun run dev:api          # API only (wrangler dev with local D1)
+
+# Build
+bun run build            # Build all workspaces
+bun run build:admin      # Vite build → apps/admin/dist/
+
+# Lint & Format (Biome)
+bun run lint             # biome check .
+bun run lint:fix         # biome check --write .
+bun run format           # biome format --write .
+bun run typecheck        # TypeScript check all workspaces
+
+# Database (run from apps/api/)
+cd apps/api
+bun run db:generate      # Generate Drizzle migration from schema changes
+bun run db:migrate:local # Apply migrations to local D1
+bun run db:migrate:remote # Apply migrations to remote D1
+bun run db:studio        # Drizzle Studio GUI
+
+# Deploy (run from apps/api/)
+bun run deploy           # Default environment
+bun run deploy:staging
+bun run deploy:production
+```
+
+## Architecture
+
+### Monorepo Structure
+
+```
+apps/
+  admin/    # React 19 + Vite 7 + TanStack Router + shadcn/ui
+  api/      # ElysiaJS on Cloudflare Workers + D1 + Drizzle ORM
+```
+
+Both apps are served from a single Cloudflare Worker. The Worker handles `/api/*` routes via ElysiaJS; all other routes serve the admin SPA via Workers Static Assets with SPA fallback (configured in `wrangler.toml`).
+
+### API (apps/api/)
+
+**Stack:** ElysiaJS + CloudflareAdapter, Drizzle ORM on D1, better-auth, ArkType validation
+
+**Cloudflare Bindings** (defined in `wrangler.toml`, typed in `src/main.ts` as `Env`):
+- `DB` — D1 database
+- `CACHE` — KV namespace
+- `MEDIA` — R2 bucket
+- `ASSETS` — Static file serving
+
+**Feature slices** follow a vertical pattern:
+```
+src/{feature}/
+  {feature}.controller.ts   # ElysiaJS routes
+  {feature}.service.ts       # Business logic
+  {feature}.repository.ts    # D1 queries via Drizzle
+```
+
+**Auth pattern:** D1 bindings require request context, so auth uses a per-request factory:
+```typescript
+const auth = createAuth(env.DB, { secret: env.BETTER_AUTH_SECRET })
+```
+Routes requiring auth use the `{ auth: true }` macro which resolves `user` and `session` on the context.
+
+**Shared schemas** (`src/shared/schemas/`) use ArkType for API validation contracts. Path alias: `@edgecms/schemas`.
+
+**Database:** Schema files in `src/database/schema/`, migrations in `drizzle/migrations/`. Tables: user, session, account, verification (auth), collections, entries, entry_versions (CMS).
+
+### Admin (apps/admin/)
+
+**Stack:** React 19, Vite 7, TanStack Router (file-based), TanStack Query, Zustand, shadcn/ui, Tailwind CSS 4, React Hook Form + Zod
+
+**Routing:** File-based via TanStack Router. Auto-generated `routeTree.gen.ts` (excluded from linting). Protected routes live under `routes/_authenticated/` which checks better-auth session and wraps content in the AppSidebar layout.
+
+**Auth client** (`src/lib/auth-client.ts`): Uses `better-auth/react` with relative base URL `/` (same-origin). Exports `useSession`, `signIn`, `signUp`, `signOut`.
+
+**Path alias:** `@/*` → `./src/*` (both apps).
+
+## Code Style
+
+- **Biome** handles linting and formatting (no ESLint/Prettier)
+- No semicolons (`semicolons: "asNeeded"`)
+- Single quotes for JS/JSX
+- Line width: 100
+- `noUnusedVariables` and `noUnusedImports` are errors
+- Array shorthand syntax (`string[]` not `Array<string>`)
+- `apps/admin/src/components/ui/` is excluded from linting (shadcn/ui generated)
+- `routeTree.gen.ts` is auto-generated — never edit manually
+
+## Key Constraints
+
+- **Cloudflare Workers compatibility:** `compatibility_date >= 2025-06-01` required for ElysiaJS CloudflareAdapter. Use `nodejs_compat` flag.
+- **Elysia redirect on Workers:** `redirect()` doesn't work — use `Response.redirect()` with absolute URLs.
+- **D1 is SQLite:** Drizzle config uses `dialect: 'sqlite'` with `d1-http` driver. No Postgres types.
+- **ArkType v2 patterns:** Use `type()` for schema definitions, `type.infer` for TS type extraction, string-based constraints like `"1 <= number.integer <= 100"`.
+- **better-auth base path:** Server mounts at `/api/auth`, client uses relative base URL `/`.
+
+## APM System
+
+This project uses APM 2.0 for task orchestration. Commands: `/apm-plan`, `/apm-run`, `/apm-review`. Coordination artifacts live in `.apm/` (Implementation Plan, Specifications, Memory logs).

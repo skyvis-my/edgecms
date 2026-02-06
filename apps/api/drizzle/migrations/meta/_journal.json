@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1770388118733,
+      "tag": "0000_nebulous_moonstone",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1770388764812,
+      "tag": "0001_stiff_ultimatum",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,18 +1,27 @@
 name = "edgecms-api"
 main = "src/main.ts"
-compatibility_date = "2025-04-01"
+compatibility_date = "2025-06-02"
 compatibility_flags = ["nodejs_compat"]
 account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
 
-# Assets - serve admin SPA from Worker
-# [assets]
-# directory = "../admin/dist"
+# Assets - serve admin SPA static files from Worker
+# Cloudflare Workers Static Assets: non-API routes serve from admin dist/
+[assets]
+directory = "../admin/dist"
+binding = "ASSETS"
+# SPA fallback: serve index.html for any path not matching a static file
+# This enables client-side routing (TanStack Router)
+not_found_handling = "single-page-application"
+# Route /api/* requests to the Worker (ElysiaJS) first;
+# all other routes are served from static assets with SPA fallback
+run_worker_first = ["/api/*"]
 
 # D1 Database
 [[d1_databases]]
 binding = "DB"
 database_name = "edgecms-db"
 database_id = "c428802d-3272-4cb0-a1f4-4b0a41cdae05"
+migrations_dir = "drizzle/migrations"
 
 # KV Namespace
 [[kv_namespaces]]

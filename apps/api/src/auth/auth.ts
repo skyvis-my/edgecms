@@ -1,0 +1,77 @@
+import { betterAuth } from 'better-auth'
+import { drizzleAdapter } from 'better-auth/adapters/drizzle'
+import { drizzle } from 'drizzle-orm/d1'
+import * as schema from '@/database/schema'
+
+/**
+ * Creates a better-auth instance configured for the CMS Worker.
+ *
+ * This factory function accepts the D1 binding from the Cloudflare Worker
+ * environment and returns a fully configured auth instance with:
+ * - Email/password authentication
+ * - Session management via D1-backed storage
+ * - Drizzle ORM adapter with the auth schema
+ *
+ * The factory pattern is required because D1 bindings are only available
+ * inside a request context on Cloudflare Workers. Each request creates a
+ * fresh auth instance backed by the D1 binding from `env.DB`.
+ *
+ * @param d1 - The D1Database binding from the Worker environment
+ * @param options - Additional configuration (secret, baseURL for production)
+ *
+ * @example
+ * ```ts
+ * import { createAuth } from '@/auth/auth'
+ *
+ * // In an ElysiaJS route handler:
+ * const auth = createAuth(env.DB, {
+ *   secret: env.BETTER_AUTH_SECRET,
+ *   baseURL: 'https://cms.example.com',
+ * })
+ * ```
+ */
+export function createAuth(
+  d1: D1Database,
+  options?: {
+    secret?: string
+    baseURL?: string
+  },
+) {
+  const db = drizzle(d1, { schema })
+
+  return betterAuth({
+    basePath: '/api/auth',
+    secret: options?.secret ?? 'dev-secret-at-least-32-characters-long!',
+    baseURL: options?.baseURL,
+    database: drizzleAdapter(db, {
+      provider: 'sqlite',
+      schema: {
+        user: schema.user,
+        session: schema.session,
+        account: schema.account,
+        verification: schema.verification,
+      },
+    }),
+    emailAndPassword: {
+      enabled: true,
+      minPasswordLength: 8,
+      maxPasswordLength: 128,
+    },
+    session: {
+      expiresIn: 60 * 60 * 24 * 7, // 7 days
+      updateAge: 60 * 60 * 24, // refresh session every 24 hours
+      cookieCache: {
+        enabled: true,
+        maxAge: 60 * 5, // 5 minutes
+      },
+    },
+    advanced: {
+      crossSubDomainCookies: {
+        enabled: false,
+      },
+    },
+  })
+}
+
+/** The type of the auth instance returned by `createAuth`. */
+export type Auth = ReturnType<typeof createAuth>

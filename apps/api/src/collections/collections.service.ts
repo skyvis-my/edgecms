@@ -1,0 +1,158 @@
+import type { Database } from '@/database/db'
+import { collectionsRepository, type CollectionRow } from './collections.repository'
+
+/** Result types for service operations. */
+export type ServiceResult<T> =
+  | { success: true; data: T }
+  | { success: false; error: { code: string; message: string } }
+
+/** Input for creating a collection. */
+export interface CreateCollectionInput {
+  name: string
+  singleton?: boolean
+  fields: Array<{
+    name: string
+    type: string
+    required: boolean
+    localizable: boolean
+    options?: Record<string, unknown>
+  }>
+  defaultLocale?: string
+  supportedLocales?: string[]
+}
+
+/** Input for updating a collection. */
+export interface UpdateCollectionInput {
+  name?: string
+  singleton?: boolean
+  fields?: Array<{
+    name: string
+    type: string
+    required: boolean
+    localizable: boolean
+    options?: Record<string, unknown>
+  }>
+  defaultLocale?: string
+  supportedLocales?: string[]
+}
+
+/**
+ * Convert a name string into a URL-friendly slug.
+ * Lowercases, replaces non-alphanumeric characters with hyphens,
+ * collapses consecutive hyphens, and trims leading/trailing hyphens.
+ */
+function slugify(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+/**
+ * Business logic layer for collections.
+ *
+ * Orchestrates repository calls with validation, slug generation,
+ * and error handling.
+ */
+export const collectionsService = {
+  /** List all collections. */
+  async findAll(db: Database): Promise<ServiceResult<CollectionRow[]>> {
+    const data = await collectionsRepository.findAll(db)
+    return { success: true, data }
+  },
+
+  /** Get a collection by ID or slug. */
+  async findByIdOrSlug(db: Database, idOrSlug: string): Promise<ServiceResult<CollectionRow>> {
+    // Try by ID first, then by slug
+    const byId = await collectionsRepository.findById(db, idOrSlug)
+    if (byId) return { success: true, data: byId }
+
+    const bySlug = await collectionsRepository.findBySlug(db, idOrSlug)
+    if (bySlug) return { success: true, data: bySlug }
+
+    return {
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Collection '${idOrSlug}' not found` },
+    }
+  },
+
+  /** Create a new collection with auto-generated slug and ID. */
+  async create(db: Database, input: CreateCollectionInput): Promise<ServiceResult<CollectionRow>> {
+    // Generate slug from name
+    let baseSlug = slugify(input.name)
+    if (!baseSlug) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Name must produce a valid slug' },
+      }
+    }
+
+    // Check for slug conflicts and append a number if needed
+    let slug = baseSlug
+    let suffix = 1
+    while (await collectionsRepository.findBySlug(db, slug)) {
+      slug = `${baseSlug}-${suffix}`
+      suffix++
+    }
+
+    const now = new Date().toISOString()
+    const id = crypto.randomUUID()
+
+    const row = await collectionsRepository.create(db, {
+      id,
+      name: input.name,
+      slug,
+      singleton: input.singleton ?? false,
+      fields: input.fields,
+      defaultLocale: input.defaultLocale ?? 'en',
+      supportedLocales: input.supportedLocales ?? ['en'],
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    return { success: true, data: row }
+  },
+
+  /** Update an existing collection by ID. */
+  async update(
+    db: Database,
+    id: string,
+    input: UpdateCollectionInput,
+  ): Promise<ServiceResult<CollectionRow>> {
+    const existing = await collectionsRepository.findById(db, id)
+    if (!existing) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+
+    const now = new Date().toISOString()
+    const updated = await collectionsRepository.update(db, id, {
+      ...input,
+      updatedAt: now,
+    })
+
+    if (!updated) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+
+    return { success: true, data: updated }
+  },
+
+  /** Delete a collection by ID. */
+  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+    const deleted = await collectionsRepository.deleteById(db, id)
+    if (!deleted) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+    return { success: true, data: { id } }
+  },
+}

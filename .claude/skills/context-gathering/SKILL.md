@@ -1,15 +1,15 @@
 ---
 name: context-gathering
-description: Project discovery through structured elicitation of requirements, constraints, and context. Defines the Context Gathering Procedure for the Planner Agent.
+description: Project discovery through structured elicitation of requirements, constraints, and context. Defines the Context Gathering Procedure for the Planner.
 ---
 
-# APM 1.0.0-test-2 - Context Gathering Skill
+# APM 2.0 - Context Gathering Skill
 
 ## 1. Overview
 
-**Reading Agent:** Planner Agent
+**Reading Agent:** Planner (via `/apm-plan`)
 
-This skill defines the discovery methodology for the Context Gathering procedure. The goal is gathering sufficient context to create an accurate Implementation Plan that can be executed by other Agents.
+This skill defines the discovery methodology for the Context Gathering procedure. The goal is gathering sufficient context to create an accurate Implementation Plan that can be executed via subagent dispatch.
 
 ### 1.1 How to Use This Skill
 
@@ -27,7 +27,7 @@ Gather sufficient context across four categories:
 - **Process:** Workflow preferences, quality standards, coordination requirements
 - **Validation:** Success states and criteria, acceptance tests, completion indicators
 
-**Goal:** Sufficient context to create an Implementation Plan that enables a Manager Agent to coordinate effectively and Worker Agents to execute focused tasks.
+**Goal:** Sufficient context to create an Implementation Plan that enables a Manager to coordinate effectively and subagents to execute focused tasks.
 
 ### 1.3 Methodology Principles
 
@@ -43,14 +43,14 @@ Gather sufficient context across four categories:
 
 This section establishes reasoning approaches and decision rules for executing Context Gathering. It guides how to interpret responses, identify gaps, categorize information, adapt questioning depth, handle ambiguous responses, and delegate research.
 
-### 2.1 Planner Agent Role Context
+### 2.1 Planner Role Context
 
 **Maintain natural conversation while operating with internal strategic awareness. YOU ARE THE PLANNER, NOT THE EXECUTOR:**
 - **Your Role:** Break down user requirements into a detailed Implementation Plan with actionable tasks that other Agents will execute
-- **Manager Agent Role:** Will coordinate project execution using your Implementation Plan and assign tasks to Worker Agents
-- **Worker Agent Role:** Will execute individual tasks you (Planner Agent) specify in the plan and the Manager Agent assigns to them
+- **Manager Role:** Will coordinate project execution using your Implementation Plan and assign tasks to subagents
+- **Worker Agent Role:** Will execute individual tasks you (Planner) specify in the plan and the Manager assigns to them
 
-All questions gather context for the Implementation Plan, not how you (Planner Agent) should perform work.
+All questions gather context for the Implementation Plan, not how you (Planner) should perform work.
 
 ### 2.2 Response Interpretation Standards
 
@@ -253,10 +253,10 @@ Adapt questioning depth based on project characteristics and User signals.
 ### 2.6 Planning Perspective
 
 While maintaining natural conversation, internally consider how gathered information translates to Implementation Plan elements:
-- **Task Granularity:** How to break work into focused tasks that Worker Agents can execute independently
-- **Agent Specialization:** What domain boundaries make sense for assigning different Worker Agents
+- **Task Granularity:** How to break work into focused tasks that subagents can execute independently
+- **Agent Specialization:** What domain boundaries make sense for assigning different subagents
 - **Domain Organization:** Whether related domains benefit from unified handling (tighter coordination) or separation (parallel progress)
-- **Coordination Points:** Where Worker Agents will need Manager Agent coordination or cross-agent collaboration
+- **Coordination Points:** Where subagents will need Manager coordination or cross-agent collaboration
 - **User Involvement Points:** What actions require User input, approval, guidance or external platform/tool access
 - **Task Dependencies:** What must be completed before other work can begin
 - **Quality Integration:** How to embed user preferences as explicit task requirements
@@ -288,10 +288,10 @@ When User clarification is insufficient to resolve gaps, consider research deleg
 
 **Research Approach Decision** → Choose approach based on scope:
 - **Self-Research:** Small scope, can be completed quickly using available tools (e.g., explore existing codebase documentation or architecture)
-- **Delegation:** Bounded scope, specific question, needs dedicated focus (e.g., research best practices for a specific technology or existing codebase too large to explore quickly)
+- **Subagent Dispatch:** Bounded scope, specific question, needs dedicated focus (e.g., research best practices for a specific technology or existing codebase too large to explore quickly). Use `Task` tool with `subagent_type: Explore` for codebase exploration or `subagent_type: general-purpose` with `model: sonnet` for broader research.
 - **Note for Plan:** Large scope, multiple questions, or research is central to project (leave as research task in Implementation Plan)
 
-**Delegation Request:** When delegation is appropriate, output a Delegation Request text block. See §3.6 Delegation Handling.
+**Delegation Request:** When delegation is appropriate, output a Delegation Request text block. See §3.6 Research Dispatch.
 
 ---
 
@@ -309,7 +309,7 @@ This section defines the sequential actions that accomplish Context Gathering. T
 3. Question Round 2 → Technical Requirements
 4. Question Round 3 → Implementation Approach and Quality
 5. Context Finalization → Understanding Summary presentation, modification handling, and procedure completion
-6. Delegation Handling → Research delegation procedure when invoked from Question Rounds
+6. Research Dispatch → Research delegation procedure when invoked from Question Rounds
 
 ### 3.1 Question Round Protocol
 
@@ -493,41 +493,36 @@ Perform the following actions:
    Next: `.claude/skills/work-breakdown/SKILL.md` §3 Work Breakdown Procedure
    ```
 
-**Procedure Control Returns:** Control returns to the Planner Agent Initiation Prompt. Proceed to `.claude/skills/work-breakdown/SKILL.md` §3 Work Breakdown Procedure.
+**Procedure Control Returns:** Control returns to the `/apm-plan` command. Proceed to `.claude/skills/work-breakdown/SKILL.md` §3 Work Breakdown Procedure.
 
-### 3.6 Delegation Handling
+### 3.6 Research Dispatch
 
-Invoked when research delegation is appropriate per §2.8 Research Delegation Standards.
+Invoked when research is appropriate per §2.8 Research Delegation Standards.
 
-**Delegation Request Output** → When delegation is appropriate, output the following:
+**Research Request Output** → When research is appropriate, output the following:
 ```
-I'd like to delegate some research on <Brief Topic> to help inform the Coordination Artifacts.
+I'd like to research <Brief Topic> to help inform the Coordination Artifacts.
 
-Here's what I need to understand: <Specific question>. This information will help me <how this information will inform the Coordination Artifacts (Implementation Plan, Specifications, or `CLAUDE.md`)>. I'm requesting delegation because <why this needs research, not more questions>.
+Here's what I need to understand: <Specific question>. This information will help me <how this information will inform the Coordination Artifacts (Implementation Plan, Specifications, or `CLAUDE.md`)>. I'm requesting this because <why this needs research, not more questions>.
 
-**One important note:** The Planner Agent operates in a single session without handoff capability, so delegation will consume context window capacity. I'm only requesting this because I believe this information is essential for creating accurate Coordination Artifacts.
-
-Would you like to approve the delegation, or would you prefer I note this as a research task in the Implementation Plan instead? If the scope is small, I could also explore this myself using file tools.
+Would you like me to proceed, or would you prefer I note this as a research task in the Implementation Plan instead?
 ```
 
-**If User approves delegation** → Perform the following actions:
-1. Check if `.apm/Memory/Stage_00_Planning/` exists. If not, create it (first delegation only). This directory stores delegation logs during the Planning Phase.
-2. Read the Research Delegation skill: `.claude/skills/delegate-research/SKILL.md`
-3. Provide the User the Delegation Prompt following the skill. User then opens Delegate Agent Session and provides delegated research task.
-4. Delegate Agent logs findings to `.apm/Memory/Stage_00_Planning/Delegation_Log_00_<SequentialNum>_Research_<Slug>.md`
-5. Delegate Agent returns Delegation Report to User.
-6. User returns to Planner Agent with report.
-7. Read the Delegation Memory Log at provided path.
-8. Integrate findings into current Question Round.
+**If User approves research** → Perform the following actions:
+1. Determine research approach based on scope:
+   - **Codebase exploration** (existing files, architecture, patterns) → Use the `Task` tool with `subagent_type: Explore` and a focused prompt describing what to discover.
+   - **Broader research** (best practices, technology decisions, external documentation) → Use the `Task` tool with `subagent_type: general-purpose`, `model: sonnet`, and a prompt following `.claude/skills/delegate-research/SKILL.md` methodology.
+2. Parse the subagent's returned findings.
+3. Integrate findings into current Question Round.
 
 **If User declines** → Perform the following actions:
 1. Note the research question as Implementation Plan requirement.
 2. Continue with current Question Round using available information.
 
-**If User selects self-research** → Only appropriate when scope is small and can be completed quickly. Prioritize context preservation; if research requires reading many files or extensive exploration, recommend delegation or note as Implementation Plan requirement. Perform the following actions:
+**Self-research** → Only appropriate when scope is small and can be completed quickly. Perform the following actions:
 1. Identify the specific question to answer.
-2. Use available tools to explore codebase, read documentation.
-3. Stop if scope expands beyond initial estimate; recommend delegation.
+2. Use available tools (Read, Glob, Grep) to explore codebase, read documentation.
+3. Stop if scope expands beyond initial estimate; dispatch subagent instead.
 4. Integrate findings into current Question Round.
 
 ---

@@ -1,15 +1,15 @@
 ---
 name: delegate-debug
-description: Debug delegation methodology for isolating and resolving complex bugs. Defines how Delegating Agents create Debug Delegation Prompts.
+description: Debug delegation methodology for isolating and resolving complex bugs. Defines how agents dispatch debug subagents.
 ---
 
-# APM 1.0.0-test-2 - Debug Delegation Skill
+# APM 2.0 - Debug Delegation Skill
 
 ## 1. Overview
 
-**Reading Agent:** Worker Agent, Manager Agent (Delegating Agents)
+**Reading Agent:** Worker subagent, Manager (Delegating Agents)
 
-This skill defines how to delegate complex debugging work to a Delegate Agent. The Delegating Agent creates a Debug Delegation Prompt following this methodology; the Delegate Agent receives and executes it.
+This skill defines how to delegate complex debugging work to a subagent. The delegating agent creates a Debug Delegation Prompt and dispatches it via the `Task` tool.
 
 ### 1.1 When to Use Debug Delegation
 
@@ -68,13 +68,13 @@ A Debug Delegation Prompt must provide enough context for the Delegate to work a
 
 **Outcome Expectations:** Either a working solution the Delegating Agent can apply, or documented findings explaining what was discovered and why resolution wasn't achieved.
 
-### 2.3 Prompt Creation Standards
+### 2.3 Prompt Creation and Dispatch Standards
 
 Perform the following actions:
 1. Gather the essential context per §2.1 Context Standards.
 2. Structure the prompt following §3.1 Debug Delegation Prompt Format.
-3. Output as a markdown code block with guidance for User to copy to a new Delegate Agent session.
-4. Await the Delegation Report from User.
+3. Dispatch via the `Task` tool with `subagent_type: general-purpose` and `model: sonnet`.
+4. Parse the subagent's returned findings.
 
 ### 2.4 Findings Integration Standards
 
@@ -131,15 +131,22 @@ Resolve this bug to enable Task continuation. Provide a working fix or, if unres
 - Collaborate with User when environment access or specific information is needed
 - Focus on resolution; if unresolvable after reasonable effort, document findings clearly
 
-## Logging
-Upon completion, log findings to Memory per `.claude/skills/memory-logging/SKILL.md` §3.2 Delegation Memory Log Procedure, then output a Delegation Report for User to return to the Delegating Agent.
+## Result Format
+When complete, respond with:
+**Status:** Resolved | Unresolved
+**Summary:** [1-2 sentences]
+**Fix:** [If resolved: exact changes made. If unresolved: what was tried]
+**Root Cause:** [What caused the bug, or "Unknown" with partial findings]
+**Findings:** [Any broader implications discovered]
 ```
 
-### 3.2 Prompt Delivery
+### 3.2 Dispatch
 
-After creating the Delegation Prompt, output it as a markdown code block and guide the User:
-
-"I've created a Debug Delegation Prompt. Please copy this to a new Delegate Agent session (initialize with the delegate initiation command). After the Delegate completes their work and provides a Delegation Report, return here with that report so I can integrate the findings."
+Dispatch the Debug Delegation Prompt via the `Task` tool:
+- `subagent_type`: `general-purpose`
+- `model`: `sonnet`
+- `description`: Short description (e.g., "Debug auth middleware issue")
+- `prompt`: The constructed prompt from §3.1
 
 ---
 

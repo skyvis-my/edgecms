@@ -1,6 +1,8 @@
 import { useLocation, useNavigate } from '@tanstack/react-router'
+import { useState } from 'react'
+import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { useAuthStore } from '@/stores/auth-store'
+import { signOut } from '@/lib/auth-client'
 
 interface SignOutDialogProps {
   open: boolean
@@ -10,10 +12,20 @@ interface SignOutDialogProps {
 export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
   const navigate = useNavigate()
   const location = useLocation()
-  const { auth } = useAuthStore()
+  const [isLoading, setIsLoading] = useState(false)
 
-  const handleSignOut = () => {
-    auth.reset()
+  const handleSignOut = async () => {
+    setIsLoading(true)
+
+    const { error } = await signOut()
+
+    setIsLoading(false)
+
+    if (error) {
+      toast.error('Failed to sign out. Please try again.')
+      return
+    }
+
     // Preserve current location for redirect after sign-in
     const currentPath = location.href
     navigate({
@@ -29,7 +41,7 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       onOpenChange={onOpenChange}
       title='Sign out'
       desc='Are you sure you want to sign out? You will need to sign in again to access your account.'
-      confirmText='Sign out'
+      confirmText={isLoading ? 'Signing out...' : 'Sign out'}
       destructive
       handleConfirm={handleSignOut}
       className='sm:max-w-sm'

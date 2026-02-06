@@ -19,4 +19,12 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    // Ensure assets use relative paths for Worker serving
+    assetsDir: 'assets',
+  },
+  // Base path for static file serving from Worker
+  base: '/',
 })
