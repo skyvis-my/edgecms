@@ -1,0 +1,63 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+
+const edenGet = vi.fn()
+const edenPost = vi.fn()
+
+vi.mock('@/lib/eden-client', () => ({
+  edenGet,
+  edenPost,
+  edenPut: vi.fn(),
+  edenDelete: vi.fn(),
+}))
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+
+  return { wrapper, queryClient }
+}
+
+describe('collections api hooks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('fetches collections with the same route and query key', async () => {
+    const { collectionsKeys, useCollections } = await import('./api/collections-api')
+    edenGet.mockResolvedValueOnce([{ id: 'c1', name: 'Posts', slug: 'posts' }])
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useCollections(), { wrapper })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toEqual([{ id: 'c1', name: 'Posts', slug: 'posts' }])
+    expect(edenGet).toHaveBeenCalledWith('/admin/collections')
+    expect(collectionsKeys.all).toEqual(['collections'])
+  })
+
+  it('creates collection and invalidates list query key', async () => {
+    const { collectionsKeys, useCreateCollection } = await import('./api/collections-api')
+    edenPost.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { result } = renderHook(() => useCreateCollection(), { wrapper })
+
+    await result.current.mutateAsync({
+      name: 'Products',
+      fields: [],
+    })
+
+    expect(edenPost).toHaveBeenCalledWith('/admin/collections', {
+      name: 'Products',
+      fields: [],
+    })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
+  })
+})

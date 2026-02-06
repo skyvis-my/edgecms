@@ -1,0 +1,157 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { describe, expect, it, beforeEach, vi, mock } from 'bun:test'
+import { ApiClientError } from '@/lib/api-error'
+import { edenPost } from '@/lib/eden-client'
+import type { CommandEnvelope } from './command-builder'
+
+vi.mock('@/lib/eden-client', () => ({
+  edenGet: vi.fn(),
+  edenPost: vi.fn(),
+  edenPut: vi.fn(),
+  edenDelete: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({
+  toast: {
+    error: vi.fn(),
+    success: vi.fn(),
+  },
+}))
+
+const mockedEdenPost = (edenPost) as unknown as ReturnType<typeof mock>
+
+// Dynamic import
+const { useDryRunCommand, useExecuteCommand } = await import('./use-execute-command?bypass=' + Date.now())
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+      mutations: { retry: false },
+    },
+  })
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
+}
+
+const mockEnvelope: CommandEnvelope = {
+  type: 'createEntry',
+  payload: { collectionId: 'col-1', data: { title: 'Test' } },
+  actor: { userId: 'current-user', source: 'admin' },
+  timestamp: '2026-01-15T10:00:00.000Z',
+}
+
+describe('useExecuteCommand', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('calls API with command envelope and returns result', async () => {
+    const mockResult = {
+      commandId: 'cmd-1',
+      type: 'createEntry',
+      status: 'success',
+      data: { id: 'entry-1' },
+      executedAt: '2026-01-15T10:00:01.000Z',
+    }
+    mockedEdenPost.mockResolvedValueOnce(mockResult)
+
+    const { result } = renderHook(() => useExecuteCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    await result.current.mutateAsync(mockEnvelope)
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/commands', mockEnvelope)
+    expect(result.current.data).toEqual(mockResult)
+  })
+
+  it('shows toast on version conflict (409)', async () => {
+    const { toast } = await import('sonner')
+    const error = new ApiClientError({ status: 409, message: 'Version conflict' })
+    mockedEdenPost.mockRejectedValueOnce(error)
+
+    const { result } = renderHook(() => useExecuteCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    await expect(result.current.mutateAsync(mockEnvelope)).rejects.toBe(error)
+    await waitFor(() => expect(result.current.isError).toBe(true))
+
+    expect(toast.error).toHaveBeenCalledWith(
+      'This entry was modified by someone else. Please refresh and try again.'
+    )
+  })
+
+  it('shows generic error toast for non-409 errors', async () => {
+    const { toast } = await import('sonner')
+    const error = new Error('Server error')
+    mockedEdenPost.mockRejectedValueOnce(error)
+
+    const { result } = renderHook(() => useExecuteCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    await expect(result.current.mutateAsync(mockEnvelope)).rejects.toBe(error)
+    await waitFor(() => expect(result.current.isError).toBe(true))
+
+    expect(toast.error).toHaveBeenCalledWith('Command failed: Server error')
+  })
+})
+
+describe('useDryRunCommand', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('sends command with dryRun flag and returns diff entries', async () => {
+    const mockDiff = [{ field: 'title', before: 'Old', after: 'New', action: 'update' }]
+    const mockResult = {
+      commandId: 'cmd-1',
+      type: 'updateEntry',
+      status: 'success',
+      diff: mockDiff,
+      executedAt: '2026-01-15T10:00:01.000Z',
+    }
+    mockedEdenPost.mockResolvedValueOnce(mockResult)
+
+    const { result } = renderHook(() => useDryRunCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    await result.current.mutateAsync(mockEnvelope)
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/commands', {
+      ...mockEnvelope,
+      dryRun: true,
+    })
+    expect(result.current.data).toEqual(mockDiff)
+  })
+
+  it('returns empty array when no diff in response', async () => {
+    const mockResult = {
+      commandId: 'cmd-1',
+      type: 'updateEntry',
+      status: 'success',
+      executedAt: '2026-01-15T10:00:01.000Z',
+    }
+    mockedEdenPost.mockResolvedValueOnce(mockResult)
+
+    const { result } = renderHook(() => useDryRunCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    await result.current.mutateAsync(mockEnvelope)
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(result.current.data).toEqual([])
+  })
+})

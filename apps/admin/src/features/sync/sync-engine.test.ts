@@ -1,0 +1,316 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+
+const mockedEdenGet = vi.fn()
+const mockedEdenPost = vi.fn()
+
+vi.mock('@/lib/eden-client', () => ({
+  edenGet: mockedEdenGet,
+  edenPost: mockedEdenPost,
+  edenPut: vi.fn(),
+  edenDelete: vi.fn(),
+}))
+
+// Mock local-db with chainable Dexie-like API
+const mockCommandQueueItems: Array<{
+  id: number
+  envelope: Record<string, unknown>
+  status: string
+  createdAt: string
+}> = []
+const mockUpdate = vi.fn().mockResolvedValue(1)
+const mockPut = vi.fn().mockResolvedValue(undefined)
+const mockDelete = vi.fn().mockResolvedValue(undefined)
+const mockSyncStateGet = vi.fn().mockResolvedValue({ cursor: 0 })
+
+vi.mock('./local-db', () => ({
+  db: {
+    commandQueue: {
+      where: vi.fn().mockImplementation(() => ({
+        equals: vi.fn().mockImplementation(() => ({
+          toArray: vi
+            .fn()
+            .mockImplementation(() =>
+              Promise.resolve(mockCommandQueueItems.filter((i) => i.status === 'pending'))
+            ),
+          count: vi.fn().mockResolvedValue(0),
+        })),
+      })),
+      update: (...args: unknown[]) => mockUpdate(...args),
+    },
+    collections: {
+      put: (...args: unknown[]) => mockPut(...args),
+      delete: (...args: unknown[]) => mockDelete(...args),
+    },
+    entries: {
+      put: (...args: unknown[]) => mockPut(...args),
+      delete: (...args: unknown[]) => mockDelete(...args),
+    },
+    relations: {
+      put: (...args: unknown[]) => mockPut(...args),
+      delete: (...args: unknown[]) => mockDelete(...args),
+    },
+    syncState: {
+      get: (...args: unknown[]) => mockSyncStateGet(...args),
+      put: (...args: unknown[]) => mockPut(...args),
+    },
+    transaction: vi
+      .fn()
+      .mockImplementation(async (_mode: string, _tables: unknown, fn: () => Promise<void>) => {
+        await fn()
+      }),
+  },
+}))
+
+const { pullChanges, pushPendingCommands, sync } = await import('./sync-engine?bypass=' + Date.now())
+
+describe('pushPendingCommands', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockCommandQueueItems.length = 0
+  })
+
+  it('returns zero summary when no pending commands', async () => {
+    const result = await pushPendingCommands()
+
+    expect(result).toEqual({ synced: 0, conflicted: 0, failed: 0 })
+    expect(mockedEdenPost).not.toHaveBeenCalled()
+  })
+
+  it('pushes pending commands to the server', async () => {
+    mockCommandQueueItems.push({
+      id: 1,
+      envelope: { type: 'createEntry', payload: { title: 'Test' } },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    mockedEdenPost.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/sync/push', {
+      commands: [mockCommandQueueItems[0].envelope],
+    })
+    expect(result.synced).toBe(1)
+    expect(result.conflicted).toBe(0)
+    expect(result.failed).toBe(0)
+  })
+
+  it('handles conflict results correctly', async () => {
+    mockCommandQueueItems.push({
+      id: 2,
+      envelope: { type: 'updateEntry', payload: { entryId: 'e1' } },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    mockedEdenPost.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'conflict',
+          serverState: { version: 5 },
+          error: 'Version mismatch',
+        },
+      ],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.conflicted).toBe(1)
+    expect(mockUpdate).toHaveBeenCalledWith(
+      2,
+      expect.objectContaining({
+        status: 'conflicted',
+        serverState: { version: 5 },
+      })
+    )
+  })
+
+  it('handles failed results correctly', async () => {
+    mockCommandQueueItems.push({
+      id: 3,
+      envelope: { type: 'deleteEntry', payload: { entryId: 'e1' } },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    mockedEdenPost.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'failed', error: 'Not found' }],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.failed).toBe(1)
+  })
+
+  it('reverts commands to pending on network error', async () => {
+    mockCommandQueueItems.push({
+      id: 4,
+      envelope: { type: 'createEntry', payload: {} },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    mockedEdenPost.mockRejectedValueOnce(new Error('Network error'))
+
+    await expect(pushPendingCommands()).rejects.toThrow('Network error')
+
+    // Verify commands were reverted to pending
+    expect(mockUpdate).toHaveBeenCalledWith(4, { status: 'pending' })
+  })
+})
+
+describe('pullChanges', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockSyncStateGet.mockResolvedValue({ cursor: 0 })
+  })
+
+  it('fetches changes from server and applies them', async () => {
+    mockedEdenGet.mockResolvedValueOnce({
+      changes: [
+        {
+          sequence: 1,
+          id: 'cl-1',
+          entityType: 'entry',
+          entityId: 'entry-1',
+          commandId: 'cmd-1',
+          changeType: 'create',
+          payload: { id: 'entry-1', title: 'New Entry' },
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+      ],
+      cursor: 1,
+      hasMore: false,
+    })
+
+    const result = await pullChanges()
+
+    expect(result.changesApplied).toBe(1)
+    expect(result.newCursor).toBe(1)
+    expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=0&limit=100')
+  })
+
+  it('applies collection changes', async () => {
+    mockedEdenGet.mockResolvedValueOnce({
+      changes: [
+        {
+          sequence: 1,
+          id: 'cl-1',
+          entityType: 'collection',
+          entityId: 'col-1',
+          commandId: 'cmd-1',
+          changeType: 'update',
+          payload: { id: 'col-1', name: 'Updated' },
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+      ],
+      cursor: 1,
+      hasMore: false,
+    })
+
+    await pullChanges()
+
+    expect(mockPut).toHaveBeenCalled()
+  })
+
+  it('handles delete changes', async () => {
+    mockedEdenGet.mockResolvedValueOnce({
+      changes: [
+        {
+          sequence: 1,
+          id: 'cl-1',
+          entityType: 'entry',
+          entityId: 'entry-1',
+          commandId: 'cmd-1',
+          changeType: 'delete',
+          payload: {},
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+      ],
+      cursor: 1,
+      hasMore: false,
+    })
+
+    await pullChanges()
+
+    expect(mockDelete).toHaveBeenCalledWith('entry-1')
+  })
+
+  it('returns zero changes when server has none', async () => {
+    mockedEdenGet.mockResolvedValueOnce({
+      changes: [],
+      cursor: 0,
+      hasMore: false,
+    })
+
+    const result = await pullChanges()
+
+    expect(result.changesApplied).toBe(0)
+    expect(result.newCursor).toBe(0)
+  })
+
+  it('paginates when hasMore is true', async () => {
+    mockedEdenGet
+      .mockResolvedValueOnce({
+        changes: [
+          {
+            sequence: 1,
+            id: 'cl-1',
+            entityType: 'entry',
+            entityId: 'e-1',
+            commandId: 'cmd-1',
+            changeType: 'create',
+            payload: { id: 'e-1' },
+            timestamp: '2026-01-15T10:00:00.000Z',
+          },
+        ],
+        cursor: 1,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        changes: [
+          {
+            sequence: 2,
+            id: 'cl-2',
+            entityType: 'entry',
+            entityId: 'e-2',
+            commandId: 'cmd-2',
+            changeType: 'create',
+            payload: { id: 'e-2' },
+            timestamp: '2026-01-15T10:00:01.000Z',
+          },
+        ],
+        cursor: 2,
+        hasMore: false,
+      })
+
+    const result = await pullChanges()
+
+    expect(result.changesApplied).toBe(2)
+    expect(result.newCursor).toBe(2)
+    expect(mockedEdenGet).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('sync', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockCommandQueueItems.length = 0
+    mockSyncStateGet.mockResolvedValue({ cursor: 0 })
+  })
+
+  it('runs push-before-pull and returns combined summary', async () => {
+    // Push: no pending commands
+    // Pull: no server changes
+    mockedEdenGet.mockResolvedValueOnce({ changes: [], cursor: 0, hasMore: false })
+
+    const result = await sync()
+
+    expect(result.push).toEqual({ synced: 0, conflicted: 0, failed: 0 })
+    expect(result.pull).toEqual({ changesApplied: 0, newCursor: 0 })
+  })
+})
