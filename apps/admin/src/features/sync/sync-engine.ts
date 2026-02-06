@@ -1,5 +1,5 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
-import { apiClient } from '@/lib/api-client'
+import { edenGet, edenPost } from '@/lib/eden-client'
 import { db } from './local-db'
 
 /**
@@ -95,11 +95,11 @@ export async function pushPendingCommands(): Promise<PushSummary> {
 
   try {
     // Push to server
-    const response = await apiClient.post<PushResponse>('/admin/sync/push', {
+    const response = await edenPost<PushResponse>('/admin/sync/push', {
       commands,
     })
 
-    const results = response.data.results
+    const results = response.results
 
     // Process each result
     await db.transaction('rw', db.commandQueue, async () => {
@@ -172,14 +172,9 @@ export async function pullChanges(): Promise<PullSummary> {
 
   while (hasMore) {
     // Pull changes from server
-    const response = await apiClient.get<PullResponse>('/admin/sync/pull', {
-      params: {
-        cursor: currentCursor,
-        limit: 100,
-      },
-    })
+    const response = await edenGet<PullResponse>(`/admin/sync/pull?cursor=${currentCursor}&limit=100`)
 
-    const { changes, cursor: newCursor, hasMore: serverHasMore } = response.data
+    const { changes, cursor: newCursor, hasMore: serverHasMore } = response
 
     // Apply changes to local database
     await db.transaction(

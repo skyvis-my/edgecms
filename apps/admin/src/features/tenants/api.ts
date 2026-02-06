@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiClient } from '@/lib/api-client'
+import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**
  * Query key factory for tenants
@@ -84,10 +84,7 @@ export function useCurrentTenantSlug() {
 export function useTenants() {
   return useQuery({
     queryKey: tenantKeys.all,
-    queryFn: async () => {
-      const data = await apiClient.get<Tenant[]>('/admin/tenants')
-      return data.data as Tenant[]
-    },
+    queryFn: async () => edenGet<Tenant[]>('/admin/tenants'),
   })
 }
 
@@ -97,10 +94,7 @@ export function useTenants() {
 export function useTenant(slug: string) {
   return useQuery({
     queryKey: tenantKeys.detail(slug),
-    queryFn: async () => {
-      const data = await apiClient.get<TenantDetail>(`/admin/tenants/${slug}`)
-      return data.data as TenantDetail
-    },
+    queryFn: async () => edenGet<TenantDetail>(`/admin/tenants/${slug}`),
     enabled: !!slug,
   })
 }
@@ -112,10 +106,7 @@ export function useCreateTenant() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (input: CreateTenantInput) => {
-      const data = await apiClient.post<Tenant>('/admin/tenants', input)
-      return data.data as Tenant
-    },
+    mutationFn: async (input: CreateTenantInput) => edenPost<Tenant>('/admin/tenants', input),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
     },
@@ -129,10 +120,8 @@ export function useUpdateTenant() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ slug, input }: { slug: string; input: UpdateTenantInput }) => {
-      const data = await apiClient.put<Tenant>(`/admin/tenants/${slug}`, input)
-      return data.data as Tenant
-    },
+    mutationFn: async ({ slug, input }: { slug: string; input: UpdateTenantInput }) =>
+      edenPut<Tenant>(`/admin/tenants/${slug}`, input),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(data.slug) })
@@ -148,7 +137,7 @@ export function useDeleteTenant() {
 
   return useMutation({
     mutationFn: async (slug: string) => {
-      await apiClient.delete(`/admin/tenants/${slug}`)
+      await edenDelete(`/admin/tenants/${slug}`)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
@@ -163,10 +152,8 @@ export function useAddTenantUser() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ slug, input }: { slug: string; input: AddTenantUserInput }) => {
-      const data = await apiClient.post<TenantUser>(`/admin/tenants/${slug}/users`, input)
-      return data.data as TenantUser
-    },
+    mutationFn: async ({ slug, input }: { slug: string; input: AddTenantUserInput }) =>
+      edenPost<TenantUser>(`/admin/tenants/${slug}/users`, input),
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })
     },
@@ -181,7 +168,7 @@ export function useRemoveTenantUser() {
 
   return useMutation({
     mutationFn: async ({ slug, userId }: { slug: string; userId: string }) => {
-      await apiClient.delete(`/admin/tenants/${slug}/users/${userId}`)
+      await edenDelete(`/admin/tenants/${slug}/users/${userId}`)
     },
     onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })

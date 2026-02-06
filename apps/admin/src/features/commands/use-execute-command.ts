@@ -1,6 +1,7 @@
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { apiClient } from '@/lib/api-client'
+import { ApiClientError } from '@/lib/api-error'
+import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
 
 /**
@@ -44,13 +45,11 @@ export type CommandError = {
 export function useExecuteCommand() {
   return useMutation({
     mutationFn: async (envelope: CommandEnvelope): Promise<CommandResult> => {
-      const response = await apiClient.post<CommandResult>('/admin/commands', envelope)
-      return response.data
+      return edenPost<CommandResult>('/admin/commands', envelope)
     },
     onError: (error: Error) => {
       // Check if this is a version conflict error
-      const axiosError = error as { response?: { status: number } }
-      if (axiosError.response?.status === 409) {
+      if (error instanceof ApiClientError && error.status === 409) {
         toast.error('This entry was modified by someone else. Please refresh and try again.')
       } else {
         toast.error(`Command failed: ${error.message}`)
@@ -73,8 +72,8 @@ export function useDryRunCommand() {
         dryRun: true,
       }
 
-      const response = await apiClient.post<CommandResult>('/admin/commands', dryRunEnvelope)
-      return response.data.diff || []
+      const response = await edenPost<CommandResult>('/admin/commands', dryRunEnvelope)
+      return response.diff || []
     },
     onError: (error: Error) => {
       toast.error(`Preview failed: ${error.message}`)

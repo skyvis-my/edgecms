@@ -5,7 +5,7 @@ import {
   buildUpdateEntryCommand,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
-import { apiClient } from '@/lib/api-client'
+import { edenGet } from '@/lib/eden-client'
 
 /**
  * Query key factory for entries
@@ -82,10 +82,7 @@ export function useEntries(params: EntriesListParams = {}) {
       if (params.page) queryParams.set('page', String(params.page))
       if (params.perPage) queryParams.set('perPage', String(params.perPage))
 
-      const response = await apiClient.get<EntriesListResponse>(
-        `/admin/entries?${queryParams.toString()}`
-      )
-      return response.data as EntriesListResponse
+      return edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
     },
   })
 }
@@ -97,8 +94,7 @@ export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),
     queryFn: async () => {
-      const response = await apiClient.get<Entry>(`/admin/entries/${id}`)
-      return response.data as Entry
+      return edenGet<Entry>(`/admin/entries/${id}`)
     },
     enabled: !!id,
   })

@@ -4,7 +4,7 @@ import {
   buildUnlinkRelationCommand,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
-import { apiClient } from '@/lib/api-client'
+import { edenGet } from '@/lib/eden-client'
 import { entriesKeys } from './entries-api'
 
 /**
@@ -63,10 +63,7 @@ export function useEntryRelations(entryId: string, fieldName?: string) {
       const queryParams = new URLSearchParams()
       if (fieldName) queryParams.set('fieldName', fieldName)
 
-      const response = await apiClient.get<Relation[]>(
-        `/admin/relations/${entryId}?${queryParams.toString()}`
-      )
-      return response.data as Relation[]
+      return edenGet<Relation[]>(`/admin/relations/${entryId}?${queryParams.toString()}`)
     },
     enabled: !!entryId,
   })

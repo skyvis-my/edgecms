@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { apiClient } from '@/lib/api-client'
+import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**
  * Query key factory for collections
@@ -58,10 +58,7 @@ export type UpdateCollectionInput = Partial<CreateCollectionInput>
 export function useCollections() {
   return useQuery({
     queryKey: collectionsKeys.all,
-    queryFn: async () => {
-      const data = await apiClient.get<CollectionDefinition[]>('/admin/collections')
-      return data.data as CollectionDefinition[]
-    },
+    queryFn: async () => edenGet<CollectionDefinition[]>('/admin/collections'),
   })
 }
 
@@ -71,10 +68,7 @@ export function useCollections() {
 export function useCollection(id: string) {
   return useQuery({
     queryKey: collectionsKeys.detail(id),
-    queryFn: async () => {
-      const data = await apiClient.get<CollectionDefinition>(`/admin/collections/${id}`)
-      return data.data as CollectionDefinition
-    },
+    queryFn: async () => edenGet<CollectionDefinition>(`/admin/collections/${id}`),
     enabled: !!id,
   })
 }
@@ -86,10 +80,8 @@ export function useCreateCollection() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async (input: CreateCollectionInput) => {
-      const data = await apiClient.post<CollectionDefinition>('/admin/collections', input)
-      return data.data as CollectionDefinition
-    },
+    mutationFn: async (input: CreateCollectionInput) =>
+      edenPost<CollectionDefinition>('/admin/collections', input),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
     },
@@ -103,10 +95,8 @@ export function useUpdateCollection() {
   const queryClient = useQueryClient()
 
   return useMutation({
-    mutationFn: async ({ id, input }: { id: string; input: UpdateCollectionInput }) => {
-      const data = await apiClient.put<CollectionDefinition>(`/admin/collections/${id}`, input)
-      return data.data as CollectionDefinition
-    },
+    mutationFn: async ({ id, input }: { id: string; input: UpdateCollectionInput }) =>
+      edenPut<CollectionDefinition>(`/admin/collections/${id}`, input),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
       queryClient.invalidateQueries({ queryKey: collectionsKeys.detail(data.id) })
@@ -122,7 +112,7 @@ export function useDeleteCollection() {
 
   return useMutation({
     mutationFn: async (id: string) => {
-      await apiClient.delete(`/admin/collections/${id}`)
+      await edenDelete(`/admin/collections/${id}`)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })

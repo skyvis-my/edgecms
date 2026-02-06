@@ -1,10 +1,10 @@
 import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createRouter, RouterProvider } from '@tanstack/react-router'
-import { AxiosError } from 'axios'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { toast } from 'sonner'
 import { signOut } from '@/lib/auth-client'
+import { ApiClientError } from '@/lib/api-error'
 import { handleServerError } from '@/lib/handle-server-error'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -13,6 +13,9 @@ import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 // Styles
 import './styles/index.css'
+
+const isApiStatusError = (error: unknown, status: number) =>
+  error instanceof ApiClientError && error.status === status
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -24,7 +27,7 @@ const queryClient = new QueryClient({
         if (failureCount >= 0 && import.meta.env.DEV) return false
         if (failureCount > 3 && import.meta.env.PROD) return false
 
-        return !(error instanceof AxiosError && [401, 403].includes(error.response?.status ?? 0))
+        return !(error instanceof ApiClientError && [401, 403].includes(error.status ?? 0))
       },
       refetchOnWindowFocus: import.meta.env.PROD,
       staleTime: 10 * 1000, // 10s
@@ -33,35 +36,31 @@ const queryClient = new QueryClient({
       onError: (error) => {
         handleServerError(error)
 
-        if (error instanceof AxiosError) {
-          if (error.response?.status === 304) {
-            toast.error('Content not modified!')
-          }
+        if (isApiStatusError(error, 304)) {
+          toast.error('Content not modified!')
         }
       },
     },
   },
   queryCache: new QueryCache({
     onError: (error) => {
-      if (error instanceof AxiosError) {
-        if (error.response?.status === 401) {
-          toast.error('Session expired!')
-          // Sign out via better-auth to clear session cookie
-          signOut().then(() => {
-            const redirect = `${router.history.location.href}`
-            router.navigate({ to: '/sign-in', search: { redirect } })
-          })
+      if (isApiStatusError(error, 401)) {
+        toast.error('Session expired!')
+        // Sign out via better-auth to clear session cookie
+        signOut().then(() => {
+          const redirect = `${router.history.location.href}`
+          router.navigate({ to: '/sign-in', search: { redirect } })
+        })
+      }
+      if (isApiStatusError(error, 500)) {
+        toast.error('Internal Server Error!')
+        // Only navigate to error page in production to avoid disrupting HMR in development
+        if (import.meta.env.PROD) {
+          router.navigate({ to: '/500' })
         }
-        if (error.response?.status === 500) {
-          toast.error('Internal Server Error!')
-          // Only navigate to error page in production to avoid disrupting HMR in development
-          if (import.meta.env.PROD) {
-            router.navigate({ to: '/500' })
-          }
-        }
-        if (error.response?.status === 403) {
-          // router.navigate("/forbidden", { replace: true });
-        }
+      }
+      if (isApiStatusError(error, 403)) {
+        // router.navigate("/forbidden", { replace: true });
       }
     },
   }),

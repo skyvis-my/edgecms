@@ -1,5 +1,5 @@
-import { AxiosError } from 'axios'
 import { toast } from 'sonner'
+import { ApiClientError } from './api-error'
 
 export function handleServerError(error: unknown) {
   // eslint-disable-next-line no-console
@@ -11,8 +11,12 @@ export function handleServerError(error: unknown) {
     errMsg = 'Content not found.'
   }
 
-  if (error instanceof AxiosError) {
-    errMsg = error.response?.data.title
+  if (error instanceof ApiClientError) {
+    if (error.status === 204) {
+      errMsg = 'Content not found.'
+    } else if (error.message) {
+      errMsg = error.message
+    }
   }
 
   toast.error(errMsg)
