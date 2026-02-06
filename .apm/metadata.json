@@ -1,0 +1,12 @@
+{
+  "cliVersion": "0.5.4",
+  "templateVersion": "v0.5.4+templates.1",
+  "assistants": [
+    "GitHub Copilot",
+    "Claude Code",
+    "Gemini CLI",
+    "opencode"
+  ],
+  "installedAt": "2026-02-06T13:19:28.733Z",
+  "lastUpdated": "2026-02-06T13:19:45.135Z"
+}
