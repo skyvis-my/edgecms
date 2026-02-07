@@ -2,6 +2,7 @@ import { openapi } from '@elysiajs/openapi'
 import { Elysia } from 'elysia'
 import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
+import { assetsController } from '@/assets/assets.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { collectionsController } from '@/collections/collections.controller'
 import { commandsController } from '@/commands/commands.controller'
@@ -86,6 +87,7 @@ const app = new Elysia({ adapter: CloudflareAdapter })
   .use(syncController)
   .use(versioningController)
   .use(webhooksController)
+  .use(assetsController)
 
   // Tenant-scoped routes — apply tenant middleware to resolve tenant context
   .group('/api/tenants/:tenantSlug', (app) =>
@@ -100,6 +102,7 @@ const app = new Elysia({ adapter: CloudflareAdapter })
       .use(syncController)
       .use(versioningController)
       .use(webhooksController)
+      .use(assetsController)
       // Tenant-scoped public routes
       .use(publicController)
   )

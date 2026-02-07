@@ -1,0 +1,98 @@
+import { env } from 'cloudflare:workers'
+import { Elysia, t } from 'elysia'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
+import type { Env } from '@/main'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { assetsService } from './assets.service'
+
+export const assetsController = new Elysia()
+  .use(betterAuthPlugin)
+  .post(
+    '/api/admin/assets/upload',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+
+      const asset = await assetsService.upload(db, r2, ctx.body)
+      ctx.set.status = 201
+      return { success: true as const, data: asset }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        filename: t.String(),
+        mimeType: t.String(),
+        contentBase64: t.String(),
+        variants: t.Optional(
+          t.Array(
+            t.Object({
+              variant: t.String(),
+              format: t.String(),
+              width: t.Optional(t.Number()),
+              height: t.Optional(t.Number()),
+              contentBase64: t.Optional(t.String()),
+            })
+          )
+        ),
+      }),
+    }
+  )
+  .get(
+    '/api/admin/assets',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const assets = await assetsService.list(db)
+      return { success: true as const, data: assets }
+    },
+    { auth: true }
+  )
+  .get(
+    '/api/admin/assets/:id',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const asset = await assetsService.getById(db, ctx.params.id)
+      if (!asset) {
+        ctx.set.status = 404
+        return { success: false as const, error: { code: 'NOT_FOUND', message: 'Asset not found' } }
+      }
+      return { success: true as const, data: asset }
+    },
+    { auth: true }
+  )
+  .get('/api/public/assets/:id/:variant.:format', async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+
+    const variantAndFormat = ctx.params['variant.:format']
+    const [variant = '', format = 'bin'] = variantAndFormat.split('.')
+
+    const result = await assetsService.getPublicVariant(
+      db,
+      r2,
+      ctx.params.id,
+      variant,
+      format
+    )
+
+    if (!result) {
+      ctx.set.status = 404
+      return { error: 'Asset variant not found' }
+    }
+
+    ctx.set.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    ctx.set.headers['CDN-Cache-Control'] = 'public, max-age=31536000'
+
+    return new Response(result.object.body, {
+      headers: {
+        'Content-Type': result.object.httpMetadata?.contentType ?? `image/${format}`,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'CDN-Cache-Control': 'public, max-age=31536000',
+      },
+    })
+  })

@@ -24,9 +24,9 @@ import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
 import { entriesRepository } from '@/entries/entries.repository'
 
-const mockKvService = (kvService)
-const mockSnapshotService = (snapshotService)
-const mockEntriesRepository = entriesRepository as { findById: ReturnType<typeof vi.fn> }
+const mockKvService = kvService as any
+const mockSnapshotService = snapshotService as any
+const mockEntriesRepository = entriesRepository as any
 
 describe('invalidation.service', () => {
   const db = {} as Database
