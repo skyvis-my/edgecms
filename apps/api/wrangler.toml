@@ -33,6 +33,25 @@ id = "18e8d489286649ef9594510295ca55d4"
 binding = "MEDIA"
 bucket_name = "edgecms-media"
 
+# Durable Objects — Publish Scheduler
+[[durable_objects.bindings]]
+name = "PUBLISH_SCHEDULER"
+class_name = "PublishScheduler"
+
+[[migrations]]
+tag = "v1"
+new_classes = ["PublishScheduler"]
+
+# Webhook Delivery Queue
+[[queues.producers]]
+queue = "edgecms-webhook-queue"
+binding = "WEBHOOK_QUEUE"
+
+[[queues.consumers]]
+queue = "edgecms-webhook-queue"
+max_batch_size = 10
+max_batch_timeout = 5
+
 # --- Environment Overrides ---
 
 [env.staging]

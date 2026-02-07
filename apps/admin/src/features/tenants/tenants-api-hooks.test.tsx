@@ -1,0 +1,105 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { renderHook, waitFor } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+
+const edenGet = vi.fn()
+const edenPost = vi.fn()
+const edenPut = vi.fn()
+const edenDelete = vi.fn()
+
+vi.mock('@/lib/eden-client', () => ({
+  edenGet,
+  edenPost,
+  edenPut,
+  edenDelete,
+}))
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  )
+
+  return { wrapper, queryClient }
+}
+
+describe('tenants api hooks', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+  })
+
+  it('reads current tenant slug via query hook', async () => {
+    const { useCurrentTenantSlug } = await import('./api')
+    localStorage.setItem('edgecms:active-tenant', 'acme')
+
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useCurrentTenantSlug(), { wrapper })
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(result.current.data).toBe('acme')
+  })
+
+  it('fetches tenants and tenant detail', async () => {
+    const { useTenants, useTenant } = await import('./api')
+    edenGet
+      .mockResolvedValueOnce([{ id: 't1', slug: 'acme' }])
+      .mockResolvedValueOnce({ id: 't1', slug: 'acme', users: [] })
+
+    const { wrapper } = createWrapper()
+    const list = renderHook(() => useTenants(), { wrapper })
+    await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
+    expect(edenGet).toHaveBeenCalledWith('/admin/tenants')
+
+    const detail = renderHook(() => useTenant('acme'), { wrapper })
+    await waitFor(() => expect(detail.result.current.isSuccess).toBe(true))
+    expect(edenGet).toHaveBeenCalledWith('/admin/tenants/acme')
+  })
+
+  it('create/update/delete and user membership mutations invalidate proper keys', async () => {
+    const {
+      tenantKeys,
+      useCreateTenant,
+      useUpdateTenant,
+      useDeleteTenant,
+      useAddTenantUser,
+      useRemoveTenantUser,
+    } = await import('./api')
+
+    edenPost
+      .mockResolvedValueOnce({ id: 't1', slug: 'acme' })
+      .mockResolvedValueOnce({ id: 'u1', role: 'editor' })
+    edenPut.mockResolvedValueOnce({ id: 't1', slug: 'acme' })
+    edenDelete.mockResolvedValue(undefined)
+
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    const createHook = renderHook(() => useCreateTenant(), { wrapper })
+    await createHook.result.current.mutateAsync({ name: 'Acme', slug: 'acme' })
+    expect(edenPost).toHaveBeenCalledWith('/admin/tenants', { name: 'Acme', slug: 'acme' })
+
+    const updateHook = renderHook(() => useUpdateTenant(), { wrapper })
+    await updateHook.result.current.mutateAsync({ slug: 'acme', input: { name: 'Acme 2' } })
+    expect(edenPut).toHaveBeenCalledWith('/admin/tenants/acme', { name: 'Acme 2' })
+
+    const deleteHook = renderHook(() => useDeleteTenant(), { wrapper })
+    await deleteHook.result.current.mutateAsync('acme')
+    expect(edenDelete).toHaveBeenCalledWith('/admin/tenants/acme')
+
+    const addUserHook = renderHook(() => useAddTenantUser(), { wrapper })
+    await addUserHook.result.current.mutateAsync({ slug: 'acme', input: { userId: 'u1', role: 'editor' } })
+    expect(edenPost).toHaveBeenCalledWith('/admin/tenants/acme/users', { userId: 'u1', role: 'editor' })
+
+    const removeUserHook = renderHook(() => useRemoveTenantUser(), { wrapper })
+    await removeUserHook.result.current.mutateAsync({ slug: 'acme', userId: 'u1' })
+    expect(edenDelete).toHaveBeenCalledWith('/admin/tenants/acme/users/u1')
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.all })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+  })
+})

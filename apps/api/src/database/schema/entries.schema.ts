@@ -25,6 +25,10 @@ export const entries = sqliteTable(
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */
     updatedAt: text('updatedAt').notNull(),
+    /** ISO 8601 timestamp for scheduled publish. */
+    publishAt: text('publish_at'),
+    /** ISO 8601 timestamp for scheduled unpublish. */
+    unpublishAt: text('unpublish_at'),
   },
   (table) => [
     uniqueIndex('entries_collection_slug_unique').on(table.collectionId, table.slug),

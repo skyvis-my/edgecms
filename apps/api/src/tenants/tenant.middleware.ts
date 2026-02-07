@@ -1,8 +1,10 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { createDb } from '@/database/db'
 import type { Env } from '@/main'
 import type { TenantContext } from './tenant-context'
+import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
 
 /**
@@ -19,6 +21,7 @@ import { tenantsRepository } from './tenants.repository'
  * - Looks up tenant in the global database
  * - Returns 404 if tenant not found
  * - Returns 403 if tenant status is not 'active'
+ * - Verifies authenticated users are members of the tenant
  * - Resolves resource IDs from tenant_resources table
  * - Attaches `tenant` context to the request for downstream handlers
  *
@@ -27,54 +30,73 @@ import { tenantsRepository } from './tenants.repository'
  * D1/KV/R2 resources) will be implemented when the provisioning service
  * (Task 6.3) is ready.
  */
-export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' }).derive(
-  { as: 'scoped' },
-  async ({ params, set }): Promise<{ tenant?: TenantContext }> => {
-    // Extract tenant slug from path params
-    const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
+export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
+  .use(betterAuthPlugin)
+  .derive(
+    { as: 'scoped' },
+    async ({ params, set, request }): Promise<{ tenant?: TenantContext }> => {
+      // Extract tenant slug from path params
+      const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
 
-    // If no tenantSlug in params, this is not a tenant-scoped route
-    // Return empty context (will be ignored by non-tenant routes)
-    if (!tenantSlug) {
-      return {}
-    }
+      // If no tenantSlug in params, this is not a tenant-scoped route
+      // Return empty context (will be ignored by non-tenant routes)
+      if (!tenantSlug) {
+        return {}
+      }
 
-    // Get global database binding
-    const db = createDb((env as unknown as Env).DB)
+      // Get global database binding
+      const db = createDb((env as unknown as Env).DB)
 
-    // Lookup tenant by slug
-    const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
+      // Lookup tenant by slug
+      const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
 
-    // Tenant not found
-    if (!tenant) {
-      set.status = 404
-      throw new Error(`Tenant '${tenantSlug}' not found`)
-    }
+      // Tenant not found
+      if (!tenant) {
+        set.status = 404
+        throw new Error(`Tenant '${tenantSlug}' not found`)
+      }
 
-    // Check tenant status
-    if (tenant.status !== 'active') {
-      set.status = 403
-      throw new Error(`Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
-    }
+      // Check tenant status
+      if (tenant.status !== 'active') {
+        set.status = 403
+        throw new Error(`Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
+      }
 
-    // Resolve resource IDs from tenant_resources table
-    const resources = await tenantsRepository.getResources(db, tenant.id)
+      // Verify tenant membership for authenticated users
+      // Public routes (unauthenticated) skip this check
+      const typedEnv = env as unknown as Env
+      const { createAuth } = await import('@/auth/auth')
+      const auth = createAuth(typedEnv.DB, {
+        secret: typedEnv.BETTER_AUTH_SECRET,
+      })
+      const session = await auth.api.getSession({ headers: request.headers })
 
-    // Attach tenant context to request
-    return {
-      tenant: {
+      if (session?.user) {
+        const role = await verifyTenantMembership(db, session.user.id, tenant.id)
+        if (!role) {
+          set.status = 403
+          throw new Error(`User is not a member of tenant '${tenantSlug}'`)
+        }
+      }
+
+      // Resolve resource IDs from tenant_resources table
+      const resources = await tenantsRepository.getResources(db, tenant.id)
+
+      // Attach tenant context to request
+      return {
         tenant: {
-          id: tenant.id,
-          slug: tenant.slug,
-          name: tenant.name,
-          status: tenant.status,
+          tenant: {
+            id: tenant.id,
+            slug: tenant.slug,
+            name: tenant.name,
+            status: tenant.status,
+          },
+          resources: {
+            d1DatabaseId: resources?.d1DatabaseId ?? undefined,
+            kvNamespaceId: resources?.kvNamespaceId ?? undefined,
+            r2BucketName: resources?.r2BucketName ?? undefined,
+          },
         },
-        resources: {
-          d1DatabaseId: resources?.d1DatabaseId ?? undefined,
-          kvNamespaceId: resources?.kvNamespaceId ?? undefined,
-          r2BucketName: resources?.r2BucketName ?? undefined,
-        },
-      },
+      }
     }
-  }
-)
+  )

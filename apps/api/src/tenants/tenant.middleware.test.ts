@@ -15,12 +15,30 @@ mock.module('@/database/db', () => ({
 
 const mockFindBySlug = vi.fn()
 const mockGetResources = vi.fn()
+const mockFindTenantUser = vi.fn()
 
 mock.module('./tenants.repository', () => ({
   tenantsRepository: {
     findBySlug: mockFindBySlug,
     getResources: mockGetResources,
+    findTenantUser: mockFindTenantUser,
   },
+}))
+
+const mockGetSession = vi.fn()
+
+mock.module('@/auth/auth', () => ({
+  createAuth: () => ({
+    api: {
+      getSession: mockGetSession,
+    },
+  }),
+}))
+
+const { Elysia: MockElysia } = await import('elysia')
+
+mock.module('@/auth/auth.middleware', () => ({
+  betterAuthPlugin: new MockElysia({ name: 'better-auth' }),
 }))
 
 // Import after mocking
@@ -226,6 +244,124 @@ describe('Tenant Middleware', () => {
       hasD1: true,
       hasKV: true,
       hasR2: true,
+    })
+  })
+
+  describe('tenant membership verification', () => {
+    beforeEach(() => {
+      vi.clearAllMocks()
+    })
+
+    it('allows authenticated user who is a tenant member', async () => {
+      const mockTenant = {
+        id: 'tenant-123',
+        slug: 'acme',
+        name: 'Acme Corp',
+        status: 'active',
+        createdAt: '2026-02-07T00:00:00Z',
+        updatedAt: '2026-02-07T00:00:00Z',
+      }
+
+      const mockResources = {
+        tenantId: 'tenant-123',
+        d1DatabaseId: 'd1-123',
+        kvNamespaceId: 'kv-456',
+        r2BucketName: 'r2-789',
+        createdAt: '2026-02-07T00:00:00Z',
+        updatedAt: '2026-02-07T00:00:00Z',
+      }
+
+      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockGetResources.mockResolvedValue(mockResources)
+      mockGetSession.mockResolvedValue({
+        user: { id: 'user-1', email: 'user@example.com' },
+        session: { id: 'session-1' },
+      })
+      mockFindTenantUser.mockResolvedValue({
+        tenantId: 'tenant-123',
+        userId: 'user-1',
+        role: 'admin',
+        createdAt: '2026-02-07T00:00:00Z',
+      })
+
+      const app = new Elysia()
+        .use(tenantMiddleware)
+        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+          tenant,
+        }))
+
+      const response = await app.handle(
+        new Request('http://localhost/test/acme', {
+          method: 'GET',
+        })
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockFindTenantUser).toHaveBeenCalledWith({}, 'tenant-123', 'user-1')
+    })
+
+    it('rejects authenticated user who is not a tenant member', async () => {
+      const mockTenant = {
+        id: 'tenant-456',
+        slug: 'restricted',
+        name: 'Restricted Corp',
+        status: 'active',
+        createdAt: '2026-02-07T00:00:00Z',
+        updatedAt: '2026-02-07T00:00:00Z',
+      }
+
+      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockGetResources.mockResolvedValue(undefined)
+      mockGetSession.mockResolvedValue({
+        user: { id: 'user-2', email: 'outsider@example.com' },
+        session: { id: 'session-2' },
+      })
+      mockFindTenantUser.mockResolvedValue(undefined)
+
+      const app = new Elysia()
+        .use(tenantMiddleware)
+        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+          tenant,
+        }))
+
+      const response = await app.handle(
+        new Request('http://localhost/test/restricted', {
+          method: 'GET',
+        })
+      )
+
+      expect(response.status).toBe(403)
+      expect(mockFindTenantUser).toHaveBeenCalledWith({}, 'tenant-456', 'user-2')
+    })
+
+    it('allows unauthenticated requests (public routes)', async () => {
+      const mockTenant = {
+        id: 'tenant-789',
+        slug: 'public',
+        name: 'Public Corp',
+        status: 'active',
+        createdAt: '2026-02-07T00:00:00Z',
+        updatedAt: '2026-02-07T00:00:00Z',
+      }
+
+      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockGetResources.mockResolvedValue(undefined)
+      mockGetSession.mockResolvedValue(undefined)
+
+      const app = new Elysia()
+        .use(tenantMiddleware)
+        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+          tenant,
+        }))
+
+      const response = await app.handle(
+        new Request('http://localhost/test/public', {
+          method: 'GET',
+        })
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockFindTenantUser).not.toHaveBeenCalled()
     })
   })
 })

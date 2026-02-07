@@ -1,0 +1,397 @@
+import { afterEach, beforeEach, describe, expect, it, vi, mock } from 'bun:test'
+import type { Database } from '@/database/db'
+import type { CommandEnvelope } from '@/shared/schemas/commands'
+import type { CommandContext } from './engine'
+
+// Mock all handler modules
+mock.module('@/commands/handlers/entry-handlers', () => ({
+  handleCreateEntry: vi.fn(),
+  handleUpdateEntry: vi.fn(),
+  handleDeleteEntry: vi.fn(),
+  handleBulkUpdate: vi.fn(),
+  handleUpdateSingleton: vi.fn(),
+}))
+
+mock.module('@/commands/handlers/publishing-handlers', () => ({
+  handlePublishNow: vi.fn(),
+  handleUnpublishNow: vi.fn(),
+  handleSchedulePublish: vi.fn(),
+  handleScheduleUnpublish: vi.fn(),
+  handleCancelSchedule: vi.fn(),
+}))
+
+mock.module('@/commands/handlers/relation-handlers', () => ({
+  handleLinkRelation: vi.fn(),
+  handleUnlinkRelation: vi.fn(),
+}))
+
+mock.module('@/commands/diff.service', () => ({
+  computeDiff: vi.fn(),
+}))
+
+mock.module('@/cache/invalidation.service', () => ({
+  extractCacheTagsFromCommand: vi.fn().mockReturnValue([]),
+  invalidateByTags: vi.fn().mockResolvedValue({ invalidatedKeys: [] }),
+}))
+
+import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { eventBus } from '@/webhooks/event-bus'
+import { computeDiff, type DiffEntry } from './diff.service'
+import { handleCreateEntry, handleDeleteEntry, handleUpdateEntry } from './handlers/entry-handlers'
+import { handlePublishNow } from './handlers/publishing-handlers'
+import { handleLinkRelation } from './handlers/relation-handlers'
+
+// Dynamic import to bypass cache/mock from other tests
+const { executeCommand } = await import('./engine.ts?bypass=' + Date.now())
+
+const mockCreateEntry = (handleCreateEntry) as unknown as ReturnType<typeof mock>
+const mockUpdateEntry = (handleUpdateEntry) as unknown as ReturnType<typeof mock>
+const mockDeleteEntry = (handleDeleteEntry) as unknown as ReturnType<typeof mock>
+const mockPublishNow = (handlePublishNow) as unknown as ReturnType<typeof mock>
+const mockLinkRelation = (handleLinkRelation) as unknown as ReturnType<typeof mock>
+const mockComputeDiff = (computeDiff) as unknown as ReturnType<typeof mock>
+const mockExtractTags = (extractCacheTagsFromCommand) as unknown as ReturnType<typeof mock>
+const mockInvalidateByTags = (invalidateByTags) as unknown as ReturnType<typeof mock>
+let mockEventBusEmit: ReturnType<typeof vi.spyOn>
+
+describe('executeCommand', () => {
+  let ctx: CommandContext
+  const insertValues = vi.fn().mockReturnThis()
+  const mockInsert = vi.fn().mockReturnValue({ values: insertValues })
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(
+      'cmd-uuid' as `${string}-${string}-${string}-${string}-${string}`
+    )
+    mockEventBusEmit = vi.spyOn(eventBus, 'emit').mockImplementation(async () => {})
+
+    ctx = {
+      db: {
+        insert: mockInsert,
+      } as unknown as Database,
+      actor: { userId: 'user1', source: 'admin' },
+    }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  describe('handler routing', () => {
+    it('routes createEntry to handleCreateEntry', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledWith(ctx, { collectionId: 'c1', data: {} }, undefined)
+    })
+
+    it('routes publishNow to handlePublishNow', async () => {
+      mockPublishNow.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'publishNow',
+        payload: { entryId: 'e1' },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(mockPublishNow).toHaveBeenCalled()
+    })
+
+    it('returns failed for unknown command type', async () => {
+      const result = await executeCommand(ctx, {
+        type: 'unknownCommand' as CommandEnvelope['type'],
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('UNKNOWN_COMMAND')
+    })
+  })
+
+  describe('dry-run mode', () => {
+    it('computes diff without executing handler', async () => {
+      const diffEntries = [{ field: 'status', before: null, after: 'draft', action: 'add' }]
+      mockComputeDiff.mockResolvedValue(diffEntries as unknown as DiffEntry[])
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+        dryRun: true,
+      })
+
+      expect(result.status).toBe('dry_run')
+      expect(result.diff).toBeDefined()
+      // Handler should NOT be called
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('returns failed on dry-run error', async () => {
+      mockComputeDiff.mockRejectedValue(new Error('Diff computation failed'))
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+        dryRun: true,
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('DRY_RUN_ERROR')
+    })
+  })
+
+  describe('handler result handling', () => {
+    it('returns success with data on successful handler', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', slug: 'test' },
+        auditEntries: [{ entityType: 'entry', entityId: 'e1', action: 'create' }],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(result.data).toEqual({ id: 'e1', slug: 'test' })
+    })
+
+    it('returns failed when handler reports failure', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Collection not found' },
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'bad', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('NOT_FOUND')
+    })
+
+    it('returns failed with INTERNAL_ERROR on handler exception', async () => {
+      mockCreateEntry.mockRejectedValue(new Error('Unexpected DB error'))
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('INTERNAL_ERROR')
+    })
+  })
+
+  describe('cache invalidation', () => {
+    it('triggers cache invalidation when KV is available and command succeeds', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['collection:c1'])
+      mockInvalidateByTags.mockResolvedValue({ invalidatedKeys: ['key1'] })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockExtractTags).toHaveBeenCalled()
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1'])
+    })
+
+    it('does not trigger cache invalidation without KV', async () => {
+      ctx.kv = undefined
+
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockInvalidateByTags).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('transaction handling', () => {
+    it('executes sub-commands sequentially', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockUpdateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: {
+          commands: [
+            {
+              type: 'createEntry',
+              payload: { collectionId: 'c1', data: {} },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+            {
+              type: 'updateEntry',
+              payload: { entryId: 'e1', data: { title: 'Updated' } },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.type).toBe('transaction')
+      expect(result.status).toBe('success')
+    })
+
+    it('stops on first failure in transaction', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Collection not found' },
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: {
+          commands: [
+            {
+              type: 'createEntry',
+              payload: { collectionId: 'bad', data: {} },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+            {
+              type: 'updateEntry',
+              payload: { entryId: 'e1', data: {} },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('TRANSACTION_FAILED')
+      // Second command should not have been called
+      expect(mockUpdateEntry).not.toHaveBeenCalled()
+    })
+
+    it('rejects transaction without commands array', async () => {
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+    })
+  })
+
+  describe('webhook event emission', () => {
+    it('does NOT emit events for dry-run commands', async () => {
+      mockComputeDiff.mockResolvedValue([
+        { field: 'status', before: null, after: 'draft', action: 'add' },
+      ] as unknown as DiffEntry[])
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+        dryRun: true,
+      })
+
+      expect(mockEventBusEmit).not.toHaveBeenCalled()
+    })
+
+    it('does NOT emit events for failed commands', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Collection not found' },
+      })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'bad', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).not.toHaveBeenCalled()
+    })
+
+    it('completes successfully when event emission path is reachable', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+    })
+  })
+})

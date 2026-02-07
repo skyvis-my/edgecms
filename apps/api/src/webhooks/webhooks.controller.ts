@@ -1,0 +1,174 @@
+import { env } from 'cloudflare:workers'
+import { Elysia, t } from 'elysia'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
+import type { Env } from '@/main'
+import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { webhooksService } from './webhooks.service'
+
+/**
+ * ElysiaJS controller for webhook CRUD endpoints.
+ *
+ * All routes are protected with `{ auth: true }` and return responses
+ * in the standard API envelope format.
+ *
+ * Registered under `/api/admin/webhooks` in the main app.
+ */
+export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
+  .use(betterAuthPlugin)
+
+  /**
+   * GET / — List all webhooks.
+   */
+  .get(
+    '/',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.findAll(db)
+      if (!result.success) {
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )
+
+  /**
+   * POST / — Create a new webhook.
+   */
+  .post(
+    '/',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.create(db, ctx.body)
+      if (!result.success) {
+        ctx.set.status = 400
+        return { success: false as const, error: result.error }
+      }
+      ctx.set.status = 201
+      return { success: true as const, data: result.data }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        url: t.String({ minLength: 1 }),
+        events: t.Array(t.String()),
+        headers: t.Optional(t.Record(t.String(), t.String())),
+        enabled: t.Optional(t.Boolean()),
+        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: 10 })),
+        retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
+        retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
+      }),
+    }
+  )
+
+  /**
+   * GET /:id — Get a webhook by ID.
+   */
+  .get(
+    '/:id',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.findById(db, ctx.params.id)
+      if (!result.success) {
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )
+
+  /**
+   * PUT /:id — Update a webhook by ID.
+   */
+  .put(
+    '/:id',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.update(db, ctx.params.id, ctx.body)
+      if (!result.success) {
+        ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        url: t.Optional(t.String({ minLength: 1 })),
+        events: t.Optional(t.Array(t.String())),
+        headers: t.Optional(t.Record(t.String(), t.String())),
+        enabled: t.Optional(t.Boolean()),
+        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: 10 })),
+        retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
+        retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
+      }),
+    }
+  )
+
+  /**
+   * DELETE /:id — Delete a webhook by ID.
+   */
+  .delete(
+    '/:id',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.deleteById(db, ctx.params.id)
+      if (!result.success) {
+        ctx.set.status = 404
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )
+
+  /**
+   * POST /:id/test — Send a test delivery to the webhook.
+   */
+  .post(
+    '/:id/test',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await webhooksService.testDelivery(db, ctx.params.id)
+      if (!result.success) {
+        ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 500
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )
+
+  /**
+   * GET /:id/deliveries — List delivery logs for a webhook (paginated).
+   */
+  .get(
+    '/:id/deliveries',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const { params, query } = ctx
+      const limit = query.limit ? Number.parseInt(query.limit, 10) : 50
+      const offset = query.offset ? Number.parseInt(query.offset, 10) : 0
+
+      const result = await webhooksService.getDeliveries(db, params.id, { limit, offset })
+      if (!result.success) {
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )

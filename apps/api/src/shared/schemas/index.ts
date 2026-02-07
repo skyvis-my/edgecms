@@ -28,6 +28,7 @@ export type {
 export { collectionDefinition, fieldDefinition } from './collection-definition'
 export type {
   BulkUpdatePayload,
+  CancelSchedulePayload,
   CommandEnvelope,
   CommandResult,
   CommandType,
@@ -35,6 +36,8 @@ export type {
   DeleteEntryPayload,
   LinkRelationPayload,
   PublishNowPayload,
+  SchedulePublishPayload,
+  ScheduleUnpublishPayload,
   TransactionPayload,
   UnlinkRelationPayload,
   UnpublishNowPayload,
@@ -44,6 +47,7 @@ export type {
 // Commands
 export {
   bulkUpdatePayload,
+  cancelSchedulePayload,
   commandEnvelope,
   commandResult,
   commandType,
@@ -51,6 +55,8 @@ export {
   deleteEntryPayload,
   linkRelationPayload,
   publishNowPayload,
+  schedulePublishPayload,
+  scheduleUnpublishPayload,
   transactionPayload,
   unlinkRelationPayload,
   unpublishNowPayload,

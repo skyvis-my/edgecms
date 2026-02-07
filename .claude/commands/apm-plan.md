@@ -74,9 +74,7 @@ Perform the following actions:
 
    Phase status file created: `.apm/phase-status.json`
 
-   **Next:**
-   - **Automated:** Run `./scripts/apm-orchestrate.sh` to execute all phases automatically with fresh context per phase.
-   - **Interactive:** Run `/apm-run` to execute interactively with phase-scoped batching.
+   **Next:** Run `/apm-run` to begin execution. The Manager will run continuously across all phases with parallel batch dispatch and automatic phase transitions.
    ```
 
 ---

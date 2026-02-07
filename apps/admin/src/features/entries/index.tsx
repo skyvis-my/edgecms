@@ -1,4 +1,4 @@
-import { Link, useParams } from '@tanstack/react-router'
+import { getRouteApi, Link, useParams } from '@tanstack/react-router'
 import { ChevronLeft, Plus } from 'lucide-react'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { Header } from '@/components/layout/header'
@@ -14,8 +14,14 @@ import { EntriesDeleteDialog } from './components/entries-delete-dialog'
 import { EntriesProvider } from './components/entries-provider'
 import { EntriesTable } from './components/entries-table'
 
+const route = getRouteApi('/_authenticated/collections/$collectionId/entries/')
+
 export function Entries() {
   const { collectionId } = useParams({ from: '/_authenticated/collections/$collectionId/entries/' })
+  const search = route.useSearch()
+  const navigate = route.useNavigate()
+
+  const selectedStatus = Array.isArray(search.status) ? search.status[0] : undefined
 
   const {
     data: collection,
@@ -28,7 +34,9 @@ export function Entries() {
     error: entriesError,
   } = useEntries({
     collectionId,
-    perPage: 100,
+    page: search.page,
+    perPage: search.pageSize,
+    status: selectedStatus,
   })
 
   const isLoading = isLoadingCollection || isLoadingEntries
@@ -88,7 +96,13 @@ export function Entries() {
         )}
 
         {collection && entriesResponse && (
-          <EntriesTable data={entriesResponse.data} collection={collection} />
+          <EntriesTable
+            data={entriesResponse.data}
+            collection={collection}
+            totalRows={entriesResponse.meta.pagination.total}
+            search={search}
+            navigate={navigate}
+          />
         )}
 
         {collection && entriesResponse?.data.length === 0 && (

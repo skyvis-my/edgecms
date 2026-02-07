@@ -11,6 +11,7 @@ import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
 import { tenantsController } from '@/tenants/tenants.controller'
+import { versioningController } from '@/versioning/versioning.controller'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 
 /**
@@ -36,6 +37,7 @@ export interface Env {
   AI_GATEWAY_URL?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
+  SUPER_ADMIN_EMAILS?: string
 }
 
 /**
@@ -82,6 +84,7 @@ const app = new Elysia({ adapter: CloudflareAdapter })
   .use(entriesController)
   .use(relationsController)
   .use(syncController)
+  .use(versioningController)
   .use(webhooksController)
 
   // Tenant-scoped routes — apply tenant middleware to resolve tenant context
@@ -95,6 +98,7 @@ const app = new Elysia({ adapter: CloudflareAdapter })
       .use(entriesController)
       .use(relationsController)
       .use(syncController)
+      .use(versioningController)
       .use(webhooksController)
       // Tenant-scoped public routes
       .use(publicController)

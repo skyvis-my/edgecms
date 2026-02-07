@@ -11,7 +11,7 @@ describe('eden-client', () => {
   })
 
   it('normalizeEdenResponse returns data for successful responses', async () => {
-    const { normalizeEdenResponse } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { normalizeEdenResponse } = await import('./eden-client')
 
     expect(
       normalizeEdenResponse<{ id: string }>({
@@ -22,7 +22,7 @@ describe('eden-client', () => {
   })
 
   it('normalizeEdenResponse throws for failed responses', async () => {
-    const { normalizeEdenResponse } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { normalizeEdenResponse } = await import('./eden-client')
 
     expect(() =>
       normalizeEdenResponse({
@@ -32,6 +32,17 @@ describe('eden-client', () => {
     ).toThrow('bad')
   })
 
+  it('normalizeEdenResponse throws when success payload is missing data', async () => {
+    const { normalizeEdenResponse } = await import('./eden-client')
+
+    expect(() =>
+      normalizeEdenResponse({
+        data: null,
+        error: null,
+      })
+    ).toThrow('Eden response is missing data')
+  })
+
   it('edenGet returns unwrapped envelope data', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
@@ -39,7 +50,7 @@ describe('eden-client', () => {
       text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: [{ id: '1' }] })),
     })
 
-    const { edenGet } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { edenGet } = await import('./eden-client')
     const result = await edenGet<Array<{ id: string }>>('/admin/webhooks')
 
     expect(result).toEqual([{ id: '1' }])
@@ -57,7 +68,7 @@ describe('eden-client', () => {
       text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: { ok: true } })),
     })
 
-    const { edenPost } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { edenPost } = await import('./eden-client')
     await edenPost('/admin/entries', { title: 'Hello' })
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -73,8 +84,38 @@ describe('eden-client', () => {
       text: vi.fn().mockResolvedValue(''),
     })
 
-    const { edenDelete } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { edenDelete } = await import('./eden-client')
     await expect(edenDelete('/admin/webhooks/1')).resolves.toBeNull()
+  })
+
+  it('edenDelete returns null for 205 reset-content responses', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 205,
+      text: vi.fn().mockResolvedValue(''),
+    })
+
+    const { edenDelete } = await import('./eden-client')
+    await expect(edenDelete('/admin/webhooks/1')).resolves.toBeNull()
+  })
+
+  it('edenPut sends request body and returns non-envelope payload as-is', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ id: '1', title: 'Hello' })),
+    })
+
+    const { edenPut } = await import('./eden-client')
+    const result = await edenPut<{ id: string; title: string }>('/admin/entries/1', {
+      title: 'Hello',
+    })
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/admin/entries/1',
+      expect.objectContaining({ method: 'PUT', body: JSON.stringify({ title: 'Hello' }) })
+    )
+    expect(result).toEqual({ id: '1', title: 'Hello' })
   })
 
   it('throws ApiClientError fields from failed envelope', async () => {
@@ -87,12 +128,47 @@ describe('eden-client', () => {
       ),
     })
 
-    const { edenPost } = await import(`./eden-client?bypass=${Date.now()}`)
+    const { edenPost } = await import('./eden-client')
     await expect(edenPost('/admin/webhooks', {})).rejects.toMatchObject({
       name: 'ApiClientError',
       status: 422,
       code: 'INVALID',
       message: 'bad payload',
+    })
+  })
+
+  it('throws ApiClientError with status text when non-envelope request fails', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: false,
+      status: 500,
+      statusText: 'Server Error',
+      text: vi.fn().mockResolvedValue(JSON.stringify({ detail: 'boom' })),
+    })
+
+    const { edenGet } = await import('./eden-client')
+    await expect(edenGet('/admin/failing')).rejects.toMatchObject({
+      name: 'ApiClientError',
+      status: 500,
+      message: 'Server Error',
+      body: { detail: 'boom' },
+    })
+  })
+
+  it('throws envelope error even when HTTP status is ok', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(
+        JSON.stringify({ success: false, error: { code: 'DOMAIN_ERROR', message: 'Nope' } })
+      ),
+    })
+
+    const { edenGet } = await import('./eden-client')
+    await expect(edenGet('/admin/entries')).rejects.toMatchObject({
+      name: 'ApiClientError',
+      status: 200,
+      code: 'DOMAIN_ERROR',
+      message: 'Nope',
     })
   })
 })

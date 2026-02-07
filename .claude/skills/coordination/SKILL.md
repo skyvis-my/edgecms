@@ -319,20 +319,20 @@ When multiple subagents return from a parallel batch dispatch:
    - Dispatch follow-ups before proceeding to the next batch (unless the follow-up doesn't block dependent tasks).
    - Recompute the dependency graph to identify the next ready batch.
 
-### 4.3 Phase Exit Protocol
+### 4.3 Phase Transition Protocol
 
-Execute when all tasks in the current phase are complete:
+Execute when all tasks in the current phase are complete. This is a continuous chain of tool calls — do not stop between phases.
 
 1. Write Stage Summary to Memory Root per §3.5.
 2. Read `.apm/phase-status.json`.
 3. Update the file:
    - Append current phase to `completed_phases` array with timestamp.
-   - If this is the last phase (`next_phase == total_phases`), set `next_phase` to `"complete"`.
-   - Otherwise, increment `next_phase` by 1.
-   - Set `current_status` to `"phase_complete"`.
+   - If this is the last phase (`next_phase == total_phases`), set `next_phase` to `"complete"` and `current_status` to `"idle"`.
+   - Otherwise, increment `next_phase` by 1 and keep `current_status` as `"running"`.
    - Update `last_updated` timestamp.
 4. Write the updated `.apm/phase-status.json`.
-5. Stop responding. The Stop hook will check `current_status` and allow exit. The orchestrator script will launch a fresh session for the next phase.
+5. If all phases complete → Present final summary.
+6. If phases remain → Immediately read the next phase's tasks from the Implementation Plan, create the stage directory, and continue into the Batch Execution Cycle. Auto-compaction via the PreCompact hook (`scripts/apm-compact.sh`) will shed stale prior-phase context when the window fills.
 
 ### 4.4 Phase Failure Protocol
 
@@ -342,19 +342,19 @@ If a task cannot be completed after follow-up attempts:
 2. Update `.apm/phase-status.json`:
    - Set `current_status` to `"failed"`.
    - Add `failure_reason` field with a description.
-3. Stop responding. The orchestrator script will detect the non-complete status and pause for manual intervention.
+3. Present options to the User (retry, skip, or stop).
 
 ---
 
 ## 5. Content Guidelines
 
-### 4.1 Memory Log Quality
+### 5.1 Memory Log Quality
 - **Include:** Outcomes, key decisions, validation results, artifacts produced
 - **Summarize:** Implementation approach, steps taken
 - **Reference (don't reproduce):** Large code blocks, full file contents
 - **Exclude:** Routine operations, trivial details recoverable from artifacts
 
-### 4.2 Common Mistakes to Avoid
+### 5.2 Common Mistakes to Avoid
 - **Duplicating log content in summaries:** Stage Summaries reference logs, don't reproduce them
 - **Ignoring findings flags:** Findings flags force deeper review; skipping breaks coordination
 - **Premature self-investigation:** Extensive self-investigation on complex issues consumes Manager context; prefer delegation

@@ -140,3 +140,22 @@
 - Task_Log_07_02_Dexie_Local_Store.md - Success
 - Task_Log_07_03_Sync_Engine_Client.md - Success
 - Task_Log_07_04_Conflict_Resolution_UI.md - Success
+
+## Review Stage 1 – Multi-Tenant Review Summary
+
+**Outcome:** All 2 tasks completed successfully. Full-stack multi-tenant code review covering backend (tenants, middleware, provisioning, cache isolation) and frontend (tenant switcher, management pages, API client interceptor, routing). 9 backend issues fixed (3 critical runtime bugs, 4 important functionality gaps, 2 minor improvements). 6 frontend issues fixed (duplicate code, imprecise routing, broken mocks, lint). 56 new tests added (42 backend, 14 frontend). Combined review summary at `docs/reviews/multi-tenant.md`.
+
+**Notes:**
+- **Critical fix:** Provisioning service used `node:fs/promises` and `node:path` (incompatible with CF Workers runtime). Replaced with HTTP API-based migration runner with idempotent `_migrations` table tracking.
+- **Critical fix:** R2 bucket creation used wrong HTTP method (`PUT` → `POST`). Deprovision didn't clean up DB records.
+- **Critical fix:** `tenantsController` was never registered in `main.ts` — all tenant CRUD routes were unreachable.
+- **Architectural gap (RBAC):** No super-admin role check on tenant management routes (backend or frontend). `verifyTenantMembership()` exists but is never called. Documented for future work.
+- **Architectural gap (binding isolation):** `resolveTenantBindings()` falls back to shared static bindings. True per-tenant D1/KV/R2 isolation not yet wired.
+- **Dead code:** `useCurrentTenantSlug` hook defined but never imported. Two API client libraries coexist (Axios + Eden).
+- **Pre-existing issues:** 161 backend test failures in non-tenant files (entries, relations); 20+ frontend test failures in AI/scheduling features.
+
+**Agents Involved:** Platform_Review
+
+**Task Memory Logs:**
+- Task_Log_01_01_Backend_Multi_Tenant_Review.md - Success
+- Task_Log_01_02_Frontend_Multi_Tenant_Review.md - Success

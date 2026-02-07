@@ -112,18 +112,13 @@ This project uses APM 3.0 for task orchestration with phase-scoped context and p
 
 **Commands:** `/apm-plan`, `/apm-run`, `/apm-review`
 
-**Automated execution:**
-```bash
-./scripts/apm-orchestrate.sh    # Runs all phases unattended (fresh session per phase)
-```
-
 **How it works:**
-- `apm-orchestrate.sh` loops through phases, launching a fresh `claude -p` session per phase
-- Each session only loads the current phase's tasks (clean context)
+- `/apm-run` runs continuously in a single session until all phases and tasks complete
 - Independent tasks within a phase are dispatched to subagents in parallel batches
-- `.apm/phase-status.json` tracks progress across sessions
-- A `Stop` hook prevents the Manager from exiting mid-phase
-- A `PreCompact` hook focuses auto-compaction on current phase context
+- Phase transitions happen inline via tool calls (no external scripts)
+- Auto-compaction at 60% capacity with phase-aware PreCompact hook (`scripts/apm-compact.sh`)
+- `.apm/phase-status.json` tracks phase progress
+- Memory files (`.apm/Memory/`) are the source of truth across compaction boundaries
 
 **Coordination artifacts:** `.apm/Implementation_Plan.md`, `.apm/Specifications.md`, `.apm/Memory/Memory_Root.md`, `.apm/phase-status.json`
 

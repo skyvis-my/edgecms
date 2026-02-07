@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
+const edenPut = vi.fn()
+const edenDelete = vi.fn()
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
   edenPost,
-  edenPut: vi.fn(),
-  edenDelete: vi.fn(),
+  edenPut,
+  edenDelete,
 }))
 
 function createWrapper() {
@@ -59,5 +61,28 @@ describe('collections api hooks', () => {
       fields: [],
     })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
+  })
+
+  it('updates and deletes collection with expected invalidations', async () => {
+    const { collectionsKeys, useUpdateCollection, useDeleteCollection } = await import(
+      './api/collections-api'
+    )
+
+    edenPut.mockResolvedValueOnce({ id: 'c1', name: 'Posts 2', slug: 'posts' })
+    edenDelete.mockResolvedValueOnce(undefined)
+
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    const updateHook = renderHook(() => useUpdateCollection(), { wrapper })
+    await updateHook.result.current.mutateAsync({ id: 'c1', input: { name: 'Posts 2' } })
+    expect(edenPut).toHaveBeenCalledWith('/admin/collections/c1', { name: 'Posts 2' })
+
+    const deleteHook = renderHook(() => useDeleteCollection(), { wrapper })
+    await deleteHook.result.current.mutateAsync('c1')
+    expect(edenDelete).toHaveBeenCalledWith('/admin/collections/c1')
+
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.detail('c1') })
   })
 })

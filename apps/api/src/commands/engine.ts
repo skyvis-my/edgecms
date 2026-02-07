@@ -27,6 +27,7 @@ export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
   kv?: KVNamespace
+  env?: Record<string, unknown>
 }
 
 /**

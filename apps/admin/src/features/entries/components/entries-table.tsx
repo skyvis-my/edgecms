@@ -1,80 +1,71 @@
-import {
-  type ColumnFiltersState,
-  flexRender,
-  getCoreRowModel,
-  getFacetedRowModel,
-  getFacetedUniqueValues,
-  getFilteredRowModel,
-  getPaginationRowModel,
-  getSortedRowModel,
-  type SortingState,
-  useReactTable,
-  type VisibilityState,
+import type {
+  PaginationState,
+  RowSelectionState,
+  SortingState,
+  VisibilityState,
 } from '@tanstack/react-table'
 import { useState } from 'react'
-import { DataTablePagination, DataTableToolbar } from '@/components/data-table'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+import { DataTable } from '@/components/data-table'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
-import { cn } from '@/lib/utils'
+import { type NavigateFn, useTableUrlState } from '@/hooks/use-table-url-state'
 import type { Entry } from '../api/entries-api'
 import { getEntriesColumns } from './entries-columns'
 
 type EntriesTableProps = {
   data: Entry[]
   collection: CollectionDefinition
+  totalRows: number
+  search: Record<string, unknown>
+  navigate: NavigateFn
 }
 
-export function EntriesTable({ data, collection }: EntriesTableProps) {
+export function EntriesTable({ data, collection, totalRows, search, navigate }: EntriesTableProps) {
   const columns = getEntriesColumns(collection)
 
-  // Local UI-only states
-  const [rowSelection, setRowSelection] = useState({})
+  const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
   const [sorting, setSorting] = useState<SortingState>([])
-  const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
-  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
 
-  const table = useReactTable({
-    data,
-    columns,
-    state: {
-      sorting,
-      pagination,
-      rowSelection,
-      columnFilters,
-      columnVisibility,
-    },
-    enableRowSelection: true,
-    onPaginationChange: setPagination,
-    onColumnFiltersChange: setColumnFilters,
-    onRowSelectionChange: setRowSelection,
-    onSortingChange: setSorting,
-    onColumnVisibilityChange: setColumnVisibility,
-    getPaginationRowModel: getPaginationRowModel(),
-    getCoreRowModel: getCoreRowModel(),
-    getFilteredRowModel: getFilteredRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    getFacetedRowModel: getFacetedRowModel(),
-    getFacetedUniqueValues: getFacetedUniqueValues(),
+  const {
+    columnFilters: urlColumnFilters,
+    onColumnFiltersChange,
+    pagination,
+    onPaginationChange,
+  } = useTableUrlState({
+    search,
+    navigate,
+    pagination: { defaultPage: 1, defaultPageSize: 20 },
+    globalFilter: { enabled: false },
+    columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
   })
 
-  // Get first field name for search
-  const firstFieldName = collection.fields[0]?.name || 'slug'
+  const pageCount = Math.max(1, Math.ceil(totalRows / Math.max(1, pagination.pageSize)))
 
   return (
-    <div className={cn('max-sm:has-[div[role="toolbar"]]:mb-16', 'flex flex-1 flex-col gap-4')}>
-      <DataTableToolbar
-        table={table}
-        searchPlaceholder='Filter entries...'
-        searchKey={firstFieldName}
-        filters={[
+    <DataTable
+      data={data}
+      columns={columns}
+      emptyMessage='No entries found.'
+      enableRowSelection
+      state={{
+        sorting,
+        pagination: pagination as PaginationState,
+        rowSelection,
+        columnFilters: urlColumnFilters,
+        columnVisibility,
+      }}
+      onPaginationChange={onPaginationChange}
+      onColumnFiltersChange={onColumnFiltersChange}
+      onRowSelectionChange={setRowSelection}
+      onSortingChange={setSorting}
+      onColumnVisibilityChange={setColumnVisibility}
+      manualPagination
+      manualFiltering
+      rowCount={totalRows}
+      pageCount={pageCount}
+      toolbar={{
+        searchPlaceholder: 'Filter entries...',
+        filters: [
           {
             columnId: 'status',
             title: 'Status',
@@ -85,66 +76,8 @@ export function EntriesTable({ data, collection }: EntriesTableProps) {
               { label: 'Archived', value: 'archived' },
             ],
           },
-        ]}
-      />
-      <div className='overflow-hidden rounded-md border'>
-        <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id} className='group/row'>
-                {headerGroup.headers.map((header) => {
-                  return (
-                    <TableHead
-                      key={header.id}
-                      colSpan={header.colSpan}
-                      className={cn(
-                        'bg-background group-hover/row:bg-muted group-data-[state=selected]/row:bg-muted',
-                        header.column.columnDef.meta?.className,
-                        header.column.columnDef.meta?.thClassName
-                      )}
-                    >
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(header.column.columnDef.header, header.getContext())}
-                    </TableHead>
-                  )
-                })}
-              </TableRow>
-            ))}
-          </TableHeader>
-          <TableBody>
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && 'selected'}
-                  className='group/row'
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={cn(
-                        'bg-background group-hover/row:bg-muted group-data-[state=selected]/row:bg-muted',
-                        cell.column.columnDef.meta?.className,
-                        cell.column.columnDef.meta?.tdClassName
-                      )}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
-            ) : (
-              <TableRow>
-                <TableCell colSpan={columns.length} className='h-24 text-center'>
-                  No entries found.
-                </TableCell>
-              </TableRow>
-            )}
-          </TableBody>
-        </Table>
-      </div>
-      <DataTablePagination table={table} className='mt-auto' />
-    </div>
+        ],
+      }}
+    />
   )
 }

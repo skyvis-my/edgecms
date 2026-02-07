@@ -25,7 +25,7 @@ import { relationType } from './relation'
  * Command type discriminant — identifies which operation to perform.
  */
 export const commandType = type(
-  "'createEntry' | 'updateEntry' | 'deleteEntry' | 'bulkUpdate' | 'updateSingleton' | 'linkRelation' | 'unlinkRelation' | 'publishNow' | 'unpublishNow' | 'transaction'"
+  "'createEntry' | 'updateEntry' | 'deleteEntry' | 'bulkUpdate' | 'updateSingleton' | 'linkRelation' | 'unlinkRelation' | 'publishNow' | 'unpublishNow' | 'schedulePublish' | 'scheduleUnpublish' | 'cancelSchedule' | 'transaction'"
 )
 
 export type CommandType = typeof commandType.infer
@@ -179,6 +179,39 @@ export const unpublishNowPayload = type({
 export type UnpublishNowPayload = typeof unpublishNowPayload.infer
 
 // ============================================================================
+// Scheduling Command Payloads
+// ============================================================================
+
+/**
+ * Payload for scheduling a future publish transition.
+ */
+export const schedulePublishPayload = type({
+  entryId: id,
+  publishAt: timestamp,
+})
+
+export type SchedulePublishPayload = typeof schedulePublishPayload.infer
+
+/**
+ * Payload for scheduling a future unpublish transition.
+ */
+export const scheduleUnpublishPayload = type({
+  entryId: id,
+  unpublishAt: timestamp,
+})
+
+export type ScheduleUnpublishPayload = typeof scheduleUnpublishPayload.infer
+
+/**
+ * Payload for canceling a scheduled transition.
+ */
+export const cancelSchedulePayload = type({
+  entryId: id,
+})
+
+export type CancelSchedulePayload = typeof cancelSchedulePayload.infer
+
+// ============================================================================
 // Command Envelope
 // ============================================================================
 
@@ -198,7 +231,7 @@ export const commandEnvelope = type({
   payload: 'Record<string, unknown>',
   actor: type({
     userId: id,
-    source: "'admin' | 'ai' | 'sync'",
+    source: "'admin' | 'ai' | 'sync' | 'scheduler'",
   }),
   'optimisticVersion?': 'number.integer >= 1',
   'transactionId?': id,

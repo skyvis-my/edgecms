@@ -14,6 +14,31 @@ import { tenantsService } from './tenants.service'
  * These endpoints provide global tenant management for super-admins.
  * Registered under `/api/admin/tenants` in the main app.
  */
+/**
+ * Super-admin authorization guard macro.
+ *
+ * Checks if the authenticated user's email is in the SUPER_ADMIN_EMAILS
+ * environment variable (comma-separated list). If the variable is not set,
+ * all authenticated users are allowed (dev mode).
+ */
+const superAdminGuard = () => ({
+  beforeHandle({ user, set }: { user: { email: string }; set: { status: number } }) {
+    const workerEnv = env as unknown as Env
+    const superAdminEmails = workerEnv.SUPER_ADMIN_EMAILS
+
+    // If no super-admin list configured, allow all authenticated users (dev mode)
+    if (!superAdminEmails) {
+      return
+    }
+
+    const allowedEmails = superAdminEmails.split(',').map((e) => e.trim().toLowerCase())
+    if (!allowedEmails.includes(user.email.toLowerCase())) {
+      set.status = 403
+      return { success: false as const, error: { code: 'FORBIDDEN', message: 'Super-admin access required' } }
+    }
+  },
+})
+
 export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .use(betterAuthPlugin)
 
@@ -30,7 +55,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true }
+    { auth: true, ...superAdminGuard() }
   )
 
   /**
@@ -46,7 +71,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true }
+    { auth: true, ...superAdminGuard() }
   )
 
   /**
@@ -66,6 +91,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     },
     {
       auth: true,
+      ...superAdminGuard(),
       body: t.Object({
         name: t.String({ minLength: 1 }),
         slug: t.String({ minLength: 1 }),
@@ -96,6 +122,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     },
     {
       auth: true,
+      ...superAdminGuard(),
       body: t.Object({
         name: t.Optional(t.String({ minLength: 1 })),
         slug: t.Optional(t.String({ minLength: 1 })),
@@ -127,7 +154,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true }
+    { auth: true, ...superAdminGuard() }
   )
 
   /**
@@ -150,7 +177,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       }
       return { success: true as const, data: users.data }
     },
-    { auth: true }
+    { auth: true, ...superAdminGuard() }
   )
 
   /**
@@ -177,6 +204,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     },
     {
       auth: true,
+      ...superAdminGuard(),
       body: t.Object({
         userId: t.String({ minLength: 1 }),
         role: t.String({ minLength: 1 }),
@@ -205,7 +233,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true }
+    { auth: true, ...superAdminGuard() }
   )
 
   /**
@@ -236,6 +264,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     },
     {
       auth: true,
+      ...superAdminGuard(),
       body: t.Object({
         role: t.String({ minLength: 1 }),
       }),

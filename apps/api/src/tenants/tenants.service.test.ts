@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { tenantsService } from './tenants.service'
 
 // Mock the repository module
@@ -33,10 +33,13 @@ describe('TenantsService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    // Mock crypto.randomUUID
-    global.crypto = Object.assign({}, global.crypto, {
-      randomUUID: vi.fn().mockReturnValue('mock-uuid'),
-    }) as any
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(
+      'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
+    )
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
   describe('create', () => {
@@ -185,9 +188,59 @@ describe('TenantsService', () => {
         expect(result.error.code).toBe('NOT_FOUND')
       }
     })
+
+    it('rejects invalid slug on update', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      mockRepo.findById.mockResolvedValue(existingTenant)
+
+      const result = await tenantsService.update(db, 'test-id', { slug: 'Invalid_Slug' })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it('returns NOT_FOUND when repository update yields no row', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.update.mockResolvedValue(undefined)
+
+      const result = await tenantsService.update(db, 'test-id', { name: 'new' })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
   })
 
   describe('addUserToTenant', () => {
+    it('returns NOT_FOUND when tenant is missing', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.addUserToTenant(db, 'missing', {
+        userId: 'user-id',
+        role: 'member',
+      })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+
     it('adds a user with valid role', async () => {
       const tenant = {
         id: 'test-id',
@@ -423,6 +476,28 @@ describe('TenantsService', () => {
     })
   })
 
+  describe('findUserTenants', () => {
+    it('returns all tenants for a user', async () => {
+      const tenants = [
+        {
+          id: 't1',
+          slug: 'first',
+          name: 'First',
+          status: 'active',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ]
+      mockRepo.findUserTenants.mockResolvedValue(tenants)
+
+      const result = await tenantsService.findUserTenants(db, 'u1')
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data).toEqual(tenants)
+      }
+    })
+  })
+
   describe('findByIdOrSlug', () => {
     it('finds by ID first', async () => {
       const tenant = {
@@ -618,6 +693,30 @@ describe('TenantsService', () => {
         expect(result.error.message).toContain('already has provisioned resources')
       }
     })
+    it('returns PROVISIONING_ERROR when provisioning runtime throws', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.getResources.mockResolvedValue(undefined)
+      vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('network down'))
+
+      const result = await tenantsService.provision(db, 'test-id', {
+        accountId: 'acc-123',
+        apiToken: 'token',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('PROVISIONING_ERROR')
+      }
+    })
   })
 
   describe('deprovision', () => {
@@ -632,6 +731,29 @@ describe('TenantsService', () => {
       expect(result.success).toBe(false)
       if (!result.success) {
         expect(result.error.code).toBe('NOT_FOUND')
+      }
+    })
+    it('returns DEPROVISIONING_ERROR when runtime deprovision throws', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.getResources.mockResolvedValue(undefined)
+
+      const result = await tenantsService.deprovision(db, 'test-id', {
+        accountId: 'acc-123',
+        apiToken: 'token',
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('DEPROVISIONING_ERROR')
       }
     })
   })

@@ -16,11 +16,14 @@ export type CommandType =
   | 'unlinkRelation'
   | 'publishNow'
   | 'unpublishNow'
+  | 'schedulePublish'
+  | 'scheduleUnpublish'
+  | 'cancelSchedule'
   | 'transaction'
 
 export type CommandActor = {
   userId: string
-  source: 'admin' | 'ai' | 'sync'
+  source: 'admin' | 'ai' | 'sync' | 'scheduler'
 }
 
 export type CommandEnvelope = {
@@ -179,6 +182,65 @@ export function buildPublishNowCommand(entryId: string): CommandEnvelope {
 export function buildUnpublishNowCommand(entryId: string): CommandEnvelope {
   return {
     type: 'unpublishNow',
+    payload: {
+      entryId,
+    },
+    actor: {
+      userId: 'current-user', // Server overrides with authenticated user
+      source: 'admin',
+    },
+    timestamp: new Date().toISOString(),
+  }
+}
+
+/**
+ * Build a schedulePublish command envelope
+ */
+export function buildSchedulePublishCommand(
+  entryId: string,
+  publishAt: string
+): CommandEnvelope {
+  return {
+    type: 'schedulePublish',
+    payload: {
+      entryId,
+      publishAt,
+    },
+    actor: {
+      userId: 'current-user', // Server overrides with authenticated user
+      source: 'admin',
+    },
+    timestamp: new Date().toISOString(),
+  }
+}
+
+/**
+ * Build a scheduleUnpublish command envelope
+ */
+export function buildScheduleUnpublishCommand(
+  entryId: string,
+  unpublishAt: string
+): CommandEnvelope {
+  return {
+    type: 'scheduleUnpublish',
+    payload: {
+      entryId,
+      unpublishAt,
+    },
+    actor: {
+      userId: 'current-user', // Server overrides with authenticated user
+      source: 'admin',
+    },
+    timestamp: new Date().toISOString(),
+  }
+}
+
+/**
+ * Build a cancelSchedule command envelope
+ */
+export function buildCancelScheduleCommand(entryId: string): CommandEnvelope {
+  return {
+    type: 'cancelSchedule',
     payload: {
       entryId,
     },
