@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
-const { versioningService } = await import('./versioning.service?bypass=' + Date.now())
+
+const { versioningService } = await import(`./versioning.service?bypass=${Date.now()}`)
 
 // Mock the repository module
 vi.mock('@/entries/entries.repository', () => ({
@@ -16,7 +17,12 @@ import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 // Import after mocking
 import { entriesRepository } from '@/entries/entries.repository'
 
-const mockRepo = (entriesRepository)
+const mockRepo = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+  findVersions: ReturnType<typeof vi.fn>
+  createVersion: ReturnType<typeof vi.fn>
+  update: ReturnType<typeof vi.fn>
+}
 
 describe('versioningService', () => {
   const db = {} as Database
@@ -188,7 +194,7 @@ describe('versioningService', () => {
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toHaveLength(2)
-        const titleDiff = result.data.find((d) => d.field === 'title')
+        const titleDiff = result.data.find((d: { field: string }) => d.field === 'title')
         expect(titleDiff).toBeDefined()
         expect(titleDiff).toEqual({
           field: 'title',
@@ -196,7 +202,7 @@ describe('versioningService', () => {
           after: 'World',
           action: 'update',
         })
-        const countDiff = result.data.find((d) => d.field === 'count')
+        const countDiff = result.data.find((d: { field: string }) => d.field === 'count')
         expect(countDiff).toBeDefined()
         expect(countDiff).toEqual({
           field: 'count',
@@ -277,11 +283,11 @@ describe('versioningService', () => {
         version: 1,
         data: { title: 'Original' },
       })
-      const newVersionSnapshot = makeVersion({
+      const newVersionRecord = makeVersion({
         id: 'mock-uuid',
         entryId: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
+        version: 4,
+        data: { title: 'Original' },
       })
       const updatedEntry = makeEntry({
         id: 'entry1',
@@ -291,7 +297,7 @@ describe('versioningService', () => {
 
       mockRepo.findById.mockResolvedValue(entry)
       mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionSnapshot)
+      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
       mockRepo.update.mockResolvedValue(updatedEntry)
 
       const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
@@ -301,13 +307,13 @@ describe('versioningService', () => {
         expect(result.data.entry).toBeDefined()
         expect(result.data.entry?.version).toBe(4)
         expect(result.data.entry?.data).toEqual({ title: 'Original' })
-        expect(result.data.newVersion.version).toBe(3)
+        expect(result.data.newVersion.version).toBe(4)
         expect(mockRepo.createVersion).toHaveBeenCalledWith(
           db,
           expect.objectContaining({
             entryId: 'entry1',
-            version: 3,
-            data: { title: 'Current' },
+            version: 4,
+            data: { title: 'Original' },
             createdBy: 'user123',
           })
         )

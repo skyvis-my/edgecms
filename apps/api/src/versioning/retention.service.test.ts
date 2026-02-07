@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-const { retentionService } = await import('./retention.service?bypass=' + Date.now())
+
+const { retentionService } = await import(`./retention.service?bypass=${Date.now()}`)
 
 // Mock the database and repository
 vi.mock('@/entries/entries.repository', () => ({
@@ -13,7 +14,10 @@ import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 
-const mockRepo = (entriesRepository)
+const mockRepo = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+  findVersions: ReturnType<typeof vi.fn>
+}
 
 // Mock Drizzle operations
 const mockDelete = vi.fn().mockReturnValue({
@@ -258,7 +262,7 @@ describe('retentionService', () => {
         maxVersions: 0, // Would delete all if not for current protection
       })
 
-      expect(result.toKeep.some((v) => v.version === 2)).toBe(true)
+      expect(result.toKeep.some((v: EntryVersionRow) => v.version === 2)).toBe(true)
       expect(result.toDelete).toHaveLength(1)
     })
 

@@ -22,7 +22,13 @@ import { tenantsService } from './tenants.service'
  * all authenticated users are allowed (dev mode).
  */
 const superAdminGuard = () => ({
-  beforeHandle({ user, set }: { user: { email: string }; set: { status: number } }) {
+  beforeHandle({
+    user,
+    set,
+  }: {
+    user: { email: string }
+    set: { status?: number | string }
+  }) {
     const workerEnv = env as unknown as Env
     const superAdminEmails = workerEnv.SUPER_ADMIN_EMAILS
 
@@ -34,7 +40,10 @@ const superAdminGuard = () => ({
     const allowedEmails = superAdminEmails.split(',').map((e) => e.trim().toLowerCase())
     if (!allowedEmails.includes(user.email.toLowerCase())) {
       set.status = 403
-      return { success: false as const, error: { code: 'FORBIDDEN', message: 'Super-admin access required' } }
+      return {
+        success: false as const,
+        error: { code: 'FORBIDDEN', message: 'Super-admin access required' },
+      }
     }
   },
 })

@@ -12,7 +12,9 @@ vi.mock('./tenants.repository', () => ({
 
 import { tenantsRepository } from './tenants.repository'
 
-const mockRepo = tenantsRepository
+const mockRepo = tenantsRepository as unknown as {
+  findTenantUser: ReturnType<typeof vi.fn>
+}
 
 describe('resolveTenantBindings', () => {
   const mockD1 = {} as D1Database
@@ -261,7 +263,8 @@ describe('Controller binding resolution pattern', () => {
 
   it('handles tenant context where middleware sets tenant to undefined', () => {
     // Edge case: middleware runs but sets tenant = undefined (no tenantSlug param)
-    const ctx = {
+    const ctx: { params: Record<string, string>; query: Record<string, string>; tenant?: TenantContext } =
+      {
       params: {},
       query: {},
       tenant: undefined,

@@ -113,9 +113,9 @@ describe('PublishScheduler Durable Object', () => {
 
       const queue = mockState.getStorageValue<PendingTransition[]>('pending_transitions')
       expect(queue).toHaveLength(3)
-      expect(queue![0].entryId).toBe('entry-2') // earliest
-      expect(queue![1].entryId).toBe('entry-1')
-      expect(queue![2].entryId).toBe('entry-3') // latest
+      expect(queue?.[0]?.entryId).toBe('entry-2') // earliest
+      expect(queue?.[1]?.entryId).toBe('entry-1')
+      expect(queue?.[2]?.entryId).toBe('entry-3') // latest
     })
 
     it('should replace existing transition for same entry and type', async () => {
@@ -128,7 +128,7 @@ describe('PublishScheduler Durable Object', () => {
 
       const queue = mockState.getStorageValue<PendingTransition[]>('pending_transitions')
       expect(queue).toHaveLength(1)
-      expect(queue![0].scheduledAt).toBe(scheduledAt2)
+      expect(queue?.[0]?.scheduledAt).toBe(scheduledAt2)
     })
 
     it('should allow different transition types for same entry', async () => {
@@ -195,7 +195,7 @@ describe('PublishScheduler Durable Object', () => {
 
       const queue = mockState.getStorageValue<PendingTransition[]>('pending_transitions')
       expect(queue).toHaveLength(1)
-      expect(queue![0].transitionType).toBe('unpublish')
+      expect(queue?.[0]?.transitionType).toBe('unpublish')
     })
 
     it('should delete alarm when queue becomes empty', async () => {
@@ -273,7 +273,7 @@ describe('PublishScheduler Durable Object', () => {
 
       const queue = mockState.getStorageValue<PendingTransition[]>('pending_transitions')
       expect(queue).toHaveLength(1)
-      expect(queue![0].entryId).toBe('entry-2')
+      expect(queue?.[0]?.entryId).toBe('entry-2')
     })
 
     it('should chain alarm for next pending transition', async () => {
@@ -319,10 +319,11 @@ describe('PublishScheduler Durable Object', () => {
 
     it('should continue processing even if one transition fails', async () => {
       const { executeCommand } = await import('@/commands/engine')
+      const mockExecuteCommand = executeCommand as unknown as ReturnType<typeof vi.fn>
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
       // Mock executeCommand to fail for the first call
-      ;(executeCommand)
+      mockExecuteCommand
         .mockRejectedValueOnce(new Error('Command execution failed'))
         .mockResolvedValueOnce({
           commandId: 'test-command-id',
@@ -407,7 +408,7 @@ describe('PublishScheduler Durable Object', () => {
 
       expect(response.status).toBe(200)
       expect(data.queue).toHaveLength(1)
-      expect(data.queue[0]!.entryId).toBe('entry-1')
+      expect(data.queue[0]?.entryId).toBe('entry-1')
     })
 
     it('should return 404 for unknown endpoints', async () => {

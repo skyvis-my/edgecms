@@ -26,7 +26,23 @@ import type { Database } from '@/database/db'
 // Import after mocking
 import { tenantsRepository } from './tenants.repository'
 
-const mockRepo = tenantsRepository
+const mockRepo = tenantsRepository as unknown as {
+  findAll: ReturnType<typeof vi.fn>
+  findById: ReturnType<typeof vi.fn>
+  findBySlug: ReturnType<typeof vi.fn>
+  create: ReturnType<typeof vi.fn>
+  update: ReturnType<typeof vi.fn>
+  deleteById: ReturnType<typeof vi.fn>
+  findUserTenants: ReturnType<typeof vi.fn>
+  findTenantUsers: ReturnType<typeof vi.fn>
+  findTenantUser: ReturnType<typeof vi.fn>
+  addUserToTenant: ReturnType<typeof vi.fn>
+  removeUserFromTenant: ReturnType<typeof vi.fn>
+  updateUserRole: ReturnType<typeof vi.fn>
+  getResources: ReturnType<typeof vi.fn>
+  setResources: ReturnType<typeof vi.fn>
+  deleteResources: ReturnType<typeof vi.fn>
+}
 
 describe('TenantsService', () => {
   const db = {} as Database
@@ -387,7 +403,7 @@ describe('TenantsService', () => {
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toHaveLength(2)
-        expect(result.data[0].role).toBe('owner')
+        expect(result.data[0]?.role).toBe('owner')
       }
     })
 

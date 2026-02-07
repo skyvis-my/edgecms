@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
+import { assetsService } from '@/assets/assets.service'
 import { kvService } from '@/cache/kv.service'
 import { snapshotService } from '@/cache/snapshot.service'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -7,6 +8,13 @@ import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/main'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  if (!value) return fallback
+  const parsed = Number.parseInt(value, 10)
+  if (Number.isNaN(parsed) || parsed < 1) return fallback
+  return parsed
+}
 
 /**
  * Public read-only API controller serving cached snapshots with CDN cache headers.
@@ -22,6 +30,42 @@ import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-contex
  * All routes are registered under `/api/public` prefix.
  */
 export const publicController = new Elysia({ prefix: '/api/public' })
+  .get('/assets/:id/:variant.:format', async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+    const accept = ctx.request.headers.get('accept')
+    const tenantSlug = tenantCtx?.tenant.slug
+
+    const variantParam = ctx.params['variant.:format']
+    const variant = variantParam.includes('.')
+      ? (variantParam.split('.')[0] ?? variantParam)
+      : variantParam
+
+    const resolved = await assetsService.resolvePublicVariant(
+      db,
+      ctx.params.id,
+      variant,
+      accept,
+      tenantSlug
+    )
+
+    if (!resolved.success) {
+      ctx.set.status = 404
+      return { error: resolved.error.message }
+    }
+
+    const object = await r2.get(resolved.data.key)
+    if (!object) {
+      ctx.set.status = 404
+      return { error: 'Asset variant not found' }
+    }
+
+    ctx.set.headers['Cache-Control'] = 'public, max-age=31536000, immutable'
+    ctx.set.headers['Content-Type'] = resolved.data.contentType
+    return new Response(object.body, { headers: ctx.set.headers as HeadersInit })
+  })
+
   /**
    * GET /:collection — List published entries for a collection.
    *
@@ -41,8 +85,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const { params, query, set } = ctx
       const { collection: collectionSlug } = params
       const locale = (query.locale as string) || 'en'
-      const page = Number.parseInt((query.page as string) || '1', 10)
-      const perPage = Number.parseInt((query.perPage as string) || '20', 10)
+      const page = parsePositiveInt(query.page as string | undefined, 1)
+      const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
 
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -58,6 +102,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
+      let collection = await collectionsRepository.findBySlug(db, collectionSlug)
 
       if (!snapshot) {
         // KV miss — generate fresh snapshot
@@ -65,7 +110,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           db,
           collectionSlug,
           locale,
-          tenantSlug
+          tenantSlug,
+          { page, perPage }
         )
 
         if (!generatedSnapshot) {
@@ -75,7 +121,6 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         }
 
         // Get collection to compute dynamic TTL
-        const collection = await collectionsRepository.findBySlug(db, collectionSlug)
         if (!collection) {
           set.status = 404
           set.headers['Cache-Control'] = 'public, max-age=10'
@@ -96,13 +141,15 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       }
 
       // Compute dynamic cache header TTL
-      const collection = await collectionsRepository.findBySlug(db, collectionSlug)
-      const browserTTL = collection
-        ? Math.min(await computeDynamicTTL(db, collection.id, 60), 60)
-        : 60
-      const cdnTTL = collection
-        ? Math.min(await computeDynamicTTL(db, collection.id, 300), 300)
-        : 300
+      if (!collection) {
+        collection = await collectionsRepository.findBySlug(db, collectionSlug)
+      }
+      const [browserTTL, cdnTTL] = collection
+        ? await Promise.all([
+            computeDynamicTTL(db, collection.id, 60).then((ttl) => Math.min(ttl, 60)),
+            computeDynamicTTL(db, collection.id, 300).then((ttl) => Math.min(ttl, 300)),
+          ])
+        : [60, 300]
 
       // Set CDN cache headers with dynamic TTL
       set.headers['Cache-Control'] = `public, max-age=${browserTTL}, stale-while-revalidate=300`
@@ -278,10 +325,9 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           return { error: 'Collection is not a singleton' }
         }
 
-        // Fetch the first published entry for this collection
-        const { rows: publishedEntries } = await entriesRepository.findAll(db, {
+        // Fetch the first request-time visible entry for this singleton collection
+        const { rows: publishedEntries } = await entriesRepository.findVisibleByCollection(db, {
           collectionId: collection.id,
-          status: 'published',
           page: 1,
           perPage: 1,
         })

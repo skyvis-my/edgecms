@@ -23,11 +23,15 @@ vi.mock('./tenants.repository', () => ({
 import type { Database } from '@/database/db'
 import { tenantsRepository } from './tenants.repository'
 
-const mockRepo = tenantsRepository
+const mockRepo = tenantsRepository as unknown as {
+  setResources: ReturnType<typeof vi.fn>
+  getResources: ReturnType<typeof vi.fn>
+  deleteResources: ReturnType<typeof vi.fn>
+}
 
 // Mock global fetch
 const mockFetch = vi.fn()
-global.fetch = mockFetch
+global.fetch = mockFetch as unknown as typeof fetch
 
 describe('provisionD1', () => {
   beforeEach(() => {

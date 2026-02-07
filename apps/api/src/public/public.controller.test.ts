@@ -3,6 +3,9 @@ import { Elysia } from 'elysia'
 
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
+const mockR2 = {
+  get: vi.fn(),
+} as unknown as R2Bucket
 const kvService = {
   getCurrentVersion: vi.fn(),
   getVersionedKey: vi.fn(),
@@ -20,23 +23,28 @@ const collectionsRepository = {
 }
 const entriesRepository = {
   findAll: vi.fn(),
+  findVisibleByCollection: vi.fn(),
 }
 const computeDynamicTTL = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
+  env: { DB: mockDb, CACHE: mockKv, MEDIA: mockR2 },
 }))
 vi.mock('@/tenants/tenant-context', () => ({
   hasTenantContext: () => false,
-  resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
+  resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: mockR2 }),
 }))
+const assetsService = {
+  resolvePublicVariant: vi.fn(),
+}
+vi.mock('@/assets/assets.service', () => ({ assetsService }))
 vi.mock('@/cache/kv.service', () => ({ kvService }))
 vi.mock('@/cache/snapshot.service', () => ({ snapshotService }))
 vi.mock('@/collections/collections.repository', () => ({ collectionsRepository }))
 vi.mock('@/entries/entries.repository', () => ({ entriesRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 
-const { publicController } = await import('./public.controller?bypass=' + Date.now())
+const { publicController } = await import(`./public.controller?bypass=${Date.now()}`)
 
 describe('publicController', () => {
   const app = new Elysia().use(publicController)
@@ -46,7 +54,11 @@ describe('publicController', () => {
     kvService.getCurrentVersion.mockResolvedValue(1)
     kvService.getVersionedKey.mockImplementation((key: string) => `v1:${key}`)
     computeDynamicTTL.mockResolvedValue(60)
-    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: false })
+    collectionsRepository.findBySlug.mockResolvedValue({
+      id: 'c1',
+      slug: 'posts',
+      singleton: false,
+    })
     snapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
   })
 
@@ -109,13 +121,43 @@ describe('publicController', () => {
       locale: 'en',
       generatedAt: new Date().toISOString(),
     })
-    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: false })
+    collectionsRepository.findBySlug.mockResolvedValue({
+      id: 'c1',
+      slug: 'posts',
+      singleton: false,
+    })
 
     const response = await app.handle(new Request('http://localhost/api/public/posts'))
     expect(response.status).toBe(200)
     expect(kvService.putSnapshot).toHaveBeenCalled()
     expect(snapshotService.generateCacheTags).toHaveBeenCalledWith('c1', undefined, 'en')
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
+  })
+
+  it('GET /:collection passes page and perPage to list snapshot generation', async () => {
+    kvService.getSnapshot.mockResolvedValue(null)
+    snapshotService.generateListSnapshot.mockResolvedValueOnce({
+      collection: { id: 'c1', name: 'Posts', slug: 'posts' },
+      locale: 'en',
+      entries: [{ id: 'e3' }],
+      generatedAt: new Date().toISOString(),
+      total: 1,
+    })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/posts?page=2&perPage=1')
+    )
+    const body = (await response.json()) as { entries: Array<{ id: string }> }
+
+    expect(response.status).toBe(200)
+    expect(snapshotService.generateListSnapshot).toHaveBeenCalledWith(
+      mockDb,
+      'posts',
+      'en',
+      undefined,
+      { page: 2, perPage: 1 }
+    )
+    expect(body.entries).toEqual([{ id: 'e3' }])
   })
 
   it('GET /:collection/:idOrSlug returns 404 when entry snapshot generation fails', async () => {
@@ -146,15 +188,27 @@ describe('publicController', () => {
     kvService.getSnapshot.mockResolvedValue(null)
 
     collectionsRepository.findBySlug.mockResolvedValueOnce(null)
-    const missingCollection = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
+    const missingCollection = await app.handle(
+      new Request('http://localhost/api/public/singleton/posts')
+    )
     expect(missingCollection.status).toBe(404)
 
-    collectionsRepository.findBySlug.mockResolvedValueOnce({ id: 'c1', slug: 'posts', singleton: false })
-    const notSingleton = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
+    collectionsRepository.findBySlug.mockResolvedValueOnce({
+      id: 'c1',
+      slug: 'posts',
+      singleton: false,
+    })
+    const notSingleton = await app.handle(
+      new Request('http://localhost/api/public/singleton/posts')
+    )
     expect(notSingleton.status).toBe(400)
 
-    collectionsRepository.findBySlug.mockResolvedValueOnce({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findAll.mockResolvedValueOnce({ rows: [] })
+    collectionsRepository.findBySlug.mockResolvedValueOnce({
+      id: 'c1',
+      slug: 'posts',
+      singleton: true,
+    })
+    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({ rows: [] })
     const noPublished = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(noPublished.status).toBe(404)
   })
@@ -162,7 +216,7 @@ describe('publicController', () => {
   it('GET /singleton/:collection stores generated snapshot on miss', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findAll.mockResolvedValueOnce({
+    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
       rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published' }],
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
@@ -181,7 +235,7 @@ describe('publicController', () => {
   it('GET /singleton/:collection returns 404 when entry snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findAll.mockResolvedValueOnce({
+    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
       rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published' }],
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce(null)
@@ -189,5 +243,25 @@ describe('publicController', () => {
     const response = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ error: 'Failed to generate snapshot' })
+  })
+
+  it('GET /assets/:id/:variant.:format negotiates and serves immutable cached variant', async () => {
+    assetsService.resolvePublicVariant.mockResolvedValue({
+      success: true,
+      data: { key: 'variants/a1/md.avif', contentType: 'image/avif' },
+    })
+    mockR2.get = vi.fn().mockResolvedValue({
+      body: new ReadableStream(),
+    } as unknown as R2ObjectBody)
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/assets/a1/md.webp', {
+        headers: { accept: 'image/avif,image/webp' },
+      })
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toContain('immutable')
+    expect(response.headers.get('content-type')).toContain('image/avif')
   })
 })

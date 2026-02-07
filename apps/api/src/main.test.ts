@@ -20,18 +20,25 @@ vi.mock('@/auth/auth', () => ({
   createAuth: mockCreateAuth,
 }))
 
-let appCache: Awaited<ReturnType<typeof importApp>> | null = null
+type AppInstance = {
+  handle: (request: Request) => Promise<Response>
+}
 
-async function importApp() {
+let appCache: AppInstance | null = null
+
+async function importApp(): Promise<AppInstance> {
   if (!appCache) {
     const module = await import('@/main')
-    appCache = module.default
+    appCache = module.default as AppInstance
   }
   return appCache
 }
 
 function buildMockAuth(sessionResult: unknown) {
-  const handler = vi.fn(() => new Response('Not Found', { status: 404 }))
+  const handler = vi.fn((request: Request) => {
+    void request
+    return new Response('Not Found', { status: 404 })
+  })
   const getSession = vi.fn(async () => sessionResult)
 
   mockCreateAuth.mockImplementation(() => ({
@@ -48,6 +55,10 @@ describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     buildMockAuth(null)
+  })
+
+  it('imports main app without route registration errors', async () => {
+    await expect(importApp()).resolves.toBeDefined()
   })
 
   it('serves health endpoint via app.handle(Request)', async () => {
@@ -105,7 +116,12 @@ describe('Main API app (Elysia integration)', () => {
 
     expect(handler).toHaveBeenCalledTimes(1)
 
-    const forwardedRequest = handler.mock.calls[0][0] as Request
+    const firstCall = handler.mock.calls[0]
+    expect(firstCall).toBeDefined()
+    if (!firstCall) {
+      throw new Error('Expected auth handler call')
+    }
+    const forwardedRequest = firstCall[0]
     expect(forwardedRequest.url).toBe('http://localhost/api/auth/sign-in?next=/admin')
   })
 })

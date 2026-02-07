@@ -50,7 +50,7 @@ vi.mock('./tenants.repository', () => ({
   tenantsRepository: mockRepo,
 }))
 
-const { tenantsController } = await import('./tenants.controller?bypass=' + Date.now())
+const { tenantsController } = await import(`./tenants.controller?bypass=${Date.now()}`)
 
 describe('tenantsController (repo-backed)', () => {
   const app = new Elysia().use(tenantsController)
@@ -63,7 +63,9 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('GET / returns tenant list', async () => {
-    mockRepo.findAll.mockResolvedValueOnce([{ id: 't1', slug: 'acme', name: 'Acme', status: 'active' }])
+    mockRepo.findAll.mockResolvedValueOnce([
+      { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
+    ])
     const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
     expect(response.status).toBe(200)
   })
@@ -73,7 +75,7 @@ describe('tenantsController (repo-backed)', () => {
     mockRepo.findBySlug.mockResolvedValueOnce(undefined)
     const response = await app.handle(new Request('http://localhost/api/admin/tenants/missing'))
     expect(response.status).toBe(200)
-    const body = await response.json()
+    const body = (await response.json()) as { success: boolean; error: { code: string } }
     expect(body.success).toBe(false)
     expect(body.error.code).toBe('NOT_FOUND')
   })
@@ -338,7 +340,10 @@ describe('tenantsController (repo-backed)', () => {
 
       const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
       expect(response.status).toBe(403)
-      const body = await response.json()
+      const body = (await response.json()) as {
+        success: boolean
+        error: { code: string; message: string }
+      }
       expect(body.success).toBe(false)
       expect(body.error.code).toBe('FORBIDDEN')
       expect(body.error.message).toBe('Super-admin access required')

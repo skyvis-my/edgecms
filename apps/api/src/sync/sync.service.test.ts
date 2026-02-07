@@ -28,7 +28,7 @@ describe('sync protocol data logic', () => {
       const filtered = allChanges.filter((c) => c.sequence > cursor)
 
       expect(filtered).toHaveLength(2)
-      expect(filtered[0].sequence).toBe(3)
+      expect(filtered[0]?.sequence).toBe(3)
     })
 
     it('respects limit and sets hasMore flag', () => {
