@@ -72,3 +72,23 @@ export function getModelForCommand(commandType: CommandType, env: ModelRouterEnv
 export function getTierForCommand(commandType: CommandType): ModelTier {
   return COMMAND_TIER_MAP[commandType] ?? 'heavy'
 }
+
+export function inferTierForPrompt(prompt: string): ModelTier {
+  const text = prompt.toLowerCase()
+
+  if (text.includes('transaction') || text.includes('across collections')) {
+    return 'heavy'
+  }
+
+  if (
+    text.includes('bulk') ||
+    text.includes('relation') ||
+    text.includes('schedule') ||
+    text.includes('publish at') ||
+    text.includes('unpublish at')
+  ) {
+    return 'mid'
+  }
+
+  return 'nano'
+}

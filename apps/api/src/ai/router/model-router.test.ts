@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { CommandType } from '@/shared/schemas'
-const { COMMAND_TIER_MAP, getModelForCommand, getTierForCommand } = await import('./model-router?bypass=' + Date.now())
 
 // Mock the provider registry
 vi.mock('../providers/registry', () => ({
@@ -11,6 +10,8 @@ vi.mock('../providers/registry', () => ({
     }
   }),
 }))
+
+const { COMMAND_TIER_MAP, getModelForCommand, getTierForCommand, inferTierForPrompt } = await import('./model-router?bypass=' + Date.now())
 
 describe('Model Router', () => {
   describe('COMMAND_TIER_MAP', () => {
@@ -178,6 +179,12 @@ describe('Model Router', () => {
       for (const cmd of complexOperations) {
         expect(getTierForCommand(cmd)).toBe('heavy')
       }
+    })
+
+    it('infers tier from prompt complexity', () => {
+      expect(inferTierForPrompt('create a post')).toBe('nano')
+      expect(inferTierForPrompt('bulk update entry relations')).toBe('mid')
+      expect(inferTierForPrompt('run transaction across collections')).toBe('heavy')
     })
   })
 })

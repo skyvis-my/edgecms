@@ -4,10 +4,11 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/main'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
 import { arktypeToZod } from './adapters/arktype-to-zod'
-import { buildContextPack } from './context/context-builder'
+import { buildContextPackFromDb } from './context/context-builder'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
 import { getModel } from './providers/registry'
+import { inferTierForPrompt } from './router/model-router'
 
 /**
  * AI Service for Command Generation
@@ -50,13 +51,11 @@ export interface GenerateCommandsResult {
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
-  const { prompt, context, env, db: _db } = options
+  const { prompt, context, env, db } = options
 
   // Step 1: Build context pack
-  // TODO: In a real implementation, fetch collections from the database
-  // For now, we use an empty array to establish the structure
-  const contextPack = buildContextPack({
-    collections: [],
+  const contextPack = await buildContextPackFromDb({
+    db,
     collectionSlug: context?.collectionSlug,
     entryId: context?.entryId,
     locale: 'en',
@@ -79,8 +78,8 @@ export async function generateCommands(
     }
   }
 
-  // Step 4: Select model (use 'mid' tier for command generation)
-  const model = getModel('mid', env)
+  // Step 4: Select model tier based on inferred request complexity.
+  const model = getModel(inferTierForPrompt(prompt), env)
 
   // Step 5: Call Vercel AI SDK generateText() with tools
   const result = await generateText({

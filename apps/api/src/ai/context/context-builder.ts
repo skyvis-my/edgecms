@@ -77,6 +77,10 @@ export interface ContextBuilderOptions {
   }
 }
 
+export interface DbContextBuilderOptions extends ContextBuilderOptions {
+  db: Database
+}
+
 /**
  * Build a context pack for AI prompts.
  *
@@ -127,6 +131,60 @@ export function buildContextPack(options: ContextBuilderOptions): ContextPack {
   // For now, we provide the structure so the calling code can populate it.
 
   return contextPack
+}
+
+export async function buildContextPackFromDb(
+  options: DbContextBuilderOptions
+): Promise<ContextPack> {
+  const { db, collectionSlug, entryId } = options
+  const collectionRows = await collectionsRepository.findAll(db)
+  const collections: Collection[] = collectionRows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    singleton: row.singleton,
+    fields: row.fields,
+    defaultLocale: row.defaultLocale,
+    supportedLocales: row.supportedLocales,
+  }))
+
+  const base = buildContextPack({ ...options, collections })
+
+  if (!entryId) {
+    return base
+  }
+
+  const entry = await entriesRepository.findById(db, entryId)
+  if (!entry) {
+    return base
+  }
+
+  // Ensure optional collection context can be inferred from entry data if omitted.
+  if (!collectionSlug) {
+    const entryCollection = collections.find((c) => c.id === entry.collectionId)
+    if (entryCollection?.slug) {
+      base.availableRelations = buildContextPack({
+        collections,
+        collectionSlug: entryCollection.slug,
+        locale: base.locale,
+        tenant: base.tenant,
+      }).availableRelations
+    }
+  }
+
+  return {
+    ...base,
+    currentEntry: {
+      id: entry.id,
+      collectionId: entry.collectionId,
+      slug: entry.slug,
+      status: entry.status,
+      data: entry.data,
+      version: entry.version,
+      createdAt: entry.createdAt,
+      updatedAt: entry.updatedAt,
+    },
+  }
 }
 
 /**
@@ -184,3 +242,6 @@ ${contextPack.relatedEntries
 
   return sections.join('\n\n')
 }
+import type { Database } from '@/database/db'
+import { collectionsRepository } from '@/collections/collections.repository'
+import { entriesRepository } from '@/entries/entries.repository'
