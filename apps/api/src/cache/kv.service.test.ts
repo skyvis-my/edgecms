@@ -1,13 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { createMockKV } from '../../test-utils/mock-env'
-const { kvService } = await import('./kv.service?bypass=' + Date.now())
+import { asMockedObj } from '../../test-utils/typed-mock'
+
+const { kvService } = await import(`./kv.service?bypass=${Date.now()}`)
 
 describe('kvService', () => {
   let kv: KVNamespace
+  let mockKv: {
+    get: ReturnType<typeof vi.fn>
+    put: ReturnType<typeof vi.fn>
+    delete: ReturnType<typeof vi.fn>
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
     kv = createMockKV()
+    mockKv = asMockedObj(kv) as {
+      get: ReturnType<typeof vi.fn>
+      put: ReturnType<typeof vi.fn>
+      delete: ReturnType<typeof vi.fn>
+    }
   })
 
   describe('getCurrentVersion', () => {
@@ -69,7 +81,7 @@ describe('kvService', () => {
 
     it('returns null for invalid JSON', async () => {
       // Override get to return invalid JSON
-      (kv.get).mockResolvedValueOnce('not valid json{{{' as unknown)
+      mockKv.get.mockResolvedValueOnce('not valid json{{{' as unknown)
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const result = await kvService.getSnapshot(kv, 'bad-json-key')

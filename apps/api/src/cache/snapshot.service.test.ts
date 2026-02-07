@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { snapshotService } = await import('./snapshot.service?bypass=' + Date.now())
+import type { CollectionRow } from '@/collections/collections.repository'
+import type { EntryRow } from '@/entries/entries.repository'
+import { asMockedObj } from '../../test-utils/typed-mock'
+
+const { snapshotService } = await import(`./snapshot.service?bypass=${Date.now()}`)
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
@@ -11,6 +15,7 @@ vi.mock('@/collections/collections.repository', () => ({
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findAll: vi.fn(),
+    findVisibleByCollection: vi.fn(),
     findById: vi.fn(),
     findByCollectionAndSlug: vi.fn(),
   },
@@ -33,9 +38,9 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import { relationsResolver } from '@/relations/relations.resolver'
 
-const mockCollRepo = (collectionsRepository)
-const mockEntriesRepo = (entriesRepository)
-const mockResolver = (relationsResolver)
+const mockCollRepo = asMockedObj(collectionsRepository)
+const mockEntriesRepo = asMockedObj(entriesRepository)
+const mockResolver = asMockedObj(relationsResolver)
 
 describe('snapshotService', () => {
   const db = {} as Database
@@ -71,7 +76,7 @@ describe('snapshotService', () => {
         status: 'published',
         data: { title: { en: 'Hello', fr: 'Bonjour' }, count: 42 },
       })
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [entry], total: 1 })
 
       // Resolver returns populated entry (no additional relations)
       mockResolver.populate.mockResolvedValue({
@@ -93,12 +98,75 @@ describe('snapshotService', () => {
 
     it('returns empty entries array when no published entries', async () => {
       mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ slug: 'articles' }))
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [], total: 0 })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
 
       const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
 
       expect(result?.entries).toEqual([])
       expect(result?.total).toBe(0)
+    })
+
+    it('passes pagination options to repository query', async () => {
+      mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ id: 'c1', slug: 'articles' }))
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
+
+      await snapshotService.generateListSnapshot(db, 'articles', 'en', undefined, {
+        page: 3,
+        perPage: 15,
+      })
+
+      expect(mockEntriesRepo.findVisibleByCollection).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          collectionId: 'c1',
+          page: 3,
+          perPage: 15,
+        })
+      )
+    })
+
+    it('uses request-time visibility repository for list snapshots', async () => {
+      const now = Date.now()
+      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
+      const thirtyMinsAgo = new Date(now - 30 * 60 * 1000).toISOString()
+      mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ id: 'c1', slug: 'articles' }))
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({
+        rows: [
+          makeEntry({
+            id: 'e1',
+            collectionId: 'c1',
+            status: 'published',
+            publishAt: hourAgo,
+            unpublishAt: thirtyMinsAgo,
+          }),
+          makeEntry({
+            id: 'e2',
+            collectionId: 'c1',
+            status: 'published',
+            publishAt: hourAgo,
+            unpublishAt: null,
+          }),
+        ],
+        total: 2,
+      })
+      mockResolver.populate.mockImplementation(
+        async (_db: unknown, entry: Record<string, unknown>) => ({
+          ...entry,
+          data: {},
+        })
+      )
+
+      const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
+
+      expect(mockEntriesRepo.findVisibleByCollection).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          collectionId: 'c1',
+          page: 1,
+          perPage: 20,
+        })
+      )
+      expect(result?.entries.map((entry: { id: string }) => entry.id)).toEqual(['e1', 'e2'])
     })
   })
 
@@ -156,6 +224,55 @@ describe('snapshotService', () => {
 
       expect(result).not.toBeNull()
       expect(result?.entry.data.title).toBe('Hello')
+    })
+
+    it('generates snapshot for scheduled entry once publishAt window starts', async () => {
+      const now = Date.now()
+      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
+      const collection = makeCollection({
+        id: 'c1',
+        slug: 'articles',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+        defaultLocale: 'en',
+      })
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+
+      const entry = makeEntry({
+        id: 'e1',
+        collectionId: 'c1',
+        slug: 'hello',
+        status: 'scheduled',
+        publishAt: hourAgo,
+        unpublishAt: null,
+        data: { title: { en: 'Hello' } },
+      })
+      mockEntriesRepo.findById.mockResolvedValue(entry)
+      mockResolver.populate.mockResolvedValue({ ...entry, data: { title: { en: 'Hello' } } })
+
+      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en')
+
+      expect(result).not.toBeNull()
+      expect(result?.entry.id).toBe('e1')
+    })
+
+    it('returns null for published entry after unpublishAt has elapsed', async () => {
+      const now = Date.now()
+      const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000).toISOString()
+      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
+      const collection = makeCollection({ id: 'c1', slug: 'articles' })
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findById.mockResolvedValue(
+        makeEntry({
+          id: 'e1',
+          collectionId: 'c1',
+          status: 'published',
+          publishAt: twoHoursAgo,
+          unpublishAt: hourAgo,
+        })
+      )
+
+      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en')
+      expect(result).toBeNull()
     })
 
     it('falls back to slug lookup when entry ID does not match collection', async () => {
@@ -247,7 +364,7 @@ describe('snapshotService', () => {
 // Helpers
 // ============================================================================
 
-function makeCollection(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeCollection(overrides: Partial<CollectionRow> = {}): CollectionRow {
   return {
     id: 'test-collection',
     name: 'Test',
@@ -262,7 +379,7 @@ function makeCollection(overrides: Partial<Record<string, unknown>> = {}): unkno
   }
 }
 
-function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry',
     collectionId: 'test-collection',
@@ -272,6 +389,8 @@ function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
     version: 1,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    publishAt: null,
+    unpublishAt: null,
     ...overrides,
   }
 }

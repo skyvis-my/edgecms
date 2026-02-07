@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
-const { entriesService } = await import('./entries.service?bypass=' + Date.now())
+import type { EntryRow } from './entries.repository'
+import { asMockedObj } from '../../test-utils/typed-mock'
+
+const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
 
 // Mock dependencies
 vi.mock('./entries.repository', () => ({
@@ -10,6 +14,7 @@ vi.mock('./entries.repository', () => ({
     findByCollectionAndSlug: vi.fn(),
     create: vi.fn(),
     update: vi.fn(),
+    updateWithVersion: vi.fn(),
     deleteById: vi.fn(),
     createVersion: vi.fn(),
     findVersions: vi.fn(),
@@ -30,8 +35,8 @@ vi.mock('@/collections/collections.repository', () => ({
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from './entries.repository'
 
-const mockEntriesRepo = (entriesRepository)
-const mockCollectionsRepo = (collectionsRepository)
+const mockEntriesRepo = asMockedObj(entriesRepository)
+const mockCollectionsRepo = asMockedObj(collectionsRepository)
 
 describe('entriesService', () => {
   const db = {} as Database
@@ -594,7 +599,9 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
       mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
       mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
-      mockEntriesRepo.update.mockResolvedValue(makeEntryRow({ id: 'e1', slug: 'new-slug', version: 2 }))
+      mockEntriesRepo.update.mockResolvedValue(
+        makeEntryRow({ id: 'e1', slug: 'new-slug', version: 2 })
+      )
 
       const result = await entriesService.update(db, 'e1', { slug: 'New Slug' })
       expect(result.success).toBe(true)
@@ -603,6 +610,19 @@ describe('entriesService', () => {
         'e1',
         expect.objectContaining({ slug: 'new-slug' })
       )
+    })
+
+    it('returns VERSION_CONFLICT when optimistic version does not match current entry version', async () => {
+      const existing = makeEntryRow({ id: 'e1', version: 3, collectionId: 'c1' })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+
+      const result = await entriesService.update(db, 'e1', { data: { title: 'new' } }, undefined, 2)
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VERSION_CONFLICT')
+      }
+      expect(mockEntriesRepo.createVersion).not.toHaveBeenCalled()
     })
   })
 
@@ -630,7 +650,7 @@ describe('entriesService', () => {
 // Helpers
 // ============================================================================
 
-function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry-id',
     collectionId: 'test-collection-id',
@@ -640,11 +660,13 @@ function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}): unknown
     version: 1,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    publishAt: null,
+    unpublishAt: null,
     ...overrides,
   }
 }
 
-function makeCollectionRow(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeCollectionRow(overrides: Partial<CollectionRow> = {}): CollectionRow {
   return {
     id: 'test-collection-id',
     name: 'Test Collection',

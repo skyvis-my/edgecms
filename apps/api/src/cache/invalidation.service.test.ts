@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { extractCacheTagsFromCommand, invalidateByTags } = await import('./invalidation.service?bypass=' + Date.now())
+import { asMockedObj } from '../../test-utils/typed-mock'
+
+const { extractCacheTagsFromCommand, invalidateByTags } = await import(
+  `./invalidation.service?bypass=${Date.now()}`
+)
 
 vi.mock('./kv.service', () => ({
   kvService: {
@@ -18,8 +22,8 @@ vi.mock('./snapshot.service', () => ({
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
 
-const mockKvService = (kvService)
-const mockSnapshotService = (snapshotService)
+const mockKvService = asMockedObj(kvService)
+const mockSnapshotService = asMockedObj(snapshotService)
 
 describe('invalidation.service', () => {
   const db = {} as Database

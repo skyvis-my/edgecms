@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { asMockedObj } from '../../test-utils/typed-mock'
 
 const mockDb = {} as D1Database
 const mockEntriesService = {
@@ -29,7 +30,9 @@ vi.mock('@/auth/auth.middleware', () => ({
 vi.mock('./entries.service', () => ({ entriesService: mockEntriesService }))
 vi.mock('@/relations/relations.resolver', () => ({ relationsResolver: mockRelationsResolver }))
 
-const { entriesController } = await import('./entries.controller?bypass=' + Date.now())
+const { entriesController } = await import(`./entries.controller?bypass=${Date.now()}`)
+const mockedEntriesService = asMockedObj(mockEntriesService)
+const mockedRelationsResolver = asMockedObj(mockRelationsResolver)
 
 describe('entriesController', () => {
   const app = new Elysia().use(entriesController)
@@ -37,36 +40,39 @@ describe('entriesController', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('GET / returns pagination meta and supports populate', async () => {
-    mockEntriesService.findAllWithLocale.mockResolvedValue({
+    mockedEntriesService.findAllWithLocale.mockResolvedValue({
       success: true,
       data: { entries: [{ id: 'e1' }], total: 1, page: 1, perPage: 20 },
     })
-    mockRelationsResolver.populate.mockResolvedValue({ id: 'e1', populated: true })
+    mockedRelationsResolver.populate.mockResolvedValue({ id: 'e1', populated: true })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/entries?populate=author&depth=2')
     )
 
     expect(response.status).toBe(200)
-    const body = await response.json()
+    const body = (await response.json()) as {
+      success: boolean
+      meta: { pagination: { total: number } }
+    }
     expect(body.success).toBe(true)
     expect(body.meta.pagination.total).toBe(1)
-    expect(mockRelationsResolver.populate).toHaveBeenCalled()
+    expect(mockedRelationsResolver.populate).toHaveBeenCalled()
   })
 
   it('GET /:id handles populate and service error envelope', async () => {
-    mockEntriesService.findByIdWithLocale.mockResolvedValueOnce({
+    mockedEntriesService.findByIdWithLocale.mockResolvedValueOnce({
       success: true,
       data: { id: 'e1' },
     })
-    mockRelationsResolver.populate.mockResolvedValueOnce({ id: 'e1', populated: true })
+    mockedRelationsResolver.populate.mockResolvedValueOnce({ id: 'e1', populated: true })
 
     const ok = await app.handle(
       new Request('http://localhost/api/admin/entries/e1?populate=author&depth=3')
     )
     expect(ok.status).toBe(200)
 
-    mockEntriesService.findByIdWithLocale.mockResolvedValueOnce({
+    mockedEntriesService.findByIdWithLocale.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
@@ -76,7 +82,7 @@ describe('entriesController', () => {
   })
 
   it('POST/PUT/DELETE map statuses correctly', async () => {
-    mockEntriesService.create.mockResolvedValueOnce({ success: true, data: { id: 'e2' } })
+    mockedEntriesService.create.mockResolvedValueOnce({ success: true, data: { id: 'e2' } })
     const created = await app.handle(
       new Request('http://localhost/api/admin/entries', {
         method: 'POST',
@@ -86,7 +92,7 @@ describe('entriesController', () => {
     )
     expect(created.status).toBe(201)
 
-    mockEntriesService.create.mockResolvedValueOnce({
+    mockedEntriesService.create.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
@@ -99,7 +105,7 @@ describe('entriesController', () => {
     )
     expect(post404.status).toBe(404)
 
-    mockEntriesService.update.mockResolvedValueOnce({
+    mockedEntriesService.update.mockResolvedValueOnce({
       success: false,
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
@@ -112,7 +118,7 @@ describe('entriesController', () => {
     )
     expect(put400.status).toBe(400)
 
-    mockEntriesService.deleteById.mockResolvedValueOnce({
+    mockedEntriesService.deleteById.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
