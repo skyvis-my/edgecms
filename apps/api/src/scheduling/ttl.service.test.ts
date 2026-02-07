@@ -126,6 +126,14 @@ describe('TTL Service', () => {
     const ttl = await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 5000)
     expect(ttl).toBe(3600) // Capped at maximum
   })
+
+  it('does not couple transition scan to entry status in SQL predicate', async () => {
+    const whereCalls: unknown[] = []
+    const mockDb = createChainableDb([], whereCalls)
+    await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 1800)
+
+    expect(containsLiteral(whereCalls[0], 'scheduled')).toBe(false)
+  })
 })
 
 // ============================================================================
@@ -138,15 +146,44 @@ describe('TTL Service', () => {
  *   db.select({ publishAt, unpublishAt }).from(entries).where(...) -> Promise<rows>
  */
 function createChainableDb(
-  entries: Array<{ publishAt: string | null; unpublishAt: string | null }>
+  entries: Array<{ publishAt: string | null; unpublishAt: string | null }>,
+  whereCalls: unknown[] = []
 ) {
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
+    where: vi.fn((arg: unknown) => {
+      whereCalls.push(arg)
+      return selectChain
+    }),
   }
   const selectChain = Object.assign(Promise.resolve(entries), selectChainBase)
 
   return {
     select: vi.fn().mockReturnValue(selectChain),
   }
+}
+
+function containsLiteral(
+  value: unknown,
+  literal: string,
+  visited = new Set<unknown>()
+): boolean {
+  if (value === literal) {
+    return true
+  }
+  if (!value || (typeof value !== 'object' && typeof value !== 'function')) {
+    return false
+  }
+  if (visited.has(value)) {
+    return false
+  }
+  visited.add(value)
+
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    if (containsLiteral(child, literal, visited)) {
+      return true
+    }
+  }
+
+  return false
 }

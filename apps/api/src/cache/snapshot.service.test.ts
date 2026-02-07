@@ -100,6 +100,23 @@ describe('snapshotService', () => {
       expect(result?.entries).toEqual([])
       expect(result?.total).toBe(0)
     })
+
+    it('includes scheduled entries when publishAt has passed and unpublishAt is in the future', async () => {
+      const now = Date.now()
+      mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ slug: 'articles' }))
+      const entry = makeEntry({
+        id: 'e-scheduled-visible',
+        status: 'scheduled',
+        publishAt: new Date(now - 60_000).toISOString(),
+        unpublishAt: new Date(now + 60_000).toISOString(),
+      })
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
+      mockResolver.populate.mockResolvedValue({ ...entry, data: {} })
+
+      const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
+      expect(result?.entries).toHaveLength(1)
+      expect(result?.entries[0]?.id).toBe('e-scheduled-visible')
+    })
   })
 
   describe('generateEntrySnapshot', () => {
@@ -156,6 +173,22 @@ describe('snapshotService', () => {
 
       expect(result).not.toBeNull()
       expect(result?.entry.data.title).toBe('Hello')
+    })
+
+    it('excludes published entry when unpublishAt has passed', async () => {
+      const now = Date.now()
+      const collection = makeCollection({ id: 'c1', slug: 'articles' })
+      const expiredEntry = makeEntry({
+        id: 'e-expired',
+        collectionId: 'c1',
+        status: 'published',
+        unpublishAt: new Date(now - 30_000).toISOString(),
+      })
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findById.mockResolvedValue(expiredEntry)
+
+      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e-expired', 'en')
+      expect(result).toBeNull()
     })
 
     it('falls back to slug lookup when entry ID does not match collection', async () => {

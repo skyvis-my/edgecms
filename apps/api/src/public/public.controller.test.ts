@@ -178,6 +178,33 @@ describe('publicController', () => {
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
   })
 
+  it('GET /singleton/:collection does not require published status in prefetch query', async () => {
+    kvService.getSnapshot.mockResolvedValueOnce(null)
+    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
+    entriesRepository.findAll.mockResolvedValueOnce({
+      rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'scheduled' }],
+    })
+    snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
+      data: { collection: { id: 'c1' } },
+      entry: { id: 'e1' },
+      locale: 'en',
+      generatedAt: new Date().toISOString(),
+    })
+
+    const response = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
+    expect(response.status).toBe(200)
+    const lastCallArgs = entriesRepository.findAll.mock.calls.at(-1)
+    expect(lastCallArgs?.[0]).toBe(mockDb)
+    expect(lastCallArgs?.[1]).toEqual(
+      expect.objectContaining({
+        collectionId: 'c1',
+        page: 1,
+        perPage: 1,
+      })
+    )
+    expect((lastCallArgs?.[1] as { status?: string } | undefined)?.status).toBeUndefined()
+  })
+
   it('GET /singleton/:collection returns 404 when entry snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })

@@ -22,7 +22,7 @@ import { entries } from '@/database/schema/entries.schema'
  * Compute dynamic cache TTL based on the nearest upcoming transition for a collection.
  *
  * Algorithm:
- * 1. Query entries table for entries in the given collection with status 'scheduled'
+ * 1. Query entries table for entries in the given collection
  * 2. Find the nearest future publish_at or unpublish_at timestamp
  * 3. Calculate seconds until that transition
  * 4. Return min(defaultTTL, seconds_until_transition), capped between 60s and 3600s
@@ -40,7 +40,7 @@ export async function computeDynamicTTL(
 ): Promise<number> {
   const now = new Date().toISOString()
 
-  // Query for entries with pending transitions (status = 'scheduled')
+  // Query for entries with pending transitions.
   // We only care about future transitions (publish_at > now or unpublish_at > now)
   const scheduledEntries = await db
     .select({
@@ -51,7 +51,6 @@ export async function computeDynamicTTL(
     .where(
       and(
         eq(entries.collectionId, collectionId),
-        eq(entries.status, 'scheduled'),
         or(
           // Either publish_at exists and is in the future
           and(sql`${entries.publishAt} IS NOT NULL`, gt(entries.publishAt, now)),

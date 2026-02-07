@@ -281,7 +281,6 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         // Fetch the first published entry for this collection
         const { rows: publishedEntries } = await entriesRepository.findAll(db, {
           collectionId: collection.id,
-          status: 'published',
           page: 1,
           perPage: 1,
         })
