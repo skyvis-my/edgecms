@@ -4,6 +4,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
+import { AssetPicker } from '@/features/assets/asset-picker'
 import { RelationField } from './relation-field'
 
 type FieldRendererProps = {
@@ -124,12 +125,26 @@ export function FieldRenderer({
         )
 
       case 'media':
+        if (typeof currentValue === 'string') {
+          return (
+            <Input
+              id={name}
+              value={currentValue}
+              onChange={(e) => handleLocaleChange(e.target.value)}
+              placeholder='Legacy media URL'
+              disabled={disabled}
+            />
+          )
+        }
+
         return (
-          <Input
-            id={name}
-            value={(currentValue as string) || ''}
-            onChange={(e) => handleLocaleChange(e.target.value)}
-            placeholder='Media URL (media picker coming soon)'
+          <AssetPicker
+            value={
+              currentValue && typeof currentValue === 'object'
+                ? (currentValue as { assetId: string; variant?: string })
+                : null
+            }
+            onChange={(next) => handleLocaleChange(next)}
             disabled={disabled}
           />
         )
