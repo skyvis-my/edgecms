@@ -1,5 +1,7 @@
 import { vi } from 'bun:test'
+import type { CommandContext } from '@/commands/engine'
 import type { Env } from '@/main'
+import { asCommandEnv } from './typed-mock'
 
 /**
  * Mock D1 Prepared Statement
@@ -74,7 +76,7 @@ export function createMockR2(): R2Bucket {
       checksums: {},
       uploaded: new Date(),
     }),
-    delete: vi.fn().mockResolvedValue(),
+    delete: vi.fn().mockResolvedValue(undefined),
     list: vi.fn().mockResolvedValue({ objects: [], truncated: false, delimitedPrefixes: [] }),
     head: vi.fn().mockResolvedValue(null),
   } as unknown as R2Bucket
@@ -146,4 +148,11 @@ export function createMockEnv(overrides?: Partial<Env>): Env {
     BETTER_AUTH_SECRET: 'test-secret-key-for-testing-only',
     ...overrides,
   }
+}
+
+/**
+ * Create command-context compatible env for command handler/controller tests.
+ */
+export function createMockCommandEnv(overrides?: Partial<Env>): CommandContext['env'] {
+  return asCommandEnv(createMockEnv(overrides))
 }
