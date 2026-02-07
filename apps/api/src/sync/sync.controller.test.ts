@@ -7,6 +7,7 @@ const mockDb = {
 }
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
+const mockFindEntryById = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
@@ -23,6 +24,11 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('@/commands/engine', () => ({ executeCommand: mockExecuteCommand }))
+vi.mock('@/entries/entries.repository', () => ({
+  entriesRepository: {
+    findById: mockFindEntryById,
+  },
+}))
 vi.mock('@/tenants/tenant-context', () => ({
   hasTenantContext: () => false,
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
@@ -35,6 +41,18 @@ describe('syncController', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockFindEntryById.mockResolvedValue({
+      id: 'entry-1',
+      version: 7,
+      data: { title: 'server' },
+      collectionId: 'c1',
+      slug: 'entry-1',
+      status: 'draft',
+      createdAt: 't',
+      updatedAt: 't',
+      publishAt: null,
+      unpublishAt: null,
+    })
 
     const limit = vi.fn().mockResolvedValue([])
     const orderBy = vi.fn(() => ({ limit }))
@@ -77,12 +95,17 @@ describe('syncController', () => {
   it('POST /push returns success/conflict/failed statuses', async () => {
     mockExecuteCommand
       .mockResolvedValueOnce({ status: 'success', data: { id: 'ok' } })
-      .mockResolvedValueOnce({ status: 'failed', error: { code: 'VERSION_CONFLICT', message: 'conflict' }, data: { server: true } })
+      .mockResolvedValueOnce({ status: 'failed', error: { code: 'VERSION_CONFLICT', message: 'conflict' } })
       .mockResolvedValueOnce({ status: 'failed', error: { code: 'INTERNAL_ERROR', message: 'nope' } })
 
     const commands = [
       { type: 'createEntry', payload: {}, actor: { userId: 'x', source: 'sync' }, timestamp: new Date().toISOString() },
-      { type: 'updateEntry', payload: {}, actor: { userId: 'x', source: 'sync' }, timestamp: new Date().toISOString() },
+      {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { title: 'client title' } },
+        actor: { userId: 'x', source: 'sync' },
+        timestamp: new Date().toISOString(),
+      },
       { type: 'deleteEntry', payload: {}, actor: { userId: 'x', source: 'sync' }, timestamp: new Date().toISOString() },
     ]
 
@@ -98,6 +121,8 @@ describe('syncController', () => {
     const body = await response.json()
     expect(body.data.results[0].status).toBe('success')
     expect(body.data.results[1].status).toBe('conflict')
+    expect(body.data.results[1].serverState.version).toBe(7)
+    expect(body.data.results[1].serverState.conflictingFields).toEqual(['title'])
     expect(body.data.results[2].status).toBe('failed')
   })
 

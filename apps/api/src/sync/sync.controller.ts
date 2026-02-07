@@ -4,6 +4,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { executeCommand } from '@/commands/engine'
 import { changeLog } from '@/database/schema'
+import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/main'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
@@ -156,11 +157,29 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
             // Check for conflicts based on result
             // If the command failed due to version mismatch, it will be in the error
             if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
+              const entryId =
+                typeof enrichedCommand.payload.entryId === 'string'
+                  ? enrichedCommand.payload.entryId
+                  : undefined
+              const latestEntry = entryId ? await entriesRepository.findById(db, entryId) : undefined
+              const conflictingFields =
+                enrichedCommand.payload.data &&
+                typeof enrichedCommand.payload.data === 'object' &&
+                !Array.isArray(enrichedCommand.payload.data)
+                  ? Object.keys(enrichedCommand.payload.data as Record<string, unknown>)
+                  : []
+
               return {
                 index,
                 status: 'conflict' as const,
                 error: result.error,
-                serverState: result.data, // Server state is in data field for conflicts
+                serverState: latestEntry
+                  ? {
+                      entry: latestEntry,
+                      version: latestEntry.version,
+                      conflictingFields,
+                    }
+                  : undefined,
               }
             }
 

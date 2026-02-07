@@ -64,11 +64,17 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
       }
     }
     if (existing.version !== optimisticVersion) {
+      const conflictingFields = data ? Object.keys(data) : []
       return {
         success: false,
         error: {
           code: 'VERSION_CONFLICT',
           message: `Expected version ${optimisticVersion} but found ${existing.version}`,
+        },
+        data: {
+          entry: existing,
+          version: existing.version,
+          conflictingFields,
         },
       }
     }

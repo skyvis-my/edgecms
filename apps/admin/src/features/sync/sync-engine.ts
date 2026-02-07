@@ -26,8 +26,12 @@ interface PushResult {
   index: number
   status: 'success' | 'conflict' | 'failed'
   data?: Record<string, unknown>
-  serverState?: Record<string, unknown>
-  error?: string
+  serverState?: {
+    entry: Record<string, unknown>
+    version: number
+    conflictingFields: string[]
+  }
+  error?: { code: string; message: string } | string
 }
 
 interface PushResponse {
@@ -121,7 +125,10 @@ export async function pushPendingCommands(): Promise<PushSummary> {
           await db.commandQueue.update(item.id, {
             status: 'conflicted',
             serverState: result.serverState,
-            error: result.error,
+            error:
+              typeof result.error === 'string'
+                ? result.error
+                : (result.error?.message ?? 'Version conflict'),
           })
           summary.conflicted++
         } else if (result.status === 'failed') {
@@ -129,7 +136,10 @@ export async function pushPendingCommands(): Promise<PushSummary> {
           // TODO: Implement retry logic with backoff
           await db.commandQueue.update(item.id, {
             status: 'conflicted',
-            error: result.error || 'Command execution failed',
+            error:
+              typeof result.error === 'string'
+                ? result.error
+                : (result.error?.message ?? 'Command execution failed'),
           })
           summary.failed++
         }

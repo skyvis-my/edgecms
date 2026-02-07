@@ -111,8 +111,12 @@ describe('pushPendingCommands', () => {
         {
           index: 0,
           status: 'conflict',
-          serverState: { version: 5 },
-          error: 'Version mismatch',
+          serverState: {
+            entry: { id: 'e1', title: 'Server title' },
+            version: 5,
+            conflictingFields: ['title'],
+          },
+          error: { code: 'VERSION_CONFLICT', message: 'Version mismatch' },
         },
       ],
     })
@@ -124,7 +128,12 @@ describe('pushPendingCommands', () => {
       2,
       expect.objectContaining({
         status: 'conflicted',
-        serverState: { version: 5 },
+        serverState: {
+          entry: { id: 'e1', title: 'Server title' },
+          version: 5,
+          conflictingFields: ['title'],
+        },
+        error: 'Version mismatch',
       })
     )
   })
