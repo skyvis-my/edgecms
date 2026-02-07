@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test'
+import '../../../test-utils/setup'
 import { getCurrentTenantSlug, setCurrentTenantSlug } from './api'
 
 describe('Tenant API Functions', () => {

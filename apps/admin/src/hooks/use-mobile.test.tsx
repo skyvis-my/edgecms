@@ -17,20 +17,20 @@ describe('useIsMobile', () => {
       writable: true,
       configurable: true,
       value: () => {
-      return {
-        matches: isMobile,
-        media: '(max-width: 767px)',
-        onchange: null,
-        addEventListener: (_event: string, cb: Listener) => {
-          listeners.push(cb)
-        },
-        removeEventListener: (_event: string, cb: Listener) => {
-          listeners = listeners.filter((listener) => listener !== cb)
-        },
-        addListener: vi.fn(),
-        removeListener: vi.fn(),
-        dispatchEvent: vi.fn(),
-      } as unknown as MediaQueryList
+        return {
+          matches: isMobile,
+          media: '(max-width: 767px)',
+          onchange: null,
+          addEventListener: (_event: string, cb: Listener) => {
+            listeners.push(cb)
+          },
+          removeEventListener: (_event: string, cb: Listener) => {
+            listeners = listeners.filter((listener) => listener !== cb)
+          },
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        } as unknown as MediaQueryList
       },
     })
   })

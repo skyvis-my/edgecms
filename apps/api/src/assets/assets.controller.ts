@@ -14,7 +14,7 @@ export const assetsController = new Elysia()
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const asset = await assetsService.upload(db, r2, ctx.body)
+      const asset = await assetsService.upload(db, r2, ctx.body, tenantCtx?.tenant.id)
       ctx.set.status = 201
       return { success: true as const, data: asset }
     },
@@ -64,6 +64,47 @@ export const assetsController = new Elysia()
     },
     { auth: true }
   )
+  .put(
+    '/api/admin/assets/:id',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const updated = await assetsService.updateFilename(db, ctx.params.id, ctx.body.filename)
+
+      if (!updated) {
+        ctx.set.status = 400
+        return {
+          success: false as const,
+          error: { code: 'BAD_REQUEST', message: 'Invalid filename' },
+        }
+      }
+
+      return { success: true as const, data: updated }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        filename: t.String(),
+      }),
+    }
+  )
+  .post(
+    '/api/admin/assets/delete',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await assetsService.deleteMany(db, r2, ctx.body.ids)
+      return { success: true as const, data: result }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        ids: t.Array(t.String()),
+      }),
+    }
+  )
   .get('/api/public/assets/:id/:variant.:format', async (ctx) => {
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -72,13 +113,7 @@ export const assetsController = new Elysia()
     const variantAndFormat = ctx.params['variant.:format']
     const [variant = '', format = 'bin'] = variantAndFormat.split('.')
 
-    const result = await assetsService.getPublicVariant(
-      db,
-      r2,
-      ctx.params.id,
-      variant,
-      format
-    )
+    const result = await assetsService.getPublicVariant(db, r2, ctx.params.id, variant, format)
 
     if (!result) {
       ctx.set.status = 404

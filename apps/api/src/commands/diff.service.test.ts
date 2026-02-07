@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { computeDiff } = await import('./diff.service?bypass=' + Date.now())
+import type { EntryRow } from '@/entries/entries.repository'
+
+const { computeDiff } = await import(`./diff.service?bypass=${Date.now()}`)
+
 import type { CommandContext } from './engine'
 
 vi.mock('@/entries/entries.repository', () => ({
@@ -12,7 +15,10 @@ vi.mock('@/entries/entries.repository', () => ({
 
 import { entriesRepository } from '@/entries/entries.repository'
 
-const mockEntriesRepo = (entriesRepository)
+const mockEntriesRepo = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+  findAll: ReturnType<typeof vi.fn>
+}
 
 describe('computeDiff', () => {
   let ctx: CommandContext
@@ -46,7 +52,7 @@ describe('computeDiff', () => {
         data: { title: 'Test' },
       })
 
-      const statusDiff = diffs.find((d) => d.field === 'status')
+      const statusDiff = diffs.find((d: { field: string; after: unknown }) => d.field === 'status')
       expect(statusDiff?.after).toBe('draft')
     })
   })
@@ -108,7 +114,9 @@ describe('computeDiff', () => {
         data: { newField: 'value' },
       })
 
-      const newFieldDiff = diffs.find((d) => d.field === 'newField')
+      const newFieldDiff = diffs.find(
+        (d: { field: string; action: string; before?: unknown }) => d.field === 'newField'
+      )
       expect(newFieldDiff?.action).toBe('add')
       expect(newFieldDiff?.before).toBeUndefined()
     })
@@ -277,7 +285,7 @@ describe('computeDiff', () => {
 // Helpers
 // ============================================================================
 
-function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry',
     collectionId: 'c1',
@@ -287,6 +295,8 @@ function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
     version: 1,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    publishAt: null,
+    unpublishAt: null,
     ...overrides,
   }
 }

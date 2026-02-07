@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
-import type { EntryRow } from './entries.repository'
 import { asMockedObj } from '../../test-utils/typed-mock'
+import type { EntryRow } from './entries.repository'
 
 const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
 

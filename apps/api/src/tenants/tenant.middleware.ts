@@ -22,7 +22,7 @@ import { tenantsRepository } from './tenants.repository'
  * - Returns 404 if tenant not found
  * - Returns 403 if tenant status is not 'active'
  * - Verifies authenticated users are members of the tenant
- * - Resolves resource IDs from tenant_resources table
+ * - Uses shared DB/KV/R2 infrastructure (tenant isolation via tenantId)
  * - Attaches `tenant` context to the request for downstream handlers
  *
  * NOTE: In the current phase, resource IDs are just metadata stored in the
@@ -68,6 +68,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
       const { createAuth } = await import('@/auth/auth')
       const auth = createAuth(typedEnv.DB, {
         secret: typedEnv.BETTER_AUTH_SECRET,
+        baseURL: new URL(request.url).origin,
       })
       const session = await auth.api.getSession({ headers: request.headers })
 
@@ -79,9 +80,6 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
         }
       }
 
-      // Resolve resource IDs from tenant_resources table
-      const resources = await tenantsRepository.getResources(db, tenant.id)
-
       // Attach tenant context to request
       return {
         tenant: {
@@ -92,9 +90,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
             status: tenant.status,
           },
           resources: {
-            d1DatabaseId: resources?.d1DatabaseId ?? undefined,
-            kvNamespaceId: resources?.kvNamespaceId ?? undefined,
-            r2BucketName: resources?.r2BucketName ?? undefined,
+            mode: 'shared',
           },
         },
       }

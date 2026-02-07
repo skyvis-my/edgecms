@@ -1,6 +1,6 @@
-import { format } from 'date-fns'
 import { Badge } from '@/components/ui/badge'
 import type { EntryStatus } from '@/features/entries/api/entries-api'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 
 /**
@@ -30,8 +30,8 @@ export function StatusBadge({ status, scheduledDate, className }: StatusBadgePro
         {status.charAt(0).toUpperCase() + status.slice(1)}
       </Badge>
       {status === 'scheduled' && scheduledDate && (
-        <span className='text-xs text-muted-foreground'>
-          {format(new Date(scheduledDate), 'MMM d, yyyy h:mm a')}
+        <span className='text-xs text-muted-foreground' title={toBrowserDateTime(scheduledDate) ?? undefined}>
+          {toRelativeTime(scheduledDate)}
         </span>
       )}
     </div>

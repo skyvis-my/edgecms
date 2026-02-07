@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
@@ -61,7 +61,9 @@ describe('versioning api hooks', () => {
         createdAt: '2026-02-07T00:00:00.000Z',
         createdBy: null,
       })
-      .mockResolvedValueOnce({ diffs: [{ field: 'title', before: 'A', after: 'B', action: 'update' }] })
+      .mockResolvedValueOnce({
+        diffs: [{ field: 'title', before: 'A', after: 'B', action: 'update' }],
+      })
 
     const { wrapper } = createWrapper()
 

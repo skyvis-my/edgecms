@@ -67,10 +67,10 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * GET /:id/versions/:v1/diff/:v2 — Compute diff between two versions.
+   * GET /:id/versions/:versionId/diff/:targetVersionId — Compute diff between two versions.
    */
   .get(
-    '/:id/versions/:v1/diff/:v2',
+    '/:id/versions/:versionId/diff/:targetVersionId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -78,8 +78,8 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
       const result = await versioningService.diffVersions(
         db,
         ctx.params.id,
-        ctx.params.v1,
-        ctx.params.v2
+        ctx.params.versionId,
+        ctx.params.targetVersionId
       )
 
       if (!result.success) {

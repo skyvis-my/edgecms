@@ -36,7 +36,11 @@ export const collectionsRepository = {
   /** Insert a new collection row. */
   async create(db: Database, data: CollectionInsert): Promise<CollectionRow> {
     const rows = await db.insert(collections).values(data).returning()
-    return rows[0]!
+    const created = rows[0]
+    if (!created) {
+      throw new Error('Failed to create collection')
+    }
+    return created
   },
 
   /** Update an existing collection by ID. Returns the updated row or undefined if not found. */

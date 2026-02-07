@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi, mock } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandContext } from '../engine'
 
@@ -12,7 +12,9 @@ mock.module('@/relations/relations.service', () => ({
 import { relationsService } from '@/relations/relations.service'
 
 // Dynamic import to bypass cache/mock from other tests
-const { handleLinkRelation, handleUnlinkRelation } = await import('./relation-handlers.ts?bypass=' + Date.now())
+const { handleLinkRelation, handleUnlinkRelation } = await import(
+  `./relation-handlers.ts?bypass=${Date.now()}`
+)
 
 const mockLink = relationsService.link as unknown as ReturnType<typeof mock>
 const mockUnlink = relationsService.unlink as unknown as ReturnType<typeof mock>
@@ -66,10 +68,7 @@ describe('relation-handlers', () => {
         sortOrder: 5,
       })
 
-      expect(mockLink).toHaveBeenCalledWith(
-        ctx.db,
-        expect.objectContaining({ sortOrder: 5 })
-      )
+      expect(mockLink).toHaveBeenCalledWith(ctx.db, expect.objectContaining({ sortOrder: 5 }))
     })
 
     it('returns error when service fails', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
 import type { CommandContext } from './engine'
@@ -34,7 +34,12 @@ mock.module('@/cache/invalidation.service', () => ({
   invalidateByTags: vi.fn().mockResolvedValue({ invalidatedKeys: [] }),
 }))
 
+mock.module('@/sync/sync-events', () => ({
+  publishSyncEvent: vi.fn(),
+}))
+
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { publishSyncEvent } from '@/sync/sync-events'
 import { eventBus } from '@/webhooks/event-bus'
 import { computeDiff, type DiffEntry } from './diff.service'
 import {
@@ -47,17 +52,18 @@ import { handlePublishNow } from './handlers/publishing-handlers'
 import { handleLinkRelation } from './handlers/relation-handlers'
 
 // Dynamic import to bypass cache/mock from other tests
-const { executeCommand } = await import('./engine.ts?bypass=' + Date.now())
+const { executeCommand } = await import(`./engine.ts?bypass=${Date.now()}`)
 
-const mockCreateEntry = (handleCreateEntry) as unknown as ReturnType<typeof mock>
-const mockUpdateEntry = (handleUpdateEntry) as unknown as ReturnType<typeof mock>
-const mockDeleteEntry = (handleDeleteEntry) as unknown as ReturnType<typeof mock>
-const mockBulkUpdate = (handleBulkUpdate) as unknown as ReturnType<typeof mock>
-const mockPublishNow = (handlePublishNow) as unknown as ReturnType<typeof mock>
-const mockLinkRelation = (handleLinkRelation) as unknown as ReturnType<typeof mock>
-const mockComputeDiff = (computeDiff) as unknown as ReturnType<typeof mock>
-const mockExtractTags = (extractCacheTagsFromCommand) as unknown as ReturnType<typeof mock>
-const mockInvalidateByTags = (invalidateByTags) as unknown as ReturnType<typeof mock>
+const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof mock>
+const mockUpdateEntry = handleUpdateEntry as unknown as ReturnType<typeof mock>
+const mockDeleteEntry = handleDeleteEntry as unknown as ReturnType<typeof mock>
+const mockBulkUpdate = handleBulkUpdate as unknown as ReturnType<typeof mock>
+const mockPublishNow = handlePublishNow as unknown as ReturnType<typeof mock>
+const mockLinkRelation = handleLinkRelation as unknown as ReturnType<typeof mock>
+const mockComputeDiff = computeDiff as unknown as ReturnType<typeof mock>
+const mockExtractTags = extractCacheTagsFromCommand as unknown as ReturnType<typeof mock>
+const mockInvalidateByTags = invalidateByTags as unknown as ReturnType<typeof mock>
+const mockPublishSyncEvent = publishSyncEvent as unknown as ReturnType<typeof mock>
 let mockEventBusEmit: ReturnType<typeof vi.spyOn>
 
 describe('executeCommand', () => {
@@ -286,7 +292,10 @@ describe('executeCommand', () => {
         'updateEntry',
         expect.objectContaining({ entryId: 'e1' })
       )
-      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1', 'entry:e1'])
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, [
+        'collection:c1',
+        'entry:e1',
+      ])
     })
 
     it('passes bulkUpdate entryIds payload through to tag extractor', async () => {
@@ -434,12 +443,120 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).not.toHaveBeenCalled()
     })
 
-    it('completes successfully when event emission path is reachable', async () => {
+    it('emits entry.created event for successful createEntry', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', collectionId: 'c1' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Test' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).toHaveBeenCalledWith('entry.created', {
+        before: null,
+        after: { id: 'e1', collectionId: 'c1' },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+      })
+    })
+
+    it('emits entry.updated event for successful updateEntry', async () => {
+      mockUpdateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', data: { title: 'Updated' } },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'updateEntry',
+        payload: { entryId: 'e1', data: { title: 'Updated' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).toHaveBeenCalledWith('entry.updated', {
+        before: null,
+        after: { id: 'e1', data: { title: 'Updated' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+      })
+    })
+
+    it('emits entry.deleted event for successful deleteEntry', async () => {
+      mockDeleteEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'deleteEntry',
+        payload: { entryId: 'e1' },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).toHaveBeenCalledWith('entry.deleted', {
+        before: null,
+        after: { id: 'e1' },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+      })
+    })
+
+    it('emits entry.published event for successful publishNow', async () => {
+      mockPublishNow.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'publishNow',
+        payload: { entryId: 'e1' },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).toHaveBeenCalledWith('entry.published', {
+        before: null,
+        after: { id: 'e1', status: 'published' },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+      })
+    })
+
+    it('emits relation.linked event for successful linkRelation', async () => {
+      mockLinkRelation.mockResolvedValue({
+        success: true,
+        data: { sourceId: 'e1', targetId: 'e2' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'linkRelation',
+        payload: { sourceId: 'e1', targetId: 'e2', fieldId: 'author' },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockEventBusEmit).toHaveBeenCalledWith('relation.linked', {
+        before: null,
+        after: { sourceId: 'e1', targetId: 'e2' },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+      })
+    })
+
+    it('does NOT throw if event emission fails', async () => {
       mockCreateEntry.mockResolvedValue({
         success: true,
         data: { id: 'e1' },
         auditEntries: [],
       })
+
+      // Mock emit to throw an error
+      mockEventBusEmit.mockRejectedValue(new Error('Queue unavailable'))
 
       const result = await executeCommand(ctx, {
         type: 'createEntry',
@@ -448,7 +565,54 @@ describe('executeCommand', () => {
         timestamp: new Date().toISOString(),
       })
 
+      // Command should still succeed despite event emission failure
       expect(result.status).toBe('success')
+      expect(mockEventBusEmit).toHaveBeenCalled()
+    })
+  })
+
+  describe('sync event emission', () => {
+    it('emits a sync change event for successful commands with audit entries', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', slug: 'test' },
+        auditEntries: [{ entityType: 'entry', entityId: 'e1', action: 'create' }],
+      })
+
+      await executeCommand(
+        {
+          ...ctx,
+          syncChannel: 'tenant-1',
+        },
+        {
+          type: 'createEntry',
+          payload: { collectionId: 'c1', data: { title: 'Test' } },
+          actor: { userId: 'user1', source: 'admin' },
+          timestamp: new Date().toISOString(),
+        }
+      )
+
+      expect(mockPublishSyncEvent).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'change' }),
+        'tenant-1'
+      )
+    })
+
+    it('does not emit sync change event when command has no audit entries', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Test' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockPublishSyncEvent).not.toHaveBeenCalled()
     })
   })
 })

@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm'
+import { desc, eq, inArray } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
@@ -11,7 +11,7 @@ export const assetsRepository = {
     return rows[0] as AssetRow
   },
 
-  async createVariants(db: Database, rows: Array<typeof assetVariants.$inferInsert>): Promise<void> {
+  async createVariants(db: Database, rows: (typeof assetVariants.$inferInsert)[]): Promise<void> {
     if (rows.length === 0) return
     await db.insert(assetVariants).values(rows)
   },
@@ -27,11 +27,18 @@ export const assetsRepository = {
     }))
   },
 
-  async findById(db: Database, id: string): Promise<(AssetRow & { variants: AssetVariantRow[] }) | undefined> {
+  async findById(
+    db: Database,
+    id: string
+  ): Promise<(AssetRow & { variants: AssetVariantRow[] }) | undefined> {
     const rows = await db.select().from(assets).where(eq(assets.id, id)).limit(1)
     const asset = rows[0]
     if (!asset) return undefined
-    const variants = await db.select().from(assetVariants).where(eq(assetVariants.assetId, id)).all()
+    const variants = await db
+      .select()
+      .from(assetVariants)
+      .where(eq(assetVariants.assetId, id))
+      .all()
     return { ...asset, variants }
   },
 
@@ -48,5 +55,24 @@ export const assetsRepository = {
       .all()
 
     return rows.find((row) => row.variant === variant && row.format === format)
+  },
+
+  async updateFilename(
+    db: Database,
+    id: string,
+    filename: string
+  ): Promise<(AssetRow & { variants: AssetVariantRow[] }) | undefined> {
+    const now = new Date().toISOString()
+    await db.update(assets).set({ filename, updatedAt: now }).where(eq(assets.id, id))
+    return this.findById(db, id)
+  },
+
+  async deleteByIds(db: Database, ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return []
+    const existing = await db.select({ id: assets.id }).from(assets).where(inArray(assets.id, ids)).all()
+    const existingIds = existing.map((row) => row.id)
+    if (existingIds.length === 0) return []
+    await db.delete(assets).where(inArray(assets.id, existingIds))
+    return existingIds
   },
 }

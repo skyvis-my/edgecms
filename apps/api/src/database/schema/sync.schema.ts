@@ -29,6 +29,8 @@ export const changeLog = sqliteTable(
     commandId: text('commandId').references(() => processedCommands.id, { onDelete: 'set null' }),
     /** The type of change (e.g. 'create', 'update', 'delete', 'publish', 'unpublish', 'link', 'unlink'). */
     changeType: text('changeType').notNull(),
+    /** Optional tenant scope for tenant-scoped change streams. */
+    tenantScope: text('tenantScope'),
     /** JSON-serialised change details/payload (nullable). */
     payload: text('payload', { mode: 'json' }).$type<Record<string, unknown> | null>(),
     /** ISO 8601 timestamp of when this change occurred. */

@@ -23,7 +23,7 @@ vi.mock('./engine', () => ({
   executeCommand: mockExecuteCommand,
 }))
 
-const { commandsController } = await import('./commands.controller?bypass=' + Date.now())
+const { commandsController } = await import(`./commands.controller?bypass=${Date.now()}`)
 
 describe('commandsController', () => {
   const app = new Elysia().use(commandsController)
@@ -40,7 +40,11 @@ describe('commandsController', () => {
   })
 
   it('returns 201 for createEntry success and overrides actor userId', async () => {
-    mockExecuteCommand.mockResolvedValue({ status: 'success', type: 'createEntry', data: { id: 'e1' } })
+    mockExecuteCommand.mockResolvedValue({
+      status: 'success',
+      type: 'createEntry',
+      data: { id: 'e1' },
+    })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/commands', {
@@ -51,7 +55,12 @@ describe('commandsController', () => {
     )
 
     expect(response.status).toBe(201)
-    const [, envelope] = mockExecuteCommand.mock.calls[0]
+    const firstCall = mockExecuteCommand.mock.calls[0]
+    expect(firstCall).toBeDefined()
+    if (!firstCall) {
+      throw new Error('Expected executeCommand to be called')
+    }
+    const [, envelope] = firstCall
     expect(envelope.actor.userId).toBe('auth-user-1')
   })
 

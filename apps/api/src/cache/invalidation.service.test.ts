@@ -24,9 +24,9 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
+import { entriesRepository } from '@/entries/entries.repository'
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
-import { entriesRepository } from '@/entries/entries.repository'
 
 const mockKvService = asMockedObj(kvService)
 const mockSnapshotService = asMockedObj(snapshotService)

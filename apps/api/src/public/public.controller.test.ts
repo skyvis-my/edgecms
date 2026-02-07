@@ -232,10 +232,10 @@ describe('publicController', () => {
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
   })
 
-  it('GET /singleton/:collection does not require published status in prefetch query', async () => {
+  it('GET /singleton/:collection uses visibility query for prefetch without explicit status filter', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findAll.mockResolvedValueOnce({
+    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
       rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'scheduled' }],
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
@@ -247,7 +247,8 @@ describe('publicController', () => {
 
     const response = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(response.status).toBe(200)
-    const lastCallArgs = entriesRepository.findAll.mock.calls.at(-1)
+    const calls = entriesRepository.findVisibleByCollection.mock.calls
+    const lastCallArgs = calls[calls.length - 1]
     expect(lastCallArgs?.[0]).toBe(mockDb)
     expect(lastCallArgs?.[1]).toEqual(
       expect.objectContaining({

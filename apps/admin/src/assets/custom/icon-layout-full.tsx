@@ -8,6 +8,7 @@ export function IconLayoutFull(props: SVGProps<SVGSVGElement>) {
       viewBox='0 0 79.86 51.14'
       {...props}
     >
+      <title>layout full</title>
       <path
         fill='none'
         opacity={0.75}

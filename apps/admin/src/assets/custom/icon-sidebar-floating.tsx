@@ -8,6 +8,7 @@ export function IconSidebarFloating(props: SVGProps<SVGSVGElement>) {
       viewBox='0 0 79.86 51.14'
       {...props}
     >
+      <title>sidebar floating</title>
       <rect
         x={5.89}
         y={5.15}

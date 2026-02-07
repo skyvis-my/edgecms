@@ -8,6 +8,7 @@ export function IconLayoutCompact(props: SVGProps<SVGSVGElement>) {
       viewBox='0 0 79.86 51.14'
       {...props}
     >
+      <title>layout compact</title>
       <rect
         x={5.84}
         y={5.2}

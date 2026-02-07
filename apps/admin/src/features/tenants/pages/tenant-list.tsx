@@ -17,10 +17,17 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { useTenants } from '../api'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
+import { buildTenantAdminUrl } from '@/lib/tenant-route'
+import { setCurrentTenantSlug, useTenants } from '../api'
 
 export function TenantList() {
   const { data: tenants, isLoading, error } = useTenants()
+
+  const openTenantWorkspace = (tenantSlug: string) => {
+    setCurrentTenantSlug(tenantSlug)
+    window.location.assign(buildTenantAdminUrl(tenantSlug))
+  }
 
   return (
     <>
@@ -93,16 +100,27 @@ export function TenantList() {
                         </Badge>
                       </TableCell>
                       <TableCell>{tenant.userCount ?? 0}</TableCell>
-                      <TableCell>{new Date(tenant.createdAt).toLocaleDateString()}</TableCell>
+                      <TableCell title={toBrowserDateTime(tenant.createdAt) ?? undefined}>
+                        {toRelativeTime(tenant.createdAt)}
+                      </TableCell>
                       <TableCell className='text-right'>
-                        <Button variant='ghost' size='sm' asChild>
-                          <Link
-                            to='/admin/tenants/$tenantSlug'
-                            params={{ tenantSlug: tenant.slug }}
+                        <div className='inline-flex items-center gap-1'>
+                          <Button
+                            variant='ghost'
+                            size='sm'
+                            onClick={() => openTenantWorkspace(tenant.slug)}
                           >
-                            Edit
-                          </Link>
-                        </Button>
+                            Open
+                          </Button>
+                          <Button variant='ghost' size='sm' asChild>
+                            <Link
+                              to='/admin/tenants/$tenantSlug'
+                              params={{ tenantSlug: tenant.slug }}
+                            >
+                              Edit
+                            </Link>
+                          </Button>
+                        </div>
                       </TableCell>
                     </TableRow>
                   ))

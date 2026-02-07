@@ -1,4 +1,3 @@
-import { entriesRepository } from '@/entries/entries.repository'
 import { entriesService } from '@/entries/entries.service'
 import type { CommandHandler } from '../engine'
 
@@ -54,37 +53,12 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     data?: Record<string, unknown>
   }
 
-  // Optimistic version check
-  if (optimisticVersion !== undefined) {
-    const existing = await entriesRepository.findById(ctx.db, entryId)
-    if (!existing) {
-      return {
-        success: false,
-        error: { code: 'NOT_FOUND', message: `Entry '${entryId}' not found` },
-      }
-    }
-    if (existing.version !== optimisticVersion) {
-      const conflictingFields = data ? Object.keys(data) : []
-      return {
-        success: false,
-        error: {
-          code: 'VERSION_CONFLICT',
-          message: `Expected version ${optimisticVersion} but found ${existing.version}`,
-        },
-        data: {
-          entry: existing,
-          version: existing.version,
-          conflictingFields,
-        },
-      }
-    }
-  }
-
   const result = await entriesService.update(
     ctx.db,
     entryId,
     { slug, status, data },
-    ctx.actor.userId
+    ctx.actor.userId,
+    optimisticVersion
   )
 
   if (!result.success) {

@@ -33,13 +33,13 @@ vi.mock('./api', () => ({
   },
 }))
 
-const mockedUseWebhooks = (useWebhooks)
-const mockedUseWebhook = (useWebhook)
-const mockedUseCreateWebhook = (useCreateWebhook)
-const mockedUseUpdateWebhook = (useUpdateWebhook)
-const mockedUseDeleteWebhook = (useDeleteWebhook)
-const mockedUseTestWebhook = (useTestWebhook)
-const mockedUseWebhookDeliveries = (useWebhookDeliveries)
+const mockedUseWebhooks = useWebhooks
+const _mockedUseWebhook = useWebhook
+const mockedUseCreateWebhook = useCreateWebhook
+const mockedUseUpdateWebhook = useUpdateWebhook
+const _mockedUseDeleteWebhook = useDeleteWebhook
+const mockedUseTestWebhook = useTestWebhook
+const mockedUseWebhookDeliveries = useWebhookDeliveries
 
 vi.mock('@tanstack/react-router', () => {
   return {
@@ -362,8 +362,11 @@ describe('DeliveryLog', () => {
 
     const row = screen.getByText('entry.created').closest('tr')
     expect(row).toBeInTheDocument()
+    if (!row) {
+      throw new Error('Expected delivery row to be present')
+    }
 
-    await user.click(row!)
+    await user.click(row)
 
     await waitFor(() => {
       expect(screen.getByText('Response Body:')).toBeInTheDocument()

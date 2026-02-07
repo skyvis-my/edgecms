@@ -1,9 +1,9 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { format } from 'date-fns'
 import { DataTableColumnHeader } from '@/components/data-table'
 import { LongText } from '@/components/long-text'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import type { CollectionDefinition } from '../api/collections-api'
 import { CollectionsRowActions } from './collections-row-actions'
@@ -87,8 +87,12 @@ export const collectionsColumns: ColumnDef<CollectionDefinition>[] = [
     accessorKey: 'createdAt',
     header: ({ column }) => <DataTableColumnHeader column={column} title='Created' />,
     cell: ({ row }) => {
-      const date = new Date(row.getValue('createdAt'))
-      return <div className='text-nowrap'>{format(date, 'MMM d, yyyy')}</div>
+      const createdAt = row.getValue('createdAt') as string
+      return (
+        <div className='text-nowrap' title={toBrowserDateTime(createdAt) ?? undefined}>
+          {toRelativeTime(createdAt)}
+        </div>
+      )
     },
   },
   {

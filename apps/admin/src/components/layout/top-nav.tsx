@@ -33,6 +33,8 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
               <DropdownMenuItem key={`${title}-${href}`} asChild>
                 <Link
                   to={href}
+                  preload='intent'
+                  preloadDelay={80}
                   className={!isActive ? 'text-muted-foreground' : ''}
                   disabled={disabled}
                 >
@@ -52,6 +54,8 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
           <Link
             key={`${title}-${href}`}
             to={href}
+            preload='intent'
+            preloadDelay={80}
             disabled={disabled}
             className={`text-sm font-medium transition-colors hover:text-primary ${isActive ? '' : 'text-muted-foreground'}`}
           >

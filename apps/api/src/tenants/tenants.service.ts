@@ -15,6 +15,7 @@ export type ServiceResult<T> =
 export interface CreateTenantInput {
   name: string
   slug: string
+  localeCatalog?: string[]
 }
 
 /** Input for updating a tenant. */
@@ -22,6 +23,7 @@ export interface UpdateTenantInput {
   name?: string
   slug?: string
   status?: string
+  localeCatalog?: string[]
 }
 
 /** Input for provisioning tenant resources. */
@@ -39,6 +41,7 @@ export interface AddUserToTenantInput {
 /** Valid tenant user roles. */
 const VALID_ROLES = ['owner', 'admin', 'member'] as const
 export type TenantRole = (typeof VALID_ROLES)[number]
+const DEFAULT_TENANT_LOCALE_CATALOG = ['en']
 
 /**
  * Validate a tenant slug.
@@ -53,6 +56,18 @@ function validateSlug(slug: string): boolean {
  */
 function validateRole(role: string): role is TenantRole {
   return VALID_ROLES.includes(role as TenantRole)
+}
+
+function normalizeLocaleCatalog(locales?: string[]): string[] {
+  if (!locales) return DEFAULT_TENANT_LOCALE_CATALOG
+  return locales.map((locale) => locale.trim()).filter((locale) => locale.length > 0)
+}
+
+function validateLocaleCatalog(locales: string[]): string | null {
+  if (locales.length === 0) return 'localeCatalog must be a non-empty array of locale codes'
+  const unique = new Set(locales)
+  if (unique.size !== locales.length) return 'localeCatalog must not contain duplicate locale codes'
+  return null
 }
 
 /**
@@ -105,6 +120,18 @@ export const tenantsService = {
       }
     }
 
+    const localeCatalog = normalizeLocaleCatalog(input.localeCatalog)
+    const localeValidationError = validateLocaleCatalog(localeCatalog)
+    if (localeValidationError) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: localeValidationError,
+        },
+      }
+    }
+
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
 
@@ -113,6 +140,7 @@ export const tenantsService = {
       name: input.name,
       slug: input.slug,
       status: 'active',
+      localeCatalog,
       createdAt: now,
       updatedAt: now,
     })
@@ -166,6 +194,21 @@ export const tenantsService = {
           message: "Status must be 'active', 'inactive', or 'suspended'",
         },
       }
+    }
+
+    if (input.localeCatalog !== undefined) {
+      const normalizedLocaleCatalog = normalizeLocaleCatalog(input.localeCatalog)
+      const localeValidationError = validateLocaleCatalog(normalizedLocaleCatalog)
+      if (localeValidationError) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: localeValidationError,
+          },
+        }
+      }
+      input.localeCatalog = normalizedLocaleCatalog
     }
 
     const now = new Date().toISOString()

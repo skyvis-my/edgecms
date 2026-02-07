@@ -13,7 +13,11 @@ vi.mock('@/components/layout/app-sidebar', () => ({
 }))
 
 vi.mock('@/components/skip-to-main', () => ({
-  SkipToMain: () => <a data-testid='skip-to-main'>Skip to main</a>,
+  SkipToMain: () => (
+    <a href='#main-content' data-testid='skip-to-main'>
+      Skip to main
+    </a>
+  ),
 }))
 
 vi.mock('@/components/ui/sidebar', () => ({

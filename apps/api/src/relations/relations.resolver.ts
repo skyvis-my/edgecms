@@ -129,12 +129,6 @@ export const relationsResolver = {
     if (entryIds.length === 0) {
       return []
     }
-
-    // Fetch all entries in parallel
-    const promises = entryIds.map((id) => entriesRepository.findById(db, id))
-    const results = await Promise.all(promises)
-
-    // Filter out undefined results
-    return results.filter((entry): entry is EntryRow => entry !== undefined)
+    return entriesRepository.findByIds(db, entryIds)
   },
 }

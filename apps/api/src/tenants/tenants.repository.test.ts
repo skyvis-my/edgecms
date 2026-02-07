@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { tenantsRepository } = await import('./tenants.repository?bypass=' + Date.now())
+
+const { tenantsRepository } = await import(`./tenants.repository?bypass=${Date.now()}`)
 
 describe('tenantsRepository', () => {
   it('covers tenant CRUD and membership queries', async () => {
@@ -28,7 +29,9 @@ describe('tenantsRepository', () => {
     expect(await tenantsRepository.findById(db as unknown as Database, 't1')).toEqual(row)
     expect(await tenantsRepository.findBySlug(db as unknown as Database, 'acme')).toEqual(row)
     expect(await tenantsRepository.create(db as unknown as Database, row)).toEqual(row)
-    expect(await tenantsRepository.update(db as unknown as Database, 't1', { name: 'Acme Updated' })).toEqual({
+    expect(
+      await tenantsRepository.update(db as unknown as Database, 't1', { name: 'Acme Updated' })
+    ).toEqual({
       ...row,
       name: 'Acme Updated',
     })
@@ -49,10 +52,12 @@ describe('tenantsRepository', () => {
         role: 'editor',
       })
     ).toEqual({ tenantId: 't1', userId: 'u1', role: 'editor' })
-    expect(await tenantsRepository.removeUserFromTenant(db as unknown as Database, 't1', 'u1')).toBe(
-      true
-    )
-    expect(await tenantsRepository.updateUserRole(db as unknown as Database, 't1', 'u1', 'viewer')).toEqual({
+    expect(
+      await tenantsRepository.removeUserFromTenant(db as unknown as Database, 't1', 'u1')
+    ).toBe(true)
+    expect(
+      await tenantsRepository.updateUserRole(db as unknown as Database, 't1', 'u1', 'viewer')
+    ).toEqual({
       tenantId: 't1',
       userId: 'u1',
       role: 'viewer',
@@ -68,17 +73,27 @@ describe('tenantsRepository', () => {
     expect(await tenantsRepository.findById(db as unknown as Database, 'missing')).toBeUndefined()
     expect(await tenantsRepository.findBySlug(db as unknown as Database, 'missing')).toBeUndefined()
     expect(await tenantsRepository.deleteById(db as unknown as Database, 'missing')).toBe(false)
-    expect(await tenantsRepository.removeUserFromTenant(db as unknown as Database, 't1', 'u2')).toBe(
-      false
-    )
+    expect(
+      await tenantsRepository.removeUserFromTenant(db as unknown as Database, 't1', 'u2')
+    ).toBe(false)
     expect(
       await tenantsRepository.updateUserRole(db as unknown as Database, 't1', 'u2', 'viewer')
     ).toBeUndefined()
   })
 
   it('setResources updates existing row', async () => {
-    const existing = { tenantId: 't1', d1DatabaseId: 'db-old', kvNamespaceId: null, r2BucketName: null }
-    const updated = { tenantId: 't1', d1DatabaseId: 'db-new', kvNamespaceId: 'kv1', r2BucketName: 'r2' }
+    const existing = {
+      tenantId: 't1',
+      d1DatabaseId: 'db-old',
+      kvNamespaceId: null,
+      r2BucketName: null,
+    }
+    const updated = {
+      tenantId: 't1',
+      d1DatabaseId: 'db-new',
+      kvNamespaceId: 'kv1',
+      r2BucketName: 'r2',
+    }
     const db = createDbMock({
       selectResults: [[existing]],
       returningResults: [[updated]],
@@ -94,7 +109,12 @@ describe('tenantsRepository', () => {
   })
 
   it('setResources inserts when row does not exist', async () => {
-    const inserted = { tenantId: 't1', d1DatabaseId: 'db1', kvNamespaceId: 'kv1', r2BucketName: 'r2' }
+    const inserted = {
+      tenantId: 't1',
+      d1DatabaseId: 'db1',
+      kvNamespaceId: 'kv1',
+      r2BucketName: 'r2',
+    }
     const db = createDbMock({
       selectResults: [[]],
       returningResults: [[inserted]],
@@ -120,11 +140,32 @@ describe('tenantsRepository', () => {
       d1DatabaseId: 'db1',
     })
     expect(await tenantsRepository.deleteResources(db as unknown as Database, 't1')).toBe(true)
-    expect(await tenantsRepository.deleteResources(db as unknown as Database, 'missing')).toBe(false)
+    expect(await tenantsRepository.deleteResources(db as unknown as Database, 'missing')).toBe(
+      false
+    )
+  })
+
+  it('falls back to legacy tenant schema when localeCatalog column is missing', async () => {
+    const legacyRow = {
+      id: 't1',
+      slug: 'acme',
+      name: 'Acme',
+      status: 'active',
+      createdAt: '2026-02-07T00:00:00.000Z',
+      updatedAt: '2026-02-07T00:00:00.000Z',
+    }
+    const db = createDbMock({
+      selectResults: [new Error('no such column: tenants.localeCatalog'), [legacyRow]],
+      returningResults: [],
+    })
+
+    await expect(tenantsRepository.findAll(db as unknown as Database)).resolves.toEqual([
+      { ...legacyRow, localeCatalog: ['en'] },
+    ])
   })
 })
 
-function createDbMock(opts: { selectResults: unknown[][]; returningResults: unknown[][] }) {
+function createDbMock(opts: { selectResults: unknown[]; returningResults: unknown[][] }) {
   let selectIndex = 0
   let returningIndex = 0
 
@@ -132,18 +173,23 @@ function createDbMock(opts: { selectResults: unknown[][]; returningResults: unkn
     const result = opts.selectResults[selectIndex] ?? []
     selectIndex++
 
+    const resolveResult = () => {
+      if (result instanceof Error) return Promise.reject(result)
+      return Promise.resolve(result)
+    }
+
     return {
       from: vi.fn().mockReturnValue({
         where: vi.fn().mockReturnValue({
-          limit: vi.fn().mockResolvedValue(result),
-          all: vi.fn().mockResolvedValue(result),
+          limit: vi.fn().mockImplementation(resolveResult),
+          all: vi.fn().mockImplementation(resolveResult),
         }),
         innerJoin: vi.fn().mockReturnValue({
           where: vi.fn().mockReturnValue({
-            all: vi.fn().mockResolvedValue(result),
+            all: vi.fn().mockImplementation(resolveResult),
           }),
         }),
-        all: vi.fn().mockResolvedValue(result),
+        all: vi.fn().mockImplementation(resolveResult),
       }),
     }
   })

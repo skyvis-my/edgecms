@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const mutateAsync = vi.fn()
@@ -41,7 +41,10 @@ describe('entries api hooks', () => {
 
   it('fetches entries list with query params', async () => {
     const { useEntries } = await import('./api/entries-api')
-    edenGet.mockResolvedValueOnce({ data: [], meta: { pagination: { total: 0, page: 1, perPage: 10, hasMore: false } } })
+    edenGet.mockResolvedValueOnce({
+      data: [],
+      meta: { pagination: { total: 0, page: 1, perPage: 10, hasMore: false } },
+    })
 
     const { wrapper } = createWrapper()
     const { result } = renderHook(
@@ -50,7 +53,9 @@ describe('entries api hooks', () => {
     )
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/entries?collectionId=c1&status=draft&page=2&perPage=20')
+    expect(edenGet).toHaveBeenCalledWith(
+      '/admin/entries?collectionId=c1&status=draft&page=2&perPage=20'
+    )
   })
 
   it('fetches entry detail and respects enabled=false for empty id', async () => {
@@ -68,7 +73,9 @@ describe('entries api hooks', () => {
   })
 
   it('create/update/delete use command system and invalidate relevant keys', async () => {
-    const { entriesKeys, useCreateEntry, useUpdateEntry, useDeleteEntry } = await import('./api/entries-api')
+    const { entriesKeys, useCreateEntry, useUpdateEntry, useDeleteEntry } = await import(
+      './api/entries-api'
+    )
 
     mutateAsync
       .mockResolvedValueOnce({ data: { id: 'e1', collectionId: 'c1' } })
@@ -79,7 +86,12 @@ describe('entries api hooks', () => {
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
 
     const createHook = renderHook(() => useCreateEntry(), { wrapper })
-    await createHook.result.current.mutateAsync({ collectionId: 'c1', data: { title: 'A' }, slug: 'a', status: 'draft' })
+    await createHook.result.current.mutateAsync({
+      collectionId: 'c1',
+      data: { title: 'A' },
+      slug: 'a',
+      status: 'draft',
+    })
     expect(mutateAsync).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
@@ -94,7 +106,11 @@ describe('entries api hooks', () => {
     )
 
     const updateHook = renderHook(() => useUpdateEntry(), { wrapper })
-    await updateHook.result.current.mutateAsync({ id: 'e1', input: { data: { title: 'B' } }, optimisticVersion: 3 })
+    await updateHook.result.current.mutateAsync({
+      id: 'e1',
+      input: { data: { title: 'B' } },
+      optimisticVersion: 3,
+    })
     expect(mutateAsync).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
@@ -118,7 +134,9 @@ describe('entries api hooks', () => {
     )
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.lists() })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.list({ collectionId: 'c1' }) })
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: entriesKeys.list({ collectionId: 'c1' }),
+    })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.detail('e1') })
   })
 })

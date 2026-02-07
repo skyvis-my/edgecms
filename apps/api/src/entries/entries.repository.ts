@@ -1,4 +1,4 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
 
@@ -20,6 +20,14 @@ export interface EntryFilters {
   status?: string
   page?: number
   perPage?: number
+}
+
+/** Filters for listing publicly visible entries at request time. */
+export interface PublicVisibilityFilters {
+  collectionId: string
+  page?: number
+  perPage?: number
+  now?: string
 }
 
 /**
@@ -64,6 +72,34 @@ export const entriesRepository = {
     return { rows, total }
   },
 
+  /** List entries that are publicly visible at the provided time (or now). */
+  async findVisibleByCollection(
+    db: Database,
+    filters: PublicVisibilityFilters
+  ): Promise<{ rows: EntryRow[]; total: number }> {
+    const { collectionId, page = 1, perPage = 20, now = new Date().toISOString() } = filters
+    const where = and(
+      eq(entries.collectionId, collectionId),
+      inArray(entries.status, ['published', 'scheduled']),
+      or(isNull(entries.publishAt), lte(entries.publishAt, now)),
+      or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now))
+    )
+    const offset = (page - 1) * perPage
+
+    const countResult = await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
+    const total = countResult[0]?.count ?? 0
+
+    const rows = await db
+      .select()
+      .from(entries)
+      .where(where)
+      .orderBy(desc(entries.createdAt))
+      .limit(perPage)
+      .offset(offset)
+
+    return { rows, total }
+  },
+
   /** Find a single entry by its primary key. */
   async findById(db: Database, id: string): Promise<EntryRow | undefined> {
     const rows = await db.select().from(entries).where(eq(entries.id, id)).limit(1)
@@ -84,10 +120,22 @@ export const entriesRepository = {
     return rows[0]
   },
 
+  /** Find multiple entries by ID using a single query. */
+  async findByIds(db: Database, ids: string[]): Promise<EntryRow[]> {
+    if (ids.length === 0) {
+      return []
+    }
+    return db.select().from(entries).where(inArray(entries.id, ids))
+  },
+
   /** Insert a new entry row. */
   async create(db: Database, data: EntryInsert): Promise<EntryRow> {
     const rows = await db.insert(entries).values(data).returning()
-    return rows[0]!
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to create entry: insert returned no rows')
+    }
+    return row
   },
 
   /** Update an existing entry by ID. Returns the updated row or undefined if not found. */
@@ -100,6 +148,24 @@ export const entriesRepository = {
     return rows[0]
   },
 
+  /**
+   * Compare-and-swap update by entry id and expected version.
+   * Returns undefined when no row matches (deleted or version conflict).
+   */
+  async updateWithVersion(
+    db: Database,
+    id: string,
+    expectedVersion: number,
+    data: Partial<Omit<EntryInsert, 'id'>>
+  ): Promise<EntryRow | undefined> {
+    const rows = await db
+      .update(entries)
+      .set(data)
+      .where(and(eq(entries.id, id), eq(entries.version, expectedVersion)))
+      .returning()
+    return rows[0]
+  },
+
   /** Delete an entry by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string): Promise<boolean> {
     const rows = await db.delete(entries).where(eq(entries.id, id)).returning({ id: entries.id })
@@ -109,7 +175,11 @@ export const entriesRepository = {
   /** Create a version snapshot in the entry_versions table. */
   async createVersion(db: Database, data: EntryVersionInsert): Promise<EntryVersionRow> {
     const rows = await db.insert(entryVersions).values(data).returning()
-    return rows[0]!
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to create entry version: insert returned no rows')
+    }
+    return row
   },
 
   /** List version history for an entry. */

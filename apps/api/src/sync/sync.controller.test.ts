@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { inspect } from 'node:util'
 import { Elysia } from 'elysia'
 
 const mockSelect = vi.fn()
@@ -9,6 +10,16 @@ const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
 const mockFindEntryById = vi.fn()
 const syncListeners = new Map<string, Set<(event: { type: 'change'; timestamp: string }) => void>>()
+let mockTenantContext:
+  | {
+      tenant: {
+        id: string
+        slug: string
+        name: string
+        status: string
+      }
+    }
+  | undefined
 
 vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
@@ -50,7 +61,7 @@ vi.mock('@/sync/sync-events', () => ({
   },
 }))
 vi.mock('@/tenants/tenant-context', () => ({
-  hasTenantContext: () => false,
+  hasTenantContext: () => Boolean(mockTenantContext),
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
 }))
 
@@ -63,6 +74,7 @@ describe('syncController', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     syncListeners.clear()
+    mockTenantContext = undefined
     mockFindEntryById.mockResolvedValue({
       id: 'entry-1',
       version: 7,
@@ -78,7 +90,7 @@ describe('syncController', () => {
 
     const limit = vi.fn().mockResolvedValue([])
     const orderBy = vi.fn(() => ({ limit }))
-    const where = vi.fn(() => ({ orderBy }))
+    const where = vi.fn((..._args: unknown[]) => ({ orderBy }))
     const from = vi.fn(() => ({ where }))
     mockSelect.mockReturnValue({ from })
   })
@@ -120,6 +132,58 @@ describe('syncController', () => {
     const body = (await response.json()) as { data: { hasMore: boolean; cursor: number } }
     expect(body.data.hasMore).toBe(true)
     expect(body.data.cursor).toBe(1)
+  })
+
+  it('GET /pull returns only tenant-scoped changes on tenant routes', async () => {
+    mockTenantContext = {
+      tenant: {
+        id: 'tenant-1',
+        slug: 'tenant-a',
+        name: 'Tenant A',
+        status: 'active',
+      },
+    }
+
+    const changes = [
+      {
+        sequence: 1,
+        id: 'c1',
+        entityType: 'entry',
+        entityId: 'e1',
+        commandId: 'cmd1',
+        changeType: 'create',
+        tenantScope: 'tenant-1',
+        payload: {},
+        timestamp: 't1',
+      },
+      {
+        sequence: 2,
+        id: 'c2',
+        entityType: 'entry',
+        entityId: 'e2',
+        commandId: 'cmd2',
+        changeType: 'update',
+        tenantScope: 'tenant-2',
+        payload: {},
+        timestamp: 't2',
+      },
+    ]
+
+    const limit = vi.fn().mockResolvedValue(changes)
+    const orderBy = vi.fn(() => ({ limit }))
+    const where = vi.fn(() => ({ orderBy }))
+    const from = vi.fn(() => ({ where }))
+    mockSelect.mockReturnValue({ from })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=10')
+    )
+    expect(response.status).toBe(200)
+    expect(where).toHaveBeenCalledTimes(1)
+    const whereArg = (where as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0]
+    expect(inspect(whereArg, { depth: 8 })).toContain('tenantScope')
+    const body = (await response.json()) as { data: { changes: Array<{ tenantScope?: string }> } }
+    expect(body.data.changes).toHaveLength(2)
   })
 
   it('POST /push validates non-empty commands', async () => {

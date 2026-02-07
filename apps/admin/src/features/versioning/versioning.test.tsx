@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { EntryVersion, VersionDiff as VersionDiffType } from './api'
 
 const mockedEdenGet = vi.fn()
@@ -14,8 +14,8 @@ vi.mock('@/lib/eden-client', () => ({
 }))
 
 // Dynamic imports to bypass cache
-const { VersionDiff } = await import('./components/version-diff?bypass=' + Date.now())
-const { VersionHistory } = await import('./components/version-history?bypass=' + Date.now())
+const { VersionDiff } = await import(`./components/version-diff?bypass=${Date.now()}`)
+const { VersionHistory } = await import(`./components/version-history?bypass=${Date.now()}`)
 
 const createTestQueryClient = () =>
   new QueryClient({

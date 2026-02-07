@@ -1,3 +1,5 @@
+import { resolveApiBasePath } from '@/lib/api-base-path'
+import { prefixTenantPath } from '@/lib/tenant-path'
 import { db } from './local-db'
 import { sync } from './sync-engine'
 import { useSyncStore } from './sync-store'
@@ -6,10 +8,105 @@ import { useSyncStore } from './sync-store'
  * Sync scheduler state
  */
 let syncInterval: ReturnType<typeof setInterval> | null = null
+let syncEventSource: EventSource | null = null
+let syncEventReconnectTimeout: ReturnType<typeof setTimeout> | null = null
+let syncEventDebounceTimeout: ReturnType<typeof setTimeout> | null = null
+let initialSyncTimeout: ReturnType<typeof setTimeout> | null = null
 let isOnlineListenerAttached = false
 let currentBackoffDelay = 1000 // Start at 1 second
 const MAX_BACKOFF_DELAY = 60000 // Max 60 seconds
 const DEFAULT_SYNC_INTERVAL = 30000 // 30 seconds
+const SSE_DEBOUNCE_MS = 300
+const SSE_INITIAL_RECONNECT_DELAY = 1000
+const SSE_MAX_RECONNECT_DELAY = 30000
+let currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
+
+function getCurrentTenantSlug(): string | null {
+  if (typeof localStorage === 'undefined') {
+    return null
+  }
+  return localStorage.getItem('edgecms:active-tenant')
+}
+
+function getSyncStreamUrl(): string {
+  const tenantPath = prefixTenantPath('/admin/sync/stream', getCurrentTenantSlug())
+  return `${resolveApiBasePath()}${tenantPath}`
+}
+
+function clearSyncEventReconnectTimeout() {
+  if (syncEventReconnectTimeout !== null) {
+    clearTimeout(syncEventReconnectTimeout)
+    syncEventReconnectTimeout = null
+  }
+}
+
+function clearSyncEventDebounceTimeout() {
+  if (syncEventDebounceTimeout !== null) {
+    clearTimeout(syncEventDebounceTimeout)
+    syncEventDebounceTimeout = null
+  }
+}
+
+function clearInitialSyncTimeout() {
+  if (initialSyncTimeout !== null) {
+    clearTimeout(initialSyncTimeout)
+    initialSyncTimeout = null
+  }
+}
+
+function closeSyncEventSource() {
+  if (syncEventSource !== null) {
+    syncEventSource.close()
+    syncEventSource = null
+  }
+}
+
+function scheduleSyncFromEvent() {
+  if (syncEventDebounceTimeout !== null) return
+
+  syncEventDebounceTimeout = setTimeout(() => {
+    syncEventDebounceTimeout = null
+    if (!navigator.onLine) return
+    triggerSync().catch((error) => {
+      console.error('Sync failed after SSE change event:', error)
+    })
+  }, SSE_DEBOUNCE_MS)
+}
+
+function scheduleSseReconnect() {
+  if (syncInterval === null || !navigator.onLine) return
+  if (syncEventReconnectTimeout !== null) return
+
+  syncEventReconnectTimeout = setTimeout(() => {
+    syncEventReconnectTimeout = null
+    startSyncEventStream()
+  }, currentSseReconnectDelay)
+
+  currentSseReconnectDelay = Math.min(currentSseReconnectDelay * 2, SSE_MAX_RECONNECT_DELAY)
+}
+
+function startSyncEventStream() {
+  if (typeof EventSource === 'undefined') return
+  if (syncEventSource !== null) return
+
+  clearSyncEventReconnectTimeout()
+  const source = new EventSource(getSyncStreamUrl(), { withCredentials: true })
+  syncEventSource = source
+
+  source.addEventListener('change', scheduleSyncFromEvent as EventListener)
+
+  source.addEventListener('connected', () => {
+    currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
+  })
+
+  source.onerror = () => {
+    if (syncEventSource !== source) {
+      return
+    }
+    closeSyncEventSource()
+    scheduleSseReconnect()
+  }
+}
 
 /**
  * Execute a sync operation with error handling and state updates
@@ -77,6 +174,8 @@ function handleOnline() {
   const store = useSyncStore.getState()
   console.log('Network connection restored')
   store.setStatus('idle')
+  currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
+  startSyncEventStream()
 
   // Trigger sync after a short delay to allow connection to stabilize
   setTimeout(() => {
@@ -94,6 +193,9 @@ function handleOffline() {
   console.log('Network connection lost')
   store.setStatus('offline')
   store.setError('Network connection unavailable')
+  closeSyncEventSource()
+  clearSyncEventReconnectTimeout()
+  clearSyncEventDebounceTimeout()
 }
 
 /**
@@ -135,9 +237,15 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
     }
   }, intervalMs)
 
+  if (navigator.onLine) {
+    startSyncEventStream()
+  }
+
   // Trigger initial sync if online
   if (navigator.onLine) {
-    setTimeout(() => {
+    clearInitialSyncTimeout()
+    initialSyncTimeout = setTimeout(() => {
+      initialSyncTimeout = null
       triggerSync().catch((error) => {
         console.error('Initial sync failed:', error)
       })
@@ -160,6 +268,11 @@ export function stopSyncScheduler(): void {
     syncInterval = null
   }
 
+  closeSyncEventSource()
+  clearSyncEventReconnectTimeout()
+  clearSyncEventDebounceTimeout()
+  clearInitialSyncTimeout()
+
   // Remove event listeners
   if (isOnlineListenerAttached) {
     window.removeEventListener('online', handleOnline)
@@ -169,6 +282,7 @@ export function stopSyncScheduler(): void {
 
   // Reset backoff
   currentBackoffDelay = 1000
+  currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
 }
 
 /**

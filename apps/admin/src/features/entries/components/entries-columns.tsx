@@ -1,10 +1,10 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { format } from 'date-fns'
 import { DataTableColumnHeader } from '@/components/data-table'
 import { LongText } from '@/components/long-text'
 import { Badge } from '@/components/ui/badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import type { Entry } from '../api/entries-api'
 import { EntriesRowActions } from './entries-row-actions'
@@ -63,6 +63,7 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
     cell: ({ row }) => {
       const value = row.original.data[field.name]
       let displayValue = ''
+      let isoTitle: string | undefined
 
       if (value == null) {
         displayValue = '-'
@@ -72,10 +73,11 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
             displayValue = value ? 'Yes' : 'No'
             break
           case 'date':
-            displayValue = format(new Date(value as string), 'MMM d, yyyy')
+            displayValue = toRelativeTime(value as string)
+            isoTitle = toBrowserDateTime(value as string) ?? undefined
             break
           case 'json':
-            displayValue = JSON.stringify(value).slice(0, 50) + '...'
+            displayValue = `${JSON.stringify(value).slice(0, 50)}...`
             break
           default:
             displayValue = String(value).slice(0, 100)
@@ -83,9 +85,11 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
       }
 
       return (
-        <LongText className={cn('max-w-36', index === 0 ? 'ps-3 font-medium' : '')}>
-          {displayValue}
-        </LongText>
+        <span title={isoTitle}>
+          <LongText className={cn('max-w-36', index === 0 ? 'ps-3 font-medium' : '')}>
+            {displayValue}
+          </LongText>
+        </span>
       )
     },
     meta:
@@ -125,8 +129,12 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
       accessorKey: 'updatedAt',
       header: ({ column }) => <DataTableColumnHeader column={column} title='Updated' />,
       cell: ({ row }) => {
-        const date = new Date(row.getValue('updatedAt'))
-        return <div className='text-nowrap'>{format(date, 'MMM d, yyyy')}</div>
+        const updatedAt = row.getValue('updatedAt') as string
+        return (
+          <div className='text-nowrap' title={toBrowserDateTime(updatedAt) ?? undefined}>
+            {toRelativeTime(updatedAt)}
+          </div>
+        )
       },
     },
     {

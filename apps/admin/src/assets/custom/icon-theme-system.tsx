@@ -14,6 +14,7 @@ export function IconThemeSystem({ className, ...props }: SVGProps<SVGSVGElement>
       )}
       {...props}
     >
+      <title>theme system</title>
       <path opacity={0.2} d='M0 0.03H22.88V51.17H0z' />
       <circle
         cx={6.7}

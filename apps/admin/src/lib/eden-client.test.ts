@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 describe('eden-client', () => {
   beforeEach(() => {
     localStorage.clear()
+    document.cookie = 'csrf_token=; max-age=0; path=/'
     globalThis.fetch = vi.fn()
   })
 
@@ -43,6 +44,13 @@ describe('eden-client', () => {
     ).toThrow('Eden response is missing data')
   })
 
+  it('resolveApiBasePath points admin dev traffic to local worker API', async () => {
+    const { resolveApiBasePath } = await import('./eden-client')
+
+    expect(resolveApiBasePath('http://localhost:5173')).toBe('/api')
+    expect(resolveApiBasePath('http://localhost:8787')).toBe('/api')
+  })
+
   it('edenGet returns unwrapped envelope data', async () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
@@ -62,6 +70,7 @@ describe('eden-client', () => {
 
   it('edenPost prefixes tenant path and sends request body', async () => {
     localStorage.setItem('edgecms:active-tenant', 'acme')
+    document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
@@ -73,8 +82,55 @@ describe('eden-client', () => {
 
     expect(globalThis.fetch).toHaveBeenCalledWith(
       '/api/tenants/acme/admin/entries',
-      expect.objectContaining({ method: 'POST', body: JSON.stringify({ title: 'Hello' }) })
+      expect.objectContaining({
+        method: 'POST',
+        body: JSON.stringify({ title: 'Hello' }),
+        headers: expect.objectContaining({
+          'Content-Type': 'application/json',
+          'x-csrf-token': 'token-1',
+        }),
+      })
     )
+  })
+
+  it('edenGet does not send csrf header for safe methods', async () => {
+    document.cookie = 'csrf_token=token-1; path=/'
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: [] })),
+    })
+
+    const { edenGet } = await import('./eden-client')
+    await edenGet('/admin/webhooks')
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/admin/webhooks',
+      expect.not.objectContaining({
+        headers: expect.objectContaining({
+          'x-csrf-token': expect.any(String),
+        }),
+      })
+    )
+  })
+
+  it('edenPost creates csrf cookie/header when missing', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: { ok: true } })),
+    })
+
+    const { edenPost } = await import('./eden-client')
+    await edenPost('/admin/entries', { title: 'Hello' })
+
+    expect(document.cookie).toContain('csrf_token=')
+
+    const fetchCall = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
+    const init = fetchCall?.[1] as RequestInit | undefined
+    const headers = init?.headers as Record<string, string> | undefined
+
+    expect(headers?.['x-csrf-token']).toBeTruthy()
   })
 
   it('edenDelete returns null for 204 no-content responses', async () => {
@@ -123,9 +179,11 @@ describe('eden-client', () => {
       ok: false,
       status: 422,
       statusText: 'Unprocessable Entity',
-      text: vi.fn().mockResolvedValue(
-        JSON.stringify({ success: false, error: { code: 'INVALID', message: 'bad payload' } })
-      ),
+      text: vi
+        .fn()
+        .mockResolvedValue(
+          JSON.stringify({ success: false, error: { code: 'INVALID', message: 'bad payload' } })
+        ),
     })
 
     const { edenPost } = await import('./eden-client')
@@ -158,9 +216,11 @@ describe('eden-client', () => {
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
-      text: vi.fn().mockResolvedValue(
-        JSON.stringify({ success: false, error: { code: 'DOMAIN_ERROR', message: 'Nope' } })
-      ),
+      text: vi
+        .fn()
+        .mockResolvedValue(
+          JSON.stringify({ success: false, error: { code: 'DOMAIN_ERROR', message: 'Nope' } })
+        ),
     })
 
     const { edenGet } = await import('./eden-client')

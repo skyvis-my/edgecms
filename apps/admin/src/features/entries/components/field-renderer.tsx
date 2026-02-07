@@ -3,8 +3,8 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
-import type { FieldDefinition } from '@/features/collections/api/collections-api'
 import { AssetPicker } from '@/features/assets/asset-picker'
+import type { FieldDefinition } from '@/features/collections/api/collections-api'
 import { RelationField } from './relation-field'
 
 type FieldRendererProps = {

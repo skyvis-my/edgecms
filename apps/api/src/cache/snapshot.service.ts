@@ -26,7 +26,7 @@ export interface ListSnapshot {
   }>
   generatedAt: string
   total: number
-  tenantSlug?: string
+  tenantId?: string
 }
 
 /**
@@ -49,7 +49,7 @@ export interface EntrySnapshot {
     updatedAt: string
   }
   generatedAt: string
-  tenantSlug?: string
+  tenantId?: string
 }
 
 /**
@@ -124,14 +124,15 @@ export const snapshotService = {
    * @param db - Database instance
    * @param collectionSlug - Slug of the collection to generate snapshot for
    * @param locale - Locale to flatten localized fields to
-   * @param tenantSlug - Optional tenant slug for tenant context metadata
+   * @param tenantId - Optional tenant ID for tenant context metadata
    * @returns List snapshot structure ready for KV storage
    */
   async generateListSnapshot(
     db: Database,
     collectionSlug: string,
     locale: string,
-    tenantSlug?: string
+    tenantId?: string,
+    pagination?: { page?: number; perPage?: number }
   ): Promise<ListSnapshot | null> {
     const nowIso = new Date().toISOString()
 
@@ -143,8 +144,8 @@ export const snapshotService = {
 
     const { rows: candidateEntries } = await entriesRepository.findAll(db, {
       collectionId: collection.id,
-      page: 1,
-      perPage: 1000, // Max entries per list snapshot
+      page: Math.max(1, pagination?.page ?? 1),
+      perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
     })
 
     const visibleEntries = candidateEntries.filter((entry) =>
@@ -186,7 +187,7 @@ export const snapshotService = {
       entries: processedEntries,
       generatedAt: new Date().toISOString(),
       total: processedEntries.length,
-      ...(tenantSlug && { tenantSlug }),
+      ...(tenantId && { tenantId }),
     }
   },
 
@@ -203,7 +204,7 @@ export const snapshotService = {
    * @param collectionSlug - Slug of the collection
    * @param entryIdOrSlug - Entry ID or slug to generate snapshot for
    * @param locale - Locale to flatten localized fields to
-   * @param tenantSlug - Optional tenant slug for tenant context metadata
+   * @param tenantId - Optional tenant ID for tenant context metadata
    * @returns Entry snapshot structure ready for KV storage, or null if not found
    */
   async generateEntrySnapshot(
@@ -211,7 +212,7 @@ export const snapshotService = {
     collectionSlug: string,
     entryIdOrSlug: string,
     locale: string,
-    tenantSlug?: string
+    tenantId?: string
   ): Promise<EntrySnapshot | null> {
     // Fetch the collection by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug)
@@ -260,7 +261,7 @@ export const snapshotService = {
         updatedAt: entry.updatedAt,
       },
       generatedAt: new Date().toISOString(),
-      ...(tenantSlug && { tenantSlug }),
+      ...(tenantId && { tenantId }),
     }
   },
 

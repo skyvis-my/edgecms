@@ -13,7 +13,6 @@ import {
   useReactTable,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { format } from 'date-fns'
 import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -41,6 +40,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { useDeleteWebhook, type WebhookDefinition } from './api'
 
@@ -57,7 +57,7 @@ function WebhookRowActions({ webhook }: { webhook: WebhookDefinition }) {
     try {
       await deleteMutation.mutateAsync(webhook.id)
       toast.success('Webhook deleted successfully')
-    } catch (error) {
+    } catch (_error) {
       toast.error('Failed to delete webhook')
     }
   }
@@ -196,8 +196,8 @@ const columns: ColumnDef<WebhookDefinition>[] = [
           >
             {status}
           </Badge>
-          <span className='text-xs text-muted-foreground'>
-            {format(new Date(lastDeliveryAt), 'MMM d, yyyy HH:mm')}
+          <span className='text-xs text-muted-foreground' title={toBrowserDateTime(lastDeliveryAt) ?? undefined}>
+            {toRelativeTime(lastDeliveryAt)}
           </span>
         </div>
       )

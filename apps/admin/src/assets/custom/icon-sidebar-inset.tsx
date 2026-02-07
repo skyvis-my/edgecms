@@ -8,6 +8,7 @@ export function IconSidebarInset(props: SVGProps<SVGSVGElement>) {
       viewBox='0 0 79.86 51.14'
       {...props}
     >
+      <title>sidebar inset</title>
       <rect
         x={23.39}
         y={5.57}

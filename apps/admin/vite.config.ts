@@ -19,11 +19,35 @@ export default defineConfig({
       '@': path.resolve(__dirname, './src'),
     },
   },
+  server: {
+    proxy: {
+      '/api': {
+        target: 'http://localhost:8787',
+        changeOrigin: true,
+      },
+    },
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: true,
     // Ensure assets use relative paths for Worker serving
     assetsDir: 'assets',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+
+          if (id.includes('@tanstack/')) return 'tanstack-vendor'
+          if (id.includes('@radix-ui/')) return 'radix-vendor'
+          if (id.includes('recharts') || id.includes('d3-')) {
+            return 'charts-vendor'
+          }
+          if (id.includes('react-dom') || id.includes('/react/')) return 'react-vendor'
+
+          return 'vendor'
+        },
+      },
+    },
   },
   // Base path for static file serving from Worker
   base: '/',

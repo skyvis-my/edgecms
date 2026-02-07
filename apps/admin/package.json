@@ -13,6 +13,7 @@
     "format:check": "biome format .",
     "check:no-axios": "if rg -n \"@/lib/api-client|from 'axios'|from \\\"axios\\\"\" src; then echo 'Found forbidden axios/api-client imports'; exit 1; fi",
     "test": "bun test",
+    "test:coverage": "bun test --coverage",
     "test:watch": "bun test --watch",
     "preview": "vite preview",
     "knip": "knip"

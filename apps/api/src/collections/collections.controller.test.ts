@@ -28,7 +28,7 @@ vi.mock('./collections.service', () => ({
   collectionsService: mockCollectionsService,
 }))
 
-const { collectionsController } = await import('./collections.controller?bypass=' + Date.now())
+const { collectionsController } = await import(`./collections.controller?bypass=${Date.now()}`)
 
 describe('collectionsController', () => {
   const app = new Elysia().use(collectionsController)
@@ -72,6 +72,24 @@ describe('collectionsController', () => {
 
     expect(response.status).toBe(201)
     expect(await response.json()).toEqual({ success: true, data: { id: 'c2' } })
+  })
+
+  it('POST / accepts optional slug in request body', async () => {
+    mockCollectionsService.create.mockResolvedValue({ success: true, data: { id: 'c2' } })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/collections', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Posts', slug: 'posts', fields: [] }),
+      })
+    )
+
+    expect(response.status).toBe(201)
+    expect(mockCollectionsService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ slug: 'posts' })
+    )
   })
 
   it('POST / returns 400 on service failure', async () => {

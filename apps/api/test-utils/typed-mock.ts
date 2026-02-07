@@ -1,14 +1,14 @@
-import { vi } from 'bun:test'
+import type { vi } from 'bun:test'
 import type { CommandContext } from '@/commands/engine'
 import type { Env } from '@/main'
 
 type MockLikeFn = ReturnType<typeof vi.fn>
-type MockedFn<T extends (...args: any[]) => any> = T & MockLikeFn
+type MockedFn<T> = T extends (...args: infer A) => infer R ? ((...args: A) => R) & MockLikeFn : T
 type MockedObj<T extends object> = {
-  [K in keyof T]: T[K] extends (...args: any[]) => any ? MockedFn<T[K]> : T[K]
+  [K in keyof T]: MockedFn<T[K]>
 }
 
-export function asMockedFn<T extends (...args: any[]) => any>(fn: T) {
+export function asMockedFn<T extends (...args: unknown[]) => unknown>(fn: T) {
   return fn as MockedFn<T>
 }
 

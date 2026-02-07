@@ -1,17 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandContext } from '../engine'
-const { handlePublishNow, handleUnpublishNow } = await import('./publishing-handlers?bypass=' + Date.now())
+
+const { handlePublishNow, handleUnpublishNow } = await import(
+  `./publishing-handlers?bypass=${Date.now()}`
+)
 
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {
+    findById: vi.fn(),
     update: vi.fn(),
   },
 }))
 
-import { entriesService } from '@/entries/entries.service'
+vi.mock('@/scheduling/lifecycle.service', () => ({
+  validateTransition: vi.fn(),
+}))
 
-const mockService = (entriesService)
+import { entriesService } from '@/entries/entries.service'
+import * as lifecycleService from '@/scheduling/lifecycle.service'
+
+const mockService = entriesService as unknown as {
+  findById: ReturnType<typeof vi.fn>
+  update: ReturnType<typeof vi.fn>
+}
+const mockLifecycleService = lifecycleService as unknown as {
+  validateTransition: ReturnType<typeof vi.fn>
+}
 
 describe('publishing-handlers', () => {
   let ctx: CommandContext
@@ -26,6 +41,11 @@ describe('publishing-handlers', () => {
 
   describe('handlePublishNow', () => {
     it('sets entry status to published', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'draft' } as unknown,
+      })
+      mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
       mockService.update.mockResolvedValue({
         success: true,
         data: { id: 'e1', status: 'published' } as unknown,
@@ -43,6 +63,11 @@ describe('publishing-handlers', () => {
     })
 
     it('produces audit entry with publish action', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'draft' } as unknown,
+      })
+      mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
       mockService.update.mockResolvedValue({
         success: true,
         data: { id: 'e1', status: 'published' } as unknown,
@@ -57,7 +82,7 @@ describe('publishing-handlers', () => {
     })
 
     it('returns error when entry not found', async () => {
-      mockService.update.mockResolvedValue({
+      mockService.findById.mockResolvedValue({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Entry not found' },
       })
@@ -70,6 +95,11 @@ describe('publishing-handlers', () => {
 
   describe('handleUnpublishNow', () => {
     it('sets entry status to draft', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' } as unknown,
+      })
+      mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
       mockService.update.mockResolvedValue({
         success: true,
         data: { id: 'e1', status: 'draft' } as unknown,
@@ -82,6 +112,11 @@ describe('publishing-handlers', () => {
     })
 
     it('produces audit entry with unpublish action', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' } as unknown,
+      })
+      mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
       mockService.update.mockResolvedValue({
         success: true,
         data: { id: 'e1', status: 'draft' } as unknown,
@@ -95,7 +130,7 @@ describe('publishing-handlers', () => {
     })
 
     it('returns error when entry not found', async () => {
-      mockService.update.mockResolvedValue({
+      mockService.findById.mockResolvedValue({
         success: false,
         error: { code: 'NOT_FOUND', message: 'Entry not found' },
       })

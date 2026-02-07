@@ -3,6 +3,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { type CommandContext, executeCommand } from '@/commands/engine'
 import type { Env } from '@/main'
+import { incrementMetric } from '@/observability/metrics'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { generateCommands } from './ai.service'
@@ -72,6 +73,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
 
         // If dry-run mode, return commands without executing
         if (body.dryRun) {
+          incrementMetric('ai_command_runs_total', { status: 'dry_run' })
           return {
             success: true as const,
             data: {
@@ -102,6 +104,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         // Check if any commands failed
         const hasFailures = results.some((r) => r.status === 'failed')
         if (hasFailures) {
+          incrementMetric('ai_command_runs_total', { status: 'failed' })
           set.status = 500
           return {
             success: false as const,
@@ -117,6 +120,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
           }
         }
 
+        incrementMetric('ai_command_runs_total', { status: 'success' })
         return {
           success: true as const,
           data: {
@@ -127,6 +131,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error'
+        incrementMetric('ai_command_runs_total', { status: 'failed' })
 
         set.status = 400
         return {

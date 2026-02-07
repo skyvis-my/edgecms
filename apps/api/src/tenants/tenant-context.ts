@@ -17,11 +17,9 @@ export interface TenantContext {
     name: string
     status: string
   }
-  /** Resource IDs/names for tenant-isolated infrastructure. */
+  /** Shared infrastructure metadata. */
   resources: {
-    d1DatabaseId?: string
-    kvNamespaceId?: string
-    r2BucketName?: string
+    mode: 'shared'
   }
 }
 
@@ -78,12 +76,8 @@ export function resolveTenantBindings(
   _tenantContext: TenantContext | undefined,
   workerEnv: { DB: D1Database; CACHE: KVNamespace; MEDIA: R2Bucket }
 ): ResolvedBindings {
-  // TODO: When provisioning service supports runtime binding resolution,
-  // use _tenantContext.resources.d1DatabaseId / kvNamespaceId / r2BucketName
-  // to connect to tenant-specific D1/KV/R2 bindings via the Cloudflare API.
-  //
-  // For now, all tenants share the Worker's static bindings. The tenant context
-  // is still useful for data isolation at the application layer (filtering by tenantId).
+  // Infrastructure is shared across all tenants.
+  // Tenant isolation is enforced at the data/application layer via tenantId.
 
   return {
     db: createDb(workerEnv.DB),

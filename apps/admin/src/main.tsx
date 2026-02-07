@@ -3,8 +3,8 @@ import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { toast } from 'sonner'
-import { signOut } from '@/lib/auth-client'
 import { ApiClientError } from '@/lib/api-error'
+import { signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -71,7 +71,8 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: 'intent',
-  defaultPreloadStaleTime: 0,
+  // Avoid repeated network churn when users hover/focus the same links frequently.
+  defaultPreloadStaleTime: 30_000,
 })
 
 // Register the router instance for type safety

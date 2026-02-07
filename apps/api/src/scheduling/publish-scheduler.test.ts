@@ -168,7 +168,9 @@ describe('PublishScheduler Durable Object', () => {
 
       expect(alarmTime1).toBe(new Date(scheduledAt1).getTime())
       expect(alarmTime2).toBe(new Date(scheduledAt2).getTime())
-      expect(alarmTime2).toBeLessThan(alarmTime1!)
+      expect(alarmTime1).not.toBeNull()
+      expect(alarmTime2).not.toBeNull()
+      expect(alarmTime2).toBeLessThan(alarmTime1 as number)
     })
   })
 

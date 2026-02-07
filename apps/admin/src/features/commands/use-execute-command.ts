@@ -10,7 +10,7 @@ import type { CommandEnvelope } from './command-builder'
 export type CommandResult = {
   commandId: string
   type: string
-  status: 'success' | 'error'
+  status: 'success' | 'failed' | 'dry_run'
   data?: unknown
   diff?: DiffEntry[]
   executedAt: string

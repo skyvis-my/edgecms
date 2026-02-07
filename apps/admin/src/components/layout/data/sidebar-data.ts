@@ -1,13 +1,14 @@
 import {
   Bell,
-  Building2,
   Bug,
+  Building2,
   CalendarClock,
   Command,
   Construction,
   Database,
   FileX,
   LayoutDashboard,
+  Images,
   Lock,
   Monitor,
   Palette,
@@ -23,6 +24,91 @@ import {
 } from 'lucide-react'
 import type { SidebarData } from '../types'
 
+const tenantNavGroups: SidebarData['navGroups'] = [
+  {
+    title: 'CMS',
+    items: [
+      {
+        title: 'Users',
+        url: '/users',
+        icon: Users,
+      },
+      {
+        title: 'Collections',
+        url: '/collections',
+        icon: Database,
+      },
+      {
+        title: 'Publishing',
+        url: '/publishing',
+        icon: CalendarClock,
+      },
+      {
+        title: 'Media',
+        url: '/media',
+        icon: Images,
+      },
+      {
+        title: 'Webhooks',
+        url: '/webhooks',
+        icon: Webhook,
+      },
+    ],
+  },
+  {
+    title: 'System',
+    items: [
+      {
+        title: 'Sync',
+        url: '/sync',
+        icon: RefreshCw,
+      },
+      {
+        title: 'Settings',
+        url: '/settings',
+        icon: Settings,
+      },
+    ],
+  },
+  {
+    title: 'Administration',
+    items: [
+      {
+        title: 'Tenants',
+        url: '/admin/tenants',
+        icon: Building2,
+      },
+    ],
+  },
+]
+
+const globalNavGroups: SidebarData['navGroups'] = [
+  {
+    title: 'Global',
+    items: [
+      {
+        title: 'Dashboard',
+        url: '/',
+        icon: LayoutDashboard,
+      },
+    ],
+  },
+  {
+    title: 'Administration',
+    items: [
+      {
+        title: 'Tenants',
+        url: '/admin/tenants',
+        icon: Building2,
+      },
+    ],
+  },
+]
+
+export function getSidebarNavGroups(activeTenantSlug: string | null): SidebarData['navGroups'] {
+  return activeTenantSlug ? tenantNavGroups : globalNavGroups
+}
+
 export const sidebarData: SidebarData = {
   user: {
     name: 'Admin',
@@ -37,56 +123,7 @@ export const sidebarData: SidebarData = {
     },
   ],
   navGroups: [
-    {
-      title: 'General',
-      items: [
-        {
-          title: 'Dashboard',
-          url: '/',
-          icon: LayoutDashboard,
-        },
-        {
-          title: 'Users',
-          url: '/users',
-          icon: Users,
-        },
-        {
-          title: 'Collections',
-          url: '/collections',
-          icon: Database,
-        },
-        {
-          title: 'Publishing',
-          url: '/publishing',
-          icon: CalendarClock,
-        },
-        {
-          title: 'Webhooks',
-          url: '/webhooks',
-          icon: Webhook,
-        },
-      ],
-    },
-    {
-      title: 'System',
-      items: [
-        {
-          title: 'Sync',
-          url: '/sync',
-          icon: RefreshCw,
-        },
-      ],
-    },
-    {
-      title: 'Administration',
-      items: [
-        {
-          title: 'Tenants',
-          url: '/admin/tenants',
-          icon: Building2,
-        },
-      ],
-    },
+    ...tenantNavGroups,
     {
       title: 'Pages',
       items: [

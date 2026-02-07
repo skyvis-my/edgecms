@@ -4,7 +4,12 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/main'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { eventBus } from '@/webhooks/event-bus'
+import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
+
+// Track whether webhook producer has been initialized (module-level singleton)
+let webhookProducerInitialized = false
 
 /**
  * ElysiaJS controller for the command engine.
@@ -41,6 +46,21 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      const syncChannel = tenantCtx?.tenant.id ?? 'global'
+
+      // Initialize webhook producer (idempotent — only runs once per worker instance)
+      if (!webhookProducerInitialized && workerEnv.WEBHOOK_QUEUE) {
+        try {
+          initWebhookProducer(eventBus, workerEnv.DB, workerEnv.WEBHOOK_QUEUE)
+          webhookProducerInitialized = true
+        } catch (err) {
+          // Log initialization error but don't block command execution
+          console.error(
+            'Webhook producer initialization failed (non-blocking):',
+            err instanceof Error ? err.message : err
+          )
+        }
+      }
 
       // Build command envelope — override actor.userId with authenticated user for security
       const envelope: CommandEnvelope = {
@@ -61,6 +81,8 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
         db,
         actor: envelope.actor,
         kv,
+        env: workerEnv,
+        syncChannel,
       }
 
       // Execute command through engine
@@ -94,6 +116,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
           case 'VALIDATION_ERROR':
           case 'INVALID_COMMAND_TYPE':
           case 'UNKNOWN_COMMAND':
+          case 'INVALID_TRANSITION':
             set.status = 400
             break
           case 'UNAUTHORIZED':
@@ -128,6 +151,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
           t.Literal('unlinkRelation'),
           t.Literal('publishNow'),
           t.Literal('unpublishNow'),
+          t.Literal('schedulePublish'),
+          t.Literal('scheduleUnpublish'),
+          t.Literal('cancelSchedule'),
           t.Literal('transaction'),
         ]),
         payload: t.Record(t.String(), t.Unknown()),

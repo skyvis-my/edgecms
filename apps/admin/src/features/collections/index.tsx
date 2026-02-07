@@ -33,12 +33,20 @@ export function Collections() {
             <h2 className='text-2xl font-bold tracking-tight'>Collections</h2>
             <p className='text-muted-foreground'>Manage your content types and their fields.</p>
           </div>
-          <Button asChild>
-            <Link to='/collections/create'>
-              <Plus className='mr-2 size-4' />
-              Create Collection
-            </Link>
-          </Button>
+          <div className='flex items-center gap-2'>
+            <Button asChild variant='outline'>
+              <Link to='/collections/create-singleton'>
+                <Plus className='mr-2 size-4' />
+                Create Singleton
+              </Link>
+            </Button>
+            <Button asChild>
+              <Link to='/collections/create'>
+                <Plus className='mr-2 size-4' />
+                Create Collection
+              </Link>
+            </Button>
+          </div>
         </div>
 
         {isLoading && (

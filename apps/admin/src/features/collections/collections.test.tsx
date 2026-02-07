@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
@@ -33,7 +33,9 @@ describe('collections api hooks', () => {
   })
 
   it('fetches collections with the same route and query key', async () => {
-    const { collectionsKeys, useCollections } = await import('./api/collections-api')
+    const { collectionsKeys, useCollections } = await import(
+      `./api/collections-api?bypass=${Date.now()}`
+    )
     edenGet.mockResolvedValueOnce([{ id: 'c1', name: 'Posts', slug: 'posts' }])
     const { wrapper } = createWrapper()
     const { result } = renderHook(() => useCollections(), { wrapper })
@@ -45,7 +47,9 @@ describe('collections api hooks', () => {
   })
 
   it('creates collection and invalidates list query key', async () => {
-    const { collectionsKeys, useCreateCollection } = await import('./api/collections-api')
+    const { collectionsKeys, useCreateCollection } = await import(
+      `./api/collections-api?bypass=${Date.now()}`
+    )
     edenPost.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
     const { wrapper, queryClient } = createWrapper()
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
@@ -65,7 +69,7 @@ describe('collections api hooks', () => {
 
   it('updates and deletes collection with expected invalidations', async () => {
     const { collectionsKeys, useUpdateCollection, useDeleteCollection } = await import(
-      './api/collections-api'
+      `./api/collections-api?bypass=${Date.now()}`
     )
 
     edenPut.mockResolvedValueOnce({ id: 'c1', name: 'Posts 2', slug: 'posts' })

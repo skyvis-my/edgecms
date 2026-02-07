@@ -19,6 +19,13 @@ import {
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import type { EntryStatus } from '@/features/entries/api/entries-api'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
+
+function formatDateForDialog(value: Date): string {
+  const browserDateTime = toBrowserDateTime(value)
+  if (!browserDateTime) return '-'
+  return `${toRelativeTime(value)} (${browserDateTime})`
+}
 
 /**
  * Build schedule publish command (similar to buildPublishNowCommand)
@@ -235,7 +242,7 @@ export function PublishActions({
       schedule: {
         title: 'Schedule Publication',
         description: publishAt
-          ? `Schedule this entry to be published on ${publishAt.toLocaleString()}?`
+          ? `Schedule this entry to be published ${formatDateForDialog(publishAt)}?`
           : 'Please set a publish date first.',
         action: () => {
           if (publishAt) {
@@ -260,7 +267,7 @@ export function PublishActions({
       scheduleUnpublish: {
         title: 'Schedule Unpublication',
         description: unpublishAt
-          ? `Schedule this entry to be unpublished on ${unpublishAt.toLocaleString()}?`
+          ? `Schedule this entry to be unpublished ${formatDateForDialog(unpublishAt)}?`
           : 'Please set an unpublish date first.',
         action: () => {
           if (unpublishAt) {

@@ -1,8 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
+import { toast } from 'sonner'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Form,
   FormControl,
@@ -12,97 +13,99 @@ import {
   FormLabel,
   FormMessage,
 } from '@/components/ui/form'
-import { showSubmittedData } from '@/lib/show-submitted-data'
-
-const items = [
-  {
-    id: 'recents',
-    label: 'Recents',
-  },
-  {
-    id: 'home',
-    label: 'Home',
-  },
-  {
-    id: 'applications',
-    label: 'Applications',
-  },
-  {
-    id: 'desktop',
-    label: 'Desktop',
-  },
-  {
-    id: 'downloads',
-    label: 'Downloads',
-  },
-  {
-    id: 'documents',
-    label: 'Documents',
-  },
-] as const
+import { Input } from '@/components/ui/input'
+import { useCurrentTenantSlug, useTenant, useUpdateTenant } from '@/features/tenants/api'
 
 const displayFormSchema = z.object({
-  items: z.array(z.string()).refine((value) => value.some((item) => item), {
-    message: 'You have to select at least one item.',
-  }),
+  localeCatalog: z
+    .string()
+    .transform((value) =>
+      value
+        .split(',')
+        .map((locale) => locale.trim())
+        .filter((locale) => locale.length > 0)
+    )
+    .refine((value) => value.length > 0, {
+      message: 'At least one locale is required.',
+    })
+    .refine((value) => new Set(value).size === value.length, {
+      message: 'Locale codes must be unique.',
+    }),
 })
 
 type DisplayFormValues = z.infer<typeof displayFormSchema>
 
-// This can come from your database or API.
-const defaultValues: Partial<DisplayFormValues> = {
-  items: ['recents', 'home'],
-}
-
 export function DisplayForm() {
+  const { data: activeTenantSlug } = useCurrentTenantSlug()
+  const { data: activeTenant } = useTenant(activeTenantSlug ?? '')
+  const updateTenant = useUpdateTenant()
   const form = useForm<DisplayFormValues>({
     resolver: zodResolver(displayFormSchema),
-    defaultValues,
+    defaultValues: {
+      localeCatalog: ['en'],
+    },
   })
+
+  useEffect(() => {
+    if (!activeTenant) return
+    form.reset({
+      localeCatalog: activeTenant.localeCatalog?.length ? activeTenant.localeCatalog : ['en'],
+    })
+  }, [activeTenant, form])
+
+  const onSubmit = async (data: DisplayFormValues) => {
+    if (!activeTenantSlug) {
+      toast.error('Select a tenant first to update localization settings.')
+      return
+    }
+
+    try {
+      await updateTenant.mutateAsync({
+        slug: activeTenantSlug,
+        input: { localeCatalog: data.localeCatalog },
+      })
+      toast.success('Localization settings updated.')
+    } catch (error) {
+      console.error('Failed to update localization settings', error)
+      toast.error('Failed to update localization settings.')
+    }
+  }
 
   return (
     <Form {...form}>
-      <form onSubmit={form.handleSubmit((data) => showSubmittedData(data))} className='space-y-8'>
+      <form onSubmit={form.handleSubmit(onSubmit)} className='space-y-8'>
         <FormField
           control={form.control}
-          name='items'
-          render={() => (
+          name='localeCatalog'
+          render={({ field }) => (
             <FormItem>
               <div className='mb-4'>
-                <FormLabel className='text-base'>Sidebar</FormLabel>
+                <FormLabel className='text-base'>Locale Catalog</FormLabel>
                 <FormDescription>
-                  Select the items you want to display in the sidebar.
+                  Comma-separated locale codes available for this tenant when configuring
+                  collection localization.
                 </FormDescription>
               </div>
-              {items.map((item) => (
-                <FormField
-                  key={item.id}
-                  control={form.control}
-                  name='items'
-                  render={({ field }) => {
-                    return (
-                      <FormItem key={item.id} className='flex flex-row items-start'>
-                        <FormControl>
-                          <Checkbox
-                            checked={field.value?.includes(item.id)}
-                            onCheckedChange={(checked) => {
-                              return checked
-                                ? field.onChange([...field.value, item.id])
-                                : field.onChange(field.value?.filter((value) => value !== item.id))
-                            }}
-                          />
-                        </FormControl>
-                        <FormLabel className='font-normal'>{item.label}</FormLabel>
-                      </FormItem>
-                    )
+              <FormControl>
+                <Input
+                  value={field.value.join(', ')}
+                  onChange={(event) => {
+                    const parsed = event.target.value
+                      .split(',')
+                      .map((locale) => locale.trim())
+                      .filter((locale) => locale.length > 0)
+                    field.onChange(parsed)
                   }}
+                  placeholder='en, fr, de'
                 />
-              ))}
+              </FormControl>
               <FormMessage />
             </FormItem>
           )}
         />
-        <Button type='submit'>Update display</Button>
+        <Button type='submit' disabled={updateTenant.isPending || !activeTenantSlug}>
+          {updateTenant.isPending ? 'Updating...' : 'Update localization'}
+        </Button>
       </form>
     </Form>
   )

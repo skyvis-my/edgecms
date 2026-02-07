@@ -242,6 +242,7 @@ ${contextPack.relatedEntries
 
   return sections.join('\n\n')
 }
-import type { Database } from '@/database/db'
+
 import { collectionsRepository } from '@/collections/collections.repository'
+import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'

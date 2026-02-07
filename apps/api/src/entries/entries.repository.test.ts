@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { entriesRepository } = await import('./entries.repository?bypass=' + Date.now())
+
+const { entriesRepository } = await import(`./entries.repository?bypass=${Date.now()}`)
 
 describe('entriesRepository', () => {
   beforeEach(() => {

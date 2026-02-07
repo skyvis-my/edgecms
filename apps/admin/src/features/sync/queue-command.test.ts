@@ -1,5 +1,6 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
-const { queueCommand, queueCommands } = await import('./queue-command?bypass=' + Date.now())
+
+const { queueCommand, queueCommands } = await import(`./queue-command?bypass=${Date.now()}`)
 
 const mockAdd = vi.fn().mockResolvedValue(1)
 const mockTransaction = vi

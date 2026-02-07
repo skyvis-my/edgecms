@@ -32,7 +32,7 @@ describe('resolveTenantBindings', () => {
     expect(bindings.r2).toBe(mockR2)
   })
 
-  it('resolves bindings with tenant context present (falls back to static for now)', () => {
+  it('resolves bindings with tenant context present (shared infrastructure)', () => {
     const tenantContext: TenantContext = {
       tenant: {
         id: 'tenant-1',
@@ -41,9 +41,7 @@ describe('resolveTenantBindings', () => {
         status: 'active',
       },
       resources: {
-        d1DatabaseId: 'tenant-d1-id',
-        kvNamespaceId: 'tenant-kv-id',
-        r2BucketName: 'tenant-r2-bucket',
+        mode: 'shared',
       },
     }
 
@@ -55,7 +53,7 @@ describe('resolveTenantBindings', () => {
     expect(bindings.r2).toBe(mockR2)
   })
 
-  it('resolves bindings with tenant context that has no resources', () => {
+  it('resolves bindings with tenant context that uses shared mode', () => {
     const tenantContext: TenantContext = {
       tenant: {
         id: 'tenant-2',
@@ -63,7 +61,7 @@ describe('resolveTenantBindings', () => {
         name: 'Beta Co',
         status: 'active',
       },
-      resources: {},
+      resources: { mode: 'shared' },
     }
 
     const bindings = resolveTenantBindings(tenantContext, mockEnv)
@@ -93,7 +91,7 @@ describe('hasTenantContext', () => {
           name: 'Acme Corp',
           status: 'active',
         },
-        resources: {},
+        resources: { mode: 'shared' },
       },
     }
 
@@ -115,7 +113,7 @@ describe('hasTenantContext', () => {
     expect(hasTenantContext(ctx)).toBe(false)
   })
 
-  it('returns false when tenant has wrong shape (no resources)', () => {
+  it('returns false when tenant has wrong shape (no resources object)', () => {
     const ctx = {
       tenant: {
         tenant: { id: 'test' },
@@ -128,7 +126,7 @@ describe('hasTenantContext', () => {
   it('returns false when tenant has wrong shape (no inner tenant)', () => {
     const ctx = {
       tenant: {
-        resources: {},
+        resources: { mode: 'shared' },
         // Missing inner tenant
       },
     }
@@ -245,9 +243,7 @@ describe('Controller binding resolution pattern', () => {
           status: 'active',
         },
         resources: {
-          d1DatabaseId: 'acme-d1',
-          kvNamespaceId: 'acme-kv',
-          r2BucketName: 'acme-r2',
+          mode: 'shared',
         },
       },
     }
@@ -263,8 +259,11 @@ describe('Controller binding resolution pattern', () => {
 
   it('handles tenant context where middleware sets tenant to undefined', () => {
     // Edge case: middleware runs but sets tenant = undefined (no tenantSlug param)
-    const ctx: { params: Record<string, string>; query: Record<string, string>; tenant?: TenantContext } =
-      {
+    const ctx: {
+      params: Record<string, string>
+      query: Record<string, string>
+      tenant?: TenantContext
+    } = {
       params: {},
       query: {},
       tenant: undefined,
@@ -321,7 +320,7 @@ describe('Membership verification integration', () => {
         name: 'My Tenant',
         status: 'active',
       },
-      resources: {},
+      resources: { mode: 'shared' },
     }
 
     const userId = 'user-xyz'

@@ -10,6 +10,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { useRollback, useVersion } from '../api'
 
 type RollbackDialogProps = {
@@ -20,13 +21,6 @@ type RollbackDialogProps = {
     timestamp: string
   } | null
   onClose: () => void
-}
-
-/**
- * Format a timestamp for display
- */
-function formatDate(timestamp: string): string {
-  return new Date(timestamp).toLocaleString()
 }
 
 /**
@@ -75,7 +69,10 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
                 <span className='font-medium'>Version:</span> {version.version}
               </div>
               <div className='text-sm'>
-                <span className='font-medium'>Date:</span> {formatDate(version.timestamp)}
+                <span className='font-medium'>Date:</span>{' '}
+                <span title={toBrowserDateTime(version.timestamp) ?? undefined}>
+                  {toRelativeTime(version.timestamp)}
+                </span>
               </div>
             </div>
           )}

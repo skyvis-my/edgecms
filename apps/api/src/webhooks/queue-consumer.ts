@@ -100,15 +100,17 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
     // Make HTTP POST request with timeout
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), message.timeout * 1000)
-
-    const response = await fetch(message.webhookUrl, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(message.eventPayload),
-      signal: controller.signal,
-    })
-
-    clearTimeout(timeoutId)
+    let response: Response
+    try {
+      response = await fetch(message.webhookUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(message.eventPayload),
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timeoutId)
+    }
 
     // Read response body (limit to 10KB to avoid memory issues)
     const bodyText = await response.text()

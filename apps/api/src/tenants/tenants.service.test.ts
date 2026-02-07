@@ -59,6 +59,70 @@ describe('TenantsService', () => {
   })
 
   describe('create', () => {
+    it('creates tenant with explicit locale catalog', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.create.mockResolvedValue({
+        id: 'mock-uuid',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active',
+        localeCatalog: ['en', 'fr'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      })
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+        localeCatalog: ['en', 'fr'],
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRepo.create).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ localeCatalog: ['en', 'fr'] })
+      )
+    })
+
+    it('uses default locale catalog when none is provided', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.create.mockResolvedValue({
+        id: 'mock-uuid',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active',
+        localeCatalog: ['en'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      })
+
+      await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+      })
+
+      expect(mockRepo.create).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ localeCatalog: expect.arrayContaining(['en']) })
+      )
+    })
+
+    it('rejects invalid locale catalog entries', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+        localeCatalog: ['en', 'en'],
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('localeCatalog')
+      }
+    })
+
     it('creates a tenant with valid slug', async () => {
       mockRepo.findBySlug.mockResolvedValue(undefined)
       const created = {
@@ -146,6 +210,55 @@ describe('TenantsService', () => {
   })
 
   describe('update', () => {
+    it('updates tenant locale catalog', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        localeCatalog: ['en'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const updated = { ...existingTenant, localeCatalog: ['en', 'fr'] }
+
+      mockRepo.findById.mockResolvedValue(existingTenant)
+      mockRepo.update.mockResolvedValue(updated)
+
+      const result = await tenantsService.update(db, 'test-id', {
+        localeCatalog: ['en', 'fr'],
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRepo.update).toHaveBeenCalledWith(
+        db,
+        'test-id',
+        expect.objectContaining({ localeCatalog: ['en', 'fr'] })
+      )
+    })
+
+    it('rejects invalid locale catalog on update', async () => {
+      const existingTenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        localeCatalog: ['en'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      mockRepo.findById.mockResolvedValue(existingTenant)
+
+      const result = await tenantsService.update(db, 'test-id', {
+        localeCatalog: [],
+      })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('localeCatalog')
+      }
+    })
+
     it('updates tenant name', async () => {
       const existingTenant = {
         id: 'test-id',
@@ -468,6 +581,7 @@ describe('TenantsService', () => {
           slug: 'first',
           name: 'First',
           status: 'active',
+          localeCatalog: ['en'],
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
         },

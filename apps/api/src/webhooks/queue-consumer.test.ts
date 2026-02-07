@@ -2,16 +2,18 @@
  * Unit tests for webhook queue consumer.
  */
 
-import { drizzle } from 'drizzle-orm/d1'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/main'
 import { createMockEnv } from '../../test-utils'
-const { handleQueue } = await import('./queue-consumer?bypass=' + Date.now())
+
+const { handleQueue } = await import(`./queue-consumer?bypass=${Date.now()}`)
+
 import type { WebhookQueueMessage } from './queue-producer'
 
 // Mock the global fetch function
 const mockFetch = vi.fn()
-global.fetch = mockFetch as any
+global.fetch = mockFetch as unknown as typeof fetch
 
 // Mock drizzle-orm/d1
 vi.mock('drizzle-orm/d1', () => ({
@@ -20,12 +22,12 @@ vi.mock('drizzle-orm/d1', () => ({
 
 describe('handleQueue', () => {
   let mockEnv: Env
-  let mockOrm: any
+  let mockOrm: ReturnType<typeof createMockDrizzleDb>
 
   beforeEach(() => {
     mockEnv = createMockEnv()
-    mockOrm = createMockDrizzleDb();
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDb()
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
     vi.clearAllMocks()
   })
 
@@ -66,10 +68,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
@@ -118,15 +117,16 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
     // Extract the signature from the fetch call
     const fetchCall = mockFetch.mock.calls[0]
+    expect(fetchCall).toBeDefined()
+    if (!fetchCall) {
+      throw new Error('Expected fetch to be called at least once')
+    }
     const headers = fetchCall[1].headers
     const signature = headers['X-Webhook-Signature']
 
@@ -137,6 +137,10 @@ describe('handleQueue', () => {
     mockFetch.mockClear()
     await handleQueue(batch, mockEnv)
     const secondFetchCall = mockFetch.mock.calls[0]
+    expect(secondFetchCall).toBeDefined()
+    if (!secondFetchCall) {
+      throw new Error('Expected fetch to be called a second time')
+    }
     const secondSignature = secondFetchCall[1].headers['X-Webhook-Signature']
     expect(signature).toBe(secondSignature)
   })
@@ -173,10 +177,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
@@ -219,10 +220,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
@@ -263,10 +261,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
@@ -302,10 +297,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     // This should timeout and retry
     await handleQueue(batch, mockEnv)
@@ -364,10 +356,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage1, mockMessage2],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage1, mockMessage2])
 
     await handleQueue(batch, mockEnv)
 
@@ -410,18 +399,19 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     await handleQueue(batch, mockEnv)
 
     // Verify custom headers were included
     const fetchCall = mockFetch.mock.calls[0]
+    expect(fetchCall).toBeDefined()
+    if (!fetchCall) {
+      throw new Error('Expected fetch to be called')
+    }
     const headers = fetchCall[1].headers
     expect(headers['X-Custom-Header']).toBe('custom-value')
-    expect(headers['Authorization']).toBe('Bearer token123')
+    expect(headers.Authorization).toBe('Bearer token123')
   })
 
   it('handles unexpected errors during processing', async () => {
@@ -429,8 +419,8 @@ describe('handleQueue', () => {
     const insertChain = {
       values: vi.fn().mockRejectedValue(new Error('Database error')),
     }
-    mockOrm.insert.mockReturnValue(insertChain);
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm.insert.mockReturnValue(insertChain)
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
@@ -457,10 +447,7 @@ describe('handleQueue', () => {
       retry: vi.fn(),
     }
 
-    const batch = {
-      messages: [mockMessage],
-      queue: 'edgecms-webhook-queue',
-    } as MessageBatch<WebhookQueueMessage>
+    const batch = createMessageBatch([mockMessage])
 
     mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
@@ -489,5 +476,16 @@ function createMockDrizzleDb() {
     insert: vi.fn().mockImplementation(() => ({
       values: vi.fn().mockResolvedValue(undefined),
     })),
+  }
+}
+
+function createMessageBatch(
+  messages: Message<WebhookQueueMessage>[]
+): MessageBatch<WebhookQueueMessage> {
+  return {
+    messages,
+    queue: 'edgecms-webhook-queue',
+    retryAll: vi.fn(),
+    ackAll: vi.fn(),
   }
 }

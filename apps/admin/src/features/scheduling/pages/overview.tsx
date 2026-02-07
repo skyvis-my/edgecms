@@ -1,5 +1,4 @@
-import { format } from 'date-fns'
-import { Calendar, Plus, Send, X } from 'lucide-react'
+import { Calendar, Send, X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
@@ -24,6 +23,7 @@ import { useCollections } from '@/features/collections/api/collections-api'
 import { buildPublishNowCommand } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { useEntries } from '@/features/entries/api/entries-api'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { StatusBadge } from '../components/status-badge'
 
 /**
@@ -35,9 +35,7 @@ export function PublishingOverview() {
   const executeCommand = useExecuteCommand()
 
   // Fetch collections for filter
-  const { data: collectionsResponse, isLoading: isLoadingCollections } = useCollections({
-    perPage: 100,
-  })
+  const { data: collectionsResponse, isLoading: isLoadingCollections } = useCollections()
 
   // Fetch scheduled entries
   const {
@@ -52,7 +50,7 @@ export function PublishingOverview() {
 
   const isLoading = isLoadingCollections || isLoadingEntries
   const scheduledEntries = entriesResponse?.data || []
-  const collections = collectionsResponse?.data || []
+  const collections = collectionsResponse || []
 
   const handlePublishNow = async (entryId: string) => {
     try {
@@ -175,9 +173,13 @@ export function PublishingOverview() {
                         <StatusBadge status={entry.status} scheduledDate={scheduledDate} />
                       </TableCell>
                       <TableCell>
-                        {scheduledDate
-                          ? format(new Date(scheduledDate), 'MMM d, yyyy h:mm a')
-                          : '-'}
+                        {scheduledDate ? (
+                          <span title={toBrowserDateTime(scheduledDate) ?? undefined}>
+                            {toRelativeTime(scheduledDate)}
+                          </span>
+                        ) : (
+                          '-'
+                        )}
                       </TableCell>
                       <TableCell className='text-right'>
                         <div className='flex justify-end gap-2'>

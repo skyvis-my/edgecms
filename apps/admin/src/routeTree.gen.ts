@@ -26,6 +26,7 @@ import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authentic
 import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
 import { Route as AuthenticatedPublishingIndexRouteImport } from './routes/_authenticated/publishing/index'
+import { Route as AuthenticatedMediaIndexRouteImport } from './routes/_authenticated/media/index'
 import { Route as AuthenticatedCollectionsIndexRouteImport } from './routes/_authenticated/collections/index'
 import { Route as AuthenticatedWebhooksNewRouteImport } from './routes/_authenticated/webhooks/new'
 import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
@@ -34,6 +35,7 @@ import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_auth
 import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
 import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
+import { Route as AuthenticatedCollectionsCreateSingletonRouteImport } from './routes/_authenticated/collections/create-singleton'
 import { Route as AuthenticatedCollectionsCreateRouteImport } from './routes/_authenticated/collections/create'
 import { Route as AuthenticatedCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/index'
 import { Route as AuthenticatedAdminTenantsIndexRouteImport } from './routes/_authenticated/admin/tenants/index'
@@ -131,6 +133,11 @@ const AuthenticatedPublishingIndexRoute =
     path: '/publishing/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedMediaIndexRoute = AuthenticatedMediaIndexRouteImport.update({
+  id: '/media/',
+  path: '/media/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedCollectionsIndexRoute =
   AuthenticatedCollectionsIndexRouteImport.update({
     id: '/collections/',
@@ -177,6 +184,12 @@ const AuthenticatedErrorsErrorRoute =
   AuthenticatedErrorsErrorRouteImport.update({
     id: '/errors/$error',
     path: '/errors/$error',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedCollectionsCreateSingletonRoute =
+  AuthenticatedCollectionsCreateSingletonRouteImport.update({
+    id: '/collections/create-singleton',
+    path: '/collections/create-singleton',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedCollectionsCreateRoute =
@@ -241,6 +254,7 @@ export interface FileRoutesByFullPath {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/collections/create': typeof AuthenticatedCollectionsCreateRoute
+  '/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
@@ -249,6 +263,7 @@ export interface FileRoutesByFullPath {
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/collections/': typeof AuthenticatedCollectionsIndexRoute
+  '/media/': typeof AuthenticatedMediaIndexRoute
   '/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
   '/sync/': typeof AuthenticatedSyncIndexRoute
@@ -274,6 +289,7 @@ export interface FileRoutesByTo {
   '/503': typeof errors503Route
   '/': typeof AuthenticatedIndexRoute
   '/collections/create': typeof AuthenticatedCollectionsCreateRoute
+  '/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
@@ -282,6 +298,7 @@ export interface FileRoutesByTo {
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/collections': typeof AuthenticatedCollectionsIndexRoute
+  '/media': typeof AuthenticatedMediaIndexRoute
   '/publishing': typeof AuthenticatedPublishingIndexRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
   '/sync': typeof AuthenticatedSyncIndexRoute
@@ -310,6 +327,7 @@ export interface FileRoutesById {
   '/(errors)/503': typeof errors503Route
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/collections/create': typeof AuthenticatedCollectionsCreateRoute
+  '/_authenticated/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/_authenticated/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
@@ -318,6 +336,7 @@ export interface FileRoutesById {
   '/_authenticated/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/_authenticated/webhooks/new': typeof AuthenticatedWebhooksNewRoute
   '/_authenticated/collections/': typeof AuthenticatedCollectionsIndexRoute
+  '/_authenticated/media/': typeof AuthenticatedMediaIndexRoute
   '/_authenticated/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
   '/_authenticated/sync/': typeof AuthenticatedSyncIndexRoute
@@ -346,6 +365,7 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/collections/create'
+    | '/collections/create-singleton'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
@@ -354,6 +374,7 @@ export interface FileRouteTypes {
     | '/webhooks/$webhookId'
     | '/webhooks/new'
     | '/collections/'
+    | '/media/'
     | '/publishing/'
     | '/settings/'
     | '/sync/'
@@ -379,6 +400,7 @@ export interface FileRouteTypes {
     | '/503'
     | '/'
     | '/collections/create'
+    | '/collections/create-singleton'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
@@ -387,6 +409,7 @@ export interface FileRouteTypes {
     | '/webhooks/$webhookId'
     | '/webhooks/new'
     | '/collections'
+    | '/media'
     | '/publishing'
     | '/settings'
     | '/sync'
@@ -414,6 +437,7 @@ export interface FileRouteTypes {
     | '/(errors)/503'
     | '/_authenticated/'
     | '/_authenticated/collections/create'
+    | '/_authenticated/collections/create-singleton'
     | '/_authenticated/errors/$error'
     | '/_authenticated/settings/account'
     | '/_authenticated/settings/appearance'
@@ -422,6 +446,7 @@ export interface FileRouteTypes {
     | '/_authenticated/webhooks/$webhookId'
     | '/_authenticated/webhooks/new'
     | '/_authenticated/collections/'
+    | '/_authenticated/media/'
     | '/_authenticated/publishing/'
     | '/_authenticated/settings/'
     | '/_authenticated/sync/'
@@ -570,6 +595,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPublishingIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/media/': {
+      id: '/_authenticated/media/'
+      path: '/media'
+      fullPath: '/media/'
+      preLoaderRoute: typeof AuthenticatedMediaIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/collections/': {
       id: '/_authenticated/collections/'
       path: '/collections'
@@ -624,6 +656,13 @@ declare module '@tanstack/react-router' {
       path: '/errors/$error'
       fullPath: '/errors/$error'
       preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/collections/create-singleton': {
+      id: '/_authenticated/collections/create-singleton'
+      path: '/collections/create-singleton'
+      fullPath: '/collections/create-singleton'
+      preLoaderRoute: typeof AuthenticatedCollectionsCreateSingletonRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/collections/create': {
@@ -712,10 +751,12 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSettingsRouteRoute: typeof AuthenticatedSettingsRouteRouteWithChildren
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedCollectionsCreateRoute: typeof AuthenticatedCollectionsCreateRoute
+  AuthenticatedCollectionsCreateSingletonRoute: typeof AuthenticatedCollectionsCreateSingletonRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
   AuthenticatedWebhooksWebhookIdRoute: typeof AuthenticatedWebhooksWebhookIdRoute
   AuthenticatedWebhooksNewRoute: typeof AuthenticatedWebhooksNewRoute
   AuthenticatedCollectionsIndexRoute: typeof AuthenticatedCollectionsIndexRoute
+  AuthenticatedMediaIndexRoute: typeof AuthenticatedMediaIndexRoute
   AuthenticatedPublishingIndexRoute: typeof AuthenticatedPublishingIndexRoute
   AuthenticatedSyncIndexRoute: typeof AuthenticatedSyncIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
@@ -733,10 +774,13 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSettingsRouteRoute: AuthenticatedSettingsRouteRouteWithChildren,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedCollectionsCreateRoute: AuthenticatedCollectionsCreateRoute,
+  AuthenticatedCollectionsCreateSingletonRoute:
+    AuthenticatedCollectionsCreateSingletonRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
   AuthenticatedWebhooksWebhookIdRoute: AuthenticatedWebhooksWebhookIdRoute,
   AuthenticatedWebhooksNewRoute: AuthenticatedWebhooksNewRoute,
   AuthenticatedCollectionsIndexRoute: AuthenticatedCollectionsIndexRoute,
+  AuthenticatedMediaIndexRoute: AuthenticatedMediaIndexRoute,
   AuthenticatedPublishingIndexRoute: AuthenticatedPublishingIndexRoute,
   AuthenticatedSyncIndexRoute: AuthenticatedSyncIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,

@@ -35,7 +35,25 @@ bun run dev:admin  # Admin on http://localhost:5173
 | `bun run dev:admin` | Start admin dashboard only |
 | `bun run dev:api` | Start API server only |
 | `bun run build` | Build all apps |
+| `bun run check:all` | Run merge-marker, typecheck, test, and lint gates |
 | `bun run clean` | Clean all build artifacts |
+
+## Quality Gates
+
+Run the canonical gate before merging:
+
+```bash
+bun run check:all
+```
+
+Equivalent individual commands:
+
+```bash
+bun run typecheck
+bun run test:api
+bun run test:admin
+bun run lint
+```
 
 ## Tech Stack
 

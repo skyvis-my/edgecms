@@ -7,6 +7,7 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { useVersions } from '../api'
 import { RollbackDialog } from './rollback-dialog'
 
@@ -16,23 +17,6 @@ type VersionHistoryProps = {
   isOpen: boolean
   onToggle: () => void
   onDiffRequest?: (v1: string, v2: string) => void
-}
-
-/**
- * Format a timestamp as relative time (e.g., "2 hours ago")
- */
-function formatRelativeTime(timestamp: string): string {
-  const now = new Date()
-  const date = new Date(timestamp)
-  const seconds = Math.floor((now.getTime() - date.getTime()) / 1000)
-
-  if (seconds < 60) return 'Just now'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} minutes ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)} hours ago`
-  if (seconds < 604800) return `${Math.floor(seconds / 86400)} days ago`
-  if (seconds < 2592000) return `${Math.floor(seconds / 604800)} weeks ago`
-
-  return date.toLocaleDateString()
 }
 
 export function VersionHistory({
@@ -148,7 +132,9 @@ export function VersionHistory({
                                   </div>
                                   <div className='flex items-center gap-2 text-xs text-muted-foreground'>
                                     <Clock className='size-3' />
-                                    <span>{formatRelativeTime(version.createdAt)}</span>
+                                    <span title={toBrowserDateTime(version.createdAt) ?? undefined}>
+                                      {toRelativeTime(version.createdAt)}
+                                    </span>
                                   </div>
                                   {version.createdBy && (
                                     <div className='flex items-center gap-2 text-xs text-muted-foreground'>

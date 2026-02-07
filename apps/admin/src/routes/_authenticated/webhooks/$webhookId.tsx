@@ -11,6 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { useWebhook } from '@/features/webhooks/api'
 import { DeliveryLog } from '@/features/webhooks/delivery-log'
 import { WebhookForm } from '@/features/webhooks/webhook-form'
+import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 function WebhookEdit() {
   const { webhookId } = useParams({ strict: false }) as { webhookId: string }
@@ -70,5 +71,8 @@ function WebhookEdit() {
 }
 
 export const Route = createFileRoute('/_authenticated/webhooks/$webhookId')({
+  beforeLoad: ({ location }) => {
+    requireActiveTenantSlug(location.href)
+  },
   component: WebhookEdit,
 })

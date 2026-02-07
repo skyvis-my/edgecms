@@ -4,8 +4,10 @@
  * Export all table definitions from this file. Drizzle Kit reads this
  * module (via drizzle.config.ts) to generate SQL migrations.
  */
-export * from './auth.schema'
+
 export * from './assets.schema'
+export * from './assets.schema'
+export * from './auth.schema'
 export * from './cache.schema'
 export * from './collections.schema'
 export * from './commands.schema'

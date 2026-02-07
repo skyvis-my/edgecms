@@ -50,7 +50,9 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
     payload?: { data?: Record<string, unknown> }
   }
   const localData = envelope.payload?.data || {}
-  const serverState = (conflict.serverState as { data?: Record<string, unknown> })?.data || {}
+  const serverEntry = (conflict.serverState as { entry?: { data?: Record<string, unknown> } })
+    ?.entry
+  const serverState = serverEntry?.data || {}
 
   // Get all unique field keys from both local and server
   const allFields = Array.from(

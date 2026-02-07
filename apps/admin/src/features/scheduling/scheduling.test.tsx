@@ -1,10 +1,16 @@
+import { describe, expect, it, vi } from 'bun:test'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { format } from 'date-fns'
-import { describe, expect, it, vi } from 'bun:test'
+import type { ReactNode } from 'react'
 import { PublishActions } from './components/publish-actions'
 import { SchedulePicker } from './components/schedule-picker'
 import { StatusBadge } from './components/status-badge'
+import { PublishingOverview } from './pages/overview'
+
+if (typeof DocumentFragment === 'undefined') {
+  ;(globalThis as { DocumentFragment?: typeof DocumentFragment }).DocumentFragment =
+    class DocumentFragment {}
+}
 
 // Mock useExecuteCommand
 vi.mock('@/features/commands/use-execute-command', () => ({
@@ -12,6 +18,27 @@ vi.mock('@/features/commands/use-execute-command', () => ({
     mutateAsync: vi.fn().mockResolvedValue({}),
     isPending: false,
   }),
+}))
+
+const mockUseCollections = vi.fn()
+const mockUseEntries = vi.fn()
+
+vi.mock('@/features/collections/api/collections-api', () => ({
+  useCollections: () => mockUseCollections(),
+}))
+
+vi.mock('@/features/entries/api/entries-api', () => ({
+  useEntries: () => mockUseEntries(),
+}))
+
+vi.mock('@/components/ui/select', () => ({
+  Select: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SelectTrigger: ({ children }: { children: ReactNode }) => (
+    <button type='button'>{children}</button>
+  ),
+  SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
+  SelectContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children }: { children: ReactNode; value: string }) => <div>{children}</div>,
 }))
 
 describe('StatusBadge', () => {
@@ -280,5 +307,38 @@ describe('PublishActions', () => {
 
     const publishButton = screen.getByText('Publish Now')
     expect(publishButton).toBeDisabled()
+  })
+})
+
+describe('PublishingOverview', () => {
+  it('renders collection filter options from collections list', async () => {
+    mockUseCollections.mockReturnValue({
+      data: [
+        {
+          id: 'col-1',
+          name: 'Posts',
+          slug: 'posts',
+          singleton: false,
+          fields: [],
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      ],
+      isLoading: false,
+    })
+
+    mockUseEntries.mockReturnValue({
+      data: { data: [], meta: { pagination: { total: 0, page: 1, perPage: 100, hasMore: false } } },
+      isLoading: false,
+      refetch: vi.fn(),
+    })
+
+    render(<PublishingOverview />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Posts')).toBeInTheDocument()
+    })
   })
 })

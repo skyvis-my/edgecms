@@ -23,6 +23,8 @@ export interface UpdateEntryInput {
   slug?: string
   status?: string
   data?: Record<string, unknown>
+  publishAt?: string | null
+  unpublishAt?: string | null
 }
 
 /**
@@ -42,7 +44,7 @@ function slugify(value: string): string {
  * If the field is localized, uses the default locale value.
  */
 function deriveSlugFromData(data: Record<string, unknown>, defaultLocale?: string): string | null {
-  const candidate = data['title'] ?? data['name']
+  const candidate = data.title ?? data.name
 
   // If the field is a string, use it directly
   if (typeof candidate === 'string' && candidate.length > 0) {
@@ -323,7 +325,7 @@ export const entriesService = {
   async create(
     db: Database,
     input: CreateEntryInput,
-    userId?: string
+    _userId?: string
   ): Promise<ServiceResult<EntryRow>> {
     // Validate collection exists
     const collection = await collectionsRepository.findById(db, input.collectionId)
@@ -397,7 +399,8 @@ export const entriesService = {
     db: Database,
     id: string,
     input: UpdateEntryInput,
-    userId?: string
+    userId?: string,
+    optimisticVersion?: number
   ): Promise<ServiceResult<EntryRow>> {
     const existing = await entriesRepository.findById(db, id)
     if (!existing) {
@@ -465,7 +468,37 @@ export const entriesService = {
     const now = new Date().toISOString()
     const newVersion = existing.version + 1
 
-    // Create version snapshot of previous state
+    // Update the entry with incremented version
+    const updated =
+      optimisticVersion !== undefined
+        ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, {
+            ...input,
+            version: newVersion,
+            updatedAt: now,
+          })
+        : await entriesRepository.update(db, id, {
+            ...input,
+            version: newVersion,
+            updatedAt: now,
+          })
+
+    if (!updated) {
+      if (optimisticVersion !== undefined) {
+        return {
+          success: false,
+          error: {
+            code: 'VERSION_CONFLICT',
+            message: `Expected version ${optimisticVersion} but found ${existing.version}`,
+          },
+        }
+      }
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
+      }
+    }
+
+    // Create version snapshot of previous state only after successful update.
     await entriesRepository.createVersion(db, {
       id: crypto.randomUUID(),
       entryId: id,
@@ -474,20 +507,6 @@ export const entriesService = {
       createdBy: userId ?? null,
       createdAt: now,
     })
-
-    // Update the entry with incremented version
-    const updated = await entriesRepository.update(db, id, {
-      ...input,
-      version: newVersion,
-      updatedAt: now,
-    })
-
-    if (!updated) {
-      return {
-        success: false,
-        error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
-      }
-    }
 
     return { success: true, data: updated }
   },

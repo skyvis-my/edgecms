@@ -52,7 +52,7 @@ vi.mock('./components/collection-form', () => ({
   ),
 }))
 
-const mockedUseCollection = (useCollection)
+const mockedUseCollection = useCollection
 
 function createWrapper() {
   const queryClient = new QueryClient({

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { relationsService } = await import('./relations.service?bypass=' + Date.now())
+import type { EntryRow } from '@/entries/entries.repository'
+import type { RelationRow } from './relations.repository'
+
+const { relationsService } = await import(`./relations.service?bypass=${Date.now()}`)
 
 vi.mock('./relations.repository', () => ({
   relationsRepository: {
@@ -23,8 +26,18 @@ vi.mock('@/entries/entries.repository', () => ({
 import { entriesRepository } from '@/entries/entries.repository'
 import { relationsRepository } from './relations.repository'
 
-const mockRelRepo = (relationsRepository)
-const mockEntriesRepo = (entriesRepository)
+const mockRelRepo = relationsRepository as unknown as {
+  link: ReturnType<typeof vi.fn>
+  unlink: ReturnType<typeof vi.fn>
+  unlinkByEntries: ReturnType<typeof vi.fn>
+  findBySourceEntry: ReturnType<typeof vi.fn>
+  findByTargetEntry: ReturnType<typeof vi.fn>
+  findBySourceEntryAndField: ReturnType<typeof vi.fn>
+  countBySourceEntryAndField: ReturnType<typeof vi.fn>
+}
+const mockEntriesRepo = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+}
 
 describe('relationsService', () => {
   const db = {} as Database
@@ -228,7 +241,7 @@ describe('relationsService', () => {
 // Helpers
 // ============================================================================
 
-function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry-id',
     collectionId: 'test-collection-id',
@@ -238,11 +251,13 @@ function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}): unknown
     version: 1,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    publishAt: null,
+    unpublishAt: null,
     ...overrides,
   }
 }
 
-function makeRelationRow(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeRelationRow(overrides: Partial<RelationRow> = {}): RelationRow {
   return {
     id: 'test-relation-id',
     sourceEntryId: 'e1',

@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
@@ -56,13 +56,8 @@ describe('webhooks api hooks', () => {
   })
 
   it('create/update/delete/test mutations call API and invalidate keys', async () => {
-    const {
-      webhooksKeys,
-      useCreateWebhook,
-      useUpdateWebhook,
-      useDeleteWebhook,
-      useTestWebhook,
-    } = await import('./api')
+    const { webhooksKeys, useCreateWebhook, useUpdateWebhook, useDeleteWebhook, useTestWebhook } =
+      await import('./api')
 
     edenPost
       .mockResolvedValueOnce({ id: 'w1', url: 'https://example.com' })

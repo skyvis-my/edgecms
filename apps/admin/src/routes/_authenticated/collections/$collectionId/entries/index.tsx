@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import z from 'zod'
 import { Entries } from '@/features/entries'
+import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 const entriesSearchSchema = z.object({
   page: z.number().optional().catch(1),
@@ -19,6 +20,9 @@ const entriesSearchSchema = z.object({
 })
 
 export const Route = createFileRoute('/_authenticated/collections/$collectionId/entries/')({
+  beforeLoad: ({ location }) => {
+    requireActiveTenantSlug(location.href)
+  },
   validateSearch: entriesSearchSchema,
   component: Entries,
 })

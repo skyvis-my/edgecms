@@ -38,11 +38,25 @@ export function createAuth(
   }
 ) {
   const db = drizzle(d1, { schema })
+  const trustedOrigins = Array.from(
+    new Set(
+      [
+        options?.baseURL,
+        'http://localhost:5173',
+        'http://127.0.0.1:5173',
+        'http://localhost:8787',
+        'http://127.0.0.1:8787',
+      ]
+        .filter((origin): origin is string => Boolean(origin))
+        .map((origin) => origin.replace(/\/$/, ''))
+    )
+  )
 
   return betterAuth({
     basePath: '/api/auth',
     secret: options?.secret ?? 'dev-secret-at-least-32-characters-long!',
     baseURL: options?.baseURL,
+    trustedOrigins,
     database: drizzleAdapter(db, {
       provider: 'sqlite',
       schema: {

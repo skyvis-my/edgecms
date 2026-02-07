@@ -43,6 +43,13 @@
       "when": 1770394482259,
       "tag": "0005_supreme_black_panther",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1770436191770,
+      "tag": "0006_blue_manta",
+      "breakpoints": true
     }
   ]
 }

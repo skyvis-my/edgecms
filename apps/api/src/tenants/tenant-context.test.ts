@@ -8,23 +8,22 @@ vi.mock('./tenants.repository', () => ({
   tenantsRepository: { findTenantUser },
 }))
 
-const {
-  hasTenantContext,
-  getTenantContext,
-  resolveTenantBindings,
-  verifyTenantMembership,
-} = await import('./tenant-context?bypass=' + Date.now())
+const { hasTenantContext, getTenantContext, resolveTenantBindings, verifyTenantMembership } =
+  await import(`./tenant-context?bypass=${Date.now()}`)
 
 describe('tenant-context', () => {
   it('hasTenantContext validates structure', () => {
     expect(hasTenantContext(null)).toBe(false)
     expect(hasTenantContext({})).toBe(false)
     expect(hasTenantContext({ tenant: null })).toBe(false)
-    expect(hasTenantContext({ tenant: { tenant: {}, resources: {} } })).toBe(true)
+    expect(hasTenantContext({ tenant: { tenant: {}, resources: { mode: 'shared' } } })).toBe(true)
   })
 
   it('getTenantContext returns ctx.tenant or throws when missing', () => {
-    const tenant = { tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' }, resources: {} }
+    const tenant = {
+      tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
+      resources: { mode: 'shared' as const },
+    }
     expect(getTenantContext({ tenant })).toEqual(tenant)
     expect(() => getTenantContext({} as never)).toThrow('Tenant context not available')
   })

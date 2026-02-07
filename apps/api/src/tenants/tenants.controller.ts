@@ -22,13 +22,7 @@ import { tenantsService } from './tenants.service'
  * all authenticated users are allowed (dev mode).
  */
 const superAdminGuard = () => ({
-  beforeHandle({
-    user,
-    set,
-  }: {
-    user: { email: string }
-    set: { status?: number | string }
-  }) {
+  beforeHandle({ user, set }: { user: { email: string }; set: { status?: number | string } }) {
     const workerEnv = env as unknown as Env
     const superAdminEmails = workerEnv.SUPER_ADMIN_EMAILS
 
@@ -104,6 +98,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       body: t.Object({
         name: t.String({ minLength: 1 }),
         slug: t.String({ minLength: 1 }),
+        localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
       }),
     }
   )
@@ -138,6 +133,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
         status: t.Optional(
           t.Union([t.Literal('active'), t.Literal('inactive'), t.Literal('suspended')])
         ),
+        localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
       }),
     }
   )

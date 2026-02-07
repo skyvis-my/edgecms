@@ -13,7 +13,7 @@ import { relationType } from './relation'
  * Commands support:
  * - Optimistic concurrency via version numbers
  * - Dry-run mode for preview/validation
- * - Transaction grouping for atomic operations
+ * - Transaction grouping for correlated operations
  * - Actor tracking (user, AI, sync)
  */
 
@@ -246,12 +246,12 @@ export type CommandEnvelope = typeof commandEnvelope.infer
 // ============================================================================
 
 /**
- * Payload for executing multiple commands atomically.
+ * Payload for executing multiple commands in sequence.
  *
  * - commands: array of command envelopes to execute in sequence
  *
- * All commands in a transaction share the same transactionId and execute
- * within a single D1 transaction. If any command fails, all changes are rolled back.
+ * Commands sharing a transactionId are correlated for tracing/intent grouping.
+ * Execution is not guaranteed to be atomic; partial progress can occur before a failure.
  */
 export const transactionPayload = type({
   commands: commandEnvelope.array(),

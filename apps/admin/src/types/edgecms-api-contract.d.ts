@@ -1,3 +1,4 @@
 declare module 'edgecms-api/contract' {
-  export type App = any
+  import type { Elysia } from 'elysia'
+  export type App = Elysia
 }

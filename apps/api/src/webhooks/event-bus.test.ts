@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { EventType, WebhookEvent } from './event-bus'
-const { eventBus } = await import('./event-bus?bypass=' + Date.now())
+
+const { eventBus } = await import(`./event-bus?bypass=${Date.now()}`)
 
 describe('EventBus', () => {
   beforeEach(() => {

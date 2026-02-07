@@ -1,6 +1,8 @@
 import { treaty } from '@elysiajs/eden'
 import type { App } from 'edgecms-api/contract'
+import { resolveApiBasePath } from './api-base-path'
 import { ApiClientError, toApiClientError } from './api-error'
+import { getCookie, setCookie } from './cookies'
 import { prefixTenantPath } from './tenant-path'
 
 type EdenLikeSuccess<T> = {
@@ -26,7 +28,28 @@ type ApiEnvelope<T> =
       }
     }
 
-export const eden = treaty<App>('/api')
+export { resolveApiBasePath } from './api-base-path'
+
+export const eden = treaty<App>(resolveApiBasePath())
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+const CSRF_COOKIE_NAME = 'csrf_token'
+
+function createCsrfToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
+}
+
+function getOrCreateCsrfToken(): string | undefined {
+  const existing = getCookie(CSRF_COOKIE_NAME)
+  if (existing) return existing
+
+  if (typeof document === 'undefined') return undefined
+  const token = createCsrfToken()
+  setCookie(CSRF_COOKIE_NAME, token)
+  return token
+}
 
 function getCurrentTenantSlug(): string | null {
   if (typeof localStorage === 'undefined') {
@@ -55,11 +78,23 @@ async function request<T>(
   path: string,
   body?: unknown
 ): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (body !== undefined) {
+    headers['Content-Type'] = 'application/json'
+  }
+
+  if (!SAFE_METHODS.has(method)) {
+    const csrfToken = getOrCreateCsrfToken()
+    if (csrfToken) {
+      headers['x-csrf-token'] = csrfToken
+    }
+  }
+
   const tenantPath = prefixTenantPath(path, getCurrentTenantSlug())
-  const response = await fetch(`/api${tenantPath}`, {
+  const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, {
     method,
     credentials: 'include',
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length > 0 ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
   })
 

@@ -20,6 +20,18 @@ export type TenantResourceRow = typeof tenantResources.$inferSelect
 /** Insert type inferred from the tenant_resources table. */
 export type TenantResourceInsert = typeof tenantResources.$inferInsert
 
+const DEFAULT_TENANT_LOCALE_CATALOG = ['en'] as const
+
+function isMissingLocaleCatalogColumnError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false
+  const message = error.message.toLowerCase()
+  return message.includes('no such column') && message.includes('localecatalog')
+}
+
+function withDefaultLocaleCatalog<T extends Omit<TenantRow, 'localeCatalog'>>(row: T): TenantRow {
+  return { ...row, localeCatalog: [...DEFAULT_TENANT_LOCALE_CATALOG] }
+}
+
 /**
  * Data access layer for tenant management.
  *
@@ -28,25 +40,81 @@ export type TenantResourceInsert = typeof tenantResources.$inferInsert
 export const tenantsRepository = {
   /** List all tenants ordered by creation date (newest first). */
   async findAll(db: Database): Promise<TenantRow[]> {
-    return db.select().from(tenants).all()
+    try {
+      return await db.select().from(tenants).all()
+    } catch (error) {
+      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      const rows = await db
+        .select({
+          id: tenants.id,
+          slug: tenants.slug,
+          name: tenants.name,
+          status: tenants.status,
+          createdAt: tenants.createdAt,
+          updatedAt: tenants.updatedAt,
+        })
+        .from(tenants)
+        .all()
+      return rows.map(withDefaultLocaleCatalog)
+    }
   },
 
   /** Find a single tenant by its primary key. */
   async findById(db: Database, id: string): Promise<TenantRow | undefined> {
-    const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
-    return rows[0]
+    try {
+      const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
+      return rows[0]
+    } catch (error) {
+      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      const rows = await db
+        .select({
+          id: tenants.id,
+          slug: tenants.slug,
+          name: tenants.name,
+          status: tenants.status,
+          createdAt: tenants.createdAt,
+          updatedAt: tenants.updatedAt,
+        })
+        .from(tenants)
+        .where(eq(tenants.id, id))
+        .limit(1)
+      const row = rows[0]
+      return row ? withDefaultLocaleCatalog(row) : undefined
+    }
   },
 
   /** Find a single tenant by its unique slug. */
   async findBySlug(db: Database, slug: string): Promise<TenantRow | undefined> {
-    const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
-    return rows[0]
+    try {
+      const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
+      return rows[0]
+    } catch (error) {
+      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      const rows = await db
+        .select({
+          id: tenants.id,
+          slug: tenants.slug,
+          name: tenants.name,
+          status: tenants.status,
+          createdAt: tenants.createdAt,
+          updatedAt: tenants.updatedAt,
+        })
+        .from(tenants)
+        .where(eq(tenants.slug, slug))
+        .limit(1)
+      const row = rows[0]
+      return row ? withDefaultLocaleCatalog(row) : undefined
+    }
   },
 
   /** Insert a new tenant row. */
   async create(db: Database, data: TenantInsert): Promise<TenantRow> {
     const rows = await db.insert(tenants).values(data).returning()
-    return rows[0]!
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to create tenant: insert returned no rows')
+    }
+    return row
   },
 
   /** Update an existing tenant by ID. Returns the updated row or undefined if not found. */
@@ -99,7 +167,11 @@ export const tenantsRepository = {
   /** Add a user to a tenant with a specific role. */
   async addUserToTenant(db: Database, data: TenantUserInsert): Promise<TenantUserRow> {
     const rows = await db.insert(tenantUsers).values(data).returning()
-    return rows[0]!
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to add user to tenant: insert returned no rows')
+    }
+    return row
   },
 
   /** Remove a user from a tenant. Returns true if a row was deleted. */
@@ -159,7 +231,11 @@ export const tenantsRepository = {
         .set({ ...data, updatedAt: new Date().toISOString() })
         .where(eq(tenantResources.tenantId, tenantId))
         .returning()
-      return rows[0]!
+      const row = rows[0]
+      if (!row) {
+        throw new Error('Failed to update tenant resources: update returned no rows')
+      }
+      return row
     }
 
     const rows = await db
@@ -171,6 +247,10 @@ export const tenantsRepository = {
         updatedAt: new Date().toISOString(),
       })
       .returning()
-    return rows[0]!
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to create tenant resources: insert returned no rows')
+    }
+    return row
   },
 }

@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const mutateAsync = vi.fn()
@@ -41,9 +41,7 @@ describe('relations api hooks', () => {
 
   it('fetches relations by entry and by entry field', async () => {
     const { useEntryRelations } = await import('./api/relations-api')
-    edenGet
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([])
+    edenGet.mockResolvedValueOnce([]).mockResolvedValueOnce([])
 
     const { wrapper } = createWrapper()
 
@@ -51,7 +49,9 @@ describe('relations api hooks', () => {
     await waitFor(() => expect(byEntry.result.current.isSuccess).toBe(true))
     expect(edenGet).toHaveBeenNthCalledWith(1, '/admin/relations/entry_1?')
 
-    const byEntryAndField = renderHook(() => useEntryRelations('entry_1', 'relatedPosts'), { wrapper })
+    const byEntryAndField = renderHook(() => useEntryRelations('entry_1', 'relatedPosts'), {
+      wrapper,
+    })
     await waitFor(() => expect(byEntryAndField.result.current.isSuccess).toBe(true))
     expect(edenGet).toHaveBeenNthCalledWith(2, '/admin/relations/entry_1?fieldName=relatedPosts')
   })
@@ -68,7 +68,9 @@ describe('relations api hooks', () => {
 
   it('links and unlinks relations via command system with proper invalidation', async () => {
     const { entriesKeys } = await import('./api/entries-api')
-    const { relationsKeys, useLinkRelation, useUnlinkRelation } = await import('./api/relations-api')
+    const { relationsKeys, useLinkRelation, useUnlinkRelation } = await import(
+      './api/relations-api'
+    )
 
     mutateAsync
       .mockResolvedValueOnce({

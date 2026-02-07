@@ -1,7 +1,8 @@
-import { type } from 'arktype'
 import { describe, expect, it } from 'bun:test'
+import { type } from 'arktype'
 import { z } from 'zod'
-const { arktypeToZod } = await import('./arktype-to-zod?bypass=' + Date.now())
+
+const { arktypeToZod } = await import(`./arktype-to-zod?bypass=${Date.now()}`)
 
 describe('ArkType-to-Zod Adapter', () => {
   describe('basic types', () => {

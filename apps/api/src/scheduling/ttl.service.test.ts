@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { computeDynamicTTL } = await import('./ttl.service?bypass=' + Date.now())
+
+const { computeDynamicTTL } = await import(`./ttl.service?bypass=${Date.now()}`)
 
 describe('TTL Service', () => {
   const testCollectionId = 'test-collection-id'
@@ -163,11 +164,7 @@ function createChainableDb(
   }
 }
 
-function containsLiteral(
-  value: unknown,
-  literal: string,
-  visited = new Set<unknown>()
-): boolean {
+function containsLiteral(value: unknown, literal: string, visited = new Set<unknown>()): boolean {
   if (value === literal) {
     return true
   }

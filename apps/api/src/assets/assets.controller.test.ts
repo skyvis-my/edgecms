@@ -23,12 +23,14 @@ vi.mock('./assets.service', () => ({
     list: vi.fn(),
     getById: vi.fn(),
     getPublicVariant: vi.fn(),
+    updateFilename: vi.fn(),
+    deleteMany: vi.fn(),
   },
 }))
 
 import { assetsService } from './assets.service'
 
-const { assetsController } = await import('./assets.controller?bypass=' + Date.now())
+const { assetsController } = await import(`./assets.controller?bypass=${Date.now()}`)
 
 describe('assetsController', () => {
   const app = new Elysia().use(assetsController)
@@ -37,6 +39,8 @@ describe('assetsController', () => {
     list: ReturnType<typeof vi.fn>
     getById: ReturnType<typeof vi.fn>
     getPublicVariant: ReturnType<typeof vi.fn>
+    updateFilename: ReturnType<typeof vi.fn>
+    deleteMany: ReturnType<typeof vi.fn>
   }
 
   beforeEach(() => {
@@ -60,7 +64,7 @@ describe('assetsController', () => {
     )
 
     expect(response.status).toBe(201)
-    const body = (await response.json()) as any
+    const body = (await response.json()) as { success: boolean; data: { id: string } }
     expect(body.success).toBe(true)
     expect(body.data.id).toBe('a1')
   })
@@ -74,8 +78,44 @@ describe('assetsController', () => {
 
     const detailRes = await app.handle(new Request('http://localhost/api/admin/assets/a1'))
     expect(detailRes.status).toBe(200)
-    const detailBody = (await detailRes.json()) as any
+    const detailBody = (await detailRes.json()) as { data: { id: string } }
     expect(detailBody.data.id).toBe('a1')
+  })
+
+  it('PUT /api/admin/assets/:id updates filename for folder management', async () => {
+    mockService.updateFilename.mockResolvedValue({ id: 'a1', filename: 'campaign/spring/image.jpg' })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/a1', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'campaign/spring/image.jpg',
+        }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { success: boolean; data: { filename: string } }
+    expect(body.success).toBe(true)
+    expect(body.data.filename).toBe('campaign/spring/image.jpg')
+  })
+
+  it('POST /api/admin/assets/delete bulk deletes assets', async () => {
+    mockService.deleteMany.mockResolvedValue({ deletedIds: ['a1', 'a2'] })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids: ['a1', 'a2'] }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { success: boolean; data: { deletedIds: string[] } }
+    expect(body.success).toBe(true)
+    expect(body.data.deletedIds).toEqual(['a1', 'a2'])
   })
 
   it('GET /api/public/assets/:id/:variant.:format returns variant bytes with cache headers', async () => {
@@ -87,7 +127,9 @@ describe('assetsController', () => {
       variant: { objectKey: 'assets/a1/thumb.webp' },
     })
 
-    const response = await app.handle(new Request('http://localhost/api/public/assets/a1/thumb.webp'))
+    const response = await app.handle(
+      new Request('http://localhost/api/public/assets/a1/thumb.webp')
+    )
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('max-age=31536000')
     expect(response.headers.get('content-type')).toBe('image/webp')

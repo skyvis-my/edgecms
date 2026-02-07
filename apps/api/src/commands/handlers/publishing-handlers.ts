@@ -1,4 +1,5 @@
 import { entriesService } from '@/entries/entries.service'
+import { validateTransition } from '@/scheduling/lifecycle.service'
 import type { CommandHandler } from '../engine'
 
 /**
@@ -9,6 +10,20 @@ import type { CommandHandler } from '../engine'
  */
 export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
+
+  // Fetch current entry to validate lifecycle transition
+  const entryResult = await entriesService.findById(ctx.db, entryId)
+  if (!entryResult.success) {
+    return { success: false, error: entryResult.error }
+  }
+
+  const currentStatus = entryResult.data.status
+
+  // Validate lifecycle transition to 'published'
+  const transition = validateTransition(currentStatus, 'published')
+  if (!transition.valid) {
+    return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  }
 
   const result = await entriesService.update(
     ctx.db,
@@ -43,6 +58,20 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
  */
 export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
+
+  // Fetch current entry to validate lifecycle transition
+  const entryResult = await entriesService.findById(ctx.db, entryId)
+  if (!entryResult.success) {
+    return { success: false, error: entryResult.error }
+  }
+
+  const currentStatus = entryResult.data.status
+
+  // Validate lifecycle transition to 'draft'
+  const transition = validateTransition(currentStatus, 'draft')
+  if (!transition.valid) {
+    return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  }
 
   const result = await entriesService.update(ctx.db, entryId, { status: 'draft' }, ctx.actor.userId)
 

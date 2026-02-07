@@ -16,6 +16,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { ConflictResolver } from '../components/conflict-resolver'
 import { type CommandQueueItem, db } from '../local-db'
 import { triggerSync } from '../sync-scheduler'
@@ -126,8 +127,11 @@ export function Conflicts() {
                       <TableCell className='font-mono text-sm'>
                         {getCommandLabel(conflict)}
                       </TableCell>
-                      <TableCell className='text-muted-foreground text-sm'>
-                        {new Date(conflict.createdAt).toLocaleString()}
+                      <TableCell
+                        className='text-muted-foreground text-sm'
+                        title={toBrowserDateTime(conflict.createdAt) ?? undefined}
+                      >
+                        {toRelativeTime(conflict.createdAt)}
                       </TableCell>
                       <TableCell>
                         <Button variant='outline' size='sm' onClick={() => handleResolve(conflict)}>

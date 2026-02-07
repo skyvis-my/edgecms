@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Loader2, WifiOff } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
@@ -56,7 +57,7 @@ export function SyncStatusIndicator() {
       case 'error':
         return `Error: ${error || 'Unknown error'}`
       default:
-        return lastSyncAt ? `Last synced: ${formatRelativeTime(lastSyncAt)}` : 'Ready to sync'
+        return lastSyncAt ? `Last synced: ${toRelativeTime(lastSyncAt)}` : 'Ready to sync'
     }
   }
 
@@ -101,6 +102,11 @@ export function SyncStatusIndicator() {
         <TooltipContent>
           <div className='space-y-1 text-sm'>
             <p className='font-medium'>{getStatusText()}</p>
+            {lastSyncAt && (
+              <p className='text-muted-foreground' title={toBrowserDateTime(lastSyncAt) ?? undefined}>
+                {toBrowserDateTime(lastSyncAt)}
+              </p>
+            )}
             {conflictCount > 0 && (
               <p className='text-red-400'>
                 {conflictCount} conflict{conflictCount > 1 ? 's' : ''} - click to resolve
@@ -116,24 +122,4 @@ export function SyncStatusIndicator() {
       </Tooltip>
     </TooltipProvider>
   )
-}
-
-/**
- * Format timestamp to relative time (e.g., "2 minutes ago")
- */
-function formatRelativeTime(timestamp: string): string {
-  const now = Date.now()
-  const then = new Date(timestamp).getTime()
-  const diffMs = now - then
-
-  const seconds = Math.floor(diffMs / 1000)
-  const minutes = Math.floor(seconds / 60)
-  const hours = Math.floor(minutes / 60)
-  const days = Math.floor(hours / 24)
-
-  if (days > 0) return `${days} day${days > 1 ? 's' : ''} ago`
-  if (hours > 0) return `${hours} hour${hours > 1 ? 's' : ''} ago`
-  if (minutes > 0) return `${minutes} minute${minutes > 1 ? 's' : ''} ago`
-  if (seconds > 5) return `${seconds} seconds ago`
-  return 'just now'
 }

@@ -59,9 +59,9 @@ afterEach(() => {
   cleanup()
 
   if (globalThis.document?.head) {
-    globalThis.document.head
-      .querySelectorAll('style')
-      .forEach((styleEl) => styleEl.parentElement?.removeChild(styleEl))
+    globalThis.document.head.querySelectorAll('style').forEach((styleEl) => {
+      styleEl.parentElement?.removeChild(styleEl)
+    })
   }
 
   if (globalThis.document?.documentElement) {

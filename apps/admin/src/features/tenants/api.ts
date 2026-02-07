@@ -27,6 +27,7 @@ export type Tenant = {
   name: string
   slug: string
   status: TenantStatus
+  localeCatalog: string[]
   createdAt: string
   updatedAt: string
   userCount?: number
@@ -39,10 +40,12 @@ export type TenantDetail = Tenant & {
 export type CreateTenantInput = {
   name: string
   slug: string
-  status?: TenantStatus
+  localeCatalog?: string[]
 }
 
-export type UpdateTenantInput = Partial<CreateTenantInput>
+export type UpdateTenantInput = Partial<CreateTenantInput> & {
+  status?: TenantStatus
+}
 
 export type AddTenantUserInput = {
   userId: string

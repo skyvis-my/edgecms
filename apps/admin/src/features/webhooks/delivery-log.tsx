@@ -5,7 +5,6 @@ import {
   getPaginationRowModel,
   useReactTable,
 } from '@tanstack/react-table'
-import { format } from 'date-fns'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 import { Badge } from '@/components/ui/badge'
@@ -20,6 +19,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { useWebhookDeliveries, type WebhookDelivery } from './api'
 
@@ -37,7 +37,9 @@ function ExpandableRow({ delivery }: { delivery: WebhookDelivery }) {
           {isExpanded ? <ChevronDown className='h-4 w-4' /> : <ChevronRight className='h-4 w-4' />}
         </TableCell>
         <TableCell className='text-nowrap'>
-          {format(new Date(delivery.createdAt), 'MMM d, yyyy HH:mm:ss')}
+          <span title={toBrowserDateTime(delivery.createdAt) ?? undefined}>
+            {toRelativeTime(delivery.createdAt)}
+          </span>
         </TableCell>
         <TableCell>
           <Badge variant='secondary'>{delivery.eventType}</Badge>

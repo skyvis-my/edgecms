@@ -1,4 +1,4 @@
-import { CreditCard, Shield, UserCheck, Users } from 'lucide-react'
+import { Eye, FileText, Shield, UserCheck } from 'lucide-react'
 import type { UserStatus } from './schema'
 
 export const callTypes = new Map<UserStatus, string>([
@@ -23,13 +23,13 @@ export const roles = [
     icon: UserCheck,
   },
   {
-    label: 'Manager',
-    value: 'manager',
-    icon: Users,
+    label: 'Editor',
+    value: 'editor',
+    icon: FileText,
   },
   {
-    label: 'Cashier',
-    value: 'cashier',
-    icon: CreditCard,
+    label: 'Viewer',
+    value: 'viewer',
+    icon: Eye,
   },
 ] as const

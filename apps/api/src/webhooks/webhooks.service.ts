@@ -1,4 +1,5 @@
 import type { Database } from '@/database/db'
+import { invalidateWebhookSubscriptionCache } from './queue-producer'
 import { type WebhookRow, webhooksRepository } from './webhooks.repository'
 
 /** Result types for service operations. */
@@ -162,6 +163,7 @@ export const webhooksService = {
       updatedAt: now,
     })
 
+    invalidateWebhookSubscriptionCache()
     return { success: true, data: row }
   },
 
@@ -214,6 +216,7 @@ export const webhooksService = {
       }
     }
 
+    invalidateWebhookSubscriptionCache()
     return { success: true, data: updated }
   },
 
@@ -226,6 +229,7 @@ export const webhooksService = {
         error: { code: 'NOT_FOUND', message: `Webhook '${id}' not found` },
       }
     }
+    invalidateWebhookSubscriptionCache()
     return { success: true, data: { id } }
   },
 

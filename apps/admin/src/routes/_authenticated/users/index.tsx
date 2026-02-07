@@ -2,6 +2,7 @@ import { createFileRoute } from '@tanstack/react-router'
 import z from 'zod'
 import { Users } from '@/features/users'
 import { roles } from '@/features/users/data/data'
+import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 const usersSearchSchema = z.object({
   page: z.number().optional().catch(1),
@@ -27,6 +28,9 @@ const usersSearchSchema = z.object({
 })
 
 export const Route = createFileRoute('/_authenticated/users/')({
+  beforeLoad: ({ location }) => {
+    requireActiveTenantSlug(location.href)
+  },
   validateSearch: usersSearchSchema,
   component: Users,
 })

@@ -10,8 +10,8 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command'
-import { type AiCommandResponse, useAiCommand } from '../api'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
+import { useAiCommand } from '../api'
 
 /**
  * Static command definition
@@ -38,7 +38,7 @@ export function CommandPalette() {
   const [search, setSearch] = useState('')
   const [aiResults, setAiResults] = useState<AICommandResult[]>([])
   const navigate = useNavigate()
-  const aiMutation = useAiCommand()
+  const { mutate: mutateAiCommand, isPending } = useAiCommand()
 
   // Static commands
   const staticCommands = useMemo<StaticCommand[]>(
@@ -53,7 +53,7 @@ export function CommandPalette() {
         id: 'go-entries',
         label: 'Go to Entries',
         keywords: ['go', 'navigate', 'entries'],
-        action: () => navigate({ to: '/entries' }),
+        action: () => navigate({ to: '/collections' }),
       },
       {
         id: 'go-webhooks',
@@ -68,10 +68,16 @@ export function CommandPalette() {
         action: () => navigate({ to: '/publishing' }),
       },
       {
+        id: 'go-media',
+        label: 'Go to Media',
+        keywords: ['go', 'navigate', 'media', 'gallery', 'assets'],
+        action: () => navigate({ to: '/media' }),
+      },
+      {
         id: 'create-collection',
         label: 'Create Collection',
         keywords: ['create', 'new', 'collection'],
-        action: () => navigate({ to: '/collections/new' }),
+        action: () => navigate({ to: '/collections/create' }),
       },
     ],
     [navigate]
@@ -93,12 +99,12 @@ export function CommandPalette() {
   useEffect(() => {
     // Only trigger AI when there's search input and no static matches
     if (!search || filteredStaticCommands.length > 0) {
-      setAiResults([])
+      setAiResults((prev) => (prev.length === 0 ? prev : []))
       return
     }
 
     const timer = setTimeout(() => {
-      aiMutation.mutate(
+      mutateAiCommand(
         { prompt: search, dryRun: true },
         {
           onSuccess: (data) => {
@@ -112,18 +118,18 @@ export function CommandPalette() {
                 },
               ])
             } else {
-              setAiResults([])
+              setAiResults((prev) => (prev.length === 0 ? prev : []))
             }
           },
           onError: () => {
-            setAiResults([])
+            setAiResults((prev) => (prev.length === 0 ? prev : []))
           },
         }
       )
     }, 500)
 
     return () => clearTimeout(timer)
-  }, [search, filteredStaticCommands.length, aiMutation])
+  }, [search, filteredStaticCommands.length, mutateAiCommand])
 
   // Execute command
   const executeCommand = useCallback((command: StaticCommand | AICommandResult) => {
@@ -173,7 +179,7 @@ export function CommandPalette() {
         onValueChange={setSearch}
       />
       <CommandList>
-        <CommandEmpty>{aiMutation.isPending ? 'Thinking...' : 'No results found.'}</CommandEmpty>
+        <CommandEmpty>{isPending ? 'Thinking...' : 'No results found.'}</CommandEmpty>
 
         {filteredStaticCommands.length > 0 && (
           <CommandGroup heading='Commands'>

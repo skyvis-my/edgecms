@@ -8,11 +8,14 @@ vi.mock('./assets.repository', () => ({
     findAll: vi.fn(),
     findById: vi.fn(),
     findVariant: vi.fn(),
+    updateFilename: vi.fn(),
+    deleteByIds: vi.fn(),
   },
 }))
 
 import { assetsRepository } from './assets.repository'
-import { assetsService } from './assets.service'
+
+const { assetsService } = await import(`./assets.service?bypass=${Date.now()}`)
 
 const mockRepo = assetsRepository as unknown as {
   createAsset: ReturnType<typeof vi.fn>
@@ -20,6 +23,8 @@ const mockRepo = assetsRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
   findVariant: ReturnType<typeof vi.fn>
+  updateFilename: ReturnType<typeof vi.fn>
+  deleteByIds: ReturnType<typeof vi.fn>
 }
 
 describe('assetsService', () => {
@@ -27,6 +32,7 @@ describe('assetsService', () => {
   const r2 = {
     put: vi.fn(),
     get: vi.fn(),
+    delete: vi.fn(),
   } as unknown as R2Bucket
 
   beforeEach(() => {
@@ -51,6 +57,36 @@ describe('assetsService', () => {
     expect(result?.id).toBe('a1')
   })
 
+  it('upload uses tenant-prefixed object keys for tenant-scoped uploads', async () => {
+    mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
+    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+
+    const result = await assetsService.upload(
+      db,
+      r2,
+      {
+        filename: 'hero banner.jpg',
+        mimeType: 'image/jpeg',
+        contentBase64: btoa('hello'),
+        variants: [{ variant: 'thumb', format: 'webp' }],
+      },
+      'tenant-acme'
+    )
+
+    expect(mockRepo.createAsset).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        originalKey: expect.stringContaining('tenants/tenant-acme/assets/'),
+      })
+    )
+    expect(r2.put).toHaveBeenCalledWith(
+      expect.stringContaining('tenants/tenant-acme/assets/'),
+      expect.any(Uint8Array),
+      expect.any(Object)
+    )
+    expect(result?.id).toBe('a1')
+  })
+
   it('getPublicVariant resolves variant and returns object', async () => {
     mockRepo.findVariant.mockResolvedValue({ objectKey: 'assets/a1/thumb.webp', variant: 'thumb' })
     ;(r2.get as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -60,5 +96,32 @@ describe('assetsService', () => {
 
     const result = await assetsService.getPublicVariant(db, r2, 'a1', 'thumb', 'webp')
     expect(result?.variant.variant).toBe('thumb')
+  })
+
+  it('updateFilename trims separators and updates an asset path', async () => {
+    mockRepo.updateFilename.mockResolvedValue({ id: 'a1', filename: 'marketing/hero.jpg' })
+
+    const result = await assetsService.updateFilename(db, 'a1', '/marketing//hero.jpg')
+
+    expect(mockRepo.updateFilename).toHaveBeenCalledWith(db, 'a1', 'marketing/hero.jpg')
+    expect(result?.filename).toBe('marketing/hero.jpg')
+  })
+
+  it('deleteMany removes R2 objects and deletes matching assets', async () => {
+    mockRepo.findById
+      .mockResolvedValueOnce({
+        id: 'a1',
+        originalKey: 'assets/original/a1.jpg',
+        variants: [{ objectKey: 'assets/variants/a1.webp' }],
+      })
+      .mockResolvedValueOnce(undefined)
+    mockRepo.deleteByIds.mockResolvedValue(['a1'])
+
+    const result = await assetsService.deleteMany(db, r2, ['a1', 'missing'])
+
+    expect(r2.delete).toHaveBeenCalledWith('assets/original/a1.jpg')
+    expect(r2.delete).toHaveBeenCalledWith('assets/variants/a1.webp')
+    expect(mockRepo.deleteByIds).toHaveBeenCalledWith(db, ['a1'])
+    expect(result).toEqual({ deletedIds: ['a1'] })
   })
 })

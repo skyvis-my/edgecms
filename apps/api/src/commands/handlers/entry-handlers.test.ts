@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it, vi, mock } from 'bun:test'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandContext } from '../engine'
 
-mock.module('@/entries/entries.service', () => ({
+vi.mock('@/entries/entries.service', () => ({
   entriesService: {
     create: vi.fn(),
     update: vi.fn(),
@@ -11,13 +11,6 @@ mock.module('@/entries/entries.service', () => ({
   },
 }))
 
-mock.module('@/entries/entries.repository', () => ({
-  entriesRepository: {
-    findById: vi.fn(),
-  },
-}))
-
-import { entriesRepository } from '@/entries/entries.repository'
 import { entriesService } from '@/entries/entries.service'
 
 // Dynamic import to bypass cache/mock from other tests
@@ -27,10 +20,14 @@ const {
   handleDeleteEntry,
   handleUpdateEntry,
   handleUpdateSingleton,
-} = await import('./entry-handlers.ts?bypass=' + Date.now())
+} = await import(`./entry-handlers.ts?bypass=${Date.now()}`)
 
-const mockService = (entriesService) as unknown as ReturnType<typeof mock>
-const mockRepo = (entriesRepository) as unknown as ReturnType<typeof mock>
+const mockService = entriesService as unknown as {
+  create: ReturnType<typeof vi.fn>
+  update: ReturnType<typeof vi.fn>
+  deleteById: ReturnType<typeof vi.fn>
+  findAll: ReturnType<typeof vi.fn>
+}
 
 describe('entry-handlers', () => {
   let ctx: CommandContext
@@ -95,26 +92,18 @@ describe('entry-handlers', () => {
     })
 
     it('performs optimistic version check', async () => {
-      mockRepo.findById.mockResolvedValue({
-        id: 'e1',
-        version: 3,
-      } as unknown)
+      mockService.update.mockResolvedValue({
+        success: false,
+        error: { code: 'VERSION_CONFLICT', message: 'stale version' },
+      })
 
-      const result = await handleUpdateEntry(
-        ctx,
-        { entryId: 'e1', data: {} },
-        2 // optimistic version = 2, but actual = 3
-      )
+      const result = await handleUpdateEntry(ctx, { entryId: 'e1', data: {} }, 2)
 
       expect(result.success).toBe(false)
       expect(result.error?.code).toBe('VERSION_CONFLICT')
     })
 
     it('passes version check when versions match', async () => {
-      mockRepo.findById.mockResolvedValue({
-        id: 'e1',
-        version: 2,
-      } as unknown)
       mockService.update.mockResolvedValue({
         success: true,
         data: { id: 'e1', version: 3 } as unknown,
@@ -123,10 +112,20 @@ describe('entry-handlers', () => {
       const result = await handleUpdateEntry(ctx, { entryId: 'e1', data: { title: 'Test' } }, 2)
 
       expect(result.success).toBe(true)
+      expect(mockService.update).toHaveBeenCalledWith(
+        ctx.db,
+        'e1',
+        { slug: undefined, status: undefined, data: { title: 'Test' } },
+        'user1',
+        2
+      )
     })
 
     it('returns NOT_FOUND during version check if entry missing', async () => {
-      mockRepo.findById.mockResolvedValue(undefined)
+      mockService.update.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Entry not found' },
+      })
 
       const result = await handleUpdateEntry(ctx, { entryId: 'missing', data: {} }, 1)
 

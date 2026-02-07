@@ -80,6 +80,16 @@ export interface SyncState {
   errorMessage?: string
 }
 
+export interface MediaQueueItem {
+  id?: number
+  type: 'upload' | 'move' | 'delete'
+  payload: Record<string, unknown>
+  status: 'pending' | 'syncing' | 'synced' | 'failed'
+  createdAt: string
+  syncedAt?: string
+  error?: string
+}
+
 /**
  * EdgeCMS IndexedDB database for offline-first data storage
  *
@@ -92,6 +102,7 @@ class EdgeCMSDatabase extends Dexie {
   relations!: Table<LocalRelation, string>
   commandQueue!: Table<CommandQueueItem, number>
   syncState!: Table<SyncState, string>
+  mediaQueue!: Table<MediaQueueItem, number>
 
   constructor() {
     super('edgecms')
@@ -103,6 +114,15 @@ class EdgeCMSDatabase extends Dexie {
       relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
       commandQueue: '++id, status, createdAt',
       syncState: 'id',
+    })
+
+    this.version(2).stores({
+      collections: 'id, slug',
+      entries: 'id, collectionId, slug, status, [collectionId+status]',
+      relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+      commandQueue: '++id, status, createdAt',
+      syncState: 'id',
+      mediaQueue: '++id, status, createdAt, type',
     })
   }
 }

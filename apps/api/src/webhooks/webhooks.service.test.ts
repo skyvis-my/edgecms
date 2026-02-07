@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import { webhooksRepository } from './webhooks.repository'
-const { webhooksService } = await import('./webhooks.service?bypass=' + Date.now())
+
+const { webhooksService } = await import(`./webhooks.service?bypass=${Date.now()}`)
 
 // Mock the repository
 vi.mock('./webhooks.repository', () => ({
@@ -17,8 +18,18 @@ vi.mock('./webhooks.repository', () => ({
 }))
 
 // Mock fetch for test delivery
-// biome-ignore lint/suspicious/noExplicitAny: Mock typing for test environment
-global.fetch = vi.fn() as any
+const mockWebhooksRepository = webhooksRepository as unknown as {
+  findAll: ReturnType<typeof vi.fn>
+  findById: ReturnType<typeof vi.fn>
+  create: ReturnType<typeof vi.fn>
+  update: ReturnType<typeof vi.fn>
+  deleteById: ReturnType<typeof vi.fn>
+  findDeliveries: ReturnType<typeof vi.fn>
+  createDelivery: ReturnType<typeof vi.fn>
+}
+
+const mockFetch = vi.fn()
+global.fetch = mockFetch as unknown as typeof fetch
 
 describe('webhooksService', () => {
   const mockDb = {} as Database
@@ -53,7 +64,7 @@ describe('webhooksService', () => {
         },
       ]
 
-      ;(webhooksRepository.findAll).mockResolvedValue(mockWebhooks)
+      mockWebhooksRepository.findAll.mockResolvedValue(mockWebhooks)
 
       const result = await webhooksService.findAll(mockDb)
 
@@ -61,7 +72,7 @@ describe('webhooksService', () => {
       if (result.success) {
         expect(result.data).toEqual(mockWebhooks)
       }
-      expect(webhooksRepository.findAll).toHaveBeenCalledWith(mockDb)
+      expect(mockWebhooksRepository.findAll).toHaveBeenCalledWith(mockDb)
     })
   })
 
@@ -81,7 +92,7 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.findById.mockResolvedValue(mockWebhook)
 
       const result = await webhooksService.findById(mockDb, '1')
 
@@ -92,7 +103,7 @@ describe('webhooksService', () => {
     })
 
     it('returns error when webhook not found', async () => {
-      ;(webhooksRepository.findById).mockResolvedValue(undefined)
+      mockWebhooksRepository.findById.mockResolvedValue(undefined)
 
       const result = await webhooksService.findById(mockDb, 'nonexistent')
 
@@ -120,7 +131,7 @@ describe('webhooksService', () => {
         updatedAt: expect.any(String),
       }
 
-      ;(webhooksRepository.create).mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.create.mockResolvedValue(mockWebhook)
 
       const result = await webhooksService.create(mockDb, {
         url: 'https://example.com/webhook',
@@ -205,7 +216,7 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.create).mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.create.mockResolvedValue(mockWebhook)
 
       const result = await webhooksService.create(mockDb, {
         url: 'https://example.com/webhook',
@@ -218,7 +229,7 @@ describe('webhooksService', () => {
         expect(result.data.secret.length).toBeGreaterThan(0)
       }
 
-      expect(webhooksRepository.create).toHaveBeenCalledWith(
+      expect(mockWebhooksRepository.create).toHaveBeenCalledWith(
         mockDb,
         expect.objectContaining({
           secret: expect.any(String),
@@ -241,7 +252,7 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.create).mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.create.mockResolvedValue(mockWebhook)
 
       const result = await webhooksService.create(mockDb, {
         url: 'https://example.com/webhook',
@@ -284,8 +295,8 @@ describe('webhooksService', () => {
         updatedAt: expect.any(String),
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(existingWebhook)
-      ;(webhooksRepository.update).mockResolvedValue(updatedWebhook)
+      mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
+      mockWebhooksRepository.update.mockResolvedValue(updatedWebhook)
 
       const result = await webhooksService.update(mockDb, '1', { enabled: false })
 
@@ -310,7 +321,7 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(existingWebhook)
+      mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
 
       const result = await webhooksService.update(mockDb, '1', { url: 'http://insecure.com' })
 
@@ -336,7 +347,7 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(existingWebhook)
+      mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
 
       const result = await webhooksService.update(mockDb, '1', { events: ['invalid.type'] })
 
@@ -348,7 +359,7 @@ describe('webhooksService', () => {
     })
 
     it('returns error when webhook not found', async () => {
-      ;(webhooksRepository.findById).mockResolvedValue(undefined)
+      mockWebhooksRepository.findById.mockResolvedValue(undefined)
 
       const result = await webhooksService.update(mockDb, 'nonexistent', { enabled: false })
 
@@ -372,8 +383,8 @@ describe('webhooksService', () => {
         createdAt: '2024-01-01T00:00:00Z',
         updatedAt: '2024-01-01T00:00:00Z',
       }
-      ;(webhooksRepository.findById).mockResolvedValue(existingWebhook)
-      ;(webhooksRepository.update).mockResolvedValue(undefined)
+      mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
+      mockWebhooksRepository.update.mockResolvedValue(undefined)
 
       const result = await webhooksService.update(mockDb, '1', {
         url: 'https://valid.example.com/hook',
@@ -389,7 +400,7 @@ describe('webhooksService', () => {
 
   describe('deleteById', () => {
     it('deletes webhook successfully', async () => {
-      ;(webhooksRepository.deleteById).mockResolvedValue(true)
+      mockWebhooksRepository.deleteById.mockResolvedValue(true)
 
       const result = await webhooksService.deleteById(mockDb, '1')
 
@@ -400,7 +411,7 @@ describe('webhooksService', () => {
     })
 
     it('returns error when webhook not found', async () => {
-      ;(webhooksRepository.deleteById).mockResolvedValue(false)
+      mockWebhooksRepository.deleteById.mockResolvedValue(false)
 
       const result = await webhooksService.deleteById(mockDb, 'nonexistent')
 
@@ -427,8 +438,8 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(mockWebhook)
-      ;(webhooksRepository.createDelivery).mockResolvedValue({
+      mockWebhooksRepository.findById.mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.createDelivery.mockResolvedValue({
         id: 'delivery-1',
         webhookId: '1',
         eventId: 'test-uuid-123',
@@ -443,7 +454,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      ;(global.fetch).mockResolvedValue({
+      mockFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: () => Promise.resolve('OK'),
@@ -458,7 +469,7 @@ describe('webhooksService', () => {
         expect(result.data.success).toBe(true)
       }
 
-      expect(global.fetch).toHaveBeenCalledWith(
+      expect(mockFetch).toHaveBeenCalledWith(
         'https://example.com/webhook',
         expect.objectContaining({
           method: 'POST',
@@ -470,7 +481,7 @@ describe('webhooksService', () => {
         })
       )
 
-      expect(webhooksRepository.createDelivery).toHaveBeenCalled()
+      expect(mockWebhooksRepository.createDelivery).toHaveBeenCalled()
     })
 
     it('includes custom headers in test delivery', async () => {
@@ -488,8 +499,8 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(mockWebhook)
-      ;(webhooksRepository.createDelivery).mockResolvedValue({
+      mockWebhooksRepository.findById.mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.createDelivery.mockResolvedValue({
         id: 'delivery-1',
         webhookId: '1',
         eventId: 'test-uuid-123',
@@ -504,7 +515,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      ;(global.fetch).mockResolvedValue({
+      mockFetch.mockResolvedValue({
         ok: true,
         status: 200,
         text: () => Promise.resolve('OK'),
@@ -512,7 +523,7 @@ describe('webhooksService', () => {
 
       await webhooksService.testDelivery(mockDb, '1')
 
-      expect(global.fetch).toHaveBeenCalledWith(
+      expect(mockFetch).toHaveBeenCalledWith(
         'https://example.com/webhook',
         expect.objectContaining({
           headers: expect.objectContaining({
@@ -537,8 +548,8 @@ describe('webhooksService', () => {
         updatedAt: '2024-01-01T00:00:00Z',
       }
 
-      ;(webhooksRepository.findById).mockResolvedValue(mockWebhook)
-      ;(webhooksRepository.createDelivery).mockResolvedValue({
+      mockWebhooksRepository.findById.mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.createDelivery.mockResolvedValue({
         id: 'delivery-1',
         webhookId: '1',
         eventId: 'test-uuid-123',
@@ -553,7 +564,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      ;(global.fetch).mockRejectedValue(new Error('Network error'))
+      mockFetch.mockRejectedValue(new Error('Network error'))
 
       const result = await webhooksService.testDelivery(mockDb, '1')
 
@@ -563,7 +574,7 @@ describe('webhooksService', () => {
         expect(result.error.message).toContain('Network error')
       }
 
-      expect(webhooksRepository.createDelivery).toHaveBeenCalledWith(
+      expect(mockWebhooksRepository.createDelivery).toHaveBeenCalledWith(
         mockDb,
         expect.objectContaining({
           status: 'failed',
@@ -573,7 +584,7 @@ describe('webhooksService', () => {
     })
 
     it('returns error when webhook not found', async () => {
-      ;(webhooksRepository.findById).mockResolvedValue(undefined)
+      mockWebhooksRepository.findById.mockResolvedValue(undefined)
 
       const result = await webhooksService.testDelivery(mockDb, 'nonexistent')
 
@@ -617,8 +628,8 @@ describe('webhooksService', () => {
         },
       ]
 
-      ;(webhooksRepository.findById).mockResolvedValue(mockWebhook)
-      ;(webhooksRepository.findDeliveries).mockResolvedValue(mockDeliveries)
+      mockWebhooksRepository.findById.mockResolvedValue(mockWebhook)
+      mockWebhooksRepository.findDeliveries.mockResolvedValue(mockDeliveries)
 
       const result = await webhooksService.getDeliveries(mockDb, '1')
 
@@ -630,7 +641,7 @@ describe('webhooksService', () => {
     })
 
     it('returns error when webhook not found', async () => {
-      ;(webhooksRepository.findById).mockResolvedValue(undefined)
+      mockWebhooksRepository.findById.mockResolvedValue(undefined)
 
       const result = await webhooksService.getDeliveries(mockDb, 'nonexistent')
 

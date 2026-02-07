@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
@@ -92,8 +92,14 @@ describe('tenants api hooks', () => {
     expect(edenDelete).toHaveBeenCalledWith('/admin/tenants/acme')
 
     const addUserHook = renderHook(() => useAddTenantUser(), { wrapper })
-    await addUserHook.result.current.mutateAsync({ slug: 'acme', input: { userId: 'u1', role: 'editor' } })
-    expect(edenPost).toHaveBeenCalledWith('/admin/tenants/acme/users', { userId: 'u1', role: 'editor' })
+    await addUserHook.result.current.mutateAsync({
+      slug: 'acme',
+      input: { userId: 'u1', role: 'editor' },
+    })
+    expect(edenPost).toHaveBeenCalledWith('/admin/tenants/acme/users', {
+      userId: 'u1',
+      role: 'editor',
+    })
 
     const removeUserHook = renderHook(() => useRemoveTenantUser(), { wrapper })
     await removeUserHook.result.current.mutateAsync({ slug: 'acme', userId: 'u1' })

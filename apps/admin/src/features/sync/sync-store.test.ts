@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 // Mock the local-db module so Dexie is never actually instantiated
 vi.mock('./local-db', () => ({
@@ -18,7 +18,7 @@ vi.mock('./local-db', () => ({
   },
 }))
 
-const { useSyncStore } = await import('./sync-store?bypass=' + Date.now())
+const { useSyncStore } = await import(`./sync-store?bypass=${Date.now()}`)
 
 describe('SyncStore', () => {
   beforeEach(() => {
@@ -118,7 +118,7 @@ describe('SyncStore', () => {
       const pendingCountMock = vi.fn().mockResolvedValue(3)
       const conflictCountMock = vi.fn().mockResolvedValue(2)
 
-      ;(db.commandQueue.where).mockImplementation((field: string) => {
+      db.commandQueue.where.mockImplementation((field: string) => {
         return {
           equals: (value: string) => {
             if (field === 'status' && value === 'pending') {
@@ -141,7 +141,7 @@ describe('SyncStore', () => {
     it('handles errors gracefully without throwing', async () => {
       const { db } = await import('./local-db')
 
-      ;(db.commandQueue.where).mockImplementation(() => {
+      db.commandQueue.where.mockImplementation(() => {
         throw new Error('DB error')
       })
 

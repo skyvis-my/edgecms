@@ -26,30 +26,35 @@ import { createAuth } from './auth'
  *   })
  * ```
  */
-export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
+export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
   .mount('/api/auth', (request) => {
     const typedEnv = env as unknown as Env
+    const baseURL = new URL(request.url).origin
     const auth = createAuth(typedEnv.DB, {
       secret: typedEnv.BETTER_AUTH_SECRET,
+      baseURL,
     })
     // better-auth handler expects the full URL path starting from basePath.
     // When Elysia mounts at /api/auth, it strips that prefix from the request,
     // so we need to reconstruct the full URL for better-auth.
     const url = new URL(request.url)
-    const fullUrl = new URL(`/api/auth${url.pathname}${url.search}`, url.origin)
+    const pathname = url.pathname.startsWith('/api/auth') ? url.pathname : `/api/auth${url.pathname}`
+    const fullUrl = new URL(`${pathname}${url.search}`, url.origin)
     const fullRequest = new Request(fullUrl.toString(), request)
     return auth.handler(fullRequest)
   })
   .macro({
     auth: {
-      async resolve({ status, request: { headers } }) {
+      async resolve({ status, request }) {
         const typedEnv = env as unknown as Env
+        const baseURL = new URL(request.url).origin
         const auth = createAuth(typedEnv.DB, {
           secret: typedEnv.BETTER_AUTH_SECRET,
+          baseURL,
         })
 
         const result = await auth.api.getSession({
-          headers,
+          headers: request.headers,
         })
 
         if (!result) return status(401)

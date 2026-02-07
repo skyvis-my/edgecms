@@ -1,5 +1,4 @@
-import { generateText } from 'ai'
-import type { z } from 'zod'
+import { generateText, tool } from 'ai'
 import type { Database } from '@/database/db'
 import type { Env } from '@/main'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
@@ -69,13 +68,13 @@ export async function generateCommands(
   })
 
   // Step 3: Convert ArkType tool schemas to Zod
-  const tools: Record<string, { description: string; parameters: z.ZodTypeAny }> = {}
+  const tools: Record<string, ReturnType<typeof tool<unknown, never>>> = {}
   for (const [commandType, toolDef] of Object.entries(AI_TOOLS)) {
     const zodSchema = arktypeToZod(toolDef.parameters)
-    tools[commandType] = {
+    tools[commandType] = tool({
       description: toolDef.description,
-      parameters: zodSchema,
-    }
+      inputSchema: zodSchema,
+    })
   }
 
   // Step 4: Select model tier based on inferred request complexity.
@@ -87,7 +86,6 @@ export async function generateCommands(
     system: systemPrompt,
     prompt,
     tools,
-    maxToolRoundtrips: 5, // Allow multi-step tool calling for complex requests
   })
 
   // Step 6: Parse AI tool calls into command envelopes

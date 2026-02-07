@@ -14,13 +14,11 @@ mock.module('@/database/db', () => ({
 }))
 
 const mockFindBySlug = vi.fn()
-const mockGetResources = vi.fn()
 const mockFindTenantUser = vi.fn()
 
 mock.module('./tenants.repository', () => ({
   tenantsRepository: {
     findBySlug: mockFindBySlug,
-    getResources: mockGetResources,
     findTenantUser: mockFindTenantUser,
   },
 }))
@@ -59,17 +57,7 @@ describe('Tenant Middleware', () => {
       updatedAt: '2026-02-07T00:00:00Z',
     }
 
-    const mockResources = {
-      tenantId: 'tenant-123',
-      d1DatabaseId: 'd1-123',
-      kvNamespaceId: 'kv-456',
-      r2BucketName: 'r2-789',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
-
     mockFindBySlug.mockResolvedValue(mockTenant)
-    mockGetResources.mockResolvedValue(mockResources)
 
     const app = new Elysia()
       .use(tenantMiddleware)
@@ -94,9 +82,7 @@ describe('Tenant Middleware', () => {
           status: 'active',
         },
         resources: {
-          d1DatabaseId: 'd1-123',
-          kvNamespaceId: 'kv-456',
-          r2BucketName: 'r2-789',
+          mode: 'shared',
         },
       },
     })
@@ -148,7 +134,7 @@ describe('Tenant Middleware', () => {
     expect(response.status).toBe(403)
   })
 
-  it('should handle tenant with missing resources', async () => {
+  it('should attach shared resource mode for all tenants', async () => {
     const mockTenant = {
       id: 'tenant-789',
       slug: 'newcorp',
@@ -159,7 +145,6 @@ describe('Tenant Middleware', () => {
     }
 
     mockFindBySlug.mockResolvedValue(mockTenant)
-    mockGetResources.mockResolvedValue(undefined)
 
     const app = new Elysia()
       .use(tenantMiddleware)
@@ -175,11 +160,7 @@ describe('Tenant Middleware', () => {
 
     expect(response.status).toBe(200)
     const data = (await response.json()) as { tenant?: TenantContext }
-    expect(data.tenant?.resources).toEqual({
-      d1DatabaseId: undefined,
-      kvNamespaceId: undefined,
-      r2BucketName: undefined,
-    })
+    expect(data.tenant?.resources).toEqual({ mode: 'shared' })
   })
 
   it('should not call tenant lookup for routes without tenantSlug param', async () => {
@@ -208,26 +189,14 @@ describe('Tenant Middleware', () => {
       updatedAt: '2026-02-07T00:00:00Z',
     }
 
-    const mockResources = {
-      tenantId: 'tenant-999',
-      d1DatabaseId: 'd1-test',
-      kvNamespaceId: 'kv-test',
-      r2BucketName: 'r2-test',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
-
     mockFindBySlug.mockResolvedValue(mockTenant)
-    mockGetResources.mockResolvedValue(mockResources)
 
     const app = new Elysia()
       .use(tenantMiddleware)
       .get('/test/:tenantSlug/data', ({ tenant }: { tenant?: TenantContext }) => ({
         tenantId: tenant?.tenant.id,
         tenantName: tenant?.tenant.name,
-        hasD1: !!tenant?.resources.d1DatabaseId,
-        hasKV: !!tenant?.resources.kvNamespaceId,
-        hasR2: !!tenant?.resources.r2BucketName,
+        resourceMode: tenant?.resources.mode,
       }))
 
     const response = await app.handle(
@@ -241,9 +210,7 @@ describe('Tenant Middleware', () => {
     expect(data).toEqual({
       tenantId: 'tenant-999',
       tenantName: 'Test Corp',
-      hasD1: true,
-      hasKV: true,
-      hasR2: true,
+      resourceMode: 'shared',
     })
   })
 
@@ -262,17 +229,7 @@ describe('Tenant Middleware', () => {
         updatedAt: '2026-02-07T00:00:00Z',
       }
 
-      const mockResources = {
-        tenantId: 'tenant-123',
-        d1DatabaseId: 'd1-123',
-        kvNamespaceId: 'kv-456',
-        r2BucketName: 'r2-789',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
       mockFindBySlug.mockResolvedValue(mockTenant)
-      mockGetResources.mockResolvedValue(mockResources)
       mockGetSession.mockResolvedValue({
         user: { id: 'user-1', email: 'user@example.com' },
         session: { id: 'session-1' },
@@ -311,7 +268,6 @@ describe('Tenant Middleware', () => {
       }
 
       mockFindBySlug.mockResolvedValue(mockTenant)
-      mockGetResources.mockResolvedValue(undefined)
       mockGetSession.mockResolvedValue({
         user: { id: 'user-2', email: 'outsider@example.com' },
         session: { id: 'session-2' },
@@ -345,7 +301,6 @@ describe('Tenant Middleware', () => {
       }
 
       mockFindBySlug.mockResolvedValue(mockTenant)
-      mockGetResources.mockResolvedValue(undefined)
       mockGetSession.mockResolvedValue(undefined)
 
       const app = new Elysia()

@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { CheckIcon, ChevronsUpDown } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
 import { Trash2, UserPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
@@ -17,8 +18,17 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from '@/components/ui/command'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -41,6 +51,7 @@ import {
   useRemoveTenantUser,
   useUpdateTenant,
 } from '../api'
+import { cn } from '@/lib/utils'
 
 /**
  * Generate a URL-safe slug from a string
@@ -61,6 +72,7 @@ const tenantFormSchema = z.object({
     .min(1, 'Slug is required')
     .regex(/^[a-z0-9-]+$/, 'Slug must contain only lowercase letters, numbers, and hyphens'),
   status: z.enum(['active', 'suspended']),
+  localeCatalog: z.array(z.string().min(1, 'Locale code cannot be empty')).min(1),
 })
 
 export type TenantFormValues = z.infer<typeof tenantFormSchema>
@@ -77,6 +89,21 @@ type TenantFormProps = {
   mode: 'create' | 'edit'
 }
 
+const localeOptions = [
+  { value: 'en', label: 'English (en)' },
+  { value: 'en-US', label: 'English (United States) (en-US)' },
+  { value: 'en-GB', label: 'English (United Kingdom) (en-GB)' },
+  { value: 'fr', label: 'French (fr)' },
+  { value: 'de', label: 'German (de)' },
+  { value: 'es', label: 'Spanish (es)' },
+  { value: 'it', label: 'Italian (it)' },
+  { value: 'pt', label: 'Portuguese (pt)' },
+  { value: 'ja', label: 'Japanese (ja)' },
+  { value: 'ko', label: 'Korean (ko)' },
+  { value: 'zh-CN', label: 'Chinese Simplified (zh-CN)' },
+  { value: 'zh-TW', label: 'Chinese Traditional (zh-TW)' },
+] as const
+
 export function TenantForm({ tenant, mode }: TenantFormProps) {
   const navigate = useNavigate()
   const createMutation = useCreateTenant()
@@ -86,6 +113,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
 
   const [showAddUser, setShowAddUser] = useState(false)
   const [userToRemove, setUserToRemove] = useState<string | null>(null)
+  const [localeMenuOpen, setLocaleMenuOpen] = useState(false)
 
   const form = useForm<TenantFormValues>({
     resolver: zodResolver(tenantFormSchema),
@@ -94,11 +122,13 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           name: tenant.name,
           slug: tenant.slug,
           status: tenant.status,
+          localeCatalog: tenant.localeCatalog?.length ? tenant.localeCatalog : ['en'],
         }
       : {
           name: '',
           slug: '',
           status: 'active',
+          localeCatalog: ['en'],
         },
   })
 
@@ -124,10 +154,22 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
   const onSubmit = async (data: TenantFormValues) => {
     try {
       if (mode === 'create') {
-        await createMutation.mutateAsync(data)
+        await createMutation.mutateAsync({
+          name: data.name,
+          slug: data.slug,
+          localeCatalog: data.localeCatalog,
+        })
         toast.success('Tenant created successfully')
       } else if (tenant) {
-        await updateMutation.mutateAsync({ slug: tenant.slug, input: data })
+        await updateMutation.mutateAsync({
+          slug: tenant.slug,
+          input: {
+            name: data.name,
+            slug: data.slug,
+            status: data.status,
+            localeCatalog: data.localeCatalog,
+          },
+        })
         toast.success('Tenant updated successfully')
       }
       navigate({ to: '/admin/tenants' })
@@ -176,7 +218,9 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         <Card>
           <CardHeader>
             <CardTitle>Basic Information</CardTitle>
-            <CardDescription>Define the tenant name, slug, and status</CardDescription>
+            <CardDescription>
+              Define the tenant name, slug, status, and available locale options
+            </CardDescription>
           </CardHeader>
           <CardContent className='space-y-4'>
             <div className='grid grid-cols-1 md:grid-cols-2 gap-4'>
@@ -222,6 +266,73 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                 </SelectContent>
               </Select>
               {errors.status && <p className='text-sm text-red-600'>{errors.status.message}</p>}
+            </div>
+
+            <div className='space-y-2'>
+              <Label htmlFor='localeCatalog'>Locale Catalog</Label>
+              <Popover open={localeMenuOpen} onOpenChange={setLocaleMenuOpen}>
+                <PopoverTrigger asChild>
+                  <Button
+                    id='localeCatalog'
+                    type='button'
+                    variant='outline'
+                    role='combobox'
+                    aria-expanded={localeMenuOpen}
+                    className='w-full justify-between'
+                    disabled={isSubmitting}
+                  >
+                    {watch('localeCatalog').length > 0
+                      ? watch('localeCatalog').join(', ')
+                      : 'Select locales...'}
+                    <ChevronsUpDown className='ml-2 size-4 shrink-0 opacity-50' />
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent className='w-[var(--radix-popover-trigger-width)] p-0' align='start'>
+                  <Command>
+                    <CommandInput placeholder='Filter locales...' />
+                    <CommandList>
+                      <CommandEmpty>No locale found.</CommandEmpty>
+                      <CommandGroup>
+                        {localeOptions.map((option) => {
+                          const selectedLocales = watch('localeCatalog')
+                          const isSelected = selectedLocales.includes(option.value)
+
+                          return (
+                            <CommandItem
+                              key={option.value}
+                              value={option.label}
+                              onSelect={() => {
+                                const nextValues = isSelected
+                                  ? selectedLocales.filter((locale) => locale !== option.value)
+                                  : [...selectedLocales, option.value]
+
+                                setValue('localeCatalog', nextValues.length > 0 ? nextValues : ['en'], {
+                                  shouldValidate: true,
+                                  shouldDirty: true,
+                                })
+                              }}
+                            >
+                              <CheckIcon
+                                className={cn(
+                                  'mr-2 size-4',
+                                  isSelected ? 'opacity-100' : 'opacity-0'
+                                )}
+                              />
+                              {option.label}
+                            </CommandItem>
+                          )
+                        })}
+                      </CommandGroup>
+                    </CommandList>
+                  </Command>
+                </PopoverContent>
+              </Popover>
+              <p className='text-xs text-muted-foreground'>
+                Select one or more locales. Use the filter input to quickly find locale codes.
+              </p>
+              {errors.localeCatalog && (
+                <p className='text-sm text-red-600'>{errors.localeCatalog.message}</p>
+              )}
             </div>
           </CardContent>
         </Card>

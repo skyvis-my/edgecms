@@ -30,6 +30,7 @@ export const tenant = type({
   slug,
   name: 'string',
   status: tenantStatus,
+  localeCatalog: 'string[]',
   createdAt: timestamp,
   updatedAt: timestamp,
 })
@@ -42,6 +43,7 @@ export type Tenant = typeof tenant.infer
 export const createTenantInput = type({
   name: 'string',
   slug,
+  'localeCatalog?': 'string[]',
 })
 
 export type CreateTenantInput = typeof createTenantInput.infer
@@ -53,6 +55,7 @@ export const updateTenantInput = type({
   'name?': 'string',
   'slug?': slug,
   'status?': tenantStatus,
+  'localeCatalog?': 'string[]',
 })
 
 export type UpdateTenantInput = typeof updateTenantInput.infer

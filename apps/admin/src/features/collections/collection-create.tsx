@@ -9,7 +9,13 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { CollectionForm } from './components/collection-form'
 
-export function CollectionCreate() {
+type CollectionCreateProps = {
+  kind: 'collection' | 'singleton'
+}
+
+export function CollectionCreate({ kind }: CollectionCreateProps) {
+  const isSingleton = kind === 'singleton'
+
   return (
     <>
       <Header fixed>
@@ -30,12 +36,18 @@ export function CollectionCreate() {
             </Link>
           </Button>
           <div>
-            <h2 className='text-2xl font-bold tracking-tight'>Create Collection</h2>
-            <p className='text-muted-foreground'>Define a new content type for your CMS</p>
+            <h2 className='text-2xl font-bold tracking-tight'>
+              {isSingleton ? 'Create Singleton' : 'Create Collection'}
+            </h2>
+            <p className='text-muted-foreground'>
+              {isSingleton
+                ? 'Define a single-entry content type for your CMS'
+                : 'Define a new content type for your CMS'}
+            </p>
           </div>
         </div>
 
-        <CollectionForm mode='create' />
+        <CollectionForm mode='create' createSingleton={isSingleton} />
       </Main>
     </>
   )

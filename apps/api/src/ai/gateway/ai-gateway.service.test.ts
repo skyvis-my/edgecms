@@ -198,7 +198,7 @@ describe('logAIRequest', () => {
 
     logAIRequest(metadata)
 
-    expect(consoleSpy).toHaveBeenCalledOnce()
+    expect(consoleSpy).toHaveBeenCalledTimes(1)
     expect(consoleSpy).toHaveBeenCalledWith(
       JSON.stringify({
         type: 'ai_request',
@@ -218,7 +218,7 @@ describe('logAIRequest', () => {
 
     logAIRequest(metadata)
 
-    expect(consoleSpy).toHaveBeenCalledOnce()
+    expect(consoleSpy).toHaveBeenCalledTimes(1)
     expect(consoleSpy).toHaveBeenCalledWith(
       JSON.stringify({
         type: 'ai_request',
@@ -239,7 +239,7 @@ describe('logAIRequest', () => {
 
     logAIRequest(metadata)
 
-    expect(consoleSpy).toHaveBeenCalledOnce()
+    expect(consoleSpy).toHaveBeenCalledTimes(1)
     const loggedData = JSON.parse(consoleSpy.mock.calls[0]?.[0] ?? '{}')
     expect(loggedData.tenantId).toBe('tenant-123')
   })

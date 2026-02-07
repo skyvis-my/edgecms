@@ -38,6 +38,13 @@ interface PushResponse {
   results: PushResult[]
 }
 
+type CompactQueueCommand = {
+  command: CommandEnvelope
+  queueItemIds: number[]
+}
+
+const PUSH_BATCH_SIZE = 100
+
 /**
  * Summary returned after push operation
  */
@@ -63,6 +70,135 @@ export interface SyncSummary {
   pull: PullSummary
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizePushError(error: unknown): string | undefined {
+  if (typeof error === 'string') {
+    return error
+  }
+  if (isRecord(error)) {
+    const message = typeof error.message === 'string' ? error.message : undefined
+    return message
+  }
+  return undefined
+}
+
+function canMergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): boolean {
+  if (previous.type !== 'updateEntry' || next.type !== 'updateEntry') return false
+  if (previous.optimisticVersion !== undefined || next.optimisticVersion !== undefined) return false
+  if (previous.dryRun || next.dryRun) return false
+  if (previous.transactionId || next.transactionId) return false
+  if (!isRecord(previous.payload) || !isRecord(next.payload)) return false
+  return (
+    typeof previous.payload.entryId === 'string' &&
+    typeof next.payload.entryId === 'string' &&
+    previous.payload.entryId === next.payload.entryId
+  )
+}
+
+function mergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): CommandEnvelope {
+  const mergedPayload: Record<string, unknown> = {
+    ...(previous.payload as Record<string, unknown>),
+  }
+  const nextPayload = next.payload as Record<string, unknown>
+
+  for (const [key, value] of Object.entries(nextPayload)) {
+    if (key === 'data') {
+      if (isRecord(value)) {
+        const current = isRecord(mergedPayload.data) ? mergedPayload.data : {}
+        mergedPayload.data = { ...current, ...value }
+      }
+      continue
+    }
+
+    if (value !== undefined) {
+      mergedPayload[key] = value
+    }
+  }
+
+  return {
+    ...previous,
+    payload: mergedPayload,
+    timestamp: next.timestamp,
+  }
+}
+
+function compactQueuedCommands(
+  pendingItems: Array<{ id?: number; envelope: Record<string, unknown> }>
+): CompactQueueCommand[] {
+  const compacted: CompactQueueCommand[] = []
+
+  for (const item of pendingItems) {
+    if (item.id === undefined) continue
+    const command = item.envelope as CommandEnvelope
+    const last = compacted[compacted.length - 1]
+
+    if (last && canMergeUpdateCommands(last.command, command)) {
+      last.command = mergeUpdateCommands(last.command, command)
+      last.queueItemIds.push(item.id)
+      continue
+    }
+
+    compacted.push({
+      command,
+      queueItemIds: [item.id],
+    })
+  }
+
+  return compacted
+}
+
+async function markQueueItems(
+  queueItemIds: number[],
+  updates: {
+    status: 'synced' | 'conflicted'
+    syncedAt?: string
+    error?: string
+    serverState?: Record<string, unknown>
+  }
+): Promise<void> {
+  for (const queueItemId of queueItemIds) {
+    await db.commandQueue.update(queueItemId, updates)
+  }
+}
+
+type DexiePutTable = {
+  bulkPut?: (items: Record<string, unknown>[]) => Promise<unknown>
+  put: (item: Record<string, unknown>) => Promise<unknown>
+}
+
+type DexieDeleteTable = {
+  bulkDelete?: (keys: string[]) => Promise<unknown>
+  delete: (key: string) => Promise<unknown>
+}
+
+async function bulkPutOrFallback(
+  table: DexiePutTable,
+  records: Record<string, unknown>[]
+): Promise<void> {
+  if (records.length === 0) return
+  if (typeof table.bulkPut === 'function') {
+    await table.bulkPut(records)
+    return
+  }
+  for (const record of records) {
+    await table.put(record)
+  }
+}
+
+async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Promise<void> {
+  if (keys.length === 0) return
+  if (typeof table.bulkDelete === 'function') {
+    await table.bulkDelete(keys)
+    return
+  }
+  for (const key of keys) {
+    await table.delete(key)
+  }
+}
+
 /**
  * Push pending commands from the local queue to the server.
  *
@@ -80,76 +216,86 @@ export async function pushPendingCommands(): Promise<PushSummary> {
 
   // Get all pending commands
   const pendingItems = await db.commandQueue.where('status').equals('pending').toArray()
+  const orderedPendingItems = [...pendingItems].sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
 
-  if (pendingItems.length === 0) {
+  if (orderedPendingItems.length === 0) {
     return summary
   }
 
   // Mark as syncing
   await db.transaction('rw', db.commandQueue, async () => {
-    for (const item of pendingItems) {
+    for (const item of orderedPendingItems) {
       if (item.id !== undefined) {
         await db.commandQueue.update(item.id, { status: 'syncing' })
       }
     }
   })
 
-  // Extract envelopes for the push request
-  const commands = pendingItems.map((item) => item.envelope as CommandEnvelope)
+  // Compact consecutive updateEntry commands for the same entry into a single payload.
+  const compactCommands = compactQueuedCommands(orderedPendingItems)
+  const processedItemIds = new Set<number>()
 
   try {
-    // Push to server
-    const response = await edenPost<PushResponse>('/admin/sync/push', {
-      commands,
-    })
+    for (let offset = 0; offset < compactCommands.length; offset += PUSH_BATCH_SIZE) {
+      const batch = compactCommands.slice(offset, offset + PUSH_BATCH_SIZE)
+      const response = await edenPost<PushResponse>('/admin/sync/push', {
+        commands: batch.map((item) => item.command),
+      })
 
-    const results = response.results
+      // Process each batch result
+      await db.transaction('rw', db.commandQueue, async () => {
+        for (let i = 0; i < batch.length; i++) {
+          const compactItem = batch[i]
+          const result = response.results[i]
+          if (!compactItem) continue
 
-    // Process each result
-    await db.transaction('rw', db.commandQueue, async () => {
-      for (let i = 0; i < results.length; i++) {
-        const result = results[i]
-        const item = pendingItems[i]
-        if (!item.id) continue
+          for (const queueItemId of compactItem.queueItemIds) {
+            processedItemIds.add(queueItemId)
+          }
 
-        if (result.status === 'success') {
-          // Mark as synced
-          await db.commandQueue.update(item.id, {
-            status: 'synced',
-            syncedAt: new Date().toISOString(),
-            error: undefined,
-          })
-          summary.synced++
-        } else if (result.status === 'conflict') {
-          // Mark as conflicted and store server state
-          await db.commandQueue.update(item.id, {
+          if (!result) {
+            await markQueueItems(compactItem.queueItemIds, {
+              status: 'conflicted',
+              error: 'Missing sync result from server',
+            })
+            summary.failed += compactItem.queueItemIds.length
+            continue
+          }
+
+          if (result.status === 'success') {
+            await markQueueItems(compactItem.queueItemIds, {
+              status: 'synced',
+              syncedAt: new Date().toISOString(),
+              error: undefined,
+              serverState: undefined,
+            })
+            summary.synced += compactItem.queueItemIds.length
+            continue
+          }
+
+          if (result.status === 'conflict') {
+            await markQueueItems(compactItem.queueItemIds, {
+              status: 'conflicted',
+              serverState: result.serverState,
+              error: normalizePushError(result.error),
+            })
+            summary.conflicted += compactItem.queueItemIds.length
+            continue
+          }
+
+          await markQueueItems(compactItem.queueItemIds, {
             status: 'conflicted',
-            serverState: result.serverState,
-            error:
-              typeof result.error === 'string'
-                ? result.error
-                : (result.error?.message ?? 'Version conflict'),
+            error: normalizePushError(result.error) ?? 'Command execution failed',
           })
-          summary.conflicted++
-        } else if (result.status === 'failed') {
-          // For now, mark as conflicted to allow manual resolution
-          // TODO: Implement retry logic with backoff
-          await db.commandQueue.update(item.id, {
-            status: 'conflicted',
-            error:
-              typeof result.error === 'string'
-                ? result.error
-                : (result.error?.message ?? 'Command execution failed'),
-          })
-          summary.failed++
+          summary.failed += compactItem.queueItemIds.length
         }
-      }
-    })
+      })
+    }
   } catch (error) {
-    // Network error or server error — revert all to pending
+    // Network/server failure: only revert commands that were not processed yet.
     await db.transaction('rw', db.commandQueue, async () => {
-      for (const item of pendingItems) {
-        if (item.id !== undefined) {
+      for (const item of orderedPendingItems) {
+        if (item.id !== undefined && !processedItemIds.has(item.id)) {
           await db.commandQueue.update(item.id, { status: 'pending' })
         }
       }
@@ -182,7 +328,9 @@ export async function pullChanges(): Promise<PullSummary> {
 
   while (hasMore) {
     // Pull changes from server
-    const response = await edenGet<PullResponse>(`/admin/sync/pull?cursor=${currentCursor}&limit=100`)
+    const response = await edenGet<PullResponse>(
+      `/admin/sync/pull?cursor=${currentCursor}&limit=100`
+    )
 
     const { changes, cursor: newCursor, hasMore: serverHasMore } = response
 
@@ -191,27 +339,56 @@ export async function pullChanges(): Promise<PullSummary> {
       'rw',
       [db.collections, db.entries, db.relations, db.syncState],
       async () => {
+        const entriesToPut: Record<string, unknown>[] = []
+        const collectionsToPut: Record<string, unknown>[] = []
+        const relationsToPut: Record<string, unknown>[] = []
+        const entryIdsToDelete: string[] = []
+        const collectionIdsToDelete: string[] = []
+        const relationIdsToDelete: string[] = []
+
         for (const change of changes) {
           if (change.entityType === 'entry') {
             if (change.changeType === 'create' || change.changeType === 'update') {
-              await db.entries.put(change.payload as never)
+              if (isRecord(change.payload)) {
+                entriesToPut.push(change.payload)
+              }
             } else if (change.changeType === 'delete') {
-              await db.entries.delete(change.entityId)
+              entryIdsToDelete.push(change.entityId)
             }
           } else if (change.entityType === 'collection') {
             if (change.changeType === 'create' || change.changeType === 'update') {
-              await db.collections.put(change.payload as never)
+              if (isRecord(change.payload)) {
+                collectionsToPut.push(change.payload)
+              }
             } else if (change.changeType === 'delete') {
-              await db.collections.delete(change.entityId)
+              collectionIdsToDelete.push(change.entityId)
             }
           } else if (change.entityType === 'relation') {
             if (change.changeType === 'create' || change.changeType === 'update') {
-              await db.relations.put(change.payload as never)
+              if (isRecord(change.payload)) {
+                relationsToPut.push(change.payload)
+              }
             } else if (change.changeType === 'delete') {
-              await db.relations.delete(change.entityId)
+              relationIdsToDelete.push(change.entityId)
             }
           }
         }
+
+        await bulkPutOrFallback(db.collections as unknown as DexiePutTable, collectionsToPut)
+        await bulkPutOrFallback(db.entries as unknown as DexiePutTable, entriesToPut)
+        await bulkPutOrFallback(db.relations as unknown as DexiePutTable, relationsToPut)
+        await bulkDeleteOrFallback(
+          db.collections as unknown as DexieDeleteTable,
+          Array.from(new Set(collectionIdsToDelete))
+        )
+        await bulkDeleteOrFallback(
+          db.entries as unknown as DexieDeleteTable,
+          Array.from(new Set(entryIdsToDelete))
+        )
+        await bulkDeleteOrFallback(
+          db.relations as unknown as DexieDeleteTable,
+          Array.from(new Set(relationIdsToDelete))
+        )
 
         // Update sync state
         await db.syncState.put({

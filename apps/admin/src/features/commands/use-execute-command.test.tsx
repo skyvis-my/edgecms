@@ -1,7 +1,8 @@
+import { beforeEach, describe, expect, it, type mock, vi } from 'bun:test'
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { describe, expect, it, beforeEach, vi, mock } from 'bun:test'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
@@ -20,10 +21,19 @@ vi.mock('sonner', () => ({
   },
 }))
 
-const mockedEdenPost = (edenPost) as unknown as ReturnType<typeof mock>
+const mockedEdenPost = edenPost as unknown as ReturnType<typeof mock>
 
 // Dynamic import
-const { useDryRunCommand, useExecuteCommand } = await import('./use-execute-command?bypass=' + Date.now())
+const { useDryRunCommand, useExecuteCommand } = await import(
+  `./use-execute-command?bypass=${Date.now()}`
+)
+type CommandStatus = Awaited<
+  ReturnType<ReturnType<typeof useExecuteCommand>['mutateAsync']>
+>['status']
+
+const _failedStatus: CommandStatus = 'failed'
+const _dryRunStatus: CommandStatus = 'dry_run'
+void [_failedStatus, _dryRunStatus]
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -53,7 +63,7 @@ describe('useExecuteCommand', () => {
     const mockResult = {
       commandId: 'cmd-1',
       type: 'createEntry',
-      status: 'success',
+      status: 'failed',
       data: { id: 'entry-1' },
       executedAt: '2026-01-15T10:00:01.000Z',
     }
@@ -114,7 +124,7 @@ describe('useDryRunCommand', () => {
     const mockResult = {
       commandId: 'cmd-1',
       type: 'updateEntry',
-      status: 'success',
+      status: 'dry_run',
       diff: mockDiff,
       executedAt: '2026-01-15T10:00:01.000Z',
     }

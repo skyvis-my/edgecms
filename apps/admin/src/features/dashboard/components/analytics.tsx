@@ -27,6 +27,7 @@ export function Analytics() {
               strokeWidth='2'
               className='h-4 w-4 text-muted-foreground'
             >
+              <title>Total clicks</title>
               <path d='M3 3v18h18' />
               <path d='M7 15l4-4 4 4 4-6' />
             </svg>
@@ -49,6 +50,7 @@ export function Analytics() {
               strokeWidth='2'
               className='h-4 w-4 text-muted-foreground'
             >
+              <title>Unique visitors</title>
               <circle cx='12' cy='7' r='4' />
               <path d='M6 21v-2a6 6 0 0 1 12 0v2' />
             </svg>
@@ -71,6 +73,7 @@ export function Analytics() {
               strokeWidth='2'
               className='h-4 w-4 text-muted-foreground'
             >
+              <title>Bounce rate</title>
               <path d='M3 12h6l3 6 3-6h6' />
             </svg>
           </CardHeader>
@@ -92,6 +95,7 @@ export function Analytics() {
               strokeWidth='2'
               className='h-4 w-4 text-muted-foreground'
             >
+              <title>Average session</title>
               <circle cx='12' cy='12' r='10' />
               <path d='M12 6v6l4 2' />
             </svg>

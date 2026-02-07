@@ -1,9 +1,0 @@
-{
-  "source": "official",
-  "repository": "sdi2200262/agentic-project-management",
-  "releaseVersion": "v1.0.0-test-2",
-  "cliVersion": "1.0.0-test-1",
-  "assistants": ["claude"],
-  "installedAt": "2026-02-06T14:02:27.704Z",
-  "lastUpdated": "2026-02-06T14:02:27.704Z"
-}

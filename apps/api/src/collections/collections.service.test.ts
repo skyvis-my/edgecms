@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
-const { collectionsService } = await import('./collections.service?bypass=' + Date.now())
+
+const { collectionsService } = await import(`./collections.service?bypass=${Date.now()}`)
 
 // Mock the repository module
 mock.module('./collections.repository', () => ({
@@ -18,12 +19,12 @@ import type { Database } from '@/database/db'
 import { collectionsRepository } from './collections.repository'
 
 const mockRepo = collectionsRepository as unknown as {
-  findAll: ReturnType<typeof mock>;
-  findById: ReturnType<typeof mock>;
-  findBySlug: ReturnType<typeof mock>;
-  create: ReturnType<typeof mock>;
-  update: ReturnType<typeof mock>;
-  deleteById: ReturnType<typeof mock>;
+  findAll: ReturnType<typeof mock>
+  findById: ReturnType<typeof mock>
+  findBySlug: ReturnType<typeof mock>
+  create: ReturnType<typeof mock>
+  update: ReturnType<typeof mock>
+  deleteById: ReturnType<typeof mock>
 }
 
 describe('collectionsService', () => {
@@ -31,8 +32,10 @@ describe('collectionsService', () => {
 
   beforeEach(() => {
     // Clear mocks
-    Object.values(mockRepo).forEach((m) => m.mockClear())
-    
+    Object.values(mockRepo).forEach((m) => {
+      m.mockClear()
+    })
+
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
     )
@@ -130,6 +133,24 @@ describe('collectionsService', () => {
         db,
         expect.objectContaining({
           slug: 'my-awesome-collection',
+        })
+      )
+    })
+
+    it('uses provided slug when creating a collection', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.create.mockResolvedValue(makeRow({ slug: 'custom-events' }))
+
+      await collectionsService.create(db, {
+        name: 'Events Collection',
+        slug: 'Custom Events',
+        fields: [],
+      })
+
+      expect(mockRepo.create).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          slug: 'custom-events',
         })
       )
     })

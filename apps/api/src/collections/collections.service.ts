@@ -9,6 +9,7 @@ export type ServiceResult<T> =
 /** Input for creating a collection. */
 export interface CreateCollectionInput {
   name: string
+  slug?: string
   singleton?: boolean
   fields: Array<{
     name: string
@@ -79,12 +80,12 @@ export const collectionsService = {
 
   /** Create a new collection with auto-generated slug and ID. */
   async create(db: Database, input: CreateCollectionInput): Promise<ServiceResult<CollectionRow>> {
-    // Generate slug from name
-    const baseSlug = slugify(input.name)
+    // Generate slug from explicit slug (if provided) or from name.
+    const baseSlug = slugify(input.slug ?? input.name)
     if (!baseSlug) {
       return {
         success: false,
-        error: { code: 'VALIDATION_ERROR', message: 'Name must produce a valid slug' },
+        error: { code: 'VALIDATION_ERROR', message: 'Name or slug must produce a valid slug' },
       }
     }
 

@@ -35,7 +35,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
     const accept = ctx.request.headers.get('accept')
-    const tenantSlug = tenantCtx?.tenant.slug
+    const tenantId = tenantCtx?.tenant.id
 
     const variantParam = ctx.params['variant.:format']
     const variant = variantParam.includes('.')
@@ -47,7 +47,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       ctx.params.id,
       variant,
       accept,
-      tenantSlug
+      tenantId
     )
 
     if (!resolved.success) {
@@ -91,14 +91,14 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-      const tenantSlug = tenantCtx?.tenant.slug
+      const tenantId = tenantCtx?.tenant.id
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
-      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -110,7 +110,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           db,
           collectionSlug,
           locale,
-          tenantSlug,
+          tenantId,
           { page, perPage }
         )
 
@@ -194,14 +194,14 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-      const tenantSlug = tenantCtx?.tenant.slug
+      const tenantId = tenantCtx?.tenant.id
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${populateParam}:${depth}`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
-      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -213,7 +213,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           collectionSlug,
           idOrSlug,
           locale,
-          tenantSlug
+          tenantId
         )
 
         if (!generatedSnapshot) {
@@ -297,14 +297,14 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-      const tenantSlug = tenantCtx?.tenant.slug
+      const tenantId = tenantCtx?.tenant.id
 
       // Build snapshot key
       const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
 
       // Get current version for this collection + locale
-      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
-      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantSlug)
+      const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+      const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
       // Try KV cache first
       let snapshot = await kvService.getSnapshot(kv, versionedKey)
@@ -346,7 +346,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           collectionSlug,
           entry.id,
           locale,
-          tenantSlug
+          tenantId
         )
 
         if (!generatedSnapshot) {

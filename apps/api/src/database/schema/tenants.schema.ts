@@ -1,4 +1,4 @@
-import { integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import { user } from './auth.schema'
 
 /**
@@ -16,6 +16,7 @@ export const tenants = sqliteTable(
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     status: text('status').notNull().default('active'),
+    localeCatalog: text('localeCatalog', { mode: 'json' }).notNull().$type<string[]>(),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */

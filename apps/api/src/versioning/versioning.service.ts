@@ -1,5 +1,9 @@
 import type { Database } from '@/database/db'
-import { type EntryRow, type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
+import {
+  type EntryRow,
+  type EntryVersionRow,
+  entriesRepository,
+} from '@/entries/entries.repository'
 
 /** Result types for service operations. */
 export type ServiceResult<T> =

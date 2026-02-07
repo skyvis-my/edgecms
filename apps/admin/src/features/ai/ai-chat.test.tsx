@@ -1,7 +1,7 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { AiCommandResponse } from './api'
 import * as api from './api'
 import { AiChatPanel } from './components/ai-chat-panel'
@@ -55,10 +55,10 @@ describe('AiChatPanel', () => {
   }
 
   it('renders panel when open', () => {
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync: vi.fn(),
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -67,10 +67,10 @@ describe('AiChatPanel', () => {
   })
 
   it('does not render panel when closed', () => {
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync: vi.fn(),
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel({ open: false })
 
@@ -78,10 +78,10 @@ describe('AiChatPanel', () => {
   })
 
   it('shows empty state when no messages', () => {
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync: vi.fn(),
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -96,10 +96,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -124,10 +124,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -154,10 +154,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -178,10 +178,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -209,10 +209,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -241,10 +241,10 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -287,10 +287,10 @@ describe('AiChatPanel', () => {
         ],
       } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -332,10 +332,10 @@ describe('AiChatPanel', () => {
         )
     )
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: true,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 
@@ -354,14 +354,14 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     // Mock route params
     const useParams = await import('@tanstack/react-router').then((m) => m.useParams)
-    ;(useParams).mockReturnValue({
+    useParams.mockReturnValue({
       collectionId: 'blog',
       entryId: 'entry123',
     })
@@ -394,10 +394,10 @@ describe('AiChatPanel', () => {
 
     const onOpenChange = vi.fn()
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: false,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     const { rerender } = renderPanel({ onOpenChange })
 
@@ -430,7 +430,7 @@ describe('AiChatPanel', () => {
   })
 
   it('disables input and buttons during loading', async () => {
-    const user = userEvent.setup()
+    const _user = userEvent.setup()
     const mutateAsync = vi.fn().mockImplementation(
       () =>
         new Promise((resolve) =>
@@ -446,10 +446,10 @@ describe('AiChatPanel', () => {
         )
     )
 
-    ;(api.useAiCommand).mockReturnValue({
+    api.useAiCommand.mockReturnValue({
       mutateAsync,
       isPending: true,
-    } as any)
+    } as ReturnType<typeof api.useAiCommand>)
 
     renderPanel()
 

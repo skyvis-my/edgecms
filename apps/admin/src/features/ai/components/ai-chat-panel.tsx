@@ -2,7 +2,7 @@ import { useParams } from '@tanstack/react-router'
 import { Loader2Icon, SendIcon, SparklesIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import {
   Sheet,
@@ -13,12 +13,13 @@ import {
 } from '@/components/ui/sheet'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import type { CommandResult } from '@/features/commands/use-execute-command'
-import { type AiCommandResponse, useAiCommand } from '../api'
+import { useAiCommand } from '../api'
 
 /**
  * Message in the conversation history
  */
 type Message = {
+  id: string
   role: 'user' | 'assistant'
   content: string
   commands?: CommandEnvelope[]
@@ -62,7 +63,9 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
 
   // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    if (messages.length > 0) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
   }, [messages])
 
   // Focus input when panel opens
@@ -84,6 +87,7 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
     if (!input.trim() || aiCommand.isPending) return
 
     const userMessage: Message = {
+      id: crypto.randomUUID(),
       role: 'user',
       content: input.trim(),
       timestamp: new Date(),
@@ -100,6 +104,7 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
       })
 
       const assistantMessage: Message = {
+        id: crypto.randomUUID(),
         role: 'assistant',
         content: response.explanation,
         commands: response.commands,
@@ -114,9 +119,10 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
     }
   }
 
-  const handleExecute = async (messageIndex: number) => {
-    const message = messages[messageIndex]
-    if (!message.commands || message.commands.length === 0 || !message.originalPrompt) return
+  const handleExecute = async (messageId: string) => {
+    const message = messages.find((msg) => msg.id === messageId)
+    if (!message || !message.commands || message.commands.length === 0 || !message.originalPrompt)
+      return
 
     try {
       const response = await aiCommand.mutateAsync({
@@ -127,8 +133,8 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
 
       // Update message with execution results
       setMessages((prev) =>
-        prev.map((msg, idx) =>
-          idx === messageIndex
+        prev.map((msg, _idx) =>
+          msg.id === messageId
             ? {
                 ...msg,
                 results: response.results,
@@ -181,11 +187,11 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
             </div>
           )}
 
-          {messages.map((message, index) => (
+          {messages.map((message) => (
             <MessageBubble
-              key={index}
+              key={message.id}
               message={message}
-              onExecute={() => handleExecute(index)}
+              onExecute={() => handleExecute(message.id)}
               isExecuting={aiCommand.isPending}
             />
           ))}
@@ -255,8 +261,11 @@ function MessageBubble({
         {message.commands && message.commands.length > 0 && (
           <div className='w-full space-y-2'>
             <p className='text-xs text-muted-foreground'>Generated commands:</p>
-            {message.commands.map((cmd, idx) => (
-              <CommandCard key={idx} command={cmd} />
+            {message.commands.map((cmd) => (
+              <CommandCard
+                key={`${cmd.type}-${cmd.timestamp}-${JSON.stringify(cmd.payload)}`}
+                command={cmd}
+              />
             ))}
 
             {/* Execute Button (only if not executed yet) */}
@@ -284,8 +293,8 @@ function MessageBubble({
         {message.results && message.results.length > 0 && (
           <div className='w-full space-y-2'>
             <p className='text-xs text-muted-foreground'>Execution results:</p>
-            {message.results.map((result, idx) => (
-              <ResultCard key={idx} result={result} />
+            {message.results.map((result) => (
+              <ResultCard key={result.commandId} result={result} />
             ))}
           </div>
         )}

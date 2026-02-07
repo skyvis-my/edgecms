@@ -8,6 +8,7 @@ import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { WebhookForm } from '@/features/webhooks/webhook-form'
+import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 function WebhookNew() {
   return (
@@ -42,5 +43,8 @@ function WebhookNew() {
 }
 
 export const Route = createFileRoute('/_authenticated/webhooks/new')({
+  beforeLoad: ({ location }) => {
+    requireActiveTenantSlug(location.href)
+  },
   component: WebhookNew,
 })

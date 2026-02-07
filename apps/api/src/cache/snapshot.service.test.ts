@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import type { Database } from '@/database/db'
 import type { CollectionRow } from '@/collections/collections.repository'
+import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
 import { asMockedObj } from '../../test-utils/typed-mock'
 

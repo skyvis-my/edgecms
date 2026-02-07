@@ -1,19 +1,20 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const mockCreateAuth = vi.fn()
+const mockWorkerEnv = {
+  DB: {} as D1Database,
+  CACHE: {} as KVNamespace,
+  MEDIA: {} as R2Bucket,
+  ASSETS: {
+    fetch: vi.fn(),
+  } as unknown as Fetcher,
+  PUBLISH_SCHEDULER: {} as DurableObjectNamespace,
+  WEBHOOK_QUEUE: {} as Queue,
+  BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters',
+}
 
 vi.mock('cloudflare:workers', () => ({
-  env: {
-    DB: {} as D1Database,
-    CACHE: {} as KVNamespace,
-    MEDIA: {} as R2Bucket,
-    ASSETS: {
-      fetch: vi.fn(),
-    } as unknown as Fetcher,
-    PUBLISH_SCHEDULER: {} as DurableObjectNamespace,
-    WEBHOOK_QUEUE: {} as Queue,
-    BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters',
-  },
+  env: mockWorkerEnv,
 }))
 
 vi.mock('@/auth/auth', () => ({
@@ -51,10 +52,29 @@ function buildMockAuth(sessionResult: unknown) {
   return { handler, getSession }
 }
 
+function mockUserCount(userCount: number) {
+  mockWorkerEnv.DB = {
+    prepare: vi.fn(() => ({
+      first: vi.fn(async () => ({ count: userCount })),
+    })),
+  } as unknown as D1Database
+}
+
+function mockUserCountFailure() {
+  mockWorkerEnv.DB = {
+    prepare: vi.fn(() => ({
+      first: vi.fn(async () => {
+        throw new Error('no such table: user')
+      }),
+    })),
+  } as unknown as D1Database
+}
+
 describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     buildMockAuth(null)
+    mockUserCount(0)
   })
 
   it('imports main app without route registration errors', async () => {
@@ -70,10 +90,50 @@ describe('Main API app (Elysia integration)', () => {
     const body = (await response.json()) as {
       status: string
       timestamp: string
+      subsystems: {
+        database: string
+        cache: string
+        media: string
+        assets: string
+        scheduler: string
+        webhooks: string
+      }
     }
 
     expect(body.status).toBe('ok')
     expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false)
+    expect(body.subsystems).toEqual({
+      database: 'ok',
+      cache: 'ok',
+      media: 'ok',
+      assets: 'ok',
+      scheduler: 'ok',
+      webhooks: 'ok',
+    })
+  })
+
+  it('serves API root health endpoint with per-subsystem status', async () => {
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api'))
+
+    expect(response.status).toBe(200)
+
+    const body = (await response.json()) as {
+      status: string
+      timestamp: string
+      subsystems: Record<string, string>
+    }
+
+    expect(body.status).toBe('ok')
+    expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false)
+    expect(body.subsystems).toEqual({
+      database: 'ok',
+      cache: 'ok',
+      media: 'ok',
+      assets: 'ok',
+      scheduler: 'ok',
+      webhooks: 'ok',
+    })
   })
 
   it('returns 401 for protected endpoint without session', async () => {
@@ -123,5 +183,95 @@ describe('Main API app (Elysia integration)', () => {
     }
     const forwardedRequest = firstCall[0]
     expect(forwardedRequest.url).toBe('http://localhost/api/auth/sign-in?next=/admin')
+  })
+
+  it('registers assets upload route exactly once', async () => {
+    const app = await importApp()
+    const routeSignatures = (
+      (app as { router?: { history?: Array<{ method: string; path: string }> } }).router?.history ??
+      []
+    ).map((route) => `${route.method} ${route.path}`)
+    const uploadRouteCount = routeSignatures.filter(
+      (signature) => signature === 'POST /api/admin/assets/upload'
+    ).length
+
+    expect(uploadRouteCount).toBe(1)
+  })
+
+  it('supports tenant-scoped canonical paths without internal /api segment', async () => {
+    const app = await importApp()
+
+    const canonicalPathResponse = await app.handle(
+      new Request('http://localhost/api/tenants/acme/admin/sync/stream')
+    )
+    const internalPathResponse = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/admin/sync/stream')
+    )
+
+    expect(canonicalPathResponse.status).toBe(internalPathResponse.status)
+    expect(canonicalPathResponse.status).not.toBe(404)
+  })
+
+  it('returns onboarding-required bootstrap status when no users exist', async () => {
+    const app = await importApp()
+    mockUserCount(0)
+
+    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({
+      needsOnboarding: true,
+      userCount: 0,
+    })
+  })
+
+  it('returns onboarding-complete bootstrap status when at least one user exists', async () => {
+    const app = await importApp()
+    mockUserCount(3)
+
+    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({
+      needsOnboarding: false,
+      userCount: 3,
+    })
+  })
+
+  it('fails safe to onboarding-required when user table is unavailable', async () => {
+    const app = await importApp()
+    mockUserCountFailure()
+
+    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
+
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({
+      needsOnboarding: true,
+      userCount: 0,
+    })
+  })
+
+  it('rejects forged role header on admin mutation without valid session', async () => {
+    const app = await importApp()
+    buildMockAuth(null)
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/commands', {
+        method: 'POST',
+        headers: {
+          'x-edge-role': 'admin',
+          'x-edge-actor-id': 'forged-user',
+          'x-csrf-token': 'token-1',
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          type: 'entry.create',
+          payload: {},
+          actor: { userId: 'forged-user', source: 'admin' },
+        }),
+      })
+    )
+
+    expect([400, 401, 403, 422]).toContain(response.status)
   })
 })

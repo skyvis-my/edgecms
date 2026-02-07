@@ -1,5 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { Search } from './search'
 
 const setOpen = vi.fn()

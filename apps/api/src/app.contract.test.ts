@@ -35,4 +35,11 @@ describe('API contract export', () => {
     const response = await app.handle(new Request('http://localhost/api/health'))
     expect(response.status).toBe(200)
   })
+
+  it('builds an app instance that serves /api root health', async () => {
+    const createApp = await importCreateApp()
+    const app = createApp()
+    const response = await app.handle(new Request('http://localhost/api'))
+    expect(response.status).toBe(200)
+  })
 })

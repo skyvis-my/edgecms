@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { relationsResolver } = await import('./relations.resolver?bypass=' + Date.now())
+import type { EntryRow } from '@/entries/entries.repository'
+import type { RelationRow } from './relations.repository'
+
+const { relationsResolver } = await import(`./relations.resolver?bypass=${Date.now()}`)
 
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
+    findByIds: vi.fn(),
   },
 }))
 
@@ -17,8 +21,13 @@ vi.mock('./relations.repository', () => ({
 import { entriesRepository } from '@/entries/entries.repository'
 import { relationsRepository } from './relations.repository'
 
-const mockEntriesRepo = (entriesRepository)
-const mockRelRepo = (relationsRepository)
+const mockEntriesRepo = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+  findByIds: ReturnType<typeof vi.fn>
+}
+const mockRelRepo = relationsRepository as unknown as {
+  findBySourceEntry: ReturnType<typeof vi.fn>
+}
 
 describe('relationsResolver', () => {
   const db = {} as Database
@@ -40,8 +49,7 @@ describe('relationsResolver', () => {
           relationType: 'one-to-one',
         }),
       ])
-      // batchFetchEntries calls findById for each target
-      mockEntriesRepo.findById.mockResolvedValue(targetEntry)
+      mockEntriesRepo.findByIds.mockResolvedValue([targetEntry])
       // Recursive populate: no further relations on target
       mockRelRepo.findBySourceEntry.mockResolvedValueOnce([
         makeRelation({
@@ -97,7 +105,7 @@ describe('relationsResolver', () => {
         ])
         .mockResolvedValue([]) // No further relations on target
 
-      mockEntriesRepo.findById.mockResolvedValue(target)
+      mockEntriesRepo.findByIds.mockResolvedValue([target])
 
       const result = await relationsResolver.populate(db, entry, ['author'], 1, 2)
       // one-to-one should be a single object (not array)
@@ -127,7 +135,7 @@ describe('relationsResolver', () => {
         ])
         .mockResolvedValue([])
 
-      mockEntriesRepo.findById.mockResolvedValueOnce(tag1).mockResolvedValueOnce(tag2)
+      mockEntriesRepo.findByIds.mockResolvedValueOnce([tag1, tag2])
 
       const result = await relationsResolver.populate(db, entry, ['tags'], 1, 2)
       expect(Array.isArray(result.data.tags)).toBe(true)
@@ -154,9 +162,10 @@ describe('relationsResolver', () => {
         ])
         .mockResolvedValue([])
 
-      mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntry({ id: 'e2', data: { name: 'Auth' } }))
-        .mockResolvedValueOnce(makeEntry({ id: 'e3', data: { name: 'Cat' } }))
+      mockEntriesRepo.findByIds.mockResolvedValueOnce([
+        makeEntry({ id: 'e2', data: { name: 'Auth' } }),
+        makeEntry({ id: 'e3', data: { name: 'Cat' } }),
+      ])
 
       const result = await relationsResolver.populate(db, entry, [])
       expect(result.data.author).toBeDefined()
@@ -177,7 +186,7 @@ describe('relationsResolver', () => {
         ])
         .mockResolvedValue([])
 
-      mockEntriesRepo.findById.mockResolvedValue(undefined)
+      mockEntriesRepo.findByIds.mockResolvedValue([])
 
       const result = await relationsResolver.populate(db, entry, ['author'], 1, 2)
       // one-to-one with no targets returns null
@@ -189,23 +198,21 @@ describe('relationsResolver', () => {
     it('returns empty array for empty input', async () => {
       const result = await relationsResolver.batchFetchEntries(db, [])
       expect(result).toEqual([])
-      expect(mockEntriesRepo.findById).not.toHaveBeenCalled()
+      expect(mockEntriesRepo.findByIds).not.toHaveBeenCalled()
     })
 
     it('fetches multiple entries in parallel', async () => {
       const e1 = makeEntry({ id: 'e1' })
       const e2 = makeEntry({ id: 'e2' })
-      mockEntriesRepo.findById.mockResolvedValueOnce(e1).mockResolvedValueOnce(e2)
+      mockEntriesRepo.findByIds.mockResolvedValueOnce([e1, e2])
 
       const result = await relationsResolver.batchFetchEntries(db, ['e1', 'e2'])
       expect(result).toHaveLength(2)
-      expect(mockEntriesRepo.findById).toHaveBeenCalledTimes(2)
+      expect(mockEntriesRepo.findByIds).toHaveBeenCalledWith(db, ['e1', 'e2'])
     })
 
     it('filters out undefined results', async () => {
-      mockEntriesRepo.findById
-        .mockResolvedValueOnce(makeEntry({ id: 'e1' }))
-        .mockResolvedValueOnce(undefined)
+      mockEntriesRepo.findByIds.mockResolvedValueOnce([makeEntry({ id: 'e1' })])
 
       const result = await relationsResolver.batchFetchEntries(db, ['e1', 'missing'])
       expect(result).toHaveLength(1)
@@ -217,7 +224,7 @@ describe('relationsResolver', () => {
 // Helpers
 // ============================================================================
 
-function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry',
     collectionId: 'c1',
@@ -227,11 +234,13 @@ function makeEntry(overrides: Partial<Record<string, unknown>> = {}): unknown {
     version: 1,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    publishAt: null,
+    unpublishAt: null,
     ...overrides,
   }
 }
 
-function makeRelation(overrides: Partial<Record<string, unknown>> = {}): unknown {
+function makeRelation(overrides: Partial<RelationRow> = {}): RelationRow {
   return {
     id: 'test-relation',
     sourceEntryId: 'e1',

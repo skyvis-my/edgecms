@@ -1,8 +1,9 @@
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { CommandPalette } from './components/command-palette'
 
 // Mock TanStack Router
@@ -12,6 +13,7 @@ const mockUseAICommand = {
   mutate: mockAIMutate,
   isPending: false,
 }
+const mockUseAiCommandImpl = vi.fn(() => mockUseAICommand)
 vi.mock('@tanstack/react-router', () => {
   return {
     useNavigate: () => mockNavigate,
@@ -20,7 +22,7 @@ vi.mock('@tanstack/react-router', () => {
 
 // Mock AI API
 vi.mock('./api', () => ({
-  useAiCommand: () => mockUseAICommand,
+  useAiCommand: () => mockUseAiCommandImpl(),
 }))
 
 vi.mock('@/components/ui/command', () => ({
@@ -57,7 +59,11 @@ vi.mock('@/components/ui/command', () => ({
     children: ReactNode
     value: string
     onSelect: () => void
-  }) => <button onClick={onSelect}>{children}</button>,
+  }) => (
+    <button type='button' onClick={onSelect}>
+      {children}
+    </button>
+  ),
   CommandEmpty: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }))
 
@@ -74,8 +80,18 @@ describe('CommandPalette', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockUseAICommand.isPending = false
+    mockUseAiCommandImpl.mockImplementation(() => mockUseAICommand)
     // Mock scrollIntoView for jsdom
     Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  it('does not trigger a render loop when mutation hook identity changes', () => {
+    mockUseAiCommandImpl.mockImplementation(() => ({
+      mutate: mockAIMutate,
+      isPending: false,
+    }))
+
+    expect(() => render(<CommandPalette />, { wrapper: createWrapper() })).not.toThrow()
   })
 
   it('opens palette when Cmd+K is pressed', async () => {
@@ -182,7 +198,21 @@ describe('CommandPalette', () => {
     await user.click(entriesCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/entries' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/collections' })
+    })
+  })
+
+  it('navigates to collection creation route', async () => {
+    const user = userEvent.setup()
+    render(<CommandPalette />, { wrapper: createWrapper() })
+
+    await user.keyboard('{Meta>}k{/Meta}')
+
+    const createCollectionCommand = await screen.findByText('Create Collection')
+    await user.click(createCollectionCommand)
+
+    await waitFor(() => {
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/collections/create' })
     })
   })
 })

@@ -167,10 +167,10 @@ describe('KV Service Tenant Isolation', () => {
 })
 
 describe('Snapshot Service Tenant Isolation', () => {
-  it('includes tenant slug in list snapshot metadata', async () => {
+  it('includes tenant id in list snapshot metadata', async () => {
     // This is a unit test for the snapshot structure only
     // We don't need to mock the full DB and entry resolution
-    const tenantSlug = 'acme'
+    const tenantId = 'tenant-acme'
 
     const snapshot = {
       collection: { id: 'col-1', name: 'Articles', slug: 'articles' },
@@ -178,14 +178,14 @@ describe('Snapshot Service Tenant Isolation', () => {
       entries: [],
       generatedAt: new Date().toISOString(),
       total: 0,
-      tenantSlug,
+      tenantId,
     }
 
-    expect(snapshot.tenantSlug).toBe('acme')
+    expect(snapshot.tenantId).toBe('tenant-acme')
   })
 
-  it('includes tenant slug in entry snapshot metadata', () => {
-    const tenantSlug = 'globex'
+  it('includes tenant id in entry snapshot metadata', () => {
+    const tenantId = 'tenant-globex'
 
     const snapshot = {
       collection: { id: 'col-1', name: 'Articles', slug: 'articles' },
@@ -199,13 +199,13 @@ describe('Snapshot Service Tenant Isolation', () => {
         updatedAt: new Date().toISOString(),
       },
       generatedAt: new Date().toISOString(),
-      tenantSlug,
+      tenantId,
     }
 
-    expect(snapshot.tenantSlug).toBe('globex')
+    expect(snapshot.tenantId).toBe('tenant-globex')
   })
 
-  it('snapshot metadata does not include tenantSlug when not provided', () => {
+  it('snapshot metadata does not include tenantId when not provided', () => {
     const snapshot = {
       collection: { id: 'col-1', name: 'Articles', slug: 'articles' },
       locale: 'en',
@@ -214,7 +214,7 @@ describe('Snapshot Service Tenant Isolation', () => {
       total: 0,
     }
 
-    expect(snapshot).not.toHaveProperty('tenantSlug')
+    expect(snapshot).not.toHaveProperty('tenantId')
   })
 })
 

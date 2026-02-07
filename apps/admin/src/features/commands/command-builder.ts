@@ -196,10 +196,7 @@ export function buildUnpublishNowCommand(entryId: string): CommandEnvelope {
 /**
  * Build a schedulePublish command envelope
  */
-export function buildSchedulePublishCommand(
-  entryId: string,
-  publishAt: string
-): CommandEnvelope {
+export function buildSchedulePublishCommand(entryId: string, publishAt: string): CommandEnvelope {
   return {
     type: 'schedulePublish',
     payload: {

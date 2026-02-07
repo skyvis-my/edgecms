@@ -6,22 +6,15 @@ import { toast } from 'sonner'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import {
   type CollectionDefinition,
   useCreateCollection,
   useUpdateCollection,
 } from '../api/collections-api'
+import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
 import { FieldEditor } from './field-editor'
 
 /**
@@ -67,8 +60,6 @@ const collectionFormSchema = z.object({
       options: z.record(z.string(), z.unknown()).optional(),
     })
   ),
-  defaultLocale: z.string().min(1, 'Default locale is required'),
-  supportedLocales: z.array(z.string()).min(1, 'At least one locale must be supported'),
 })
 
 export type CollectionFormValues = z.infer<typeof collectionFormSchema>
@@ -76,12 +67,22 @@ export type CollectionFormValues = z.infer<typeof collectionFormSchema>
 type CollectionFormProps = {
   collection?: CollectionDefinition
   mode: 'create' | 'edit'
+  createSingleton?: boolean
 }
 
-export function CollectionForm({ collection, mode }: CollectionFormProps) {
+export function CollectionForm({ collection, mode, createSingleton = false }: CollectionFormProps) {
   const navigate = useNavigate()
   const createMutation = useCreateCollection()
   const updateMutation = useUpdateCollection()
+  const { data: activeTenantSlug } = useCurrentTenantSlug()
+  const { data: activeTenant } = useTenant(activeTenantSlug ?? '')
+  const localeOptions = (activeTenant?.localeCatalog?.length
+    ? activeTenant.localeCatalog
+    : LOCALES.map((locale) => locale.value)
+  ).map((locale) => ({
+    value: locale,
+    label: LOCALES.find((item) => item.value === locale)?.label ?? locale.toUpperCase(),
+  }))
 
   const form = useForm<CollectionFormValues>({
     resolver: zodResolver(collectionFormSchema),
@@ -91,16 +92,12 @@ export function CollectionForm({ collection, mode }: CollectionFormProps) {
           slug: collection.slug,
           singleton: collection.singleton,
           fields: collection.fields,
-          defaultLocale: collection.defaultLocale,
-          supportedLocales: collection.supportedLocales,
         }
       : {
           name: '',
           slug: '',
-          singleton: false,
+          singleton: createSingleton,
           fields: [],
-          defaultLocale: 'en',
-          supportedLocales: ['en'],
         },
   })
 
@@ -115,45 +112,31 @@ export function CollectionForm({ collection, mode }: CollectionFormProps) {
     }
   }, [name, mode, setValue])
 
-  // Ensure default locale is always in supported locales
-  const defaultLocale = watch('defaultLocale')
-  const supportedLocales = watch('supportedLocales')
-  useEffect(() => {
-    if (defaultLocale && !supportedLocales.includes(defaultLocale)) {
-      setValue('supportedLocales', [...supportedLocales, defaultLocale])
-    }
-  }, [defaultLocale, supportedLocales, setValue])
-
   const onSubmit = async (data: CollectionFormValues) => {
+    const supportedLocales = localeOptions.map((locale) => locale.value)
+    const defaultLocale =
+      supportedLocales[0] ??
+      collection?.defaultLocale ??
+      activeTenant?.localeCatalog?.[0] ??
+      'en'
+    const payload = {
+      ...data,
+      defaultLocale,
+      supportedLocales: supportedLocales.length ? supportedLocales : ['en'],
+    }
+
     try {
       if (mode === 'create') {
-        await createMutation.mutateAsync(data)
+        await createMutation.mutateAsync(payload)
         toast.success('Collection created successfully')
       } else if (collection) {
-        await updateMutation.mutateAsync({ id: collection.id, input: data })
+        await updateMutation.mutateAsync({ id: collection.id, input: payload })
         toast.success('Collection updated successfully')
       }
       navigate({ to: '/collections' })
     } catch (error) {
       // Error is handled by the mutation's error handler
       console.error('Form submission error:', error)
-    }
-  }
-
-  const toggleLocale = (locale: string) => {
-    const current = supportedLocales
-    if (current.includes(locale)) {
-      // Don't allow removing the default locale
-      if (locale === defaultLocale) {
-        toast.error('Cannot remove the default locale')
-        return
-      }
-      setValue(
-        'supportedLocales',
-        current.filter((l) => l !== locale)
-      )
-    } else {
-      setValue('supportedLocales', [...current, locale])
     }
   }
 
@@ -192,78 +175,24 @@ export function CollectionForm({ collection, mode }: CollectionFormProps) {
             </div>
           </div>
 
-          <div className='flex items-center space-x-2'>
-            <Switch
-              id='singleton'
-              checked={watch('singleton')}
-              onCheckedChange={(checked) => setValue('singleton', checked)}
-              disabled={isSubmitting}
-            />
-            <div className='space-y-0.5'>
-              <Label htmlFor='singleton' className='cursor-pointer font-normal'>
-                Singleton Collection
-              </Label>
-              <p className='text-xs text-muted-foreground'>
-                Enable this for single-entry collections like site settings or homepage content
-              </p>
+          {mode === 'edit' && (
+            <div className='flex items-center space-x-2'>
+              <Switch
+                id='singleton'
+                checked={watch('singleton')}
+                onCheckedChange={(checked) => setValue('singleton', checked)}
+                disabled={isSubmitting}
+              />
+              <div className='space-y-0.5'>
+                <Label htmlFor='singleton' className='cursor-pointer font-normal'>
+                  Singleton Collection
+                </Label>
+                <p className='text-xs text-muted-foreground'>
+                  Enable this for single-entry collections like site settings or homepage content
+                </p>
+              </div>
             </div>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Localization</CardTitle>
-          <CardDescription>Configure language support for this collection</CardDescription>
-        </CardHeader>
-        <CardContent className='space-y-4'>
-          <div className='space-y-2'>
-            <Label htmlFor='defaultLocale'>Default Locale</Label>
-            <Select
-              value={watch('defaultLocale')}
-              onValueChange={(value) => setValue('defaultLocale', value)}
-              disabled={isSubmitting}
-            >
-              <SelectTrigger id='defaultLocale'>
-                <SelectValue placeholder='Select default locale' />
-              </SelectTrigger>
-              <SelectContent>
-                {LOCALES.map((locale) => (
-                  <SelectItem key={locale.value} value={locale.value}>
-                    {locale.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            {errors.defaultLocale && (
-              <p className='text-sm text-red-600'>{errors.defaultLocale.message}</p>
-            )}
-          </div>
-
-          <div className='space-y-2'>
-            <Label>Supported Locales</Label>
-            <div className='grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3'>
-              {LOCALES.map((locale) => (
-                <div key={locale.value} className='flex items-center space-x-2'>
-                  <Checkbox
-                    id={`locale-${locale.value}`}
-                    checked={supportedLocales.includes(locale.value)}
-                    onCheckedChange={() => toggleLocale(locale.value)}
-                    disabled={isSubmitting || locale.value === defaultLocale}
-                  />
-                  <Label
-                    htmlFor={`locale-${locale.value}`}
-                    className='text-sm font-normal cursor-pointer'
-                  >
-                    {locale.label}
-                  </Label>
-                </div>
-              ))}
-            </div>
-            {errors.supportedLocales && (
-              <p className='text-sm text-red-600'>{errors.supportedLocales.message}</p>
-            )}
-          </div>
+          )}
         </CardContent>
       </Card>
 

@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Collection, Entry } from './context-builder'
-const { buildContextPack, formatContextPack } = await import('./context-builder?bypass=' + Date.now())
+
+const { buildContextPack, formatContextPack } = await import(
+  `./context-builder?bypass=${Date.now()}`
+)
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
@@ -13,9 +16,15 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
-const { buildContextPackFromDb } = await import('./context-builder?bypass=db-' + Date.now())
+const { buildContextPackFromDb } = await import(`./context-builder?bypass=db-${Date.now()}`)
 const { collectionsRepository } = await import('@/collections/collections.repository')
 const { entriesRepository } = await import('@/entries/entries.repository')
+const mockedCollectionsRepository = collectionsRepository as unknown as {
+  findAll: ReturnType<typeof vi.fn>
+}
+const mockedEntriesRepository = entriesRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
+}
 
 const collections: Collection[] = [
   {
@@ -125,8 +134,8 @@ describe('context-builder', () => {
   })
 
   it('buildContextPackFromDb loads collections and optional current entry from repositories', async () => {
-    ;(collectionsRepository as any).findAll.mockResolvedValueOnce(collections)
-    ;(entriesRepository as any).findById.mockResolvedValueOnce({
+    mockedCollectionsRepository.findAll.mockResolvedValueOnce(collections)
+    mockedEntriesRepository.findById.mockResolvedValueOnce({
       id: 'e1',
       collectionId: 'c-posts',
       slug: 'hello-world',
@@ -138,7 +147,7 @@ describe('context-builder', () => {
     })
 
     const context = await buildContextPackFromDb({
-      db: {} as any,
+      db: {} as D1Database,
       collectionSlug: 'posts',
       entryId: 'e1',
       locale: 'en',

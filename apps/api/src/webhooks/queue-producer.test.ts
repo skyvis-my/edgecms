@@ -2,12 +2,14 @@
  * Unit tests for webhook queue producer.
  */
 
-import { drizzle } from 'drizzle-orm/d1'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { drizzle } from 'drizzle-orm/d1'
 import { createMockQueue } from '../../test-utils'
-import type { WebhookEvent } from './event-bus'
 import { eventBus } from './event-bus'
-const { initWebhookProducer } = await import('./queue-producer?bypass=' + Date.now())
+
+const { initWebhookProducer, invalidateWebhookSubscriptionCache } = await import(
+  `./queue-producer?bypass=${Date.now()}`
+)
 
 // Mock drizzle-orm/d1
 vi.mock('drizzle-orm/d1', () => ({
@@ -17,16 +19,16 @@ vi.mock('drizzle-orm/d1', () => ({
 describe('initWebhookProducer', () => {
   let mockDb: D1Database
   let mockQueue: Queue
-  let mockOrm: any
+  let mockOrm: ReturnType<typeof createMockDrizzleDb>
 
   beforeEach(() => {
     // Create fresh instances for each test
     mockDb = {} as D1Database
     mockQueue = createMockQueue()
-    mockOrm = createMockDrizzleDb({ allResult: [] });
+    mockOrm = createMockDrizzleDb({ allResult: [] })
 
     // Mock the drizzle function to return our mock ORM
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     // Clear all event listeners before each test
     eventBus.removeAllListeners()
@@ -37,17 +39,14 @@ describe('initWebhookProducer', () => {
 
   it('registers listeners for all event types', () => {
     initWebhookProducer(eventBus, mockDb, mockQueue)
-
-    // Emit a test event and verify listener was registered
-    const event: WebhookEvent = {
-      id: 'test-event-1',
-      event: 'entry.created',
-      timestamp: new Date().toISOString(),
-      data: { after: { id: 'entry-1', title: 'Test Entry' } },
-    }
-
-    // Verify that the event bus has listeners
-    expect(eventBus['listeners'].size).toBeGreaterThan(0)
+    // Listener registration should trigger a DB query when an event is emitted.
+    return eventBus
+      .emit('entry.created', {
+        after: { id: 'entry-1', title: 'Test Entry' },
+      })
+      .then(() => {
+        expect(mockOrm.select).toHaveBeenCalledTimes(1)
+      })
   })
 
   it('queries for enabled webhooks matching the event type', async () => {
@@ -75,8 +74,8 @@ describe('initWebhookProducer', () => {
       },
     ]
 
-    mockOrm = createMockDrizzleDb({ allResult });
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
@@ -127,8 +126,8 @@ describe('initWebhookProducer', () => {
       },
     ]
 
-    mockOrm = createMockDrizzleDb({ allResult });
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
@@ -141,6 +140,60 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     // Verify queue.send was called twice
+    expect(mockQueue.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('reuses an event subscription index instead of querying enabled webhooks per event', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        url: 'https://example.com/webhook1',
+        events: ['entry.created', 'entry.updated'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.created', { after: { id: 'entry-1' } })
+    await eventBus.emit('entry.updated', { after: { id: 'entry-1' } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockOrm.select).toHaveBeenCalledTimes(1)
+    expect(mockQueue.send).toHaveBeenCalledTimes(2)
+  })
+
+  it('refreshes subscriptions after explicit cache invalidation', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        url: 'https://example.com/webhook1',
+        events: ['entry.created'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.created', { after: { id: 'entry-1' } })
+    invalidateWebhookSubscriptionCache()
+    await eventBus.emit('entry.created', { after: { id: 'entry-2' } })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockOrm.select).toHaveBeenCalledTimes(2)
     expect(mockQueue.send).toHaveBeenCalledTimes(2)
   })
 
@@ -161,8 +214,8 @@ describe('initWebhookProducer', () => {
       // webhook-2 with enabled: false is NOT returned by the SQL query
     ]
 
-    mockOrm = createMockDrizzleDb({ allResult });
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
@@ -198,8 +251,8 @@ describe('initWebhookProducer', () => {
       },
     ]
 
-    mockOrm = createMockDrizzleDb({ allResult });
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
@@ -230,10 +283,44 @@ describe('initWebhookProducer', () => {
     )
   })
 
+  it('propagates tenant scope from event metadata into queue message', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        url: 'https://example.com/webhook1',
+        events: ['entry.updated'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.updated', {
+      after: { id: 'entry-1' },
+      metadata: { syncChannel: 'tenant-acme' },
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'webhook-1',
+        tenantId: 'tenant-acme',
+      })
+    )
+  })
+
   it('handles database errors gracefully', async () => {
     // Mock database error by throwing in the all() method
-    mockOrm = createMockDrizzleDbWithError(new Error('Database error'));
-    (drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm as any)
+    mockOrm = createMockDrizzleDbWithError(new Error('Database error'))
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 

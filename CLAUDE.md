@@ -106,26 +106,6 @@ Routes requiring auth use the `{ auth: true }` macro which resolves `user` and `
 - **ArkType v2 patterns:** Use `type()` for schema definitions, `type.infer` for TS type extraction, string-based constraints like `"1 <= number.integer <= 100"`.
 - **better-auth base path:** Server mounts at `/api/auth`, client uses relative base URL `/`.
 
-## APM System
-
-This project uses APM 3.0 for task orchestration with phase-scoped context and parallel batch dispatch.
-
-**Commands:** `/apm-plan`, `/apm-run`, `/apm-review`
-
-**How it works:**
-- `/apm-run` runs continuously in a single session until all phases and tasks complete
-- Independent tasks within a phase are dispatched to subagents in parallel batches
-- Phase transitions happen inline via tool calls (no external scripts)
-- Auto-compaction at 60% capacity with phase-aware PreCompact hook (`scripts/apm-compact.sh`)
-- `.apm/phase-status.json` tracks phase progress
-- Memory files (`.apm/Memory/`) are the source of truth across compaction boundaries
-
-**Coordination artifacts:** `.apm/Implementation_Plan.md`, `.apm/Specifications.md`, `.apm/Memory/Memory_Root.md`, `.apm/phase-status.json`
-
-**Skills:** `.claude/skills/` (context-gathering, coordination, delegate-debug, delegate-research, task-dispatch, work-breakdown)
-
-APM_STANDARDS {
-
 ## Testing
 
 - **Framework:** Vitest for all unit and integration tests
@@ -166,5 +146,3 @@ APM_STANDARDS {
 - `AI_GATEWAY_URL` — Cloudflare AI Gateway endpoint
 - `QWEN_API_KEY` — Qwen (DashScope) API key
 - `GEMINI_API_KEY` — Google Gemini API key (fallback)
-
-} //APM_STANDARDS

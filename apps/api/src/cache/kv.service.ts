@@ -29,17 +29,17 @@ export const kvService = {
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
    * @param locale - Locale code
-   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
+   * @param tenantScope - Optional tenant scope key (tenantId) for key prefixing
    * @returns Current version number (defaults to 1)
    */
   async getCurrentVersion(
     kv: KVNamespace,
     collectionSlug: string,
     locale: string,
-    tenantSlug?: string
+    tenantScope?: string
   ): Promise<number> {
-    const versionKey = tenantSlug
-      ? `${tenantSlug}:version:${collectionSlug}:${locale}`
+    const versionKey = tenantScope
+      ? `${tenantScope}:version:${collectionSlug}:${locale}`
       : `version:${collectionSlug}:${locale}`
     const versionStr = await kv.get(versionKey)
     return versionStr ? Number.parseInt(versionStr, 10) : 1
@@ -54,19 +54,19 @@ export const kvService = {
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
    * @param locale - Locale code
-   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
+   * @param tenantScope - Optional tenant scope key (tenantId) for key prefixing
    * @returns The new version number after increment
    */
   async incrementVersion(
     kv: KVNamespace,
     collectionSlug: string,
     locale: string,
-    tenantSlug?: string
+    tenantScope?: string
   ): Promise<number> {
-    const currentVersion = await this.getCurrentVersion(kv, collectionSlug, locale, tenantSlug)
+    const currentVersion = await this.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
     const newVersion = currentVersion + 1
-    const versionKey = tenantSlug
-      ? `${tenantSlug}:version:${collectionSlug}:${locale}`
+    const versionKey = tenantScope
+      ? `${tenantScope}:version:${collectionSlug}:${locale}`
       : `version:${collectionSlug}:${locale}`
 
     // Store the new version number (no TTL — version counters persist indefinitely)
@@ -78,15 +78,15 @@ export const kvService = {
    * Generate a versioned key for a snapshot.
    *
    * Versioned keys follow the pattern: `v{version}:{baseKey}` (single-tenant)
-   * or `{tenantSlug}:v{version}:{baseKey}` (multi-tenant)
+   * or `{tenantScope}:v{version}:{baseKey}` (multi-tenant)
    *
    * @param baseKey - Base snapshot key (e.g., 'snapshot:articles:en:list')
    * @param version - Version number
-   * @param tenantSlug - Optional tenant slug for multi-tenant key prefixing
+   * @param tenantScope - Optional tenant scope key (tenantId) for key prefixing
    * @returns Versioned key (e.g., 'v1:snapshot:articles:en:list' or 'acme:v1:snapshot:articles:en:list')
    */
-  getVersionedKey(baseKey: string, version: number, tenantSlug?: string): string {
-    return tenantSlug ? `${tenantSlug}:v${version}:${baseKey}` : `v${version}:${baseKey}`
+  getVersionedKey(baseKey: string, version: number, tenantScope?: string): string {
+    return tenantScope ? `${tenantScope}:v${version}:${baseKey}` : `v${version}:${baseKey}`
   },
 
   /**

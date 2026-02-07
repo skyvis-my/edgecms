@@ -20,6 +20,8 @@ const mockCommandQueueItems: Array<{
 const mockUpdate = vi.fn().mockResolvedValue(1)
 const mockPut = vi.fn().mockResolvedValue(undefined)
 const mockDelete = vi.fn().mockResolvedValue(undefined)
+const mockBulkPut = vi.fn().mockResolvedValue(undefined)
+const mockBulkDelete = vi.fn().mockResolvedValue(undefined)
 const mockSyncStateGet = vi.fn().mockResolvedValue({ cursor: 0 })
 
 vi.mock('./local-db', () => ({
@@ -38,14 +40,20 @@ vi.mock('./local-db', () => ({
       update: (...args: unknown[]) => mockUpdate(...args),
     },
     collections: {
+      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
+      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
       put: (...args: unknown[]) => mockPut(...args),
       delete: (...args: unknown[]) => mockDelete(...args),
     },
     entries: {
+      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
+      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
       put: (...args: unknown[]) => mockPut(...args),
       delete: (...args: unknown[]) => mockDelete(...args),
     },
     relations: {
+      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
+      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
       put: (...args: unknown[]) => mockPut(...args),
       delete: (...args: unknown[]) => mockDelete(...args),
     },
@@ -61,7 +69,9 @@ vi.mock('./local-db', () => ({
   },
 }))
 
-const { pullChanges, pushPendingCommands, sync } = await import('./sync-engine?bypass=' + Date.now())
+const { pullChanges, pushPendingCommands, sync } = await import(
+  `./sync-engine?bypass=${Date.now()}`
+)
 
 describe('pushPendingCommands', () => {
   beforeEach(() => {
@@ -138,6 +148,64 @@ describe('pushPendingCommands', () => {
     )
   })
 
+  it('coalesces consecutive updateEntry commands for the same entry', async () => {
+    mockCommandQueueItems.push(
+      {
+        id: 10,
+        envelope: {
+          type: 'updateEntry',
+          payload: { entryId: 'entry-1', data: { title: 'Draft' } },
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:00.000Z',
+      },
+      {
+        id: 11,
+        envelope: {
+          type: 'updateEntry',
+          payload: { entryId: 'entry-1', data: { subtitle: 'Hello' }, status: 'published' },
+          timestamp: '2026-01-15T10:00:01.000Z',
+        },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:01.000Z',
+      }
+    )
+
+    mockedEdenPost.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.synced).toBe(2)
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/sync/push', {
+      commands: [
+        {
+          type: 'updateEntry',
+          payload: {
+            entryId: 'entry-1',
+            data: { title: 'Draft', subtitle: 'Hello' },
+            status: 'published',
+          },
+          timestamp: '2026-01-15T10:00:01.000Z',
+        },
+      ],
+    })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      10,
+      expect.objectContaining({
+        status: 'synced',
+      })
+    )
+    expect(mockUpdate).toHaveBeenCalledWith(
+      11,
+      expect.objectContaining({
+        status: 'synced',
+      })
+    )
+  })
+
   it('handles failed results correctly', async () => {
     mockCommandQueueItems.push({
       id: 3,
@@ -201,6 +269,7 @@ describe('pullChanges', () => {
     expect(result.changesApplied).toBe(1)
     expect(result.newCursor).toBe(1)
     expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=0&limit=100')
+    expect(mockBulkPut).toHaveBeenCalledWith([{ id: 'entry-1', title: 'New Entry' }])
   })
 
   it('applies collection changes', async () => {
@@ -223,7 +292,7 @@ describe('pullChanges', () => {
 
     await pullChanges()
 
-    expect(mockPut).toHaveBeenCalled()
+    expect(mockBulkPut).toHaveBeenCalledWith([{ id: 'col-1', name: 'Updated' }])
   })
 
   it('handles delete changes', async () => {
@@ -246,7 +315,7 @@ describe('pullChanges', () => {
 
     await pullChanges()
 
-    expect(mockDelete).toHaveBeenCalledWith('entry-1')
+    expect(mockBulkDelete).toHaveBeenCalledWith(['entry-1'])
   })
 
   it('returns zero changes when server has none', async () => {

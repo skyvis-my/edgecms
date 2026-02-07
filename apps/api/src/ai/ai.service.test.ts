@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi, mock } from 'bun:test'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { Env } from '@/main'
 
@@ -7,7 +7,7 @@ vi.mock('@/shared/schemas/version', () => ({
   entryVersion: {
     // biome-ignore lint/suspicious/noExplicitAny: Mock type
     infer: {} as any,
-    array: () => ({ infer: [] as any }),
+    array: () => ({ infer: [] as unknown[] }),
   },
   diffAction: {
     // biome-ignore lint/suspicious/noExplicitAny: Mock type
@@ -77,7 +77,7 @@ vi.mock('./context/context-builder', () => ({
   })),
 }))
 
-const { generateCommands } = await import('./ai.service?bypass=' + Date.now())
+const { generateCommands } = await import(`./ai.service?bypass=${Date.now()}`)
 
 describe('AI Service', () => {
   let mockEnv: Env
@@ -97,8 +97,7 @@ describe('AI Service', () => {
     it('generates valid command envelopes from AI tool calls', async () => {
       // Mock AI SDK response with a single createEntry tool call
       const { generateText } = await import('ai')
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'I will create a new blog post about AI.',
         steps: [
@@ -146,8 +145,7 @@ describe('AI Service', () => {
 
     it('handles multiple tool calls across steps', async () => {
       const { generateText } = await import('ai')
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'I will create two blog posts.',
         steps: [
@@ -222,8 +220,7 @@ describe('AI Service', () => {
         ],
       })
 
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: '',
         steps: [
@@ -267,8 +264,7 @@ describe('AI Service', () => {
 
     it('rejects unknown tool calls', async () => {
       const { generateText } = await import('ai')
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: '',
         steps: [
@@ -306,8 +302,7 @@ describe('AI Service', () => {
       const { generateText } = await import('ai')
       const { buildContextPackFromDb } = await import('./context/context-builder')
 
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'Updated.',
         steps: [
@@ -357,8 +352,7 @@ describe('AI Service', () => {
       const { generateText } = await import('ai')
       const { getModel } = await import('./providers/registry')
 
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'Done.',
         steps: [],
@@ -379,8 +373,7 @@ describe('AI Service', () => {
     it('converts ArkType schemas to Zod for AI SDK', async () => {
       const { generateText } = await import('ai')
 
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'Done.',
         steps: [],
@@ -401,13 +394,13 @@ describe('AI Service', () => {
       expect(call?.tools).toBeDefined()
       expect(call?.tools?.createEntry).toBeDefined()
       expect(call?.tools?.createEntry?.description).toContain('Create a new entry')
+      expect(call?.tools?.createEntry?.inputSchema).toBeDefined()
     })
 
     it('returns empty commands array when AI returns no tool calls', async () => {
       const { generateText } = await import('ai')
 
-      // @ts-expect-error - Mocking AI SDK response structure
-      const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'I need more information to proceed.',
         steps: [

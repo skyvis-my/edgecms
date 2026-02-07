@@ -1,9 +1,10 @@
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useCollection } from '@/features/collections/api/collections-api'
-import { FieldRenderer } from './components/field-renderer'
 import { useEntry } from './api/entries-api'
+import { FieldRenderer } from './components/field-renderer'
 import { EntryEdit } from './entry-edit'
 
 vi.mock('@tanstack/react-router', () => {
@@ -80,8 +81,8 @@ vi.mock('@/features/assets/asset-picker', () => ({
   ),
 }))
 
-const mockedUseCollection = (useCollection)
-const mockedUseEntry = (useEntry)
+const mockedUseCollection = useCollection
+const mockedUseEntry = useEntry
 
 function createWrapper() {
   const queryClient = new QueryClient({

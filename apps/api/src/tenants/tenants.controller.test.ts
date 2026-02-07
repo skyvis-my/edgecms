@@ -110,6 +110,28 @@ describe('tenantsController (repo-backed)', () => {
     expect(conflict.status).toBe(409)
   })
 
+  it('POST / accepts localeCatalog in payload', async () => {
+    mockRepo.findBySlug.mockResolvedValueOnce(undefined)
+    mockRepo.create.mockResolvedValueOnce({
+      id: 'mock-uuid',
+      slug: 'acme',
+      name: 'Acme',
+      status: 'active',
+      localeCatalog: ['en', 'fr'],
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    })
+
+    const create = await app.handle(
+      new Request('http://localhost/api/admin/tenants', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Acme', slug: 'acme', localeCatalog: ['en', 'fr'] }),
+      })
+    )
+    expect(create.status).toBe(201)
+  })
+
   it('PUT /:slug maps resolution and validation statuses', async () => {
     const tenant = {
       id: 't1',

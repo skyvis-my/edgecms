@@ -5,7 +5,7 @@
  * for registered webhooks matching the event type.
  */
 
-import { and, eq } from 'drizzle-orm'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { webhooks } from '@/database/schema/webhooks.schema'
 import type { EventType, WebhookEvent } from './event-bus'
@@ -31,6 +31,15 @@ export interface WebhookQueueMessage {
   maxRetries: number
   /** Timeout in seconds for the HTTP request. */
   timeout: number
+  /** Tenant scope for this webhook event, when emitted from a tenant-bound command context. */
+  tenantId?: string
+}
+
+const SUBSCRIPTION_CACHE_TTL_MS = 30_000
+let invalidateSubscriptionCacheRef: (() => void) | undefined
+
+export function invalidateWebhookSubscriptionCache(): void {
+  invalidateSubscriptionCacheRef?.()
 }
 
 /**
@@ -60,6 +69,40 @@ export function initWebhookProducer(
   queue: Queue<WebhookQueueMessage>
 ): void {
   const orm = drizzle(db)
+  type WebhookRow = typeof webhooks.$inferSelect
+  let subscriptionsPromise: Promise<Map<EventType, WebhookRow[]>> | null = null
+  let subscriptionsExpiresAt = 0
+
+  const clearSubscriptionCache = () => {
+    subscriptionsPromise = null
+    subscriptionsExpiresAt = 0
+  }
+  invalidateSubscriptionCacheRef = clearSubscriptionCache
+
+  async function getSubscriptions(): Promise<Map<EventType, WebhookRow[]>> {
+    if (!subscriptionsPromise || Date.now() >= subscriptionsExpiresAt) {
+      subscriptionsPromise = (async () => {
+        const enabledWebhooks = await orm
+          .select()
+          .from(webhooks)
+          .where(eq(webhooks.enabled, true))
+          .all()
+
+        const byEvent = new Map<EventType, WebhookRow[]>()
+        for (const webhook of enabledWebhooks) {
+          const events = webhook.events as EventType[]
+          for (const event of events) {
+            const list = byEvent.get(event) ?? []
+            list.push(webhook)
+            byEvent.set(event, list)
+          }
+        }
+        return byEvent
+      })()
+      subscriptionsExpiresAt = Date.now() + SUBSCRIPTION_CACHE_TTL_MS
+    }
+    return subscriptionsPromise
+  }
 
   // Register a single listener that handles all event types
   const eventTypes: EventType[] = [
@@ -80,20 +123,8 @@ export function initWebhookProducer(
   for (const eventType of eventTypes) {
     eventBus.on(eventType, async (event: WebhookEvent) => {
       try {
-        // Query for all enabled webhooks that subscribe to this event type
-        // Note: SQLite doesn't have native JSON_CONTAINS, so we fetch all enabled
-        // webhooks and filter in memory
-        const allWebhooks = await orm
-          .select()
-          .from(webhooks)
-          .where(eq(webhooks.enabled, true))
-          .all()
-
-        // Filter webhooks that subscribe to this event type
-        const matchingWebhooks = allWebhooks.filter((webhook) => {
-          const events = webhook.events as string[]
-          return events.includes(event.event)
-        })
+        const subscriptions = await getSubscriptions()
+        const matchingWebhooks = subscriptions.get(event.event) ?? []
 
         // Enqueue a delivery message for each matching webhook
         for (const webhook of matchingWebhooks) {
@@ -105,6 +136,11 @@ export function initWebhookProducer(
             webhookHeaders: webhook.headers as Record<string, string> | undefined,
             maxRetries: webhook.retryMaxRetries,
             timeout: webhook.retryTimeout,
+            tenantId:
+              (event.data.metadata as { syncChannel?: string } | undefined)?.syncChannel ===
+              'global'
+                ? undefined
+                : (event.data.metadata as { syncChannel?: string } | undefined)?.syncChannel,
           }
 
           await queue.send(message)

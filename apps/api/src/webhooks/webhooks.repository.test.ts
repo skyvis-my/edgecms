@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-const { webhooksRepository } = await import('./webhooks.repository?bypass=' + Date.now())
+
+const { webhooksRepository } = await import(`./webhooks.repository?bypass=${Date.now()}`)
 
 describe('webhooksRepository', () => {
   it('covers webhook CRUD methods', async () => {
@@ -26,9 +27,9 @@ describe('webhooksRepository', () => {
     expect(await webhooksRepository.findAll(db as unknown as Database)).toEqual([webhook])
     expect(await webhooksRepository.findById(db as unknown as Database, 'w1')).toEqual(webhook)
     expect(await webhooksRepository.create(db as unknown as Database, webhook)).toEqual(webhook)
-    expect(await webhooksRepository.update(db as unknown as Database, 'w1', { enabled: false })).toEqual(
-      webhook
-    )
+    expect(
+      await webhooksRepository.update(db as unknown as Database, 'w1', { enabled: false })
+    ).toEqual(webhook)
     expect(await webhooksRepository.deleteById(db as unknown as Database, 'w1')).toBe(true)
     expect(
       await webhooksRepository.findDeliveries(db as unknown as Database, 'w1', {
@@ -66,12 +67,16 @@ describe('webhooksRepository', () => {
     })
 
     expect(await webhooksRepository.findById(db as unknown as Database, 'missing')).toBeUndefined()
-    expect(await webhooksRepository.update(db as unknown as Database, 'missing', { enabled: false })).toBe(
-      undefined
-    )
+    expect(
+      await webhooksRepository.update(db as unknown as Database, 'missing', { enabled: false })
+    ).toBe(undefined)
     expect(await webhooksRepository.deleteById(db as unknown as Database, 'missing')).toBe(false)
-    expect(await webhooksRepository.updateDelivery(db as unknown as Database, 'missing', {})).toBeUndefined()
-    expect(await webhooksRepository.findDeliveries(db as unknown as Database, 'missing')).toEqual([])
+    expect(
+      await webhooksRepository.updateDelivery(db as unknown as Database, 'missing', {})
+    ).toBeUndefined()
+    expect(await webhooksRepository.findDeliveries(db as unknown as Database, 'missing')).toEqual(
+      []
+    )
   })
 })
 
@@ -89,12 +94,12 @@ function createDbMock(opts: { selectResults: unknown[][]; returningResults: unkn
       limit: vi.fn().mockReturnThis(),
       offset: vi.fn().mockResolvedValue(result),
       all: vi.fn().mockResolvedValue(result),
-      then: undefined,
     }
     chain.limit = vi.fn().mockImplementation(() => ({
       ...chain,
-      all: vi.fn().mockResolvedValue(result),
-      then: Promise.resolve(result).then.bind(Promise.resolve(result)),
+      offset: vi.fn().mockReturnValue({
+        all: vi.fn().mockResolvedValue(result),
+      }),
     }))
     chain.where = vi.fn().mockImplementation(() => ({
       ...chain,
@@ -107,12 +112,10 @@ function createDbMock(opts: { selectResults: unknown[][]; returningResults: unkn
           all: vi.fn().mockResolvedValue(result),
         }),
       }),
-      then: Promise.resolve(result).then.bind(Promise.resolve(result)),
     }))
     chain.orderBy = vi.fn().mockImplementation(() => ({
       ...chain,
       all: vi.fn().mockResolvedValue(result),
-      then: Promise.resolve(result).then.bind(Promise.resolve(result)),
     }))
 
     return {

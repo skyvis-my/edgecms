@@ -1,7 +1,11 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
+import type { Env } from '@/main'
+import { incrementMetric } from '@/observability/metrics'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import { publishSyncEvent } from '@/sync/sync-events'
+import { type EventType, eventBus } from '@/webhooks/event-bus'
 import { computeDiff } from './diff.service'
 import {
   handleBulkUpdate,
@@ -12,6 +16,11 @@ import {
 } from './handlers/entry-handlers'
 import { handlePublishNow, handleUnpublishNow } from './handlers/publishing-handlers'
 import { handleLinkRelation, handleUnlinkRelation } from './handlers/relation-handlers'
+import {
+  handleCancelSchedule,
+  handleSchedulePublish,
+  handleScheduleUnpublish,
+} from './handlers/scheduling-handlers'
 
 // ============================================================================
 // Types
@@ -27,7 +36,8 @@ export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
   kv?: KVNamespace
-  env?: Record<string, unknown>
+  env?: Env
+  syncChannel?: string
 }
 
 /**
@@ -82,6 +92,35 @@ const handlers: Record<string, CommandHandler> = {
   unlinkRelation: handleUnlinkRelation,
   publishNow: handlePublishNow,
   unpublishNow: handleUnpublishNow,
+  schedulePublish: handleSchedulePublish,
+  scheduleUnpublish: handleScheduleUnpublish,
+  cancelSchedule: handleCancelSchedule,
+}
+
+/**
+ * Map command types to webhook event types.
+ *
+ * Returns the corresponding webhook event type for a given command type.
+ * Commands that don't trigger events (e.g., transaction) return null.
+ */
+function mapCommandToEvent(commandType: string): EventType | null {
+  const mapping: Record<string, EventType | null> = {
+    createEntry: 'entry.created',
+    updateEntry: 'entry.updated',
+    deleteEntry: 'entry.deleted',
+    publishNow: 'entry.published',
+    unpublishNow: 'entry.unpublished',
+    bulkUpdate: 'entry.bulk_updated',
+    linkRelation: 'relation.linked',
+    unlinkRelation: 'relation.unlinked',
+    schedulePublish: 'entry.scheduled',
+    scheduleUnpublish: 'entry.scheduled',
+    cancelSchedule: null,
+    transaction: null,
+    updateSingleton: 'entry.updated', // Singletons are entries
+  }
+
+  return mapping[commandType] ?? null
 }
 
 // ============================================================================
@@ -99,6 +138,7 @@ async function recordCommand(
   commandId: string,
   envelope: CommandEnvelope,
   status: 'success' | 'failed' | 'dry_run',
+  tenantScope: string | null,
   result?: Record<string, unknown> | null,
   auditEntries?: AuditEntry[]
 ): Promise<void> {
@@ -111,6 +151,7 @@ async function recordCommand(
     actor: envelope.actor,
     result: result ?? null,
     status,
+    tenantScope,
     executedAt: now,
   })
 
@@ -139,7 +180,8 @@ async function recordCommand(
 async function recordChangeLog(
   db: Database,
   commandId: string,
-  auditEntries: AuditEntry[]
+  auditEntries: AuditEntry[],
+  tenantScope: string | null
 ): Promise<void> {
   if (auditEntries.length === 0) return
 
@@ -152,6 +194,7 @@ async function recordChangeLog(
       entityId: entry.entityId,
       commandId,
       changeType: entry.action,
+      tenantScope,
       payload: entry.changes ?? null,
       timestamp: now,
     }))
@@ -172,6 +215,7 @@ async function executeSingleCommand(
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
   const commandId = crypto.randomUUID()
+  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
   const handler = handlers[envelope.type]
 
   if (!handler) {
@@ -186,9 +230,10 @@ async function executeSingleCommand(
       executedAt: new Date().toISOString(),
     }
 
-    await recordCommand(ctx.db, commandId, envelope, 'failed', {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
       error: errorResult.error,
     })
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
     return errorResult
   }
@@ -199,9 +244,10 @@ async function executeSingleCommand(
       const diff = await computeDiff(ctx, envelope.type, envelope.payload)
 
       // Record the dry-run command
-      await recordCommand(ctx.db, commandId, envelope, 'dry_run', {
+      await recordCommand(ctx.db, commandId, envelope, 'dry_run', tenantScope, {
         diff: diff as unknown as Record<string, unknown>,
       })
+      incrementMetric('command_runs_total', { type: envelope.type, status: 'dry_run' })
 
       return {
         commandId,
@@ -212,6 +258,7 @@ async function executeSingleCommand(
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
+      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
       return {
         commandId,
         type: envelope.type,
@@ -232,6 +279,7 @@ async function executeSingleCommand(
         commandId,
         envelope,
         'success',
+        tenantScope,
         handlerResult.data,
         handlerResult.auditEntries
       )
@@ -239,7 +287,14 @@ async function executeSingleCommand(
       // Post-execution: Record change log entries for sync
       if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
         try {
-          await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries)
+          await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
+          publishSyncEvent(
+            {
+              type: 'change',
+              timestamp: new Date().toISOString(),
+            },
+            ctx.syncChannel
+          )
         } catch (err) {
           // Change log recording failures should not block command success
           console.error(
@@ -252,7 +307,11 @@ async function executeSingleCommand(
       // Post-execution: Invalidate affected cache snapshots (if KV is available)
       if (ctx.kv) {
         try {
-          const cacheTags = await extractCacheTagsFromCommand(ctx.db, envelope.type, envelope.payload)
+          const cacheTags = await extractCacheTagsFromCommand(
+            ctx.db,
+            envelope.type,
+            envelope.payload
+          )
           if (cacheTags.length > 0) {
             const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
             if (invalidatedKeys.length > 0) {
@@ -270,6 +329,36 @@ async function executeSingleCommand(
         }
       }
 
+      // Post-execution: Emit webhook event (non-blocking)
+      try {
+        const eventType = mapCommandToEvent(envelope.type)
+        if (eventType) {
+          const eventMetadata: {
+            commandId: string
+            actor: typeof envelope.actor
+            syncChannel?: string
+          } = {
+            commandId,
+            actor: envelope.actor,
+          }
+          if (ctx.syncChannel && ctx.syncChannel !== 'global') {
+            eventMetadata.syncChannel = ctx.syncChannel
+          }
+          await eventBus.emit(eventType, {
+            before: null, // TODO: capture before-state for updates
+            after: handlerResult.data,
+            metadata: eventMetadata,
+          })
+        }
+      } catch (err) {
+        // Event emission failures should not block command success
+        console.error(
+          'Webhook event emission failed (non-blocking):',
+          err instanceof Error ? err.message : err
+        )
+      }
+
+      incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
       return {
         commandId,
         type: envelope.type,
@@ -280,9 +369,10 @@ async function executeSingleCommand(
     }
 
     // Handler returned failure
-    await recordCommand(ctx.db, commandId, envelope, 'failed', {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
       error: handlerResult.error,
     })
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
     return {
       commandId,
@@ -302,12 +392,13 @@ async function executeSingleCommand(
     }
 
     try {
-      await recordCommand(ctx.db, commandId, envelope, 'failed', {
+      await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
         error: errorResult.error,
       })
     } catch {
       // If recording fails (e.g. DB issue), still return the error to the caller
     }
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
     return errorResult
   }
@@ -366,12 +457,20 @@ async function handleTransaction(
   const status = allSucceeded ? 'success' : 'failed'
 
   // Record the transaction itself as a processed command
-  await recordCommand(ctx.db, transactionId, envelope, status as 'success' | 'failed', {
-    subResults: subResults as unknown as Record<string, unknown>[],
-    totalCommands: payload.commands.length,
-    completedCommands: subResults.filter((r) => r.status === 'success').length,
-    failedCommands: subResults.filter((r) => r.status === 'failed').length,
-  })
+  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  await recordCommand(
+    ctx.db,
+    transactionId,
+    envelope,
+    status as 'success' | 'failed',
+    tenantScope,
+    {
+      subResults: subResults as unknown as Record<string, unknown>[],
+      totalCommands: payload.commands.length,
+      completedCommands: subResults.filter((r) => r.status === 'success').length,
+      failedCommands: subResults.filter((r) => r.status === 'failed').length,
+    }
+  )
 
   return {
     commandId: transactionId,

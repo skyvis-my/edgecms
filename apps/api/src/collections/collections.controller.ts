@@ -77,6 +77,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       auth: true,
       body: t.Object({
         name: t.String({ minLength: 1 }),
+        slug: t.Optional(t.String({ minLength: 1 })),
         singleton: t.Optional(t.Boolean()),
         fields: t.Array(
           t.Object({

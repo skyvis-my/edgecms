@@ -19,6 +19,8 @@ export const processedCommands = sqliteTable('processed_commands', {
   result: text('result', { mode: 'json' }).$type<Record<string, unknown> | null>(),
   /** Execution outcome: 'success', 'failed', or 'dry_run'. */
   status: text('status').notNull(),
+  /** Optional tenant scope for tenant-scoped command execution. */
+  tenantScope: text('tenantScope'),
   /** ISO 8601 timestamp of when the command was executed. */
   executedAt: text('executedAt').notNull(),
 })
