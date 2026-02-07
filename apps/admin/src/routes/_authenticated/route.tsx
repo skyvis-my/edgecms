@@ -1,23 +1,10 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
-import { authClient } from '@/lib/auth-client'
-import { getBootstrapStatus } from '@/lib/bootstrap'
+import { getSessionIfNeeded } from '@/lib/auth-client'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
-    const bootstrapStatus = await getBootstrapStatus()
-
-    if (bootstrapStatus.needsOnboarding) {
-      throw redirect({
-        to: '/sign-up',
-        search: {
-          onboarding: true,
-          redirect: location.href,
-        },
-      })
-    }
-
-    const { data: session } = await authClient.getSession()
+    const { data: session } = await getSessionIfNeeded()
 
     if (!session) {
       throw redirect({

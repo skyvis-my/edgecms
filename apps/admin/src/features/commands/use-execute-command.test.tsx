@@ -6,6 +6,8 @@ import type { ReactNode } from 'react'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
+import { queueCommand } from '@/features/sync/queue-command'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet: vi.fn(),
@@ -21,7 +23,17 @@ vi.mock('sonner', () => ({
   },
 }))
 
+vi.mock('@/features/sync/queue-command', () => ({
+  queueCommand: vi.fn(),
+}))
+
+vi.mock('@/features/sync/sync-scheduler', () => ({
+  triggerSync: vi.fn(),
+}))
+
 const mockedEdenPost = edenPost as unknown as ReturnType<typeof mock>
+const mockedQueueCommand = queueCommand as unknown as ReturnType<typeof mock>
+const mockedTriggerSync = triggerSync as unknown as ReturnType<typeof mock>
 
 // Dynamic import
 const { useDryRunCommand, useExecuteCommand } = await import(
@@ -57,6 +69,11 @@ const mockEnvelope: CommandEnvelope = {
 describe('useExecuteCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockedTriggerSync.mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: true,
+    })
   })
 
   it('calls API with command envelope and returns result', async () => {
@@ -111,6 +128,30 @@ describe('useExecuteCommand', () => {
     await waitFor(() => expect(result.current.isError).toBe(true))
 
     expect(toast.error).toHaveBeenCalledWith('Command failed: Server error')
+  })
+
+  it('queues command for offline sync on network failure', async () => {
+    const { toast } = await import('sonner')
+    mockedEdenPost.mockRejectedValueOnce(new TypeError('fetch failed'))
+    mockedQueueCommand.mockResolvedValueOnce(undefined)
+    mockedTriggerSync.mockResolvedValueOnce(undefined)
+    Object.defineProperty(navigator, 'onLine', {
+      configurable: true,
+      value: false,
+    })
+
+    const { result } = renderHook(() => useExecuteCommand(), {
+      wrapper: createWrapper(),
+    })
+
+    const response = await result.current.mutateAsync(mockEnvelope)
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+
+    expect(mockedQueueCommand).toHaveBeenCalledWith(mockEnvelope)
+    expect(mockedTriggerSync).not.toHaveBeenCalled()
+    expect(response.status).toBe('queued')
+    expect(toast.success).toHaveBeenCalledWith('Command queued for offline sync')
   })
 })
 

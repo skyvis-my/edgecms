@@ -15,6 +15,7 @@ import {
   useUpdateCollection,
 } from '../api/collections-api'
 import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 import { FieldEditor } from './field-editor'
 
 /**
@@ -75,6 +76,9 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
   const createMutation = useCreateCollection()
   const updateMutation = useUpdateCollection()
   const { data: activeTenantSlug } = useCurrentTenantSlug()
+  const collectionsPath = activeTenantSlug
+    ? `/tenants/${activeTenantSlug}/collections`
+    : '/admin/tenants'
   const { data: activeTenant } = useTenant(activeTenantSlug ?? '')
   const localeOptions = (activeTenant?.localeCatalog?.length
     ? activeTenant.localeCatalog
@@ -133,7 +137,12 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
         await updateMutation.mutateAsync({ id: collection.id, input: payload })
         toast.success('Collection updated successfully')
       }
-      navigate({ to: '/collections' })
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after collection submit:', syncError)
+        })
+      }
+      navigate({ to: collectionsPath })
     } catch (error) {
       // Error is handled by the mutation's error handler
       console.error('Form submission error:', error)
@@ -210,7 +219,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
         <Button
           type='button'
           variant='outline'
-          onClick={() => navigate({ to: '/collections' })}
+          onClick={() => navigate({ to: collectionsPath })}
           disabled={isSubmitting}
         >
           Cancel

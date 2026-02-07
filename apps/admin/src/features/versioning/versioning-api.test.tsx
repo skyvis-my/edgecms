@@ -5,12 +5,19 @@ import type { ReactNode } from 'react'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
+const enqueueOfflineHttpMutation = vi.fn()
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
   edenPost,
   edenPut: vi.fn(),
   edenDelete: vi.fn(),
+}))
+
+vi.mock('@/features/sync/offline-http-queue', () => ({
+  enqueueOfflineHttpMutation,
+  canQueueOfflineMutation: () => true,
+  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
 }))
 
 function createWrapper() {
@@ -107,5 +114,25 @@ describe('versioning api hooks', () => {
     expect(edenPost).toHaveBeenCalledWith('/admin/entries/entry_1/versions/version_1/rollback')
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: versionKeys.lists() })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['entries', 'detail', 'entry_1'] })
+  })
+
+  it('queues rollback mutation offline for sync replay', async () => {
+    const { useRollback } = await import(`./api?bypass=${Date.now()}`)
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useRollback(), { wrapper })
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+
+    await result.current.mutateAsync({ entryId: 'entry_1', versionId: 'version_1' })
+
+    expect(edenPost).not.toHaveBeenCalled()
+    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
+      method: 'POST',
+      path: '/admin/entries/entry_1/versions/version_1/rollback',
+      body: undefined,
+    })
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })
 })

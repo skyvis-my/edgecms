@@ -1,4 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
+import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import {
+  appendListItem,
+  filterListItems,
+  mapListItems,
+  patchDetail,
+  restoreQuerySnapshot,
+  snapshotDetailQuery,
+  snapshotListQuery,
+} from '@/features/sync/query-cache-optimistic'
+import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**
@@ -52,6 +63,42 @@ export type CreateCollectionInput = {
 
 export type UpdateCollectionInput = Partial<CreateCollectionInput>
 
+function buildOptimisticCollection(input: CreateCollectionInput): CollectionDefinition {
+  const now = new Date().toISOString()
+
+  return {
+    id: `offline-${crypto.randomUUID()}`,
+    name: input.name,
+    slug: input.name.trim().toLowerCase().replace(/\s+/g, '-'),
+    singleton: input.singleton ?? false,
+    fields: input.fields,
+    defaultLocale: input.defaultLocale ?? 'en',
+    supportedLocales: input.supportedLocales ?? [input.defaultLocale ?? 'en'],
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+const createCollectionMutationDescriptor: OfflineMutationDescriptor<CreateCollectionInput> = {
+  method: 'POST',
+  path: () => '/admin/collections',
+  body: (input) => input,
+}
+
+const updateCollectionMutationDescriptor: OfflineMutationDescriptor<{
+  id: string
+  input: UpdateCollectionInput
+}> = {
+  method: 'PUT',
+  path: ({ id }) => `/admin/collections/${id}`,
+  body: ({ input }) => input,
+}
+
+const deleteCollectionMutationDescriptor: OfflineMutationDescriptor<string> = {
+  method: 'DELETE',
+  path: (id) => `/admin/collections/${id}`,
+}
+
 /**
  * Hook to fetch all collections
  */
@@ -77,12 +124,29 @@ export function useCollection(id: string) {
  * Hook to create a new collection
  */
 export function useCreateCollection() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (input: CreateCollectionInput) =>
-      edenPost<CollectionDefinition>('/admin/collections', input),
-    onSuccess: () => {
+  return useOfflineMutation<
+    CollectionDefinition,
+    CreateCollectionInput,
+    { previousCollections: CollectionDefinition[] }
+  >({
+    descriptor: createCollectionMutationDescriptor,
+    runOnline: (input) => edenPost<CollectionDefinition>('/admin/collections', input),
+    buildOfflineResult: (_queryClient, input) => buildOptimisticCollection(input),
+    onMutateOptimistic: async (queryClient, input) => {
+      const previousCollections = await snapshotListQuery<CollectionDefinition>(
+        queryClient,
+        collectionsKeys.all
+      )
+      const optimistic = buildOptimisticCollection(input)
+      appendListItem(queryClient, collectionsKeys.all, optimistic)
+      return { previousCollections }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousCollections) {
+        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
     },
   })
@@ -92,12 +156,58 @@ export function useCreateCollection() {
  * Hook to update an existing collection
  */
 export function useUpdateCollection() {
-  const queryClient = useQueryClient()
+  return useOfflineMutation<
+    CollectionDefinition,
+    { id: string; input: UpdateCollectionInput },
+    { previousCollections: CollectionDefinition[]; previousDetail: CollectionDefinition | null; id: string }
+  >({
+    descriptor: updateCollectionMutationDescriptor,
+    runOnline: ({ id, input }) => edenPut<CollectionDefinition>(`/admin/collections/${id}`, input),
+    buildOfflineResult: (queryClient, { id, input }) => {
+      const cached = queryClient.getQueryData<CollectionDefinition>(collectionsKeys.detail(id))
+      return {
+        ...(cached ?? buildOptimisticCollection({ name: id, fields: [] })),
+        ...input,
+        id,
+        updatedAt: new Date().toISOString(),
+      } as CollectionDefinition
+    },
+    onMutateOptimistic: async (queryClient, { id, input }) => {
+      const previousCollections = await snapshotListQuery<CollectionDefinition>(
+        queryClient,
+        collectionsKeys.all
+      )
+      const previousDetail = await snapshotDetailQuery<CollectionDefinition>(
+        queryClient,
+        collectionsKeys.detail(id)
+      )
 
-  return useMutation({
-    mutationFn: async ({ id, input }: { id: string; input: UpdateCollectionInput }) =>
-      edenPut<CollectionDefinition>(`/admin/collections/${id}`, input),
-    onSuccess: (data) => {
+      mapListItems(queryClient, collectionsKeys.all, (collection: CollectionDefinition) =>
+        collection.id === id
+          ? { ...collection, ...input, updatedAt: new Date().toISOString() }
+          : collection
+      )
+      patchDetail(queryClient, collectionsKeys.detail(id), (detail: CollectionDefinition) => ({
+        ...detail,
+        ...input,
+        updatedAt: new Date().toISOString(),
+      }))
+
+      return { previousCollections, previousDetail, id }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousCollections) {
+        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+      }
+      if (context?.id && context.previousDetail) {
+        restoreQuerySnapshot(
+          queryClient,
+          collectionsKeys.detail(context.id),
+          context.previousDetail
+        )
+      }
+    },
+    onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
       queryClient.invalidateQueries({ queryKey: collectionsKeys.detail(data.id) })
     },
@@ -108,13 +218,28 @@ export function useUpdateCollection() {
  * Hook to delete a collection
  */
 export function useDeleteCollection() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (id: string) => {
-      await edenDelete(`/admin/collections/${id}`)
+  return useOfflineMutation<void, string, { previousCollections: CollectionDefinition[] }>({
+    descriptor: deleteCollectionMutationDescriptor,
+    runOnline: (id) => edenDelete(`/admin/collections/${id}`),
+    buildOfflineResult: () => undefined,
+    onMutateOptimistic: async (queryClient, id) => {
+      const previousCollections = await snapshotListQuery<CollectionDefinition>(
+        queryClient,
+        collectionsKeys.all
+      )
+      filterListItems(
+        queryClient,
+        collectionsKeys.all,
+        (collection: CollectionDefinition) => collection.id !== id
+      )
+      return { previousCollections }
     },
-    onSuccess: () => {
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousCollections) {
+        restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
     },
   })

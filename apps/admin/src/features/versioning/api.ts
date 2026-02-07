@@ -1,4 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
+import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
 /**
@@ -48,6 +50,11 @@ export type VersionsListResponse = {
   }
 }
 
+const rollbackDescriptor: OfflineMutationDescriptor<{ entryId: string; versionId: string }> = {
+  method: 'POST',
+  path: ({ entryId, versionId }) => `/admin/entries/${entryId}/versions/${versionId}/rollback`,
+}
+
 /**
  * Hook to fetch version history for an entry
  */
@@ -94,14 +101,30 @@ export function useVersionDiff(entryId: string, v1: string, v2: string) {
  * Hook to rollback to a specific version
  */
 export function useRollback() {
-  const queryClient = useQueryClient()
+  return useOfflineMutation<EntryVersion, { entryId: string; versionId: string }>({
+    descriptor: rollbackDescriptor,
+    runOnline: ({ entryId, versionId }) =>
+      edenPost<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}/rollback`),
+    buildOfflineResult: (queryClient, { entryId, versionId }) => {
+      const cachedVersions =
+        queryClient.getQueryData<VersionsListResponse>(versionKeys.list(entryId, 1))?.data ?? []
+      const fallback = cachedVersions.find((version) => version.id === versionId)
+      if (fallback) {
+        return fallback
+      }
 
-  return useMutation({
-    mutationFn: async ({ entryId, versionId }: { entryId: string; versionId: string }) => {
-      return edenPost<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}/rollback`)
+      return {
+        id: versionId,
+        entryId,
+        version: 0,
+        data: {},
+        slug: '',
+        status: 'draft',
+        createdAt: new Date().toISOString(),
+        createdBy: null,
+      } satisfies EntryVersion
     },
-    onSuccess: (data) => {
-      // Invalidate version lists and entry details
+    onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: versionKeys.lists() })
       queryClient.invalidateQueries({ queryKey: ['entries', 'detail', data.entryId] })
     },

@@ -14,6 +14,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 import { useCurrentTenantSlug, useTenant, useUpdateTenant } from '@/features/tenants/api'
 
 const displayFormSchema = z.object({
@@ -64,6 +65,11 @@ export function DisplayForm() {
         slug: activeTenantSlug,
         input: { localeCatalog: data.localeCatalog },
       })
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after display settings submit:', syncError)
+        })
+      }
       toast.success('Localization settings updated.')
     } catch (error) {
       console.error('Failed to update localization settings', error)

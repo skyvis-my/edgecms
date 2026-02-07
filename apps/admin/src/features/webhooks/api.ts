@@ -1,4 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery } from '@tanstack/react-query'
+import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import {
+  appendListItem,
+  filterListItems,
+  mapListItems,
+  patchDetail,
+  restoreQuerySnapshot,
+  snapshotDetailQuery,
+  snapshotListQuery,
+} from '@/features/sync/query-cache-optimistic'
+import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**
@@ -77,6 +88,39 @@ export type TestWebhookResponse = {
   success: boolean
 }
 
+function buildOptimisticWebhook(input: CreateWebhookInput): WebhookDefinition {
+  const now = new Date().toISOString()
+  return {
+    id: `offline-${crypto.randomUUID()}`,
+    url: input.url,
+    events: input.events,
+    customHeaders: input.customHeaders ?? {},
+    secret: '',
+    retryConfig: input.retryConfig ?? { maxRetries: 3, timeout: 5000 },
+    status: input.status ?? 'enabled',
+    createdAt: now,
+    updatedAt: now,
+  }
+}
+
+const createWebhookDescriptor: OfflineMutationDescriptor<CreateWebhookInput> = {
+  method: 'POST',
+  path: () => '/admin/webhooks',
+  body: (input) => input,
+}
+
+const updateWebhookDescriptor: OfflineMutationDescriptor<{ id: string; input: UpdateWebhookInput }> =
+  {
+    method: 'PUT',
+    path: ({ id }) => `/admin/webhooks/${id}`,
+    body: ({ input }) => input,
+  }
+
+const deleteWebhookDescriptor: OfflineMutationDescriptor<string> = {
+  method: 'DELETE',
+  path: (id) => `/admin/webhooks/${id}`,
+}
+
 /**
  * Hook to fetch all webhooks
  */
@@ -106,13 +150,28 @@ export function useWebhook(id: string) {
  * Hook to create a new webhook
  */
 export function useCreateWebhook() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (input: CreateWebhookInput) => {
-      return edenPost<WebhookDefinition>('/admin/webhooks', input)
+  return useOfflineMutation<
+    WebhookDefinition,
+    CreateWebhookInput,
+    { previousWebhooks: WebhookDefinition[] }
+  >({
+    descriptor: createWebhookDescriptor,
+    runOnline: (input) => edenPost<WebhookDefinition>('/admin/webhooks', input),
+    buildOfflineResult: (_queryClient, input) => buildOptimisticWebhook(input),
+    onMutateOptimistic: async (queryClient, input) => {
+      const previousWebhooks = await snapshotListQuery<WebhookDefinition>(
+        queryClient,
+        webhooksKeys.all
+      )
+      appendListItem(queryClient, webhooksKeys.all, buildOptimisticWebhook(input))
+      return { previousWebhooks }
     },
-    onSuccess: () => {
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousWebhooks) {
+        restoreQuerySnapshot(queryClient, webhooksKeys.all, context.previousWebhooks)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
     },
   })
@@ -122,13 +181,58 @@ export function useCreateWebhook() {
  * Hook to update an existing webhook
  */
 export function useUpdateWebhook() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async ({ id, input }: { id: string; input: UpdateWebhookInput }) => {
-      return edenPut<WebhookDefinition>(`/admin/webhooks/${id}`, input)
+  return useOfflineMutation<
+    WebhookDefinition,
+    { id: string; input: UpdateWebhookInput },
+    { previousWebhooks: WebhookDefinition[]; previousDetail: WebhookDefinition | null; id: string }
+  >({
+    descriptor: updateWebhookDescriptor,
+    runOnline: ({ id, input }) => edenPut<WebhookDefinition>(`/admin/webhooks/${id}`, input),
+    buildOfflineResult: (queryClient, { id, input }) => {
+      const cached = queryClient.getQueryData<WebhookDefinition>(webhooksKeys.detail(id))
+      return {
+        ...(cached ?? buildOptimisticWebhook({ url: '', events: [] })),
+        ...input,
+        id,
+        updatedAt: new Date().toISOString(),
+      } as WebhookDefinition
     },
-    onSuccess: (data) => {
+    onMutateOptimistic: async (queryClient, { id, input }) => {
+      const previousWebhooks = await snapshotListQuery<WebhookDefinition>(
+        queryClient,
+        webhooksKeys.all
+      )
+      const previousDetail = await snapshotDetailQuery<WebhookDefinition>(
+        queryClient,
+        webhooksKeys.detail(id)
+      )
+
+      mapListItems(queryClient, webhooksKeys.all, (webhook: WebhookDefinition) =>
+        webhook.id === id
+          ? { ...webhook, ...input, updatedAt: new Date().toISOString() }
+          : webhook
+      )
+      patchDetail(queryClient, webhooksKeys.detail(id), (detail: WebhookDefinition) => ({
+        ...detail,
+        ...input,
+        updatedAt: new Date().toISOString(),
+      }))
+
+      return { previousWebhooks, previousDetail, id }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousWebhooks) {
+        restoreQuerySnapshot(queryClient, webhooksKeys.all, context.previousWebhooks)
+      }
+      if (context?.id && context.previousDetail) {
+        restoreQuerySnapshot(
+          queryClient,
+          webhooksKeys.detail(context.id),
+          context.previousDetail
+        )
+      }
+    },
+    onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
       queryClient.invalidateQueries({ queryKey: webhooksKeys.detail(data.id) })
     },
@@ -139,13 +243,24 @@ export function useUpdateWebhook() {
  * Hook to delete a webhook
  */
 export function useDeleteWebhook() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (id: string) => {
-      await edenDelete(`/admin/webhooks/${id}`)
+  return useOfflineMutation<void, string, { previousWebhooks: WebhookDefinition[] }>({
+    descriptor: deleteWebhookDescriptor,
+    runOnline: (id) => edenDelete(`/admin/webhooks/${id}`),
+    buildOfflineResult: () => undefined,
+    onMutateOptimistic: async (queryClient, id) => {
+      const previousWebhooks = await snapshotListQuery<WebhookDefinition>(
+        queryClient,
+        webhooksKeys.all
+      )
+      filterListItems(queryClient, webhooksKeys.all, (webhook: WebhookDefinition) => webhook.id !== id)
+      return { previousWebhooks }
     },
-    onSuccess: () => {
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousWebhooks) {
+        restoreQuerySnapshot(queryClient, webhooksKeys.all, context.previousWebhooks)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
     },
   })

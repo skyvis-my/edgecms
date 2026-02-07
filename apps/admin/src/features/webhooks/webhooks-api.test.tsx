@@ -7,12 +7,19 @@ const edenGet = vi.fn()
 const edenPost = vi.fn()
 const edenPut = vi.fn()
 const edenDelete = vi.fn()
+const enqueueOfflineHttpMutation = vi.fn()
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
   edenPost,
   edenPut,
   edenDelete,
+}))
+
+vi.mock('@/features/sync/offline-http-queue', () => ({
+  enqueueOfflineHttpMutation,
+  canQueueOfflineMutation: () => true,
+  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
 }))
 
 function createWrapper() {
@@ -92,5 +99,25 @@ describe('webhooks api hooks', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: webhooksKeys.all })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: webhooksKeys.detail('w1') })
+  })
+
+  it('queues update mutation offline for sync replay', async () => {
+    const { useUpdateWebhook } = await import(`./api?bypass=${Date.now()}`)
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useUpdateWebhook(), { wrapper })
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+
+    await result.current.mutateAsync({ id: 'w1', input: { status: 'disabled' } })
+
+    expect(edenPut).not.toHaveBeenCalled()
+    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
+      method: 'PUT',
+      path: '/admin/webhooks/w1',
+      body: { status: 'disabled' },
+    })
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })
 })

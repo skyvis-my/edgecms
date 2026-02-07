@@ -11,6 +11,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import { useAiCommand } from '../api'
 
 /**
@@ -38,6 +39,8 @@ export function CommandPalette() {
   const [search, setSearch] = useState('')
   const [aiResults, setAiResults] = useState<AICommandResult[]>([])
   const navigate = useNavigate()
+  const tenantSlug = getCurrentTenantSlug()
+  const tenantBasePath = tenantSlug ? `/tenants/${tenantSlug}` : '/admin/tenants'
   const { mutate: mutateAiCommand, isPending } = useAiCommand()
 
   // Static commands
@@ -47,40 +50,40 @@ export function CommandPalette() {
         id: 'go-collections',
         label: 'Go to Collections',
         keywords: ['go', 'navigate', 'collections'],
-        action: () => navigate({ to: '/collections' }),
+        action: () => navigate({ to: `${tenantBasePath}/collections` }),
       },
       {
         id: 'go-entries',
         label: 'Go to Entries',
         keywords: ['go', 'navigate', 'entries'],
-        action: () => navigate({ to: '/collections' }),
+        action: () => navigate({ to: `${tenantBasePath}/collections` }),
       },
       {
         id: 'go-webhooks',
         label: 'Go to Webhooks',
         keywords: ['go', 'navigate', 'webhooks'],
-        action: () => navigate({ to: '/webhooks' }),
+        action: () => navigate({ to: `${tenantBasePath}/webhooks` }),
       },
       {
         id: 'go-publishing',
         label: 'Go to Publishing',
         keywords: ['go', 'navigate', 'publishing', 'schedule'],
-        action: () => navigate({ to: '/publishing' }),
+        action: () => navigate({ to: `${tenantBasePath}/publishing` }),
       },
       {
         id: 'go-media',
         label: 'Go to Media',
         keywords: ['go', 'navigate', 'media', 'gallery', 'assets'],
-        action: () => navigate({ to: '/media' }),
+        action: () => navigate({ to: `${tenantBasePath}/media` }),
       },
       {
         id: 'create-collection',
         label: 'Create Collection',
         keywords: ['create', 'new', 'collection'],
-        action: () => navigate({ to: '/collections/create' }),
+        action: () => navigate({ to: `${tenantBasePath}/collections/create` }),
       },
     ],
-    [navigate]
+    [navigate, tenantBasePath]
   )
 
   // Filter static commands by search input

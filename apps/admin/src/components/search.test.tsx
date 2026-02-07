@@ -5,7 +5,7 @@ import { Search } from './search'
 const setOpen = vi.fn()
 
 vi.mock('@/context/search-provider', () => ({
-  useSearch: () => ({ setOpen }),
+  useOptionalSearch: () => ({ setOpen }),
 }))
 
 describe('Search', () => {

@@ -7,8 +7,8 @@ import {
   Construction,
   Database,
   FileX,
-  LayoutDashboard,
   Images,
+  LayoutDashboard,
   Lock,
   Monitor,
   Palette,
@@ -74,6 +74,11 @@ const tenantNavGroups: SidebarData['navGroups'] = [
     title: 'Administration',
     items: [
       {
+        title: 'Users',
+        url: '/users',
+        icon: Users,
+      },
+      {
         title: 'Tenants',
         url: '/admin/tenants',
         icon: Building2,
@@ -97,6 +102,11 @@ const globalNavGroups: SidebarData['navGroups'] = [
     title: 'Administration',
     items: [
       {
+        title: 'Users',
+        url: '/admin/users',
+        icon: Users,
+      },
+      {
         title: 'Tenants',
         url: '/admin/tenants',
         icon: Building2,
@@ -106,7 +116,7 @@ const globalNavGroups: SidebarData['navGroups'] = [
 ]
 
 export function getSidebarNavGroups(activeTenantSlug: string | null): SidebarData['navGroups'] {
-  return activeTenantSlug ? tenantNavGroups : globalNavGroups
+  return activeTenantSlug ? [...globalNavGroups, ...tenantNavGroups] : globalNavGroups
 }
 
 export const sidebarData: SidebarData = {

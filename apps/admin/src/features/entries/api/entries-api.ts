@@ -119,10 +119,10 @@ export function useCreateEntry() {
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (data) => {
+    onSuccess: (_data, input) => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
       queryClient.invalidateQueries({
-        queryKey: entriesKeys.list({ collectionId: data.collectionId }),
+        queryKey: entriesKeys.list({ collectionId: input.collectionId }),
       })
     },
   })
@@ -156,12 +156,9 @@ export function useUpdateEntry() {
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (data) => {
+    onSuccess: (_data, variables) => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({
-        queryKey: entriesKeys.list({ collectionId: data.collectionId }),
-      })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.id) })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
     },
   })
 }

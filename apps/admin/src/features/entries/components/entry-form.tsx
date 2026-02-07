@@ -20,6 +20,7 @@ import type { CollectionDefinition } from '@/features/collections/api/collection
 import { buildUpdateEntryCommand } from '@/features/commands/command-builder'
 import { DiffPreview } from '@/features/commands/components/diff-preview'
 import { useDryRunCommand } from '@/features/commands/use-execute-command'
+import { useCurrentTenantSlug } from '@/features/tenants/api'
 import type { Entry } from '../api/entries-api'
 import { useCreateEntry, useUpdateEntry } from '../api/entries-api'
 import { FieldRenderer } from './field-renderer'
@@ -45,6 +46,10 @@ type EntryFormProps = {
 
 export function EntryForm({ collection, entry, mode }: EntryFormProps) {
   const navigate = useNavigate()
+  const { data: tenantSlug } = useCurrentTenantSlug()
+  const entriesPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/${collection.id}/entries`
+    : '/admin/tenants'
   const createMutation = useCreateEntry()
   const updateMutation = useUpdateEntry()
   const dryRunMutation = useDryRunCommand()
@@ -263,8 +268,7 @@ export function EntryForm({ collection, entry, mode }: EntryFormProps) {
         toast.success('Entry updated successfully')
       }
       navigate({
-        to: '/collections/$collectionId/entries',
-        params: { collectionId: collection.id },
+        to: entriesPath,
       })
     } catch (error) {
       console.error('Form submission error:', error)
@@ -410,8 +414,7 @@ export function EntryForm({ collection, entry, mode }: EntryFormProps) {
           variant='outline'
           onClick={() =>
             navigate({
-              to: '/collections/$collectionId/entries',
-              params: { collectionId: collection.id },
+              to: entriesPath,
             })
           }
           disabled={isSubmitting}

@@ -1,11 +1,11 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import type { Database } from '@/database/db'
-import { auditLog, changeLog, processedCommands } from '@/database/schema'
 import type { Env } from '@/main'
 import { incrementMetric } from '@/observability/metrics'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
+import { commandsRepository } from './commands.repository'
 import { computeDiff } from './diff.service'
 import {
   handleBulkUpdate,
@@ -144,30 +144,22 @@ async function recordCommand(
 ): Promise<void> {
   const now = new Date().toISOString()
 
-  await db.insert(processedCommands).values({
-    id: commandId,
-    commandType: envelope.type,
-    payload: envelope.payload,
-    actor: envelope.actor,
-    result: result ?? null,
+  await commandsRepository.insertProcessedCommand({
+    db,
+    commandId,
+    envelope,
     status,
     tenantScope,
+    result,
     executedAt: now,
   })
 
-  if (auditEntries && auditEntries.length > 0) {
-    await db.insert(auditLog).values(
-      auditEntries.map((entry) => ({
-        id: crypto.randomUUID(),
-        commandId,
-        entityType: entry.entityType,
-        entityId: entry.entityId,
-        action: entry.action,
-        changes: entry.changes ?? null,
-        timestamp: now,
-      }))
-    )
-  }
+  await commandsRepository.insertAuditEntries({
+    db,
+    commandId,
+    entries: auditEntries ?? [],
+    timestamp: now,
+  })
 }
 
 /**
@@ -187,18 +179,13 @@ async function recordChangeLog(
 
   const now = new Date().toISOString()
 
-  await db.insert(changeLog).values(
-    auditEntries.map((entry) => ({
-      id: crypto.randomUUID(),
-      entityType: entry.entityType,
-      entityId: entry.entityId,
-      commandId,
-      changeType: entry.action,
-      tenantScope,
-      payload: entry.changes ?? null,
-      timestamp: now,
-    }))
-  )
+  await commandsRepository.insertChangeLogEntries({
+    db,
+    commandId,
+    entries: auditEntries,
+    tenantScope,
+    timestamp: now,
+  })
 }
 
 /**

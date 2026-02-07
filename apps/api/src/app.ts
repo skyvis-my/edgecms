@@ -5,10 +5,11 @@ import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
 import { assetsController } from '@/assets/assets.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { authorizeApiRequest } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
 import { consumeRateLimit, getRateLimitKey } from '@/auth/rate-limit.middleware'
+import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
-import { canMutate, isAdminMutationPath, resolveActorFromSession } from '@/auth/rbac'
 import { collectionsController } from '@/collections/collections.controller'
 import { commandsController } from '@/commands/commands.controller'
 import { createDb } from '@/database/db'
@@ -21,6 +22,7 @@ import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
+import { tenantsRepository } from '@/tenants/tenants.repository'
 import { usersController } from '@/users/users.controller'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 import type { Env } from './main'
@@ -28,6 +30,60 @@ import type { Env } from './main'
 const CORS_ALLOWED_ORIGINS = new Set(['http://localhost:5173'])
 const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
+const CORS_MAX_AGE_SECONDS = '86400'
+const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
+
+function normalizeOrigin(origin: string): string {
+  return origin.replace(/\/$/, '')
+}
+
+function extractTenantSlug(pathname: string): string | undefined {
+  if (!pathname.startsWith('/api/tenants/')) return undefined
+  const [, , , slug] = pathname.split('/')
+  return slug
+}
+
+async function resolveAllowedCorsOrigin(request: Request): Promise<string | null> {
+  const origin = request.headers.get('origin')
+  if (!origin) return null
+  const normalizedOrigin = normalizeOrigin(origin)
+  const pathname = new URL(request.url).pathname
+  const tenantSlug = extractTenantSlug(pathname)
+
+  if (tenantSlug) {
+    const db = createDb((env as Env).DB)
+    const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
+    if (tenant?.corsOrigin) {
+      return normalizeOrigin(tenant.corsOrigin) === normalizedOrigin ? origin : null
+    }
+  }
+
+  return CORS_ALLOWED_ORIGINS.has(normalizedOrigin) ? origin : null
+}
+
+function setCorsHeaders(headers: Record<string, string>, origin: string) {
+  headers['Access-Control-Allow-Origin'] = origin
+  headers['Access-Control-Allow-Credentials'] = 'true'
+  headers['Access-Control-Allow-Methods'] = CORS_ALLOWED_METHODS
+  headers['Access-Control-Allow-Headers'] = CORS_ALLOWED_HEADERS
+  headers['Access-Control-Max-Age'] = CORS_MAX_AGE_SECONDS
+  headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
+  headers.Vary = 'Origin,Access-Control-Request-Method,Access-Control-Request-Headers'
+}
+
+function hasSuperAdminRole(role: unknown): boolean {
+  if (typeof role !== 'string') return false
+  const normalized = role
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_-]/g, '')
+  return normalized === 'superadmin'
+}
+
+function isSuperAdminEmail(email: string | undefined, configured: string[]): boolean {
+  if (!email) return false
+  return configured.includes(email.trim().toLowerCase())
+}
 
 export const createApp = () =>
   applyTenantPathAliases(
@@ -35,26 +91,32 @@ export const createApp = () =>
       .derive(({ request }) => {
         return { requestId: getOrCreateRequestId(request) }
       })
-      .onBeforeHandle(async (ctx) => {
-        const origin = ctx.request.headers.get('origin')
-        const isAllowedOrigin = origin ? CORS_ALLOWED_ORIGINS.has(origin.replace(/\/$/, '')) : false
-        if (isAllowedOrigin) {
-          ctx.set.headers['Access-Control-Allow-Origin'] = origin as string
-          ctx.set.headers['Access-Control-Allow-Credentials'] = 'true'
-          ctx.set.headers['Access-Control-Allow-Methods'] = CORS_ALLOWED_METHODS
-          ctx.set.headers['Access-Control-Allow-Headers'] = CORS_ALLOWED_HEADERS
-          ctx.set.headers.Vary = 'Origin'
+      .options('/*', async ({ request, set }) => {
+        const allowedOrigin = await resolveAllowedCorsOrigin(request)
+        if (allowedOrigin) {
+          setCorsHeaders(set.headers, allowedOrigin)
+        } else {
+          set.headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
         }
-
-        if (ctx.request.method === 'OPTIONS') {
-          ctx.set.status = 204
-          return new Response(null, { status: 204, headers: ctx.set.headers })
+        set.status = 204
+        return new Response(null, { status: 204, headers: set.headers })
+      })
+      .onBeforeHandle(async (ctx) => {
+        const allowedOrigin = await resolveAllowedCorsOrigin(ctx.request)
+        if (allowedOrigin) {
+          setCorsHeaders(ctx.set.headers, allowedOrigin)
         }
 
         const pathname = new URL(ctx.request.url).pathname
         const method = ctx.request.method
-        const { actorId, actorRole } = await resolveActorFromSession(ctx.request)
+        const actor = await resolveActorSessionDetails(ctx.request)
+        const { actorId, actorRole } = actor
         const tenantSlug = pathname.startsWith('/api/tenants/') ? pathname.split('/')[3] : undefined
+        const typedEnv = env as Env
+        const superAdminEmails = (typedEnv.SUPER_ADMIN_EMAILS ?? '')
+          .split(',')
+          .map((email) => email.trim().toLowerCase())
+          .filter(Boolean)
 
         if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
           ctx.set.status = 403
@@ -64,19 +126,28 @@ export const createApp = () =>
           }
         }
 
-        if (isAdminMutationPath(pathname, method) && !actorId) {
-          ctx.set.status = 401
+        const tenantRole =
+          actorId && tenantSlug
+            ? await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
+            : undefined
+        const authorization = authorizeApiRequest({
+          pathname,
+          method,
+          principal: {
+            actorId,
+            actorRole,
+            tenantRole,
+            isSuperAdmin:
+              hasSuperAdminRole(actor.actorSessionRoleRaw) ||
+              hasSuperAdminRole(actor.actorUserRoleRaw),
+            isSuperAdminByEmail: isSuperAdminEmail(actor.actorEmail, superAdminEmails),
+          },
+        })
+        if (!authorization.allowed) {
+          ctx.set.status = authorization.status
           return {
             success: false as const,
-            error: { code: 'UNAUTHORIZED', message: 'Authentication required' },
-          }
-        }
-
-        if (isAdminMutationPath(pathname, method) && !canMutate(actorRole)) {
-          ctx.set.status = 403
-          return {
-            success: false as const,
-            error: { code: 'FORBIDDEN', message: 'Insufficient role' },
+            error: { code: authorization.code, message: authorization.message },
           }
         }
 
@@ -96,7 +167,8 @@ export const createApp = () =>
             info: {
               title: 'EdgeCMS API',
               version: '0.1.0',
-              description: 'Content Management System API powered by ElysiaJS on Cloudflare Workers',
+              description:
+                'Content Management System API powered by ElysiaJS on Cloudflare Workers',
             },
           },
         })

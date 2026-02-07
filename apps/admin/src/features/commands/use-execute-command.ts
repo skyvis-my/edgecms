@@ -1,7 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
+import { queueCommand } from '@/features/sync/queue-command'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 import type { CommandEnvelope } from './command-builder'
 
 /**
@@ -10,7 +13,7 @@ import type { CommandEnvelope } from './command-builder'
 export type CommandResult = {
   commandId: string
   type: string
-  status: 'success' | 'failed' | 'dry_run'
+  status: 'success' | 'failed' | 'dry_run' | 'queued'
   data?: unknown
   diff?: DiffEntry[]
   executedAt: string
@@ -45,7 +48,35 @@ export type CommandError = {
 export function useExecuteCommand() {
   return useMutation({
     mutationFn: async (envelope: CommandEnvelope): Promise<CommandResult> => {
-      return edenPost<CommandResult>('/admin/commands', envelope)
+      try {
+        return await edenPost<CommandResult>('/admin/commands', envelope)
+      } catch (error) {
+        if (!canQueueOfflineMutation(error)) {
+          throw error
+        }
+
+        await queueCommand(envelope)
+        if (typeof navigator !== 'undefined' && navigator.onLine) {
+          void triggerSync().catch((syncError) => {
+            console.error('Failed to trigger sync for queued command:', syncError)
+          })
+        }
+
+        toast.success('Command queued for offline sync')
+        return {
+          commandId: envelope.transactionId ?? crypto.randomUUID(),
+          type: envelope.type,
+          status: 'queued',
+          executedAt: new Date().toISOString(),
+        }
+      }
+    },
+    onSuccess: (result) => {
+      if (result.status !== 'queued' && typeof navigator !== 'undefined' && navigator.onLine) {
+        void triggerSync().catch((error) => {
+          console.error('Failed to trigger post-command sync:', error)
+        })
+      }
     },
     onError: (error: Error) => {
       // Check if this is a version conflict error

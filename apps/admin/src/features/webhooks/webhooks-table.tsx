@@ -40,6 +40,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { useDeleteWebhook, type WebhookDefinition } from './api'
@@ -50,6 +51,8 @@ type WebhooksTableProps = {
 
 function WebhookRowActions({ webhook }: { webhook: WebhookDefinition }) {
   const deleteMutation = useDeleteWebhook()
+  const tenantSlug = getCurrentTenantSlug()
+  const editWebhookPath = tenantSlug ? `/tenants/${tenantSlug}/webhooks/${webhook.id}` : '/webhooks'
 
   const handleDelete = async () => {
     if (!confirm('Are you sure you want to delete this webhook?')) return
@@ -73,7 +76,7 @@ function WebhookRowActions({ webhook }: { webhook: WebhookDefinition }) {
       <DropdownMenuContent align='end'>
         <DropdownMenuLabel>Actions</DropdownMenuLabel>
         <DropdownMenuItem asChild>
-          <Link to='/webhooks/$webhookId' params={{ webhookId: webhook.id }}>
+          <Link to={editWebhookPath}>
             <Pencil className='mr-2 h-4 w-4' />
             Edit
           </Link>
@@ -196,7 +199,10 @@ const columns: ColumnDef<WebhookDefinition>[] = [
           >
             {status}
           </Badge>
-          <span className='text-xs text-muted-foreground' title={toBrowserDateTime(lastDeliveryAt) ?? undefined}>
+          <span
+            className='text-xs text-muted-foreground'
+            title={toBrowserDateTime(lastDeliveryAt) ?? undefined}
+          >
             {toRelativeTime(lastDeliveryAt)}
           </span>
         </div>

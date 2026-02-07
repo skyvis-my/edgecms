@@ -1,4 +1,4 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useParams } from '@tanstack/react-router'
 import { ArrowLeft } from 'lucide-react'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { Header } from '@/components/layout/header'
@@ -15,6 +15,8 @@ type CollectionCreateProps = {
 
 export function CollectionCreate({ kind }: CollectionCreateProps) {
   const isSingleton = kind === 'singleton'
+  const { tenantSlug } = useParams({ strict: false }) as { tenantSlug?: string }
+  const backPath = tenantSlug ? `/tenants/${tenantSlug}/collections` : '/admin/tenants'
 
   return (
     <>
@@ -30,7 +32,7 @@ export function CollectionCreate({ kind }: CollectionCreateProps) {
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-center gap-2'>
           <Button variant='ghost' size='icon' asChild>
-            <Link to='/collections'>
+            <Link to={backPath}>
               <ArrowLeft className='size-4' />
               <span className='sr-only'>Back to collections</span>
             </Link>

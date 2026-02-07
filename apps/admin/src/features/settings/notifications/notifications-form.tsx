@@ -15,6 +15,7 @@ import {
 } from '@/components/ui/form'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { Switch } from '@/components/ui/switch'
+import { useCurrentTenantSlug } from '@/features/tenants/api'
 import { showSubmittedData } from '@/lib/show-submitted-data'
 
 const notificationsFormSchema = z.object({
@@ -39,6 +40,8 @@ const defaultValues: Partial<NotificationsFormValues> = {
 }
 
 export function NotificationsForm() {
+  const { data: tenantSlug } = useCurrentTenantSlug()
+  const settingsPath = tenantSlug ? `/tenants/${tenantSlug}/settings` : '/settings'
   const form = useForm<NotificationsFormValues>({
     resolver: zodResolver(notificationsFormSchema),
     defaultValues,
@@ -172,7 +175,7 @@ export function NotificationsForm() {
                 <FormDescription>
                   You can manage your mobile notifications in the{' '}
                   <Link
-                    to='/settings'
+                    to={settingsPath}
                     className='underline decoration-dashed underline-offset-4 hover:decoration-solid'
                   >
                     mobile settings

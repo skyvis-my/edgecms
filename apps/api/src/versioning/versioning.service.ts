@@ -1,9 +1,6 @@
 import type { Database } from '@/database/db'
-import {
-  type EntryRow,
-  type EntryVersionRow,
-  entriesRepository,
-} from '@/entries/entries.repository'
+import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
+import { versioningRepository } from './versioning.repository'
 
 /** Result types for service operations. */
 export type ServiceResult<T> =
@@ -49,7 +46,7 @@ export const versioningService = {
     const offset = (page - 1) * perPage
 
     // Verify entry exists
-    const entry = await entriesRepository.findById(db, entryId)
+    const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
         success: false,
@@ -58,7 +55,7 @@ export const versioningService = {
     }
 
     // Get all versions for the entry (ordered by version DESC in repository)
-    const allVersions = await entriesRepository.findVersions(db, entryId)
+    const allVersions = await versioningRepository.findVersions(db, entryId)
     const total = allVersions.length
 
     // Apply pagination
@@ -83,7 +80,7 @@ export const versioningService = {
     versionId: string
   ): Promise<ServiceResult<EntryVersionRow>> {
     // Verify entry exists
-    const entry = await entriesRepository.findById(db, entryId)
+    const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
         success: false,
@@ -92,7 +89,7 @@ export const versioningService = {
     }
 
     // Find all versions and locate the specific one
-    const versions = await entriesRepository.findVersions(db, entryId)
+    const versions = await versioningRepository.findVersions(db, entryId)
     const version = versions.find((v) => v.id === versionId)
 
     if (!version) {
@@ -201,7 +198,7 @@ export const versioningService = {
     const targetVersion = versionResult.data
 
     // Get current entry
-    const entry = await entriesRepository.findById(db, entryId)
+    const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
         success: false,
@@ -213,7 +210,7 @@ export const versioningService = {
     const newVersionNumber = entry.version + 1
 
     // Create new version record with the rolled-back data
-    const newVersion = await entriesRepository.createVersion(db, {
+    const newVersion = await versioningRepository.createVersion(db, {
       id: crypto.randomUUID(),
       entryId,
       version: newVersionNumber,
@@ -223,7 +220,7 @@ export const versioningService = {
     })
 
     // Update entry with data from target version
-    const updated = await entriesRepository.update(db, entryId, {
+    const updated = await versioningRepository.updateEntry(db, entryId, {
       data: targetVersion.data || {},
       version: newVersionNumber,
       updatedAt: now,

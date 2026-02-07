@@ -31,6 +31,8 @@ export const tenant = type({
   name: 'string',
   status: tenantStatus,
   localeCatalog: 'string[]',
+  'targetUrl?': 'string',
+  'corsOrigin?': 'string',
   createdAt: timestamp,
   updatedAt: timestamp,
 })
@@ -44,6 +46,8 @@ export const createTenantInput = type({
   name: 'string',
   slug,
   'localeCatalog?': 'string[]',
+  'targetUrl?': 'string',
+  'corsOrigin?': 'string',
 })
 
 export type CreateTenantInput = typeof createTenantInput.infer
@@ -56,6 +60,8 @@ export const updateTenantInput = type({
   'slug?': slug,
   'status?': tenantStatus,
   'localeCatalog?': 'string[]',
+  'targetUrl?': 'string',
+  'corsOrigin?': 'string',
 })
 
 export type UpdateTenantInput = typeof updateTenantInput.infer

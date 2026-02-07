@@ -10,6 +10,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import type { CollectionDefinition } from '../api/collections-api'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import { useCollectionsContext } from './collections-provider'
 
 type CollectionsRowActionsProps = {
@@ -19,6 +20,11 @@ type CollectionsRowActionsProps = {
 export function CollectionsRowActions({ row }: CollectionsRowActionsProps) {
   const { setDeleteDialogOpen } = useCollectionsContext()
   const collection = row.original
+  const tenantSlug = getCurrentTenantSlug()
+  const entriesPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/${collection.id}/entries`
+    : '/admin/tenants'
+  const editPath = tenantSlug ? `/tenants/${tenantSlug}/collections/${collection.id}` : '/admin/tenants'
 
   return (
     <DropdownMenu>
@@ -30,13 +36,13 @@ export function CollectionsRowActions({ row }: CollectionsRowActionsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end' className='w-40'>
         <DropdownMenuItem asChild>
-          <Link to='/collections/$collectionId/entries' params={{ collectionId: collection.id }}>
+          <Link to={entriesPath}>
             <FileText className='mr-2 size-4' />
             Entries
           </Link>
         </DropdownMenuItem>
         <DropdownMenuItem asChild>
-          <Link to='/collections/$collectionId' params={{ collectionId: collection.id }}>
+          <Link to={editPath}>
             <Pencil className='mr-2 size-4' />
             Edit
           </Link>

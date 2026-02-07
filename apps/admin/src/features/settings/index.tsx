@@ -7,37 +7,40 @@ import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Separator } from '@/components/ui/separator'
+import { useCurrentTenantSlug } from '@/features/tenants/api'
 import { SidebarNav } from './components/sidebar-nav'
 
-const sidebarNavItems = [
-  {
-    title: 'Profile',
-    href: '/settings',
-    icon: <UserCog size={18} />,
-  },
-  {
-    title: 'Account',
-    href: '/settings/account',
-    icon: <Wrench size={18} />,
-  },
-  {
-    title: 'Appearance',
-    href: '/settings/appearance',
-    icon: <Palette size={18} />,
-  },
-  {
-    title: 'Notifications',
-    href: '/settings/notifications',
-    icon: <Bell size={18} />,
-  },
-  {
-    title: 'Display',
-    href: '/settings/display',
-    icon: <Monitor size={18} />,
-  },
-]
-
 export function Settings() {
+  const { data: tenantSlug } = useCurrentTenantSlug()
+  const settingsBasePath = tenantSlug ? `/tenants/${tenantSlug}/settings` : '/settings'
+  const sidebarNavItems = [
+    {
+      title: 'Profile',
+      href: settingsBasePath,
+      icon: <UserCog size={18} />,
+    },
+    {
+      title: 'Account',
+      href: `${settingsBasePath}/account`,
+      icon: <Wrench size={18} />,
+    },
+    {
+      title: 'Appearance',
+      href: `${settingsBasePath}/appearance`,
+      icon: <Palette size={18} />,
+    },
+    {
+      title: 'Notifications',
+      href: `${settingsBasePath}/notifications`,
+      icon: <Bell size={18} />,
+    },
+    {
+      title: 'Display',
+      href: `${settingsBasePath}/display`,
+      icon: <Monitor size={18} />,
+    },
+  ]
+
   return (
     <>
       {/* ===== Top Heading ===== */}

@@ -1,4 +1,15 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
+import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import {
+  appendListItem,
+  filterListItems,
+  mapListItems,
+  patchDetail,
+  restoreQuerySnapshot,
+  snapshotDetailQuery,
+  snapshotListQuery,
+} from '@/features/sync/query-cache-optimistic'
+import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**
@@ -28,6 +39,8 @@ export type Tenant = {
   slug: string
   status: TenantStatus
   localeCatalog: string[]
+  targetUrl?: string | null
+  corsOrigin?: string | null
   createdAt: string
   updatedAt: string
   userCount?: number
@@ -41,6 +54,8 @@ export type CreateTenantInput = {
   name: string
   slug: string
   localeCatalog?: string[]
+  targetUrl?: string
+  corsOrigin?: string
 }
 
 export type UpdateTenantInput = Partial<CreateTenantInput> & {
@@ -50,6 +65,52 @@ export type UpdateTenantInput = Partial<CreateTenantInput> & {
 export type AddTenantUserInput = {
   userId: string
   role: string
+}
+
+function buildOptimisticTenant(input: CreateTenantInput): Tenant {
+  const now = new Date().toISOString()
+  return {
+    id: `offline-${crypto.randomUUID()}`,
+    name: input.name,
+    slug: input.slug,
+    status: 'active',
+    localeCatalog: input.localeCatalog ?? ['en'],
+    targetUrl: input.targetUrl ?? null,
+    corsOrigin: input.corsOrigin ?? null,
+    createdAt: now,
+    updatedAt: now,
+    userCount: 0,
+  }
+}
+
+const createTenantDescriptor: OfflineMutationDescriptor<CreateTenantInput> = {
+  method: 'POST',
+  path: () => '/admin/tenants',
+  body: (input) => input,
+}
+
+const updateTenantDescriptor: OfflineMutationDescriptor<{ slug: string; input: UpdateTenantInput }> =
+  {
+    method: 'PUT',
+    path: ({ slug }) => `/admin/tenants/${slug}`,
+    body: ({ input }) => input,
+  }
+
+const deleteTenantDescriptor: OfflineMutationDescriptor<string> = {
+  method: 'DELETE',
+  path: (slug) => `/admin/tenants/${slug}`,
+}
+
+const addTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; input: AddTenantUserInput }> =
+  {
+    method: 'POST',
+    path: ({ slug }) => `/admin/tenants/${slug}/users`,
+    body: ({ input }) => input,
+  }
+
+const removeTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; userId: string }> = {
+  method: 'DELETE',
+  path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
 }
 
 /**
@@ -106,11 +167,21 @@ export function useTenant(slug: string) {
  * Hook to create a new tenant
  */
 export function useCreateTenant() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (input: CreateTenantInput) => edenPost<Tenant>('/admin/tenants', input),
-    onSuccess: () => {
+  return useOfflineMutation<Tenant, CreateTenantInput, { previousTenants: Tenant[] }>({
+    descriptor: createTenantDescriptor,
+    runOnline: (input) => edenPost<Tenant>('/admin/tenants', input),
+    buildOfflineResult: (_queryClient, input) => buildOptimisticTenant(input),
+    onMutateOptimistic: async (queryClient, input) => {
+      const previousTenants = await snapshotListQuery<Tenant>(queryClient, tenantKeys.all)
+      appendListItem(queryClient, tenantKeys.all, buildOptimisticTenant(input))
+      return { previousTenants }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousTenants) {
+        restoreQuerySnapshot(queryClient, tenantKeys.all, context.previousTenants)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
     },
   })
@@ -120,12 +191,55 @@ export function useCreateTenant() {
  * Hook to update an existing tenant
  */
 export function useUpdateTenant() {
-  const queryClient = useQueryClient()
+  return useOfflineMutation<
+    Tenant,
+    { slug: string; input: UpdateTenantInput },
+    { previousTenants: Tenant[]; previousDetail: TenantDetail | null; slug: string }
+  >({
+    descriptor: updateTenantDescriptor,
+    runOnline: ({ slug, input }) => edenPut<Tenant>(`/admin/tenants/${slug}`, input),
+    buildOfflineResult: (queryClient, { slug, input }) => {
+      const cached = queryClient.getQueryData<TenantDetail>(tenantKeys.detail(slug))
+      return {
+        ...(cached ?? buildOptimisticTenant({ name: slug, slug })),
+        ...input,
+        slug,
+        updatedAt: new Date().toISOString(),
+      } as Tenant
+    },
+    onMutateOptimistic: async (queryClient, { slug, input }) => {
+      const previousTenants = await snapshotListQuery<Tenant>(queryClient, tenantKeys.all)
+      const previousDetail = await snapshotDetailQuery<TenantDetail>(
+        queryClient,
+        tenantKeys.detail(slug)
+      )
 
-  return useMutation({
-    mutationFn: async ({ slug, input }: { slug: string; input: UpdateTenantInput }) =>
-      edenPut<Tenant>(`/admin/tenants/${slug}`, input),
-    onSuccess: (data) => {
+      mapListItems(queryClient, tenantKeys.all, (tenant: Tenant) =>
+        tenant.slug === slug
+          ? { ...tenant, ...input, updatedAt: new Date().toISOString() }
+          : tenant
+      )
+      patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
+        ...detail,
+        ...input,
+        updatedAt: new Date().toISOString(),
+      }))
+
+      return { previousTenants, previousDetail, slug }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousTenants) {
+        restoreQuerySnapshot(queryClient, tenantKeys.all, context.previousTenants)
+      }
+      if (context?.slug && context.previousDetail) {
+        restoreQuerySnapshot(
+          queryClient,
+          tenantKeys.detail(context.slug),
+          context.previousDetail
+        )
+      }
+    },
+    onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(data.slug) })
     },
@@ -136,13 +250,21 @@ export function useUpdateTenant() {
  * Hook to delete a tenant
  */
 export function useDeleteTenant() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async (slug: string) => {
-      await edenDelete(`/admin/tenants/${slug}`)
+  return useOfflineMutation<void, string, { previousTenants: Tenant[] }>({
+    descriptor: deleteTenantDescriptor,
+    runOnline: (slug) => edenDelete(`/admin/tenants/${slug}`),
+    buildOfflineResult: () => undefined,
+    onMutateOptimistic: async (queryClient, slug) => {
+      const previousTenants = await snapshotListQuery<Tenant>(queryClient, tenantKeys.all)
+      filterListItems(queryClient, tenantKeys.all, (tenant: Tenant) => tenant.slug !== slug)
+      return { previousTenants }
     },
-    onSuccess: () => {
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.previousTenants) {
+        restoreQuerySnapshot(queryClient, tenantKeys.all, context.previousTenants)
+      }
+    },
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.all })
     },
   })
@@ -152,12 +274,36 @@ export function useDeleteTenant() {
  * Hook to add a user to a tenant
  */
 export function useAddTenantUser() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async ({ slug, input }: { slug: string; input: AddTenantUserInput }) =>
-      edenPost<TenantUser>(`/admin/tenants/${slug}/users`, input),
-    onSuccess: (_data, variables) => {
+  return useOfflineMutation<
+    TenantUser,
+    { slug: string; input: AddTenantUserInput },
+    { previousDetail: TenantDetail | null; slug: string }
+  >({
+    descriptor: addTenantUserDescriptor,
+    runOnline: ({ slug, input }) => edenPost<TenantUser>(`/admin/tenants/${slug}/users`, input),
+    buildOfflineResult: (_queryClient, { input }) =>
+      ({ id: input.userId, email: '', name: '', role: input.role }) satisfies TenantUser,
+    onMutateOptimistic: async (queryClient, { slug, input }) => {
+      const previousDetail = await snapshotDetailQuery<TenantDetail>(
+        queryClient,
+        tenantKeys.detail(slug)
+      )
+      patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
+        ...detail,
+        users: [...detail.users, { id: input.userId, email: '', name: '', role: input.role }],
+      }))
+      return { previousDetail, slug }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.slug && context.previousDetail) {
+        restoreQuerySnapshot(
+          queryClient,
+          tenantKeys.detail(context.slug),
+          context.previousDetail
+        )
+      }
+    },
+    onMutationSuccess: (queryClient, _data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })
     },
   })
@@ -167,13 +313,35 @@ export function useAddTenantUser() {
  * Hook to remove a user from a tenant
  */
 export function useRemoveTenantUser() {
-  const queryClient = useQueryClient()
-
-  return useMutation({
-    mutationFn: async ({ slug, userId }: { slug: string; userId: string }) => {
-      await edenDelete(`/admin/tenants/${slug}/users/${userId}`)
+  return useOfflineMutation<
+    void,
+    { slug: string; userId: string },
+    { previousDetail: TenantDetail | null; slug: string }
+  >({
+    descriptor: removeTenantUserDescriptor,
+    runOnline: ({ slug, userId }) => edenDelete(`/admin/tenants/${slug}/users/${userId}`),
+    buildOfflineResult: () => undefined,
+    onMutateOptimistic: async (queryClient, { slug, userId }) => {
+      const previousDetail = await snapshotDetailQuery<TenantDetail>(
+        queryClient,
+        tenantKeys.detail(slug)
+      )
+      patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
+        ...detail,
+        users: detail.users.filter((user) => user.id !== userId),
+      }))
+      return { previousDetail, slug }
     },
-    onSuccess: (_data, variables) => {
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.slug && context.previousDetail) {
+        restoreQuerySnapshot(
+          queryClient,
+          tenantKeys.detail(context.slug),
+          context.previousDetail
+        )
+      }
+    },
+    onMutationSuccess: (queryClient, _data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })
     },
   })

@@ -11,6 +11,8 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { triggerSync } from '@/features/sync/sync-scheduler'
+import { useCurrentTenantSlug } from '@/features/tenants/api'
 import {
   useCreateWebhook,
   useTestWebhook,
@@ -59,6 +61,8 @@ type WebhookFormProps = {
 
 export function WebhookForm({ webhook, mode }: WebhookFormProps) {
   const navigate = useNavigate()
+  const { data: tenantSlug } = useCurrentTenantSlug()
+  const webhooksPath = tenantSlug ? `/tenants/${tenantSlug}/webhooks` : '/webhooks'
   const createMutation = useCreateWebhook()
   const updateMutation = useUpdateWebhook()
   const testMutation = useTestWebhook()
@@ -141,7 +145,12 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
         await updateMutation.mutateAsync({ id: webhook.id, input })
         toast.success('Webhook updated successfully')
       }
-      navigate({ to: '/webhooks' })
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after webhook submit:', syncError)
+        })
+      }
+      navigate({ to: webhooksPath })
     } catch (error) {
       console.error('Form submission error:', error)
     }
@@ -399,7 +408,7 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
         <Button
           type='button'
           variant='outline'
-          onClick={() => navigate({ to: '/webhooks' })}
+          onClick={() => navigate({ to: webhooksPath })}
           disabled={isSubmitting}
         >
           Cancel

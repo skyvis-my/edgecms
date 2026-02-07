@@ -1,4 +1,4 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useParams } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
 import { ConfigDrawer } from '@/components/config-drawer'
 import { Header } from '@/components/layout/header'
@@ -15,6 +15,13 @@ import { CollectionsTable } from './components/collections-table'
 
 export function Collections() {
   const { data: collections, isLoading, error } = useCollections()
+  const { tenantSlug } = useParams({ strict: false }) as { tenantSlug?: string }
+  const createSingletonPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/create-singleton`
+    : '/admin/tenants'
+  const createCollectionPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/create`
+    : '/admin/tenants'
 
   return (
     <CollectionsProvider>
@@ -35,13 +42,13 @@ export function Collections() {
           </div>
           <div className='flex items-center gap-2'>
             <Button asChild variant='outline'>
-              <Link to='/collections/create-singleton'>
+              <Link to={createSingletonPath}>
                 <Plus className='mr-2 size-4' />
                 Create Singleton
               </Link>
             </Button>
             <Button asChild>
-              <Link to='/collections/create'>
+              <Link to={createCollectionPath}>
                 <Plus className='mr-2 size-4' />
                 Create Collection
               </Link>

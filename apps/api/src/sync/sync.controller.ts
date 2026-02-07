@@ -1,13 +1,15 @@
 import { env } from 'cloudflare:workers'
-import { and, eq, gt } from 'drizzle-orm'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { executeCommand } from '@/commands/engine'
-import { changeLog } from '@/database/schema'
-import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/main'
 import { incrementMetric } from '@/observability/metrics'
-import type { CommandEnvelope } from '@/shared/schemas/commands'
+import {
+  executeSyncPushCommands,
+  MAX_SYNC_PULL_LIMIT,
+  normalizeSyncPullLimit,
+  pullSyncChanges,
+} from '@/sync/sync.service'
 import { subscribeSyncEvents } from '@/sync/sync-events'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 
@@ -50,55 +52,30 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { query } = ctx
       const cursor = query.cursor ?? 0
-      const limit = Math.min(query.limit ?? 100, 500)
+      const limit = normalizeSyncPullLimit(query.limit)
       const tenantScope = tenantCtx?.tenant.id
 
-      // Query changes > cursor, ordered by sequence ASC, limited
-      const changes = await db
-        .select()
-        .from(changeLog)
-        .where(
-          tenantScope
-            ? and(gt(changeLog.sequence, cursor), eq(changeLog.tenantScope, tenantScope))
-            : gt(changeLog.sequence, cursor)
-        )
-        .orderBy(changeLog.sequence)
-        .limit(limit + 1) // Fetch one extra to check if there are more
-
-      const hasMore = changes.length > limit
-      const returnedChanges = hasMore ? changes.slice(0, limit) : changes
-
-      // New cursor is the last sequence in the returned batch, or same cursor if empty
-      const lastChange = returnedChanges[returnedChanges.length - 1]
-      const newCursor = lastChange?.sequence ?? cursor
+      const pullPayload = await pullSyncChanges({
+        db,
+        cursor,
+        limit,
+        tenantScope,
+      })
 
       incrementMetric('sync_pull_total', {
         status: 'success',
-        hasMore: hasMore ? 'true' : 'false',
+        hasMore: pullPayload.hasMore ? 'true' : 'false',
       })
       return {
         success: true as const,
-        data: {
-          changes: returnedChanges.map((c) => ({
-            sequence: c.sequence,
-            id: c.id,
-            entityType: c.entityType,
-            entityId: c.entityId,
-            commandId: c.commandId,
-            changeType: c.changeType,
-            payload: c.payload,
-            timestamp: c.timestamp,
-          })),
-          cursor: newCursor,
-          hasMore,
-        },
+        data: pullPayload,
       }
     },
     {
       auth: true,
       query: t.Object({
         cursor: t.Optional(t.Number({ minimum: 0 })),
-        limit: t.Optional(t.Number({ minimum: 1, maximum: 500 })),
+        limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_SYNC_PULL_LIMIT })),
       }),
     }
   )
@@ -227,90 +204,14 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
         }
       }
 
-      // Execute each command and collect results
-      const results: Array<{
-        index: number
-        status: 'success' | 'conflict' | 'failed'
-        data?: Record<string, unknown>
-        serverState?: Record<string, unknown>
-        error?: { code?: string; message?: string }
-      }> = []
-
-      for (const [index, command] of commands.entries()) {
-        try {
-          // Always trust authenticated identity from session for sync pushes.
-          const enrichedCommand: CommandEnvelope = {
-            type: command.type as CommandEnvelope['type'],
-            payload: command.payload,
-            actor: { userId: user.id, source: 'sync' },
-            timestamp: command.timestamp ?? new Date().toISOString(),
-            optimisticVersion: command.optimisticVersion,
-            dryRun: command.dryRun,
-            transactionId: command.transactionId,
-          }
-
-          const ctx = {
-            db,
-            actor: enrichedCommand.actor,
-            kv,
-            syncChannel,
-          }
-
-          const result = await executeCommand(ctx, enrichedCommand)
-
-          if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
-            const entryId =
-              typeof enrichedCommand.payload.entryId === 'string'
-                ? enrichedCommand.payload.entryId
-                : undefined
-            const latestEntry = entryId ? await entriesRepository.findById(db, entryId) : undefined
-            const conflictingFields =
-              enrichedCommand.payload.data &&
-              typeof enrichedCommand.payload.data === 'object' &&
-              !Array.isArray(enrichedCommand.payload.data)
-                ? Object.keys(enrichedCommand.payload.data as Record<string, unknown>)
-                : []
-
-            results.push({
-              index,
-              status: 'conflict',
-              error: result.error,
-              serverState: latestEntry
-                ? {
-                    entry: latestEntry,
-                    version: latestEntry.version,
-                    conflictingFields,
-                  }
-                : undefined,
-            })
-            continue
-          }
-
-          if (result.status === 'success') {
-            results.push({
-              index,
-              status: 'success',
-              data: result.data,
-            })
-            continue
-          }
-
-          results.push({
-            index,
-            status: 'failed',
-            error: result.error,
-          })
-        } catch (err) {
-          results.push({
-            index,
-            status: 'failed',
-            error: {
-              code: 'INTERNAL_ERROR',
-              message: err instanceof Error ? err.message : 'Unknown error',
-            },
-          })
-        }
-      }
+      const results = await executeSyncPushCommands({
+        commands,
+        userId: user.id,
+        db,
+        kv,
+        syncChannel,
+        executeCommandFn: executeCommand,
+      })
 
       incrementMetric('sync_push_total', {
         status: results.every((r) => r.status === 'success') ? 'success' : 'mixed',

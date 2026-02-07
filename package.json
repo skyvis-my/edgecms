@@ -22,6 +22,7 @@
     "test:watch": "bun test --watch",
     "test:api": "bun run --filter edgecms-api test",
     "test:admin": "bun run --filter edgecms-admin test",
+    "db:studio:local": "bun run --filter edgecms-api db:studio:local",
     "check:merge-markers": "bash scripts/check-merge-markers.sh",
     "check:types": "bun run --filter edgecms-api typecheck && bun run --filter edgecms-admin typecheck",
     "check:tests": "bun run test:api && bun run test:admin",

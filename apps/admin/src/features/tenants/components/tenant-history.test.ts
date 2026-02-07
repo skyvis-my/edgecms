@@ -34,7 +34,6 @@ describe('tenant-history', () => {
 
   it('extracts tenant slug from history paths', () => {
     expect(extractTenantSlugFromHistoryPath('/acme/collections')).toBe('acme')
-    expect(extractTenantSlugFromHistoryPath('/collections?tenant=acme')).toBe('acme')
     expect(extractTenantSlugFromHistoryPath('/collections')).toBeNull()
   })
 

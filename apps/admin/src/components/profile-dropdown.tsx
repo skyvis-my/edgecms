@@ -12,6 +12,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import useDialogState from '@/hooks/use-dialog-state'
 import { useSession } from '@/lib/auth-client'
 
@@ -29,6 +30,8 @@ export function ProfileDropdown() {
   const email = user?.email ?? 'No email'
   const avatar = user?.image ?? undefined
   const initials = getInitials(name)
+  const tenantSlug = getCurrentTenantSlug()
+  const settingsPath = tenantSlug ? `/tenants/${tenantSlug}/settings` : '/settings'
 
   return (
     <>
@@ -51,19 +54,19 @@ export function ProfileDropdown() {
           <DropdownMenuSeparator />
           <DropdownMenuGroup>
             <DropdownMenuItem asChild>
-              <Link to='/settings'>
+              <Link to={settingsPath}>
                 Profile
                 <DropdownMenuShortcut>⇧⌘P</DropdownMenuShortcut>
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to='/settings'>
+              <Link to={settingsPath}>
                 Billing
                 <DropdownMenuShortcut>⌘B</DropdownMenuShortcut>
               </Link>
             </DropdownMenuItem>
             <DropdownMenuItem asChild>
-              <Link to='/settings'>
+              <Link to={settingsPath}>
                 Settings
                 <DropdownMenuShortcut>⌘S</DropdownMenuShortcut>
               </Link>

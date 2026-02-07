@@ -7,12 +7,19 @@ const edenGet = vi.fn()
 const edenPost = vi.fn()
 const edenPut = vi.fn()
 const edenDelete = vi.fn()
+const enqueueOfflineHttpMutation = vi.fn()
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
   edenPost,
   edenPut,
   edenDelete,
+}))
+
+vi.mock('@/features/sync/offline-http-queue', () => ({
+  enqueueOfflineHttpMutation,
+  canQueueOfflineMutation: () => true,
+  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
 }))
 
 function createWrapper() {
@@ -107,5 +114,25 @@ describe('tenants api hooks', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.all })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+  })
+
+  it('queues delete mutation offline for sync replay', async () => {
+    const { useDeleteTenant } = await import(`./api?bypass=${Date.now()}`)
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useDeleteTenant(), { wrapper })
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+
+    await result.current.mutateAsync('acme')
+
+    expect(edenDelete).not.toHaveBeenCalled()
+    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
+      method: 'DELETE',
+      path: '/admin/tenants/acme',
+      body: undefined,
+    })
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })
 })

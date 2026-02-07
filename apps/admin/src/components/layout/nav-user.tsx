@@ -17,6 +17,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import useDialogState from '@/hooks/use-dialog-state'
 
 type NavUserProps = {
@@ -37,6 +38,8 @@ export function NavUser({ user }: NavUserProps) {
   const { isMobile } = useSidebar()
   const [open, setOpen] = useDialogState()
   const initials = getInitials(user.name)
+  const tenantSlug = getCurrentTenantSlug()
+  const settingsBasePath = tenantSlug ? `/tenants/${tenantSlug}/settings` : '/settings'
 
   return (
     <>
@@ -87,19 +90,19 @@ export function NavUser({ user }: NavUserProps) {
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
                 <DropdownMenuItem asChild>
-                  <Link to='/settings/account'>
+                  <Link to={`${settingsBasePath}/account`}>
                     <BadgeCheck />
                     Account
                   </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
-                  <Link to='/settings'>
+                  <Link to={settingsBasePath}>
                     <CreditCard />
                     Billing
                   </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
-                  <Link to='/settings/notifications'>
+                  <Link to={`${settingsBasePath}/notifications`}>
                     <Bell />
                     Notifications
                   </Link>

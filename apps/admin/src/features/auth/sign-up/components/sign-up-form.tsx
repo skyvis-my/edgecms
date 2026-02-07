@@ -16,7 +16,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { signUp } from '@/lib/auth-client'
+import { refreshSessionAfterLogin, signUp } from '@/lib/auth-client'
 import { resolveApiBasePath } from '@/lib/eden-client'
 import { cn } from '@/lib/utils'
 
@@ -109,6 +109,7 @@ export function SignUpForm({ className, onboarding = false, ...props }: SignUpFo
       }
     }
 
+    await refreshSessionAfterLogin()
     toast.success('Account created successfully!')
     navigate({ to: '/', replace: true })
   }

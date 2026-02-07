@@ -22,14 +22,26 @@ export type TenantResourceInsert = typeof tenantResources.$inferInsert
 
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en'] as const
 
-function isMissingLocaleCatalogColumnError(error: unknown): boolean {
+function isMissingOptionalTenantColumnsError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
   const message = error.message.toLowerCase()
-  return message.includes('no such column') && message.includes('localecatalog')
+  return (
+    message.includes('no such column') &&
+    (message.includes('localecatalog') ||
+      message.includes('targeturl') ||
+      message.includes('corsorigin'))
+  )
 }
 
-function withDefaultLocaleCatalog<T extends Omit<TenantRow, 'localeCatalog'>>(row: T): TenantRow {
-  return { ...row, localeCatalog: [...DEFAULT_TENANT_LOCALE_CATALOG] }
+function withDefaultTenantColumns<
+  T extends Omit<TenantRow, 'localeCatalog' | 'targetUrl' | 'corsOrigin'>,
+>(row: T): TenantRow {
+  return {
+    ...row,
+    localeCatalog: [...DEFAULT_TENANT_LOCALE_CATALOG],
+    targetUrl: null,
+    corsOrigin: null,
+  }
 }
 
 /**
@@ -43,7 +55,7 @@ export const tenantsRepository = {
     try {
       return await db.select().from(tenants).all()
     } catch (error) {
-      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      if (!isMissingOptionalTenantColumnsError(error)) throw error
       const rows = await db
         .select({
           id: tenants.id,
@@ -55,7 +67,7 @@ export const tenantsRepository = {
         })
         .from(tenants)
         .all()
-      return rows.map(withDefaultLocaleCatalog)
+      return rows.map(withDefaultTenantColumns)
     }
   },
 
@@ -65,7 +77,7 @@ export const tenantsRepository = {
       const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
       return rows[0]
     } catch (error) {
-      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      if (!isMissingOptionalTenantColumnsError(error)) throw error
       const rows = await db
         .select({
           id: tenants.id,
@@ -79,7 +91,7 @@ export const tenantsRepository = {
         .where(eq(tenants.id, id))
         .limit(1)
       const row = rows[0]
-      return row ? withDefaultLocaleCatalog(row) : undefined
+      return row ? withDefaultTenantColumns(row) : undefined
     }
   },
 
@@ -89,7 +101,7 @@ export const tenantsRepository = {
       const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
       return rows[0]
     } catch (error) {
-      if (!isMissingLocaleCatalogColumnError(error)) throw error
+      if (!isMissingOptionalTenantColumnsError(error)) throw error
       const rows = await db
         .select({
           id: tenants.id,
@@ -103,7 +115,7 @@ export const tenantsRepository = {
         .where(eq(tenants.slug, slug))
         .limit(1)
       const row = rows[0]
-      return row ? withDefaultLocaleCatalog(row) : undefined
+      return row ? withDefaultTenantColumns(row) : undefined
     }
   },
 

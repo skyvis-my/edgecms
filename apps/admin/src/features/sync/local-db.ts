@@ -62,6 +62,7 @@ export interface LocalRelation {
 export interface CommandQueueItem {
   id?: number // Auto-incremented by Dexie
   envelope: Record<string, unknown> // Command envelope
+  tenantSlug?: string | null
   status: 'pending' | 'syncing' | 'synced' | 'conflicted'
   createdAt: string
   syncedAt?: string
@@ -90,6 +91,17 @@ export interface MediaQueueItem {
   error?: string
 }
 
+export interface HttpMutationQueueItem {
+  id?: number
+  method: 'POST' | 'PUT' | 'DELETE'
+  path: string
+  body?: unknown
+  status: 'pending' | 'syncing' | 'synced' | 'failed'
+  createdAt: string
+  syncedAt?: string
+  error?: string
+}
+
 /**
  * EdgeCMS IndexedDB database for offline-first data storage
  *
@@ -103,6 +115,7 @@ class EdgeCMSDatabase extends Dexie {
   commandQueue!: Table<CommandQueueItem, number>
   syncState!: Table<SyncState, string>
   mediaQueue!: Table<MediaQueueItem, number>
+  httpMutationQueue!: Table<HttpMutationQueueItem, number>
 
   constructor() {
     super('edgecms')
@@ -123,6 +136,16 @@ class EdgeCMSDatabase extends Dexie {
       commandQueue: '++id, status, createdAt',
       syncState: 'id',
       mediaQueue: '++id, status, createdAt, type',
+    })
+
+    this.version(3).stores({
+      collections: 'id, slug',
+      entries: 'id, collectionId, slug, status, [collectionId+status]',
+      relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+      commandQueue: '++id, status, createdAt',
+      syncState: 'id',
+      mediaQueue: '++id, status, createdAt, type',
+      httpMutationQueue: '++id, status, createdAt, method',
     })
   }
 }

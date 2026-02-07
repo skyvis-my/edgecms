@@ -59,13 +59,19 @@ Both apps are served from a single Cloudflare Worker. The Worker handles `/api/*
 - `MEDIA` — R2 bucket
 - `ASSETS` — Static file serving
 
-**Feature slices** follow a vertical pattern:
+**Feature slices** follow a strict 3-layer vertical pattern:
 ```
 src/{feature}/
   {feature}.controller.ts   # ElysiaJS routes
   {feature}.service.ts       # Business logic
   {feature}.repository.ts    # D1 queries via Drizzle
 ```
+
+Per-feature layer rules:
+- Controllers must stay thin: parse HTTP input, call service, map HTTP status/response only.
+- Services own business rules, orchestration, and data mapping.
+- Repositories are the only layer that performs Drizzle/D1 queries.
+- Do not place business logic or direct DB queries in controllers ("fat controller" is not allowed).
 
 **Auth pattern:** D1 bindings require request context, so auth uses a per-request factory:
 ```typescript

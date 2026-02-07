@@ -76,7 +76,8 @@ function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
 async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
-  body?: unknown
+  body?: unknown,
+  options?: { tenantSlug?: string | null }
 ): Promise<T> {
   const headers: Record<string, string> = {}
   if (body !== undefined) {
@@ -90,7 +91,7 @@ async function request<T>(
     }
   }
 
-  const tenantPath = prefixTenantPath(path, getCurrentTenantSlug())
+  const tenantPath = prefixTenantPath(path, options?.tenantSlug ?? getCurrentTenantSlug())
   const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, {
     method,
     credentials: 'include',
@@ -141,3 +142,6 @@ export const edenGet = <T>(path: string) => request<T>('GET', path)
 export const edenPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
 export const edenPut = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)
 export const edenDelete = <T = void>(path: string) => request<T>('DELETE', path)
+
+export const edenPostForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>
+  request<T>('POST', path, body, { tenantSlug })

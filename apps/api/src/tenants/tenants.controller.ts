@@ -5,6 +5,32 @@ import { createDb } from '@/database/db'
 import type { Env } from '@/main'
 import { tenantsService } from './tenants.service'
 
+type ControllerSet = { status?: number | string }
+type ServiceError = { code: string; message: string }
+
+function getDb() {
+  return createDb((env as unknown as Env).DB)
+}
+
+function fail(set: ControllerSet | undefined, error: ServiceError, status?: number) {
+  if (set && status !== undefined) {
+    set.status = status
+  }
+  return { success: false as const, error }
+}
+
+function ok<T>(data: T) {
+  return { success: true as const, data }
+}
+
+async function resolveTenantIdOrFail(db: ReturnType<typeof getDb>, slug: string, set: ControllerSet) {
+  const tenant = await tenantsService.findByIdOrSlug(db, slug)
+  if (!tenant.success) {
+    return fail(set, tenant.error, 404)
+  }
+  return tenant.data.id
+}
+
 /**
  * ElysiaJS controller for tenant CRUD endpoints.
  *
@@ -51,12 +77,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .get(
     '/',
     async () => {
-      const db = createDb((env as unknown as Env).DB)
+      const db = getDb()
       const result = await tenantsService.findAll(db)
       if (!result.success) {
-        return { success: false as const, error: result.error }
+        return fail(undefined, result.error)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -67,12 +93,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .get(
     '/:slug',
     async ({ params }) => {
-      const db = createDb((env as unknown as Env).DB)
+      const db = getDb()
       const result = await tenantsService.findByIdOrSlug(db, params.slug)
       if (!result.success) {
-        return { success: false as const, error: result.error }
+        return fail(undefined, result.error)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -83,14 +109,13 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .post(
     '/',
     async ({ body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
+      const db = getDb()
       const result = await tenantsService.create(db, body)
       if (!result.success) {
-        set.status = result.error.code === 'CONFLICT' ? 409 : 400
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, result.error.code === 'CONFLICT' ? 409 : 400)
       }
       set.status = 201
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     {
       auth: true,
@@ -99,6 +124,8 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
         name: t.String({ minLength: 1 }),
         slug: t.String({ minLength: 1 }),
         localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
+        targetUrl: t.Optional(t.String({ minLength: 1 })),
+        corsOrigin: t.Optional(t.String({ minLength: 1 })),
       }),
     }
   )
@@ -109,20 +136,17 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .put(
     '/:slug',
     async ({ params, body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const result = await tenantsService.update(db, tenant.data.id, body)
+      const result = await tenantsService.update(db, tenantId, body)
       if (!result.success) {
-        set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, result.error.code === 'NOT_FOUND' ? 404 : 400)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     {
       auth: true,
@@ -134,6 +158,8 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
           t.Union([t.Literal('active'), t.Literal('inactive'), t.Literal('suspended')])
         ),
         localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
+        targetUrl: t.Optional(t.String({ minLength: 1 })),
+        corsOrigin: t.Optional(t.String({ minLength: 1 })),
       }),
     }
   )
@@ -144,20 +170,17 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .delete(
     '/:slug',
     async ({ params, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const result = await tenantsService.deleteById(db, tenant.data.id)
+      const result = await tenantsService.deleteById(db, tenantId)
       if (!result.success) {
-        set.status = 404
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, 404)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -168,19 +191,17 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .get(
     '/:slug/users',
     async ({ params, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const users = await tenantsService.findTenantUsers(db, tenant.data.id)
+      const users = await tenantsService.findTenantUsers(db, tenantId)
       if (!users.success) {
-        return { success: false as const, error: users.error }
+        return fail(undefined, users.error)
       }
-      return { success: true as const, data: users.data }
+      return ok(users.data)
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -191,21 +212,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .post(
     '/:slug/users',
     async ({ params, body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const result = await tenantsService.addUserToTenant(db, tenant.data.id, body)
+      const result = await tenantsService.addUserToTenant(db, tenantId, body)
       if (!result.success) {
-        set.status = result.error.code === 'CONFLICT' ? 409 : 400
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, result.error.code === 'CONFLICT' ? 409 : 400)
       }
       set.status = 201
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     {
       auth: true,
@@ -223,20 +241,17 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .delete(
     '/:slug/users/:userId',
     async ({ params, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const result = await tenantsService.removeUserFromTenant(db, tenant.data.id, params.userId)
+      const result = await tenantsService.removeUserFromTenant(db, tenantId, params.userId)
       if (!result.success) {
-        set.status = 404
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, 404)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -247,25 +262,17 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .patch(
     '/:slug/users/:userId',
     async ({ params, body, set }) => {
-      const db = createDb((env as unknown as Env).DB)
-      // First resolve the slug to an ID
-      const tenant = await tenantsService.findByIdOrSlug(db, params.slug)
-      if (!tenant.success) {
-        set.status = 404
-        return { success: false as const, error: tenant.error }
+      const db = getDb()
+      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
+      if (typeof tenantId !== 'string') {
+        return tenantId
       }
 
-      const result = await tenantsService.updateUserRole(
-        db,
-        tenant.data.id,
-        params.userId,
-        body.role
-      )
+      const result = await tenantsService.updateUserRole(db, tenantId, params.userId, body.role)
       if (!result.success) {
-        set.status = 404
-        return { success: false as const, error: result.error }
+        return fail(set, result.error, 404)
       }
-      return { success: true as const, data: result.data }
+      return ok(result.data)
     },
     {
       auth: true,

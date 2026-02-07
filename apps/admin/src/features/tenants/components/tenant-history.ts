@@ -37,9 +37,7 @@ export function buildHistoryLabel(path: string): string {
 }
 
 export function extractTenantSlugFromHistoryPath(path: string): string | null {
-  const [pathname, queryString = ''] = path.split('?')
-  const queryTenantSlug = new URLSearchParams(queryString).get('tenant')
-  if (queryTenantSlug) return queryTenantSlug
+  const [pathname] = path.split('?')
   return getTenantSlugFromPathname(pathname)
 }
 

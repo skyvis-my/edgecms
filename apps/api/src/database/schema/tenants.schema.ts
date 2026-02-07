@@ -17,6 +17,8 @@ export const tenants = sqliteTable(
     name: text('name').notNull(),
     status: text('status').notNull().default('active'),
     localeCatalog: text('localeCatalog', { mode: 'json' }).notNull().$type<string[]>(),
+    targetUrl: text('targetUrl'),
+    corsOrigin: text('corsOrigin'),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */

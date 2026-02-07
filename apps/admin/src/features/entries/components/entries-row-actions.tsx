@@ -9,6 +9,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { getCurrentTenantSlug } from '@/features/tenants/api'
 import type { Entry } from '../api/entries-api'
 import { useEntriesContext } from './entries-provider'
 
@@ -19,6 +20,10 @@ type EntriesRowActionsProps = {
 export function EntriesRowActions({ row }: EntriesRowActionsProps) {
   const { setDeleteDialogOpen } = useEntriesContext()
   const entry = row.original
+  const tenantSlug = getCurrentTenantSlug()
+  const editEntryPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/${entry.collectionId}/entries/${entry.id}`
+    : '/admin/tenants'
 
   return (
     <DropdownMenu>
@@ -30,10 +35,7 @@ export function EntriesRowActions({ row }: EntriesRowActionsProps) {
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end' className='w-40'>
         <DropdownMenuItem asChild>
-          <Link
-            to='/collections/$collectionId/entries/$entryId'
-            params={{ collectionId: entry.collectionId, entryId: entry.id }}
-          >
+          <Link to={editEntryPath}>
             <Pencil className='mr-2 size-4' />
             Edit
           </Link>

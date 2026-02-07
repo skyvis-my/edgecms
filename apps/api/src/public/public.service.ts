@@ -1,0 +1,271 @@
+import { assetsService } from '@/assets/assets.service'
+import { kvService } from '@/cache/kv.service'
+import { snapshotService } from '@/cache/snapshot.service'
+import type { Database } from '@/database/db'
+import { computeDynamicTTL } from '@/scheduling/ttl.service'
+import { publicRepository } from './public.repository'
+
+export type PublicCacheMeta = {
+  cacheTag: string
+  browserTTL: number
+  cdnTTL: number
+}
+
+type PublicError = {
+  status: number
+  message: string
+}
+
+type PublicResult<T> = { success: true; data: T } | { success: false; error: PublicError }
+
+async function resolveCacheHeaderTtls(db: Database, collectionId: string | undefined) {
+  if (!collectionId) {
+    return { browserTTL: 60, cdnTTL: 300 }
+  }
+
+  const [browserTTL, cdnTTL] = await Promise.all([
+    computeDynamicTTL(db, collectionId, 60).then((ttl) => Math.min(ttl, 60)),
+    computeDynamicTTL(db, collectionId, 300).then((ttl) => Math.min(ttl, 300)),
+  ])
+
+  return { browserTTL, cdnTTL }
+}
+
+function resolveVariantParam(variantParam: string): string {
+  return variantParam.includes('.') ? (variantParam.split('.')[0] ?? variantParam) : variantParam
+}
+
+export const publicService = {
+  async getAssetVariant(params: {
+    db: Database
+    r2: R2Bucket
+    assetId: string
+    variantParam: string
+    accept: string | null
+    tenantId?: string
+  }): Promise<PublicResult<Response>> {
+    const { db, r2, assetId, variantParam, accept, tenantId } = params
+    const variant = resolveVariantParam(variantParam)
+
+    const resolved = await assetsService.resolvePublicVariant(
+      db,
+      assetId,
+      variant,
+      accept,
+      tenantId
+    )
+    if (!resolved.success) {
+      return { success: false, error: { status: 404, message: resolved.error.message } }
+    }
+
+    const object = await r2.get(resolved.data.key)
+    if (!object) {
+      return { success: false, error: { status: 404, message: 'Asset variant not found' } }
+    }
+
+    const response = new Response(object.body, {
+      headers: {
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'Content-Type': resolved.data.contentType,
+      },
+    })
+
+    return { success: true, data: response }
+  },
+
+  async getCollectionList(params: {
+    db: Database
+    kv: KVNamespace
+    collectionSlug: string
+    locale: string
+    page: number
+    perPage: number
+    tenantId?: string
+  }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
+    const { db, kv, collectionSlug, locale, page, perPage, tenantId } = params
+    const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}`
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+
+    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    let collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+
+    if (!snapshot) {
+      const generatedSnapshot = await snapshotService.generateListSnapshot(
+        db,
+        collectionSlug,
+        locale,
+        tenantId,
+        { page, perPage }
+      )
+
+      if (!generatedSnapshot) {
+        return { success: false, error: { status: 404, message: 'Collection not found' } }
+      }
+
+      if (!collection) {
+        return { success: false, error: { status: 404, message: 'Collection not found' } }
+      }
+
+      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
+
+      const tags = snapshotService.generateCacheTags(collection.id, undefined, locale)
+      await snapshotService.storeCacheTags(db, versionedKey, tags)
+
+      snapshot = generatedSnapshot
+    }
+
+    if (!collection) {
+      collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+    }
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+
+    return {
+      success: true,
+      data: {
+        payload: snapshot,
+        cache: {
+          cacheTag: `collection:${collectionSlug},locale:${locale}`,
+          browserTTL,
+          cdnTTL,
+        },
+      },
+    }
+  },
+
+  async getCollectionEntry(params: {
+    db: Database
+    kv: KVNamespace
+    collectionSlug: string
+    idOrSlug: string
+    locale: string
+    populateParam: string
+    depth: number
+    tenantId?: string
+  }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
+    const { db, kv, collectionSlug, idOrSlug, locale, populateParam, depth, tenantId } = params
+    const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${populateParam}:${depth}`
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+
+    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+
+    if (!snapshot) {
+      const generatedSnapshot = await snapshotService.generateEntrySnapshot(
+        db,
+        collectionSlug,
+        idOrSlug,
+        locale,
+        tenantId
+      )
+
+      if (!generatedSnapshot) {
+        return {
+          success: false,
+          error: { status: 404, message: 'Entry not found or not published' },
+        }
+      }
+
+      const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+      if (!collection) {
+        return { success: false, error: { status: 404, message: 'Collection not found' } }
+      }
+
+      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
+
+      const tags = snapshotService.generateCacheTags(
+        collection.id,
+        generatedSnapshot.entry.id,
+        locale
+      )
+      await snapshotService.storeCacheTags(db, versionedKey, tags)
+
+      snapshot = generatedSnapshot
+    }
+
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+
+    return {
+      success: true,
+      data: {
+        payload: snapshot,
+        cache: {
+          cacheTag: `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`,
+          browserTTL,
+          cdnTTL,
+        },
+      },
+    }
+  },
+
+  async getSingletonEntry(params: {
+    db: Database
+    kv: KVNamespace
+    collectionSlug: string
+    locale: string
+    tenantId?: string
+  }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
+    const { db, kv, collectionSlug, locale, tenantId } = params
+    const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+
+    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+
+    if (!snapshot) {
+      const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+      if (!collection) {
+        return { success: false, error: { status: 404, message: 'Collection not found' } }
+      }
+
+      if (!collection.singleton) {
+        return { success: false, error: { status: 400, message: 'Collection is not a singleton' } }
+      }
+
+      const entry = await publicRepository.findFirstVisibleEntryForCollection(db, collection.id)
+      if (!entry) {
+        return {
+          success: false,
+          error: { status: 404, message: 'No published entry found for singleton collection' },
+        }
+      }
+
+      const generatedSnapshot = await snapshotService.generateEntrySnapshot(
+        db,
+        collectionSlug,
+        entry.id,
+        locale,
+        tenantId
+      )
+      if (!generatedSnapshot) {
+        return { success: false, error: { status: 404, message: 'Failed to generate snapshot' } }
+      }
+
+      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
+
+      const tags = snapshotService.generateCacheTags(collection.id, entry.id, locale)
+      await snapshotService.storeCacheTags(db, versionedKey, tags)
+
+      snapshot = generatedSnapshot
+    }
+
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+
+    return {
+      success: true,
+      data: {
+        payload: snapshot,
+        cache: {
+          cacheTag: `collection:${collectionSlug},locale:${locale}`,
+          browserTTL,
+          cdnTTL,
+        },
+      },
+    }
+  },
+}

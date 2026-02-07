@@ -7,12 +7,19 @@ const edenGet = vi.fn()
 const edenPost = vi.fn()
 const edenPut = vi.fn()
 const edenDelete = vi.fn()
+const enqueueOfflineHttpMutation = vi.fn()
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
   edenPost,
   edenPut,
   edenDelete,
+}))
+
+vi.mock('@/features/sync/offline-http-queue', () => ({
+  enqueueOfflineHttpMutation,
+  canQueueOfflineMutation: () => true,
+  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
 }))
 
 function createWrapper() {
@@ -88,5 +95,31 @@ describe('collections api hooks', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.detail('c1') })
+  })
+
+  it('queues create mutation offline for sync replay', async () => {
+    const { useCreateCollection } = await import(`./api/collections-api?bypass=${Date.now()}`)
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useCreateCollection(), { wrapper })
+
+    const originalOnLine = navigator.onLine
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+
+    await result.current.mutateAsync({
+      name: 'Queued',
+      fields: [],
+    })
+
+    expect(edenPost).not.toHaveBeenCalled()
+    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
+      method: 'POST',
+      path: '/admin/collections',
+      body: {
+        name: 'Queued',
+        fields: [],
+      },
+    })
+
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })
 })

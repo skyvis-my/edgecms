@@ -34,9 +34,11 @@ export function SearchProvider({ children }: SearchProviderProps) {
   )
 }
 
+export const useOptionalSearch = () => useContext(SearchContext)
+
 // eslint-disable-next-line react-refresh/only-export-components
 export const useSearch = () => {
-  const searchContext = useContext(SearchContext)
+  const searchContext = useOptionalSearch()
 
   if (!searchContext) {
     throw new Error('useSearch has to be used within SearchProvider')

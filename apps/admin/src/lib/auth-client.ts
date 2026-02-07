@@ -1,4 +1,5 @@
 import { createAuthClient } from 'better-auth/react'
+import { clearCachedSession, getSessionWithLocalCache } from './session-fetch'
 
 function resolveAuthBaseUrl() {
   const origin = globalThis.location?.origin
@@ -26,7 +27,22 @@ export const authClient = createAuthClient({
   baseURL: resolveAuthBaseUrl(),
 })
 
+export async function getSessionIfNeeded() {
+  return getSessionWithLocalCache(() => authClient.getSession())
+}
+
+export async function refreshSessionAfterLogin() {
+  return getSessionWithLocalCache(() => authClient.getSession(), { forceRefresh: true })
+}
+
+export async function signOutAndClearSession() {
+  const result = await authClient.signOut()
+  clearCachedSession()
+  return result
+}
+
 /**
  * Convenience re-exports for common auth operations.
  */
-export const { signIn, signUp, signOut, useSession, getSession } = authClient
+export const { signIn, signUp, useSession } = authClient
+export const signOut = signOutAndClearSession

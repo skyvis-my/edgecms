@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'bun:test'
+import { authorizeApiRequest, defineAbilityForPrincipal } from '../../auth/authorization'
+
+describe('authorization abilities', () => {
+  it('allows tenant admin mutations for tenant editor role', () => {
+    const ability = defineAbilityForPrincipal({
+      actorRole: 'viewer',
+      tenantRole: 'editor',
+    })
+
+    expect(ability.can('mutate', 'TenantAdminApi')).toBe(true)
+  })
+
+  it('rejects global admin user listing for editor role', () => {
+    const ability = defineAbilityForPrincipal({
+      actorRole: 'editor',
+    })
+
+    expect(ability.can('read', 'GlobalAdminUsers')).toBe(false)
+  })
+})
+
+describe('authorizeApiRequest', () => {
+  it('returns unauthorized for protected path when actor is missing', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/commands',
+      method: 'POST',
+      principal: {},
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    })
+  })
+
+  it('allows tenant admin user listing for tenant owner', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/users',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'owner',
+      },
+    })
+
+    expect(decision).toEqual({ allowed: true })
+  })
+
+  it('forbids tenant admin user listing for tenant member', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/users',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'member',
+      },
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Tenant admin access required',
+    })
+  })
+})

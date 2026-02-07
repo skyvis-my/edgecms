@@ -1,13 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const mockedEdenGet = vi.fn()
-const mockedEdenPost = vi.fn()
+const mockedEdenPostForTenant = vi.fn()
+const processPendingHttpMutations = vi.fn().mockResolvedValue({ synced: 0, failed: 0 })
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet: mockedEdenGet,
-  edenPost: mockedEdenPost,
+  edenPostForTenant: mockedEdenPostForTenant,
   edenPut: vi.fn(),
   edenDelete: vi.fn(),
+}))
+
+vi.mock('./offline-http-queue', () => ({
+  processPendingHttpMutations,
 }))
 
 // Mock local-db with chainable Dexie-like API
@@ -83,7 +88,7 @@ describe('pushPendingCommands', () => {
     const result = await pushPendingCommands()
 
     expect(result).toEqual({ synced: 0, conflicted: 0, failed: 0 })
-    expect(mockedEdenPost).not.toHaveBeenCalled()
+    expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
   })
 
   it('pushes pending commands to the server', async () => {
@@ -94,15 +99,19 @@ describe('pushPendingCommands', () => {
       createdAt: '2026-01-15T10:00:00.000Z',
     })
 
-    mockedEdenPost.mockResolvedValueOnce({
+    mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
     })
 
     const result = await pushPendingCommands()
 
-    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/sync/push', {
-      commands: [mockCommandQueueItems[0].envelope],
-    })
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/sync/push',
+      {
+        commands: [mockCommandQueueItems[0].envelope],
+      },
+      null
+    )
     expect(result.synced).toBe(1)
     expect(result.conflicted).toBe(0)
     expect(result.failed).toBe(0)
@@ -116,7 +125,7 @@ describe('pushPendingCommands', () => {
       createdAt: '2026-01-15T10:00:00.000Z',
     })
 
-    mockedEdenPost.mockResolvedValueOnce({
+    mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [
         {
           index: 0,
@@ -172,26 +181,30 @@ describe('pushPendingCommands', () => {
       }
     )
 
-    mockedEdenPost.mockResolvedValueOnce({
+    mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
     })
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
-    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/sync/push', {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            entryId: 'entry-1',
-            data: { title: 'Draft', subtitle: 'Hello' },
-            status: 'published',
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/sync/push',
+      {
+        commands: [
+          {
+            type: 'updateEntry',
+            payload: {
+              entryId: 'entry-1',
+              data: { title: 'Draft', subtitle: 'Hello' },
+              status: 'published',
+            },
+            timestamp: '2026-01-15T10:00:01.000Z',
           },
-          timestamp: '2026-01-15T10:00:01.000Z',
-        },
-      ],
-    })
+        ],
+      },
+      null
+    )
     expect(mockUpdate).toHaveBeenCalledWith(
       10,
       expect.objectContaining({
@@ -214,7 +227,7 @@ describe('pushPendingCommands', () => {
       createdAt: '2026-01-15T10:00:00.000Z',
     })
 
-    mockedEdenPost.mockResolvedValueOnce({
+    mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [{ index: 0, status: 'failed', error: 'Not found' }],
     })
 
@@ -231,12 +244,54 @@ describe('pushPendingCommands', () => {
       createdAt: '2026-01-15T10:00:00.000Z',
     })
 
-    mockedEdenPost.mockRejectedValueOnce(new Error('Network error'))
+    mockedEdenPostForTenant.mockRejectedValueOnce(new Error('Network error'))
 
     await expect(pushPendingCommands()).rejects.toThrow('Network error')
 
     // Verify commands were reverted to pending
     expect(mockUpdate).toHaveBeenCalledWith(4, { status: 'pending' })
+  })
+
+  it('pushes queued commands using each command tenant context', async () => {
+    mockCommandQueueItems.push(
+      {
+        id: 20,
+        envelope: { type: 'createEntry', payload: { collectionId: 'col-1' } },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:00.000Z',
+        tenantSlug: 'tenant-a',
+      },
+      {
+        id: 21,
+        envelope: { type: 'createEntry', payload: { collectionId: 'col-2' } },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:01.000Z',
+        tenantSlug: 'tenant-b',
+      }
+    )
+
+    mockedEdenPostForTenant.mockResolvedValue({
+      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.synced).toBe(2)
+    expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(2)
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/sync/push',
+      {
+        commands: [mockCommandQueueItems[0].envelope],
+      },
+      'tenant-a'
+    )
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/sync/push',
+      {
+        commands: [mockCommandQueueItems[1].envelope],
+      },
+      'tenant-b'
+    )
   })
 })
 
@@ -388,6 +443,7 @@ describe('sync', () => {
 
     const result = await sync()
 
+    expect(processPendingHttpMutations).toHaveBeenCalledTimes(1)
     expect(result.push).toEqual({ synced: 0, conflicted: 0, failed: 0 })
     expect(result.pull).toEqual({ changesApplied: 0, newCursor: 0 })
   })

@@ -12,9 +12,10 @@ import { useCollection } from '@/features/collections/api/collections-api'
 import { EntryForm } from './components/entry-form'
 
 export function EntryCreate() {
-  const { collectionId } = useParams({
-    from: '/_authenticated/collections/$collectionId/entries/create',
+  const { tenantSlug, collectionId } = useParams({
+    from: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create',
   })
+  const entriesPath = `/tenants/${tenantSlug}/collections/${collectionId}/entries`
 
   const { data: collection, isLoading, error } = useCollection(collectionId)
 
@@ -33,7 +34,7 @@ export function EntryCreate() {
         <div className='flex flex-col gap-2'>
           <div className='flex items-center gap-2'>
             <Button variant='ghost' size='sm' asChild>
-              <Link to='/collections/$collectionId/entries' params={{ collectionId }}>
+              <Link to={entriesPath}>
                 <ChevronLeft className='size-4 mr-1' />
                 Back to Entries
               </Link>

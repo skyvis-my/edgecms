@@ -2,6 +2,13 @@ import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { db } from './local-db'
 import { useSyncStore } from './sync-store'
 
+function getCurrentTenantSlug(): string | null {
+  if (typeof localStorage === 'undefined') {
+    return null
+  }
+  return localStorage.getItem('edgecms:active-tenant')
+}
+
 /**
  * Add a command to the local Dexie command queue.
  *
@@ -27,9 +34,12 @@ import { useSyncStore } from './sync-store'
  * ```
  */
 export async function queueCommand(envelope: CommandEnvelope): Promise<void> {
+  const tenantSlug = getCurrentTenantSlug()
+
   try {
     await db.commandQueue.add({
       envelope: envelope as unknown as Record<string, unknown>,
+      tenantSlug,
       status: 'pending',
       createdAt: new Date().toISOString(),
     })
@@ -55,11 +65,14 @@ export async function queueCommand(envelope: CommandEnvelope): Promise<void> {
  * @returns Promise that resolves when all commands are queued
  */
 export async function queueCommands(envelopes: CommandEnvelope[]): Promise<void> {
+  const tenantSlug = getCurrentTenantSlug()
+
   try {
     await db.transaction('rw', db.commandQueue, async () => {
       for (const envelope of envelopes) {
         await db.commandQueue.add({
           envelope: envelope as unknown as Record<string, unknown>,
+          tenantSlug,
           status: 'pending',
           createdAt: new Date().toISOString(),
         })

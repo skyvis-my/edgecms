@@ -16,6 +16,8 @@ export interface CreateTenantInput {
   name: string
   slug: string
   localeCatalog?: string[]
+  targetUrl?: string
+  corsOrigin?: string
 }
 
 /** Input for updating a tenant. */
@@ -24,6 +26,8 @@ export interface UpdateTenantInput {
   slug?: string
   status?: string
   localeCatalog?: string[]
+  targetUrl?: string
+  corsOrigin?: string
 }
 
 /** Input for provisioning tenant resources. */
@@ -68,6 +72,24 @@ function validateLocaleCatalog(locales: string[]): string | null {
   const unique = new Set(locales)
   if (unique.size !== locales.length) return 'localeCatalog must not contain duplicate locale codes'
   return null
+}
+
+function normalizeOptionalUrl(value: string | undefined): string | null {
+  if (value === undefined) return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function validateHttpUrl(value: string, field: 'targetUrl' | 'corsOrigin'): string | null {
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return `${field} must use http or https`
+    }
+    return null
+  } catch {
+    return `${field} must be a valid URL`
+  }
 }
 
 /**
@@ -131,6 +153,20 @@ export const tenantsService = {
         },
       }
     }
+    const targetUrl = normalizeOptionalUrl(input.targetUrl)
+    const corsOrigin = normalizeOptionalUrl(input.corsOrigin)
+    if (targetUrl) {
+      const urlError = validateHttpUrl(targetUrl, 'targetUrl')
+      if (urlError) {
+        return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
+      }
+    }
+    if (corsOrigin) {
+      const urlError = validateHttpUrl(corsOrigin, 'corsOrigin')
+      if (urlError) {
+        return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
+      }
+    }
 
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
@@ -141,6 +177,8 @@ export const tenantsService = {
       slug: input.slug,
       status: 'active',
       localeCatalog,
+      targetUrl,
+      corsOrigin,
       createdAt: now,
       updatedAt: now,
     })
@@ -209,6 +247,26 @@ export const tenantsService = {
         }
       }
       input.localeCatalog = normalizedLocaleCatalog
+    }
+    if (input.targetUrl !== undefined) {
+      const normalizedTargetUrl = normalizeOptionalUrl(input.targetUrl)
+      if (normalizedTargetUrl) {
+        const urlError = validateHttpUrl(normalizedTargetUrl, 'targetUrl')
+        if (urlError) {
+          return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
+        }
+      }
+      input.targetUrl = normalizedTargetUrl ?? undefined
+    }
+    if (input.corsOrigin !== undefined) {
+      const normalizedCorsOrigin = normalizeOptionalUrl(input.corsOrigin)
+      if (normalizedCorsOrigin) {
+        const urlError = validateHttpUrl(normalizedCorsOrigin, 'corsOrigin')
+        if (urlError) {
+          return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
+        }
+      }
+      input.corsOrigin = normalizedCorsOrigin ?? undefined
     }
 
     const now = new Date().toISOString()

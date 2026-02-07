@@ -56,12 +56,6 @@ vi.mock('@/components/profile-dropdown', () => ({
   ProfileDropdown: () => <div data-testid='profile-dropdown' />,
 }))
 
-vi.mock('./components/entries-table', () => ({
-  EntriesTable: ({ data }: { data: unknown[] }) => (
-    <div data-testid='entries-table'>{data.length} entries</div>
-  ),
-}))
-
 vi.mock('./components/entries-delete-dialog', () => ({
   EntriesDeleteDialog: () => <div data-testid='entries-delete-dialog' />,
 }))
@@ -108,10 +102,12 @@ describe('Entries', () => {
     await renderEntries()
 
     expect(screen.getByText('Entries')).toBeInTheDocument()
-    expect(screen.getByText('Manage content entries for this collection.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Manage entries with quick actions and fast status filtering.')
+    ).toBeInTheDocument()
   })
 
-  it('renders entries table when data is loaded', async () => {
+  it('renders entries in a card-style list with quick actions when data is loaded', async () => {
     const mockCollection = {
       id: 'test-collection-id',
       name: 'Blog Posts',
@@ -142,7 +138,10 @@ describe('Entries', () => {
 
     await renderEntries()
 
-    expect(screen.getByTestId('entries-table')).toHaveTextContent('2 entries')
+    expect(screen.getByText('entry-1')).toBeInTheDocument()
+    expect(screen.getByText('entry-2')).toBeInTheDocument()
+    expect(screen.getAllByRole('link', { name: /edit/i })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: /delete/i })).toHaveLength(2)
     expect(screen.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
   })
 
@@ -258,5 +257,78 @@ describe('Entries', () => {
       perPage: 20,
       status: 'published',
     })
+  })
+
+  it('shows quick filters and create shortcut actions', async () => {
+    mockedUseCollection.mockReturnValue({
+      data: {
+        id: 'test-collection-id',
+        name: 'Blog Posts',
+        slug: 'blog-posts',
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+    mockedUseEntries.mockReturnValue({
+      data: {
+        data: [{ id: 'e1', collectionId: 'test-collection-id', slug: 'entry-1', status: 'draft' }],
+        meta: { pagination: { total: 1, page: 1, perPage: 20, hasMore: false } },
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+
+    await renderEntries()
+
+    expect(screen.getByRole('button', { name: /all statuses/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /draft/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /published/i })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: /create entry/i })).toBeInTheDocument()
+  })
+
+  it('renders entries even when pagination metadata is missing', async () => {
+    mockedUseCollection.mockReturnValue({
+      data: {
+        id: 'test-collection-id',
+        name: 'Blog Posts',
+        slug: 'blog-posts',
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+    mockedUseEntries.mockReturnValue({
+      data: {
+        data: [{ id: 'e1', collectionId: 'test-collection-id', slug: 'entry-1', status: 'draft' }],
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+
+    await renderEntries()
+
+    expect(screen.getByText('entry-1')).toBeInTheDocument()
+  })
+
+  it('does not crash when entries list data is missing', async () => {
+    mockedUseCollection.mockReturnValue({
+      data: {
+        id: 'test-collection-id',
+        name: 'Blog Posts',
+        slug: 'blog-posts',
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+    mockedUseEntries.mockReturnValue({
+      data: {
+        meta: { pagination: { total: 0, page: 1, perPage: 20, hasMore: false } },
+      },
+      isLoading: false,
+      error: null,
+    } as never)
+
+    await renderEntries()
+
+    expect(screen.getByText('Quick Filters')).toBeInTheDocument()
   })
 })

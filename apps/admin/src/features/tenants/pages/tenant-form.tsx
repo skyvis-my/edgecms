@@ -1,7 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { CheckIcon, ChevronsUpDown } from 'lucide-react'
 import { useNavigate } from '@tanstack/react-router'
-import { Trash2, UserPlus } from 'lucide-react'
+import { CheckIcon, ChevronsUpDown, Trash2, UserPlus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -44,6 +43,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { cn } from '@/lib/utils'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 import {
   type TenantDetail,
   useAddTenantUser,
@@ -51,7 +52,6 @@ import {
   useRemoveTenantUser,
   useUpdateTenant,
 } from '../api'
-import { cn } from '@/lib/utils'
 
 /**
  * Generate a URL-safe slug from a string
@@ -73,6 +73,8 @@ const tenantFormSchema = z.object({
     .regex(/^[a-z0-9-]+$/, 'Slug must contain only lowercase letters, numbers, and hyphens'),
   status: z.enum(['active', 'suspended']),
   localeCatalog: z.array(z.string().min(1, 'Locale code cannot be empty')).min(1),
+  targetUrl: z.string().url('Target URL must be a valid URL').optional().or(z.literal('')),
+  corsOrigin: z.string().url('CORS origin must be a valid URL').optional().or(z.literal('')),
 })
 
 export type TenantFormValues = z.infer<typeof tenantFormSchema>
@@ -123,12 +125,16 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           slug: tenant.slug,
           status: tenant.status,
           localeCatalog: tenant.localeCatalog?.length ? tenant.localeCatalog : ['en'],
+          targetUrl: tenant.targetUrl ?? '',
+          corsOrigin: tenant.corsOrigin ?? '',
         }
       : {
           name: '',
           slug: '',
           status: 'active',
           localeCatalog: ['en'],
+          targetUrl: '',
+          corsOrigin: '',
         },
   })
 
@@ -158,6 +164,8 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           name: data.name,
           slug: data.slug,
           localeCatalog: data.localeCatalog,
+          targetUrl: data.targetUrl || undefined,
+          corsOrigin: data.corsOrigin || undefined,
         })
         toast.success('Tenant created successfully')
       } else if (tenant) {
@@ -168,9 +176,16 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
             slug: data.slug,
             status: data.status,
             localeCatalog: data.localeCatalog,
+            targetUrl: data.targetUrl || undefined,
+            corsOrigin: data.corsOrigin || undefined,
           },
         })
         toast.success('Tenant updated successfully')
+      }
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after tenant submit:', syncError)
+        })
       }
       navigate({ to: '/admin/tenants' })
     } catch (error) {
@@ -187,6 +202,11 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         slug: tenant.slug,
         input: data,
       })
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after tenant user add:', syncError)
+        })
+      }
       toast.success('User added to tenant')
       addUserForm.reset()
       setShowAddUser(false)
@@ -204,6 +224,11 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         slug: tenant.slug,
         userId,
       })
+      if (navigator.onLine) {
+        void triggerSync().catch((syncError) => {
+          console.error('Failed to trigger sync after tenant user removal:', syncError)
+        })
+      }
       toast.success('User removed from tenant')
       setUserToRemove(null)
     } catch (error) {
@@ -269,6 +294,38 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
             </div>
 
             <div className='space-y-2'>
+              <Label htmlFor='targetUrl'>Target URL</Label>
+              <Input
+                {...register('targetUrl')}
+                id='targetUrl'
+                placeholder='https://origin.example.com'
+                disabled={isSubmitting}
+              />
+              {errors.targetUrl && (
+                <p className='text-sm text-red-600'>{errors.targetUrl.message}</p>
+              )}
+              <p className='text-xs text-muted-foreground'>
+                Optional upstream target URL for tenant-specific routing.
+              </p>
+            </div>
+
+            <div className='space-y-2'>
+              <Label htmlFor='corsOrigin'>CORS Origin</Label>
+              <Input
+                {...register('corsOrigin')}
+                id='corsOrigin'
+                placeholder='https://admin.example.com'
+                disabled={isSubmitting}
+              />
+              {errors.corsOrigin && (
+                <p className='text-sm text-red-600'>{errors.corsOrigin.message}</p>
+              )}
+              <p className='text-xs text-muted-foreground'>
+                Optional allowed origin used for tenant preflight and CORS headers.
+              </p>
+            </div>
+
+            <div className='space-y-2'>
               <Label htmlFor='localeCatalog'>Locale Catalog</Label>
               <Popover open={localeMenuOpen} onOpenChange={setLocaleMenuOpen}>
                 <PopoverTrigger asChild>
@@ -287,7 +344,10 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                     <ChevronsUpDown className='ml-2 size-4 shrink-0 opacity-50' />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className='w-[var(--radix-popover-trigger-width)] p-0' align='start'>
+                <PopoverContent
+                  className='w-[var(--radix-popover-trigger-width)] p-0'
+                  align='start'
+                >
                   <Command>
                     <CommandInput placeholder='Filter locales...' />
                     <CommandList>
@@ -306,10 +366,14 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                                   ? selectedLocales.filter((locale) => locale !== option.value)
                                   : [...selectedLocales, option.value]
 
-                                setValue('localeCatalog', nextValues.length > 0 ? nextValues : ['en'], {
-                                  shouldValidate: true,
-                                  shouldDirty: true,
-                                })
+                                setValue(
+                                  'localeCatalog',
+                                  nextValues.length > 0 ? nextValues : ['en'],
+                                  {
+                                    shouldValidate: true,
+                                    shouldDirty: true,
+                                  }
+                                )
                               }}
                             >
                               <CheckIcon

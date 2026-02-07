@@ -16,7 +16,12 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
-import { buildTenantAdminUrl, buildTenantRedirectUrl } from '@/lib/tenant-route'
+import {
+  buildTenantAdminUrl,
+  buildTenantRedirectUrl,
+  isTenantManagementPath,
+  resolveTenantSlugFromLocation,
+} from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
 import { getCurrentTenantSlug, setCurrentTenantSlug, useTenants } from '../api'
 import {
@@ -35,20 +40,22 @@ export function TenantSwitcher() {
   const { data: tenants = [] } = useTenants()
   const [history, setHistory] = useState<TenantHistoryItem[]>([])
 
-  const activeSlug = getCurrentTenantSlug()
+  const activeSlugFromUrl =
+    typeof window !== 'undefined' ? resolveTenantSlugFromLocation(window.location.href) : null
+  const activeSlug = activeSlugFromUrl
   const activeTenant = activeSlug ? tenants.find((t) => t.slug === activeSlug) : null
   const historyStorageKey = useMemo(() => getTenantHistoryStorageKey(activeSlug), [activeSlug])
 
   const handleTenantSwitch = (slug: string) => {
+    const pathname = location.pathname || '/'
+    const currentPath = `${pathname}${window.location.search}${window.location.hash}`
+    const targetPath = isTenantManagementPath(pathname) || pathname.startsWith('/admin/')
+      ? buildTenantAdminUrl(slug)
+      : buildTenantRedirectUrl(currentPath, slug)
+
     setCurrentTenantSlug(slug)
     queryClient.invalidateQueries()
-    const url = new URL(window.location.href)
-    if (url.pathname.startsWith('/admin/tenants')) {
-      window.location.assign(buildTenantAdminUrl(slug))
-      return
-    }
-    const nextPath = `${url.pathname}${url.search}${url.hash}`
-    window.location.assign(buildTenantRedirectUrl(nextPath, slug))
+    window.location.assign(targetPath)
   }
 
   const handleGlobalMode = () => {
@@ -60,6 +67,19 @@ export function TenantSwitcher() {
   useEffect(() => {
     setHistory(readTenantHistory(historyStorageKey))
   }, [historyStorageKey])
+
+  useEffect(() => {
+    const currentSlug = getCurrentTenantSlug()
+    if (activeSlugFromUrl && activeSlugFromUrl !== currentSlug) {
+      setCurrentTenantSlug(activeSlugFromUrl)
+      queryClient.invalidateQueries()
+      return
+    }
+    if (!activeSlugFromUrl && currentSlug) {
+      setCurrentTenantSlug(null)
+      queryClient.invalidateQueries()
+    }
+  }, [activeSlugFromUrl, queryClient])
 
   useEffect(() => {
     const pathname = location.pathname || '/'
@@ -89,13 +109,13 @@ export function TenantSwitcher() {
                 <span className='truncate text-xs text-sidebar-foreground/70'>
                   {activeTenant
                     ? activeTenant.name === activeTenant.slug
-                      ? 'Workspace'
+                      ? 'Tenant'
                       : activeTenant.slug
                     : 'Super Admin'}
                 </span>
               </div>
               <span className='rounded-md border border-sidebar-border/70 bg-sidebar/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sidebar-foreground/80 group-data-[collapsible=icon]:hidden'>
-                {activeTenant ? 'Workspace' : 'Global'}
+                {activeTenant ? 'Tenant' : 'Global'}
               </span>
               <ChevronsUpDown className='ms-auto' />
             </SidebarMenuButton>
@@ -106,9 +126,7 @@ export function TenantSwitcher() {
             side={isMobile ? 'bottom' : 'right'}
             sideOffset={4}
           >
-            <DropdownMenuLabel className='text-xs text-muted-foreground'>
-              Workspaces
-            </DropdownMenuLabel>
+            <DropdownMenuLabel className='text-xs text-muted-foreground'>Tenants</DropdownMenuLabel>
 
             {/* Super Admin / Global Mode */}
             <DropdownMenuItem onClick={handleGlobalMode} className='gap-2 p-2'>

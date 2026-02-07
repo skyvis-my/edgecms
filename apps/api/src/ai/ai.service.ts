@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/main'
 import type { CommandEnvelope } from '@/shared/schemas/commands'
 import { arktypeToZod } from './adapters/arktype-to-zod'
-import { buildContextPackFromDb } from './context/context-builder'
+import { aiRepository } from './ai.repository'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
 import { getModel } from './providers/registry'
@@ -53,8 +53,7 @@ export async function generateCommands(
   const { prompt, context, env, db } = options
 
   // Step 1: Build context pack
-  const contextPack = await buildContextPackFromDb({
-    db,
+  const contextPack = await aiRepository.buildContextPack(db, {
     collectionSlug: context?.collectionSlug,
     entryId: context?.entryId,
     locale: 'en',

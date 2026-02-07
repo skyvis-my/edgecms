@@ -16,7 +16,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { signIn } from '@/lib/auth-client'
+import { refreshSessionAfterLogin, signIn } from '@/lib/auth-client'
 import { cn } from '@/lib/utils'
 
 const formSchema = z.object({
@@ -60,6 +60,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
       return
     }
 
+    await refreshSessionAfterLogin()
     toast.success('Welcome back!')
     // Redirect to the stored location or default to dashboard
     const targetPath = redirectTo || '/'

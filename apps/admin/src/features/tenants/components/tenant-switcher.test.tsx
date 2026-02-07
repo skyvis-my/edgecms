@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'bun:test'
 import { render, screen } from '@testing-library/react'
 
+const resolveTenantSlugFromLocationMock = vi.fn(() => null)
+
 vi.mock('@tanstack/react-query', () => ({
   useQueryClient: () => ({
     invalidateQueries: vi.fn(),
@@ -23,7 +25,9 @@ vi.mock('@/components/ui/dropdown-menu', () => ({
 
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  SidebarMenuButton: ({ children }: { children: React.ReactNode }) => <button>{children}</button>,
+  SidebarMenuButton: ({ children }: { children: React.ReactNode }) => (
+    <button type='button'>{children}</button>
+  ),
   SidebarMenuItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   useSidebar: () => ({ isMobile: false }),
 }))
@@ -36,21 +40,40 @@ vi.mock('../api', () => ({
   }),
 }))
 
+vi.mock('@/lib/tenant-route', () => ({
+  buildTenantAdminUrl: (slug: string) => `/tenants/${slug}/collections`,
+  buildTenantRedirectUrl: (path: string, slug: string) => `/tenants/${slug}${path}`,
+  isTenantManagementPath: () => false,
+  resolveTenantSlugFromLocation: resolveTenantSlugFromLocationMock,
+}))
+
 vi.mock('./tenant-history', () => ({
   getTenantHistoryStorageKey: () => 'edgecms:tenant-history:acme',
   readTenantHistory: () => [],
   recordTenantHistory: () => [],
+  extractTenantSlugFromHistoryPath: () => null,
 }))
 
 const { TenantSwitcher } = await import('./tenant-switcher')
 
 describe('TenantSwitcher copy', () => {
-  it('uses workspace wording in the switcher UI', () => {
+  it('uses global wording when URL has no tenant slug', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+
     render(<TenantSwitcher />)
 
-    expect(screen.getAllByText('Workspace').length).toBeGreaterThan(0)
-    expect(screen.getByText('Workspaces')).toBeInTheDocument()
-    expect(screen.queryByText('Tenant')).not.toBeInTheDocument()
-    expect(screen.queryByText('Tenants')).not.toBeInTheDocument()
+    expect(screen.getByText('Global')).toBeInTheDocument()
+    expect(screen.getByText('Tenants')).toBeInTheDocument()
+    expect(screen.queryByText('Workspace')).not.toBeInTheDocument()
+    expect(screen.queryByText('Workspaces')).not.toBeInTheDocument()
+  })
+
+  it('uses tenant wording when URL includes tenant slug', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue('acme')
+
+    render(<TenantSwitcher />)
+
+    expect(screen.getAllByText('Tenant').length).toBeGreaterThan(0)
+    expect(screen.getByText('Tenants')).toBeInTheDocument()
   })
 })

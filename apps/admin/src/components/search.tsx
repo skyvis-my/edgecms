@@ -1,5 +1,5 @@
 import { SearchIcon } from 'lucide-react'
-import { useSearch } from '@/context/search-provider'
+import { useOptionalSearch } from '@/context/search-provider'
 import { cn } from '@/lib/utils'
 import { Button } from './ui/button'
 
@@ -10,7 +10,8 @@ type SearchProps = {
 }
 
 export function Search({ className = '', placeholder = 'Search' }: SearchProps) {
-  const { setOpen } = useSearch()
+  const search = useOptionalSearch()
+  const openSearch = () => search?.setOpen(true)
   return (
     <Button
       variant='outline'
@@ -18,7 +19,7 @@ export function Search({ className = '', placeholder = 'Search' }: SearchProps) 
         'group relative h-8 w-full flex-1 justify-start rounded-md bg-muted/25 text-sm font-normal text-muted-foreground shadow-none hover:bg-accent sm:w-40 sm:pe-12 md:flex-none lg:w-52 xl:w-64',
         className
       )}
-      onClick={() => setOpen(true)}
+      onClick={openSearch}
     >
       <SearchIcon
         aria-hidden='true'

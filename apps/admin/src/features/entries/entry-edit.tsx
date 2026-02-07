@@ -13,9 +13,10 @@ import { useEntry } from './api/entries-api'
 import { EntryForm } from './components/entry-form'
 
 export function EntryEdit() {
-  const { collectionId, entryId } = useParams({
-    from: '/_authenticated/collections/$collectionId/entries/$entryId/',
+  const { tenantSlug, collectionId, entryId } = useParams({
+    from: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/',
   })
+  const entriesPath = `/tenants/${tenantSlug}/collections/${collectionId}/entries`
 
   const {
     data: collection,
@@ -42,7 +43,7 @@ export function EntryEdit() {
         <div className='flex flex-col gap-2'>
           <div className='flex items-center gap-2'>
             <Button variant='ghost' size='sm' asChild>
-              <Link to='/collections/$collectionId/entries' params={{ collectionId }}>
+              <Link to={entriesPath}>
                 <ChevronLeft className='size-4 mr-1' />
                 Back to Entries
               </Link>

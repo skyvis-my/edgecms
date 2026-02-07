@@ -8,11 +8,14 @@ import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { useCurrentTenantSlug } from '@/features/tenants/api'
 import { useWebhooks } from './api'
 import { WebhooksTable } from './webhooks-table'
 
 export function WebhookList() {
   const { data: webhooks, isLoading, error } = useWebhooks()
+  const { data: tenantSlug } = useCurrentTenantSlug()
+  const createWebhookPath = tenantSlug ? `/tenants/${tenantSlug}/webhooks/new` : '/webhooks/new'
 
   return (
     <>
@@ -34,7 +37,7 @@ export function WebhookList() {
             </p>
           </div>
           <Button asChild>
-            <Link to='/webhooks/new'>
+            <Link to={createWebhookPath}>
               <Plus className='mr-2 size-4' />
               Create Webhook
             </Link>

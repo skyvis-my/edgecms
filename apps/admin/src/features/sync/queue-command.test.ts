@@ -38,9 +38,11 @@ const makeEnvelope = (type = 'createEntry'): CommandEnvelope => ({
 describe('queueCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
   })
 
   it('adds a command to the Dexie queue with pending status', async () => {
+    localStorage.setItem('edgecms:active-tenant', 'acme')
     const envelope = makeEnvelope()
 
     await queueCommand(envelope)
@@ -48,6 +50,7 @@ describe('queueCommand', () => {
     expect(mockAdd).toHaveBeenCalledTimes(1)
     const addCall = mockAdd.mock.calls[0][0]
     expect(addCall.envelope).toEqual(envelope)
+    expect(addCall.tenantSlug).toBe('acme')
     expect(addCall.status).toBe('pending')
     expect(addCall.createdAt).toBeDefined()
   })
@@ -68,9 +71,11 @@ describe('queueCommand', () => {
 describe('queueCommands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
   })
 
   it('queues multiple commands in a transaction', async () => {
+    localStorage.setItem('edgecms:active-tenant', 'acme')
     const envelopes = [makeEnvelope('createEntry'), makeEnvelope('updateEntry')]
 
     await queueCommands(envelopes)
@@ -78,6 +83,9 @@ describe('queueCommands', () => {
     expect(mockTransaction).toHaveBeenCalledTimes(1)
     // The transaction should have caused add to be called for each envelope
     expect(mockAdd).toHaveBeenCalledTimes(2)
+    for (const call of mockAdd.mock.calls) {
+      expect(call[0].tenantSlug).toBe('acme')
+    }
   })
 
   it('refreshes sync store counts after batch queuing', async () => {

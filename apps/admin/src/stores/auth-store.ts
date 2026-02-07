@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { authClient } from '@/lib/auth-client'
+import { signOut } from '@/lib/auth-client'
 
 /**
  * Auth store for managing client-side authentication state.
@@ -21,7 +21,7 @@ interface AuthState {
 export const useAuthStore = create<AuthState>()(() => ({
   auth: {
     signOut: async () => {
-      await authClient.signOut()
+      await signOut()
     },
   },
 }))

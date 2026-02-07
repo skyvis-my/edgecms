@@ -1,6 +1,7 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
-import { edenGet, edenPost } from '@/lib/eden-client'
+import { edenGet, edenPostForTenant } from '@/lib/eden-client'
 import { db } from './local-db'
+import { processPendingHttpMutations } from './offline-http-queue'
 
 /**
  * Server response types matching the sync backend API
@@ -41,6 +42,11 @@ interface PushResponse {
 type CompactQueueCommand = {
   command: CommandEnvelope
   queueItemIds: number[]
+}
+
+type QueueBatch = {
+  tenantSlug: string | null
+  commands: CompactQueueCommand[]
 }
 
 const PUSH_BATCH_SIZE = 100
@@ -150,6 +156,33 @@ function compactQueuedCommands(
   return compacted
 }
 
+function buildQueueBatches(
+  pendingItems: Array<{ id?: number; envelope: Record<string, unknown>; tenantSlug?: string | null }>
+): QueueBatch[] {
+  const byTenant = new Map<string, Array<{ id?: number; envelope: Record<string, unknown> }>>()
+
+  for (const item of pendingItems) {
+    const tenantSlug = item.tenantSlug ?? null
+    const tenantKey = tenantSlug ?? '__global__'
+    const tenantItems = byTenant.get(tenantKey)
+    if (tenantItems) {
+      tenantItems.push(item)
+      continue
+    }
+    byTenant.set(tenantKey, [item])
+  }
+
+  const batches: QueueBatch[] = []
+  for (const [tenantKey, tenantItems] of byTenant.entries()) {
+    batches.push({
+      tenantSlug: tenantKey === '__global__' ? null : tenantKey,
+      commands: compactQueuedCommands(tenantItems),
+    })
+  }
+
+  return batches
+}
+
 async function markQueueItems(
   queueItemIds: number[],
   updates: {
@@ -232,64 +265,72 @@ export async function pushPendingCommands(): Promise<PushSummary> {
   })
 
   // Compact consecutive updateEntry commands for the same entry into a single payload.
-  const compactCommands = compactQueuedCommands(orderedPendingItems)
+  // Compaction is tenant-scoped to avoid cross-tenant replay on the wrong endpoint.
+  const queueBatches = buildQueueBatches(orderedPendingItems)
   const processedItemIds = new Set<number>()
 
   try {
-    for (let offset = 0; offset < compactCommands.length; offset += PUSH_BATCH_SIZE) {
-      const batch = compactCommands.slice(offset, offset + PUSH_BATCH_SIZE)
-      const response = await edenPost<PushResponse>('/admin/sync/push', {
-        commands: batch.map((item) => item.command),
-      })
+    for (const queueBatch of queueBatches) {
+      const compactCommands = queueBatch.commands
+      for (let offset = 0; offset < compactCommands.length; offset += PUSH_BATCH_SIZE) {
+        const batch = compactCommands.slice(offset, offset + PUSH_BATCH_SIZE)
+        const response = await edenPostForTenant<PushResponse>(
+          '/admin/sync/push',
+          {
+            commands: batch.map((item) => item.command),
+          },
+          queueBatch.tenantSlug
+        )
 
-      // Process each batch result
-      await db.transaction('rw', db.commandQueue, async () => {
-        for (let i = 0; i < batch.length; i++) {
-          const compactItem = batch[i]
-          const result = response.results[i]
-          if (!compactItem) continue
+        // Process each batch result
+        await db.transaction('rw', db.commandQueue, async () => {
+          for (let i = 0; i < batch.length; i++) {
+            const compactItem = batch[i]
+            const result = response.results[i]
+            if (!compactItem) continue
 
-          for (const queueItemId of compactItem.queueItemIds) {
-            processedItemIds.add(queueItemId)
-          }
+            for (const queueItemId of compactItem.queueItemIds) {
+              processedItemIds.add(queueItemId)
+            }
 
-          if (!result) {
+            if (!result) {
+              await markQueueItems(compactItem.queueItemIds, {
+                status: 'conflicted',
+                error: 'Missing sync result from server',
+              })
+              summary.failed += compactItem.queueItemIds.length
+              continue
+            }
+
+            if (result.status === 'success') {
+              await markQueueItems(compactItem.queueItemIds, {
+                status: 'synced',
+                syncedAt: new Date().toISOString(),
+                error: undefined,
+                serverState: undefined,
+              })
+              summary.synced += compactItem.queueItemIds.length
+              continue
+            }
+
+            if (result.status === 'conflict') {
+              await markQueueItems(compactItem.queueItemIds, {
+                status: 'conflicted',
+                serverState: result.serverState,
+                error: normalizePushError(result.error),
+              })
+              summary.conflicted += compactItem.queueItemIds.length
+              continue
+            }
+
             await markQueueItems(compactItem.queueItemIds, {
               status: 'conflicted',
-              error: 'Missing sync result from server',
+              error: normalizePushError(result.error) ?? 'Command execution failed',
             })
             summary.failed += compactItem.queueItemIds.length
-            continue
           }
-
-          if (result.status === 'success') {
-            await markQueueItems(compactItem.queueItemIds, {
-              status: 'synced',
-              syncedAt: new Date().toISOString(),
-              error: undefined,
-              serverState: undefined,
-            })
-            summary.synced += compactItem.queueItemIds.length
-            continue
-          }
-
-          if (result.status === 'conflict') {
-            await markQueueItems(compactItem.queueItemIds, {
-              status: 'conflicted',
-              serverState: result.serverState,
-              error: normalizePushError(result.error),
-            })
-            summary.conflicted += compactItem.queueItemIds.length
-            continue
-          }
-
-          await markQueueItems(compactItem.queueItemIds, {
-            status: 'conflicted',
-            error: normalizePushError(result.error) ?? 'Command execution failed',
-          })
-          summary.failed += compactItem.queueItemIds.length
-        }
-      })
+        })
+      }
     }
   } catch (error) {
     // Network/server failure: only revert commands that were not processed yet.
@@ -417,6 +458,8 @@ export async function pullChanges(): Promise<PullSummary> {
  * This is the main entry point for sync operations.
  */
 export async function sync(): Promise<SyncSummary> {
+  await processPendingHttpMutations()
+
   // Push-before-pull strategy
   const pushSummary = await pushPendingCommands()
   const pullSummary = await pullChanges()

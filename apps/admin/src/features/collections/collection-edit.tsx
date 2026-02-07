@@ -12,7 +12,11 @@ import { useCollection } from './api/collections-api'
 import { CollectionForm } from './components/collection-form'
 
 export function CollectionEdit() {
-  const { collectionId } = useParams({ strict: false }) as { collectionId: string }
+  const { tenantSlug, collectionId } = useParams({ strict: false }) as {
+    tenantSlug?: string
+    collectionId: string
+  }
+  const backPath = tenantSlug ? `/tenants/${tenantSlug}/collections` : '/admin/tenants'
   const { data: collection, isLoading, error } = useCollection(collectionId)
 
   return (
@@ -29,7 +33,7 @@ export function CollectionEdit() {
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-center gap-2'>
           <Button variant='ghost' size='icon' asChild>
-            <Link to='/collections'>
+            <Link to={backPath}>
               <ArrowLeft className='size-4' />
               <span className='sr-only'>Back to collections</span>
             </Link>

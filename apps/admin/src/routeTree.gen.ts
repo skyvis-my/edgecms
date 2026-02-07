@@ -25,25 +25,39 @@ import { Route as AuthenticatedWebhooksIndexRouteImport } from './routes/_authen
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
 import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
-import { Route as AuthenticatedPublishingIndexRouteImport } from './routes/_authenticated/publishing/index'
-import { Route as AuthenticatedMediaIndexRouteImport } from './routes/_authenticated/media/index'
-import { Route as AuthenticatedCollectionsIndexRouteImport } from './routes/_authenticated/collections/index'
 import { Route as AuthenticatedWebhooksNewRouteImport } from './routes/_authenticated/webhooks/new'
 import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
+import { Route as AuthenticatedTenantsTenantSlugRouteImport } from './routes/_authenticated/tenants/$tenantSlug'
 import { Route as AuthenticatedSettingsNotificationsRouteImport } from './routes/_authenticated/settings/notifications'
 import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_authenticated/settings/display'
 import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
 import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
-import { Route as AuthenticatedCollectionsCreateSingletonRouteImport } from './routes/_authenticated/collections/create-singleton'
-import { Route as AuthenticatedCollectionsCreateRouteImport } from './routes/_authenticated/collections/create'
-import { Route as AuthenticatedCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/index'
+import { Route as AuthenticatedAdminUsersIndexRouteImport } from './routes/_authenticated/admin/users/index'
 import { Route as AuthenticatedAdminTenantsIndexRouteImport } from './routes/_authenticated/admin/tenants/index'
+import { Route as AuthenticatedTenantsTenantSlugSplatRouteImport } from './routes/_authenticated/tenants/$tenantSlug/$'
 import { Route as AuthenticatedAdminTenantsNewRouteImport } from './routes/_authenticated/admin/tenants/new'
 import { Route as AuthenticatedAdminTenantsTenantSlugRouteImport } from './routes/_authenticated/admin/tenants/$tenantSlug'
-import { Route as AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/index'
-import { Route as AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/collections/$collectionId/entries/create'
-import { Route as AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport } from './routes/_authenticated/collections/$collectionId/entries/$entryId/index'
+import { Route as AuthenticatedTenantsTenantSlugSettingsRouteRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/route'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/index'
+import { Route as AuthenticatedTenantsTenantSlugUsersIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/users/index'
+import { Route as AuthenticatedTenantsTenantSlugSyncIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/sync/index'
+import { Route as AuthenticatedTenantsTenantSlugSettingsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/index'
+import { Route as AuthenticatedTenantsTenantSlugPublishingIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/publishing/index'
+import { Route as AuthenticatedTenantsTenantSlugMediaIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/media/index'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/index'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksNewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/new'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
+import { Route as AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/notifications'
+import { Route as AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/display'
+import { Route as AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/appearance'
+import { Route as AuthenticatedTenantsTenantSlugSettingsAccountRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/account'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create-singleton'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/index'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/index'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/index'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
@@ -127,23 +141,6 @@ const AuthenticatedSettingsIndexRoute =
     path: '/',
     getParentRoute: () => AuthenticatedSettingsRouteRoute,
   } as any)
-const AuthenticatedPublishingIndexRoute =
-  AuthenticatedPublishingIndexRouteImport.update({
-    id: '/publishing/',
-    path: '/publishing/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedMediaIndexRoute = AuthenticatedMediaIndexRouteImport.update({
-  id: '/media/',
-  path: '/media/',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedCollectionsIndexRoute =
-  AuthenticatedCollectionsIndexRouteImport.update({
-    id: '/collections/',
-    path: '/collections/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedWebhooksNewRoute =
   AuthenticatedWebhooksNewRouteImport.update({
     id: '/webhooks/new',
@@ -154,6 +151,12 @@ const AuthenticatedWebhooksWebhookIdRoute =
   AuthenticatedWebhooksWebhookIdRouteImport.update({
     id: '/webhooks/$webhookId',
     path: '/webhooks/$webhookId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugRoute =
+  AuthenticatedTenantsTenantSlugRouteImport.update({
+    id: '/tenants/$tenantSlug',
+    path: '/tenants/$tenantSlug',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedSettingsNotificationsRoute =
@@ -186,22 +189,10 @@ const AuthenticatedErrorsErrorRoute =
     path: '/errors/$error',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedCollectionsCreateSingletonRoute =
-  AuthenticatedCollectionsCreateSingletonRouteImport.update({
-    id: '/collections/create-singleton',
-    path: '/collections/create-singleton',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedCollectionsCreateRoute =
-  AuthenticatedCollectionsCreateRouteImport.update({
-    id: '/collections/create',
-    path: '/collections/create',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedCollectionsCollectionIdIndexRoute =
-  AuthenticatedCollectionsCollectionIdIndexRouteImport.update({
-    id: '/collections/$collectionId/',
-    path: '/collections/$collectionId/',
+const AuthenticatedAdminUsersIndexRoute =
+  AuthenticatedAdminUsersIndexRouteImport.update({
+    id: '/admin/users/',
+    path: '/admin/users/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedAdminTenantsIndexRoute =
@@ -209,6 +200,12 @@ const AuthenticatedAdminTenantsIndexRoute =
     id: '/admin/tenants/',
     path: '/admin/tenants/',
     getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSplatRoute =
+  AuthenticatedTenantsTenantSlugSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
 const AuthenticatedAdminTenantsNewRoute =
   AuthenticatedAdminTenantsNewRouteImport.update({
@@ -222,24 +219,132 @@ const AuthenticatedAdminTenantsTenantSlugRoute =
     path: '/admin/tenants/$tenantSlug',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedCollectionsCollectionIdEntriesIndexRoute =
-  AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport.update({
-    id: '/collections/$collectionId/entries/',
-    path: '/collections/$collectionId/entries/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+const AuthenticatedTenantsTenantSlugSettingsRouteRoute =
+  AuthenticatedTenantsTenantSlugSettingsRouteRouteImport.update({
+    id: '/settings',
+    path: '/settings',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedCollectionsCollectionIdEntriesCreateRoute =
-  AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport.update({
-    id: '/collections/$collectionId/entries/create',
-    path: '/collections/$collectionId/entries/create',
-    getParentRoute: () => AuthenticatedRouteRoute,
+const AuthenticatedTenantsTenantSlugWebhooksIndexRoute =
+  AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport.update({
+    id: '/webhooks/',
+    path: '/webhooks/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute =
-  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport.update({
-    id: '/collections/$collectionId/entries/$entryId/',
-    path: '/collections/$collectionId/entries/$entryId/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+const AuthenticatedTenantsTenantSlugUsersIndexRoute =
+  AuthenticatedTenantsTenantSlugUsersIndexRouteImport.update({
+    id: '/users/',
+    path: '/users/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
+const AuthenticatedTenantsTenantSlugSyncIndexRoute =
+  AuthenticatedTenantsTenantSlugSyncIndexRouteImport.update({
+    id: '/sync/',
+    path: '/sync/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsIndexRoute =
+  AuthenticatedTenantsTenantSlugSettingsIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugPublishingIndexRoute =
+  AuthenticatedTenantsTenantSlugPublishingIndexRouteImport.update({
+    id: '/publishing/',
+    path: '/publishing/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugMediaIndexRoute =
+  AuthenticatedTenantsTenantSlugMediaIndexRouteImport.update({
+    id: '/media/',
+    path: '/media/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugCollectionsIndexRoute =
+  AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport.update({
+    id: '/collections/',
+    path: '/collections/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugWebhooksNewRoute =
+  AuthenticatedTenantsTenantSlugWebhooksNewRouteImport.update({
+    id: '/webhooks/new',
+    path: '/webhooks/new',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute =
+  AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport.update({
+    id: '/webhooks/$webhookId',
+    path: '/webhooks/$webhookId',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsNotificationsRoute =
+  AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsDisplayRoute =
+  AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport.update({
+    id: '/display',
+    path: '/display',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsAppearanceRoute =
+  AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsAccountRoute =
+  AuthenticatedTenantsTenantSlugSettingsAccountRouteImport.update({
+    id: '/account',
+    path: '/account',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport.update({
+    id: '/collections/create-singleton',
+    path: '/collections/create-singleton',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugCollectionsCreateRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport.update({
+    id: '/collections/create',
+    path: '/collections/create',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport.update({
+    id: '/collections/$collectionId/',
+    path: '/collections/$collectionId/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRouteImport.update(
+    {
+      id: '/collections/$collectionId/entries/',
+      path: '/collections/$collectionId/entries/',
+      getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+    } as any,
+  )
+const AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRouteImport.update(
+    {
+      id: '/collections/$collectionId/entries/create',
+      path: '/collections/$collectionId/entries/create',
+      getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+    } as any,
+  )
+const AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRouteImport.update(
+    {
+      id: '/collections/$collectionId/entries/$entryId/',
+      path: '/collections/$collectionId/entries/$entryId/',
+      getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+    } as any,
+  )
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
@@ -253,29 +358,43 @@ export interface FileRoutesByFullPath {
   '/404': typeof errors404Route
   '/500': typeof errors500Route
   '/503': typeof errors503Route
-  '/collections/create': typeof AuthenticatedCollectionsCreateRoute
-  '/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/tenants/$tenantSlug': typeof AuthenticatedTenantsTenantSlugRouteWithChildren
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
-  '/collections/': typeof AuthenticatedCollectionsIndexRoute
-  '/media/': typeof AuthenticatedMediaIndexRoute
-  '/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/settings/': typeof AuthenticatedSettingsIndexRoute
   '/sync/': typeof AuthenticatedSyncIndexRoute
   '/users/': typeof AuthenticatedUsersIndexRoute
   '/webhooks/': typeof AuthenticatedWebhooksIndexRoute
+  '/tenants/$tenantSlug/settings': typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren
   '/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
   '/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
-  '/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
-  '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
-  '/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
-  '/collections/$collectionId/entries/$entryId/': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
+  '/admin/users/': typeof AuthenticatedAdminUsersIndexRoute
+  '/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
+  '/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
+  '/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
+  '/tenants/$tenantSlug/settings/appearance': typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRoute
+  '/tenants/$tenantSlug/settings/display': typeof AuthenticatedTenantsTenantSlugSettingsDisplayRoute
+  '/tenants/$tenantSlug/settings/notifications': typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRoute
+  '/tenants/$tenantSlug/webhooks/$webhookId': typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute
+  '/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
+  '/tenants/$tenantSlug/collections/': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
+  '/tenants/$tenantSlug/media/': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/tenants/$tenantSlug/publishing/': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
+  '/tenants/$tenantSlug/settings/': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
+  '/tenants/$tenantSlug/sync/': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
+  '/tenants/$tenantSlug/users/': typeof AuthenticatedTenantsTenantSlugUsersIndexRoute
+  '/tenants/$tenantSlug/webhooks/': typeof AuthenticatedTenantsTenantSlugWebhooksIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries/create': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRoutesByTo {
   '/forgot-password': typeof authForgotPasswordRoute
@@ -288,29 +407,42 @@ export interface FileRoutesByTo {
   '/500': typeof errors500Route
   '/503': typeof errors503Route
   '/': typeof AuthenticatedIndexRoute
-  '/collections/create': typeof AuthenticatedCollectionsCreateRoute
-  '/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/tenants/$tenantSlug': typeof AuthenticatedTenantsTenantSlugRouteWithChildren
   '/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/webhooks/new': typeof AuthenticatedWebhooksNewRoute
-  '/collections': typeof AuthenticatedCollectionsIndexRoute
-  '/media': typeof AuthenticatedMediaIndexRoute
-  '/publishing': typeof AuthenticatedPublishingIndexRoute
   '/settings': typeof AuthenticatedSettingsIndexRoute
   '/sync': typeof AuthenticatedSyncIndexRoute
   '/users': typeof AuthenticatedUsersIndexRoute
   '/webhooks': typeof AuthenticatedWebhooksIndexRoute
   '/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
   '/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/admin/tenants': typeof AuthenticatedAdminTenantsIndexRoute
-  '/collections/$collectionId': typeof AuthenticatedCollectionsCollectionIdIndexRoute
-  '/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
-  '/collections/$collectionId/entries': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
-  '/collections/$collectionId/entries/$entryId': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
+  '/admin/users': typeof AuthenticatedAdminUsersIndexRoute
+  '/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
+  '/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
+  '/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
+  '/tenants/$tenantSlug/settings/appearance': typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRoute
+  '/tenants/$tenantSlug/settings/display': typeof AuthenticatedTenantsTenantSlugSettingsDisplayRoute
+  '/tenants/$tenantSlug/settings/notifications': typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRoute
+  '/tenants/$tenantSlug/webhooks/$webhookId': typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute
+  '/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
+  '/tenants/$tenantSlug/collections': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
+  '/tenants/$tenantSlug/media': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/tenants/$tenantSlug/publishing': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
+  '/tenants/$tenantSlug/settings': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
+  '/tenants/$tenantSlug/sync': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
+  '/tenants/$tenantSlug/users': typeof AuthenticatedTenantsTenantSlugUsersIndexRoute
+  '/tenants/$tenantSlug/webhooks': typeof AuthenticatedTenantsTenantSlugWebhooksIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries/create': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute
+  '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -326,29 +458,43 @@ export interface FileRoutesById {
   '/(errors)/500': typeof errors500Route
   '/(errors)/503': typeof errors503Route
   '/_authenticated/': typeof AuthenticatedIndexRoute
-  '/_authenticated/collections/create': typeof AuthenticatedCollectionsCreateRoute
-  '/_authenticated/collections/create-singleton': typeof AuthenticatedCollectionsCreateSingletonRoute
   '/_authenticated/errors/$error': typeof AuthenticatedErrorsErrorRoute
   '/_authenticated/settings/account': typeof AuthenticatedSettingsAccountRoute
   '/_authenticated/settings/appearance': typeof AuthenticatedSettingsAppearanceRoute
   '/_authenticated/settings/display': typeof AuthenticatedSettingsDisplayRoute
   '/_authenticated/settings/notifications': typeof AuthenticatedSettingsNotificationsRoute
+  '/_authenticated/tenants/$tenantSlug': typeof AuthenticatedTenantsTenantSlugRouteWithChildren
   '/_authenticated/webhooks/$webhookId': typeof AuthenticatedWebhooksWebhookIdRoute
   '/_authenticated/webhooks/new': typeof AuthenticatedWebhooksNewRoute
-  '/_authenticated/collections/': typeof AuthenticatedCollectionsIndexRoute
-  '/_authenticated/media/': typeof AuthenticatedMediaIndexRoute
-  '/_authenticated/publishing/': typeof AuthenticatedPublishingIndexRoute
   '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
   '/_authenticated/sync/': typeof AuthenticatedSyncIndexRoute
   '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
   '/_authenticated/webhooks/': typeof AuthenticatedWebhooksIndexRoute
+  '/_authenticated/tenants/$tenantSlug/settings': typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren
   '/_authenticated/admin/tenants/$tenantSlug': typeof AuthenticatedAdminTenantsTenantSlugRoute
   '/_authenticated/admin/tenants/new': typeof AuthenticatedAdminTenantsNewRoute
+  '/_authenticated/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/_authenticated/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
-  '/_authenticated/collections/$collectionId/': typeof AuthenticatedCollectionsCollectionIdIndexRoute
-  '/_authenticated/collections/$collectionId/entries/create': typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
-  '/_authenticated/collections/$collectionId/entries/': typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
-  '/_authenticated/collections/$collectionId/entries/$entryId/': typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
+  '/_authenticated/admin/users/': typeof AuthenticatedAdminUsersIndexRoute
+  '/_authenticated/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
+  '/_authenticated/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
+  '/_authenticated/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
+  '/_authenticated/tenants/$tenantSlug/settings/appearance': typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRoute
+  '/_authenticated/tenants/$tenantSlug/settings/display': typeof AuthenticatedTenantsTenantSlugSettingsDisplayRoute
+  '/_authenticated/tenants/$tenantSlug/settings/notifications': typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRoute
+  '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId': typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute
+  '/_authenticated/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
+  '/_authenticated/tenants/$tenantSlug/collections/': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
+  '/_authenticated/tenants/$tenantSlug/media/': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/_authenticated/tenants/$tenantSlug/publishing/': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
+  '/_authenticated/tenants/$tenantSlug/settings/': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
+  '/_authenticated/tenants/$tenantSlug/sync/': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
+  '/_authenticated/tenants/$tenantSlug/users/': typeof AuthenticatedTenantsTenantSlugUsersIndexRoute
+  '/_authenticated/tenants/$tenantSlug/webhooks/': typeof AuthenticatedTenantsTenantSlugWebhooksIndexRoute
+  '/_authenticated/tenants/$tenantSlug/collections/$collectionId/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute
+  '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute
+  '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute
+  '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -364,29 +510,43 @@ export interface FileRouteTypes {
     | '/404'
     | '/500'
     | '/503'
-    | '/collections/create'
-    | '/collections/create-singleton'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/tenants/$tenantSlug'
     | '/webhooks/$webhookId'
     | '/webhooks/new'
-    | '/collections/'
-    | '/media/'
-    | '/publishing/'
     | '/settings/'
     | '/sync/'
     | '/users/'
     | '/webhooks/'
+    | '/tenants/$tenantSlug/settings'
     | '/admin/tenants/$tenantSlug'
     | '/admin/tenants/new'
+    | '/tenants/$tenantSlug/$'
     | '/admin/tenants/'
-    | '/collections/$collectionId/'
-    | '/collections/$collectionId/entries/create'
-    | '/collections/$collectionId/entries/'
-    | '/collections/$collectionId/entries/$entryId/'
+    | '/admin/users/'
+    | '/tenants/$tenantSlug/collections/create'
+    | '/tenants/$tenantSlug/collections/create-singleton'
+    | '/tenants/$tenantSlug/settings/account'
+    | '/tenants/$tenantSlug/settings/appearance'
+    | '/tenants/$tenantSlug/settings/display'
+    | '/tenants/$tenantSlug/settings/notifications'
+    | '/tenants/$tenantSlug/webhooks/$webhookId'
+    | '/tenants/$tenantSlug/webhooks/new'
+    | '/tenants/$tenantSlug/collections/'
+    | '/tenants/$tenantSlug/media/'
+    | '/tenants/$tenantSlug/publishing/'
+    | '/tenants/$tenantSlug/settings/'
+    | '/tenants/$tenantSlug/sync/'
+    | '/tenants/$tenantSlug/users/'
+    | '/tenants/$tenantSlug/webhooks/'
+    | '/tenants/$tenantSlug/collections/$collectionId/'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries/create'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries/'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/forgot-password'
@@ -399,29 +559,42 @@ export interface FileRouteTypes {
     | '/500'
     | '/503'
     | '/'
-    | '/collections/create'
-    | '/collections/create-singleton'
     | '/errors/$error'
     | '/settings/account'
     | '/settings/appearance'
     | '/settings/display'
     | '/settings/notifications'
+    | '/tenants/$tenantSlug'
     | '/webhooks/$webhookId'
     | '/webhooks/new'
-    | '/collections'
-    | '/media'
-    | '/publishing'
     | '/settings'
     | '/sync'
     | '/users'
     | '/webhooks'
     | '/admin/tenants/$tenantSlug'
     | '/admin/tenants/new'
+    | '/tenants/$tenantSlug/$'
     | '/admin/tenants'
-    | '/collections/$collectionId'
-    | '/collections/$collectionId/entries/create'
-    | '/collections/$collectionId/entries'
-    | '/collections/$collectionId/entries/$entryId'
+    | '/admin/users'
+    | '/tenants/$tenantSlug/collections/create'
+    | '/tenants/$tenantSlug/collections/create-singleton'
+    | '/tenants/$tenantSlug/settings/account'
+    | '/tenants/$tenantSlug/settings/appearance'
+    | '/tenants/$tenantSlug/settings/display'
+    | '/tenants/$tenantSlug/settings/notifications'
+    | '/tenants/$tenantSlug/webhooks/$webhookId'
+    | '/tenants/$tenantSlug/webhooks/new'
+    | '/tenants/$tenantSlug/collections'
+    | '/tenants/$tenantSlug/media'
+    | '/tenants/$tenantSlug/publishing'
+    | '/tenants/$tenantSlug/settings'
+    | '/tenants/$tenantSlug/sync'
+    | '/tenants/$tenantSlug/users'
+    | '/tenants/$tenantSlug/webhooks'
+    | '/tenants/$tenantSlug/collections/$collectionId'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries/create'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries'
+    | '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId'
   id:
     | '__root__'
     | '/_authenticated'
@@ -436,29 +609,43 @@ export interface FileRouteTypes {
     | '/(errors)/500'
     | '/(errors)/503'
     | '/_authenticated/'
-    | '/_authenticated/collections/create'
-    | '/_authenticated/collections/create-singleton'
     | '/_authenticated/errors/$error'
     | '/_authenticated/settings/account'
     | '/_authenticated/settings/appearance'
     | '/_authenticated/settings/display'
     | '/_authenticated/settings/notifications'
+    | '/_authenticated/tenants/$tenantSlug'
     | '/_authenticated/webhooks/$webhookId'
     | '/_authenticated/webhooks/new'
-    | '/_authenticated/collections/'
-    | '/_authenticated/media/'
-    | '/_authenticated/publishing/'
     | '/_authenticated/settings/'
     | '/_authenticated/sync/'
     | '/_authenticated/users/'
     | '/_authenticated/webhooks/'
+    | '/_authenticated/tenants/$tenantSlug/settings'
     | '/_authenticated/admin/tenants/$tenantSlug'
     | '/_authenticated/admin/tenants/new'
+    | '/_authenticated/tenants/$tenantSlug/$'
     | '/_authenticated/admin/tenants/'
-    | '/_authenticated/collections/$collectionId/'
-    | '/_authenticated/collections/$collectionId/entries/create'
-    | '/_authenticated/collections/$collectionId/entries/'
-    | '/_authenticated/collections/$collectionId/entries/$entryId/'
+    | '/_authenticated/admin/users/'
+    | '/_authenticated/tenants/$tenantSlug/collections/create'
+    | '/_authenticated/tenants/$tenantSlug/collections/create-singleton'
+    | '/_authenticated/tenants/$tenantSlug/settings/account'
+    | '/_authenticated/tenants/$tenantSlug/settings/appearance'
+    | '/_authenticated/tenants/$tenantSlug/settings/display'
+    | '/_authenticated/tenants/$tenantSlug/settings/notifications'
+    | '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
+    | '/_authenticated/tenants/$tenantSlug/webhooks/new'
+    | '/_authenticated/tenants/$tenantSlug/collections/'
+    | '/_authenticated/tenants/$tenantSlug/media/'
+    | '/_authenticated/tenants/$tenantSlug/publishing/'
+    | '/_authenticated/tenants/$tenantSlug/settings/'
+    | '/_authenticated/tenants/$tenantSlug/sync/'
+    | '/_authenticated/tenants/$tenantSlug/users/'
+    | '/_authenticated/tenants/$tenantSlug/webhooks/'
+    | '/_authenticated/tenants/$tenantSlug/collections/$collectionId/'
+    | '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create'
+    | '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/'
+    | '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -588,27 +775,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
-    '/_authenticated/publishing/': {
-      id: '/_authenticated/publishing/'
-      path: '/publishing'
-      fullPath: '/publishing/'
-      preLoaderRoute: typeof AuthenticatedPublishingIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/media/': {
-      id: '/_authenticated/media/'
-      path: '/media'
-      fullPath: '/media/'
-      preLoaderRoute: typeof AuthenticatedMediaIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/collections/': {
-      id: '/_authenticated/collections/'
-      path: '/collections'
-      fullPath: '/collections/'
-      preLoaderRoute: typeof AuthenticatedCollectionsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/webhooks/new': {
       id: '/_authenticated/webhooks/new'
       path: '/webhooks/new'
@@ -621,6 +787,13 @@ declare module '@tanstack/react-router' {
       path: '/webhooks/$webhookId'
       fullPath: '/webhooks/$webhookId'
       preLoaderRoute: typeof AuthenticatedWebhooksWebhookIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug': {
+      id: '/_authenticated/tenants/$tenantSlug'
+      path: '/tenants/$tenantSlug'
+      fullPath: '/tenants/$tenantSlug'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/notifications': {
@@ -658,25 +831,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/collections/create-singleton': {
-      id: '/_authenticated/collections/create-singleton'
-      path: '/collections/create-singleton'
-      fullPath: '/collections/create-singleton'
-      preLoaderRoute: typeof AuthenticatedCollectionsCreateSingletonRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/collections/create': {
-      id: '/_authenticated/collections/create'
-      path: '/collections/create'
-      fullPath: '/collections/create'
-      preLoaderRoute: typeof AuthenticatedCollectionsCreateRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/collections/$collectionId/': {
-      id: '/_authenticated/collections/$collectionId/'
-      path: '/collections/$collectionId'
-      fullPath: '/collections/$collectionId/'
-      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdIndexRouteImport
+    '/_authenticated/admin/users/': {
+      id: '/_authenticated/admin/users/'
+      path: '/admin/users'
+      fullPath: '/admin/users/'
+      preLoaderRoute: typeof AuthenticatedAdminUsersIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/admin/tenants/': {
@@ -685,6 +844,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/admin/tenants/'
       preLoaderRoute: typeof AuthenticatedAdminTenantsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/$': {
+      id: '/_authenticated/tenants/$tenantSlug/$'
+      path: '/$'
+      fullPath: '/tenants/$tenantSlug/$'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSplatRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
     '/_authenticated/admin/tenants/new': {
       id: '/_authenticated/admin/tenants/new'
@@ -700,26 +866,145 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminTenantsTenantSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/collections/$collectionId/entries/': {
-      id: '/_authenticated/collections/$collectionId/entries/'
+    '/_authenticated/tenants/$tenantSlug/settings': {
+      id: '/_authenticated/tenants/$tenantSlug/settings'
+      path: '/settings'
+      fullPath: '/tenants/$tenantSlug/settings'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/webhooks/': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/'
+      path: '/webhooks'
+      fullPath: '/tenants/$tenantSlug/webhooks/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/users/': {
+      id: '/_authenticated/tenants/$tenantSlug/users/'
+      path: '/users'
+      fullPath: '/tenants/$tenantSlug/users/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugUsersIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/sync/': {
+      id: '/_authenticated/tenants/$tenantSlug/sync/'
+      path: '/sync'
+      fullPath: '/tenants/$tenantSlug/sync/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSyncIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/'
+      path: '/'
+      fullPath: '/tenants/$tenantSlug/settings/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/publishing/': {
+      id: '/_authenticated/tenants/$tenantSlug/publishing/'
+      path: '/publishing'
+      fullPath: '/tenants/$tenantSlug/publishing/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/media/': {
+      id: '/_authenticated/tenants/$tenantSlug/media/'
+      path: '/media'
+      fullPath: '/tenants/$tenantSlug/media/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugMediaIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/collections/': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/'
+      path: '/collections'
+      fullPath: '/tenants/$tenantSlug/collections/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/webhooks/new': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/new'
+      path: '/webhooks/new'
+      fullPath: '/tenants/$tenantSlug/webhooks/new'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksNewRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
+      path: '/webhooks/$webhookId'
+      fullPath: '/tenants/$tenantSlug/webhooks/$webhookId'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/notifications': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/notifications'
+      path: '/notifications'
+      fullPath: '/tenants/$tenantSlug/settings/notifications'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/display': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/display'
+      path: '/display'
+      fullPath: '/tenants/$tenantSlug/settings/display'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/appearance': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/appearance'
+      path: '/appearance'
+      fullPath: '/tenants/$tenantSlug/settings/appearance'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/account': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/account'
+      path: '/account'
+      fullPath: '/tenants/$tenantSlug/settings/account'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsAccountRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/collections/create-singleton': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/create-singleton'
+      path: '/collections/create-singleton'
+      fullPath: '/tenants/$tenantSlug/collections/create-singleton'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/collections/create': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/create'
+      path: '/collections/create'
+      fullPath: '/tenants/$tenantSlug/collections/create'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/collections/$collectionId/': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/'
+      path: '/collections/$collectionId'
+      fullPath: '/tenants/$tenantSlug/collections/$collectionId/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/'
       path: '/collections/$collectionId/entries'
-      fullPath: '/collections/$collectionId/entries/'
-      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      fullPath: '/tenants/$tenantSlug/collections/$collectionId/entries/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/collections/$collectionId/entries/create': {
-      id: '/_authenticated/collections/$collectionId/entries/create'
+    '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create'
       path: '/collections/$collectionId/entries/create'
-      fullPath: '/collections/$collectionId/entries/create'
-      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesCreateRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      fullPath: '/tenants/$tenantSlug/collections/$collectionId/entries/create'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/collections/$collectionId/entries/$entryId/': {
-      id: '/_authenticated/collections/$collectionId/entries/$entryId/'
+    '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/'
       path: '/collections/$collectionId/entries/$entryId'
-      fullPath: '/collections/$collectionId/entries/$entryId/'
-      preLoaderRoute: typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      fullPath: '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
   }
 }
@@ -747,41 +1032,117 @@ const AuthenticatedSettingsRouteRouteWithChildren =
     AuthenticatedSettingsRouteRouteChildren,
   )
 
+interface AuthenticatedTenantsTenantSlugSettingsRouteRouteChildren {
+  AuthenticatedTenantsTenantSlugSettingsAccountRoute: typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
+  AuthenticatedTenantsTenantSlugSettingsAppearanceRoute: typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRoute
+  AuthenticatedTenantsTenantSlugSettingsDisplayRoute: typeof AuthenticatedTenantsTenantSlugSettingsDisplayRoute
+  AuthenticatedTenantsTenantSlugSettingsNotificationsRoute: typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRoute
+  AuthenticatedTenantsTenantSlugSettingsIndexRoute: typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
+}
+
+const AuthenticatedTenantsTenantSlugSettingsRouteRouteChildren: AuthenticatedTenantsTenantSlugSettingsRouteRouteChildren =
+  {
+    AuthenticatedTenantsTenantSlugSettingsAccountRoute:
+      AuthenticatedTenantsTenantSlugSettingsAccountRoute,
+    AuthenticatedTenantsTenantSlugSettingsAppearanceRoute:
+      AuthenticatedTenantsTenantSlugSettingsAppearanceRoute,
+    AuthenticatedTenantsTenantSlugSettingsDisplayRoute:
+      AuthenticatedTenantsTenantSlugSettingsDisplayRoute,
+    AuthenticatedTenantsTenantSlugSettingsNotificationsRoute:
+      AuthenticatedTenantsTenantSlugSettingsNotificationsRoute,
+    AuthenticatedTenantsTenantSlugSettingsIndexRoute:
+      AuthenticatedTenantsTenantSlugSettingsIndexRoute,
+  }
+
+const AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren =
+  AuthenticatedTenantsTenantSlugSettingsRouteRoute._addFileChildren(
+    AuthenticatedTenantsTenantSlugSettingsRouteRouteChildren,
+  )
+
+interface AuthenticatedTenantsTenantSlugRouteChildren {
+  AuthenticatedTenantsTenantSlugSettingsRouteRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren
+  AuthenticatedTenantsTenantSlugSplatRoute: typeof AuthenticatedTenantsTenantSlugSplatRoute
+  AuthenticatedTenantsTenantSlugCollectionsCreateRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
+  AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
+  AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute: typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute
+  AuthenticatedTenantsTenantSlugWebhooksNewRoute: typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
+  AuthenticatedTenantsTenantSlugCollectionsIndexRoute: typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
+  AuthenticatedTenantsTenantSlugMediaIndexRoute: typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  AuthenticatedTenantsTenantSlugPublishingIndexRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
+  AuthenticatedTenantsTenantSlugSyncIndexRoute: typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
+  AuthenticatedTenantsTenantSlugUsersIndexRoute: typeof AuthenticatedTenantsTenantSlugUsersIndexRoute
+  AuthenticatedTenantsTenantSlugWebhooksIndexRoute: typeof AuthenticatedTenantsTenantSlugWebhooksIndexRoute
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute
+  AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute
+}
+
+const AuthenticatedTenantsTenantSlugRouteChildren: AuthenticatedTenantsTenantSlugRouteChildren =
+  {
+    AuthenticatedTenantsTenantSlugSettingsRouteRoute:
+      AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren,
+    AuthenticatedTenantsTenantSlugSplatRoute:
+      AuthenticatedTenantsTenantSlugSplatRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCreateRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCreateRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute,
+    AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute:
+      AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute,
+    AuthenticatedTenantsTenantSlugWebhooksNewRoute:
+      AuthenticatedTenantsTenantSlugWebhooksNewRoute,
+    AuthenticatedTenantsTenantSlugCollectionsIndexRoute:
+      AuthenticatedTenantsTenantSlugCollectionsIndexRoute,
+    AuthenticatedTenantsTenantSlugMediaIndexRoute:
+      AuthenticatedTenantsTenantSlugMediaIndexRoute,
+    AuthenticatedTenantsTenantSlugPublishingIndexRoute:
+      AuthenticatedTenantsTenantSlugPublishingIndexRoute,
+    AuthenticatedTenantsTenantSlugSyncIndexRoute:
+      AuthenticatedTenantsTenantSlugSyncIndexRoute,
+    AuthenticatedTenantsTenantSlugUsersIndexRoute:
+      AuthenticatedTenantsTenantSlugUsersIndexRoute,
+    AuthenticatedTenantsTenantSlugWebhooksIndexRoute:
+      AuthenticatedTenantsTenantSlugWebhooksIndexRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRoute,
+    AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute:
+      AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute,
+  }
+
+const AuthenticatedTenantsTenantSlugRouteWithChildren =
+  AuthenticatedTenantsTenantSlugRoute._addFileChildren(
+    AuthenticatedTenantsTenantSlugRouteChildren,
+  )
+
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSettingsRouteRoute: typeof AuthenticatedSettingsRouteRouteWithChildren
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
-  AuthenticatedCollectionsCreateRoute: typeof AuthenticatedCollectionsCreateRoute
-  AuthenticatedCollectionsCreateSingletonRoute: typeof AuthenticatedCollectionsCreateSingletonRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
+  AuthenticatedTenantsTenantSlugRoute: typeof AuthenticatedTenantsTenantSlugRouteWithChildren
   AuthenticatedWebhooksWebhookIdRoute: typeof AuthenticatedWebhooksWebhookIdRoute
   AuthenticatedWebhooksNewRoute: typeof AuthenticatedWebhooksNewRoute
-  AuthenticatedCollectionsIndexRoute: typeof AuthenticatedCollectionsIndexRoute
-  AuthenticatedMediaIndexRoute: typeof AuthenticatedMediaIndexRoute
-  AuthenticatedPublishingIndexRoute: typeof AuthenticatedPublishingIndexRoute
   AuthenticatedSyncIndexRoute: typeof AuthenticatedSyncIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
   AuthenticatedWebhooksIndexRoute: typeof AuthenticatedWebhooksIndexRoute
   AuthenticatedAdminTenantsTenantSlugRoute: typeof AuthenticatedAdminTenantsTenantSlugRoute
   AuthenticatedAdminTenantsNewRoute: typeof AuthenticatedAdminTenantsNewRoute
   AuthenticatedAdminTenantsIndexRoute: typeof AuthenticatedAdminTenantsIndexRoute
-  AuthenticatedCollectionsCollectionIdIndexRoute: typeof AuthenticatedCollectionsCollectionIdIndexRoute
-  AuthenticatedCollectionsCollectionIdEntriesCreateRoute: typeof AuthenticatedCollectionsCollectionIdEntriesCreateRoute
-  AuthenticatedCollectionsCollectionIdEntriesIndexRoute: typeof AuthenticatedCollectionsCollectionIdEntriesIndexRoute
-  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute: typeof AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute
+  AuthenticatedAdminUsersIndexRoute: typeof AuthenticatedAdminUsersIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSettingsRouteRoute: AuthenticatedSettingsRouteRouteWithChildren,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
-  AuthenticatedCollectionsCreateRoute: AuthenticatedCollectionsCreateRoute,
-  AuthenticatedCollectionsCreateSingletonRoute:
-    AuthenticatedCollectionsCreateSingletonRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
+  AuthenticatedTenantsTenantSlugRoute:
+    AuthenticatedTenantsTenantSlugRouteWithChildren,
   AuthenticatedWebhooksWebhookIdRoute: AuthenticatedWebhooksWebhookIdRoute,
   AuthenticatedWebhooksNewRoute: AuthenticatedWebhooksNewRoute,
-  AuthenticatedCollectionsIndexRoute: AuthenticatedCollectionsIndexRoute,
-  AuthenticatedMediaIndexRoute: AuthenticatedMediaIndexRoute,
-  AuthenticatedPublishingIndexRoute: AuthenticatedPublishingIndexRoute,
   AuthenticatedSyncIndexRoute: AuthenticatedSyncIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
   AuthenticatedWebhooksIndexRoute: AuthenticatedWebhooksIndexRoute,
@@ -789,14 +1150,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedAdminTenantsTenantSlugRoute,
   AuthenticatedAdminTenantsNewRoute: AuthenticatedAdminTenantsNewRoute,
   AuthenticatedAdminTenantsIndexRoute: AuthenticatedAdminTenantsIndexRoute,
-  AuthenticatedCollectionsCollectionIdIndexRoute:
-    AuthenticatedCollectionsCollectionIdIndexRoute,
-  AuthenticatedCollectionsCollectionIdEntriesCreateRoute:
-    AuthenticatedCollectionsCollectionIdEntriesCreateRoute,
-  AuthenticatedCollectionsCollectionIdEntriesIndexRoute:
-    AuthenticatedCollectionsCollectionIdEntriesIndexRoute,
-  AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute:
-    AuthenticatedCollectionsCollectionIdEntriesEntryIdIndexRoute,
+  AuthenticatedAdminUsersIndexRoute: AuthenticatedAdminUsersIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
