@@ -37,7 +37,12 @@ mock.module('@/cache/invalidation.service', () => ({
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import { eventBus } from '@/webhooks/event-bus'
 import { computeDiff, type DiffEntry } from './diff.service'
-import { handleCreateEntry, handleDeleteEntry, handleUpdateEntry } from './handlers/entry-handlers'
+import {
+  handleBulkUpdate,
+  handleCreateEntry,
+  handleDeleteEntry,
+  handleUpdateEntry,
+} from './handlers/entry-handlers'
 import { handlePublishNow } from './handlers/publishing-handlers'
 import { handleLinkRelation } from './handlers/relation-handlers'
 
@@ -47,6 +52,7 @@ const { executeCommand } = await import('./engine.ts?bypass=' + Date.now())
 const mockCreateEntry = (handleCreateEntry) as unknown as ReturnType<typeof mock>
 const mockUpdateEntry = (handleUpdateEntry) as unknown as ReturnType<typeof mock>
 const mockDeleteEntry = (handleDeleteEntry) as unknown as ReturnType<typeof mock>
+const mockBulkUpdate = (handleBulkUpdate) as unknown as ReturnType<typeof mock>
 const mockPublishNow = (handlePublishNow) as unknown as ReturnType<typeof mock>
 const mockLinkRelation = (handleLinkRelation) as unknown as ReturnType<typeof mock>
 const mockComputeDiff = (computeDiff) as unknown as ReturnType<typeof mock>
@@ -255,6 +261,57 @@ describe('executeCommand', () => {
       })
 
       expect(mockInvalidateByTags).not.toHaveBeenCalled()
+    })
+
+    it('passes updateEntry payload with only entryId to async tag extractor', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+
+      mockUpdateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['collection:c1', 'entry:e1'])
+
+      await executeCommand(ctx, {
+        type: 'updateEntry',
+        payload: { entryId: 'e1', data: { title: 'Updated' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockExtractTags).toHaveBeenCalledWith(
+        ctx.db,
+        'updateEntry',
+        expect.objectContaining({ entryId: 'e1' })
+      )
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1', 'entry:e1'])
+    })
+
+    it('passes bulkUpdate entryIds payload through to tag extractor', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+
+      mockBulkUpdate.mockResolvedValue({
+        success: true,
+        data: { updated: [], errors: [], totalUpdated: 0, totalFailed: 0 },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['entry:e1', 'entry:e2', 'collection:c1'])
+
+      await executeCommand(ctx, {
+        type: 'bulkUpdate',
+        payload: { entryIds: ['e1', 'e2'], updates: { status: 'published' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockExtractTags).toHaveBeenCalledWith(
+        ctx.db,
+        'bulkUpdate',
+        expect.objectContaining({ entryIds: ['e1', 'e2'] })
+      )
     })
   })
 

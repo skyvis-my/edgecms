@@ -14,12 +14,19 @@ vi.mock('./snapshot.service', () => ({
     getSnapshotKeysByTag: vi.fn().mockResolvedValue([]),
   },
 }))
+vi.mock('@/entries/entries.repository', () => ({
+  entriesRepository: {
+    findById: vi.fn(),
+  },
+}))
 
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
+import { entriesRepository } from '@/entries/entries.repository'
 
 const mockKvService = (kvService)
 const mockSnapshotService = (snapshotService)
+const mockEntriesRepository = entriesRepository as { findById: ReturnType<typeof vi.fn> }
 
 describe('invalidation.service', () => {
   const db = {} as Database
@@ -87,8 +94,8 @@ describe('invalidation.service', () => {
   })
 
   describe('extractCacheTagsFromCommand', () => {
-    it('extracts tags for createEntry', () => {
-      const tags = extractCacheTagsFromCommand('createEntry', {
+    it('extracts tags for createEntry', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'createEntry', {
         collectionId: 'c1',
         entryId: 'e1',
       })
@@ -96,8 +103,8 @@ describe('invalidation.service', () => {
       expect(tags).toContain('entry:e1')
     })
 
-    it('extracts tags for updateEntry', () => {
-      const tags = extractCacheTagsFromCommand('updateEntry', {
+    it('extracts tags for updateEntry', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'updateEntry', {
         collectionId: 'c1',
         entryId: 'e1',
       })
@@ -105,8 +112,8 @@ describe('invalidation.service', () => {
       expect(tags).toContain('entry:e1')
     })
 
-    it('extracts tags for deleteEntry', () => {
-      const tags = extractCacheTagsFromCommand('deleteEntry', {
+    it('extracts tags for deleteEntry', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'deleteEntry', {
         collectionId: 'c1',
         entryId: 'e1',
       })
@@ -114,18 +121,22 @@ describe('invalidation.service', () => {
       expect(tags).toContain('entry:e1')
     })
 
-    it('extracts tags for publishNow', () => {
-      const tags = extractCacheTagsFromCommand('publishNow', { entryId: 'e1' })
+    it('extracts tags for publishNow including collection tag via entry lookup', async () => {
+      mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+      const tags = await extractCacheTagsFromCommand(db, 'publishNow', { entryId: 'e1' })
       expect(tags).toContain('entry:e1')
+      expect(tags).toContain('collection:c1')
     })
 
-    it('extracts tags for unpublishNow', () => {
-      const tags = extractCacheTagsFromCommand('unpublishNow', { entryId: 'e1' })
+    it('extracts tags for unpublishNow including collection tag via entry lookup', async () => {
+      mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+      const tags = await extractCacheTagsFromCommand(db, 'unpublishNow', { entryId: 'e1' })
       expect(tags).toContain('entry:e1')
+      expect(tags).toContain('collection:c1')
     })
 
-    it('extracts tags for linkRelation', () => {
-      const tags = extractCacheTagsFromCommand('linkRelation', {
+    it('extracts tags for linkRelation', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'linkRelation', {
         sourceEntryId: 'e1',
         targetEntryId: 'e2',
       })
@@ -133,8 +144,8 @@ describe('invalidation.service', () => {
       expect(tags).toContain('entry:e2')
     })
 
-    it('extracts tags for unlinkRelation', () => {
-      const tags = extractCacheTagsFromCommand('unlinkRelation', {
+    it('extracts tags for unlinkRelation', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'unlinkRelation', {
         sourceEntryId: 'e1',
         targetEntryId: 'e2',
       })
@@ -142,25 +153,36 @@ describe('invalidation.service', () => {
       expect(tags).toContain('entry:e2')
     })
 
-    it('extracts tags for updateSingleton', () => {
-      const tags = extractCacheTagsFromCommand('updateSingleton', {
+    it('extracts tags for updateSingleton', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'updateSingleton', {
         collectionId: 'c1',
       })
       expect(tags).toContain('collection:c1')
     })
 
-    it('returns empty tags for transaction', () => {
-      const tags = extractCacheTagsFromCommand('transaction', {})
+    it('extracts tags for bulkUpdate from entryIds payload', async () => {
+      mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+      const tags = await extractCacheTagsFromCommand(db, 'bulkUpdate', {
+        entryIds: ['e1', 'e2'],
+        updates: { status: 'published' },
+      })
+      expect(tags).toContain('entry:e1')
+      expect(tags).toContain('entry:e2')
+      expect(tags).toContain('collection:c1')
+    })
+
+    it('returns empty tags for transaction', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'transaction', {})
       expect(tags).toEqual([])
     })
 
-    it('returns empty tags for unknown command', () => {
-      const tags = extractCacheTagsFromCommand('unknownType', {})
+    it('returns empty tags for unknown command', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'unknownType', {})
       expect(tags).toEqual([])
     })
 
-    it('handles missing payload fields gracefully', () => {
-      const tags = extractCacheTagsFromCommand('createEntry', {})
+    it('handles missing payload fields gracefully', async () => {
+      const tags = await extractCacheTagsFromCommand(db, 'createEntry', {})
       expect(tags).toEqual([])
     })
   })
