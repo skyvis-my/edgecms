@@ -7,6 +7,7 @@ const mockDb = {
 }
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
+const mockFindEntryById = vi.fn()
 const syncListeners = new Map<string, Set<(event: { type: 'change'; timestamp: string }) => void>>()
 
 vi.mock('cloudflare:workers', () => ({
@@ -24,6 +25,11 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('@/commands/engine', () => ({ executeCommand: mockExecuteCommand }))
+vi.mock('@/entries/entries.repository', () => ({
+  entriesRepository: {
+    findById: mockFindEntryById,
+  },
+}))
 vi.mock('@/sync/sync-events', () => ({
   subscribeSyncEvents: (
     listener: (event: { type: 'change'; timestamp: string }) => void,
@@ -57,6 +63,18 @@ describe('syncController', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     syncListeners.clear()
+    mockFindEntryById.mockResolvedValue({
+      id: 'entry-1',
+      version: 7,
+      data: { title: 'server title' },
+      collectionId: 'c1',
+      slug: 'entry-1',
+      status: 'draft',
+      createdAt: 't',
+      updatedAt: 't',
+      publishAt: null,
+      unpublishAt: null,
+    })
 
     const limit = vi.fn().mockResolvedValue([])
     const orderBy = vi.fn(() => ({ limit }))
@@ -138,7 +156,7 @@ describe('syncController', () => {
       },
       {
         type: 'updateEntry',
-        payload: {},
+        payload: { entryId: 'entry-1', data: { title: 'client title' } },
         actor: { userId: 'x', source: 'sync' },
         timestamp: new Date().toISOString(),
       },
@@ -164,6 +182,15 @@ describe('syncController', () => {
     }
     expect(body.data.results[0]?.status).toBe('success')
     expect(body.data.results[1]?.status).toBe('conflict')
+    expect(body.data.results[1]).toEqual(
+      expect.objectContaining({
+        status: 'conflict',
+        serverState: expect.objectContaining({
+          version: 7,
+          conflictingFields: ['title'],
+        }),
+      })
+    )
     expect(body.data.results[2]?.status).toBe('failed')
     expect(mockExecuteCommand).toHaveBeenNthCalledWith(
       1,

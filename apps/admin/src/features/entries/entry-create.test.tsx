@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useCollection } from '@/features/collections/api/collections-api'
+import { FieldRenderer } from './components/field-renderer'
 import { EntryCreate } from './entry-create'
 
 vi.mock('@tanstack/react-router', () => {
@@ -49,6 +50,17 @@ vi.mock('./components/entry-form', () => ({
     <div data-testid='entry-form' data-mode={mode}>
       Entry Form ({mode}) - {collection ? 'has collection' : 'no collection'}
     </div>
+  ),
+}))
+vi.mock('@/features/assets/asset-picker', () => ({
+  AssetPicker: ({ onChange }: { onChange: (value: unknown) => void }) => (
+    <button
+      type='button'
+      data-testid='open-asset-picker'
+      onClick={() => onChange({ assetId: 'asset-1', variant: 'thumb' })}
+    >
+      Pick Asset
+    </button>
   ),
 }))
 
@@ -151,5 +163,21 @@ describe('EntryCreate', () => {
     render(<EntryCreate />, { wrapper: createWrapper() })
 
     expect(screen.getByText('Back to Entries')).toBeInTheDocument()
+  })
+})
+
+describe('Media field behavior (create)', () => {
+  it('opens asset picker and persists selected asset reference', () => {
+    const onChange = vi.fn()
+    render(
+      <FieldRenderer
+        field={{ name: 'heroImage', type: 'media', required: false, localizable: false } as never}
+        value={null}
+        onChange={onChange}
+      />
+    )
+
+    fireEvent.click(screen.getByTestId('open-asset-picker'))
+    expect(onChange).toHaveBeenCalledWith({ assetId: 'asset-1', variant: 'thumb' })
   })
 })

@@ -32,8 +32,9 @@ vi.mock('ai', () => ({
   generateText: vi.fn(),
   tool: vi.fn((opts) => opts),
 }))
-
-const { generateCommands } = await import('./ai.service?bypass=' + Date.now())
+vi.mock('./adapters/arktype-to-zod', () => ({
+  arktypeToZod: vi.fn(() => ({})),
+}))
 
 // Mock the model registry
 vi.mock('./providers/registry', () => ({
@@ -47,7 +48,7 @@ vi.mock('./providers/registry', () => ({
 
 // Mock the context builder
 vi.mock('./context/context-builder', () => ({
-  buildContextPack: vi.fn(() => ({
+  buildContextPackFromDb: vi.fn(() => ({
     collections: [
       {
         id: 'coll-1',
@@ -75,6 +76,8 @@ vi.mock('./context/context-builder', () => ({
     locale: 'en',
   })),
 }))
+
+const { generateCommands } = await import('./ai.service?bypass=' + Date.now())
 
 describe('AI Service', () => {
   let mockEnv: Env
@@ -301,7 +304,7 @@ describe('AI Service', () => {
 
     it('builds context pack with collection and entry context', async () => {
       const { generateText } = await import('ai')
-      const { buildContextPack } = await import('./context/context-builder')
+      const { buildContextPackFromDb } = await import('./context/context-builder')
 
       // @ts-expect-error - Mocking AI SDK response structure
       const mockGenerateText = generateText as unknown as ReturnType<typeof mock>;
@@ -342,15 +345,15 @@ describe('AI Service', () => {
         db: mockDb,
       })
 
-      expect(buildContextPack).toHaveBeenCalledWith({
-        collections: [],
+      expect(buildContextPackFromDb).toHaveBeenCalledWith({
+        db: mockDb,
         collectionSlug: 'blog-posts',
         entryId: 'entry-1',
         locale: 'en',
       })
     })
 
-    it('uses mid tier model for command generation', async () => {
+    it('uses inferred model tier for command generation', async () => {
       const { generateText } = await import('ai')
       const { getModel } = await import('./providers/registry')
 
@@ -365,7 +368,7 @@ describe('AI Service', () => {
       })
 
       await generateCommands({
-        prompt: 'test',
+        prompt: 'bulk update relations',
         env: mockEnv,
         db: mockDb,
       })

@@ -15,7 +15,6 @@ vi.mock('@/collections/collections.repository', () => ({
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findAll: vi.fn(),
-    findVisibleByCollection: vi.fn(),
     findById: vi.fn(),
     findByCollectionAndSlug: vi.fn(),
   },
@@ -76,7 +75,7 @@ describe('snapshotService', () => {
         status: 'published',
         data: { title: { en: 'Hello', fr: 'Bonjour' }, count: 42 },
       })
-      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [entry], total: 1 })
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
 
       // Resolver returns populated entry (no additional relations)
       mockResolver.populate.mockResolvedValue({
@@ -98,7 +97,7 @@ describe('snapshotService', () => {
 
     it('returns empty entries array when no published entries', async () => {
       mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ slug: 'articles' }))
-      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [], total: 0 })
 
       const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
 
@@ -106,67 +105,22 @@ describe('snapshotService', () => {
       expect(result?.total).toBe(0)
     })
 
-    it('passes pagination options to repository query', async () => {
-      mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ id: 'c1', slug: 'articles' }))
-      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
-
-      await snapshotService.generateListSnapshot(db, 'articles', 'en', undefined, {
-        page: 3,
-        perPage: 15,
-      })
-
-      expect(mockEntriesRepo.findVisibleByCollection).toHaveBeenCalledWith(
-        db,
-        expect.objectContaining({
-          collectionId: 'c1',
-          page: 3,
-          perPage: 15,
-        })
-      )
-    })
-
-    it('uses request-time visibility repository for list snapshots', async () => {
+    it('includes scheduled entries when publishAt has passed and unpublishAt is in the future', async () => {
       const now = Date.now()
-      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
-      const thirtyMinsAgo = new Date(now - 30 * 60 * 1000).toISOString()
       mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ id: 'c1', slug: 'articles' }))
-      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({
-        rows: [
-          makeEntry({
-            id: 'e1',
-            collectionId: 'c1',
-            status: 'published',
-            publishAt: hourAgo,
-            unpublishAt: thirtyMinsAgo,
-          }),
-          makeEntry({
-            id: 'e2',
-            collectionId: 'c1',
-            status: 'published',
-            publishAt: hourAgo,
-            unpublishAt: null,
-          }),
-        ],
-        total: 2,
+      const entry = makeEntry({
+        id: 'e-scheduled-visible',
+        collectionId: 'c1',
+        status: 'scheduled',
+        publishAt: new Date(now - 60_000).toISOString(),
+        unpublishAt: new Date(now + 60_000).toISOString(),
       })
-      mockResolver.populate.mockImplementation(
-        async (_db: unknown, entry: Record<string, unknown>) => ({
-          ...entry,
-          data: {},
-        })
-      )
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
+      mockResolver.populate.mockResolvedValue({ ...entry, data: {} })
 
       const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
-
-      expect(mockEntriesRepo.findVisibleByCollection).toHaveBeenCalledWith(
-        db,
-        expect.objectContaining({
-          collectionId: 'c1',
-          page: 1,
-          perPage: 20,
-        })
-      )
-      expect(result?.entries.map((entry: { id: string }) => entry.id)).toEqual(['e1', 'e2'])
+      expect(result?.entries).toHaveLength(1)
+      expect(result?.entries[0]?.id).toBe('e-scheduled-visible')
     })
   })
 
@@ -226,52 +180,19 @@ describe('snapshotService', () => {
       expect(result?.entry.data.title).toBe('Hello')
     })
 
-    it('generates snapshot for scheduled entry once publishAt window starts', async () => {
+    it('excludes published entry when unpublishAt has passed', async () => {
       const now = Date.now()
-      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
-      const collection = makeCollection({
-        id: 'c1',
-        slug: 'articles',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
-        defaultLocale: 'en',
-      })
-      mockCollRepo.findBySlug.mockResolvedValue(collection)
-
-      const entry = makeEntry({
-        id: 'e1',
-        collectionId: 'c1',
-        slug: 'hello',
-        status: 'scheduled',
-        publishAt: hourAgo,
-        unpublishAt: null,
-        data: { title: { en: 'Hello' } },
-      })
-      mockEntriesRepo.findById.mockResolvedValue(entry)
-      mockResolver.populate.mockResolvedValue({ ...entry, data: { title: { en: 'Hello' } } })
-
-      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en')
-
-      expect(result).not.toBeNull()
-      expect(result?.entry.id).toBe('e1')
-    })
-
-    it('returns null for published entry after unpublishAt has elapsed', async () => {
-      const now = Date.now()
-      const twoHoursAgo = new Date(now - 2 * 60 * 60 * 1000).toISOString()
-      const hourAgo = new Date(now - 60 * 60 * 1000).toISOString()
       const collection = makeCollection({ id: 'c1', slug: 'articles' })
+      const expiredEntry = makeEntry({
+        id: 'e-expired',
+        collectionId: 'c1',
+        status: 'published',
+        unpublishAt: new Date(now - 30_000).toISOString(),
+      })
       mockCollRepo.findBySlug.mockResolvedValue(collection)
-      mockEntriesRepo.findById.mockResolvedValue(
-        makeEntry({
-          id: 'e1',
-          collectionId: 'c1',
-          status: 'published',
-          publishAt: twoHoursAgo,
-          unpublishAt: hourAgo,
-        })
-      )
+      mockEntriesRepo.findById.mockResolvedValue(expiredEntry)
 
-      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en')
+      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e-expired', 'en')
       expect(result).toBeNull()
     })
 

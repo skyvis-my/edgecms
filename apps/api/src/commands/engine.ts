@@ -252,7 +252,7 @@ async function executeSingleCommand(
       // Post-execution: Invalidate affected cache snapshots (if KV is available)
       if (ctx.kv) {
         try {
-          const cacheTags = extractCacheTagsFromCommand(envelope.type, envelope.payload)
+          const cacheTags = await extractCacheTagsFromCommand(ctx.db, envelope.type, envelope.payload)
           if (cacheTags.length > 0) {
             const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
             if (invalidatedKeys.length > 0) {

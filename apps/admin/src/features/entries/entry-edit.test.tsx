@@ -1,7 +1,8 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useCollection } from '@/features/collections/api/collections-api'
+import { FieldRenderer } from './components/field-renderer'
 import { useEntry } from './api/entries-api'
 import { EntryEdit } from './entry-edit'
 
@@ -65,6 +66,17 @@ vi.mock('./components/entry-form', () => ({
     <div data-testid='entry-form' data-mode={mode}>
       {collection && entry ? 'Editing entry' : 'Missing data'}
     </div>
+  ),
+}))
+vi.mock('@/features/assets/asset-picker', () => ({
+  AssetPicker: ({ onChange }: { onChange: (value: unknown) => void }) => (
+    <button
+      type='button'
+      data-testid='open-asset-picker'
+      onClick={() => onChange({ assetId: 'asset-2', variant: 'full' })}
+    >
+      Pick Asset
+    </button>
   ),
 }))
 
@@ -193,5 +205,20 @@ describe('EntryEdit', () => {
     render(<EntryEdit />, { wrapper: createWrapper() })
 
     expect(screen.getByText('Back to Entries')).toBeInTheDocument()
+  })
+})
+
+describe('Media field behavior (edit)', () => {
+  it('uses asset picker for media objects and preserves selected asset payload', () => {
+    const onChange = vi.fn()
+    render(
+      <FieldRenderer
+        field={{ name: 'cover', type: 'media', required: false, localizable: false } as never}
+        value={{ assetId: 'asset-1' }}
+        onChange={onChange}
+      />
+    )
+    fireEvent.click(screen.getByTestId('open-asset-picker'))
+    expect(onChange).toHaveBeenCalledWith({ assetId: 'asset-2', variant: 'full' })
   })
 })

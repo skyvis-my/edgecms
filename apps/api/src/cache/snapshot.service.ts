@@ -81,6 +81,30 @@ function flattenLocaleFields(
   return flattened
 }
 
+function isEntryVisibleAtRequestTime(
+  entry: {
+    status: string
+    publishAt?: string | null
+    unpublishAt?: string | null
+  },
+  nowIso: string
+): boolean {
+  // Never expose authoring-only states publicly.
+  if (entry.status === 'draft' || entry.status === 'archived') {
+    return false
+  }
+
+  if (entry.publishAt && entry.publishAt > nowIso) {
+    return false
+  }
+
+  if (entry.unpublishAt && entry.unpublishAt <= nowIso) {
+    return false
+  }
+
+  return true
+}
+
 /**
  * Snapshot generation service for creating pre-computed JSON snapshots
  * of published content with resolved relations and localized fields.
@@ -109,23 +133,27 @@ export const snapshotService = {
     locale: string,
     tenantSlug?: string
   ): Promise<ListSnapshot | null> {
+    const nowIso = new Date().toISOString()
+
     // Fetch the collection definition by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug)
     if (!collection) {
       return null
     }
 
-    // Query published entries for this collection
-    const { rows: publishedEntries } = await entriesRepository.findAll(db, {
+    const { rows: candidateEntries } = await entriesRepository.findAll(db, {
       collectionId: collection.id,
-      status: 'published',
       page: 1,
       perPage: 1000, // Max entries per list snapshot
     })
 
+    const visibleEntries = candidateEntries.filter((entry) =>
+      isEntryVisibleAtRequestTime(entry, nowIso)
+    )
+
     // Process each entry: flatten localized fields and resolve relations
     const processedEntries = await Promise.all(
-      publishedEntries.map(async (entry) => {
+      visibleEntries.map(async (entry) => {
         // Resolve relation fields (depth 1 for list snapshots)
         const populated = await relationsResolver.populate(db, entry, [], 1, 1)
 
@@ -201,8 +229,7 @@ export const snapshotService = {
       return null
     }
 
-    // Only published entries can be snapshotted
-    if (entry.status !== 'published') {
+    if (!isEntryVisibleAtRequestTime(entry, new Date().toISOString())) {
       return null
     }
 

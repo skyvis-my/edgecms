@@ -74,8 +74,16 @@ export function EntryForm({ collection, entry, mode }: EntryFormProps) {
       switch (field.type) {
         case 'text':
         case 'richtext':
-        case 'media':
           fieldSchema = z.string()
+          break
+        case 'media':
+          fieldSchema = z.union([
+            z.string(),
+            z.object({
+              assetId: z.string().min(1),
+              variant: z.string().optional(),
+            }),
+          ])
           break
         case 'relation': {
           // Relation fields can be string (one-to-one) or array (one-to-many, many-to-many)

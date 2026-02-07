@@ -1,6 +1,21 @@
-import { describe, expect, it } from 'bun:test'
+import { describe, expect, it, vi } from 'bun:test'
 import type { Collection, Entry } from './context-builder'
 const { buildContextPack, formatContextPack } = await import('./context-builder?bypass=' + Date.now())
+
+vi.mock('@/collections/collections.repository', () => ({
+  collectionsRepository: {
+    findAll: vi.fn(),
+  },
+}))
+vi.mock('@/entries/entries.repository', () => ({
+  entriesRepository: {
+    findById: vi.fn(),
+  },
+}))
+
+const { buildContextPackFromDb } = await import('./context-builder?bypass=db-' + Date.now())
+const { collectionsRepository } = await import('@/collections/collections.repository')
+const { entriesRepository } = await import('@/entries/entries.repository')
 
 const collections: Collection[] = [
   {
@@ -107,5 +122,29 @@ describe('context-builder', () => {
     expect(output).toContain('Collection: Posts')
     expect(output).toContain('author → Authors (many-to-one)')
     expect(output).toContain('Authors: jane-doe')
+  })
+
+  it('buildContextPackFromDb loads collections and optional current entry from repositories', async () => {
+    ;(collectionsRepository as any).findAll.mockResolvedValueOnce(collections)
+    ;(entriesRepository as any).findById.mockResolvedValueOnce({
+      id: 'e1',
+      collectionId: 'c-posts',
+      slug: 'hello-world',
+      status: 'draft',
+      data: { title: { en: 'Hello' } },
+      version: 3,
+      createdAt: '2024-01-01T00:00:00.000Z',
+      updatedAt: '2024-01-01T00:00:00.000Z',
+    })
+
+    const context = await buildContextPackFromDb({
+      db: {} as any,
+      collectionSlug: 'posts',
+      entryId: 'e1',
+      locale: 'en',
+    })
+
+    expect(context.collections.length).toBe(2)
+    expect(context.currentEntry?.id).toBe('e1')
   })
 })

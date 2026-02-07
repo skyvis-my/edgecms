@@ -1,4 +1,5 @@
 import type { Database } from '@/database/db'
+import { entriesRepository } from '@/entries/entries.repository'
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
 
@@ -186,71 +187,87 @@ export async function invalidateByTags(
  * @param payload - Command-specific payload
  * @returns Array of cache tag strings
  */
-export function extractCacheTagsFromCommand(
+export async function extractCacheTagsFromCommand(
+  db: Database,
   commandType: string,
   payload: Record<string, unknown>
-): string[] {
-  const tags: string[] = []
+): Promise<string[]> {
+  const tags = new Set<string>()
+
+  async function resolveCollectionId(): Promise<string | undefined> {
+    if (payload.collectionId && typeof payload.collectionId === 'string') {
+      return payload.collectionId
+    }
+    if (payload.entryId && typeof payload.entryId === 'string') {
+      const entry = await entriesRepository.findById(db, payload.entryId)
+      return entry?.collectionId
+    }
+    if (Array.isArray(payload.entryIds) && payload.entryIds.length > 0) {
+      const firstEntryId = payload.entryIds[0]
+      if (typeof firstEntryId === 'string') {
+        const entry = await entriesRepository.findById(db, firstEntryId)
+        return entry?.collectionId
+      }
+    }
+    return undefined
+  }
 
   switch (commandType) {
     case 'createEntry':
     case 'updateEntry':
     case 'deleteEntry': {
-      if (payload.collectionId && typeof payload.collectionId === 'string') {
-        tags.push(`collection:${payload.collectionId}`)
+      const collectionId = await resolveCollectionId()
+      if (collectionId) {
+        tags.add(`collection:${collectionId}`)
       }
       if (payload.entryId && typeof payload.entryId === 'string') {
-        tags.push(`entry:${payload.entryId}`)
+        tags.add(`entry:${payload.entryId}`)
       }
       break
     }
 
     case 'publishNow':
     case 'unpublishNow': {
-      if (payload.entryId && typeof payload.entryId === 'string') {
-        tags.push(`entry:${payload.entryId}`)
+      const collectionId = await resolveCollectionId()
+      if (collectionId) {
+        tags.add(`collection:${collectionId}`)
       }
-      // Also need collectionId — but these commands don't include it in payload
-      // We'd need to look up the entry to get collectionId, but that's expensive
-      // For now, just tag by entry (which is sufficient for most cases)
+      if (payload.entryId && typeof payload.entryId === 'string') {
+        tags.add(`entry:${payload.entryId}`)
+      }
       break
     }
 
     case 'linkRelation':
     case 'unlinkRelation': {
       if (payload.sourceEntryId && typeof payload.sourceEntryId === 'string') {
-        tags.push(`entry:${payload.sourceEntryId}`)
+        tags.add(`entry:${payload.sourceEntryId}`)
       }
       if (payload.targetEntryId && typeof payload.targetEntryId === 'string') {
-        tags.push(`entry:${payload.targetEntryId}`)
+        tags.add(`entry:${payload.targetEntryId}`)
       }
       break
     }
 
     case 'bulkUpdate': {
-      // BulkUpdate payload has `updates` array with { entryId, data }
-      if (Array.isArray(payload.updates)) {
-        for (const update of payload.updates) {
-          if (
-            update &&
-            typeof update === 'object' &&
-            'entryId' in update &&
-            typeof update.entryId === 'string'
-          ) {
-            tags.push(`entry:${update.entryId}`)
+      if (Array.isArray(payload.entryIds)) {
+        for (const entryId of payload.entryIds) {
+          if (typeof entryId === 'string') {
+            tags.add(`entry:${entryId}`)
           }
         }
       }
-      // Also tag collection if available
-      if (payload.collectionId && typeof payload.collectionId === 'string') {
-        tags.push(`collection:${payload.collectionId}`)
+
+      const collectionId = await resolveCollectionId()
+      if (collectionId) {
+        tags.add(`collection:${collectionId}`)
       }
       break
     }
 
     case 'updateSingleton': {
       if (payload.collectionId && typeof payload.collectionId === 'string') {
-        tags.push(`collection:${payload.collectionId}`)
+        tags.add(`collection:${payload.collectionId}`)
       }
       break
     }
@@ -264,5 +281,5 @@ export function extractCacheTagsFromCommand(
       break
   }
 
-  return tags
+  return [...tags]
 }
