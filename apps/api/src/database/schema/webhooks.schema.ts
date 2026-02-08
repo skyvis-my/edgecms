@@ -10,6 +10,7 @@ export const webhooks = sqliteTable(
   'webhooks',
   {
     id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('global'),
     /** HTTP(S) URL to POST events to. */
     url: text('url').notNull(),
     /** JSON-serialised array of event type strings (e.g., ["entry.created", "entry.updated"]). */
@@ -34,8 +35,9 @@ export const webhooks = sqliteTable(
   (table) => [
     // Index for querying enabled webhooks by event type
     index('webhooks_enabled_idx').on(table.enabled),
+    index('webhooks_tenant_id_idx').on(table.tenantId),
     // Composite index helps active-subscription scans.
-    index('webhooks_enabled_events_idx').on(table.enabled, table.events),
+    index('webhooks_tenant_enabled_events_idx').on(table.tenantId, table.enabled, table.events),
   ]
 )
 

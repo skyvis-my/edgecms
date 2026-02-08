@@ -90,7 +90,8 @@ describe('collectionsController', () => {
     expect(response.status).toBe(201)
     expect(mockCollectionsService.create).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ slug: 'posts' })
+      expect.objectContaining({ slug: 'posts' }),
+      undefined
     )
   })
 

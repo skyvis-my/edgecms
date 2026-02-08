@@ -40,7 +40,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         locale: query.locale,
         populate: query.populate,
         depth: query.depth,
-      })
+      }, tenantCtx?.tenant.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -88,7 +88,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         locale: query.locale,
         populate: query.populate,
         depth: query.depth,
-      })
+      }, tenantCtx?.tenant.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -113,7 +113,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await entriesService.create(db, ctx.body, ctx.user?.id)
+      const result = await entriesService.create(db, ctx.body, ctx.user?.id, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
@@ -141,7 +141,14 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await entriesService.update(db, ctx.params.id, ctx.body, ctx.user?.id)
+      const result = await entriesService.update(
+        db,
+        ctx.params.id,
+        ctx.body,
+        ctx.user?.id,
+        undefined,
+        tenantCtx?.tenant.id
+      )
       if (!result.success) {
         ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
@@ -167,7 +174,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await entriesService.deleteById(db, ctx.params.id)
+      const result = await entriesService.deleteById(db, ctx.params.id, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = 404
         return { success: false as const, error: result.error }

@@ -1,4 +1,3 @@
 [test]
 # Test runner configuration
 # timeout = 5000 # 5s default
-preload = ["./apps/admin/test-utils/setup.ts"]

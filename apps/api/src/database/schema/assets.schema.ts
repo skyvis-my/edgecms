@@ -4,6 +4,7 @@ export const assets = sqliteTable(
   'assets',
   {
     id: text('id').primaryKey(),
+    tenantId: text('tenant_id').notNull().default('global'),
     filename: text('filename').notNull(),
     mimeType: text('mime_type').notNull(),
     size: integer('size').notNull(),
@@ -11,7 +12,10 @@ export const assets = sqliteTable(
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
-  (table) => [index('assets_created_at_idx').on(table.createdAt)]
+  (table) => [
+    index('assets_tenant_id_idx').on(table.tenantId),
+    index('assets_tenant_created_at_idx').on(table.tenantId, table.createdAt),
+  ]
 )
 
 export const assetVariants = sqliteTable(

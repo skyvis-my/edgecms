@@ -35,6 +35,7 @@ import {
 export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
+  tenantScope?: string
   kv?: KVNamespace
   env?: Env
   syncChannel?: string
@@ -320,16 +321,18 @@ async function executeSingleCommand(
       try {
         const eventType = mapCommandToEvent(envelope.type)
         if (eventType) {
+          // Webhook scope contract:
+          // - tenant command events must carry tenant id in metadata.syncChannel
+          // - global events must carry metadata.syncChannel = 'global'
+          const normalizedSyncChannel = ctx.syncChannel?.trim() || 'global'
           const eventMetadata: {
             commandId: string
             actor: typeof envelope.actor
-            syncChannel?: string
+            syncChannel: string
           } = {
             commandId,
             actor: envelope.actor,
-          }
-          if (ctx.syncChannel && ctx.syncChannel !== 'global') {
-            eventMetadata.syncChannel = ctx.syncChannel
+            syncChannel: normalizedSyncChannel,
           }
           await eventBus.emit(eventType, {
             before: null, // TODO: capture before-state for updates

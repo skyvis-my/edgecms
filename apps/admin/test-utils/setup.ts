@@ -1,5 +1,6 @@
 import { afterEach, expect } from 'bun:test'
 import * as matchers from '@testing-library/jest-dom/matchers'
+import 'fake-indexeddb/auto'
 import { JSDOM } from 'jsdom'
 
 if (typeof document === 'undefined') {

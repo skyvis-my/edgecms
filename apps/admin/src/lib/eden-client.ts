@@ -105,7 +105,7 @@ async function request<T>(
   options?: { tenantSlug?: string | null }
 ): Promise<T> {
   const headers: Record<string, string> = {}
-  if (body !== undefined) {
+  if (!SAFE_METHODS.has(method) && body !== undefined) {
     headers['Content-Type'] = 'application/json'
   }
 
@@ -121,13 +121,19 @@ async function request<T>(
     method,
     credentials: 'include',
     headers: Object.keys(headers).length > 0 ? headers : undefined,
-    body: body ? JSON.stringify(body) : undefined,
+    body: !SAFE_METHODS.has(method) && body !== undefined ? JSON.stringify(body) : undefined,
   })
 
   let payload: unknown = null
   if (response.status !== 204 && response.status !== 205) {
     const text = await response.text()
-    payload = text ? (JSON.parse(text) as unknown) : null
+    if (text) {
+      try {
+        payload = JSON.parse(text) as unknown
+      } catch {
+        payload = text
+      }
+    }
   }
 
   if (!response.ok) {

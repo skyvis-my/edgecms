@@ -31,12 +31,42 @@ export interface WebhookQueueMessage {
   maxRetries: number
   /** Timeout in seconds for the HTTP request. */
   timeout: number
-  /** Tenant scope for this webhook event, when emitted from a tenant-bound command context. */
-  tenantId?: string
+  /** Tenant scope for this webhook event. Always explicit: 'global' or tenant ID. */
+  tenantId: string | 'global'
 }
 
 const SUBSCRIPTION_CACHE_TTL_MS = 30_000
 let invalidateSubscriptionCacheRef: (() => void) | undefined
+
+/**
+ * Resolve event delivery scope from event metadata.
+ *
+ * Contract:
+ * - Tenant command events must include metadata.syncChannel tenant id.
+ * - Global events resolve to 'global'.
+ * - Missing/invalid syncChannel is treated as 'global' (never as a tenant fallback).
+ */
+export function resolveEventTenantScope(event: WebhookEvent): string | 'global' {
+  const metadata = event.data.metadata as { syncChannel?: string } | undefined
+  const syncChannel = metadata?.syncChannel?.trim()
+  if (!syncChannel || syncChannel === 'global') {
+    return 'global'
+  }
+  return syncChannel
+}
+
+/**
+ * Delivery policy single source of truth:
+ * - global events -> only global webhooks
+ * - tenant events -> only matching tenant webhooks
+ */
+export function canDeliver(
+  webhookTenantId: string | null | undefined,
+  eventScope: string | 'global'
+): boolean {
+  const normalizedWebhookTenant = webhookTenantId?.trim() || 'global'
+  return normalizedWebhookTenant === eventScope
+}
 
 export function invalidateWebhookSubscriptionCache(): void {
   invalidateSubscriptionCacheRef?.()
@@ -125,9 +155,13 @@ export function initWebhookProducer(
       try {
         const subscriptions = await getSubscriptions()
         const matchingWebhooks = subscriptions.get(event.event) ?? []
+        const eventScope = resolveEventTenantScope(event)
+        const deliverableWebhooks = matchingWebhooks.filter((webhook) =>
+          canDeliver(webhook.tenantId, eventScope)
+        )
 
         // Enqueue a delivery message for each matching webhook
-        for (const webhook of matchingWebhooks) {
+        for (const webhook of deliverableWebhooks) {
           const message: WebhookQueueMessage = {
             webhookId: webhook.id,
             eventPayload: event,
@@ -136,11 +170,7 @@ export function initWebhookProducer(
             webhookHeaders: webhook.headers as Record<string, string> | undefined,
             maxRetries: webhook.retryMaxRetries,
             timeout: webhook.retryTimeout,
-            tenantId:
-              (event.data.metadata as { syncChannel?: string } | undefined)?.syncChannel ===
-              'global'
-                ? undefined
-                : (event.data.metadata as { syncChannel?: string } | undefined)?.syncChannel,
+            tenantId: eventScope,
           }
 
           await queue.send(message)

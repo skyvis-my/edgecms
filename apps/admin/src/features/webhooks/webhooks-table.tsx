@@ -16,6 +16,7 @@ import {
 import { MoreHorizontal, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   DataTableColumnHeader,
   DataTablePagination,
@@ -53,41 +54,53 @@ function WebhookRowActions({ webhook }: { webhook: WebhookDefinition }) {
   const deleteMutation = useDeleteWebhook()
   const tenantSlug = getCurrentTenantSlug()
   const editWebhookPath = tenantSlug ? `/tenants/${tenantSlug}/webhooks/${webhook.id}` : '/webhooks'
+  const [deleteOpen, setDeleteOpen] = useState(false)
 
   const handleDelete = async () => {
-    if (!confirm('Are you sure you want to delete this webhook?')) return
-
     try {
       await deleteMutation.mutateAsync(webhook.id)
       toast.success('Webhook deleted successfully')
-    } catch (_error) {
+      setDeleteOpen(false)
+    } catch {
       toast.error('Failed to delete webhook')
     }
   }
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant='ghost' className='h-8 w-8 p-0'>
-          <span className='sr-only'>Open menu</span>
-          <MoreHorizontal className='h-4 w-4' />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end'>
-        <DropdownMenuLabel>Actions</DropdownMenuLabel>
-        <DropdownMenuItem asChild>
-          <Link to={editWebhookPath}>
-            <Pencil className='mr-2 h-4 w-4' />
-            Edit
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={handleDelete} className='text-red-600'>
-          <Trash2 className='mr-2 h-4 w-4' />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant='ghost' className='h-8 w-8 p-0'>
+            <span className='sr-only'>Open menu</span>
+            <MoreHorizontal className='h-4 w-4' />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align='end'>
+          <DropdownMenuLabel>Actions</DropdownMenuLabel>
+          <DropdownMenuItem asChild>
+            <Link to={editWebhookPath}>
+              <Pencil className='mr-2 h-4 w-4' />
+              Edit
+            </Link>
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onClick={() => setDeleteOpen(true)} className='text-red-600'>
+            <Trash2 className='mr-2 h-4 w-4' />
+            Delete
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        title='Delete webhook'
+        desc='Are you sure you want to delete this webhook? This action cannot be undone.'
+        confirmText='Delete'
+        destructive
+        isLoading={deleteMutation.isPending}
+        handleConfirm={() => void handleDelete()}
+      />
+    </>
   )
 }
 

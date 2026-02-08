@@ -13,7 +13,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   const { entryId, publishAt } = payload as { entryId: string; publishAt: string }
 
   // Fetch current entry
-  const entryResult = await entriesService.findById(ctx.db, entryId)
+  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
   }
@@ -31,7 +31,9 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
     ctx.db,
     entryId,
     { status: 'scheduled', publishAt },
-    ctx.actor.userId
+    ctx.actor.userId,
+    undefined,
+    ctx.tenantScope
   )
 
   if (!result.success) {
@@ -73,7 +75,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   const { entryId, unpublishAt } = payload as { entryId: string; unpublishAt: string }
 
   // Fetch current entry
-  const entryResult = await entriesService.findById(ctx.db, entryId)
+  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
   }
@@ -92,7 +94,14 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   }
 
   // Update entry: set unpublishAt timestamp (status stays 'published')
-  const result = await entriesService.update(ctx.db, entryId, { unpublishAt }, ctx.actor.userId)
+  const result = await entriesService.update(
+    ctx.db,
+    entryId,
+    { unpublishAt },
+    ctx.actor.userId,
+    undefined,
+    ctx.tenantScope
+  )
 
   if (!result.success) {
     return { success: false, error: result.error }
@@ -132,7 +141,7 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
   // Fetch current entry
-  const entryResult = await entriesService.findById(ctx.db, entryId)
+  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
   }
@@ -152,7 +161,14 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   }
   // For published entries with unpublishAt, just clear the unpublishAt (status stays published)
 
-  const result = await entriesService.update(ctx.db, entryId, updates, ctx.actor.userId)
+  const result = await entriesService.update(
+    ctx.db,
+    entryId,
+    updates,
+    ctx.actor.userId,
+    undefined,
+    ctx.tenantScope
+  )
 
   if (!result.success) {
     return { success: false, error: result.error }

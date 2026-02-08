@@ -7,9 +7,14 @@
  */
 
 import { drizzle } from 'drizzle-orm/d1'
-import { webhookDeliveries } from '@/database/schema/webhooks.schema'
+import { eq } from 'drizzle-orm'
+import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
-import type { WebhookQueueMessage } from './queue-producer'
+import {
+  canDeliver,
+  resolveEventTenantScope,
+  type WebhookQueueMessage,
+} from './queue-producer'
 
 /**
  * Exponential backoff delay calculation.
@@ -162,6 +167,29 @@ export async function handleQueue(
     const message = msg.body
 
     try {
+      // Defense-in-depth: re-validate webhook existence and tenant scope before delivery.
+      const rows = await orm
+        .select()
+        .from(webhooks)
+        .where(eq(webhooks.id, message.webhookId))
+        .limit(1)
+        .all()
+      const webhook = rows[0]
+      const eventScope = resolveEventTenantScope(message.eventPayload)
+
+      if (!webhook || !canDeliver(webhook.tenantId, eventScope)) {
+        console.warn('webhook_delivery_scope_mismatch_dropped', {
+          webhookId: message.webhookId,
+          eventId: message.eventPayload.id,
+          eventType: message.eventPayload.event,
+          messageTenantId: message.tenantId,
+          resolvedEventScope: eventScope,
+          webhookTenantId: webhook?.tenantId ?? null,
+        })
+        msg.ack()
+        continue
+      }
+
       // Attempt delivery
       const result = await deliverWebhook(message)
 

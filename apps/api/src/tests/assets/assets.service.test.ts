@@ -9,6 +9,7 @@ vi.mock('../../assets/assets.repository', () => ({
     findById: vi.fn(),
     findVariant: vi.fn(),
     updateFilename: vi.fn(),
+    findByIds: vi.fn(),
     deleteByIds: vi.fn(),
   },
 }))
@@ -24,6 +25,7 @@ const mockRepo = assetsRepository as unknown as {
   findById: ReturnType<typeof vi.fn>
   findVariant: ReturnType<typeof vi.fn>
   updateFilename: ReturnType<typeof vi.fn>
+  findByIds: ReturnType<typeof vi.fn>
   deleteByIds: ReturnType<typeof vi.fn>
 }
 
@@ -103,25 +105,25 @@ describe('assetsService', () => {
 
     const result = await assetsService.updateFilename(db, 'a1', '/marketing//hero.jpg')
 
-    expect(mockRepo.updateFilename).toHaveBeenCalledWith(db, 'a1', 'marketing/hero.jpg')
+    expect(mockRepo.updateFilename).toHaveBeenCalledWith(db, 'a1', 'marketing/hero.jpg', 'global')
     expect(result?.filename).toBe('marketing/hero.jpg')
   })
 
   it('deleteMany removes R2 objects and deletes matching assets', async () => {
-    mockRepo.findById
-      .mockResolvedValueOnce({
+    mockRepo.findByIds.mockResolvedValueOnce([
+      {
         id: 'a1',
         originalKey: 'assets/original/a1.jpg',
         variants: [{ objectKey: 'assets/variants/a1.webp' }],
-      })
-      .mockResolvedValueOnce(undefined)
+      },
+    ])
     mockRepo.deleteByIds.mockResolvedValue(['a1'])
 
     const result = await assetsService.deleteMany(db, r2, ['a1', 'missing'])
 
     expect(r2.delete).toHaveBeenCalledWith('assets/original/a1.jpg')
     expect(r2.delete).toHaveBeenCalledWith('assets/variants/a1.webp')
-    expect(mockRepo.deleteByIds).toHaveBeenCalledWith(db, ['a1'])
+    expect(mockRepo.deleteByIds).toHaveBeenCalledWith(db, ['a1'], 'global')
     expect(result).toEqual({ deletedIds: ['a1'] })
   })
 })

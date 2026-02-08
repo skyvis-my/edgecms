@@ -14,6 +14,10 @@ export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
 /** Insert type inferred from the webhook_deliveries table. */
 export type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
 
+function resolveTenantScope(tenantId?: string): string {
+  return tenantId ?? 'global'
+}
+
 /**
  * Data access layer for the webhooks and webhook_deliveries tables.
  *
@@ -23,14 +27,30 @@ export type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
  */
 export const webhooksRepository = {
   /** List all webhooks ordered by creation date (newest first). */
-  async findAll(db: Database): Promise<WebhookRow[]> {
-    return db.select().from(webhooks).orderBy(desc(webhooks.createdAt)).all()
+  async findAll(db: Database, tenantId?: string): Promise<WebhookRow[]> {
+    const tenantScope = resolveTenantScope(tenantId)
+    return db
+      .select()
+      .from(webhooks)
+      .where(eq(webhooks.tenantId, tenantScope))
+      .orderBy(desc(webhooks.createdAt))
+      .all()
   },
 
   /** Find a single webhook by its primary key. */
-  async findById(db: Database, id: string): Promise<WebhookRow | undefined> {
-    const rows = await db.select().from(webhooks).where(eq(webhooks.id, id)).limit(1)
-    return rows[0]
+  async findById(db: Database, id: string, tenantId?: string): Promise<WebhookRow | undefined> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .select()
+      .from(webhooks)
+      .where(eq(webhooks.id, id))
+      .limit(1)
+      .all()
+    const row = rows[0]
+    if (!row || row.tenantId !== tenantScope) {
+      return undefined
+    }
+    return row
   },
 
   /** Insert a new webhook row. */
@@ -44,14 +64,23 @@ export const webhooksRepository = {
   async update(
     db: Database,
     id: string,
-    data: Partial<Omit<WebhookInsert, 'id'>>
+    data: Partial<Omit<WebhookInsert, 'id'>>,
+    tenantId?: string
   ): Promise<WebhookRow | undefined> {
+    const existing = await this.findById(db, id, tenantId)
+    if (!existing) {
+      return undefined
+    }
     const rows = await db.update(webhooks).set(data).where(eq(webhooks.id, id)).returning()
     return rows[0]
   },
 
   /** Delete a webhook by ID. Returns true if a row was deleted. */
-  async deleteById(db: Database, id: string): Promise<boolean> {
+  async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
+    const existing = await this.findById(db, id, tenantId)
+    if (!existing) {
+      return false
+    }
     const rows = await db.delete(webhooks).where(eq(webhooks.id, id)).returning({ id: webhooks.id })
     return rows.length > 0
   },

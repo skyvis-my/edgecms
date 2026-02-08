@@ -39,9 +39,10 @@ export const assetsService = {
     tenantId?: string,
     workerEnv?: Env
   ) {
+    const tenantScope = tenantId ?? 'global'
     const now = new Date().toISOString()
     const assetId = crypto.randomUUID()
-    const originalKey = buildOriginalKey(tenantId, assetId, input.filename)
+    const originalKey = buildOriginalKey(tenantScope, assetId, input.filename)
 
     const originalBytes = Uint8Array.from(atob(input.contentBase64), (c) => c.charCodeAt(0))
     await r2.put(originalKey, originalBytes, {
@@ -50,6 +51,7 @@ export const assetsService = {
 
     const asset = await assetsRepository.createAsset(db, {
       id: assetId,
+      tenantId: tenantScope,
       filename: input.filename,
       mimeType: input.mimeType,
       size: originalBytes.byteLength,
@@ -59,7 +61,7 @@ export const assetsService = {
     })
 
     const variantRows = (input.variants ?? []).map((variant) => {
-      const objectKey = buildVariantKey(tenantId, assetId, variant.variant, variant.format)
+      const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
       const variantBytes = variant.contentBase64
         ? Uint8Array.from(atob(variant.contentBase64), (c) => c.charCodeAt(0))
         : originalBytes
@@ -87,15 +89,15 @@ export const assetsService = {
       variantRows.map(({ bytes: _bytes, ...row }) => row)
     )
 
-    const createdAsset = await assetsRepository.findById(db, asset.id)
+    const createdAsset = await assetsRepository.findById(db, asset.id, tenantScope)
 
     if (createdAsset && workerEnv) {
       try {
-        await indexAssetVector(workerEnv, createdAsset, tenantId)
+        await indexAssetVector(workerEnv, createdAsset, tenantScope)
       } catch (error) {
         console.warn('Failed to index asset vector', {
           assetId,
-          tenantId: tenantId ?? 'global',
+          tenantId: tenantScope,
           error: error instanceof Error ? error.message : String(error),
         })
       }
@@ -104,12 +106,12 @@ export const assetsService = {
     return createdAsset
   },
 
-  async list(db: Database) {
-    return assetsRepository.findAll(db)
+  async list(db: Database, tenantId?: string) {
+    return assetsRepository.findAll(db, tenantId)
   },
 
-  async getById(db: Database, id: string) {
-    return assetsRepository.findById(db, id)
+  async getById(db: Database, id: string, tenantId?: string) {
+    return assetsRepository.findById(db, id, tenantId)
   },
 
   async updateFilename(
@@ -119,6 +121,7 @@ export const assetsService = {
     tenantId?: string,
     workerEnv?: Env
   ) {
+    const tenantScope = tenantId ?? 'global'
     const normalized = filename
       .replace(/\\/g, '/')
       .split('/')
@@ -130,14 +133,14 @@ export const assetsService = {
       return null
     }
 
-    const updatedAsset = await assetsRepository.updateFilename(db, id, normalized)
+    const updatedAsset = await assetsRepository.updateFilename(db, id, normalized, tenantScope)
     if (updatedAsset && workerEnv) {
       try {
-        await indexAssetVector(workerEnv, updatedAsset, tenantId)
+        await indexAssetVector(workerEnv, updatedAsset, tenantScope)
       } catch (error) {
         console.warn('Failed to reindex asset vector after rename', {
           id,
-          tenantId: tenantId ?? 'global',
+          tenantId: tenantScope,
           error: error instanceof Error ? error.message : String(error),
         })
       }
@@ -147,12 +150,13 @@ export const assetsService = {
   },
 
   async deleteMany(db: Database, r2: R2Bucket, ids: string[], tenantId?: string, workerEnv?: Env) {
+    const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
     if (uniqueIds.length === 0) {
       return { deletedIds: [] as string[] }
     }
 
-    const existingAssets = await assetsRepository.findByIds(db, uniqueIds)
+    const existingAssets = await assetsRepository.findByIds(db, uniqueIds, tenantScope)
 
     const objectKeys = existingAssets.flatMap((asset) => [
       asset.originalKey,
@@ -162,15 +166,16 @@ export const assetsService = {
 
     const deletedIds = await assetsRepository.deleteByIds(
       db,
-      existingAssets.map((asset) => asset.id)
+      existingAssets.map((asset) => asset.id),
+      tenantScope
     )
 
     if (deletedIds.length > 0 && workerEnv) {
       try {
-        await removeAssetVectors(workerEnv, deletedIds, tenantId)
+        await removeAssetVectors(workerEnv, deletedIds, tenantScope)
       } catch (error) {
         console.warn('Failed to delete asset vectors', {
-          tenantId: tenantId ?? 'global',
+          tenantId: tenantScope,
           count: deletedIds.length,
           error: error instanceof Error ? error.message : String(error),
         })
@@ -186,6 +191,7 @@ export const assetsService = {
     tenantId?: string,
     workerEnv?: Env
   ): Promise<Array<AssetWithVariants & { semanticScore?: number }>> {
+    const tenantScope = tenantId ?? 'global'
     const query = input.query.trim()
     if (!query) {
       return []
@@ -197,10 +203,10 @@ export const assetsService = {
         ? await searchAssetVectorIds(
             workerEnv,
             { query, topK: Math.max(limit * 2, 20) },
-            tenantId
+            tenantScope
           ).catch((error) => {
             console.warn('Vector search failed, falling back to lexical search', {
-              tenantId: tenantId ?? 'global',
+              tenantId: tenantScope,
               error: error instanceof Error ? error.message : String(error),
             })
             return []
@@ -218,7 +224,7 @@ export const assetsService = {
     )
 
     const vectorAssets =
-      matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds) : []
+      matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds, tenantScope) : []
 
     const folderPrefix = input.folder ? `${input.folder}/` : undefined
     const vectorFiltered = vectorAssets.filter((asset) => {
@@ -243,6 +249,7 @@ export const assetsService = {
       limit: limit * 2,
       folder: input.folder,
       mimeTypePrefix: input.mimeTypePrefix,
+      tenantId: tenantScope,
     })
 
     const combined = [...vectorFiltered]
@@ -263,8 +270,16 @@ export const assetsService = {
     }))
   },
 
-  async getPublicVariant(db: Database, r2: R2Bucket, id: string, variant: string, format: string) {
-    const assetVariant = await assetsRepository.findVariant(db, id, variant, format)
+  async getPublicVariant(
+    db: Database,
+    r2: R2Bucket,
+    id: string,
+    variant: string,
+    format: string,
+    tenantId?: string
+  ) {
+    const tenantScope = tenantId ?? 'global'
+    const assetVariant = await assetsRepository.findVariant(db, id, variant, format, tenantScope)
     if (!assetVariant) {
       return null
     }
@@ -285,12 +300,12 @@ export const assetsService = {
     id: string,
     variant: string,
     accept: string | null,
-    _tenantId?: string
+    tenantId?: string
   ): Promise<
     | { success: true; data: { key: string; contentType: string } }
     | { success: false; error: { message: string } }
   > {
-    const asset = await assetsRepository.findById(db, id)
+    const asset = await assetsRepository.findById(db, id, tenantId)
     if (!asset) {
       return { success: false, error: { message: 'Asset not found' } }
     }

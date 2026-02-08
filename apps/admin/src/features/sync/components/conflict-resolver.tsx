@@ -103,7 +103,7 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
       const mergedEnvelope = {
         ...envelope,
         payload: {
-          ...(envelope.payload || {}),
+          ...envelope.payload,
           data: mergedData,
         },
       }

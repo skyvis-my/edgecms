@@ -122,7 +122,9 @@ describe('Scheduling Handlers', () => {
         mockDb,
         entryId,
         { status: 'scheduled', publishAt },
-        'user-123'
+        'user-123',
+        undefined,
+        undefined
       )
       expect(schedulerService.notifySchedule).toHaveBeenCalledWith(
         mockEnv,
@@ -275,7 +277,9 @@ describe('Scheduling Handlers', () => {
         mockDb,
         entryId,
         { unpublishAt },
-        'user-123'
+        'user-123',
+        undefined,
+        undefined
       )
       expect(schedulerService.notifySchedule).toHaveBeenCalledWith(
         mockEnv,
@@ -362,7 +366,9 @@ describe('Scheduling Handlers', () => {
         mockDb,
         entryId,
         { status: 'draft', publishAt: null, unpublishAt: null },
-        'user-123'
+        'user-123',
+        undefined,
+        undefined
       )
       expect(schedulerService.cancelSchedule).toHaveBeenCalledTimes(2)
     })
@@ -407,7 +413,9 @@ describe('Scheduling Handlers', () => {
         mockDb,
         entryId,
         { publishAt: null, unpublishAt: null },
-        'user-123'
+        'user-123',
+        undefined,
+        undefined
       )
     })
   })

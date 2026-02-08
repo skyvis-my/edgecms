@@ -12,7 +12,7 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
   // Fetch current entry to validate lifecycle transition
-  const entryResult = await entriesService.findById(ctx.db, entryId)
+  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
   }
@@ -29,7 +29,9 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
     ctx.db,
     entryId,
     { status: 'published' },
-    ctx.actor.userId
+    ctx.actor.userId,
+    undefined,
+    ctx.tenantScope
   )
 
   if (!result.success) {
@@ -60,7 +62,7 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
   // Fetch current entry to validate lifecycle transition
-  const entryResult = await entriesService.findById(ctx.db, entryId)
+  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
   }
@@ -73,7 +75,14 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
-  const result = await entriesService.update(ctx.db, entryId, { status: 'draft' }, ctx.actor.userId)
+  const result = await entriesService.update(
+    ctx.db,
+    entryId,
+    { status: 'draft' },
+    ctx.actor.userId,
+    undefined,
+    ctx.tenantScope
+  )
 
   if (!result.success) {
     return { success: false, error: result.error }

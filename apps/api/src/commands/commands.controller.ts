@@ -80,6 +80,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
       const ctx: CommandContext = {
         db,
         actor: envelope.actor,
+        tenantScope: tenantCtx?.tenant.id,
         kv,
         env: workerEnv,
         syncChannel,

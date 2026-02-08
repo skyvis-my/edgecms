@@ -278,6 +278,8 @@ export function FieldRenderer({
           placeholder={`Enter one ${name} value per line`}
           rows={6}
           disabled={disabled}
+          aria-invalid={!!error}
+          aria-describedby={error ? errorId : undefined}
         />
       )
     }
@@ -293,6 +295,8 @@ export function FieldRenderer({
               placeholder={`Enter ${name}`}
               rows={4}
               disabled={disabled}
+              aria-invalid={!!error}
+              aria-describedby={error ? errorId : undefined}
             />
           )
         }
@@ -304,6 +308,8 @@ export function FieldRenderer({
             onChange={(e) => handleLocaleChange(e.target.value)}
             placeholder={`Enter ${name}`}
             disabled={disabled}
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
 
@@ -316,6 +322,8 @@ export function FieldRenderer({
             placeholder={`Enter ${name} (rich text editor coming soon)`}
             rows={6}
             disabled={disabled}
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
 
@@ -328,6 +336,8 @@ export function FieldRenderer({
             onChange={(e) => handleLocaleChange(e.target.value ? Number(e.target.value) : null)}
             placeholder={`Enter ${name}`}
             disabled={disabled}
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
 
@@ -339,6 +349,8 @@ export function FieldRenderer({
               checked={(currentValue as boolean) || false}
               onCheckedChange={handleLocaleChange}
               disabled={disabled}
+              aria-invalid={!!error}
+              aria-describedby={error ? errorId : undefined}
             />
             <Label htmlFor={fieldId} className='font-normal cursor-pointer'>
               {currentValue ? 'Yes' : 'No'}
@@ -356,6 +368,8 @@ export function FieldRenderer({
               handleLocaleChange(e.target.value ? new Date(e.target.value).toISOString() : null)
             }
             disabled={disabled}
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
 
@@ -368,6 +382,8 @@ export function FieldRenderer({
               onChange={(e) => handleLocaleChange(e.target.value)}
               placeholder='Legacy media URL'
               disabled={disabled}
+              aria-invalid={!!error}
+              aria-describedby={error ? errorId : undefined}
             />
           )
         }
@@ -423,6 +439,8 @@ export function FieldRenderer({
             rows={6}
             disabled={disabled}
             className='font-mono text-sm'
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
 
@@ -434,6 +452,8 @@ export function FieldRenderer({
             onChange={(e) => handleLocaleChange(e.target.value)}
             placeholder={`Enter ${name}`}
             disabled={disabled}
+            aria-invalid={!!error}
+            aria-describedby={error ? errorId : undefined}
           />
         )
     }

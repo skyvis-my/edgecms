@@ -46,7 +46,7 @@ export const assetsController = new Elysia()
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const assets = await assetsService.list(db)
+      const assets = await assetsService.list(db, tenantCtx?.tenant.id)
       return { success: true as const, data: assets }
     },
     { auth: true }
@@ -57,7 +57,7 @@ export const assetsController = new Elysia()
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const asset = await assetsService.getById(db, ctx.params.id)
+      const asset = await assetsService.getById(db, ctx.params.id, tenantCtx?.tenant.id)
       if (!asset) {
         ctx.set.status = 404
         return { success: false as const, error: { code: 'NOT_FOUND', message: 'Asset not found' } }
@@ -152,7 +152,14 @@ export const assetsController = new Elysia()
     const variantAndFormat = ctx.params['variant.:format']
     const [variant = '', format = 'bin'] = variantAndFormat.split('.')
 
-    const result = await assetsService.getPublicVariant(db, r2, ctx.params.id, variant, format)
+    const result = await assetsService.getPublicVariant(
+      db,
+      r2,
+      ctx.params.id,
+      variant,
+      format,
+      tenantCtx?.tenant.id
+    )
 
     if (!result) {
       ctx.set.status = 404

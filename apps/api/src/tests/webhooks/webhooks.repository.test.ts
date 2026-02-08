@@ -9,6 +9,7 @@ describe('webhooksRepository', () => {
   it('covers webhook CRUD methods', async () => {
     const webhook = {
       id: 'w1',
+      tenantId: 'global',
       url: 'https://example.com',
       events: ['entry.created'],
       secret: 's1',
@@ -22,7 +23,7 @@ describe('webhooksRepository', () => {
     }
 
     const db = createDbMock({
-      selectResults: [[webhook], [webhook], [{ id: 'd1' }], [{ id: 'd1' }]],
+      selectResults: [[webhook], [webhook], [webhook], [webhook], [{ id: 'd1' }], [{ id: 'd1' }]],
       returningResults: [[webhook], [webhook], [{ id: 'w1' }], [{ id: 'd1' }], [{ id: 'd1' }]],
     })
 
@@ -91,34 +92,16 @@ function createDbMock(opts: { selectResults: unknown[][]; returningResults: unkn
     selectIndex++
 
     const chain = {
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockReturnThis(),
-      offset: vi.fn().mockResolvedValue(result),
+      where: vi.fn(),
+      orderBy: vi.fn(),
+      limit: vi.fn(),
+      offset: vi.fn(),
       all: vi.fn().mockResolvedValue(result),
     }
-    chain.limit = vi.fn().mockImplementation(() => ({
-      ...chain,
-      offset: vi.fn().mockReturnValue({
-        all: vi.fn().mockResolvedValue(result),
-      }),
-    }))
-    chain.where = vi.fn().mockImplementation(() => ({
-      ...chain,
-      limit: vi.fn().mockResolvedValue(result),
-      orderBy: vi.fn().mockReturnValue({
-        limit: vi.fn().mockReturnValue({
-          offset: vi.fn().mockReturnValue({
-            all: vi.fn().mockResolvedValue(result),
-          }),
-          all: vi.fn().mockResolvedValue(result),
-        }),
-      }),
-    }))
-    chain.orderBy = vi.fn().mockImplementation(() => ({
-      ...chain,
-      all: vi.fn().mockResolvedValue(result),
-    }))
+    chain.where.mockImplementation(() => chain)
+    chain.orderBy.mockImplementation(() => chain)
+    chain.limit.mockImplementation(() => chain)
+    chain.offset.mockImplementation(() => chain)
 
     return {
       from: vi.fn().mockReturnValue(chain),

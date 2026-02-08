@@ -170,7 +170,7 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
       } else {
         toast.error('Test delivery failed')
       }
-    } catch (_error) {
+    } catch {
       toast.error('Failed to test webhook')
     }
   }

@@ -117,7 +117,8 @@ describe('entry-handlers', () => {
         'e1',
         { slug: undefined, status: undefined, data: { title: 'Test' } },
         'user1',
-        2
+        2,
+        undefined
       )
     })
 
@@ -156,6 +157,35 @@ describe('entry-handlers', () => {
 
       const result = await handleDeleteEntry(ctx, { entryId: 'missing' })
       expect(result.success).toBe(false)
+    })
+  })
+
+  describe('tenant isolation', () => {
+    it('passes tenant scope to update and delete calls', async () => {
+      ctx.tenantScope = 'tenant-a'
+      mockService.update.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: "Entry 'e2' not found" },
+      })
+      mockService.deleteById.mockResolvedValue({
+        success: false,
+        error: { code: 'NOT_FOUND', message: "Entry 'e2' not found" },
+      })
+
+      const updateResult = await handleUpdateEntry(ctx, { entryId: 'e2', data: { title: 'X' } })
+      const deleteResult = await handleDeleteEntry(ctx, { entryId: 'e2' })
+
+      expect(updateResult.success).toBe(false)
+      expect(deleteResult.success).toBe(false)
+      expect(mockService.update).toHaveBeenCalledWith(
+        ctx.db,
+        'e2',
+        { slug: undefined, status: undefined, data: { title: 'X' } },
+        'user1',
+        undefined,
+        'tenant-a'
+      )
+      expect(mockService.deleteById).toHaveBeenCalledWith(ctx.db, 'e2', 'tenant-a')
     })
   })
 

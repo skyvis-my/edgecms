@@ -6,6 +6,23 @@ export type AssetRow = typeof assets.$inferSelect
 export type AssetVariantRow = typeof assetVariants.$inferSelect
 export type AssetWithVariants = AssetRow & { variants: AssetVariantRow[] }
 
+function resolveTenantScope(tenantId?: string): string {
+  return tenantId ?? 'global'
+}
+
+function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetVariantRow[]> {
+  const map = new Map<string, AssetVariantRow[]>()
+  for (const variant of variants) {
+    const current = map.get(variant.assetId)
+    if (current) {
+      current.push(variant)
+    } else {
+      map.set(variant.assetId, [variant])
+    }
+  }
+  return map
+}
+
 export const assetsRepository = {
   async createAsset(db: Database, data: typeof assets.$inferInsert): Promise<AssetRow> {
     const rows = await db.insert(assets).values(data).returning()
@@ -17,19 +34,40 @@ export const assetsRepository = {
     await db.insert(assetVariants).values(rows)
   },
 
-  async findAll(db: Database): Promise<AssetWithVariants[]> {
-    const assetRows = await db.select().from(assets).orderBy(desc(assets.createdAt)).all()
+  async findAll(db: Database, tenantId?: string): Promise<AssetWithVariants[]> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const assetRows = await db
+      .select()
+      .from(assets)
+      .where(eq(assets.tenantId, tenantScope))
+      .orderBy(desc(assets.createdAt))
+      .all()
     if (assetRows.length === 0) return []
 
-    const variants = await db.select().from(assetVariants).all()
+    const variants = await db
+      .select()
+      .from(assetVariants)
+      .where(
+        inArray(
+          assetVariants.assetId,
+          assetRows.map((asset) => asset.id)
+        )
+      )
+      .all()
+    const variantsByAssetId = groupVariantsByAssetId(variants)
     return assetRows.map((asset) => ({
       ...asset,
-      variants: variants.filter((v) => v.assetId === asset.id),
+      variants: variantsByAssetId.get(asset.id) ?? [],
     }))
   },
 
-  async findById(db: Database, id: string): Promise<AssetWithVariants | undefined> {
-    const rows = await db.select().from(assets).where(eq(assets.id, id)).limit(1)
+  async findById(db: Database, id: string, tenantId?: string): Promise<AssetWithVariants | undefined> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .select()
+      .from(assets)
+      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope)))
+      .limit(1)
     const asset = rows[0]
     if (!asset) return undefined
     const variants = await db
@@ -44,8 +82,19 @@ export const assetsRepository = {
     db: Database,
     assetId: string,
     variant: string,
-    format: string
+    format: string,
+    tenantId?: string
   ): Promise<AssetVariantRow | undefined> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const asset = await db
+      .select({ id: assets.id })
+      .from(assets)
+      .where(and(eq(assets.id, assetId), eq(assets.tenantId, tenantScope)))
+      .limit(1)
+      .all()
+    if (asset.length === 0) {
+      return undefined
+    }
     const rows = await db
       .select()
       .from(assetVariants)
@@ -58,30 +107,41 @@ export const assetsRepository = {
   async updateFilename(
     db: Database,
     id: string,
-    filename: string
+    filename: string,
+    tenantId?: string
   ): Promise<AssetWithVariants | undefined> {
     const now = new Date().toISOString()
-    await db.update(assets).set({ filename, updatedAt: now }).where(eq(assets.id, id))
-    return this.findById(db, id)
+    const tenantScope = resolveTenantScope(tenantId)
+    await db
+      .update(assets)
+      .set({ filename, updatedAt: now })
+      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope)))
+    return this.findById(db, id, tenantScope)
   },
 
-  async deleteByIds(db: Database, ids: string[]): Promise<string[]> {
+  async deleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
+    const tenantScope = resolveTenantScope(tenantId)
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(inArray(assets.id, ids))
+      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
-    await db.delete(assets).where(inArray(assets.id, existingIds))
+    await db.delete(assets).where(and(inArray(assets.id, existingIds), eq(assets.tenantId, tenantScope)))
     return existingIds
   },
 
-  async findByIds(db: Database, ids: string[]): Promise<AssetWithVariants[]> {
+  async findByIds(db: Database, ids: string[], tenantId?: string): Promise<AssetWithVariants[]> {
     if (ids.length === 0) return []
     const uniqueIds = [...new Set(ids)]
-    const assetRows = await db.select().from(assets).where(inArray(assets.id, uniqueIds)).all()
+    const tenantScope = resolveTenantScope(tenantId)
+    const assetRows = await db
+      .select()
+      .from(assets)
+      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope)))
+      .all()
     if (assetRows.length === 0) return []
 
     const variants = await db
@@ -95,15 +155,8 @@ export const assetsRepository = {
       )
       .all()
 
-    const byId = new Map(
-      assetRows.map((asset) => [
-        asset.id,
-        {
-          ...asset,
-          variants: variants.filter((variant) => variant.assetId === asset.id),
-        },
-      ])
-    )
+    const variantsByAssetId = groupVariantsByAssetId(variants)
+    const byId = new Map(assetRows.map((asset) => [asset.id, { ...asset, variants: variantsByAssetId.get(asset.id) ?? [] }]))
 
     return uniqueIds
       .map((id) => byId.get(id))
@@ -112,11 +165,13 @@ export const assetsRepository = {
 
   async searchByTerm(
     db: Database,
-    input: { term: string; limit: number; folder?: string; mimeTypePrefix?: string }
+    input: { term: string; limit: number; folder?: string; mimeTypePrefix?: string; tenantId?: string }
   ): Promise<AssetWithVariants[]> {
     const escapedTerm = input.term.replace(/[%_]/g, (char) => `\\${char}`)
     const likeTerm = `%${escapedTerm}%`
+    const tenantScope = resolveTenantScope(input.tenantId)
     const filters = [
+      eq(assets.tenantId, tenantScope),
       or(like(assets.filename, likeTerm), like(assets.mimeType, likeTerm)),
       input.folder
         ? like(assets.filename, `${input.folder.replace(/[%_]/g, (char) => `\\${char}`)}/%`)
@@ -139,7 +194,8 @@ export const assetsRepository = {
     if (rows.length === 0) return []
     return this.findByIds(
       db,
-      rows.map((row) => row.id)
+      rows.map((row) => row.id),
+      tenantScope
     )
   },
 }

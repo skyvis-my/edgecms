@@ -121,7 +121,7 @@ async function computeUpdateEntryDiff(
     data?: Record<string, unknown>
   }
 
-  const existing = await entriesRepository.findById(ctx.db, entryId)
+  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
   if (!existing) {
     // Entry not found - return empty diff (command will fail on execution)
     return []
@@ -181,7 +181,7 @@ async function computeDeleteEntryDiff(
 ): Promise<DiffEntry[]> {
   const { entryId } = payload as { entryId: string }
 
-  const existing = await entriesRepository.findById(ctx.db, entryId)
+  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
   if (!existing) {
     return []
   }
@@ -270,6 +270,7 @@ async function computeUpdateSingletonDiff(
   // Find existing singleton entry
   const listResult = await entriesRepository.findAll(ctx.db, {
     collectionId,
+    tenantId: ctx.tenantScope,
     page: 1,
     perPage: 1,
   })
@@ -351,7 +352,7 @@ async function computePublishNowDiff(
 ): Promise<DiffEntry[]> {
   const { entryId } = payload as { entryId: string }
 
-  const existing = await entriesRepository.findById(ctx.db, entryId)
+  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
   if (!existing) {
     return []
   }
@@ -377,7 +378,7 @@ async function computeUnpublishNowDiff(
 ): Promise<DiffEntry[]> {
   const { entryId } = payload as { entryId: string }
 
-  const existing = await entriesRepository.findById(ctx.db, entryId)
+  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
   if (!existing) {
     return []
   }

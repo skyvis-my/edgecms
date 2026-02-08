@@ -287,6 +287,7 @@ describe('initWebhookProducer', () => {
     const allResult = [
       {
         id: 'webhook-1',
+        tenantId: 'tenant-acme',
         url: 'https://example.com/webhook1',
         events: ['entry.updated'],
         secret: 'secret-1',
@@ -313,6 +314,149 @@ describe('initWebhookProducer', () => {
       expect.objectContaining({
         webhookId: 'webhook-1',
         tenantId: 'tenant-acme',
+      })
+    )
+  })
+
+  it('tenant event enqueues only matching tenant webhooks', async () => {
+    const allResult = [
+      {
+        id: 'webhook-tenant-acme',
+        tenantId: 'tenant-acme',
+        url: 'https://example.com/acme',
+        events: ['entry.updated'],
+        secret: 'secret-acme',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+      {
+        id: 'webhook-global',
+        tenantId: 'global',
+        url: 'https://example.com/global',
+        events: ['entry.updated'],
+        secret: 'secret-global',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.updated', {
+      after: { id: 'entry-1' },
+      metadata: { syncChannel: 'tenant-acme' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).toHaveBeenCalledTimes(1)
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'webhook-tenant-acme',
+        tenantId: 'tenant-acme',
+      })
+    )
+  })
+
+  it('global event enqueues only global webhooks', async () => {
+    const allResult = [
+      {
+        id: 'webhook-tenant-acme',
+        tenantId: 'tenant-acme',
+        url: 'https://example.com/acme',
+        events: ['entry.created'],
+        secret: 'secret-acme',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+      {
+        id: 'webhook-global',
+        tenantId: 'global',
+        url: 'https://example.com/global',
+        events: ['entry.created'],
+        secret: 'secret-global',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.created', {
+      after: { id: 'entry-1' },
+      metadata: { syncChannel: 'global' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).toHaveBeenCalledTimes(1)
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'webhook-global',
+        tenantId: 'global',
+      })
+    )
+  })
+
+  it('mixed subscriptions remain strictly isolated by tenant scope', async () => {
+    const allResult = [
+      {
+        id: 'webhook-tenant-acme',
+        tenantId: 'tenant-acme',
+        url: 'https://example.com/acme',
+        events: ['entry.updated'],
+        secret: 'secret-acme',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+      {
+        id: 'webhook-tenant-contoso',
+        tenantId: 'tenant-contoso',
+        url: 'https://example.com/contoso',
+        events: ['entry.updated'],
+        secret: 'secret-contoso',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+      {
+        id: 'webhook-global',
+        tenantId: 'global',
+        url: 'https://example.com/global',
+        events: ['entry.updated'],
+        secret: 'secret-global',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.updated', {
+      after: { id: 'entry-1' },
+      metadata: { syncChannel: 'tenant-contoso' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).toHaveBeenCalledTimes(1)
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'webhook-tenant-contoso',
+        tenantId: 'tenant-contoso',
       })
     )
   })

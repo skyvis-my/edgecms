@@ -5,10 +5,11 @@ import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
 import { assetsController } from '@/assets/assets.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { authorizeApiRequest } from '@/auth/authorization'
+import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
 import { consumeRateLimit, getRateLimitKey } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
+import type { ActorRole } from '@/auth/rbac'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
@@ -103,11 +104,12 @@ export const createApp = () =>
 
         const pathname = new URL(ctx.request.url).pathname
         const method = ctx.request.method
-        const actor = await resolveActorSessionDetails(ctx.request)
-        const { actorId, actorRole } = actor
         const tenantSlug = extractTenantSlug(pathname)
         const typedEnv = env as Env
-        const superAdminEmails = parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+        const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
+        const actor = await resolveActorSessionDetails(ctx.request)
+        const actorId = actor.actorId
+        const actorRole = actor.actorRole
 
         if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
           ctx.set.status = 403
@@ -117,28 +119,31 @@ export const createApp = () =>
           }
         }
 
-        const tenantRole =
-          actorId && tenantSlug
-            ? await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
-            : undefined
-        const authorization = authorizeApiRequest({
-          pathname,
-          method,
-          principal: {
-            actorId,
-            actorRole,
-            tenantRole,
-            isSuperAdmin:
-              hasSuperAdminRole(actor.actorSessionRoleRaw) ||
-              hasSuperAdminRole(actor.actorUserRoleRaw),
-            isSuperAdminByEmail: isSuperAdminEmail(actor.actorEmail, superAdminEmails),
-          },
-        })
-        if (!authorization.allowed) {
-          ctx.set.status = authorization.status
-          return {
-            success: false as const,
-            error: { code: authorization.code, message: authorization.message },
+        if (shouldCheckAuthorization) {
+          const superAdminEmails = parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+          const tenantRole =
+            actorId && tenantSlug
+              ? await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
+              : undefined
+          const authorization = authorizeApiRequest({
+            pathname,
+            method,
+            principal: {
+              actorId,
+              actorRole,
+              tenantRole,
+              isSuperAdmin:
+                hasSuperAdminRole(actor.actorSessionRoleRaw) ||
+                hasSuperAdminRole(actor.actorUserRoleRaw),
+              isSuperAdminByEmail: isSuperAdminEmail(actor.actorEmail, superAdminEmails),
+            },
+          })
+          if (!authorization.allowed) {
+            ctx.set.status = authorization.status
+            return {
+              success: false as const,
+              error: { code: authorization.code, message: authorization.message },
+            }
           }
         }
 

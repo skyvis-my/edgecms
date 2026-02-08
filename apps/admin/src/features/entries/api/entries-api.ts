@@ -23,6 +23,8 @@ export const entriesKeys = {
     [...entriesKeys.lists(), params] as const,
   details: () => [...entriesKeys.all, 'detail'] as const,
   detail: (id: string) => [...entriesKeys.details(), id] as const,
+  byIdentifier: (identifier: string, collectionId?: string) =>
+    [...entriesKeys.detail(identifier), 'by-identifier', collectionId] as const,
 }
 
 /**
@@ -120,7 +122,7 @@ export function useEntry(id: string) {
  */
 export function useEntryByIdentifier(identifier: string, collectionId?: string) {
   return useQuery({
-    queryKey: [...entriesKeys.detail(identifier), 'by-identifier', collectionId],
+    queryKey: entriesKeys.byIdentifier(identifier, collectionId),
     queryFn: async () => {
       try {
         return await edenGet<Entry>(`/admin/entries/${identifier}`)

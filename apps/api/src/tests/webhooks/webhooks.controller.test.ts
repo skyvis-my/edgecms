@@ -207,9 +207,11 @@ describe('webhooksController', () => {
     )
 
     expect(response.status).toBe(200)
-    expect(mockWebhooksService.getDeliveries).toHaveBeenCalledWith(expect.anything(), 'w1', {
-      limit: 10,
-      offset: 5,
-    })
+    expect(mockWebhooksService.getDeliveries).toHaveBeenCalledWith(
+      expect.anything(),
+      'w1',
+      undefined,
+      { limit: 10, offset: 5 }
+    )
   })
 })

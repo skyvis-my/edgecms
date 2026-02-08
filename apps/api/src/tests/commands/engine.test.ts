@@ -460,7 +460,7 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).toHaveBeenCalledWith('entry.created', {
         before: null,
         after: { id: 'e1', collectionId: 'c1' },
-        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global' },
       })
     })
 
@@ -481,7 +481,7 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).toHaveBeenCalledWith('entry.updated', {
         before: null,
         after: { id: 'e1', data: { title: 'Updated' } },
-        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global' },
       })
     })
 
@@ -502,7 +502,7 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).toHaveBeenCalledWith('entry.deleted', {
         before: null,
         after: { id: 'e1' },
-        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global' },
       })
     })
 
@@ -523,7 +523,7 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).toHaveBeenCalledWith('entry.published', {
         before: null,
         after: { id: 'e1', status: 'published' },
-        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global' },
       })
     })
 
@@ -544,7 +544,7 @@ describe('executeCommand', () => {
       expect(mockEventBusEmit).toHaveBeenCalledWith('relation.linked', {
         before: null,
         after: { sourceId: 'e1', targetId: 'e2' },
-        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' } },
+        metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global' },
       })
     })
 

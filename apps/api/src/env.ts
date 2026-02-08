@@ -19,4 +19,5 @@ export interface Env {
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
   SUPER_ADMIN_EMAILS?: string
+  SUPER_ADMIN_DEV_MODE?: string
 }

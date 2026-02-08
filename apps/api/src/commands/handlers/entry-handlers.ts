@@ -18,7 +18,8 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
   const result = await entriesService.create(
     ctx.db,
     { collectionId, slug, status, data },
-    ctx.actor.userId
+    ctx.actor.userId,
+    ctx.tenantScope
   )
 
   if (!result.success) {
@@ -58,7 +59,8 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     entryId,
     { slug, status, data },
     ctx.actor.userId,
-    optimisticVersion
+    optimisticVersion,
+    ctx.tenantScope
   )
 
   if (!result.success) {
@@ -93,7 +95,7 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
 export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  const result = await entriesService.deleteById(ctx.db, entryId)
+  const result = await entriesService.deleteById(ctx.db, entryId, ctx.tenantScope)
 
   if (!result.success) {
     return { success: false, error: result.error }
@@ -134,7 +136,14 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
   const errors: Array<{ entryId: string; error: { code: string; message: string } }> = []
 
   for (const entryId of entryIds) {
-    const result = await entriesService.update(ctx.db, entryId, updates, ctx.actor.userId)
+    const result = await entriesService.update(
+      ctx.db,
+      entryId,
+      updates,
+      ctx.actor.userId,
+      undefined,
+      ctx.tenantScope
+    )
     if (result.success) {
       results.push(result.data as unknown as Record<string, unknown>)
       auditEntries.push({
@@ -183,7 +192,11 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
   }
 
   // Find existing entry for this singleton collection
-  const listResult = await entriesService.findAll(ctx.db, { collectionId, page: 1, perPage: 1 })
+  const listResult = await entriesService.findAll(
+    ctx.db,
+    { collectionId, page: 1, perPage: 1 },
+    ctx.tenantScope
+  )
   if (!listResult.success) {
     return { success: false, error: listResult.error }
   }
@@ -192,7 +205,14 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
 
   if (existingEntry) {
     // Update existing singleton entry
-    const result = await entriesService.update(ctx.db, existingEntry.id, { data }, ctx.actor.userId)
+    const result = await entriesService.update(
+      ctx.db,
+      existingEntry.id,
+      { data },
+      ctx.actor.userId,
+      undefined,
+      ctx.tenantScope
+    )
     if (!result.success) {
       return { success: false, error: result.error }
     }
@@ -215,7 +235,8 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
   const result = await entriesService.create(
     ctx.db,
     { collectionId, data, status: 'draft' },
-    ctx.actor.userId
+    ctx.actor.userId,
+    ctx.tenantScope
   )
   if (!result.success) {
     return { success: false, error: result.error }

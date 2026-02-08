@@ -11,7 +11,7 @@ describe('assetsRepository', () => {
     const variant = { id: 'v1', assetId: 'a1', variant: 'md', format: 'webp' }
     const db = createChainableDb({
       returningResult: [asset],
-      selectResults: [[asset], [variant], [variant], [asset], [variant], [asset]],
+      selectResults: [[asset], [variant], [asset], [variant], [asset], [variant], [asset]],
     })
 
     const created = await assetsRepository.createAsset(db as unknown as Database, {

@@ -32,6 +32,8 @@ export interface TestDeliveryResult {
   success: boolean
 }
 
+const MAX_STORED_RESPONSE_BODY_BYTES = 10_240
+
 /**
  * Generate a cryptographically secure random hex string.
  * Used for webhook signing secrets.
@@ -54,6 +56,35 @@ function validateUrl(url: string): { valid: true } | { valid: false; error: stri
     if (parsed.protocol !== 'https:') {
       return { valid: false, error: 'Webhook URL must use HTTPS protocol' }
     }
+
+    const host = parsed.hostname.toLowerCase()
+    const normalizedHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
+    const isPrivateIpv4 =
+      /^10\./.test(normalizedHost) ||
+      /^127\./.test(normalizedHost) ||
+      /^169\.254\./.test(normalizedHost) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
+      /^192\.168\./.test(normalizedHost)
+    const isIpv6LocalOrPrivate =
+      normalizedHost === '::1' ||
+      normalizedHost.startsWith('fc') ||
+      normalizedHost.startsWith('fd') ||
+      normalizedHost.startsWith('fe80:')
+    const isIpv4MappedLoopbackOrPrivate =
+      normalizedHost.startsWith('::ffff:127.') ||
+      normalizedHost.startsWith('::ffff:10.') ||
+      normalizedHost.startsWith('::ffff:192.168.') ||
+      /^::ffff:172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
+      normalizedHost.startsWith('::ffff:169.254.')
+    const isLocalHost =
+      normalizedHost === 'localhost' ||
+      normalizedHost.endsWith('.local') ||
+      normalizedHost.endsWith('.internal')
+
+    if (isPrivateIpv4 || isIpv6LocalOrPrivate || isIpv4MappedLoopbackOrPrivate || isLocalHost) {
+      return { valid: false, error: 'Webhook URL must not target local or private network hosts' }
+    }
+
     return { valid: true }
   } catch {
     return { valid: false, error: 'Invalid URL format' }
@@ -103,14 +134,18 @@ function validateEvents(events: string[]): { valid: true } | { valid: false; err
  */
 export const webhooksService = {
   /** List all webhooks. */
-  async findAll(db: Database): Promise<ServiceResult<WebhookRow[]>> {
-    const data = await webhooksRepository.findAll(db)
+  async findAll(db: Database, tenantId?: string): Promise<ServiceResult<WebhookRow[]>> {
+    const data = tenantId
+      ? await webhooksRepository.findAll(db, tenantId)
+      : await webhooksRepository.findAll(db)
     return { success: true, data }
   },
 
   /** Get a webhook by ID. */
-  async findById(db: Database, id: string): Promise<ServiceResult<WebhookRow>> {
-    const webhook = await webhooksRepository.findById(db, id)
+  async findById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<WebhookRow>> {
+    const webhook = tenantId
+      ? await webhooksRepository.findById(db, id, tenantId)
+      : await webhooksRepository.findById(db, id)
     if (!webhook) {
       return {
         success: false,
@@ -121,7 +156,11 @@ export const webhooksService = {
   },
 
   /** Create a new webhook with auto-generated ID and secret. */
-  async create(db: Database, input: CreateWebhookInput): Promise<ServiceResult<WebhookRow>> {
+  async create(
+    db: Database,
+    input: CreateWebhookInput,
+    tenantId?: string
+  ): Promise<ServiceResult<WebhookRow>> {
     // Validate URL
     const urlValidation = validateUrl(input.url)
     if (!urlValidation.valid) {
@@ -147,6 +186,7 @@ export const webhooksService = {
 
     const row = await webhooksRepository.create(db, {
       id,
+      tenantId: tenantId ?? 'global',
       url: input.url,
       events: input.events,
       secret,
@@ -167,9 +207,12 @@ export const webhooksService = {
   async update(
     db: Database,
     id: string,
-    input: UpdateWebhookInput
+    input: UpdateWebhookInput,
+    tenantId?: string
   ): Promise<ServiceResult<WebhookRow>> {
-    const existing = await webhooksRepository.findById(db, id)
+    const existing = tenantId
+      ? await webhooksRepository.findById(db, id, tenantId)
+      : await webhooksRepository.findById(db, id)
     if (!existing) {
       return {
         success: false,
@@ -200,10 +243,20 @@ export const webhooksService = {
     }
 
     const now = new Date().toISOString()
-    const updated = await webhooksRepository.update(db, id, {
-      ...input,
-      updatedAt: now,
-    })
+    const updated = tenantId
+      ? await webhooksRepository.update(
+          db,
+          id,
+          {
+            ...input,
+            updatedAt: now,
+          },
+          tenantId
+        )
+      : await webhooksRepository.update(db, id, {
+          ...input,
+          updatedAt: now,
+        })
 
     if (!updated) {
       return {
@@ -217,8 +270,14 @@ export const webhooksService = {
   },
 
   /** Delete a webhook by ID. */
-  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
-    const deleted = await webhooksRepository.deleteById(db, id)
+  async deleteById(
+    db: Database,
+    id: string,
+    tenantId?: string
+  ): Promise<ServiceResult<{ id: string }>> {
+    const deleted = tenantId
+      ? await webhooksRepository.deleteById(db, id, tenantId)
+      : await webhooksRepository.deleteById(db, id)
     if (!deleted) {
       return {
         success: false,
@@ -230,8 +289,14 @@ export const webhooksService = {
   },
 
   /** Send a test delivery to the webhook URL. */
-  async testDelivery(db: Database, webhookId: string): Promise<ServiceResult<TestDeliveryResult>> {
-    const webhook = await webhooksRepository.findById(db, webhookId)
+  async testDelivery(
+    db: Database,
+    webhookId: string,
+    tenantId?: string
+  ): Promise<ServiceResult<TestDeliveryResult>> {
+    const webhook = tenantId
+      ? await webhooksRepository.findById(db, webhookId, tenantId)
+      : await webhooksRepository.findById(db, webhookId)
     if (!webhook) {
       return {
         success: false,
@@ -265,7 +330,7 @@ export const webhooksService = {
         signal: AbortSignal.timeout(webhook.retryTimeout * 1000),
       })
 
-      const body = await response.text()
+      const body = (await response.text()).slice(0, MAX_STORED_RESPONSE_BODY_BYTES)
 
       // Record test delivery
       const now = new Date().toISOString()
@@ -293,7 +358,10 @@ export const webhooksService = {
         },
       }
     } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+      const errorMessage = (error instanceof Error ? error.message : 'Unknown error').slice(
+        0,
+        MAX_STORED_RESPONSE_BODY_BYTES
+      )
 
       // Record failed test delivery
       const now = new Date().toISOString()
@@ -326,9 +394,12 @@ export const webhooksService = {
   async getDeliveries(
     db: Database,
     webhookId: string,
+    tenantId?: string,
     options?: { limit?: number; offset?: number }
   ): Promise<ServiceResult<{ deliveries: unknown[]; total: number }>> {
-    const webhook = await webhooksRepository.findById(db, webhookId)
+    const webhook = tenantId
+      ? await webhooksRepository.findById(db, webhookId, tenantId)
+      : await webhooksRepository.findById(db, webhookId)
     if (!webhook) {
       return {
         success: false,

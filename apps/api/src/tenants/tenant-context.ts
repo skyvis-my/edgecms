@@ -77,7 +77,7 @@ export function resolveTenantBindings(
   workerEnv: { DB: D1Database; CACHE: KVNamespace; MEDIA: R2Bucket }
 ): ResolvedBindings {
   // Infrastructure is shared across all tenants.
-  // Tenant isolation is enforced at the data/application layer via tenantId.
+  // Tenant isolation must be enforced by tenant-scoped repository queries.
 
   return {
     db: createDb(workerEnv.DB),

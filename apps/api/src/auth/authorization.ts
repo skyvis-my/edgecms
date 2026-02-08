@@ -92,6 +92,10 @@ function resolveRequirement(
   return undefined
 }
 
+export function requiresAuthorizationCheck(pathname: string, method: string): boolean {
+  return resolveRequirement(pathname, method) !== undefined
+}
+
 function createAuthorizationAbility(principal: AuthorizationPrincipal) {
   const { can, build } = new AbilityBuilder(createMongoAbility)
 

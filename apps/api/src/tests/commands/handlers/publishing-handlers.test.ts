@@ -58,7 +58,9 @@ describe('publishing-handlers', () => {
         ctx.db,
         'e1',
         { status: 'published' },
-        'user1'
+        'user1',
+        undefined,
+        undefined
       )
     })
 
@@ -108,7 +110,14 @@ describe('publishing-handlers', () => {
       const result = await handleUnpublishNow(ctx, { entryId: 'e1' })
 
       expect(result.success).toBe(true)
-      expect(mockService.update).toHaveBeenCalledWith(ctx.db, 'e1', { status: 'draft' }, 'user1')
+      expect(mockService.update).toHaveBeenCalledWith(
+        ctx.db,
+        'e1',
+        { status: 'draft' },
+        'user1',
+        undefined,
+        undefined
+      )
     })
 
     it('produces audit entry with unpublish action', async () => {
@@ -138,5 +147,19 @@ describe('publishing-handlers', () => {
       const result = await handleUnpublishNow(ctx, { entryId: 'missing' })
       expect(result.success).toBe(false)
     })
+  })
+
+  it('cannot publish an entry from another tenant scope', async () => {
+    ctx.tenantScope = 'tenant-a'
+    mockService.findById.mockResolvedValue({
+      success: false,
+      error: { code: 'NOT_FOUND', message: "Entry 'tenant-b-entry' not found" },
+    })
+
+    const result = await handlePublishNow(ctx, { entryId: 'tenant-b-entry' })
+
+    expect(result.success).toBe(false)
+    expect(mockService.findById).toHaveBeenCalledWith(ctx.db, 'tenant-b-entry', 'tenant-a')
+    expect(mockService.update).not.toHaveBeenCalled()
   })
 })

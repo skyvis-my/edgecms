@@ -18,6 +18,7 @@ const mockEnv = {
   CACHE: {} as KVNamespace,
   MEDIA: {} as R2Bucket,
   SUPER_ADMIN_EMAILS: undefined as string | undefined,
+  SUPER_ADMIN_DEV_MODE: 'true' as string | undefined,
 }
 
 let mockUser = { id: 'u1', email: 'admin@example.com' }
@@ -57,6 +58,7 @@ describe('tenantsController (repo-backed)', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     mockEnv.SUPER_ADMIN_EMAILS = undefined
+    mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
     mockUser = { id: 'u1', email: 'admin@example.com' }
     mockService.findAll.mockResolvedValue(ok([]))
   })
@@ -292,8 +294,18 @@ describe('tenantsController (repo-backed)', () => {
       mockService.findAll.mockResolvedValue(ok([]))
     })
 
-    it('allows access when SUPER_ADMIN_EMAILS is not set (dev mode)', async () => {
+    it('rejects access when SUPER_ADMIN_EMAILS is not set and dev mode is disabled', async () => {
       mockEnv.SUPER_ADMIN_EMAILS = undefined
+      mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+      mockUser = { id: 'u1', email: 'anyone@example.com' }
+
+      const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
+      expect(response.status).toBe(403)
+    })
+
+    it('allows access when SUPER_ADMIN_DEV_MODE is explicitly enabled', async () => {
+      mockEnv.SUPER_ADMIN_EMAILS = undefined
+      mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
       mockUser = { id: 'u1', email: 'anyone@example.com' }
 
       const response = await app.handle(new Request('http://localhost/api/admin/tenants'))

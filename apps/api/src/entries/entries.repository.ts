@@ -1,6 +1,6 @@
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
-import { entries, entryVersions } from '@/database/schema'
+import { collections, entries, entryVersions } from '@/database/schema'
 
 /** Row type inferred from the entries table. */
 export type EntryRow = typeof entries.$inferSelect
@@ -18,6 +18,7 @@ export type EntryVersionInsert = typeof entryVersions.$inferInsert
 export interface EntryFilters {
   collectionId?: string
   collectionSlug?: string
+  tenantId?: string
   status?: string
   page?: number
   perPage?: number
@@ -44,7 +45,7 @@ export const entriesRepository = {
     db: Database,
     filters: EntryFilters = {}
   ): Promise<{ rows: EntryRow[]; total: number }> {
-    const { collectionId, status, page = 1, perPage = 20 } = filters
+    const { collectionId, status, tenantId, page = 1, perPage = 20 } = filters
     const conditions = []
 
     if (collectionId) {
@@ -53,22 +54,42 @@ export const entriesRepository = {
     if (status) {
       conditions.push(eq(entries.status, status))
     }
+    if (tenantId) {
+      conditions.push(eq(collections.tenantId, tenantId))
+    }
 
     const where = conditions.length > 0 ? and(...conditions) : undefined
     const offset = (page - 1) * perPage
 
     // Get total count
-    const countResult = await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
+    const countResult = tenantId
+      ? await db
+          .select({ count: sql<number>`count(*)` })
+          .from(entries)
+          .innerJoin(collections, eq(collections.id, entries.collectionId))
+          .where(where)
+      : await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
     const total = countResult[0]?.count ?? 0
 
     // Get paginated rows
-    const rows = await db
-      .select()
-      .from(entries)
-      .where(where)
-      .orderBy(desc(entries.createdAt))
-      .limit(perPage)
-      .offset(offset)
+    const rows = tenantId
+      ? (
+          await db
+            .select({ entry: entries })
+            .from(entries)
+            .innerJoin(collections, eq(collections.id, entries.collectionId))
+            .where(where)
+            .orderBy(desc(entries.createdAt))
+            .limit(perPage)
+            .offset(offset)
+        ).map((row) => row.entry)
+      : await db
+          .select()
+          .from(entries)
+          .where(where)
+          .orderBy(desc(entries.createdAt))
+          .limit(perPage)
+          .offset(offset)
 
     return { rows, total }
   },
@@ -102,23 +123,48 @@ export const entriesRepository = {
   },
 
   /** Find a single entry by its primary key. */
-  async findById(db: Database, id: string): Promise<EntryRow | undefined> {
-    const rows = await db.select().from(entries).where(eq(entries.id, id)).limit(1)
-    return rows[0]
+  async findById(db: Database, id: string, tenantId?: string): Promise<EntryRow | undefined> {
+    if (!tenantId) {
+      const rows = await db.select().from(entries).where(eq(entries.id, id)).limit(1)
+      return rows[0]
+    }
+    const rows = await db
+      .select({ entry: entries })
+      .from(entries)
+      .innerJoin(collections, eq(collections.id, entries.collectionId))
+      .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
+      .limit(1)
+    return rows[0]?.entry
   },
 
   /** Find an entry by collection ID and slug. */
   async findByCollectionAndSlug(
     db: Database,
     collectionId: string,
-    slug: string
+    slug: string,
+    tenantId?: string
   ): Promise<EntryRow | undefined> {
+    if (!tenantId) {
+      const rows = await db
+        .select()
+        .from(entries)
+        .where(and(eq(entries.collectionId, collectionId), eq(entries.slug, slug)))
+        .limit(1)
+      return rows[0]
+    }
     const rows = await db
-      .select()
+      .select({ entry: entries })
       .from(entries)
-      .where(and(eq(entries.collectionId, collectionId), eq(entries.slug, slug)))
+      .innerJoin(collections, eq(collections.id, entries.collectionId))
+      .where(
+        and(
+          eq(entries.collectionId, collectionId),
+          eq(entries.slug, slug),
+          eq(collections.tenantId, tenantId)
+        )
+      )
       .limit(1)
-    return rows[0]
+    return rows[0]?.entry
   },
 
   /** Find multiple entries by ID using a single query. */

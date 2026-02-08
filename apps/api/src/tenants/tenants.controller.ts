@@ -28,16 +28,27 @@ async function resolveTenantId(db: ReturnType<typeof createDb>, slug: string): P
  *
  * Checks if the authenticated user's email is in the SUPER_ADMIN_EMAILS
  * environment variable (comma-separated list). If the variable is not set,
- * all authenticated users are allowed (dev mode).
+ * access is denied unless explicitly enabled by SUPER_ADMIN_DEV_MODE=true.
  */
 const superAdminGuard = () => ({
   beforeHandle({ user, set }: { user: { email: string }; set: { status?: number | string } }) {
     const workerEnv = env as unknown as Env
     const superAdminEmails = parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
+    const allowDevMode = workerEnv.SUPER_ADMIN_DEV_MODE === 'true'
 
-    // If no super-admin list configured, allow all authenticated users (dev mode)
+    // Fail closed unless dev mode is explicitly enabled.
     if (superAdminEmails.length === 0) {
-      return
+      if (allowDevMode) {
+        return
+      }
+      set.status = 403
+      return {
+        success: false as const,
+        error: {
+          code: 'FORBIDDEN',
+          message: 'Super-admin access is not configured. Set SUPER_ADMIN_EMAILS.',
+        },
+      }
     }
 
     if (!isSuperAdminEmail(user.email, superAdminEmails)) {

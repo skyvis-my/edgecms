@@ -57,6 +57,7 @@ describe('handleQueue', () => {
       webhookHeaders: { 'X-Custom': 'value' },
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -106,6 +107,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -166,6 +168,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -209,6 +212,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -250,6 +254,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -286,6 +291,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 1, // 1 second timeout
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -322,6 +328,7 @@ describe('handleQueue', () => {
       webhookSecret: 'secret-1',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const message2: WebhookQueueMessage = {
@@ -336,6 +343,7 @@ describe('handleQueue', () => {
       webhookSecret: 'secret-2',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage1 = {
@@ -388,6 +396,7 @@ describe('handleQueue', () => {
       },
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -436,6 +445,7 @@ describe('handleQueue', () => {
       webhookSecret: 'test-secret',
       maxRetries: 5,
       timeout: 30,
+      tenantId: 'global',
     }
 
     const mockMessage = {
@@ -461,6 +471,95 @@ describe('handleQueue', () => {
 
     consoleErrorSpy.mockRestore()
   })
+
+  it('drops tenant mismatch and logs warning', async () => {
+    mockOrm = createMockDrizzleDb({
+      webhookRows: [{ id: 'webhook-1', tenantId: 'global' }],
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-tenant-1',
+        event: 'entry.updated',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'tenant-acme' } },
+      },
+      webhookUrl: 'https://example.com/webhook',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'tenant-acme',
+    }
+
+    const mockMessage = {
+      id: 'msg-tenant-mismatch',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      'webhook_delivery_scope_mismatch_dropped',
+      expect.objectContaining({
+        webhookId: 'webhook-1',
+        eventId: 'event-tenant-1',
+        resolvedEventScope: 'tenant-acme',
+      })
+    )
+
+    consoleWarnSpy.mockRestore()
+  })
+
+  it('delivers when webhook tenant scope still matches event scope', async () => {
+    mockOrm = createMockDrizzleDb({
+      webhookRows: [{ id: 'webhook-1', tenantId: 'tenant-acme' }],
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-tenant-2',
+        event: 'entry.updated',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'tenant-acme' } },
+      },
+      webhookUrl: 'https://example.com/webhook',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'tenant-acme',
+    }
+
+    const mockMessage = {
+      id: 'msg-tenant-match',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+  })
 })
 
 // ============================================================================
@@ -471,8 +570,17 @@ describe('handleQueue', () => {
  * Creates a mock Drizzle-like DB with support for insert operations.
  * Supports the pattern: db.insert(table).values(data) -> Promise<void>
  */
-function createMockDrizzleDb() {
+function createMockDrizzleDb(opts?: { webhookRows?: Array<{ id: string; tenantId: string }> }) {
+  const webhookRows = opts?.webhookRows ?? [{ id: 'webhook-1', tenantId: 'global' }]
+  const selectChain = {
+    from: vi.fn().mockReturnThis(),
+    where: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockReturnThis(),
+    all: vi.fn().mockResolvedValue(webhookRows),
+  }
+
   return {
+    select: vi.fn().mockReturnValue(selectChain),
     insert: vi.fn().mockImplementation(() => ({
       values: vi.fn().mockResolvedValue(undefined),
     })),

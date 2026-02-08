@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { __resetRateLimitState } from '@/auth/rate-limit.middleware'
 
 const mockCreateAuth = vi.fn()
 const mockFindTenantByIdOrSlug = vi.fn()
@@ -15,21 +16,21 @@ const mockWorkerEnv = {
   BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters',
 }
 
-vi.mock('cloudflare:workers', () => ({
+mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
 
-vi.mock('@/auth/auth', () => ({
+mock.module('@/auth/auth', () => ({
   createAuth: mockCreateAuth,
 }))
 
-vi.mock('@/tenants/tenants.service', () => ({
+mock.module('@/tenants/tenants.service', () => ({
   tenantsService: {
     findByIdOrSlug: mockFindTenantByIdOrSlug,
   },
 }))
 
-vi.mock('@/users/users.repository', () => ({
+mock.module('@/users/users.repository', () => ({
   usersRepository: {
     countAll: mockCountAllUsers,
     findRoleById: vi.fn(async () => undefined),
@@ -57,6 +58,25 @@ function buildMockAuth(sessionResult: unknown) {
     return new Response('Not Found', { status: 404 })
   })
   const getSession = vi.fn(async () => sessionResult)
+
+  mockCreateAuth.mockImplementation(() => ({
+    handler,
+    api: {
+      getSession,
+    },
+  }))
+
+  return { handler, getSession }
+}
+
+function buildHeaderAwareMockAuth(
+  resolver: (requestHeaders: Headers) => unknown | Promise<unknown>
+) {
+  const handler = vi.fn((request: Request) => {
+    void request
+    return new Response('Not Found', { status: 404 })
+  })
+  const getSession = vi.fn(async ({ headers }: { headers: Headers }) => resolver(headers))
 
   mockCreateAuth.mockImplementation(() => ({
     handler,
@@ -96,12 +116,18 @@ function mockTenantRole(tenantRole: string | null) {
 describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    __resetRateLimitState()
+    appCache = null
     buildMockAuth(null)
     mockUserCount(0)
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'not found' },
     })
+  })
+
+  afterAll(() => {
+    mock.restore()
   })
 
   it('imports main app without route registration errors', async () => {
@@ -366,5 +392,42 @@ describe('Main API app (Elysia integration)', () => {
     expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.acme.com')
     expect(response.headers.get('access-control-max-age')).toBe('86400')
     expect(response.headers.get('cache-control')).toContain('max-age=86400')
+  })
+
+  it('uses per-user rate-limit buckets for authenticated reads', async () => {
+    const app = await importApp()
+    buildHeaderAwareMockAuth((headers) => {
+      const actorId = headers.get('x-test-user') ?? 'user-default'
+      return {
+        user: { id: actorId, name: 'Rate User', email: `${actorId}@example.com` },
+        session: { id: `session-${actorId}` },
+      }
+    })
+
+    for (let i = 0; i < 120; i++) {
+      const userA = await app.handle(
+        new Request('http://localhost/api/me', { headers: { 'x-test-user': 'user-a' } })
+      )
+      expect(userA.status).toBe(200)
+    }
+
+    // Must still pass for user-b if bucket key includes actor identity.
+    const userB = await app.handle(
+      new Request('http://localhost/api/me', { headers: { 'x-test-user': 'user-b' } })
+    )
+    expect(userB.status).toBe(200)
+  })
+
+  it('uses shared anonymous rate-limit bucket when no actor exists', async () => {
+    const app = await importApp()
+    buildMockAuth(null)
+
+    let lastStatus = 200
+    for (let i = 0; i < 121; i++) {
+      const response = await app.handle(new Request('http://localhost/api/health'))
+      lastStatus = response.status
+    }
+
+    expect(lastStatus).toBe(429)
   })
 })

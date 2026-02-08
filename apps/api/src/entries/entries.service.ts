@@ -344,11 +344,12 @@ export const entriesService = {
   /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,
-    filters: EntryFilters = {}
+    filters: EntryFilters = {},
+    tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
     let effectiveCollectionId = filters.collectionId
     if (!effectiveCollectionId && filters.collectionSlug) {
-      const collectionBySlug = await collectionsRepository.findBySlug(db, filters.collectionSlug)
+      const collectionBySlug = await collectionsRepository.findBySlug(db, filters.collectionSlug, tenantId)
       if (!collectionBySlug) {
         return {
           success: false,
@@ -360,7 +361,7 @@ export const entriesService = {
 
     // If collectionId is specified, validate it exists
     if (effectiveCollectionId) {
-      const collection = await collectionsRepository.findById(db, effectiveCollectionId)
+      const collection = await collectionsRepository.findById(db, effectiveCollectionId, tenantId)
       if (!collection) {
         return {
           success: false,
@@ -387,6 +388,7 @@ export const entriesService = {
     const perPage = filters.perPage ?? 20
     const { rows, total } = await entriesRepository.findAll(db, {
       collectionId: effectiveCollectionId,
+      tenantId,
       status: filters.status,
       page,
       perPage,
@@ -399,8 +401,8 @@ export const entriesService = {
   },
 
   /** Get an entry by ID. */
-  async findById(db: Database, id: string): Promise<ServiceResult<EntryRow>> {
-    const entry = await entriesRepository.findById(db, id)
+  async findById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<EntryRow>> {
+    const entry = await entriesRepository.findById(db, id, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -417,9 +419,10 @@ export const entriesService = {
   async findByIdWithLocale(
     db: Database,
     id: string,
-    locale?: string
+    locale?: string,
+    tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
-    const entry = await entriesRepository.findById(db, id)
+    const entry = await entriesRepository.findById(db, id, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -433,7 +436,7 @@ export const entriesService = {
     }
 
     // Fetch collection to get field definitions and default locale
-    const collection = await collectionsRepository.findById(db, entry.collectionId)
+    const collection = await collectionsRepository.findById(db, entry.collectionId, tenantId)
     if (!collection) {
       return {
         success: false,
@@ -461,9 +464,10 @@ export const entriesService = {
   async findByIdWithLocaleAndPopulate(
     db: Database,
     id: string,
-    options: { locale?: string; populate?: string; depth?: string } = {}
+    options: { locale?: string; populate?: string; depth?: string } = {},
+    tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
-    const baseResult = await entriesService.findByIdWithLocale(db, id, options.locale)
+    const baseResult = await entriesService.findByIdWithLocale(db, id, options.locale, tenantId)
     if (!baseResult.success) {
       return baseResult
     }
@@ -481,13 +485,14 @@ export const entriesService = {
    */
   async findAllWithLocale(
     db: Database,
-    filters: EntryFilters & { locale?: string } = {}
+    filters: EntryFilters & { locale?: string } = {},
+    tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
     // Extract locale from filters
     const { locale, ...entryFilters } = filters
 
     // Get entries using existing findAll logic
-    const result = await entriesService.findAll(db, entryFilters)
+    const result = await entriesService.findAll(db, entryFilters, tenantId)
     if (!result.success) {
       return result
     }
@@ -509,7 +514,7 @@ export const entriesService = {
         // Get or fetch collection
         let collection = collectionCache.get(entry.collectionId)
         if (!collection) {
-          collection = await collectionsRepository.findById(db, entry.collectionId)
+          collection = await collectionsRepository.findById(db, entry.collectionId, tenantId)
           if (collection) {
             collectionCache.set(entry.collectionId, collection)
           }
@@ -548,10 +553,11 @@ export const entriesService = {
 
   async findAllWithLocaleAndPopulate(
     db: Database,
-    filters: EntryFilters & { locale?: string; populate?: string; depth?: string } = {}
+    filters: EntryFilters & { locale?: string; populate?: string; depth?: string } = {},
+    tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
     const { populate, depth, ...localeFilters } = filters
-    const baseResult = await entriesService.findAllWithLocale(db, localeFilters)
+    const baseResult = await entriesService.findAllWithLocale(db, localeFilters, tenantId)
     if (!baseResult.success) {
       return baseResult
     }
@@ -575,10 +581,11 @@ export const entriesService = {
   async create(
     db: Database,
     input: CreateEntryInput,
-    _userId?: string
+    _userId?: string,
+    tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
     // Validate collection exists
-    const collection = await collectionsRepository.findById(db, input.collectionId)
+    const collection = await collectionsRepository.findById(db, input.collectionId, tenantId)
     if (!collection) {
       return {
         success: false,
@@ -634,7 +641,9 @@ export const entriesService = {
     // Check for slug conflicts within the collection and append a number if needed
     let finalSlug = slug
     let suffix = 1
-    while (await entriesRepository.findByCollectionAndSlug(db, input.collectionId, finalSlug)) {
+    while (
+      await entriesRepository.findByCollectionAndSlug(db, input.collectionId, finalSlug, tenantId)
+    ) {
       finalSlug = `${slug}-${suffix}`
       suffix++
     }
@@ -662,9 +671,10 @@ export const entriesService = {
     id: string,
     input: UpdateEntryInput,
     userId?: string,
-    optimisticVersion?: number
+    optimisticVersion?: number,
+    tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
-    const existing = await entriesRepository.findById(db, id)
+    const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
       return {
         success: false,
@@ -673,7 +683,7 @@ export const entriesService = {
     }
 
     // Fetch collection to validate localized fields
-    const collection = await collectionsRepository.findById(db, existing.collectionId)
+    const collection = await collectionsRepository.findById(db, existing.collectionId, tenantId)
     if (!collection) {
       return {
         success: false,
@@ -721,7 +731,8 @@ export const entriesService = {
       const conflict = await entriesRepository.findByCollectionAndSlug(
         db,
         existing.collectionId,
-        slugified
+        slugified,
+        tenantId
       )
       if (conflict && conflict.id !== id) {
         return {
@@ -782,7 +793,14 @@ export const entriesService = {
   },
 
   /** Delete an entry by ID. */
-  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+  async deleteById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<{ id: string }>> {
+    const existing = await entriesRepository.findById(db, id, tenantId)
+    if (!existing) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
+      }
+    }
     const deleted = await entriesRepository.deleteById(db, id)
     if (!deleted) {
       return {

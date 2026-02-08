@@ -1,22 +1,101 @@
-# AGENTS
+# EdgeCMS Project Context
 
-## Key Learnings
+## Project Overview
 
-- Prefer central accessibility fixes first (for example `/components/ui/form.tsx`) so `aria-invalid`, `aria-describedby`, and live error announcements scale across forms instead of patching each screen repeatedly.
-- For destructive actions, enforce one confirmation pattern across all trigger paths (keyboard shortcuts, bulk buttons, and context menus) to avoid accidental data loss.
-- When adding route-change focus management, avoid hard dependency on router hooks in shared layout components so isolated tests and non-router renders continue to work.
-- Replace hardcoded status colors with semantic tokens (`--destructive`, `--success`, `--warning`, `--info`) to keep light/dark themes consistent.
-- For table UX, always separate loading vs empty states; do not render “No results” while data is still fetching.
-- Use `focus-visible` for close/utility controls to avoid showing keyboard focus rings on mouse click.
-- Add indexes for all hot-path foreign key lookups and tenant-scoped sync queries (e.g. `userId`, `tenantScope`, and composite cursor indexes) before optimizing application code.
-- Avoid duplicate repository lookups in the same request path; fetch once, cache in local variables, and reuse for TTL/tag calculations.
-- Webhook/event dispatch must not block command responses; emit asynchronously and isolate listener errors so request latency is not coupled to downstream I/O.
-- Prefer batched reads/writes (`IN (...)`, bulk inserts) and bounded concurrency for storage/network operations to avoid N+1 and unbounded `Promise.all` spikes.
-- For React Query, set explicit `staleTime` per domain volatility (reference data minutes, entry lists seconds) and avoid redundant narrow invalidations when broader keys already cover them.
-- For large tables, enable row windowing/virtualization behind an explicit threshold rather than rendering all rows in the DOM.
-- Debounce high-frequency filter inputs and cache synchronous storage lookups (like tenant slug reads) to reduce per-keystroke and per-request overhead.
-- For Bun test stability in this workspace, prefer isolated suite execution for admin tests when mixed-suite runs intermittently fail with false module export errors (for example `edenPostForTenant`); treat combined-run failures as suspect until isolated reruns confirm.
-- Apply shared layout abstractions incrementally and verify feature-level tests after each group of pages; if a shared abstraction causes broad regressions, scope it to proven-safe routes first instead of forcing a global migration.
-- Keep controller orchestration thin by moving parsing/branching/population workflows into service methods (for example AI command execution and entry relation population), then update controller tests to assert service contract rather than internal orchestration calls.
-- Standardize query key naming to plural forms (`tenantsKeys`, `versionsKeys`) but keep temporary aliases for backward compatibility during migrations.
-- Document intentional architecture deviations in-repo (for example ArkType + TypeBox coexistence and command-engine naming) so future refactors do not reopen resolved design decisions.
+**EdgeCMS** is a full-stack Content Management System designed to run on the Edge. It utilizes a monorepo structure to house both the React-based administrative dashboard and the ElysiaJS-powered backend API, deployed on Cloudflare Workers.
+
+*   **Type:** Full-stack Monorepo (Bun Workspaces)
+*   **Primary Language:** TypeScript
+*   **Package Manager:** Bun
+
+## Architecture & Tech Stack
+
+The project is split into two primary workspaces:
+
+### 1. Admin Dashboard (`apps/admin`)
+*   **Framework:** React 19 + Vite
+*   **UI Library:** shadcn/ui + Tailwind CSS v4
+*   **Routing:** TanStack Router
+*   **State/Data:** TanStack Query, Zustand
+*   **Charts:** Recharts
+*   **API Client:** `@elysiajs/eden` (Type-safe client for Elysia)
+
+### 2. API (`apps/api`)
+*   **Runtime:** Cloudflare Workers
+*   **Framework:** ElysiaJS
+*   **Database:** Drizzle ORM + Cloudflare D1 (SQLite)
+*   **Storage:** Cloudflare R2 (Media), KV (Cache)
+*   **Search:** Cloudflare Vectorize (Semantic Search)
+*   **Background Jobs:** Cloudflare Queues (Webhooks), Durable Objects (Scheduling)
+*   **Deployment:** The API worker serves the Admin SPA static assets in addition to API routes (`/api/*`).
+
+## Building and Running
+
+The project uses `bun` for all lifecycle scripts.
+
+### Core Commands
+
+| Action | Command | Description |
+| :--- | :--- | :--- |
+| **Install** | `bun install` | Install dependencies for all workspaces |
+| **Dev (All)** | `bun run dev` | Start both Admin (Vite) and API (Wrangler) in dev mode |
+| **Dev (Admin)** | `bun run dev:admin` | Start only the Admin dashboard |
+| **Dev (API)** | `bun run dev:api` | Start only the API server |
+| **Build** | `bun run build` | Build all workspaces (Admin -> `dist`, API -> worker) |
+| **Check All** | `bun run check:all` | Run all quality gates (Types, Tests, Lint) |
+| **Clean** | `bun run clean` | Remove `node_modules` and build artifacts |
+
+### Database Management (Drizzle)
+
+Commands must be run from `apps/api` or via filter:
+
+*   **Generate Migrations:** `bun run --filter edgecms-api db:generate`
+*   **Migrate (Local):** `bun run --filter edgecms-api db:migrate:local`
+*   **Studio (Local):** `bun run --filter edgecms-api db:studio:local`
+
+## Project Structure
+
+```text
+/
+├── apps/
+│   ├── admin/              # Frontend Workspace
+│   │   ├── src/
+│   │   │   ├── components/ # Shared UI components (shadcn)
+│   │   │   ├── features/   # Feature-based modules (auth, dashboard, etc.)
+│   │   │   ├── lib/        # Core utilities (api-client, auth-client)
+│   │   │   └── routes/     # TanStack Router definitions
+│   │   └── vite.config.ts  # Vite configuration (proxy to API)
+│   │
+│   └── api/                # Backend Workspace
+│       ├── src/
+│       │   ├── main.ts     # Entry point & app definition
+│       │   ├── contract.ts # Eden treaty/contract definition
+│       │   └── ...         # Feature modules (mirroring admin features mostly)
+│       ├── drizzle/        # Database schemas and migrations
+│       └── wrangler.toml   # Cloudflare Worker configuration & bindings
+│
+├── package.json            # Root workspace & scripts
+└── bun.lock                # Lockfile
+```
+
+## Key Configuration
+
+*   **`apps/api/wrangler.toml`**: Defines Cloudflare bindings.
+    *   **DB**: `edgecms-db` (D1)
+    *   **CACHE**: KV Namespace
+    *   **MEDIA**: `edgecms-media` (R2)
+    *   **ASSETS**: Serves `../admin/dist`
+*   **`apps/admin/vite.config.ts`**:
+    *   Proxies `/api` to `http://localhost:8787` (the local Wrangler dev server).
+    *   Uses `@tanstack/router-plugin/vite`.
+
+## Development Conventions
+
+*   **Linting:** `oxlint` is used for fast linting (`bun run lint`).
+*   **Testing:**
+    *   Unit/Integration: `bun test` (Vitest-compatible).
+    *   E2E: Playwright (`apps/admin/e2e`).
+*   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
+*   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
+*   **Imports:** Admin app forbids direct `axios` usage; use the typed API client (`@/lib/api-client`).
+*   **Best Practices:** See `docs/best-practices.md` for a list of key learnings and agent-specific guidelines.

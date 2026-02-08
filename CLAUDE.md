@@ -103,6 +103,7 @@ Routes requiring auth use the `{ auth: true }` macro which resolves `user` and `
 - Array shorthand syntax (`string[]` not `Array<string>`)
 - `apps/admin/src/components/ui/` is excluded from linting (shadcn/ui generated)
 - `routeTree.gen.ts` is auto-generated — never edit manually
+- **Best Practices:** See `docs/best-practices.md` for a list of key learnings and agent-specific guidelines.
 
 ## Key Constraints
 
