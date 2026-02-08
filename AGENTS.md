@@ -15,3 +15,8 @@
 - For React Query, set explicit `staleTime` per domain volatility (reference data minutes, entry lists seconds) and avoid redundant narrow invalidations when broader keys already cover them.
 - For large tables, enable row windowing/virtualization behind an explicit threshold rather than rendering all rows in the DOM.
 - Debounce high-frequency filter inputs and cache synchronous storage lookups (like tenant slug reads) to reduce per-keystroke and per-request overhead.
+- For Bun test stability in this workspace, prefer isolated suite execution for admin tests when mixed-suite runs intermittently fail with false module export errors (for example `edenPostForTenant`); treat combined-run failures as suspect until isolated reruns confirm.
+- Apply shared layout abstractions incrementally and verify feature-level tests after each group of pages; if a shared abstraction causes broad regressions, scope it to proven-safe routes first instead of forcing a global migration.
+- Keep controller orchestration thin by moving parsing/branching/population workflows into service methods (for example AI command execution and entry relation population), then update controller tests to assert service contract rather than internal orchestration calls.
+- Standardize query key naming to plural forms (`tenantsKeys`, `versionsKeys`) but keep temporary aliases for backward compatibility during migrations.
+- Document intentional architecture deviations in-repo (for example ArkType + TypeBox coexistence and command-engine naming) so future refactors do not reopen resolved design decisions.
