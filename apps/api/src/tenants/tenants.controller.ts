@@ -1,32 +1,15 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { tenantsService } from './tenants.service'
 
-type ControllerSet = { status?: number | string }
-type ServiceError = { code: string; message: string }
-
-function getDb() {
-  return createDb((env as unknown as Env).DB)
-}
-
-function fail(set: ControllerSet | undefined, error: ServiceError, status?: number) {
-  if (set && status !== undefined) {
-    set.status = status
-  }
-  return { success: false as const, error }
-}
-
-function ok<T>(data: T) {
-  return { success: true as const, data }
-}
-
-async function resolveTenantIdOrFail(db: ReturnType<typeof getDb>, slug: string, set: ControllerSet) {
+async function resolveTenantId(db: ReturnType<typeof createDb>, slug: string): Promise<string | null> {
   const tenant = await tenantsService.findByIdOrSlug(db, slug)
   if (!tenant.success) {
-    return fail(set, tenant.error, 404)
+    return null
   }
   return tenant.data.id
 }
@@ -50,15 +33,14 @@ async function resolveTenantIdOrFail(db: ReturnType<typeof getDb>, slug: string,
 const superAdminGuard = () => ({
   beforeHandle({ user, set }: { user: { email: string }; set: { status?: number | string } }) {
     const workerEnv = env as unknown as Env
-    const superAdminEmails = workerEnv.SUPER_ADMIN_EMAILS
+    const superAdminEmails = parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
 
     // If no super-admin list configured, allow all authenticated users (dev mode)
-    if (!superAdminEmails) {
+    if (superAdminEmails.length === 0) {
       return
     }
 
-    const allowedEmails = superAdminEmails.split(',').map((e) => e.trim().toLowerCase())
-    if (!allowedEmails.includes(user.email.toLowerCase())) {
+    if (!isSuperAdminEmail(user.email, superAdminEmails)) {
       set.status = 403
       return {
         success: false as const,
@@ -77,12 +59,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .get(
     '/',
     async () => {
-      const db = getDb()
+      const db = createDb((env as unknown as Env).DB)
       const result = await tenantsService.findAll(db)
       if (!result.success) {
-        return fail(undefined, result.error)
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -91,14 +73,14 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
    * GET /:slug — Get a tenant by ID or slug.
    */
   .get(
-    '/:slug',
-    async ({ params }) => {
-      const db = getDb()
+    '/:slug', async ({ params, set }) => {
+      const db = createDb((env as unknown as Env).DB)
       const result = await tenantsService.findByIdOrSlug(db, params.slug)
       if (!result.success) {
-        return fail(undefined, result.error)
+        set.status = 404
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -109,13 +91,14 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .post(
     '/',
     async ({ body, set }) => {
-      const db = getDb()
+      const db = createDb((env as unknown as Env).DB)
       const result = await tenantsService.create(db, body)
       if (!result.success) {
-        return fail(set, result.error, result.error.code === 'CONFLICT' ? 409 : 400)
+        set.status = result.error.code === 'CONFLICT' ? 409 : 400
+        return { success: false as const, error: result.error }
       }
       set.status = 201
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     {
       auth: true,
@@ -136,17 +119,22 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .put(
     '/:slug',
     async ({ params, body, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const result = await tenantsService.update(db, tenantId, body)
       if (!result.success) {
-        return fail(set, result.error, result.error.code === 'NOT_FOUND' ? 404 : 400)
+        set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     {
       auth: true,
@@ -170,17 +158,22 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .delete(
     '/:slug',
     async ({ params, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const result = await tenantsService.deleteById(db, tenantId)
       if (!result.success) {
-        return fail(set, result.error, 404)
+        set.status = 404
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -191,17 +184,21 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .get(
     '/:slug/users',
     async ({ params, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const users = await tenantsService.findTenantUsers(db, tenantId)
       if (!users.success) {
-        return fail(undefined, users.error)
+        return { success: false as const, error: users.error }
       }
-      return ok(users.data)
+      return { success: true as const, data: users.data }
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -212,25 +209,30 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .post(
     '/:slug/users',
     async ({ params, body, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const result = await tenantsService.addUserToTenant(db, tenantId, body)
       if (!result.success) {
-        return fail(set, result.error, result.error.code === 'CONFLICT' ? 409 : 400)
+        set.status = result.error.code === 'CONFLICT' ? 409 : 400
+        return { success: false as const, error: result.error }
       }
       set.status = 201
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     {
       auth: true,
       ...superAdminGuard(),
       body: t.Object({
         userId: t.String({ minLength: 1 }),
-        role: t.String({ minLength: 1 }),
+        role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
       }),
     }
   )
@@ -241,17 +243,22 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .delete(
     '/:slug/users/:userId',
     async ({ params, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const result = await tenantsService.removeUserFromTenant(db, tenantId, params.userId)
       if (!result.success) {
-        return fail(set, result.error, 404)
+        set.status = 404
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     { auth: true, ...superAdminGuard() }
   )
@@ -262,23 +269,28 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   .patch(
     '/:slug/users/:userId',
     async ({ params, body, set }) => {
-      const db = getDb()
-      const tenantId = await resolveTenantIdOrFail(db, params.slug, set)
-      if (typeof tenantId !== 'string') {
-        return tenantId
+      const db = createDb((env as unknown as Env).DB)
+      const tenantId = await resolveTenantId(db, params.slug)
+      if (!tenantId) {
+        set.status = 404
+        return {
+          success: false as const,
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+        }
       }
 
       const result = await tenantsService.updateUserRole(db, tenantId, params.userId, body.role)
       if (!result.success) {
-        return fail(set, result.error, 404)
+        set.status = 404
+        return { success: false as const, error: result.error }
       }
-      return ok(result.data)
+      return { success: true as const, data: result.data }
     },
     {
       auth: true,
       ...superAdminGuard(),
       body: t.Object({
-        role: t.String({ minLength: 1 }),
+        role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
       }),
     }
   )

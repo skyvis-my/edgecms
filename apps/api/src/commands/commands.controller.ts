@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { eventBus } from '@/webhooks/event-bus'

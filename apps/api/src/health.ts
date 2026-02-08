@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 
 export type SubsystemStatus = 'ok' | 'missing'
 

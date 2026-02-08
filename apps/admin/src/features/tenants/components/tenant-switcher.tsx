@@ -1,7 +1,8 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
-import { Building2, Check, ChevronsUpDown, Clock3, Globe, MoveRight } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { Building2, Check, ChevronsUpDown, Clock3, Globe, MoveRight, X } from 'lucide-react'
+import type { CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -23,12 +24,15 @@ import {
   resolveTenantSlugFromLocation,
 } from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
+import { luxuryMotion } from '@/lib/luxury-motion'
 import { getCurrentTenantSlug, setCurrentTenantSlug, useTenants } from '../api'
 import {
   extractTenantSlugFromHistoryPath,
   getTenantHistoryStorageKey,
   readTenantHistory,
   recordTenantHistory,
+  removeTenantHistoryItem,
+  resolveHistoryPathForTenant,
   type TenantHistoryItem,
 } from './tenant-history'
 
@@ -45,13 +49,22 @@ export function TenantSwitcher() {
   const activeSlug = activeSlugFromUrl
   const activeTenant = activeSlug ? tenants.find((t) => t.slug === activeSlug) : null
   const historyStorageKey = useMemo(() => getTenantHistoryStorageKey(activeSlug), [activeSlug])
+  const currentPathRef = useRef<string | null>(null)
+  const historyRowRefs = useRef(new Map<string, HTMLDivElement>())
+  const previousRowTopByPath = useRef(new Map<string, number>())
+  const currentPath = location.pathname || '/'
+  const currentHistoryPath = useMemo(
+    () => resolveHistoryPathForTenant(currentPath, activeSlug),
+    [activeSlug, currentPath]
+  )
 
   const handleTenantSwitch = (slug: string) => {
     const pathname = location.pathname || '/'
     const currentPath = `${pathname}${window.location.search}${window.location.hash}`
-    const targetPath = isTenantManagementPath(pathname) || pathname.startsWith('/admin/')
-      ? buildTenantAdminUrl(slug)
-      : buildTenantRedirectUrl(currentPath, slug)
+    const targetPath =
+      isTenantManagementPath(pathname) || pathname.startsWith('/admin/')
+        ? buildTenantAdminUrl(slug)
+        : buildTenantRedirectUrl(currentPath, slug)
 
     setCurrentTenantSlug(slug)
     queryClient.invalidateQueries()
@@ -82,10 +95,41 @@ export function TenantSwitcher() {
   }, [activeSlugFromUrl, queryClient])
 
   useEffect(() => {
-    const pathname = location.pathname || '/'
-    const next = recordTenantHistory(historyStorageKey, pathname, undefined, activeSlug)
+    const previousPath = currentPathRef.current
+    currentPathRef.current = currentPath
+    if (!previousPath || previousPath === currentPath) return
+
+    const next = recordTenantHistory(historyStorageKey, previousPath, undefined, activeSlug)
     setHistory(next)
-  }, [activeSlug, historyStorageKey, location.pathname])
+  }, [activeSlug, currentPath, historyStorageKey])
+
+  useLayoutEffect(() => {
+    const reducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (reducedMotion) return
+
+    const nextTopByPath = new Map<string, number>()
+    for (const [path, node] of historyRowRefs.current) {
+      const top = node.getBoundingClientRect().top
+      nextTopByPath.set(path, top)
+      const previousTop = previousRowTopByPath.current.get(path)
+      if (previousTop === undefined) continue
+      if (typeof node.animate !== 'function') continue
+
+      const deltaY = previousTop - top
+      if (Math.abs(deltaY) < 1) continue
+      node.animate(
+        [{ transform: `translate3d(0, ${deltaY}px, 0)` }, { transform: 'translate3d(0, 0, 0)' }],
+        {
+          duration: 360,
+          easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+        }
+      )
+    }
+    previousRowTopByPath.current = nextTopByPath
+  }, [history])
 
   return (
     <SidebarMenu>
@@ -165,7 +209,12 @@ export function TenantSwitcher() {
       </SidebarMenuItem>
 
       <SidebarMenuItem className='group-data-[collapsible=icon]:hidden'>
-        <div className='rounded-xl border border-sidebar-border/60 bg-sidebar-accent/20 p-2'>
+        <div
+          className={cn(
+            'rounded-xl border border-sidebar-border/60 bg-sidebar-accent/20 p-2',
+            luxuryMotion.surface
+          )}
+        >
           <div className='mb-2 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-sidebar-foreground/60'>
             <Clock3 className='size-3.5' />
             <span>Recent History</span>
@@ -173,24 +222,69 @@ export function TenantSwitcher() {
           <div className='space-y-1'>
             {history.slice(0, 5).map((entry) => {
               const tenantSlug = extractTenantSlugFromHistoryPath(entry.path)
+              const isCurrent = entry.path === currentHistoryPath
+              const historyIndex = history.findIndex((item) => item.path === entry.path)
               return (
-                <button
-                  type='button'
+                <div
                   key={entry.path}
-                  onClick={() => navigate({ to: entry.path })}
-                  className='group/history flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-xs text-sidebar-foreground/80 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+                  ref={(node) => {
+                    if (node) {
+                      historyRowRefs.current.set(entry.path, node)
+                      return
+                    }
+                    historyRowRefs.current.delete(entry.path)
+                  }}
+                  style={{ '--edge-history-order': historyIndex } as CSSProperties}
+                  className='edge-history-item group/history flex w-full items-center gap-1 rounded-md pe-1 text-xs transition-colors hover:bg-sidebar-accent'
                 >
-                  <span className='truncate'>
-                    <span className='font-semibold text-sidebar-foreground/95'>{entry.label}</span>
-                    {tenantSlug ? (
-                      <span className='font-normal text-sidebar-foreground/70'>
-                        {' '}
-                        - {tenantSlug}
+                  <span
+                    aria-hidden='true'
+                    data-testid={isCurrent ? 'current-history-dot' : undefined}
+                    className={cn(
+                      'ms-1 size-1.5 rounded-full bg-transparent transition-colors',
+                      isCurrent ? 'bg-sidebar-foreground/55' : ''
+                    )}
+                  />
+                  <button
+                    type='button'
+                    onClick={() => navigate({ to: entry.path })}
+                    className={cn(
+                      'flex min-w-0 flex-1 items-center justify-between rounded-md px-2 py-1.5 text-left text-sidebar-foreground/80',
+                      'hover:text-sidebar-accent-foreground',
+                      luxuryMotion.interactive
+                    )}
+                  >
+                    <span className='truncate'>
+                      <span className='font-semibold text-sidebar-foreground/95'>
+                        {entry.label}
                       </span>
-                    ) : null}
-                  </span>
-                  <MoveRight className='size-3.5 opacity-0 transition-opacity group-hover/history:opacity-100' />
-                </button>
+                      {tenantSlug ? (
+                        <span className='font-normal text-sidebar-foreground/70'>
+                          {' '}
+                          - {tenantSlug}
+                        </span>
+                      ) : null}
+                    </span>
+                    <MoveRight className='size-3.5 opacity-0 transition-opacity group-hover/history:opacity-100' />
+                  </button>
+                  <button
+                    type='button'
+                    aria-label={`Clear history item ${entry.label}`}
+                    onClick={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      const next = removeTenantHistoryItem(historyStorageKey, entry.path)
+                      setHistory(next)
+                    }}
+                    className={cn(
+                      'inline-flex size-5 items-center justify-center rounded-sm border border-transparent text-sidebar-foreground/55',
+                      'opacity-0 transition-all hover:border-sidebar-border/80 hover:bg-sidebar hover:text-sidebar-foreground group-hover/history:opacity-100',
+                      luxuryMotion.interactive
+                    )}
+                  >
+                    <X className='size-3' />
+                  </button>
+                </div>
               )
             })}
             {history.length === 0 && (

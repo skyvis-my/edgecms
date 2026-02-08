@@ -5,7 +5,6 @@ import {
   CalendarClock,
   Command,
   Construction,
-  Database,
   FileX,
   Images,
   LayoutDashboard,
@@ -32,11 +31,6 @@ const tenantNavGroups: SidebarData['navGroups'] = [
         title: 'Users',
         url: '/users',
         icon: Users,
-      },
-      {
-        title: 'Collections',
-        url: '/collections',
-        icon: Database,
       },
       {
         title: 'Publishing',
@@ -73,11 +67,6 @@ const tenantNavGroups: SidebarData['navGroups'] = [
   {
     title: 'Administration',
     items: [
-      {
-        title: 'Users',
-        url: '/users',
-        icon: Users,
-      },
       {
         title: 'Tenants',
         url: '/admin/tenants',
@@ -116,13 +105,13 @@ const globalNavGroups: SidebarData['navGroups'] = [
 ]
 
 export function getSidebarNavGroups(activeTenantSlug: string | null): SidebarData['navGroups'] {
-  return activeTenantSlug ? [...globalNavGroups, ...tenantNavGroups] : globalNavGroups
+  return activeTenantSlug ? tenantNavGroups : globalNavGroups
 }
 
 export const sidebarData: SidebarData = {
   user: {
-    name: 'Admin',
-    email: 'admin@edgecms.dev',
+    name: 'Unknown User',
+    email: 'unknown@localhost',
     avatar: '/avatars/shadcn.jpg',
   },
   teams: [

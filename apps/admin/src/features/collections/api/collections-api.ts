@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
 import {
   appendListItem,
   filterListItems,
@@ -32,13 +32,24 @@ export type FieldType =
   | 'media'
   | 'relation'
   | 'json'
+  | 'array'
+
+export type FieldComponentType = 'input' | 'textarea'
+export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'
+
+export type FieldOptions = {
+  component?: FieldComponentType
+  relationType?: RelationType
+  targetCollectionId?: string
+  [key: string]: unknown
+}
 
 export type FieldDefinition = {
   name: string
   type: FieldType
   required: boolean
   localizable: boolean
-  options?: Record<string, unknown>
+  options?: FieldOptions
 }
 
 export type CollectionDefinition = {
@@ -55,13 +66,20 @@ export type CollectionDefinition = {
 
 export type CreateCollectionInput = {
   name: string
+  slug?: string
   singleton?: boolean
   fields: FieldDefinition[]
   defaultLocale?: string
   supportedLocales?: string[]
 }
 
-export type UpdateCollectionInput = Partial<CreateCollectionInput>
+export type UpdateCollectionInput = {
+  name?: string
+  singleton?: boolean
+  fields?: FieldDefinition[]
+  defaultLocale?: string
+  supportedLocales?: string[]
+}
 
 function buildOptimisticCollection(input: CreateCollectionInput): CollectionDefinition {
   const now = new Date().toISOString()
@@ -106,6 +124,7 @@ export function useCollections() {
   return useQuery({
     queryKey: collectionsKeys.all,
     queryFn: async () => edenGet<CollectionDefinition[]>('/admin/collections'),
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -117,6 +136,28 @@ export function useCollection(id: string) {
     queryKey: collectionsKeys.detail(id),
     queryFn: async () => edenGet<CollectionDefinition>(`/admin/collections/${id}`),
     enabled: !!id,
+    staleTime: 5 * 60 * 1000,
+  })
+}
+
+/**
+ * Hook to fetch a collection by identifier (ID or slug)
+ */
+export function useCollectionByIdentifier(identifier: string) {
+  return useQuery({
+    queryKey: [...collectionsKeys.detail(identifier), 'by-identifier'],
+    queryFn: async () => {
+      try {
+        return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`)
+      } catch (error) {
+        const collections = await edenGet<CollectionDefinition[]>('/admin/collections')
+        const matched = collections.find((collection) => collection.slug === identifier)
+        if (matched) return matched
+        throw error
+      }
+    },
+    enabled: !!identifier,
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -159,7 +200,11 @@ export function useUpdateCollection() {
   return useOfflineMutation<
     CollectionDefinition,
     { id: string; input: UpdateCollectionInput },
-    { previousCollections: CollectionDefinition[]; previousDetail: CollectionDefinition | null; id: string }
+    {
+      previousCollections: CollectionDefinition[]
+      previousDetail: CollectionDefinition | null
+      id: string
+    }
   >({
     descriptor: updateCollectionMutationDescriptor,
     runOnline: ({ id, input }) => edenPut<CollectionDefinition>(`/admin/collections/${id}`, input),

@@ -13,7 +13,13 @@ import { edenGet } from '@/lib/eden-client'
 export const entriesKeys = {
   all: ['entries'] as const,
   lists: () => [...entriesKeys.all, 'list'] as const,
-  list: (params: { collectionId?: string; status?: string; page?: number; perPage?: number }) =>
+  list: (params: {
+    collectionId?: string
+    collectionSlug?: string
+    status?: string
+    page?: number
+    perPage?: number
+  }) =>
     [...entriesKeys.lists(), params] as const,
   details: () => [...entriesKeys.all, 'detail'] as const,
   detail: (id: string) => [...entriesKeys.details(), id] as const,
@@ -50,9 +56,11 @@ export type UpdateEntryInput = {
 
 export type EntriesListParams = {
   collectionId?: string
+  collectionSlug?: string
   status?: EntryStatus
   page?: number
   perPage?: number
+  enabled?: boolean
 }
 
 export type PaginationMeta = {
@@ -73,17 +81,23 @@ export type EntriesListResponse = {
  * Hook to fetch entries with optional filters
  */
 export function useEntries(params: EntriesListParams = {}) {
+  const { enabled = true, ...queryParamsInput } = params
   return useQuery({
-    queryKey: entriesKeys.list(params),
+    queryKey: entriesKeys.list(queryParamsInput),
     queryFn: async () => {
       const queryParams = new URLSearchParams()
-      if (params.collectionId) queryParams.set('collectionId', params.collectionId)
-      if (params.status) queryParams.set('status', params.status)
-      if (params.page) queryParams.set('page', String(params.page))
-      if (params.perPage) queryParams.set('perPage', String(params.perPage))
+      if (queryParamsInput.collectionId)
+        queryParams.set('collectionId', queryParamsInput.collectionId)
+      if (queryParamsInput.collectionSlug)
+        queryParams.set('collectionSlug', queryParamsInput.collectionSlug)
+      if (queryParamsInput.status) queryParams.set('status', queryParamsInput.status)
+      if (queryParamsInput.page) queryParams.set('page', String(queryParamsInput.page))
+      if (queryParamsInput.perPage) queryParams.set('perPage', String(queryParamsInput.perPage))
 
       return edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
     },
+    enabled,
+    staleTime: 30_000,
   })
 }
 
@@ -97,6 +111,39 @@ export function useEntry(id: string) {
       return edenGet<Entry>(`/admin/entries/${id}`)
     },
     enabled: !!id,
+    staleTime: 30_000,
+  })
+}
+
+/**
+ * Hook to fetch a single entry by ID, with slug fallback within a collection
+ */
+export function useEntryByIdentifier(identifier: string, collectionId?: string) {
+  return useQuery({
+    queryKey: [...entriesKeys.detail(identifier), 'by-identifier', collectionId],
+    queryFn: async () => {
+      try {
+        return await edenGet<Entry>(`/admin/entries/${identifier}`)
+      } catch (error) {
+        const queryParams = new URLSearchParams()
+        if (collectionId) {
+          queryParams.set('collectionId', collectionId)
+        }
+        queryParams.set('page', '1')
+        queryParams.set('perPage', '200')
+
+        const response = await edenGet<EntriesListResponse>(
+          `/admin/entries?${queryParams.toString()}`
+        )
+        const matched = response.data.find(
+          (entry) => entry.slug === identifier || entry.id === identifier
+        )
+        if (matched) return matched
+        throw error
+      }
+    },
+    enabled: !!identifier,
+    staleTime: 30_000,
   })
 }
 
@@ -119,11 +166,8 @@ export function useCreateEntry() {
       const result = await executeCommand.mutateAsync(command)
       return result.data as Entry
     },
-    onSuccess: (_data, input) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({
-        queryKey: entriesKeys.list({ collectionId: input.collectionId }),
-      })
     },
   })
 }

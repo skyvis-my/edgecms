@@ -103,7 +103,10 @@ export function SyncStatusIndicator() {
           <div className='space-y-1 text-sm'>
             <p className='font-medium'>{getStatusText()}</p>
             {lastSyncAt && (
-              <p className='text-muted-foreground' title={toBrowserDateTime(lastSyncAt) ?? undefined}>
+              <p
+                className='text-muted-foreground'
+                title={toBrowserDateTime(lastSyncAt) ?? undefined}
+              >
                 {toBrowserDateTime(lastSyncAt)}
               </p>
             )}

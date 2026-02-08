@@ -176,6 +176,20 @@ export const tenantsRepository = {
     return rows[0]
   },
 
+  async findMembershipRole(
+    db: Database,
+    userId: string,
+    tenantSlug: string
+  ): Promise<string | undefined> {
+    const rows = await db
+      .select({ role: tenantUsers.role })
+      .from(tenantUsers)
+      .innerJoin(tenants, eq(tenantUsers.tenantId, tenants.id))
+      .where(and(eq(tenantUsers.userId, userId), eq(tenants.slug, tenantSlug)))
+      .limit(1)
+    return rows[0]?.role ?? undefined
+  },
+
   /** Add a user to a tenant with a specific role. */
   async addUserToTenant(db: Database, data: TenantUserInsert): Promise<TenantUserRow> {
     const rows = await db.insert(tenantUsers).values(data).returning()

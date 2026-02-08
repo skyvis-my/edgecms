@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { collectionsService } from './collections.service'
 
@@ -29,7 +29,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.findAll(db)
+      const result = await collectionsService.findAll(db, tenantCtx?.tenant.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -47,7 +47,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.findByIdOrSlug(db, ctx.params.id)
+      const result = await collectionsService.findByIdOrSlug(db, ctx.params.id, tenantCtx?.tenant.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -65,7 +65,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.create(db, ctx.body)
+      const result = await collectionsService.create(db, ctx.body, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = 400
         return { success: false as const, error: result.error }
@@ -103,7 +103,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.update(db, ctx.params.id, ctx.body)
+      const result = await collectionsService.update(db, ctx.params.id, ctx.body, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
@@ -141,7 +141,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.deleteById(db, ctx.params.id)
+      const result = await collectionsService.deleteById(db, ctx.params.id, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = 404
         return { success: false as const, error: result.error }

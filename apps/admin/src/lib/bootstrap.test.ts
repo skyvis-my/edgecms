@@ -3,11 +3,12 @@ import { getBootstrapStatus } from './bootstrap'
 
 describe('getBootstrapStatus', () => {
   it('returns onboarding required when API reports zero users', async () => {
-    const fetchMock = vi.fn(async () =>
-      new Response(JSON.stringify({ needsOnboarding: true, userCount: 0 }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+    const fetchMock = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ needsOnboarding: true, userCount: 0 }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
     )
 
     await expect(getBootstrapStatus(fetchMock as typeof fetch)).resolves.toEqual({

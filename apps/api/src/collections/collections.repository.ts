@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, like } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { collections } from '@/database/schema'
 
@@ -17,20 +17,44 @@ export type CollectionInsert = typeof collections.$inferInsert
  */
 export const collectionsRepository = {
   /** List all collections ordered by creation date (newest first). */
-  async findAll(db: Database): Promise<CollectionRow[]> {
-    return db.select().from(collections).all()
+  async findAll(db: Database, tenantId?: string): Promise<CollectionRow[]> {
+    if (!tenantId) {
+      return db.select().from(collections).all()
+    }
+    return db.select().from(collections).where(eq(collections.tenantId, tenantId)).all()
   },
 
   /** Find a single collection by its primary key. */
-  async findById(db: Database, id: string): Promise<CollectionRow | undefined> {
-    const rows = await db.select().from(collections).where(eq(collections.id, id)).limit(1)
+  async findById(db: Database, id: string, tenantId?: string): Promise<CollectionRow | undefined> {
+    const condition = tenantId
+      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
+      : eq(collections.id, id)
+    const rows = await db.select().from(collections).where(condition).limit(1)
     return rows[0]
   },
 
   /** Find a single collection by its unique slug. */
-  async findBySlug(db: Database, slug: string): Promise<CollectionRow | undefined> {
-    const rows = await db.select().from(collections).where(eq(collections.slug, slug)).limit(1)
+  async findBySlug(
+    db: Database,
+    slug: string,
+    tenantId?: string
+  ): Promise<CollectionRow | undefined> {
+    const condition = tenantId
+      ? and(eq(collections.slug, slug), eq(collections.tenantId, tenantId))
+      : eq(collections.slug, slug)
+    const rows = await db.select().from(collections).where(condition).limit(1)
     return rows[0]
+  },
+
+  /** Find existing slugs matching a base slug prefix. */
+  async findSlugsByPrefix(db: Database, slugPrefix: string, tenantId?: string): Promise<string[]> {
+    const escapedPrefix = slugPrefix.replace(/[%_]/g, (char) => `\\${char}`)
+    const pattern = `${escapedPrefix}%`
+    const condition = tenantId
+      ? and(eq(collections.tenantId, tenantId), like(collections.slug, pattern))
+      : like(collections.slug, pattern)
+    const rows = await db.select({ slug: collections.slug }).from(collections).where(condition)
+    return rows.map((row) => row.slug)
   },
 
   /** Insert a new collection row. */
@@ -47,17 +71,24 @@ export const collectionsRepository = {
   async update(
     db: Database,
     id: string,
-    data: Partial<Omit<CollectionInsert, 'id'>>
+    data: Partial<Omit<CollectionInsert, 'id'>>,
+    tenantId?: string
   ): Promise<CollectionRow | undefined> {
-    const rows = await db.update(collections).set(data).where(eq(collections.id, id)).returning()
+    const condition = tenantId
+      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
+      : eq(collections.id, id)
+    const rows = await db.update(collections).set(data).where(condition).returning()
     return rows[0]
   },
 
   /** Delete a collection by ID. Returns true if a row was deleted. */
-  async deleteById(db: Database, id: string): Promise<boolean> {
+  async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
+    const condition = tenantId
+      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
+      : eq(collections.id, id)
     const rows = await db
       .delete(collections)
-      .where(eq(collections.id, id))
+      .where(condition)
       .returning({ id: collections.id })
     return rows.length > 0
   },

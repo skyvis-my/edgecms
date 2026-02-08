@@ -1,5 +1,5 @@
 import { useMutation, useQuery } from '@tanstack/react-query'
-import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
 import {
   appendListItem,
   filterListItems,
@@ -109,12 +109,14 @@ const createWebhookDescriptor: OfflineMutationDescriptor<CreateWebhookInput> = {
   body: (input) => input,
 }
 
-const updateWebhookDescriptor: OfflineMutationDescriptor<{ id: string; input: UpdateWebhookInput }> =
-  {
-    method: 'PUT',
-    path: ({ id }) => `/admin/webhooks/${id}`,
-    body: ({ input }) => input,
-  }
+const updateWebhookDescriptor: OfflineMutationDescriptor<{
+  id: string
+  input: UpdateWebhookInput
+}> = {
+  method: 'PUT',
+  path: ({ id }) => `/admin/webhooks/${id}`,
+  body: ({ input }) => input,
+}
 
 const deleteWebhookDescriptor: OfflineMutationDescriptor<string> = {
   method: 'DELETE',
@@ -130,6 +132,7 @@ export function useWebhooks() {
     queryFn: async () => {
       return edenGet<WebhookDefinition[]>('/admin/webhooks')
     },
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -143,6 +146,7 @@ export function useWebhook(id: string) {
       return edenGet<WebhookDefinition>(`/admin/webhooks/${id}`)
     },
     enabled: !!id,
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -208,9 +212,7 @@ export function useUpdateWebhook() {
       )
 
       mapListItems(queryClient, webhooksKeys.all, (webhook: WebhookDefinition) =>
-        webhook.id === id
-          ? { ...webhook, ...input, updatedAt: new Date().toISOString() }
-          : webhook
+        webhook.id === id ? { ...webhook, ...input, updatedAt: new Date().toISOString() } : webhook
       )
       patchDetail(queryClient, webhooksKeys.detail(id), (detail: WebhookDefinition) => ({
         ...detail,
@@ -225,11 +227,7 @@ export function useUpdateWebhook() {
         restoreQuerySnapshot(queryClient, webhooksKeys.all, context.previousWebhooks)
       }
       if (context?.id && context.previousDetail) {
-        restoreQuerySnapshot(
-          queryClient,
-          webhooksKeys.detail(context.id),
-          context.previousDetail
-        )
+        restoreQuerySnapshot(queryClient, webhooksKeys.detail(context.id), context.previousDetail)
       }
     },
     onMutationSuccess: (queryClient, data) => {
@@ -252,7 +250,11 @@ export function useDeleteWebhook() {
         queryClient,
         webhooksKeys.all
       )
-      filterListItems(queryClient, webhooksKeys.all, (webhook: WebhookDefinition) => webhook.id !== id)
+      filterListItems(
+        queryClient,
+        webhooksKeys.all,
+        (webhook: WebhookDefinition) => webhook.id !== id
+      )
       return { previousWebhooks }
     },
     onRollbackOptimistic: (queryClient, context) => {
@@ -287,5 +289,6 @@ export function useWebhookDeliveries(webhookId: string) {
       return edenGet<WebhookDelivery[]>(`/admin/webhooks/${webhookId}/deliveries`)
     },
     enabled: !!webhookId,
+    staleTime: 60 * 1000,
   })
 }

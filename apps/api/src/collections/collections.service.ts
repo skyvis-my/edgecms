@@ -1,10 +1,7 @@
 import type { Database } from '@/database/db'
+import type { ServiceResult } from '@/shared/types/result'
+import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
-
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
 
 /** Input for creating a collection. */
 export interface CreateCollectionInput {
@@ -38,19 +35,6 @@ export interface UpdateCollectionInput {
 }
 
 /**
- * Convert a name string into a URL-friendly slug.
- * Lowercases, replaces non-alphanumeric characters with hyphens,
- * collapses consecutive hyphens, and trims leading/trailing hyphens.
- */
-function slugify(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-}
-
-/**
  * Business logic layer for collections.
  *
  * Orchestrates repository calls with validation, slug generation,
@@ -58,18 +42,28 @@ function slugify(name: string): string {
  */
 export const collectionsService = {
   /** List all collections. */
-  async findAll(db: Database): Promise<ServiceResult<CollectionRow[]>> {
-    const data = await collectionsRepository.findAll(db)
+  async findAll(db: Database, tenantId?: string): Promise<ServiceResult<CollectionRow[]>> {
+    const data = tenantId
+      ? await collectionsRepository.findAll(db, tenantId)
+      : await collectionsRepository.findAll(db)
     return { success: true, data }
   },
 
   /** Get a collection by ID or slug. */
-  async findByIdOrSlug(db: Database, idOrSlug: string): Promise<ServiceResult<CollectionRow>> {
+  async findByIdOrSlug(
+    db: Database,
+    idOrSlug: string,
+    tenantId?: string
+  ): Promise<ServiceResult<CollectionRow>> {
     // Try by ID first, then by slug
-    const byId = await collectionsRepository.findById(db, idOrSlug)
+    const byId = tenantId
+      ? await collectionsRepository.findById(db, idOrSlug, tenantId)
+      : await collectionsRepository.findById(db, idOrSlug)
     if (byId) return { success: true, data: byId }
 
-    const bySlug = await collectionsRepository.findBySlug(db, idOrSlug)
+    const bySlug = tenantId
+      ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
+      : await collectionsRepository.findBySlug(db, idOrSlug)
     if (bySlug) return { success: true, data: bySlug }
 
     return {
@@ -79,7 +73,11 @@ export const collectionsService = {
   },
 
   /** Create a new collection with auto-generated slug and ID. */
-  async create(db: Database, input: CreateCollectionInput): Promise<ServiceResult<CollectionRow>> {
+  async create(
+    db: Database,
+    input: CreateCollectionInput,
+    tenantId?: string
+  ): Promise<ServiceResult<CollectionRow>> {
     // Generate slug from explicit slug (if provided) or from name.
     const baseSlug = slugify(input.slug ?? input.name)
     if (!baseSlug) {
@@ -120,12 +118,15 @@ export const collectionsService = {
       }
     }
 
-    // Check for slug conflicts and append a number if needed
+    // Resolve slug conflict with one query instead of sequential lookups.
+    const existingSlugs = new Set(await collectionsRepository.findSlugsByPrefix(db, baseSlug, tenantId))
     let slug = baseSlug
-    let suffix = 1
-    while (await collectionsRepository.findBySlug(db, slug)) {
+    if (existingSlugs.has(baseSlug)) {
+      let suffix = 1
+      while (existingSlugs.has(`${baseSlug}-${suffix}`)) {
+        suffix++
+      }
       slug = `${baseSlug}-${suffix}`
-      suffix++
     }
 
     const now = new Date().toISOString()
@@ -133,6 +134,7 @@ export const collectionsService = {
 
     const row = await collectionsRepository.create(db, {
       id,
+      tenantId: tenantId ?? 'global',
       name: input.name,
       slug,
       singleton: input.singleton ?? false,
@@ -150,9 +152,12 @@ export const collectionsService = {
   async update(
     db: Database,
     id: string,
-    input: UpdateCollectionInput
+    input: UpdateCollectionInput,
+    tenantId?: string
   ): Promise<ServiceResult<CollectionRow>> {
-    const existing = await collectionsRepository.findById(db, id)
+    const existing = tenantId
+      ? await collectionsRepository.findById(db, id, tenantId)
+      : await collectionsRepository.findById(db, id)
     if (!existing) {
       return {
         success: false,
@@ -196,10 +201,20 @@ export const collectionsService = {
     }
 
     const now = new Date().toISOString()
-    const updated = await collectionsRepository.update(db, id, {
-      ...input,
-      updatedAt: now,
-    })
+    const updated = tenantId
+      ? await collectionsRepository.update(
+          db,
+          id,
+          {
+            ...input,
+            updatedAt: now,
+          },
+          tenantId
+        )
+      : await collectionsRepository.update(db, id, {
+          ...input,
+          updatedAt: now,
+        })
 
     if (!updated) {
       return {
@@ -212,8 +227,14 @@ export const collectionsService = {
   },
 
   /** Delete a collection by ID. */
-  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
-    const deleted = await collectionsRepository.deleteById(db, id)
+  async deleteById(
+    db: Database,
+    id: string,
+    tenantId?: string
+  ): Promise<ServiceResult<{ id: string }>> {
+    const deleted = tenantId
+      ? await collectionsRepository.deleteById(db, id, tenantId)
+      : await collectionsRepository.deleteById(db, id)
     if (!deleted) {
       return {
         success: false,

@@ -1,4 +1,4 @@
-import { primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import { user } from './auth.schema'
 
 /**
@@ -41,7 +41,10 @@ export const tenantUsers = sqliteTable(
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
   },
-  (table) => [primaryKey({ columns: [table.tenantId, table.userId] })]
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.userId] }),
+    index('tenant_users_user_id_idx').on(table.userId),
+  ]
 )
 
 /** Tenant resources table — stores Cloudflare resource IDs for each tenant. */

@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import z from 'zod'
-import { Users } from '@/features/users'
+import { UsersPage } from '@/features/users'
 import { roles } from '@/features/users/data/data'
 
 const usersSearchSchema = z.object({
@@ -26,5 +26,12 @@ const usersSearchSchema = z.object({
 
 export const Route = createFileRoute('/_authenticated/admin/users/')({
   validateSearch: usersSearchSchema,
-  component: Users,
+  component: AdminUsersPage,
 })
+
+function AdminUsersPage() {
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
+
+  return <UsersPage search={search} navigate={navigate} tenantSlug={undefined} />
+}

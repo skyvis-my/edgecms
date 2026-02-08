@@ -37,6 +37,7 @@ function createWrapper() {
 describe('collections api hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
   })
 
   it('fetches collections with the same route and query key', async () => {

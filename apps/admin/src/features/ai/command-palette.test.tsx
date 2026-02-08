@@ -178,7 +178,7 @@ describe('CommandPalette', () => {
 
     // Should navigate and close palette
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/collections' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections' })
       expect(screen.queryByPlaceholderText('Type a command or search...')).not.toBeInTheDocument()
     })
   })
@@ -198,7 +198,7 @@ describe('CommandPalette', () => {
     await user.click(entriesCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/collections' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections' })
     })
   })
 
@@ -212,7 +212,7 @@ describe('CommandPalette', () => {
     await user.click(createCollectionCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/collections/create' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections/create' })
     })
   })
 })

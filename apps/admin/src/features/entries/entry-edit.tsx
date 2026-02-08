@@ -8,25 +8,29 @@ import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useCollection } from '@/features/collections/api/collections-api'
-import { useEntry } from './api/entries-api'
+import { useCollectionByIdentifier } from '@/features/collections/api/collections-api'
+import { useEntryByIdentifier } from './api/entries-api'
 import { EntryForm } from './components/entry-form'
 
 export function EntryEdit() {
   const { tenantSlug, collectionId, entryId } = useParams({
     from: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/',
   })
-  const entriesPath = `/tenants/${tenantSlug}/collections/${collectionId}/entries`
 
   const {
     data: collection,
     isLoading: isLoadingCollection,
     error: collectionError,
-  } = useCollection(collectionId)
-  const { data: entry, isLoading: isLoadingEntry, error: entryError } = useEntry(entryId)
+  } = useCollectionByIdentifier(collectionId)
+  const {
+    data: entry,
+    isLoading: isLoadingEntry,
+    error: entryError,
+  } = useEntryByIdentifier(entryId, collection?.id)
 
   const isLoading = isLoadingCollection || isLoadingEntry
   const error = collectionError || entryError
+  const entriesPath = `/tenants/${tenantSlug}/collections/${collection?.slug ?? collectionId}/entries`
 
   return (
     <>
@@ -40,19 +44,16 @@ export function EntryEdit() {
       </Header>
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
-        <div className='flex flex-col gap-2'>
-          <div className='flex items-center gap-2'>
-            <Button variant='ghost' size='sm' asChild>
-              <Link to={entriesPath}>
-                <ChevronLeft className='size-4 mr-1' />
-                Back to Entries
-              </Link>
-            </Button>
-          </div>
-          <h2 className='text-2xl font-bold tracking-tight'>
+        <div className='space-y-2'>
+          <Button variant='ghost' size='sm' asChild className='-ml-2 w-fit'>
+            <Link to={entriesPath}>
+              <ChevronLeft className='mr-1 size-4' />
+              Back to Entries
+            </Link>
+          </Button>
+          <h2 className='text-2xl font-semibold tracking-tight'>
             Edit Entry {collection ? `— ${collection.name}` : ''}
           </h2>
-          <p className='text-muted-foreground'>Update entry information and content.</p>
         </div>
 
         {isLoading && (
@@ -63,8 +64,11 @@ export function EntryEdit() {
         )}
 
         {error && (
-          <div className='rounded-md border border-red-200 bg-red-50 p-4 text-red-600'>
-            Failed to load data. Please try again.
+          <div className='rounded-md border border-destructive/40 bg-destructive/10 p-4 text-destructive'>
+            <p>Failed to load data. Please try again.</p>
+            <Button variant='outline' size='sm' className='mt-3' onClick={() => window.location.reload()}>
+              Retry
+            </Button>
           </div>
         )}
 

@@ -1,10 +1,10 @@
 import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
-import { ApiClientError } from '@/lib/api-error'
-import { edenPost } from '@/lib/eden-client'
 import { queueCommand } from '@/features/sync/queue-command'
 import { triggerSync } from '@/features/sync/sync-scheduler'
+import { ApiClientError } from '@/lib/api-error'
+import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
 
 /**

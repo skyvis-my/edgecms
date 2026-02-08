@@ -32,19 +32,31 @@ export function DataTableToolbar<TData>({
     <div className='flex items-center justify-between'>
       <div className='flex flex-1 flex-col-reverse items-start gap-y-2 sm:flex-row sm:items-center sm:space-x-2'>
         {searchKey ? (
-          <Input
-            placeholder={searchPlaceholder}
-            value={(table.getColumn(searchKey)?.getFilterValue() as string) ?? ''}
-            onChange={(event) => table.getColumn(searchKey)?.setFilterValue(event.target.value)}
-            className='h-8 w-[150px] lg:w-[250px]'
-          />
+          <>
+            <label htmlFor='data-table-search' className='sr-only'>
+              Search table
+            </label>
+            <Input
+              id='data-table-search'
+              placeholder={searchPlaceholder}
+              value={(table.getColumn(searchKey)?.getFilterValue() as string) ?? ''}
+              onChange={(event) => table.getColumn(searchKey)?.setFilterValue(event.target.value)}
+              className='h-8 w-[150px] lg:w-[250px]'
+            />
+          </>
         ) : (
-          <Input
-            placeholder={searchPlaceholder}
-            value={table.getState().globalFilter ?? ''}
-            onChange={(event) => table.setGlobalFilter(event.target.value)}
-            className='h-8 w-[150px] lg:w-[250px]'
-          />
+          <>
+            <label htmlFor='data-table-search' className='sr-only'>
+              Search table
+            </label>
+            <Input
+              id='data-table-search'
+              placeholder={searchPlaceholder}
+              value={table.getState().globalFilter ?? ''}
+              onChange={(event) => table.setGlobalFilter(event.target.value)}
+              className='h-8 w-[150px] lg:w-[250px]'
+            />
+          </>
         )}
         <div className='flex gap-x-2'>
           {filters.map((filter) => {

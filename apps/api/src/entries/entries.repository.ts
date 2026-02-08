@@ -17,6 +17,7 @@ export type EntryVersionInsert = typeof entryVersions.$inferInsert
 /** Filters for listing entries. */
 export interface EntryFilters {
   collectionId?: string
+  collectionSlug?: string
   status?: string
   page?: number
   perPage?: number

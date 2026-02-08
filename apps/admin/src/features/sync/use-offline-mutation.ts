@@ -1,8 +1,5 @@
-import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
-import {
-  canQueueOfflineMutation,
-  enqueueOfflineHttpMutation,
-} from './offline-http-queue'
+import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
+import { canQueueOfflineMutation, enqueueOfflineHttpMutation } from './offline-http-queue'
 import {
   buildOfflineMutationRequest,
   type OfflineMutationDescriptor,
@@ -34,11 +31,11 @@ export function useOfflineMutation<TData, TVariables, TContext = unknown>(
 ) {
   const queryClient = useQueryClient()
 
-  return useMutation<TData, Error, TVariables, TContext>({
+  return useMutation<TData, Error, TVariables, TContext | undefined>({
     mutationFn: async (variables) => {
       const request = buildOfflineMutationRequest(config.descriptor, variables)
 
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         await enqueueOfflineHttpMutation(request)
         return config.buildOfflineResult(queryClient, variables)
       }

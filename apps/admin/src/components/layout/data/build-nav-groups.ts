@@ -1,5 +1,4 @@
-import type { CollectionDefinition } from '@/features/collections/api/collections-api'
-import type { NavGroup, NavItem } from '../types'
+import type { NavCollapsible, NavGroup, NavItem, NavLink } from '../types'
 
 function prefixTenantNavPath(path: string, tenantSlug: string | null): string {
   if (!tenantSlug || !path.startsWith('/')) {
@@ -22,68 +21,43 @@ function mapNavItemsWithTenantPrefix(
   items: NavGroup['items'],
   tenantSlug: string | null
 ): NavGroup['items'] {
+  const isCollapsible = (item: NavItem): item is NavCollapsible =>
+    Array.isArray((item as { items?: unknown }).items)
+
   return items.map((item): NavItem => {
-    if ('items' in item) {
+    if (isCollapsible(item)) {
+      const collapsibleItem = item as NavCollapsible
       return {
-        ...item,
-        items: item.items.map((child) => ({
+        items: collapsibleItem.items.map((child) => ({
           ...child,
-          url: prefixTenantNavPath(child.url, tenantSlug),
+          url:
+            typeof child.url === 'string' ? prefixTenantNavPath(child.url, tenantSlug) : child.url,
         })),
+        title: collapsibleItem.title,
+        badge: collapsibleItem.badge,
+        icon: collapsibleItem.icon,
       }
     }
+
+    const linkItem = item as NavLink
+    const url =
+      typeof linkItem.url === 'string'
+        ? prefixTenantNavPath(linkItem.url, tenantSlug)
+        : linkItem.url
+
     return {
-      ...item,
-      url: prefixTenantNavPath(item.url, tenantSlug),
+      ...linkItem,
+      url,
     }
   })
 }
 
 export function buildNavGroups(
   baseNavGroups: NavGroup[],
-  collections?: CollectionDefinition[],
   tenantSlug: string | null = null
 ): NavGroup[] {
-  const navGroups = baseNavGroups.map((group) => ({
+  return baseNavGroups.map((group) => ({
     ...group,
     items: mapNavItemsWithTenantPrefix(group.items, tenantSlug),
   }))
-
-  if (!collections?.length) {
-    return navGroups
-  }
-
-  const singletonItems = collections
-    .filter((collection) => collection.singleton)
-    .map((collection) => ({
-      title: collection.name,
-      badge: 'Singleton',
-      url: prefixTenantNavPath(`/collections/${collection.id}/entries`, tenantSlug),
-    }))
-
-  if (singletonItems.length === 0) {
-    return navGroups
-  }
-
-  return navGroups.map((group) => {
-    const collectionsIndex = group.items.findIndex((item) => item.title === 'Collections')
-    if (collectionsIndex === -1) {
-      return group
-    }
-
-    const withoutExistingSingletons = group.items.filter(
-      (item) => !('badge' in item && item.badge === 'Singleton')
-    )
-    const singletonInsertIndex = withoutExistingSingletons.findIndex(
-      (item) => item.title === 'Collections'
-    )
-
-    const before = withoutExistingSingletons.slice(0, singletonInsertIndex + 1)
-    const after = withoutExistingSingletons.slice(singletonInsertIndex + 1)
-
-    return {
-      ...group,
-      items: [...before, ...singletonItems, ...after],
-    }
-  })
 }

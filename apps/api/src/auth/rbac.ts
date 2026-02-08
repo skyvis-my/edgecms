@@ -45,17 +45,13 @@ async function resolveFallbackRole(
   d1: D1Database,
   sessionUser: { id: string; email?: string | null }
 ): Promise<ActorRole | undefined> {
-  const persistedRole = await d1
-    .prepare('SELECT role FROM user WHERE id = ?1 LIMIT 1')
-    .bind(sessionUser.id)
-    .first<{ role?: string | null }>()
-  const actorRole = asActorRole(persistedRole?.role)
+  const db = createDb(d1)
+  const persistedRole = await usersRepository.findRoleById(db, sessionUser.id)
+  const actorRole = asActorRole(persistedRole)
   if (actorRole) return actorRole
 
-  const firstUser = await d1
-    .prepare('SELECT id FROM user ORDER BY createdAt ASC LIMIT 1')
-    .first<{ id?: string | null }>()
-  if (firstUser?.id === sessionUser.id) return 'admin'
+  const firstUserId = await usersRepository.findFirstUserId(db)
+  if (firstUserId === sessionUser.id) return 'admin'
   return undefined
 }
 
@@ -113,18 +109,10 @@ export async function resolveTenantRoleForActor(
   actorId: string,
   tenantSlug: string
 ): Promise<TenantActorRole | undefined> {
-  const membership = await d1
-    .prepare(
-      `
-      SELECT tu.role AS role
-      FROM tenant_users tu
-      INNER JOIN tenants t ON t.id = tu.tenantId
-      WHERE tu.userId = ?1 AND t.slug = ?2
-      LIMIT 1
-      `
-    )
-    .bind(actorId, tenantSlug)
-    .first<{ role?: string | null }>()
-
-  return asTenantActorRole(membership?.role)
+  const db = createDb(d1)
+  const role = await tenantsRepository.findMembershipRole(db, actorId, tenantSlug)
+  return asTenantActorRole(role)
 }
+import { createDb } from '@/database/db'
+import { tenantsRepository } from '@/tenants/tenants.repository'
+import { usersRepository } from '@/users/users.repository'

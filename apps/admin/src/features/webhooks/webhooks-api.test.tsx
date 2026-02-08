@@ -37,10 +37,13 @@ function createWrapper() {
 describe('webhooks api hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
   })
 
   it('fetches webhooks, detail, and deliveries', async () => {
-    const { useWebhooks, useWebhook, useWebhookDeliveries } = await import('./api')
+    const { useWebhooks, useWebhook, useWebhookDeliveries } = await import(
+      `./api?bypass=${Date.now()}`
+    )
 
     edenGet
       .mockResolvedValueOnce([{ id: 'w1' }])
@@ -64,7 +67,7 @@ describe('webhooks api hooks', () => {
 
   it('create/update/delete/test mutations call API and invalidate keys', async () => {
     const { webhooksKeys, useCreateWebhook, useUpdateWebhook, useDeleteWebhook, useTestWebhook } =
-      await import('./api')
+      await import(`./api?bypass=${Date.now()}`)
 
     edenPost
       .mockResolvedValueOnce({ id: 'w1', url: 'https://example.com' })

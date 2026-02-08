@@ -4,6 +4,7 @@ import {
   type AIRequestMetadata,
   createGatewayCacheHeaders,
   createGatewayGeminiProvider,
+  createGatewayMetadataHeaders,
   createGatewayOpenAIProvider,
   createGatewayProviders,
   hashPrompt,
@@ -128,6 +129,34 @@ describe('createGatewayCacheHeaders', () => {
 
     expect(headers).toEqual({
       'cf-aig-cache-ttl': '0',
+    })
+  })
+})
+
+describe('createGatewayMetadataHeaders', () => {
+  it('returns empty object when no metadata config is provided', () => {
+    expect(createGatewayMetadataHeaders({})).toEqual({})
+  })
+
+  it('maps routing, guardrails, and tenant metadata into headers', () => {
+    const headers = createGatewayMetadataHeaders({
+      routeId: 'route-123',
+      guardrailsProfileId: 'guardrails-456',
+      requestIntent: 'command_generation',
+      commandTier: 'mid',
+      routeClass: 'admin_ai',
+      tenantId: 'tenant-1',
+      tenantSlug: 'acme',
+    })
+
+    expect(headers).toEqual({
+      'cf-aig-route-id': 'route-123',
+      'cf-aig-guardrails-profile-id': 'guardrails-456',
+      'x-edgecms-ai-intent': 'command_generation',
+      'x-edgecms-ai-command-tier': 'mid',
+      'x-edgecms-ai-route-class': 'admin_ai',
+      'x-edgecms-tenant-id': 'tenant-1',
+      'x-edgecms-tenant-slug': 'acme',
     })
   })
 })

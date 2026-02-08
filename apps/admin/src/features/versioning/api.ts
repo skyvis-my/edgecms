@@ -1,20 +1,23 @@
 import { useQuery } from '@tanstack/react-query'
-import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
 import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
 /**
  * Query key factory for versions
  */
-export const versionKeys = {
+export const versionsKeys = {
   all: ['versions'] as const,
-  lists: () => [...versionKeys.all, 'list'] as const,
-  list: (entryId: string, page?: number) => [...versionKeys.lists(), entryId, page] as const,
-  details: () => [...versionKeys.all, 'detail'] as const,
+  lists: () => [...versionsKeys.all, 'list'] as const,
+  list: (entryId: string, page?: number) => [...versionsKeys.lists(), entryId, page] as const,
+  details: () => [...versionsKeys.all, 'detail'] as const,
   detail: (entryId: string, versionId: string) =>
-    [...versionKeys.details(), entryId, versionId] as const,
+    [...versionsKeys.details(), entryId, versionId] as const,
   diff: (entryId: string, v1: string, v2: string) => ['diff', entryId, v1, v2] as const,
 }
+
+/** @deprecated Use versionsKeys */
+export const versionKeys = versionsKeys
 
 /**
  * Type definitions for version history
@@ -60,11 +63,12 @@ const rollbackDescriptor: OfflineMutationDescriptor<{ entryId: string; versionId
  */
 export function useVersions(entryId: string, page = 1) {
   return useQuery({
-    queryKey: versionKeys.list(entryId, page),
+    queryKey: versionsKeys.list(entryId, page),
     queryFn: async () => {
       return edenGet<VersionsListResponse>(`/admin/entries/${entryId}/versions?page=${page}`)
     },
     enabled: !!entryId,
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -73,11 +77,12 @@ export function useVersions(entryId: string, page = 1) {
  */
 export function useVersion(entryId: string, versionId: string) {
   return useQuery({
-    queryKey: versionKeys.detail(entryId, versionId),
+    queryKey: versionsKeys.detail(entryId, versionId),
     queryFn: async () => {
       return edenGet<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}`)
     },
     enabled: !!entryId && !!versionId,
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -86,7 +91,7 @@ export function useVersion(entryId: string, versionId: string) {
  */
 export function useVersionDiff(entryId: string, v1: string, v2: string) {
   return useQuery({
-    queryKey: versionKeys.diff(entryId, v1, v2),
+    queryKey: versionsKeys.diff(entryId, v1, v2),
     queryFn: async () => {
       const response = await edenGet<{ diffs: VersionDiff[] }>(
         `/admin/entries/${entryId}/versions/${v1}/diff/${v2}`
@@ -94,6 +99,7 @@ export function useVersionDiff(entryId: string, v1: string, v2: string) {
       return response.diffs
     },
     enabled: !!entryId && !!v1 && !!v2,
+    staleTime: 5 * 60 * 1000,
   })
 }
 
@@ -107,7 +113,7 @@ export function useRollback() {
       edenPost<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}/rollback`),
     buildOfflineResult: (queryClient, { entryId, versionId }) => {
       const cachedVersions =
-        queryClient.getQueryData<VersionsListResponse>(versionKeys.list(entryId, 1))?.data ?? []
+        queryClient.getQueryData<VersionsListResponse>(versionsKeys.list(entryId, 1))?.data ?? []
       const fallback = cachedVersions.find((version) => version.id === versionId)
       if (fallback) {
         return fallback
@@ -125,7 +131,7 @@ export function useRollback() {
       } satisfies EntryVersion
     },
     onMutationSuccess: (queryClient, data) => {
-      queryClient.invalidateQueries({ queryKey: versionKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: versionsKeys.lists() })
       queryClient.invalidateQueries({ queryKey: ['entries', 'detail', data.entryId] })
     },
   })

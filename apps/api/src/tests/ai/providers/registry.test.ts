@@ -62,21 +62,21 @@ describe('AI Provider Registry', () => {
       it('returns Qwen Turbo model for nano tier', () => {
         const model = getModel('nano', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen-turbo')
       })
 
       it('returns Qwen3 235B model for mid tier', () => {
         const model = getModel('mid', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen3-235b-a22b')
       })
 
       it('returns Qwen3 Max model for heavy tier', () => {
         const model = getModel('heavy', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen3-max')
       })
     })
@@ -87,21 +87,21 @@ describe('AI Provider Registry', () => {
       it('returns Gemini 2.0 Flash model for nano tier', () => {
         const model = getModel('nano', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('gemini-2.0-flash')
       })
 
       it('returns Gemini 2.0 Flash model for mid tier', () => {
         const model = getModel('mid', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('gemini-2.0-flash')
       })
 
       it('returns Gemini 2.5 Flash model for heavy tier', () => {
         const model = getModel('heavy', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('gemini-2.5-flash')
       })
     })
@@ -113,7 +113,7 @@ describe('AI Provider Registry', () => {
           GEMINI_API_KEY: 'test-gemini-key',
         }
         const model = getModel('nano', env)
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen-turbo')
       })
 
@@ -133,7 +133,7 @@ describe('AI Provider Registry', () => {
         }
         const model = getModel('nano', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen-turbo')
       })
 
@@ -144,7 +144,7 @@ describe('AI Provider Registry', () => {
         }
         const model = getModel('nano', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('gemini-2.0-flash')
       })
 
@@ -164,7 +164,7 @@ describe('AI Provider Registry', () => {
         }
         const model = getModel('nano', env)
         expect(model).toBeDefined()
-        // biome-ignore lint/suspicious/noExplicitAny: Testing internal model property
+        // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing internal model property
         expect((model as any).modelId).toBe('qwen-turbo')
       })
 

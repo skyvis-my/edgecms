@@ -16,7 +16,9 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
-const { buildContextPackFromDb } = await import(`../../../ai/context/context-builder?bypass=db-${Date.now()}`)
+const { buildContextPackFromDb } = await import(
+  `../../../ai/context/context-builder?bypass=db-${Date.now()}`
+)
 const { collectionsRepository } = await import('@/collections/collections.repository')
 const { entriesRepository } = await import('@/entries/entries.repository')
 const mockedCollectionsRepository = collectionsRepository as unknown as {

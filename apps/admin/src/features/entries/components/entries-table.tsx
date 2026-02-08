@@ -27,6 +27,8 @@ export function EntriesTable({ data, collection, totalRows, search, navigate }: 
   const [sorting, setSorting] = useState<SortingState>([])
 
   const {
+    globalFilter,
+    onGlobalFilterChange,
     columnFilters: urlColumnFilters,
     onColumnFiltersChange,
     pagination,
@@ -35,7 +37,7 @@ export function EntriesTable({ data, collection, totalRows, search, navigate }: 
     search,
     navigate,
     pagination: { defaultPage: 1, defaultPageSize: 20 },
-    globalFilter: { enabled: false },
+    globalFilter: { enabled: true, key: 'filter' },
     columnFilters: [{ columnId: 'status', searchKey: 'status', type: 'array' }],
   })
 
@@ -50,21 +52,25 @@ export function EntriesTable({ data, collection, totalRows, search, navigate }: 
       state={{
         sorting,
         pagination: pagination as PaginationState,
+        globalFilter,
         rowSelection,
         columnFilters: urlColumnFilters,
         columnVisibility,
       }}
       onPaginationChange={onPaginationChange}
+      onGlobalFilterChange={onGlobalFilterChange}
       onColumnFiltersChange={onColumnFiltersChange}
       onRowSelectionChange={setRowSelection}
       onSortingChange={setSorting}
       onColumnVisibilityChange={setColumnVisibility}
       manualPagination
-      manualFiltering
       rowCount={totalRows}
       pageCount={pageCount}
+      enableVirtualization
+      virtualizationThreshold={50}
+      virtualizationEstimateSize={56}
       toolbar={{
-        searchPlaceholder: 'Filter entries...',
+        searchPlaceholder: 'Filter by slug or field values...',
         filters: [
           {
             columnId: 'status',

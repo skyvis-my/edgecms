@@ -26,7 +26,7 @@ export function getCookie(name: string): string | undefined {
 export function setCookie(name: string, value: string, maxAge: number = DEFAULT_MAX_AGE): void {
   if (typeof document === 'undefined') return
 
-  // biome-ignore lint/suspicious/noDocumentCookie: this utility intentionally uses cookie string assignment for broad browser support.
+  // oxlint-disable-next-line lint/suspicious/noDocumentCookie: this utility intentionally uses cookie string assignment for broad browser support.
   document.cookie = `${name}=${value}; path=/; max-age=${maxAge}`
 }
 
@@ -36,6 +36,6 @@ export function setCookie(name: string, value: string, maxAge: number = DEFAULT_
 export function removeCookie(name: string): void {
   if (typeof document === 'undefined') return
 
-  // biome-ignore lint/suspicious/noDocumentCookie: this utility intentionally uses cookie string assignment for broad browser support.
+  // oxlint-disable-next-line lint/suspicious/noDocumentCookie: this utility intentionally uses cookie string assignment for broad browser support.
   document.cookie = `${name}=; path=/; max-age=0`
 }

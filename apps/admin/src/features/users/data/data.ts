@@ -33,3 +33,23 @@ export const roles = [
     icon: Eye,
   },
 ] as const
+
+export type UserRoleOption = (typeof roles)[number]
+
+export const tenantScopedRoles = [
+  {
+    label: 'Admin',
+    value: 'admin',
+    icon: UserCheck,
+  },
+  {
+    label: 'Editor',
+    value: 'editor',
+    icon: FileText,
+  },
+  {
+    label: 'Viewer',
+    value: 'viewer',
+    icon: Eye,
+  },
+] as const

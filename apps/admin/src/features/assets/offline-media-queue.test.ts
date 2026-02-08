@@ -19,9 +19,8 @@ vi.mock('@/features/sync/local-db', () => ({
   },
 }))
 
-const { enqueueMediaUpload, enqueueMediaMove, enqueueMediaDelete, processMediaQueue } = await import(
-  `./offline-media-queue?bypass=${Date.now()}`
-)
+const { enqueueMediaUpload, enqueueMediaMove, enqueueMediaDelete, processMediaQueue } =
+  await import(`./offline-media-queue?bypass=${Date.now()}`)
 
 describe('offline-media-queue', () => {
   beforeEach(() => {
@@ -70,6 +69,31 @@ describe('offline-media-queue', () => {
 
     expect(mockUpdate).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'synced' }))
     expect(mockUpdate).toHaveBeenCalledWith(2, expect.objectContaining({ status: 'synced' }))
+    expect(mockUpdate).toHaveBeenCalledWith(3, expect.objectContaining({ status: 'synced' }))
+  })
+
+  it('continues processing bulk queue tasks when one task fails', async () => {
+    mockToArray.mockResolvedValueOnce([
+      { id: 1, type: 'upload', payload: { filename: 'x.jpg' } },
+      { id: 2, type: 'move', payload: { assetId: 'a1', filename: 'folder/x.jpg' } },
+      { id: 3, type: 'delete', payload: { ids: ['a1', 'a2'] } },
+    ])
+
+    const upload = vi.fn().mockResolvedValue(undefined)
+    const move = vi.fn().mockRejectedValue(new Error('move failed'))
+    const deleteAssets = vi.fn().mockResolvedValue(undefined)
+
+    await expect(processMediaQueue({ upload, move, deleteAssets })).rejects.toThrow('move failed')
+
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(move).toHaveBeenCalledTimes(1)
+    expect(deleteAssets).toHaveBeenCalledTimes(1)
+
+    expect(mockUpdate).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'synced' }))
+    expect(mockUpdate).toHaveBeenCalledWith(
+      2,
+      expect.objectContaining({ status: 'pending', error: 'move failed' })
+    )
     expect(mockUpdate).toHaveBeenCalledWith(3, expect.objectContaining({ status: 'synced' }))
   })
 

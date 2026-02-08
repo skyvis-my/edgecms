@@ -1,25 +1,18 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 
-const mockDb = {} as D1Database
-const mockRepo = {
-  findAll: vi.fn(),
-  findById: vi.fn(),
-  findBySlug: vi.fn(),
-  create: vi.fn(),
-  update: vi.fn(),
-  deleteById: vi.fn(),
-  findUserTenants: vi.fn(),
-  findTenantUsers: vi.fn(),
-  findTenantUser: vi.fn(),
-  addUserToTenant: vi.fn(),
-  removeUserFromTenant: vi.fn(),
-  updateUserRole: vi.fn(),
-  getResources: vi.fn(),
-  setResources: vi.fn(),
-  deleteResources: vi.fn(),
+type ServiceSuccess<T> = { success: true; data: T }
+type ServiceFailure = { success: false; error: { code: string; message: string } }
+
+function ok<T>(data: T): ServiceSuccess<T> {
+  return { success: true, data }
 }
 
+function fail(code: string, message = code): ServiceFailure {
+  return { success: false, error: { code, message } }
+}
+
+const mockDb = {} as D1Database
 const mockEnv = {
   DB: mockDb,
   CACHE: {} as KVNamespace,
@@ -27,15 +20,23 @@ const mockEnv = {
   SUPER_ADMIN_EMAILS: undefined as string | undefined,
 }
 
-vi.mock('cloudflare:workers', () => ({
-  env: mockEnv,
-}))
-vi.mock('@/database/db', () => ({
-  createDb: () => mockDb,
-}))
 let mockUser = { id: 'u1', email: 'admin@example.com' }
 
-vi.mock('@/auth/auth.middleware', () => ({
+const mockService = {
+  findAll: vi.fn(),
+  findByIdOrSlug: vi.fn(),
+  create: vi.fn(),
+  update: vi.fn(),
+  deleteById: vi.fn(),
+  findTenantUsers: vi.fn(),
+  addUserToTenant: vi.fn(),
+  removeUserFromTenant: vi.fn(),
+  updateUserRole: vi.fn(),
+}
+
+mock.module('cloudflare:workers', () => ({ env: mockEnv }))
+mock.module('@/database/db', () => ({ createDb: () => mockDb }))
+mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia()
     .macro({
       auth: {
@@ -46,9 +47,7 @@ vi.mock('@/auth/auth.middleware', () => ({
     })
     .onBeforeHandle(() => {}),
 }))
-vi.mock('../../tenants/tenants.repository', () => ({
-  tenantsRepository: mockRepo,
-}))
+mock.module('../../tenants/tenants.service', () => ({ tenantsService: mockService }))
 
 const { tenantsController } = await import(`../../tenants/tenants.controller?bypass=${Date.now()}`)
 
@@ -57,39 +56,32 @@ describe('tenantsController (repo-backed)', () => {
 
   beforeEach(() => {
     vi.resetAllMocks()
-    vi.spyOn(crypto, 'randomUUID').mockReturnValue(
-      'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
-    )
+    mockEnv.SUPER_ADMIN_EMAILS = undefined
+    mockUser = { id: 'u1', email: 'admin@example.com' }
+    mockService.findAll.mockResolvedValue(ok([]))
   })
 
   it('GET / returns tenant list', async () => {
-    mockRepo.findAll.mockResolvedValueOnce([
-      { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
-    ])
+    mockService.findAll.mockResolvedValueOnce(ok([{ id: 't1', slug: 'acme', name: 'Acme' }]))
+
     const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
     expect(response.status).toBe(200)
   })
 
   it('GET /:slug returns NOT_FOUND envelope for unknown tenant', async () => {
-    mockRepo.findById.mockResolvedValueOnce(undefined)
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined)
+    mockService.findByIdOrSlug.mockResolvedValueOnce(fail('NOT_FOUND'))
+
     const response = await app.handle(new Request('http://localhost/api/admin/tenants/missing'))
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(404)
     const body = (await response.json()) as { success: boolean; error: { code: string } }
     expect(body.success).toBe(false)
     expect(body.error.code).toBe('NOT_FOUND')
   })
 
   it('POST / maps create success and conflict', async () => {
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: 't1' })
-    mockRepo.create.mockResolvedValueOnce({
-      id: 'mock-uuid',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    })
+    mockService.create
+      .mockResolvedValueOnce(ok({ id: 't1', slug: 'acme', name: 'Acme' }))
+      .mockResolvedValueOnce(fail('CONFLICT'))
 
     const create = await app.handle(
       new Request('http://localhost/api/admin/tenants', {
@@ -111,16 +103,15 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('POST / accepts localeCatalog in payload', async () => {
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined)
-    mockRepo.create.mockResolvedValueOnce({
-      id: 'mock-uuid',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      localeCatalog: ['en', 'fr'],
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    })
+    mockService.create.mockResolvedValueOnce(
+      ok({
+        id: 'mock-uuid',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en', 'fr'],
+      })
+    )
 
     const create = await app.handle(
       new Request('http://localhost/api/admin/tenants', {
@@ -133,20 +124,13 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('PUT /:slug maps resolution and validation statuses', async () => {
-    const tenant = {
-      id: 't1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-
-    mockRepo.findById.mockImplementation(async (_db: unknown, id: string) =>
-      id === 't1' ? tenant : undefined
-    )
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined).mockResolvedValue(tenant)
-    mockRepo.update.mockResolvedValueOnce(undefined)
+    mockService.findByIdOrSlug
+      .mockResolvedValueOnce(fail('NOT_FOUND'))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+    mockService.update
+      .mockResolvedValueOnce(fail('VALIDATION_ERROR'))
+      .mockResolvedValueOnce(fail('NOT_FOUND'))
 
     const notFound = await app.handle(
       new Request('http://localhost/api/admin/tenants/missing', {
@@ -177,20 +161,8 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('DELETE /:slug returns success when resolved tenant is deleted', async () => {
-    const tenant = {
-      id: 't1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-
-    mockRepo.findById.mockImplementation(async (_db: unknown, id: string) =>
-      id === 't1' ? tenant : undefined
-    )
-    mockRepo.findBySlug.mockResolvedValue(tenant)
-    mockRepo.deleteById.mockResolvedValueOnce(true)
+    mockService.findByIdOrSlug.mockResolvedValueOnce(ok({ id: 't1' }))
+    mockService.deleteById.mockResolvedValueOnce(ok({ id: 't1' }))
 
     const deleted = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme', { method: 'DELETE' })
@@ -199,18 +171,10 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('DELETE /:slug maps resolve and delete failures to 404', async () => {
-    const tenant = {
-      id: 't1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-
-    mockRepo.findById.mockResolvedValue(undefined)
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined).mockResolvedValueOnce(tenant)
-    mockRepo.deleteById.mockResolvedValueOnce(false)
+    mockService.findByIdOrSlug
+      .mockResolvedValueOnce(fail('NOT_FOUND'))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+    mockService.deleteById.mockResolvedValueOnce(fail('NOT_FOUND'))
 
     const unresolved = await app.handle(
       new Request('http://localhost/api/admin/tenants/missing', { method: 'DELETE' })
@@ -224,34 +188,11 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('user routes map success states', async () => {
-    const tenant = {
-      id: 't1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-
-    mockRepo.findById.mockImplementation(async (_db: unknown, id: string) =>
-      id === 't1' ? tenant : undefined
-    )
-    mockRepo.findBySlug.mockResolvedValue(tenant)
-    mockRepo.findTenantUsers.mockResolvedValueOnce([])
-    mockRepo.findTenantUser.mockResolvedValueOnce(undefined).mockResolvedValueOnce({ userId: 'u2' })
-    mockRepo.addUserToTenant.mockResolvedValueOnce({
-      tenantId: 't1',
-      userId: 'u2',
-      role: 'member',
-      createdAt: new Date().toISOString(),
-    })
-    mockRepo.removeUserFromTenant.mockResolvedValueOnce(true)
-    mockRepo.updateUserRole.mockResolvedValueOnce({
-      tenantId: 't1',
-      userId: 'u2',
-      role: 'admin',
-      createdAt: new Date().toISOString(),
-    })
+    mockService.findByIdOrSlug.mockResolvedValue(ok({ id: 't1' }))
+    mockService.findTenantUsers.mockResolvedValueOnce(ok([]))
+    mockService.addUserToTenant.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
+    mockService.removeUserFromTenant.mockResolvedValueOnce(ok({ removed: true }))
+    mockService.updateUserRole.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
 
     const users = await app.handle(new Request('http://localhost/api/admin/tenants/acme/users'))
     expect(users.status).toBe(200)
@@ -281,23 +222,14 @@ describe('tenantsController (repo-backed)', () => {
   })
 
   it('user routes map failure statuses', async () => {
-    const tenant = {
-      id: 't1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    }
-
-    mockRepo.findById.mockImplementation(async (_db: unknown, id: string) =>
-      id === 't1' ? tenant : undefined
-    )
-    mockRepo.findBySlug.mockResolvedValueOnce(undefined).mockResolvedValue(tenant)
-    mockRepo.findTenantUser.mockResolvedValueOnce(undefined)
-    mockRepo.addUserToTenant.mockResolvedValueOnce(undefined)
-    mockRepo.removeUserFromTenant.mockResolvedValueOnce(false)
-    mockRepo.updateUserRole.mockResolvedValueOnce(undefined)
+    mockService.findByIdOrSlug
+      .mockResolvedValueOnce(fail('NOT_FOUND'))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+      .mockResolvedValueOnce(ok({ id: 't1' }))
+    mockService.addUserToTenant.mockResolvedValueOnce(fail('CONFLICT'))
+    mockService.removeUserFromTenant.mockResolvedValueOnce(fail('NOT_FOUND'))
+    mockService.updateUserRole.mockResolvedValueOnce(fail('NOT_FOUND'))
 
     const users = await app.handle(new Request('http://localhost/api/admin/tenants/acme/users'))
     expect(users.status).toBe(404)
@@ -326,10 +258,38 @@ describe('tenantsController (repo-backed)', () => {
     expect(patch.status).toBe(404)
   })
 
+  it('rejects superadmin role payloads for tenant user mutations', async () => {
+    mockService.findByIdOrSlug.mockResolvedValue(ok({ id: 't1' }))
+    mockService.addUserToTenant.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
+    mockService.updateUserRole.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
+
+    const add = await app.handle(
+      new Request('http://localhost/api/admin/tenants/acme/users', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ userId: 'u2', role: 'superadmin' }),
+      })
+    )
+    expect(add.status).toBe(422)
+
+    const patch = await app.handle(
+      new Request('http://localhost/api/admin/tenants/acme/users/u2', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ role: 'superadmin' }),
+      })
+    )
+    expect(patch.status).toBe(422)
+
+    expect(mockService.findByIdOrSlug).not.toHaveBeenCalled()
+    expect(mockService.addUserToTenant).not.toHaveBeenCalled()
+    expect(mockService.updateUserRole).not.toHaveBeenCalled()
+  })
+
   describe('super-admin authorization', () => {
     beforeEach(() => {
       vi.resetAllMocks()
-      mockRepo.findAll.mockResolvedValue([])
+      mockService.findAll.mockResolvedValue(ok([]))
     })
 
     it('allows access when SUPER_ADMIN_EMAILS is not set (dev mode)', async () => {

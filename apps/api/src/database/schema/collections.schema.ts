@@ -1,4 +1,4 @@
-import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 /**
  * Collections table — defines content types (collections) in the CMS.
@@ -14,6 +14,7 @@ export const collections = sqliteTable(
   'collections',
   {
     id: text('id').primaryKey(),
+    tenantId: text('tenantId').notNull().default('global'),
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     singleton: integer('singleton', { mode: 'boolean' }).notNull().default(false),
@@ -35,5 +36,8 @@ export const collections = sqliteTable(
     /** ISO 8601 timestamp. */
     updatedAt: text('updatedAt').notNull(),
   },
-  (table) => [uniqueIndex('collections_slug_unique').on(table.slug)]
+  (table) => [
+    uniqueIndex('collections_tenant_slug_unique').on(table.tenantId, table.slug),
+    index('collections_tenantId_idx').on(table.tenantId),
+  ]
 )

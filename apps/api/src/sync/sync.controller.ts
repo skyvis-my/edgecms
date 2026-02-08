@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { executeCommand } from '@/commands/engine'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
 import {
   executeSyncPushCommands,
@@ -10,11 +10,12 @@ import {
   normalizeSyncPullLimit,
   pullSyncChanges,
 } from '@/sync/sync.service'
-import { subscribeSyncEvents } from '@/sync/sync-events'
+import { type SyncEvent, subscribeSyncEvents } from '@/sync/sync-events'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 
 const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
+const SSE_EVENT_FLUSH_MS = 50
 
 /**
  * ElysiaJS controller for offline-first sync endpoints.
@@ -97,22 +98,37 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           let closed = false
+          const pendingEvents: SyncEvent[] = []
 
           const sendEvent = (eventName: string, payload: Record<string, unknown>) => {
+            if (closed) return
             controller.enqueue(
               encoder.encode(`event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`)
             )
           }
 
+          const flushPendingEvents = () => {
+            while (!closed && pendingEvents.length > 0) {
+              const event = pendingEvents.shift()
+              if (!event) break
+              sendEvent(event.type, event)
+            }
+          }
+
+          const flush = setInterval(() => {
+            flushPendingEvents()
+          }, SSE_EVENT_FLUSH_MS)
+
           const heartbeat = setInterval(() => {
             if (closed) return
+            flushPendingEvents()
             controller.enqueue(encoder.encode(': keep-alive\n\n'))
           }, SSE_HEARTBEAT_MS)
 
-          const unsubscribe = subscribeSyncEvents(
-            (event) => sendEvent(event.type, event),
-            syncChannel
-          )
+          const unsubscribe = subscribeSyncEvents((event) => {
+            if (closed) return
+            pendingEvents.push(event)
+          }, syncChannel)
           const abortHandler = () => {
             cleanup()
           }
@@ -120,6 +136,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           const cleanup = () => {
             if (closed) return
             closed = true
+            clearInterval(flush)
             clearInterval(heartbeat)
             unsubscribe()
             ctx.request.signal.removeEventListener('abort', abortHandler)

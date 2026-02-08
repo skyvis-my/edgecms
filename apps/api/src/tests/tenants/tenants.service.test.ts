@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
-import { tenantsService } from '../../tenants/tenants.service'
 
 // Mock the repository module
 vi.mock('../../tenants/tenants.repository', () => ({
@@ -25,6 +24,8 @@ vi.mock('../../tenants/tenants.repository', () => ({
 import type { Database } from '@/database/db'
 // Import after mocking
 import { tenantsRepository } from '../../tenants/tenants.repository'
+
+const { tenantsService } = await import(`../../tenants/tenants.service?bypass=${Date.now()}`)
 
 const mockRepo = tenantsRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
@@ -663,6 +664,9 @@ describe('TenantsService', () => {
           slug: 'second',
           name: 'Second',
           status: 'active',
+          localeCatalog: ['en'],
+          targetUrl: null,
+          corsOrigin: null,
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
         },
@@ -687,6 +691,9 @@ describe('TenantsService', () => {
           slug: 'first',
           name: 'First',
           status: 'active',
+          localeCatalog: ['en'],
+          targetUrl: null,
+          corsOrigin: null,
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
         },
@@ -708,6 +715,9 @@ describe('TenantsService', () => {
         slug: 'acme',
         name: 'Acme',
         status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
       }
@@ -729,6 +739,9 @@ describe('TenantsService', () => {
         slug: 'acme',
         name: 'Acme',
         status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
       }

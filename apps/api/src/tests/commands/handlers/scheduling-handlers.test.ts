@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import type { CommandContext } from '../../../commands/engine'
 
 // Import handlers with cache bypass

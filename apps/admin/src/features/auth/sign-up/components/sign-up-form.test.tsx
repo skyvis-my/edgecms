@@ -1,9 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { SignUpForm } from './sign-up-form'
 
 const mockNavigate = vi.fn()
 const mockSignUpEmail = vi.fn()
+const mockRefreshSessionAfterLogin = vi.fn()
 const mockResolveApiBasePath = vi.fn(() => '/api')
 
 vi.mock('@tanstack/react-router', () => ({
@@ -14,6 +14,7 @@ vi.mock('@/lib/auth-client', () => ({
   signUp: {
     email: (...args: unknown[]) => mockSignUpEmail(...args),
   },
+  refreshSessionAfterLogin: (...args: unknown[]) => mockRefreshSessionAfterLogin(...args),
 }))
 
 vi.mock('@/lib/eden-client', () => ({
@@ -31,6 +32,7 @@ describe('SignUpForm', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockSignUpEmail.mockResolvedValue({ error: null })
+    mockRefreshSessionAfterLogin.mockResolvedValue({ data: null, error: null })
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ success: true, data: { slug: 'acme' } }), {
         status: 201,
@@ -46,6 +48,7 @@ describe('SignUpForm', () => {
 
   it('uses first and last name fields and submits full name', async () => {
     const user = userEvent.setup()
+    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
 
     render(<SignUpForm />)
 
@@ -68,6 +71,7 @@ describe('SignUpForm', () => {
 
   it('provisions a tenant during onboarding and stores active tenant slug', async () => {
     const user = userEvent.setup()
+    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
 
     render(<SignUpForm onboarding />)
 

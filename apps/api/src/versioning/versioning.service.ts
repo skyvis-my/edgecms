@@ -1,11 +1,7 @@
 import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
+import type { ServiceResult } from '@/shared/types/result'
 import { versioningRepository } from './versioning.repository'
-
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
 
 /** Diff entry for version comparison. */
 export interface VersionDiffEntry {

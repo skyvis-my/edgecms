@@ -9,8 +9,8 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import type { CollectionDefinition } from '../api/collections-api'
 import { getCurrentTenantSlug } from '@/features/tenants/api'
+import type { CollectionDefinition } from '../api/collections-api'
 import { useCollectionsContext } from './collections-provider'
 
 type CollectionsRowActionsProps = {
@@ -22,9 +22,11 @@ export function CollectionsRowActions({ row }: CollectionsRowActionsProps) {
   const collection = row.original
   const tenantSlug = getCurrentTenantSlug()
   const entriesPath = tenantSlug
-    ? `/tenants/${tenantSlug}/collections/${collection.id}/entries`
+    ? `/tenants/${tenantSlug}/collections/${collection.slug}/entries`
     : '/admin/tenants'
-  const editPath = tenantSlug ? `/tenants/${tenantSlug}/collections/${collection.id}` : '/admin/tenants'
+  const editPath = tenantSlug
+    ? `/tenants/${tenantSlug}/collections/${collection.id}`
+    : '/admin/tenants'
 
   return (
     <DropdownMenu>

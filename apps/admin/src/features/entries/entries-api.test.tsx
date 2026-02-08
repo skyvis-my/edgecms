@@ -134,9 +134,6 @@ describe('entries api hooks', () => {
     )
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.lists() })
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: entriesKeys.list({ collectionId: 'c1' }),
-    })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.detail('e1') })
   })
 })

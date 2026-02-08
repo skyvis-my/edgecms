@@ -83,7 +83,10 @@ describe('assetsController', () => {
   })
 
   it('PUT /api/admin/assets/:id updates filename for folder management', async () => {
-    mockService.updateFilename.mockResolvedValue({ id: 'a1', filename: 'campaign/spring/image.jpg' })
+    mockService.updateFilename.mockResolvedValue({
+      id: 'a1',
+      filename: 'campaign/spring/image.jpg',
+    })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/a1', {

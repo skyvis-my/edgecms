@@ -4,14 +4,12 @@ import { asMockedObj } from '../../../test-utils/typed-mock'
 
 const mockDb = {} as D1Database
 const mockEntriesService = {
-  findAllWithLocale: vi.fn(),
-  findByIdWithLocale: vi.fn(),
+  findAllWithLocaleAndPopulate: vi.fn(),
+  findByIdWithLocaleAndPopulate: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   deleteById: vi.fn(),
 }
-
-const mockRelationsResolver = { populate: vi.fn() }
 
 vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: {} as KVNamespace, MEDIA: {} as R2Bucket },
@@ -28,11 +26,9 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('../../entries/entries.service', () => ({ entriesService: mockEntriesService }))
-vi.mock('@/relations/relations.resolver', () => ({ relationsResolver: mockRelationsResolver }))
 
 const { entriesController } = await import(`../../entries/entries.controller?bypass=${Date.now()}`)
 const mockedEntriesService = asMockedObj(mockEntriesService)
-const mockedRelationsResolver = asMockedObj(mockRelationsResolver)
 
 describe('entriesController', () => {
   const app = new Elysia().use(entriesController)
@@ -40,11 +36,10 @@ describe('entriesController', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('GET / returns pagination meta and supports populate', async () => {
-    mockedEntriesService.findAllWithLocale.mockResolvedValue({
+    mockedEntriesService.findAllWithLocaleAndPopulate.mockResolvedValue({
       success: true,
       data: { entries: [{ id: 'e1' }], total: 1, page: 1, perPage: 20 },
     })
-    mockedRelationsResolver.populate.mockResolvedValue({ id: 'e1', populated: true })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/entries?populate=author&depth=2')
@@ -57,22 +52,21 @@ describe('entriesController', () => {
     }
     expect(body.success).toBe(true)
     expect(body.meta.pagination.total).toBe(1)
-    expect(mockedRelationsResolver.populate).toHaveBeenCalled()
+    expect(mockedEntriesService.findAllWithLocaleAndPopulate).toHaveBeenCalled()
   })
 
   it('GET /:id handles populate and service error envelope', async () => {
-    mockedEntriesService.findByIdWithLocale.mockResolvedValueOnce({
+    mockedEntriesService.findByIdWithLocaleAndPopulate.mockResolvedValueOnce({
       success: true,
       data: { id: 'e1' },
     })
-    mockedRelationsResolver.populate.mockResolvedValueOnce({ id: 'e1', populated: true })
 
     const ok = await app.handle(
       new Request('http://localhost/api/admin/entries/e1?populate=author&depth=3')
     )
     expect(ok.status).toBe(200)
 
-    mockedEntriesService.findByIdWithLocale.mockResolvedValueOnce({
+    mockedEntriesService.findByIdWithLocaleAndPopulate.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })

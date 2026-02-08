@@ -1,28 +1,28 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 
 // Mock the problematic version schema before imports
 vi.mock('@/shared/schemas/version', () => ({
   entryVersion: {
-    // biome-ignore lint/suspicious/noExplicitAny: Mock type
+    // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
     infer: {} as any,
     array: () => ({ infer: [] as unknown[] }),
   },
   diffAction: {
-    // biome-ignore lint/suspicious/noExplicitAny: Mock type
+    // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
     infer: '' as any,
   },
   versionDiffEntry: {
-    // biome-ignore lint/suspicious/noExplicitAny: Mock type
+    // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
     infer: {} as any,
   },
   versionListResponse: {
-    // biome-ignore lint/suspicious/noExplicitAny: Mock type
+    // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
     infer: {} as any,
   },
   rollbackResponse: {
-    // biome-ignore lint/suspicious/noExplicitAny: Mock type
+    // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
     infer: {} as any,
   },
 }))
@@ -210,7 +210,7 @@ describe('AI Service', () => {
 
       // Mock the validation to return an error with problems
       const originalCreateEntryTool = AI_TOOLS.createEntry
-      // biome-ignore lint/suspicious/noExplicitAny: Testing mock
+      // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing mock
       vi.spyOn(AI_TOOLS.createEntry, 'parameters' as any).mockReturnValue({
         problems: [
           {
@@ -367,7 +367,40 @@ describe('AI Service', () => {
         db: mockDb,
       })
 
-      expect(getModel).toHaveBeenCalledWith('mid', mockEnv)
+      expect(getModel).toHaveBeenCalledWith('mid', mockEnv, undefined)
+    })
+
+    it('passes tenant and route metadata to model registry', async () => {
+      const { generateText } = await import('ai')
+      const { getModel } = await import('../../ai/providers/registry')
+
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
+      mockGenerateText.mockResolvedValue({
+        text: 'Done.',
+        steps: [],
+        finishReason: 'stop',
+        usage: { promptTokens: 10, completionTokens: 20 },
+        warnings: [],
+      })
+
+      await generateCommands({
+        prompt: 'bulk update relations',
+        metadata: {
+          tenantId: 'tenant-1',
+          tenantSlug: 'acme',
+          requestIntent: 'command_generation',
+          routeClass: 'admin_ai',
+        },
+        env: mockEnv,
+        db: mockDb,
+      })
+
+      expect(getModel).toHaveBeenCalledWith('mid', mockEnv, {
+        tenantId: 'tenant-1',
+        tenantSlug: 'acme',
+        requestIntent: 'command_generation',
+        routeClass: 'admin_ai',
+      })
     })
 
     it('converts ArkType schemas to Zod for AI SDK', async () => {

@@ -38,7 +38,9 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
     // When Elysia mounts at /api/auth, it strips that prefix from the request,
     // so we need to reconstruct the full URL for better-auth.
     const url = new URL(request.url)
-    const pathname = url.pathname.startsWith('/api/auth') ? url.pathname : `/api/auth${url.pathname}`
+    const pathname = url.pathname.startsWith('/api/auth')
+      ? url.pathname
+      : `/api/auth${url.pathname}`
     const fullUrl = new URL(`${pathname}${url.search}`, url.origin)
     const fullRequest = new Request(fullUrl.toString(), request)
     return auth.handler(fullRequest)

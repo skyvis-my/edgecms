@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { type OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import { z } from 'zod'
+import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
 import {
   appendListItem,
   filterListItems,
@@ -11,26 +12,36 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import {
+  getCurrentTenantSlug as getCurrentTenantSlugFromStorage,
+  setCurrentTenantSlug as setCurrentTenantSlugInStorage,
+} from '@/lib/tenant-storage'
 
 /**
  * Query key factory for tenants
  */
-export const tenantKeys = {
+export const tenantsKeys = {
   all: ['tenants'] as const,
   detail: (slug: string) => ['tenants', slug] as const,
   current: ['tenant-current'] as const,
 }
 
+/** @deprecated Use tenantsKeys */
+export const tenantKeys = tenantsKeys
+
 /**
  * Type definitions for tenant entities
  */
 export type TenantStatus = 'active' | 'suspended'
+export const TENANT_USER_ROLES = ['owner', 'admin', 'member'] as const
+export type TenantUserRole = (typeof TENANT_USER_ROLES)[number]
+const tenantUserRoleSchema = z.enum(TENANT_USER_ROLES)
 
 export type TenantUser = {
   id: string
   email: string
   name: string
-  role: string
+  role: TenantUserRole
 }
 
 export type Tenant = {
@@ -64,7 +75,15 @@ export type UpdateTenantInput = Partial<CreateTenantInput> & {
 
 export type AddTenantUserInput = {
   userId: string
-  role: string
+  role: TenantUserRole
+}
+
+function parseTenantUserRole(role: string): TenantUserRole {
+  const parsed = tenantUserRoleSchema.safeParse(role)
+  if (!parsed.success) {
+    throw new Error('Invalid tenant role')
+  }
+  return parsed.data
 }
 
 function buildOptimisticTenant(input: CreateTenantInput): Tenant {
@@ -89,24 +108,31 @@ const createTenantDescriptor: OfflineMutationDescriptor<CreateTenantInput> = {
   body: (input) => input,
 }
 
-const updateTenantDescriptor: OfflineMutationDescriptor<{ slug: string; input: UpdateTenantInput }> =
-  {
-    method: 'PUT',
-    path: ({ slug }) => `/admin/tenants/${slug}`,
-    body: ({ input }) => input,
-  }
+const updateTenantDescriptor: OfflineMutationDescriptor<{
+  slug: string
+  input: UpdateTenantInput
+}> = {
+  method: 'PUT',
+  path: ({ slug }) => `/admin/tenants/${slug}`,
+  body: ({ input }) => input,
+}
 
 const deleteTenantDescriptor: OfflineMutationDescriptor<string> = {
   method: 'DELETE',
   path: (slug) => `/admin/tenants/${slug}`,
 }
 
-const addTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; input: AddTenantUserInput }> =
-  {
-    method: 'POST',
-    path: ({ slug }) => `/admin/tenants/${slug}/users`,
-    body: ({ input }) => input,
-  }
+const addTenantUserDescriptor: OfflineMutationDescriptor<{
+  slug: string
+  input: AddTenantUserInput
+}> = {
+  method: 'POST',
+  path: ({ slug }) => `/admin/tenants/${slug}/users`,
+  body: ({ input }) => ({
+    ...input,
+    role: parseTenantUserRole(input.role),
+  }),
+}
 
 const removeTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; userId: string }> = {
   method: 'DELETE',
@@ -117,18 +143,14 @@ const removeTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; user
  * Get the current active tenant slug from localStorage
  */
 export function getCurrentTenantSlug(): string | null {
-  return localStorage.getItem('edgecms:active-tenant')
+  return getCurrentTenantSlugFromStorage()
 }
 
 /**
  * Set the current active tenant slug in localStorage
  */
 export function setCurrentTenantSlug(slug: string | null) {
-  if (slug) {
-    localStorage.setItem('edgecms:active-tenant', slug)
-  } else {
-    localStorage.removeItem('edgecms:active-tenant')
-  }
+  setCurrentTenantSlugInStorage(slug)
 }
 
 /**
@@ -149,6 +171,7 @@ export function useTenants() {
   return useQuery({
     queryKey: tenantKeys.all,
     queryFn: async () => edenGet<Tenant[]>('/admin/tenants'),
+    staleTime: 10 * 60 * 1000,
   })
 }
 
@@ -160,6 +183,7 @@ export function useTenant(slug: string) {
     queryKey: tenantKeys.detail(slug),
     queryFn: async () => edenGet<TenantDetail>(`/admin/tenants/${slug}`),
     enabled: !!slug,
+    staleTime: 10 * 60 * 1000,
   })
 }
 
@@ -215,9 +239,7 @@ export function useUpdateTenant() {
       )
 
       mapListItems(queryClient, tenantKeys.all, (tenant: Tenant) =>
-        tenant.slug === slug
-          ? { ...tenant, ...input, updatedAt: new Date().toISOString() }
-          : tenant
+        tenant.slug === slug ? { ...tenant, ...input, updatedAt: new Date().toISOString() } : tenant
       )
       patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
         ...detail,
@@ -232,11 +254,7 @@ export function useUpdateTenant() {
         restoreQuerySnapshot(queryClient, tenantKeys.all, context.previousTenants)
       }
       if (context?.slug && context.previousDetail) {
-        restoreQuerySnapshot(
-          queryClient,
-          tenantKeys.detail(context.slug),
-          context.previousDetail
-        )
+        restoreQuerySnapshot(queryClient, tenantKeys.detail(context.slug), context.previousDetail)
       }
     },
     onMutationSuccess: (queryClient, data) => {
@@ -280,27 +298,32 @@ export function useAddTenantUser() {
     { previousDetail: TenantDetail | null; slug: string }
   >({
     descriptor: addTenantUserDescriptor,
-    runOnline: ({ slug, input }) => edenPost<TenantUser>(`/admin/tenants/${slug}/users`, input),
-    buildOfflineResult: (_queryClient, { input }) =>
-      ({ id: input.userId, email: '', name: '', role: input.role }) satisfies TenantUser,
+    runOnline: ({ slug, input }) =>
+      edenPost<TenantUser>(`/admin/tenants/${slug}/users`, {
+        ...input,
+        role: parseTenantUserRole(input.role),
+      }),
+    buildOfflineResult: (_queryClient, { input }) => ({
+      id: input.userId,
+      email: '',
+      name: '',
+      role: parseTenantUserRole(input.role),
+    }),
     onMutateOptimistic: async (queryClient, { slug, input }) => {
+      const role = parseTenantUserRole(input.role)
       const previousDetail = await snapshotDetailQuery<TenantDetail>(
         queryClient,
         tenantKeys.detail(slug)
       )
       patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
         ...detail,
-        users: [...detail.users, { id: input.userId, email: '', name: '', role: input.role }],
+        users: [...detail.users, { id: input.userId, email: '', name: '', role }],
       }))
       return { previousDetail, slug }
     },
     onRollbackOptimistic: (queryClient, context) => {
       if (context?.slug && context.previousDetail) {
-        restoreQuerySnapshot(
-          queryClient,
-          tenantKeys.detail(context.slug),
-          context.previousDetail
-        )
+        restoreQuerySnapshot(queryClient, tenantKeys.detail(context.slug), context.previousDetail)
       }
     },
     onMutationSuccess: (queryClient, _data, variables) => {
@@ -334,11 +357,7 @@ export function useRemoveTenantUser() {
     },
     onRollbackOptimistic: (queryClient, context) => {
       if (context?.slug && context.previousDetail) {
-        restoreQuerySnapshot(
-          queryClient,
-          tenantKeys.detail(context.slug),
-          context.previousDetail
-        )
+        restoreQuerySnapshot(queryClient, tenantKeys.detail(context.slug), context.previousDetail)
       }
     },
     onMutationSuccess: (queryClient, _data, variables) => {

@@ -18,6 +18,7 @@ if (typeof document === 'undefined') {
   globalThis.HTMLSelectElement = dom.window.HTMLSelectElement
 
   globalThis.Element = dom.window.Element
+  globalThis.DocumentFragment = dom.window.DocumentFragment
   globalThis.Node = dom.window.Node
   globalThis.Event = dom.window.Event
   globalThis.CustomEvent = dom.window.CustomEvent

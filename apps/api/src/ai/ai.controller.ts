@@ -1,12 +1,9 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { type CommandContext, executeCommand } from '@/commands/engine'
-import type { Env } from '@/main'
-import { incrementMetric } from '@/observability/metrics'
-import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
-import { generateCommands } from './ai.service'
+import { executeGeneratedCommands } from './ai.service'
 
 /**
  * AI Controller
@@ -54,57 +51,33 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
       try {
-        // Generate commands from natural language
-        const { commands, explanation } = await generateCommands({
+        const result = await executeGeneratedCommands({
           prompt: body.prompt,
-          context: body.context,
-          env: workerEnv,
+          dryRun: body.dryRun,
+          userId: user.id,
           db,
+          kv,
+          env: workerEnv,
+          context: body.context,
+          metadata: {
+            tenantId: tenantCtx?.tenant.id,
+            tenantSlug: tenantCtx?.tenant.slug,
+            requestIntent: 'command_generation',
+            routeClass: 'admin_ai',
+          },
         })
 
-        // Enrich command envelopes with authenticated user ID
-        const enrichedCommands: CommandEnvelope[] = commands.map((cmd) => ({
-          ...cmd,
-          actor: {
-            ...cmd.actor,
-            userId: user.id,
-          },
-        }))
-
-        // If dry-run mode, return commands without executing
-        if (body.dryRun) {
-          incrementMetric('ai_command_runs_total', { status: 'dry_run' })
+        if (result.status === 'dry_run') {
           return {
             success: true as const,
             data: {
-              commands: enrichedCommands,
-              explanation,
+              commands: result.commands,
+              explanation: result.explanation,
             },
           }
         }
 
-        // Execute commands through the command engine
-        const ctx: CommandContext = {
-          db,
-          actor: { userId: user.id, source: 'ai' },
-          kv,
-        }
-
-        const results: CommandResult[] = []
-        for (const envelope of enrichedCommands) {
-          const result = await executeCommand(ctx, envelope)
-          results.push(result)
-
-          // Stop execution on first failure
-          if (result.status === 'failed') {
-            break
-          }
-        }
-
-        // Check if any commands failed
-        const hasFailures = results.some((r) => r.status === 'failed')
-        if (hasFailures) {
-          incrementMetric('ai_command_runs_total', { status: 'failed' })
+        if (result.status === 'failed') {
           set.status = 500
           return {
             success: false as const,
@@ -113,25 +86,23 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
               message: 'One or more commands failed during execution',
             },
             data: {
-              commands: enrichedCommands,
-              explanation,
-              results,
+              commands: result.commands,
+              explanation: result.explanation,
+              results: result.results ?? [],
             },
           }
         }
 
-        incrementMetric('ai_command_runs_total', { status: 'success' })
         return {
           success: true as const,
           data: {
-            commands: enrichedCommands,
-            explanation,
-            results,
+            commands: result.commands,
+            explanation: result.explanation,
+            results: result.results ?? [],
           },
         }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error'
-        incrementMetric('ai_command_runs_total', { status: 'failed' })
 
         set.status = 400
         return {

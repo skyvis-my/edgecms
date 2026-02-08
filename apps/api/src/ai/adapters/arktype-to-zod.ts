@@ -39,7 +39,7 @@ export function arktypeToZod(arktypeSchema: Type): z.ZodTypeAny {
 /**
  * Parse ArkType JSON representation into Zod schema.
  */
-// biome-ignore lint/suspicious/noExplicitAny: ArkType's JSON representation is inherently dynamic
+// oxlint-disable-next-line lint/suspicious/noExplicitAny: ArkType's JSON representation is inherently dynamic
 function parseArktypeJson(json: any, description?: string): z.ZodTypeAny {
   if (!json) {
     return description ? z.unknown().describe(description) : z.unknown()
@@ -184,6 +184,6 @@ export function arktypeToZodWithType<T extends Type>(
   arktypeSchema: T
 ): [z.ZodTypeAny, z.infer<ReturnType<typeof arktypeToZod>>] {
   const zodSchema = arktypeToZod(arktypeSchema)
-  // biome-ignore lint/suspicious/noExplicitAny: Type inference placeholder
+  // oxlint-disable-next-line lint/suspicious/noExplicitAny: Type inference placeholder
   return [zodSchema, undefined as any]
 }

@@ -24,11 +24,7 @@ export function restoreQuerySnapshot<T>(
   queryClient.setQueryData(queryKey, value)
 }
 
-export function appendListItem<T>(
-  queryClient: QueryClient,
-  queryKey: QueryKey,
-  item: T
-): void {
+export function appendListItem<T>(queryClient: QueryClient, queryKey: QueryKey, item: T): void {
   queryClient.setQueryData<T[]>(queryKey, (current = []) => [...current, item])
 }
 

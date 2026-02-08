@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const mockCreateAuth = vi.fn()
-const mockFindTenantBySlug = vi.fn()
+const mockFindTenantByIdOrSlug = vi.fn()
+const mockCountAllUsers = vi.fn()
 const mockWorkerEnv = {
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
@@ -22,9 +23,17 @@ vi.mock('@/auth/auth', () => ({
   createAuth: mockCreateAuth,
 }))
 
-vi.mock('@/tenants/tenants.repository', () => ({
-  tenantsRepository: {
-    findBySlug: mockFindTenantBySlug,
+vi.mock('@/tenants/tenants.service', () => ({
+  tenantsService: {
+    findByIdOrSlug: mockFindTenantByIdOrSlug,
+  },
+}))
+
+vi.mock('@/users/users.repository', () => ({
+  usersRepository: {
+    countAll: mockCountAllUsers,
+    findRoleById: vi.fn(async () => undefined),
+    findFirstUserId: vi.fn(async () => undefined),
   },
 }))
 
@@ -60,25 +69,11 @@ function buildMockAuth(sessionResult: unknown) {
 }
 
 function mockUserCount(userCount: number) {
-  const first = vi.fn(async () => ({ count: userCount }))
-  mockWorkerEnv.DB = {
-    prepare: vi.fn(() => ({
-      bind: vi.fn(() => ({ first })),
-      first,
-    })),
-  } as unknown as D1Database
+  mockCountAllUsers.mockResolvedValue(userCount)
 }
 
 function mockUserCountFailure() {
-  const first = vi.fn(async () => {
-    throw new Error('no such table: user')
-  })
-  mockWorkerEnv.DB = {
-    prepare: vi.fn(() => ({
-      bind: vi.fn(() => ({ first })),
-      first,
-    })),
-  } as unknown as D1Database
+  mockCountAllUsers.mockRejectedValue(new Error('no such table: user'))
 }
 
 function mockTenantRole(tenantRole: string | null) {
@@ -103,7 +98,10 @@ describe('Main API app (Elysia integration)', () => {
     vi.clearAllMocks()
     buildMockAuth(null)
     mockUserCount(0)
-    mockFindTenantBySlug.mockResolvedValue(undefined)
+    mockFindTenantByIdOrSlug.mockResolvedValue({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'not found' },
+    })
   })
 
   it('imports main app without route registration errors', async () => {
@@ -338,16 +336,19 @@ describe('Main API app (Elysia integration)', () => {
 
   it('returns cacheable tenant-specific CORS preflight response when origin matches tenant corsOrigin', async () => {
     const app = await importApp()
-    mockFindTenantBySlug.mockResolvedValue({
-      id: 'tenant-1',
-      slug: 'acme',
-      name: 'Acme',
-      status: 'active',
-      localeCatalog: ['en'],
-      targetUrl: 'https://upstream.example.com',
-      corsOrigin: 'https://admin.acme.com',
-      createdAt: '2026-01-01T00:00:00.000Z',
-      updatedAt: '2026-01-01T00:00:00.000Z',
+    mockFindTenantByIdOrSlug.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'tenant-1',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: 'https://upstream.example.com',
+        corsOrigin: 'https://admin.acme.com',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
     })
 
     const response = await app.handle(

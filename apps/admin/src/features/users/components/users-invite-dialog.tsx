@@ -1,6 +1,8 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { MailPlus, Send } from 'lucide-react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
+import { toast } from 'sonner'
 import { z } from 'zod'
 import { SelectDropdown } from '@/components/select-dropdown'
 import { Button } from '@/components/ui/button'
@@ -23,8 +25,8 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { showSubmittedData } from '@/lib/show-submitted-data'
-import { roles } from '../data/data'
+import { edenPost } from '@/lib/eden-client'
+import { roles, type UserRoleOption } from '../data/data'
 
 const formSchema = z.object({
   email: z.email({
@@ -39,17 +41,39 @@ type UserInviteForm = z.infer<typeof formSchema>
 type UserInviteDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
+  roleOptions?: readonly UserRoleOption[]
+  tenantSlug?: string
 }
 
-export function UsersInviteDialog({ open, onOpenChange }: UserInviteDialogProps) {
+export function UsersInviteDialog({
+  open,
+  onOpenChange,
+  roleOptions = roles,
+  tenantSlug,
+}: UserInviteDialogProps) {
+  const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
   const form = useForm<UserInviteForm>({
     resolver: zodResolver(formSchema),
     defaultValues: { email: '', role: '', desc: '' },
   })
 
-  const onSubmit = (values: UserInviteForm) => {
+  const onSubmit = async (values: UserInviteForm) => {
+    if (!tenantSlug) {
+      toast.error('Invites are only available in tenant context')
+      return
+    }
+
+    setIsSubmittingInvite(true)
+    try {
+      await edenPost(`/admin/tenants/${tenantSlug}/users`, { userId: values.email, role: values.role })
+      toast.success(`Invited ${values.email}`)
+    } catch {
+      toast.error('Failed to invite user')
+      return
+    } finally {
+      setIsSubmittingInvite(false)
+    }
     form.reset()
-    showSubmittedData(values)
     onOpenChange(false)
   }
 
@@ -72,7 +96,11 @@ export function UsersInviteDialog({ open, onOpenChange }: UserInviteDialogProps)
           </DialogDescription>
         </DialogHeader>
         <Form {...form}>
-          <form id='user-invite-form' onSubmit={form.handleSubmit(onSubmit)} className='space-y-4'>
+          <form
+            id='user-invite-form'
+            onSubmit={form.handleSubmit((values) => void onSubmit(values))}
+            className='space-y-4'
+          >
             <FormField
               control={form.control}
               name='email'
@@ -96,7 +124,7 @@ export function UsersInviteDialog({ open, onOpenChange }: UserInviteDialogProps)
                     defaultValue={field.value}
                     onValueChange={field.onChange}
                     placeholder='Select a role'
-                    items={roles.map(({ label, value }) => ({
+                    items={roleOptions.map(({ label, value }) => ({
                       label,
                       value,
                     }))}
@@ -128,7 +156,7 @@ export function UsersInviteDialog({ open, onOpenChange }: UserInviteDialogProps)
           <DialogClose asChild>
             <Button variant='outline'>Cancel</Button>
           </DialogClose>
-          <Button type='submit' form='user-invite-form'>
+          <Button type='submit' form='user-invite-form' disabled={isSubmittingInvite}>
             Invite <Send />
           </Button>
         </DialogFooter>

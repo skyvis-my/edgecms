@@ -1,15 +1,11 @@
 import type { Database } from '@/database/db'
+import type { ServiceResult } from '@/shared/types/result'
 import {
   deprovisionTenant as deprovisionTenantResources,
   provisionTenant as provisionTenantResources,
   type TenantResources,
 } from './provisioning.service'
 import { type TenantRow, tenantsRepository } from './tenants.repository'
-
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
 
 /** Input for creating a tenant. */
 export interface CreateTenantInput {

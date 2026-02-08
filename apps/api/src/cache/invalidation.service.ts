@@ -110,8 +110,10 @@ export async function invalidateByTags(
 
   // Step 2: Parse keys to extract unique tenant+collection+locale tuples
   const tuples = new Set<string>()
+  const parsedKeyCache = new Map<string, ReturnType<typeof parseSnapshotKey>>()
   for (const key of affectedKeys) {
     const parsed = parseSnapshotKey(key)
+    parsedKeyCache.set(key, parsed)
     if (parsed) {
       const tuple = parsed.tenantSlug
         ? `${parsed.tenantSlug}:${parsed.collectionSlug}:${parsed.locale}`
@@ -145,7 +147,7 @@ export async function invalidateByTags(
       await kvService.incrementVersion(kv, collectionSlug, locale, tenantSlug)
       // Record all keys affected by this tuple for logging
       for (const key of affectedKeys) {
-        const parsed = parseSnapshotKey(key)
+        const parsed = parsedKeyCache.get(key)
         if (
           parsed?.collectionSlug === collectionSlug &&
           parsed?.locale === locale &&

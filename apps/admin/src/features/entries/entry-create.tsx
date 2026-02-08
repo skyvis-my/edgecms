@@ -8,16 +8,16 @@ import { Search } from '@/components/search'
 import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useCollection } from '@/features/collections/api/collections-api'
+import { useCollectionByIdentifier } from '@/features/collections/api/collections-api'
 import { EntryForm } from './components/entry-form'
 
 export function EntryCreate() {
   const { tenantSlug, collectionId } = useParams({
     from: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create',
   })
-  const entriesPath = `/tenants/${tenantSlug}/collections/${collectionId}/entries`
 
-  const { data: collection, isLoading, error } = useCollection(collectionId)
+  const { data: collection, isLoading, error } = useCollectionByIdentifier(collectionId)
+  const entriesPath = `/tenants/${tenantSlug}/collections/${collection?.slug ?? collectionId}/entries`
 
   return (
     <>
@@ -43,7 +43,6 @@ export function EntryCreate() {
           <h2 className='text-2xl font-bold tracking-tight'>
             Create Entry {collection ? `— ${collection.name}` : ''}
           </h2>
-          <p className='text-muted-foreground'>Add a new entry to this collection.</p>
         </div>
 
         {isLoading && (
@@ -54,8 +53,11 @@ export function EntryCreate() {
         )}
 
         {error && (
-          <div className='rounded-md border border-red-200 bg-red-50 p-4 text-red-600'>
-            Failed to load collection. Please try again.
+          <div className='rounded-md border border-destructive/40 bg-destructive/10 p-4 text-destructive'>
+            <p>Failed to load collection. Please try again.</p>
+            <Button variant='outline' size='sm' className='mt-3' onClick={() => window.location.reload()}>
+              Retry
+            </Button>
           </div>
         )}
 

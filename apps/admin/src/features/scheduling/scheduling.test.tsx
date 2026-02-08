@@ -31,6 +31,30 @@ vi.mock('@/features/entries/api/entries-api', () => ({
   useEntries: () => mockUseEntries(),
 }))
 
+vi.mock('@/components/config-drawer', () => ({
+  ConfigDrawer: () => null,
+}))
+
+vi.mock('@/components/layout/header', () => ({
+  Header: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}))
+
+vi.mock('@/components/layout/main', () => ({
+  Main: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+}))
+
+vi.mock('@/components/profile-dropdown', () => ({
+  ProfileDropdown: () => null,
+}))
+
+vi.mock('@/components/search', () => ({
+  Search: () => null,
+}))
+
+vi.mock('@/components/theme-switch', () => ({
+  ThemeSwitch: () => null,
+}))
+
 vi.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   SelectTrigger: ({ children }: { children: ReactNode }) => (
@@ -75,8 +99,9 @@ describe('StatusBadge', () => {
     render(<StatusBadge status='scheduled' scheduledDate={scheduledDate.toISOString()} />)
 
     expect(screen.getByText('Scheduled')).toBeInTheDocument()
-    // Date format includes the formatted date string
-    expect(screen.getByText(/Mar 15, 2026/)).toBeInTheDocument()
+    const relativeTime = screen.getByText(/in|ago/)
+    expect(relativeTime).toBeInTheDocument()
+    expect(relativeTime).toHaveAttribute('title', expect.stringMatching(/^2026-03-15 /))
   })
 
   it('does not show date for non-scheduled status', () => {

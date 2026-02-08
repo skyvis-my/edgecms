@@ -9,11 +9,13 @@ import { authorizeApiRequest } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
 import { consumeRateLimit, getRateLimitKey } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
 import { commandsController } from '@/commands/commands.controller'
 import { createDb } from '@/database/db'
 import { entriesController } from '@/entries/entries.controller'
+import type { Env } from '@/env'
 import { buildHealthStatus } from '@/health'
 import { incrementMetric } from '@/observability/metrics'
 import { getOrCreateRequestId, setRequestIdHeader } from '@/observability/tracing'
@@ -21,11 +23,14 @@ import { publicController } from '@/public/public.controller'
 import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
+import { extractTenantSlug } from '@/tenants/tenant-path'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
-import { tenantsRepository } from '@/tenants/tenants.repository'
+import { tenantsController } from '@/tenants/tenants.controller'
+import { tenantsService } from '@/tenants/tenants.service'
+import { usersRepository } from '@/users/users.repository'
 import { usersController } from '@/users/users.controller'
+import { versioningController } from '@/versioning/versioning.controller'
 import { webhooksController } from '@/webhooks/webhooks.controller'
-import type { Env } from './main'
 
 const CORS_ALLOWED_ORIGINS = new Set(['http://localhost:5173'])
 const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
@@ -37,11 +42,7 @@ function normalizeOrigin(origin: string): string {
   return origin.replace(/\/$/, '')
 }
 
-function extractTenantSlug(pathname: string): string | undefined {
-  if (!pathname.startsWith('/api/tenants/')) return undefined
-  const [, , , slug] = pathname.split('/')
-  return slug
-}
+type MutableHeaders = Record<string, string | number>
 
 async function resolveAllowedCorsOrigin(request: Request): Promise<string | null> {
   const origin = request.headers.get('origin')
@@ -52,16 +53,16 @@ async function resolveAllowedCorsOrigin(request: Request): Promise<string | null
 
   if (tenantSlug) {
     const db = createDb((env as Env).DB)
-    const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
-    if (tenant?.corsOrigin) {
-      return normalizeOrigin(tenant.corsOrigin) === normalizedOrigin ? origin : null
+    const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
+    if (tenantResult.success && tenantResult.data.corsOrigin) {
+      return normalizeOrigin(tenantResult.data.corsOrigin) === normalizedOrigin ? origin : null
     }
   }
 
   return CORS_ALLOWED_ORIGINS.has(normalizedOrigin) ? origin : null
 }
 
-function setCorsHeaders(headers: Record<string, string>, origin: string) {
+function setCorsHeaders(headers: MutableHeaders, origin: string) {
   headers['Access-Control-Allow-Origin'] = origin
   headers['Access-Control-Allow-Credentials'] = 'true'
   headers['Access-Control-Allow-Methods'] = CORS_ALLOWED_METHODS
@@ -71,18 +72,8 @@ function setCorsHeaders(headers: Record<string, string>, origin: string) {
   headers.Vary = 'Origin,Access-Control-Request-Method,Access-Control-Request-Headers'
 }
 
-function hasSuperAdminRole(role: unknown): boolean {
-  if (typeof role !== 'string') return false
-  const normalized = role
-    .trim()
-    .toLowerCase()
-    .replace(/[\s_-]/g, '')
-  return normalized === 'superadmin'
-}
-
-function isSuperAdminEmail(email: string | undefined, configured: string[]): boolean {
-  if (!email) return false
-  return configured.includes(email.trim().toLowerCase())
+function toResponseHeaders(headers: MutableHeaders): Record<string, string> {
+  return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)]))
 }
 
 export const createApp = () =>
@@ -94,29 +85,29 @@ export const createApp = () =>
       .options('/*', async ({ request, set }) => {
         const allowedOrigin = await resolveAllowedCorsOrigin(request)
         if (allowedOrigin) {
-          setCorsHeaders(set.headers, allowedOrigin)
+          setCorsHeaders(set.headers as MutableHeaders, allowedOrigin)
         } else {
           set.headers['Cache-Control'] = CORS_PREFLIGHT_CACHE_CONTROL
         }
         set.status = 204
-        return new Response(null, { status: 204, headers: set.headers })
+        return new Response(null, {
+          status: 204,
+          headers: toResponseHeaders(set.headers as MutableHeaders),
+        })
       })
       .onBeforeHandle(async (ctx) => {
         const allowedOrigin = await resolveAllowedCorsOrigin(ctx.request)
         if (allowedOrigin) {
-          setCorsHeaders(ctx.set.headers, allowedOrigin)
+          setCorsHeaders(ctx.set.headers as MutableHeaders, allowedOrigin)
         }
 
         const pathname = new URL(ctx.request.url).pathname
         const method = ctx.request.method
         const actor = await resolveActorSessionDetails(ctx.request)
         const { actorId, actorRole } = actor
-        const tenantSlug = pathname.startsWith('/api/tenants/') ? pathname.split('/')[3] : undefined
+        const tenantSlug = extractTenantSlug(pathname)
         const typedEnv = env as Env
-        const superAdminEmails = (typedEnv.SUPER_ADMIN_EMAILS ?? '')
-          .split(',')
-          .map((email) => email.trim().toLowerCase())
-          .filter(Boolean)
+        const superAdminEmails = parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
 
         if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
           ctx.set.status = 403
@@ -175,6 +166,9 @@ export const createApp = () =>
       )
       .use(betterAuthPlugin)
 
+      // Global admin routes — tenant management (super-admin)
+      .use(tenantsController)
+
       // Global routes (backward compatibility for single-tenant deployments)
       .use(publicController)
       .use(assetsController)
@@ -185,6 +179,7 @@ export const createApp = () =>
       .use(relationsController)
       .use(syncController)
       .use(usersController)
+      .use(versioningController)
       .use(webhooksController)
 
       // Tenant-scoped routes — apply tenant middleware to resolve tenant context
@@ -199,6 +194,7 @@ export const createApp = () =>
           .use(relationsController)
           .use(syncController)
           .use(usersController)
+          .use(versioningController)
           .use(webhooksController)
           .use(assetsController)
           // Tenant-scoped public routes
@@ -210,16 +206,8 @@ export const createApp = () =>
       .get('/api/bootstrap/status', async () => {
         const typedEnv = env as Env
         try {
-          const result = await typedEnv.DB.prepare('SELECT COUNT(*) as count FROM user').first<{
-            count: number | string | null
-          }>()
-          const parsedCount =
-            typeof result?.count === 'number'
-              ? result.count
-              : typeof result?.count === 'string'
-                ? Number(result.count)
-                : 0
-          const userCount = Number.isFinite(parsedCount) ? parsedCount : 0
+          const db = createDb(typedEnv.DB)
+          const userCount = await usersRepository.countAll(db)
 
           return {
             needsOnboarding: userCount === 0,

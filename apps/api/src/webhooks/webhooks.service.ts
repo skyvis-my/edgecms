@@ -1,11 +1,7 @@
 import type { Database } from '@/database/db'
+import type { ServiceResult } from '@/shared/types/result'
 import { invalidateWebhookSubscriptionCache } from './queue-producer'
 import { type WebhookRow, webhooksRepository } from './webhooks.repository'
-
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
 
 /** Input for creating a webhook. */
 export interface CreateWebhookInput {

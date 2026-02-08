@@ -9,44 +9,16 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
+import { triggerSync } from '@/features/sync/sync-scheduler'
+import { CANONICAL_LOCALES } from '@/lib/locales'
+import { slugify } from '@/lib/slugify'
+import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
 import {
   type CollectionDefinition,
   useCreateCollection,
   useUpdateCollection,
 } from '../api/collections-api'
-import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
-import { triggerSync } from '@/features/sync/sync-scheduler'
 import { FieldEditor } from './field-editor'
-
-/**
- * Generate a URL-safe slug from a string
- */
-function slugify(str: string): string {
-  return str
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s-]/g, '') // Remove special chars
-    .replace(/[\s_-]+/g, '-') // Replace spaces/underscores with hyphens
-    .replace(/^-+|-+$/g, '') // Remove leading/trailing hyphens
-}
-
-/**
- * Common locales for the selector
- */
-const LOCALES = [
-  { value: 'en', label: 'English' },
-  { value: 'fr', label: 'French' },
-  { value: 'es', label: 'Spanish' },
-  { value: 'de', label: 'German' },
-  { value: 'ja', label: 'Japanese' },
-  { value: 'zh', label: 'Chinese' },
-  { value: 'ko', label: 'Korean' },
-  { value: 'pt', label: 'Portuguese' },
-  { value: 'it', label: 'Italian' },
-  { value: 'nl', label: 'Dutch' },
-  { value: 'ru', label: 'Russian' },
-  { value: 'ar', label: 'Arabic' },
-]
 
 const collectionFormSchema = z.object({
   name: z.string().min(1, 'Collection name is required'),
@@ -55,7 +27,17 @@ const collectionFormSchema = z.object({
   fields: z.array(
     z.object({
       name: z.string().min(1, 'Field name is required'),
-      type: z.enum(['text', 'richtext', 'number', 'boolean', 'date', 'media', 'relation', 'json']),
+      type: z.enum([
+        'text',
+        'richtext',
+        'number',
+        'boolean',
+        'date',
+        'media',
+        'relation',
+        'json',
+        'array',
+      ]),
       required: z.boolean(),
       localizable: z.boolean(),
       options: z.record(z.string(), z.unknown()).optional(),
@@ -80,12 +62,14 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
     ? `/tenants/${activeTenantSlug}/collections`
     : '/admin/tenants'
   const { data: activeTenant } = useTenant(activeTenantSlug ?? '')
-  const localeOptions = (activeTenant?.localeCatalog?.length
-    ? activeTenant.localeCatalog
-    : LOCALES.map((locale) => locale.value)
+  const localeOptions = (
+    activeTenant?.localeCatalog?.length
+      ? activeTenant.localeCatalog
+      : CANONICAL_LOCALES.map((locale) => locale.value)
   ).map((locale) => ({
     value: locale,
-    label: LOCALES.find((item) => item.value === locale)?.label ?? locale.toUpperCase(),
+    label:
+      CANONICAL_LOCALES.find((item) => item.value === locale)?.label ?? locale.toUpperCase(),
   }))
 
   const form = useForm<CollectionFormValues>({
@@ -119,22 +103,28 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
   const onSubmit = async (data: CollectionFormValues) => {
     const supportedLocales = localeOptions.map((locale) => locale.value)
     const defaultLocale =
-      supportedLocales[0] ??
-      collection?.defaultLocale ??
-      activeTenant?.localeCatalog?.[0] ??
-      'en'
-    const payload = {
-      ...data,
+      supportedLocales[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en'
+    const localePayload = {
       defaultLocale,
       supportedLocales: supportedLocales.length ? supportedLocales : ['en'],
     }
 
     try {
       if (mode === 'create') {
-        await createMutation.mutateAsync(payload)
+        await createMutation.mutateAsync({
+          ...data,
+          ...localePayload,
+        })
         toast.success('Collection created successfully')
       } else if (collection) {
-        await updateMutation.mutateAsync({ id: collection.id, input: payload })
+        const { slug: _slug, ...updateInput } = data
+        await updateMutation.mutateAsync({
+          id: collection.id,
+          input: {
+            ...updateInput,
+            ...localePayload,
+          },
+        })
         toast.success('Collection updated successfully')
       }
       if (navigator.onLine) {
@@ -166,7 +156,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
                 placeholder='e.g., Blog Posts, Products'
                 disabled={isSubmitting}
               />
-              {errors.name && <p className='text-sm text-red-600'>{errors.name.message}</p>}
+              {errors.name && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.name.message}</p>}
             </div>
 
             <div className='space-y-2'>
@@ -177,7 +167,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
                 placeholder='Auto-generated from name'
                 disabled={isSubmitting}
               />
-              {errors.slug && <p className='text-sm text-red-600'>{errors.slug.message}</p>}
+              {errors.slug && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.slug.message}</p>}
               <p className='text-xs text-muted-foreground'>
                 Used in API endpoints: /api/content/{watch('slug')}
               </p>
@@ -211,7 +201,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
           <CardDescription>Define the structure of your content entries</CardDescription>
         </CardHeader>
         <CardContent>
-          <FieldEditor control={control} />
+          <FieldEditor control={control} setValue={setValue} />
         </CardContent>
       </Card>
 

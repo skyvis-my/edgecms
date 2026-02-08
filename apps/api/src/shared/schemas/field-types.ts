@@ -16,7 +16,7 @@ import { type } from 'arktype'
  * - json:     Arbitrary JSON data for flexible/unstructured content
  */
 export const fieldType = type(
-  "'text' | 'richtext' | 'number' | 'boolean' | 'date' | 'media' | 'relation' | 'json'"
+  "'text' | 'richtext' | 'number' | 'boolean' | 'date' | 'media' | 'relation' | 'json' | 'array'"
 )
 
 export type FieldType = typeof fieldType.infer
@@ -33,4 +33,5 @@ export const FIELD_TYPES = [
   'media',
   'relation',
   'json',
+  'array',
 ] as const satisfies readonly FieldType[]

@@ -3,8 +3,9 @@ import {
   buildHistoryLabel,
   extractTenantSlugFromHistoryPath,
   getTenantHistoryStorageKey,
-  recordTenantHistory,
+  removeTenantHistoryItem,
   readTenantHistory,
+  recordTenantHistory,
 } from './tenant-history'
 
 function createMemoryStorage() {
@@ -34,6 +35,7 @@ describe('tenant-history', () => {
 
   it('extracts tenant slug from history paths', () => {
     expect(extractTenantSlugFromHistoryPath('/acme/collections')).toBe('acme')
+    expect(extractTenantSlugFromHistoryPath('/tenants/acme/collections')).toBe('acme')
     expect(extractTenantSlugFromHistoryPath('/collections')).toBeNull()
   })
 
@@ -62,6 +64,31 @@ describe('tenant-history', () => {
     recordTenantHistory(key, '/collections', storage, 'acme')
 
     const history = readTenantHistory(key, storage)
-    expect(history[0]?.path).toBe('/acme/collections')
+    expect(history[0]?.path).toBe('/tenants/acme/collections')
+  })
+
+  it('normalizes legacy tenant history paths to canonical tenant routes', () => {
+    const storage = createMemoryStorage()
+    const key = 'edgecms:tenant-history:acme'
+
+    storage.setItem(
+      key,
+      JSON.stringify([{ path: '/acme/collections', label: 'Collections', timestamp: 'now' }])
+    )
+
+    const history = readTenantHistory(key, storage)
+    expect(history[0]?.path).toBe('/tenants/acme/collections')
+  })
+
+  it('removes a history item and persists remaining entries', () => {
+    const storage = createMemoryStorage()
+    const key = 'edgecms:tenant-history:acme'
+
+    recordTenantHistory(key, '/collections', storage)
+    recordTenantHistory(key, '/entries', storage)
+
+    const next = removeTenantHistoryItem(key, '/entries', storage)
+    expect(next.map((item) => item.path)).toEqual(['/collections'])
+    expect(readTenantHistory(key, storage).map((item) => item.path)).toEqual(['/collections'])
   })
 })

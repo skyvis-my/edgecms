@@ -1,20 +1,22 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { assetsService } from './assets.service'
 
 export const assetsController = new Elysia()
   .use(betterAuthPlugin)
-  .post(
-    '/api/admin/assets/upload',
+  .group('/api/admin/assets', (app) =>
+    app
+      .post(
+        '/upload',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const asset = await assetsService.upload(db, r2, ctx.body, tenantCtx?.tenant.id)
+      const asset = await assetsService.upload(db, r2, ctx.body, tenantCtx?.tenant.id, workerEnv)
       ctx.set.status = 201
       return { success: true as const, data: asset }
     },
@@ -38,8 +40,8 @@ export const assetsController = new Elysia()
       }),
     }
   )
-  .get(
-    '/api/admin/assets',
+      .get(
+        '/',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -49,8 +51,8 @@ export const assetsController = new Elysia()
     },
     { auth: true }
   )
-  .get(
-    '/api/admin/assets/:id',
+      .get(
+        '/:id',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -64,13 +66,19 @@ export const assetsController = new Elysia()
     },
     { auth: true }
   )
-  .put(
-    '/api/admin/assets/:id',
+      .put(
+        '/:id',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const updated = await assetsService.updateFilename(db, ctx.params.id, ctx.body.filename)
+      const updated = await assetsService.updateFilename(
+        db,
+        ctx.params.id,
+        ctx.body.filename,
+        tenantCtx?.tenant.id,
+        workerEnv
+      )
 
       if (!updated) {
         ctx.set.status = 400
@@ -89,13 +97,19 @@ export const assetsController = new Elysia()
       }),
     }
   )
-  .post(
-    '/api/admin/assets/delete',
+      .post(
+        '/delete',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await assetsService.deleteMany(db, r2, ctx.body.ids)
+      const result = await assetsService.deleteMany(
+        db,
+        r2,
+        ctx.body.ids,
+        tenantCtx?.tenant.id,
+        workerEnv
+      )
       return { success: true as const, data: result }
     },
     {
@@ -104,6 +118,31 @@ export const assetsController = new Elysia()
         ids: t.Array(t.String()),
       }),
     }
+  )
+      .post(
+        '/search',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const assets = await assetsService.semanticSearch(
+        db,
+        ctx.body,
+        tenantCtx?.tenant.id,
+        workerEnv
+      )
+      return { success: true as const, data: assets }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        query: t.String(),
+        limit: t.Optional(t.Number()),
+        folder: t.Optional(t.String()),
+        mimeTypePrefix: t.Optional(t.String()),
+      }),
+    }
+  )
   )
   .get('/api/public/assets/:id/:variant.:format', async (ctx) => {
     const workerEnv = env as unknown as Env

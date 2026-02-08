@@ -24,7 +24,9 @@ vi.mock('@/auth/auth.middleware', () => ({
 
 vi.mock('../../relations/relations.service', () => ({ relationsService: mockRelationsService }))
 
-const { relationsController } = await import(`../../relations/relations.controller?bypass=${Date.now()}`)
+const { relationsController } = await import(
+  `../../relations/relations.controller?bypass=${Date.now()}`
+)
 
 describe('relationsController', () => {
   const app = new Elysia().use(relationsController)

@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { TenantContext } from '../../tenants/tenant-context'
-import { hasTenantContext, resolveTenantBindings, verifyTenantMembership } from '../../tenants/tenant-context'
+import {
+  hasTenantContext,
+  resolveTenantBindings,
+  verifyTenantMembership,
+} from '../../tenants/tenant-context'
 
 // Mock the tenants repository for verifyTenantMembership
 vi.mock('../../tenants/tenants.repository', () => ({

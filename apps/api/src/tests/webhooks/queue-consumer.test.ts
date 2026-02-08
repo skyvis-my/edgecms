@@ -4,7 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils'
 
 const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)

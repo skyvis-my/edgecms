@@ -1,30 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const mockCreateAuth = vi.fn()
-const firstUserQuery = vi.fn()
-const userRoleQuery = vi.fn()
-const tenantRoleQuery = vi.fn()
+const mockFindFirstUserId = vi.fn()
+const mockFindRoleById = vi.fn()
+const mockFindMembershipRole = vi.fn()
 const mockEnv = {
   DB: {
-    prepare: vi.fn((sql: string) => {
-      if (sql.includes('FROM tenant_users')) {
-        return {
-          bind: vi.fn(() => ({
-            first: tenantRoleQuery,
-          })),
-        }
-      }
-      if (sql.includes('SELECT role FROM user')) {
-        return {
-          bind: vi.fn(() => ({
-            first: userRoleQuery,
-          })),
-        }
-      }
-      return {
-        first: firstUserQuery,
-      }
-    }),
+    prepare: vi.fn(),
   } as unknown as D1Database,
   BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters',
 }
@@ -37,12 +19,29 @@ vi.mock('../../auth/auth', () => ({
   createAuth: mockCreateAuth,
 }))
 
+vi.mock('@/database/db', () => ({
+  createDb: vi.fn(() => ({})),
+}))
+
+vi.mock('@/users/users.repository', () => ({
+  usersRepository: {
+    findRoleById: mockFindRoleById,
+    findFirstUserId: mockFindFirstUserId,
+  },
+}))
+
+vi.mock('@/tenants/tenants.repository', () => ({
+  tenantsRepository: {
+    findMembershipRole: mockFindMembershipRole,
+  },
+}))
+
 describe('resolveActorFromSession', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    firstUserQuery.mockResolvedValue(null)
-    userRoleQuery.mockResolvedValue(null)
-    tenantRoleQuery.mockResolvedValue(null)
+    mockFindFirstUserId.mockResolvedValue(undefined)
+    mockFindRoleById.mockResolvedValue(undefined)
+    mockFindMembershipRole.mockResolvedValue(undefined)
   })
 
   it('returns empty actor when no valid session exists', async () => {
@@ -76,7 +75,7 @@ describe('resolveActorFromSession', () => {
   })
 
   it('promotes first registered user to admin when session role is missing', async () => {
-    firstUserQuery.mockResolvedValue({ id: 'u-first' })
+    mockFindFirstUserId.mockResolvedValue('u-first')
     mockCreateAuth.mockReturnValue({
       api: {
         getSession: vi.fn(async () => ({
@@ -94,7 +93,7 @@ describe('resolveActorFromSession', () => {
   })
 
   it('uses persisted global user role when session role is missing', async () => {
-    userRoleQuery.mockResolvedValue({ role: 'editor' })
+    mockFindRoleById.mockResolvedValue('editor')
     mockCreateAuth.mockReturnValue({
       api: {
         getSession: vi.fn(async () => ({
@@ -112,7 +111,7 @@ describe('resolveActorFromSession', () => {
   })
 
   it('resolves tenant role by actor and tenant slug', async () => {
-    tenantRoleQuery.mockResolvedValue({ role: 'admin' })
+    mockFindMembershipRole.mockResolvedValue('admin')
     const { resolveTenantRoleForActor } = await import(`../../auth/rbac?case=${Date.now()}`)
 
     const role = await resolveTenantRoleForActor(mockEnv.DB, 'u-1', 'acme')

@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, count, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { tenantUsers, user } from '@/database/schema'
 
@@ -40,5 +40,21 @@ export const usersRepository = {
       .from(user)
       .leftJoin(tenantUsers, eq(tenantUsers.userId, user.id))
       .all()
+  },
+
+  async findRoleById(db: Database, userId: string): Promise<string | undefined> {
+    const rows = await db.select({ role: user.role }).from(user).where(eq(user.id, userId)).limit(1)
+    return rows[0]?.role ?? undefined
+  },
+
+  async findFirstUserId(db: Database): Promise<string | undefined> {
+    const rows = await db.select({ id: user.id }).from(user).orderBy(user.createdAt).limit(1)
+    return rows[0]?.id ?? undefined
+  },
+
+  async countAll(db: Database): Promise<number> {
+    const rows = await db.select({ value: count(user.id) }).from(user)
+    const value = rows[0]?.value
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
   },
 }

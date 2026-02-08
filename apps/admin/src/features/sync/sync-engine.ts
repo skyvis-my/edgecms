@@ -157,7 +157,11 @@ function compactQueuedCommands(
 }
 
 function buildQueueBatches(
-  pendingItems: Array<{ id?: number; envelope: Record<string, unknown>; tenantSlug?: string | null }>
+  pendingItems: Array<{
+    id?: number
+    envelope: Record<string, unknown>
+    tenantSlug?: string | null
+  }>
 ): QueueBatch[] {
   const byTenant = new Map<string, Array<{ id?: number; envelope: Record<string, unknown> }>>()
 

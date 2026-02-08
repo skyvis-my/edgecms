@@ -58,7 +58,10 @@ function isTenantAdminUsersPath(pathname: string, method: string): boolean {
   return /^\/api\/tenants\/[^/]+\/api\/admin\/users\/?$/.test(pathname)
 }
 
-function resolveRequirement(pathname: string, method: string): AuthorizationRequirement | undefined {
+function resolveRequirement(
+  pathname: string,
+  method: string
+): AuthorizationRequirement | undefined {
   if (isTenantAdminUsersPath(pathname, method)) {
     return {
       action: 'read',

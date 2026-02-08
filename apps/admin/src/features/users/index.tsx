@@ -1,33 +1,26 @@
-import { getRouteApi } from '@tanstack/react-router'
-import { ConfigDrawer } from '@/components/config-drawer'
-import { Header } from '@/components/layout/header'
+import { AuthPageHeader } from '@/components/layout/auth-page-header'
 import { Main } from '@/components/layout/main'
-import { ProfileDropdown } from '@/components/profile-dropdown'
-import { Search } from '@/components/search'
-import { ThemeSwitch } from '@/components/theme-switch'
+import type { NavigateFn } from '@/hooks/use-table-url-state'
 import { useUsers } from './api'
 import { UsersDialogs } from './components/users-dialogs'
 import { UsersPrimaryButtons } from './components/users-primary-buttons'
 import { UsersProvider } from './components/users-provider'
 import { UsersTable } from './components/users-table'
+import { roles, type UserRoleOption } from './data/data'
 
-const route = getRouteApi('/_authenticated/admin/users/')
+type UsersPageProps = {
+  search: Record<string, unknown>
+  navigate: NavigateFn
+  roleOptions?: readonly UserRoleOption[]
+  tenantSlug?: string
+}
 
-export function Users() {
-  const search = route.useSearch()
-  const navigate = route.useNavigate()
-  const { data: users = [] } = useUsers()
+export function UsersPage({ search, navigate, roleOptions = roles, tenantSlug }: UsersPageProps) {
+  const { data: users = [], isLoading } = useUsers(tenantSlug)
 
   return (
     <UsersProvider>
-      <Header fixed>
-        <Search />
-        <div className='ms-auto flex items-center space-x-4'>
-          <ThemeSwitch />
-          <ConfigDrawer />
-          <ProfileDropdown />
-        </div>
-      </Header>
+      <AuthPageHeader />
 
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
         <div className='flex flex-wrap items-end justify-between gap-2'>
@@ -37,10 +30,16 @@ export function Users() {
           </div>
           <UsersPrimaryButtons />
         </div>
-        <UsersTable data={users} search={search} navigate={navigate} />
+        <UsersTable
+          data={users}
+          search={search}
+          navigate={navigate}
+          roleOptions={roleOptions}
+          isLoading={isLoading}
+        />
       </Main>
 
-      <UsersDialogs />
+      <UsersDialogs roleOptions={roleOptions} tenantSlug={tenantSlug} />
     </UsersProvider>
   )
 }

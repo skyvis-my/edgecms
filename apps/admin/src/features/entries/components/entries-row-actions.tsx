@@ -1,14 +1,7 @@
-import { Link } from '@tanstack/react-router'
+import { Link, useLocation } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
-import { MoreHorizontal, Pencil, Trash } from 'lucide-react'
+import { Pencil, Trash } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
 import { getCurrentTenantSlug } from '@/features/tenants/api'
 import type { Entry } from '../api/entries-api'
 import { useEntriesContext } from './entries-provider'
@@ -20,35 +13,30 @@ type EntriesRowActionsProps = {
 export function EntriesRowActions({ row }: EntriesRowActionsProps) {
   const { setDeleteDialogOpen } = useEntriesContext()
   const entry = row.original
+  const { pathname } = useLocation()
+  const collectionSlug = pathname.split('/collections/')[1]?.split('/entries')[0]
   const tenantSlug = getCurrentTenantSlug()
   const editEntryPath = tenantSlug
-    ? `/tenants/${tenantSlug}/collections/${entry.collectionId}/entries/${entry.id}`
+    ? `/tenants/${tenantSlug}/collections/${collectionSlug ?? entry.collectionId}/entries/${entry.slug}`
     : '/admin/tenants'
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant='ghost' className='flex size-8 p-0 data-[state=open]:bg-muted'>
-          <MoreHorizontal className='size-4' />
-          <span className='sr-only'>Open menu</span>
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align='end' className='w-40'>
-        <DropdownMenuItem asChild>
-          <Link to={editEntryPath}>
-            <Pencil className='mr-2 size-4' />
-            Edit
-          </Link>
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() => setDeleteDialogOpen(entry.id)}
-          className='text-red-600 focus:text-red-600'
-        >
-          <Trash className='mr-2 size-4' />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+    <div className='flex items-center justify-end gap-2'>
+      <Button variant='outline' size='sm' asChild>
+        <Link to={editEntryPath}>
+          <Pencil className='mr-2 size-4' />
+          Edit
+        </Link>
+      </Button>
+      <Button
+        type='button'
+        variant='outline'
+        size='sm'
+        onClick={() => setDeleteDialogOpen(entry.id)}
+      >
+        <Trash className='mr-2 size-4' />
+        Delete
+      </Button>
+    </div>
   )
 }

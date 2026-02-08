@@ -55,14 +55,16 @@ async function executeTask(task: OfflineHttpMutationTask): Promise<void> {
 }
 
 export function canQueueOfflineMutation(error: unknown): boolean {
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return true
   }
 
   return shouldRetryLater(error)
 }
 
-export async function enqueueOfflineHttpMutation(request: OfflineHttpMutationRequest): Promise<void> {
+export async function enqueueOfflineHttpMutation(
+  request: OfflineHttpMutationRequest
+): Promise<void> {
   await db.httpMutationQueue.add({
     method: request.method,
     path: request.path,
@@ -76,37 +78,60 @@ export async function processPendingHttpMutations(): Promise<OfflineHttpMutation
   const summary: OfflineHttpMutationSummary = { synced: 0, failed: 0 }
   const pending = await db.httpMutationQueue.where('status').equals('pending').toArray()
   const ordered = [...pending].sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
+  const CONCURRENCY = 5
+  for (let i = 0; i < ordered.length; i += CONCURRENCY) {
+    const chunk = ordered.slice(i, i + CONCURRENCY).filter((task) => task.id !== undefined)
 
-  for (const task of ordered) {
-    if (task.id === undefined) continue
+    await Promise.all(
+      chunk.map((task) =>
+        db.httpMutationQueue.update(task.id!, {
+          status: 'syncing',
+          error: undefined,
+        })
+      )
+    )
 
-    await db.httpMutationQueue.update(task.id, {
-      status: 'syncing',
-      error: undefined,
-    })
-
-    try {
-      await executeTask(task)
-      await db.httpMutationQueue.update(task.id, {
-        status: 'synced',
-        syncedAt: new Date().toISOString(),
-        error: undefined,
+    const results = await Promise.allSettled(
+      chunk.map(async (task) => {
+        await executeTask(task)
+        return task
       })
-      summary.synced += 1
-    } catch (error) {
+    )
+
+    let retryableError: unknown
+    for (let index = 0; index < results.length; index++) {
+      const result = results[index]
+      const task = chunk[index]
+      if (!task?.id) continue
+
+      if (result?.status === 'fulfilled') {
+        await db.httpMutationQueue.update(task.id, {
+          status: 'synced',
+          syncedAt: new Date().toISOString(),
+          error: undefined,
+        })
+        summary.synced += 1
+        continue
+      }
+
+      const error = result.reason
       if (shouldRetryLater(error)) {
         await db.httpMutationQueue.update(task.id, {
           status: 'pending',
           error: normalizeError(error),
         })
-        throw error
+        retryableError ??= error
+      } else {
+        await db.httpMutationQueue.update(task.id, {
+          status: 'failed',
+          error: normalizeError(error),
+        })
+        summary.failed += 1
       }
+    }
 
-      await db.httpMutationQueue.update(task.id, {
-        status: 'failed',
-        error: normalizeError(error),
-      })
-      summary.failed += 1
+    if (retryableError) {
+      throw retryableError
     }
   }
 

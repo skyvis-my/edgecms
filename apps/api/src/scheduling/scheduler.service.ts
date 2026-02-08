@@ -6,7 +6,7 @@
  * publish/unpublish transitions.
  */
 
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 
 /**
  * Notify the scheduler of a pending publish/unpublish transition.

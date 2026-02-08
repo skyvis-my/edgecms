@@ -1,13 +1,7 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { db } from './local-db'
 import { useSyncStore } from './sync-store'
-
-function getCurrentTenantSlug(): string | null {
-  if (typeof localStorage === 'undefined') {
-    return null
-  }
-  return localStorage.getItem('edgecms:active-tenant')
-}
 
 /**
  * Add a command to the local Dexie command queue.

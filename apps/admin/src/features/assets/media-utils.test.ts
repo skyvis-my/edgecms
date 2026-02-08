@@ -5,6 +5,7 @@ import {
   buildFolderTree,
   filterAssetsByFolder,
   formatBytes,
+  getMovedFolderPath,
   normalizeFolderPath,
   splitAssetFilename,
 } from './media-utils'
@@ -19,13 +20,27 @@ describe('media-utils', () => {
       folder: 'marketing/spring',
       basename: 'banner.webp',
     })
-    expect(buildAssetFilename('marketing/spring', 'banner.webp')).toBe('marketing/spring/banner.webp')
+    expect(buildAssetFilename('marketing/spring', 'banner.webp')).toBe(
+      'marketing/spring/banner.webp'
+    )
   })
 
   it('builds folder tree from asset filenames and explicit folders', () => {
     const assets = [
-      { id: '1', filename: 'marketing/spring/a.webp', mimeType: 'image/webp', size: 1, variants: [] },
-      { id: '2', filename: 'marketing/summer/b.webp', mimeType: 'image/webp', size: 1, variants: [] },
+      {
+        id: '1',
+        filename: 'marketing/spring/a.webp',
+        mimeType: 'image/webp',
+        size: 1,
+        variants: [],
+      },
+      {
+        id: '2',
+        filename: 'marketing/summer/b.webp',
+        mimeType: 'image/webp',
+        size: 1,
+        variants: [],
+      },
     ] satisfies Asset[]
     const tree = buildFolderTree(assets, ['drafts/ideas'])
     expect(tree.map((node) => node.path)).toEqual(['drafts', 'marketing'])
@@ -33,8 +48,20 @@ describe('media-utils', () => {
 
   it('filters assets by selected folder', () => {
     const assets = [
-      { id: '1', filename: 'marketing/spring/a.webp', mimeType: 'image/webp', size: 1, variants: [] },
-      { id: '2', filename: 'marketing/summer/b.webp', mimeType: 'image/webp', size: 1, variants: [] },
+      {
+        id: '1',
+        filename: 'marketing/spring/a.webp',
+        mimeType: 'image/webp',
+        size: 1,
+        variants: [],
+      },
+      {
+        id: '2',
+        filename: 'marketing/summer/b.webp',
+        mimeType: 'image/webp',
+        size: 1,
+        variants: [],
+      },
       { id: '3', filename: 'c.webp', mimeType: 'image/webp', size: 1, variants: [] },
     ] satisfies Asset[]
     expect(filterAssetsByFolder(assets, 'marketing/spring').map((a) => a.id)).toEqual(['1'])
@@ -43,5 +70,16 @@ describe('media-utils', () => {
   it('formats byte sizes', () => {
     expect(formatBytes(500)).toBe('500 B')
     expect(formatBytes(1536)).toBe('1.5 KB')
+  })
+
+  it('computes moved folder paths for drag-drop moves', () => {
+    expect(getMovedFolderPath('marketing/spring', 'archive')).toBe('archive/spring')
+    expect(getMovedFolderPath('marketing/spring', '')).toBe('spring')
+  })
+
+  it('returns null when folder move would be invalid or a no-op', () => {
+    expect(getMovedFolderPath('marketing', 'marketing')).toBeNull()
+    expect(getMovedFolderPath('marketing', 'marketing/spring')).toBeNull()
+    expect(getMovedFolderPath('marketing/spring', 'marketing')).toBeNull()
   })
 })

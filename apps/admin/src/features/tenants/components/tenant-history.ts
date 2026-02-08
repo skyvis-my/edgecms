@@ -5,6 +5,7 @@ export type TenantHistoryItem = {
 }
 
 const MAX_HISTORY_ITEMS = 5
+const TENANT_SLUG_PATTERN = /^[a-z0-9-]+$/
 const KNOWN_ROUTE_ROOTS = new Set([
   'admin',
   'collections',
@@ -53,14 +54,19 @@ export function readTenantHistory(
   try {
     const parsed = JSON.parse(raw) as TenantHistoryItem[]
     if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item) =>
-        typeof item === 'object' &&
-        item !== null &&
-        typeof item.path === 'string' &&
-        typeof item.label === 'string' &&
-        typeof item.timestamp === 'string'
-    )
+    return parsed
+      .filter(
+        (item) =>
+          typeof item === 'object' &&
+          item !== null &&
+          typeof item.path === 'string' &&
+          typeof item.label === 'string' &&
+          typeof item.timestamp === 'string'
+      )
+      .map((item) => ({
+        ...item,
+        path: normalizeTenantHistoryPath(item.path),
+      }))
   } catch {
     return []
   }
@@ -76,7 +82,7 @@ export function recordTenantHistory(
 ): TenantHistoryItem[] {
   if (!storage) return []
 
-  const normalizedPath = appendTenantSlugToPath(path, tenantSlug)
+  const normalizedPath = resolveHistoryPathForTenant(path, tenantSlug)
   const nextItem: TenantHistoryItem = {
     path: normalizedPath,
     label: buildHistoryLabel(normalizedPath),
@@ -90,28 +96,76 @@ export function recordTenantHistory(
   return nextHistory
 }
 
-function appendTenantSlugToPath(path: string, tenantSlug: string | null): string {
+export function removeTenantHistoryItem(
+  storageKey: string,
+  path: string,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined'
+    ? localStorage
+    : undefined
+): TenantHistoryItem[] {
+  if (!storage) return []
+  const existing = readTenantHistory(storageKey, storage)
+  const nextHistory = existing.filter((item) => item.path !== path)
+  storage.setItem(storageKey, JSON.stringify(nextHistory))
+  return nextHistory
+}
+
+export function resolveHistoryPathForTenant(path: string, tenantSlug: string | null): string {
   if (!tenantSlug) return path
 
   const [pathname, hashFragment = ''] = path.split('#')
   const [routePath, queryString = ''] = pathname.split('?')
   const normalizedRoutePath = routePath.startsWith('/') ? routePath : `/${routePath}`
-  const tenantPrefix = `/${tenantSlug}`
-  const pathWithTenant = normalizedRoutePath.startsWith(`${tenantPrefix}/`)
-    ? normalizedRoutePath
-    : normalizedRoutePath === tenantPrefix
-      ? normalizedRoutePath
-      : normalizedRoutePath === '/'
-        ? tenantPrefix
-        : `${tenantPrefix}${normalizedRoutePath}`
+  const canonicalPrefix = `/tenants/${tenantSlug}`
+  const existingTenantSlug = getTenantSlugFromPathname(normalizedRoutePath)
+  const pathWithTenant =
+    normalizedRoutePath === '/'
+      ? canonicalPrefix
+      : normalizedRoutePath.startsWith('/tenants/')
+        ? normalizedRoutePath.replace(
+            `/tenants/${existingTenantSlug ?? tenantSlug}`,
+            canonicalPrefix
+          )
+        : `${canonicalPrefix}${normalizedRoutePath}`
   const nextQuery = queryString ? `?${queryString}` : ''
   const hash = hashFragment ? `#${hashFragment}` : ''
   return `${pathWithTenant}${nextQuery}${hash}`
 }
 
+function normalizeTenantHistoryPath(path: string): string {
+  const [pathname, hashFragment = ''] = path.split('#')
+  const [routePath, queryString = ''] = pathname.split('?')
+  const rawSegments = routePath.split('/').filter(Boolean)
+  const firstSegment = rawSegments[0] ?? null
+  const secondSegment = rawSegments[1] ?? null
+
+  if (
+    firstSegment === 'tenants' ||
+    !firstSegment ||
+    !secondSegment ||
+    KNOWN_ROUTE_ROOTS.has(firstSegment) ||
+    !TENANT_SLUG_PATTERN.test(firstSegment)
+  ) {
+    return path
+  }
+
+  const remainder = rawSegments.slice(1).join('/')
+  const canonicalPath = remainder
+    ? `/tenants/${firstSegment}/${remainder}`
+    : `/tenants/${firstSegment}`
+  const nextQuery = queryString ? `?${queryString}` : ''
+  const hash = hashFragment ? `#${hashFragment}` : ''
+  return `${canonicalPath}${nextQuery}${hash}`
+}
+
 function getTenantSlugFromPathname(pathname: string): string | null {
   const rawSegments = pathname.split('/').filter(Boolean)
   const firstSegment = rawSegments[0] ?? null
-  if (rawSegments.length <= 1 || !firstSegment) return null
+  const secondSegment = rawSegments[1] ?? null
+  if (!firstSegment) return null
+  if (firstSegment === 'tenants' && secondSegment && TENANT_SLUG_PATTERN.test(secondSegment)) {
+    return secondSegment
+  }
+  if (rawSegments.length <= 1) return null
   return KNOWN_ROUTE_ROOTS.has(firstSegment) ? null : firstSegment
 }

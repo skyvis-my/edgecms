@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import {
-  clearCachedSession,
-  getSessionWithLocalCache,
-  writeCachedSession,
-} from './session-fetch'
+import { clearCachedSession, getSessionWithLocalCache, writeCachedSession } from './session-fetch'
 
 describe('getSessionWithLocalCache', () => {
   beforeEach(() => {

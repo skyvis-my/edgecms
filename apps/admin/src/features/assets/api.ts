@@ -17,17 +17,37 @@ export type Asset = {
   createdAt?: string
   updatedAt?: string
   variants: AssetVariant[]
+  semanticScore?: number
 }
 
 export const assetsKeys = {
   all: ['assets'] as const,
   detail: (id: string) => ['assets', id] as const,
+  search: (query: string, folder: string, mimeTypePrefix: string) =>
+    ['assets', 'search', query, folder, mimeTypePrefix] as const,
 }
 
 export function useAssets() {
   return useQuery({
     queryKey: assetsKeys.all,
     queryFn: async () => edenGet<Asset[]>('/admin/assets'),
+  })
+}
+
+export type SearchAssetsInput = {
+  query: string
+  limit?: number
+  folder?: string
+  mimeTypePrefix?: string
+}
+
+export function useSemanticAssetSearch(input: SearchAssetsInput, enabled = true) {
+  const normalizedQuery = input.query.trim()
+  return useQuery({
+    queryKey: assetsKeys.search(normalizedQuery, input.folder ?? '', input.mimeTypePrefix ?? ''),
+    queryFn: async () => edenPost<Asset[]>('/admin/assets/search', input),
+    enabled: enabled && normalizedQuery.length > 1,
+    staleTime: 15_000,
   })
 }
 

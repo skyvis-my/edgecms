@@ -1,8 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/main'
-import { relationsResolver } from '@/relations/relations.resolver'
+import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { entriesService } from './entries.service'
 
@@ -32,36 +31,23 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { query } = ctx
-      const filters = {
+      const result = await entriesService.findAllWithLocaleAndPopulate(db, {
         collectionId: query.collectionId,
+        collectionSlug: query.collectionSlug,
         status: query.status,
         page: query.page ? Number(query.page) : undefined,
         perPage: query.perPage ? Number(query.perPage) : undefined,
         locale: query.locale,
-      }
-      const result = await entriesService.findAllWithLocale(db, filters)
+        populate: query.populate,
+        depth: query.depth,
+      })
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
 
-      // Handle populate if requested
-      let entries = result.data.entries
-      if (query.populate) {
-        const fieldNames = query.populate.split(',').map((f) => f.trim())
-        const depth = query.depth ? Number(query.depth) : 1
-        const maxDepth = Math.min(Math.max(depth, 1), 3) // Clamp between 1 and 3
-
-        // Populate each entry in the list
-        entries = await Promise.all(
-          result.data.entries.map(async (entry) => {
-            return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth)
-          })
-        )
-      }
-
       return {
         success: true as const,
-        data: entries,
+        data: result.data.entries,
         meta: {
           pagination: {
             total: result.data.total,
@@ -76,6 +62,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       auth: true,
       query: t.Object({
         collectionId: t.Optional(t.String()),
+        collectionSlug: t.Optional(t.String()),
         status: t.Optional(t.String()),
         page: t.Optional(t.String()),
         perPage: t.Optional(t.String()),
@@ -97,22 +84,15 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { params, query } = ctx
-      const result = await entriesService.findByIdWithLocale(db, params.id, query.locale)
+      const result = await entriesService.findByIdWithLocaleAndPopulate(db, params.id, {
+        locale: query.locale,
+        populate: query.populate,
+        depth: query.depth,
+      })
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
-
-      // Handle populate if requested
-      let entry = result.data
-      if (query.populate) {
-        const fieldNames = query.populate.split(',').map((f) => f.trim())
-        const depth = query.depth ? Number(query.depth) : 1
-        const maxDepth = Math.min(Math.max(depth, 1), 3) // Clamp between 1 and 3
-
-        entry = await relationsResolver.populate(db, entry, fieldNames, 1, maxDepth)
-      }
-
-      return { success: true as const, data: entry }
+      return { success: true as const, data: result.data }
     },
     {
       auth: true,

@@ -87,3 +87,16 @@ export function formatBytes(bytes: number): string {
   }
   return `${value.toFixed(value >= 10 ? 0 : 1)} ${units[idx]}`
 }
+
+export function getMovedFolderPath(sourcePath: string, targetPath: string): string | null {
+  const source = normalizeFolderPath(sourcePath)
+  const target = normalizeFolderPath(targetPath)
+  if (!source) return null
+  if (target === source || target.startsWith(`${source}/`)) return null
+
+  const sourceSegments = source.split('/')
+  const sourceName = sourceSegments[sourceSegments.length - 1] ?? source
+  const nextPath = normalizeFolderPath(target ? `${target}/${sourceName}` : sourceName)
+  if (!nextPath || nextPath === source) return null
+  return nextPath
+}

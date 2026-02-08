@@ -30,7 +30,7 @@ describe('createAuth', () => {
   })
 
   it('includes trusted dev origins for email sign-up requests', async () => {
-    const { createAuth } = await import('../../auth/auth')
+    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
 
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',
@@ -39,7 +39,7 @@ describe('createAuth', () => {
 
     expect(betterAuthMock).toHaveBeenCalledTimes(1)
 
-    const firstCall = betterAuthMock.mock.calls[0]
+    const firstCall = betterAuthMock.mock.calls[0] as [unknown] | undefined
     expect(firstCall).toBeDefined()
     if (!firstCall) throw new Error('Expected betterAuth call')
 
@@ -59,14 +59,14 @@ describe('createAuth', () => {
   })
 
   it('configures a persisted global user role field', async () => {
-    const { createAuth } = await import('../../auth/auth')
+    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
 
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',
       secret: 'test-secret-at-least-32-characters',
     })
 
-    const firstCall = betterAuthMock.mock.calls[0]
+    const firstCall = betterAuthMock.mock.calls[0] as [unknown] | undefined
     expect(firstCall).toBeDefined()
     if (!firstCall) throw new Error('Expected betterAuth call')
 

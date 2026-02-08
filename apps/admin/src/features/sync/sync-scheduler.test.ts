@@ -182,9 +182,7 @@ describe('sync-scheduler SSE integration', () => {
     startSyncScheduler(60_000)
 
     expect(MockEventSource.instances.length).toBe(1)
-    expect(MockEventSource.instances[0]?.url).toBe(
-      'http://localhost:8787/api/tenants/acme/admin/sync/stream'
-    )
+    expect(MockEventSource.instances[0]?.url).toBe('/api/tenants/acme/admin/sync/stream')
     expect(MockEventSource.instances[0]?.withCredentials).toBe(true)
 
     stopSyncScheduler()

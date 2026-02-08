@@ -384,4 +384,36 @@ describe('syncController', () => {
 
     await reader.cancel()
   })
+
+  it('GET /stream buffers published events before flushing to SSE', async () => {
+    const response = await app.handle(new Request('http://localhost/api/admin/sync/stream'))
+
+    const reader = response.body?.getReader()
+    expect(reader).toBeDefined()
+    if (!reader) {
+      throw new Error('Expected stream reader')
+    }
+
+    const decoder = new TextDecoder()
+    await reader.read() // connected event
+
+    publishSyncEvent({
+      type: 'change',
+      timestamp: new Date().toISOString(),
+    })
+
+    let settled = false
+    const pendingRead = reader.read().then((chunk) => {
+      settled = true
+      return chunk
+    })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    const flushed = await pendingRead
+    const flushedChunk = decoder.decode(flushed.value ?? new Uint8Array())
+    expect(flushedChunk).toContain('event: change')
+
+    await reader.cancel()
+  })
 })

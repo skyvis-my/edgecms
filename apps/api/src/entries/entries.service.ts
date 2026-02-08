@@ -1,11 +1,9 @@
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
+import { relationsResolver } from '@/relations/relations.resolver'
+import type { ServiceResult } from '@/shared/types/result'
+import { slugify } from '@/shared/utils/slugify'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
-
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
 
 /** Valid entry status values. */
 const VALID_STATUSES = ['draft', 'scheduled', 'published', 'archived'] as const
@@ -25,17 +23,6 @@ export interface UpdateEntryInput {
   data?: Record<string, unknown>
   publishAt?: string | null
   unpublishAt?: string | null
-}
-
-/**
- * Convert a string into a URL-friendly slug.
- */
-function slugify(value: string): string {
-  return value
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
 }
 
 /**
@@ -114,6 +101,194 @@ function validateLocalizedFields(
   return { valid: true }
 }
 
+type FieldDefinitionValidation = {
+  name: string
+  type: string
+  required: boolean
+  localizable: boolean
+  options?: Record<string, unknown>
+}
+
+function normalizeRelationType(field: FieldDefinitionValidation): string {
+  return (field.options?.relationType as string | undefined) ?? 'one-to-many'
+}
+
+function isMissingFieldValue(field: FieldDefinitionValidation, value: unknown): boolean {
+  if (value === undefined || value === null) return true
+
+  switch (field.type) {
+    case 'text':
+    case 'richtext':
+    case 'date':
+      return typeof value === 'string' && value.trim().length === 0
+    case 'media':
+      return typeof value === 'string' && value.trim().length === 0
+    case 'relation': {
+      const relationType = normalizeRelationType(field)
+      if (relationType === 'one-to-one') {
+        return typeof value === 'string' && value.trim().length === 0
+      }
+      return Array.isArray(value) && value.length === 0
+    }
+    case 'number':
+    case 'boolean':
+      return false
+    case 'json':
+      return false
+    default:
+      return false
+  }
+}
+
+function validateFieldValueType(
+  field: FieldDefinitionValidation,
+  value: unknown
+): { valid: true } | { valid: false; error: string } {
+  switch (field.type) {
+    case 'text':
+    case 'richtext':
+      if (typeof value !== 'string') {
+        return { valid: false, error: `Field '${field.name}' must be a string` }
+      }
+      return { valid: true }
+
+    case 'number':
+      if (typeof value !== 'number' || !Number.isFinite(value)) {
+        return { valid: false, error: `Field '${field.name}' must be a finite number` }
+      }
+      return { valid: true }
+
+    case 'boolean':
+      if (typeof value !== 'boolean') {
+        return { valid: false, error: `Field '${field.name}' must be a boolean` }
+      }
+      return { valid: true }
+
+    case 'date':
+      if (typeof value !== 'string' || Number.isNaN(Date.parse(value))) {
+        return { valid: false, error: `Field '${field.name}' must be a valid ISO date string` }
+      }
+      return { valid: true }
+
+    case 'media':
+      if (typeof value === 'string' && value.trim().length > 0) {
+        return { valid: true }
+      }
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return {
+          valid: false,
+          error: `Field '${field.name}' must be a media URL string or object with assetId`,
+        }
+      }
+      const assetId = (value as Record<string, unknown>).assetId
+      if (typeof assetId !== 'string' || assetId.trim().length === 0) {
+        return { valid: false, error: `Field '${field.name}' media object must include assetId` }
+      }
+      if (
+        (value as Record<string, unknown>).variant !== undefined &&
+        typeof (value as Record<string, unknown>).variant !== 'string'
+      ) {
+        return { valid: false, error: `Field '${field.name}' media variant must be a string` }
+      }
+      return { valid: true }
+
+    case 'relation': {
+      const relationType = normalizeRelationType(field)
+      if (relationType === 'one-to-one') {
+        if (typeof value !== 'string') {
+          return { valid: false, error: `Field '${field.name}' must be an entry id string` }
+        }
+        return { valid: true }
+      }
+      if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+        return {
+          valid: false,
+          error: `Field '${field.name}' must be an array of entry id strings`,
+        }
+      }
+      return { valid: true }
+    }
+
+    case 'json':
+      try {
+        JSON.stringify(value)
+        return { valid: true }
+      } catch {
+        return { valid: false, error: `Field '${field.name}' must be JSON-serializable` }
+      }
+
+    default:
+      return { valid: true }
+  }
+}
+
+function validateEntryFieldData(
+  data: Record<string, unknown>,
+  fields: FieldDefinitionValidation[],
+  requireRequiredFields: boolean
+): { valid: true } | { valid: false; error: string } {
+  for (const field of fields) {
+    const value = data[field.name]
+    const hasFieldValue = value !== undefined
+
+    if (!hasFieldValue) {
+      if (requireRequiredFields && field.required) {
+        return { valid: false, error: `Missing required field '${field.name}'` }
+      }
+      continue
+    }
+
+    if (field.localizable) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return {
+          valid: false,
+          error: `Field '${field.name}' is localizable and must be an object with locale keys`,
+        }
+      }
+
+      const localeMap = value as Record<string, unknown>
+      if (field.required) {
+        const hasAnyMeaningfulLocaleValue = Object.values(localeMap).some(
+          (localeValue) => !isMissingFieldValue(field, localeValue)
+        )
+        if (!hasAnyMeaningfulLocaleValue) {
+          return { valid: false, error: `Field '${field.name}' is required` }
+        }
+      }
+
+      for (const [localeKey, localeValue] of Object.entries(localeMap)) {
+        if (isMissingFieldValue(field, localeValue)) {
+          continue
+        }
+        const validation = validateFieldValueType(field, localeValue)
+        if (!validation.valid) {
+          return {
+            valid: false,
+            error: `${validation.error} (locale '${localeKey}')`,
+          }
+        }
+      }
+
+      continue
+    }
+
+    if (field.required && isMissingFieldValue(field, value)) {
+      return { valid: false, error: `Field '${field.name}' is required` }
+    }
+
+    if (!field.required && isMissingFieldValue(field, value)) {
+      continue
+    }
+
+    const validation = validateFieldValueType(field, value)
+    if (!validation.valid) {
+      return validation
+    }
+  }
+
+  return { valid: true }
+}
+
 /**
  * Flatten localized fields in entry data for a specific locale.
  * For localizable fields, extracts the value for the requested locale,
@@ -143,6 +318,22 @@ function flattenLocaleFields(
   return flattened
 }
 
+function parsePopulateQuery(populate?: string, depth?: string): {
+  fieldNames: string[] | null
+  maxDepth: number
+} {
+  if (!populate) {
+    return { fieldNames: null, maxDepth: 1 }
+  }
+  const fieldNames = populate
+    .split(',')
+    .map((field) => field.trim())
+    .filter((field) => field.length > 0)
+  const parsedDepth = depth ? Number(depth) : 1
+  const maxDepth = Math.min(Math.max(Number.isFinite(parsedDepth) ? parsedDepth : 1, 1), 3)
+  return { fieldNames, maxDepth }
+}
+
 /**
  * Business logic layer for entries.
  *
@@ -155,13 +346,25 @@ export const entriesService = {
     db: Database,
     filters: EntryFilters = {}
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
+    let effectiveCollectionId = filters.collectionId
+    if (!effectiveCollectionId && filters.collectionSlug) {
+      const collectionBySlug = await collectionsRepository.findBySlug(db, filters.collectionSlug)
+      if (!collectionBySlug) {
+        return {
+          success: false,
+          error: { code: 'NOT_FOUND', message: `Collection '${filters.collectionSlug}' not found` },
+        }
+      }
+      effectiveCollectionId = collectionBySlug.id
+    }
+
     // If collectionId is specified, validate it exists
-    if (filters.collectionId) {
-      const collection = await collectionsRepository.findById(db, filters.collectionId)
+    if (effectiveCollectionId) {
+      const collection = await collectionsRepository.findById(db, effectiveCollectionId)
       if (!collection) {
         return {
           success: false,
-          error: { code: 'NOT_FOUND', message: `Collection '${filters.collectionId}' not found` },
+          error: { code: 'NOT_FOUND', message: `Collection '${effectiveCollectionId}' not found` },
         }
       }
     }
@@ -182,7 +385,12 @@ export const entriesService = {
 
     const page = filters.page ?? 1
     const perPage = filters.perPage ?? 20
-    const { rows, total } = await entriesRepository.findAll(db, { ...filters, page, perPage })
+    const { rows, total } = await entriesRepository.findAll(db, {
+      collectionId: effectiveCollectionId,
+      status: filters.status,
+      page,
+      perPage,
+    })
 
     return {
       success: true,
@@ -248,6 +456,23 @@ export const entriesService = {
         data: flattenedData,
       },
     }
+  },
+
+  async findByIdWithLocaleAndPopulate(
+    db: Database,
+    id: string,
+    options: { locale?: string; populate?: string; depth?: string } = {}
+  ): Promise<ServiceResult<EntryRow>> {
+    const baseResult = await entriesService.findByIdWithLocale(db, id, options.locale)
+    if (!baseResult.success) {
+      return baseResult
+    }
+    const { fieldNames, maxDepth } = parsePopulateQuery(options.populate, options.depth)
+    if (!fieldNames || fieldNames.length === 0) {
+      return baseResult
+    }
+    const populatedEntry = await relationsResolver.populate(db, baseResult.data, fieldNames, 1, maxDepth)
+    return { success: true, data: populatedEntry }
   },
 
   /**
@@ -321,6 +546,31 @@ export const entriesService = {
     }
   },
 
+  async findAllWithLocaleAndPopulate(
+    db: Database,
+    filters: EntryFilters & { locale?: string; populate?: string; depth?: string } = {}
+  ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
+    const { populate, depth, ...localeFilters } = filters
+    const baseResult = await entriesService.findAllWithLocale(db, localeFilters)
+    if (!baseResult.success) {
+      return baseResult
+    }
+    const { fieldNames, maxDepth } = parsePopulateQuery(populate, depth)
+    if (!fieldNames || fieldNames.length === 0) {
+      return baseResult
+    }
+    const populatedEntries = await Promise.all(
+      baseResult.data.entries.map((entry) => relationsResolver.populate(db, entry, fieldNames, 1, maxDepth))
+    )
+    return {
+      success: true,
+      data: {
+        ...baseResult.data,
+        entries: populatedEntries,
+      },
+    }
+  },
+
   /** Create a new entry with auto-generated slug and ID. */
   async create(
     db: Database,
@@ -349,6 +599,14 @@ export const entriesService = {
       }
     }
 
+    const fieldValidation = validateEntryFieldData(input.data, collection.fields, true)
+    if (!fieldValidation.valid) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: fieldValidation.error },
+      }
+    }
+
     // Validate status if provided
     const status = input.status ?? 'draft'
     if (!VALID_STATUSES.includes(status as (typeof VALID_STATUSES)[number])) {
@@ -361,10 +619,14 @@ export const entriesService = {
       }
     }
 
-    // Generate slug: use provided slug, derive from data, or generate UUID-based
-    let slug = input.slug
-      ? slugify(input.slug)
-      : deriveSlugFromData(input.data, collection.defaultLocale)
+    // Generate slug: if explicitly provided, normalize only that value.
+    // Otherwise, derive from data.title/data.name.
+    let slug: string | null
+    if (typeof input.slug === 'string') {
+      slug = slugify(input.slug)
+    } else {
+      slug = deriveSlugFromData(input.data, collection.defaultLocale)
+    }
     if (!slug) {
       slug = crypto.randomUUID().slice(0, 8)
     }
@@ -430,6 +692,14 @@ export const entriesService = {
         return {
           success: false,
           error: { code: 'VALIDATION_ERROR', message: localeValidation.error },
+        }
+      }
+
+      const fieldValidation = validateEntryFieldData(input.data, collection.fields, false)
+      if (!fieldValidation.valid) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: fieldValidation.error },
         }
       }
     }

@@ -65,4 +65,11 @@ describe('Header', () => {
     const header = container.querySelector('header')
     expect(header?.className).toContain('custom-class')
   })
+
+  it('applies reusable luxury motion class', () => {
+    const { container } = render(<Header>Content</Header>)
+
+    const header = container.querySelector('header')
+    expect(header?.className).toContain('edge-luxury-header')
+  })
 })

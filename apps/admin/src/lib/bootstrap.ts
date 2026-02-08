@@ -10,7 +10,9 @@ const DEFAULT_BOOTSTRAP_STATUS: BootstrapStatus = {
   userCount: 0,
 }
 
-export async function getBootstrapStatus(fetchImpl: typeof fetch = fetch): Promise<BootstrapStatus> {
+export async function getBootstrapStatus(
+  fetchImpl: typeof fetch = fetch
+): Promise<BootstrapStatus> {
   try {
     const response = await fetchImpl(`${resolveApiBasePath()}/bootstrap/status`, {
       method: 'GET',

@@ -73,6 +73,8 @@ export async function processMediaQueue(ops: {
   deleteAssets: (payload: DeleteTaskPayload) => Promise<void>
 }): Promise<void> {
   const pending = (await db.mediaQueue.where('status').equals('pending').toArray()) as MediaTask[]
+  let firstError: unknown = null
+
   for (const task of pending) {
     if (task.id === undefined) continue
     await db.mediaQueue.update(task.id, { status: 'syncing', error: undefined })
@@ -94,7 +96,11 @@ export async function processMediaQueue(ops: {
         status: 'pending',
         error: error instanceof Error ? error.message : 'Failed to sync media task',
       })
-      throw error
+      firstError ??= error
     }
+  }
+
+  if (firstError) {
+    throw firstError
   }
 }

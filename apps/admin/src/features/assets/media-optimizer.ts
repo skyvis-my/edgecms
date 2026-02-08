@@ -2,10 +2,12 @@ import type { UploadAssetInput } from './api'
 import { buildAssetFilename } from './media-utils'
 
 const VARIANTS = [
-  { variant: 'small', width: 480 },
-  { variant: 'medium', width: 1024 },
-  { variant: 'large', width: 2048 },
+  { variant: 'thumbnail', maxDimension: 150 },
+  { variant: 'small', maxDimension: 480 },
+  { variant: 'medium', maxDimension: 1024 },
+  { variant: 'large', maxDimension: 2048 },
 ] as const
+const AVIF_QUALITY = 0.5
 
 async function readImage(file: File): Promise<HTMLImageElement> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -23,20 +25,29 @@ async function readImage(file: File): Promise<HTMLImageElement> {
   })
 }
 
-function canvasToWebpBase64(canvas: HTMLCanvasElement, quality: number): string {
-  const dataUrl = canvas.toDataURL('image/webp', quality)
-  return dataUrl.split(',')[1] ?? ''
+function canvasToBase64(
+  canvas: HTMLCanvasElement,
+  format: 'webp' | 'avif',
+  quality: number
+): string | null {
+  const mimeType = `image/${format}`
+  const dataUrl = canvas.toDataURL(mimeType, quality)
+  if (!dataUrl.startsWith(`data:${mimeType};`)) {
+    return null
+  }
+  return dataUrl.split(',')[1] ?? null
 }
 
 function resizeToCanvas(
   image: HTMLImageElement,
-  targetWidth: number,
+  targetMaxDimension: number,
   maxDimension: number
 ): { canvas: HTMLCanvasElement; width: number; height: number } {
-  const ratio = image.width / image.height
-  const boundedWidth = Math.min(targetWidth, maxDimension, image.width)
-  const width = Math.max(1, Math.round(boundedWidth))
-  const height = Math.max(1, Math.round(width / ratio))
+  const longestEdge = Math.max(image.width, image.height)
+  const boundedMaxDimension = Math.min(targetMaxDimension, maxDimension, longestEdge)
+  const scale = boundedMaxDimension / longestEdge
+  const width = Math.max(1, Math.round(image.width * scale))
+  const height = Math.max(1, Math.round(image.height * scale))
   const canvas = document.createElement('canvas')
   canvas.width = width
   canvas.height = height
@@ -66,16 +77,34 @@ export async function optimizeImageForUpload(args: {
   const filename = buildAssetFilename(folderPath, file.name)
   const originalBase64 = await fileToBase64(file)
 
-  const variants = VARIANTS.map((variantDef) => {
-    const { canvas, width, height } = resizeToCanvas(image, variantDef.width, maxDimension)
-    return {
+  const variants: NonNullable<UploadAssetInput['variants']> = []
+
+  for (const variantDef of VARIANTS) {
+    const { canvas, width, height } = resizeToCanvas(image, variantDef.maxDimension, maxDimension)
+    const webpBase64 = canvasToBase64(canvas, 'webp', quality)
+    if (!webpBase64) {
+      throw new Error('WebP encoder unavailable in this browser')
+    }
+
+    variants.push({
       variant: variantDef.variant,
       format: 'webp',
       width,
       height,
-      contentBase64: canvasToWebpBase64(canvas, quality),
+      contentBase64: webpBase64,
+    })
+
+    const avifBase64 = canvasToBase64(canvas, 'avif', AVIF_QUALITY)
+    if (avifBase64) {
+      variants.push({
+        variant: variantDef.variant,
+        format: 'avif',
+        width,
+        height,
+        contentBase64: avifBase64,
+      })
     }
-  })
+  }
 
   return {
     filename,

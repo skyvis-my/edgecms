@@ -28,7 +28,9 @@ vi.mock('@/auth/auth.middleware', () => ({
 
 vi.mock('../../webhooks/webhooks.service', () => ({ webhooksService: mockWebhooksService }))
 
-const { webhooksController } = await import(`../../webhooks/webhooks.controller?bypass=${Date.now()}`)
+const { webhooksController } = await import(
+  `../../webhooks/webhooks.controller?bypass=${Date.now()}`
+)
 
 describe('webhooksController', () => {
   const app = new Elysia().use(webhooksController)

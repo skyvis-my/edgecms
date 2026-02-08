@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
-const { collectionsService } = await import(`../../collections/collections.service?bypass=${Date.now()}`)
+const { collectionsService } = await import(
+  `../../collections/collections.service?bypass=${Date.now()}`
+)
 
 // Mock the repository module
 mock.module('../../collections/collections.repository', () => ({
@@ -8,6 +10,7 @@ mock.module('../../collections/collections.repository', () => ({
     findAll: mock(),
     findById: mock(),
     findBySlug: mock(),
+    findSlugsByPrefix: mock(),
     create: mock(),
     update: mock(),
     deleteById: mock(),
@@ -22,6 +25,7 @@ const mockRepo = collectionsRepository as unknown as {
   findAll: ReturnType<typeof mock>
   findById: ReturnType<typeof mock>
   findBySlug: ReturnType<typeof mock>
+  findSlugsByPrefix: ReturnType<typeof mock>
   create: ReturnType<typeof mock>
   update: ReturnType<typeof mock>
   deleteById: ReturnType<typeof mock>
@@ -97,7 +101,7 @@ describe('collectionsService', () => {
 
   describe('create', () => {
     it('creates a collection with valid fields', async () => {
-      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
       const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
       mockRepo.create.mockResolvedValue(created)
 
@@ -121,7 +125,7 @@ describe('collectionsService', () => {
     })
 
     it('auto-generates slug from name', async () => {
-      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
       mockRepo.create.mockResolvedValue(makeRow({ slug: 'my-awesome-collection' }))
 
       await collectionsService.create(db, {
@@ -156,10 +160,7 @@ describe('collectionsService', () => {
     })
 
     it('appends suffix on slug conflict', async () => {
-      // First call: slug "blog" exists. Second call: "blog-1" is free
-      mockRepo.findBySlug
-        .mockResolvedValueOnce(makeRow({ slug: 'blog' }))
-        .mockResolvedValueOnce(undefined)
+      mockRepo.findSlugsByPrefix.mockResolvedValue(['blog'])
       mockRepo.create.mockResolvedValue(makeRow({ slug: 'blog-1' }))
 
       await collectionsService.create(db, {
@@ -167,7 +168,7 @@ describe('collectionsService', () => {
         fields: [],
       })
 
-      expect(mockRepo.findBySlug).toHaveBeenCalledTimes(2)
+      expect(mockRepo.findSlugsByPrefix).toHaveBeenCalledTimes(1)
       expect(mockRepo.create).toHaveBeenCalledWith(db, expect.objectContaining({ slug: 'blog-1' }))
     })
 
@@ -215,7 +216,7 @@ describe('collectionsService', () => {
     })
 
     it('uses defaults for locale config when not provided', async () => {
-      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
       mockRepo.create.mockResolvedValue(makeRow())
 
       await collectionsService.create(db, {

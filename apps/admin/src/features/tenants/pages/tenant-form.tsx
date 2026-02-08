@@ -43,27 +43,18 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { cn } from '@/lib/utils'
 import { triggerSync } from '@/features/sync/sync-scheduler'
+import { CANONICAL_LOCALES } from '@/lib/locales'
+import { slugify } from '@/lib/slugify'
+import { cn } from '@/lib/utils'
 import {
+  TENANT_USER_ROLES,
   type TenantDetail,
   useAddTenantUser,
   useCreateTenant,
   useRemoveTenantUser,
   useUpdateTenant,
 } from '../api'
-
-/**
- * Generate a URL-safe slug from a string
- */
-function slugify(str: string): string {
-  return str
-    .toLowerCase()
-    .trim()
-    .replace(/[^\w\s-]/g, '') // Remove special chars
-    .replace(/[\s_-]+/g, '-') // Replace spaces/underscores with hyphens
-    .replace(/^-+|-+$/g, '') // Remove leading/trailing hyphens
-}
 
 const tenantFormSchema = z.object({
   name: z.string().min(1, 'Tenant name is required'),
@@ -81,7 +72,7 @@ export type TenantFormValues = z.infer<typeof tenantFormSchema>
 
 const addUserFormSchema = z.object({
   userId: z.string().min(1, 'User ID is required'),
-  role: z.string().min(1, 'Role is required'),
+  role: z.enum(TENANT_USER_ROLES),
 })
 
 type AddUserFormValues = z.infer<typeof addUserFormSchema>
@@ -91,20 +82,7 @@ type TenantFormProps = {
   mode: 'create' | 'edit'
 }
 
-const localeOptions = [
-  { value: 'en', label: 'English (en)' },
-  { value: 'en-US', label: 'English (United States) (en-US)' },
-  { value: 'en-GB', label: 'English (United Kingdom) (en-GB)' },
-  { value: 'fr', label: 'French (fr)' },
-  { value: 'de', label: 'German (de)' },
-  { value: 'es', label: 'Spanish (es)' },
-  { value: 'it', label: 'Italian (it)' },
-  { value: 'pt', label: 'Portuguese (pt)' },
-  { value: 'ja', label: 'Japanese (ja)' },
-  { value: 'ko', label: 'Korean (ko)' },
-  { value: 'zh-CN', label: 'Chinese Simplified (zh-CN)' },
-  { value: 'zh-TW', label: 'Chinese Traditional (zh-TW)' },
-] as const
+const localeOptions = CANONICAL_LOCALES
 
 export function TenantForm({ tenant, mode }: TenantFormProps) {
   const navigate = useNavigate()
@@ -142,7 +120,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
     resolver: zodResolver(addUserFormSchema),
     defaultValues: {
       userId: '',
-      role: 'editor',
+      role: 'member',
     },
   })
 
@@ -257,7 +235,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                   placeholder='e.g., Acme Corp, My Project'
                   disabled={isSubmitting}
                 />
-                {errors.name && <p className='text-sm text-red-600'>{errors.name.message}</p>}
+                {errors.name && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.name.message}</p>}
               </div>
 
               <div className='space-y-2'>
@@ -268,7 +246,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                   placeholder='Auto-generated from name'
                   disabled={isSubmitting || mode === 'edit'}
                 />
-                {errors.slug && <p className='text-sm text-red-600'>{errors.slug.message}</p>}
+                {errors.slug && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.slug.message}</p>}
                 <p className='text-xs text-muted-foreground'>
                   Used in API endpoints: /api/tenants/{watch('slug')}
                 </p>
@@ -290,7 +268,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                   <SelectItem value='suspended'>Suspended</SelectItem>
                 </SelectContent>
               </Select>
-              {errors.status && <p className='text-sm text-red-600'>{errors.status.message}</p>}
+              {errors.status && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.status.message}</p>}
             </div>
 
             <div className='space-y-2'>
@@ -302,7 +280,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                 disabled={isSubmitting}
               />
               {errors.targetUrl && (
-                <p className='text-sm text-red-600'>{errors.targetUrl.message}</p>
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.targetUrl.message}</p>
               )}
               <p className='text-xs text-muted-foreground'>
                 Optional upstream target URL for tenant-specific routing.
@@ -318,7 +296,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                 disabled={isSubmitting}
               />
               {errors.corsOrigin && (
-                <p className='text-sm text-red-600'>{errors.corsOrigin.message}</p>
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.corsOrigin.message}</p>
               )}
               <p className='text-xs text-muted-foreground'>
                 Optional allowed origin used for tenant preflight and CORS headers.
@@ -395,7 +373,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                 Select one or more locales. Use the filter input to quickly find locale codes.
               </p>
               {errors.localeCatalog && (
-                <p className='text-sm text-red-600'>{errors.localeCatalog.message}</p>
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.localeCatalog.message}</p>
               )}
             </div>
           </CardContent>
@@ -436,15 +414,17 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                       <Label htmlFor='role'>Role</Label>
                       <Select
                         value={addUserForm.watch('role')}
-                        onValueChange={(value) => addUserForm.setValue('role', value)}
+                        onValueChange={(value) =>
+                          addUserForm.setValue('role', value as AddUserFormValues['role'])
+                        }
                       >
                         <SelectTrigger id='role'>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
+                          <SelectItem value='owner'>Owner</SelectItem>
                           <SelectItem value='admin'>Admin</SelectItem>
-                          <SelectItem value='editor'>Editor</SelectItem>
-                          <SelectItem value='viewer'>Viewer</SelectItem>
+                          <SelectItem value='member'>Member</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>

@@ -1,5 +1,5 @@
 import type { LanguageModel } from 'ai'
-import { createGatewayProviders } from '../gateway/ai-gateway.service'
+import { createGatewayProviders, type AIGatewayConfig } from '../gateway/ai-gateway.service'
 import { getGemini2Flash, getGemini25Flash } from './gemini'
 import { getQwen3_235B, getQwen3Max, getQwenTurbo } from './qwen'
 
@@ -31,6 +31,8 @@ export interface AIEnv {
   QWEN_API_KEY?: string
   GEMINI_API_KEY?: string
   AI_GATEWAY_URL?: string
+  AI_GATEWAY_ROUTE_ID?: string
+  AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
 }
 
 /**
@@ -47,14 +49,31 @@ export interface AIEnv {
  * @returns Language model instance
  * @throws Error if no API keys are configured
  */
-export function getModel(tier: ModelTier, env: AIEnv): LanguageModel {
+export interface ModelRequestOptions {
+  tenantId?: string
+  tenantSlug?: string
+  requestIntent?: string
+  routeClass?: string
+}
+
+export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOptions): LanguageModel {
   const qwenKey = env.QWEN_API_KEY
   const geminiKey = env.GEMINI_API_KEY
   const gatewayUrl = env.AI_GATEWAY_URL
 
   // Use gateway providers if gateway URL is configured
   if (gatewayUrl && (qwenKey || geminiKey)) {
-    const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl)
+    const gatewayConfig: AIGatewayConfig = {
+      routeId: env.AI_GATEWAY_ROUTE_ID,
+      guardrailsProfileId: env.AI_GATEWAY_GUARDRAILS_PROFILE_ID,
+      requestIntent: options?.requestIntent,
+      commandTier: tier,
+      routeClass: options?.routeClass,
+      tenantId: options?.tenantId,
+      tenantSlug: options?.tenantSlug,
+    }
+
+    const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl, gatewayConfig)
 
     // Primary provider: Qwen (DashScope)
     if (qwenKey) {

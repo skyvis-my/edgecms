@@ -1,6 +1,6 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import type { Database } from '@/database/db'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
 import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'

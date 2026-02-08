@@ -88,7 +88,7 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey)
-    let collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
       const generatedSnapshot = await snapshotService.generateListSnapshot(
@@ -116,9 +116,6 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    if (!collection) {
-      collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
-    }
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
 
     return {
@@ -150,6 +147,7 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
       const generatedSnapshot = await snapshotService.generateEntrySnapshot(
@@ -167,7 +165,6 @@ export const publicService = {
         }
       }
 
-      const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
       if (!collection) {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
@@ -185,7 +182,6 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
 
     return {
@@ -214,9 +210,9 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
-      const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
       if (!collection) {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
@@ -253,7 +249,6 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug)
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
 
     return {

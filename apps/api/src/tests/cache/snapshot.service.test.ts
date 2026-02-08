@@ -288,6 +288,7 @@ describe('snapshotService', () => {
 function makeCollection(overrides: Partial<CollectionRow> = {}): CollectionRow {
   return {
     id: 'test-collection',
+    tenantId: 'tenant-1',
     name: 'Test',
     slug: 'test',
     singleton: false,

@@ -2,34 +2,55 @@
 
 import { AlertTriangle } from 'lucide-react'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { showSubmittedData } from '@/lib/show-submitted-data'
+import { edenDelete } from '@/lib/eden-client'
 import type { User } from '../data/schema'
 
 type UserDeleteDialogProps = {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentRow: User
+  tenantSlug?: string
 }
 
-export function UsersDeleteDialog({ open, onOpenChange, currentRow }: UserDeleteDialogProps) {
+export function UsersDeleteDialog({
+  open,
+  onOpenChange,
+  currentRow,
+  tenantSlug,
+}: UserDeleteDialogProps) {
   const [value, setValue] = useState('')
+  const [isDeleting, setIsDeleting] = useState(false)
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (value.trim() !== currentRow.username) return
+    if (!tenantSlug) {
+      toast.error('Delete is only available in tenant context')
+      return
+    }
 
+    setIsDeleting(true)
+    try {
+      await edenDelete(`/admin/tenants/${tenantSlug}/users/${currentRow.id}`)
+      toast.success('User removed from tenant')
+    } catch {
+      toast.error('Failed to remove user')
+      return
+    } finally {
+      setIsDeleting(false)
+    }
     onOpenChange(false)
-    showSubmittedData(currentRow, 'The following user has been deleted:')
   }
 
   return (
     <ConfirmDialog
       open={open}
       onOpenChange={onOpenChange}
-      handleConfirm={handleDelete}
+      handleConfirm={() => void handleDelete()}
       disabled={value.trim() !== currentRow.username}
       title={
         <span className='text-destructive'>
@@ -65,6 +86,7 @@ export function UsersDeleteDialog({ open, onOpenChange, currentRow }: UserDelete
         </div>
       }
       confirmText='Delete'
+      isLoading={isDeleting}
       destructive
     />
   )

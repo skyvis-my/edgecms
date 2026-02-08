@@ -49,7 +49,11 @@ describe('assetsRepository', () => {
     )
     expect(matchedVariant).toEqual(variant)
 
-    const updated = await assetsRepository.updateFilename(db as unknown as Database, 'a1', 'folder/x.png')
+    const updated = await assetsRepository.updateFilename(
+      db as unknown as Database,
+      'a1',
+      'folder/x.png'
+    )
     expect(updated).toBeDefined()
 
     const deletedIds = await assetsRepository.deleteByIds(db as unknown as Database, ['a1'])

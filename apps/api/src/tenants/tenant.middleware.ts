@@ -1,28 +1,12 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
-
-function isSuperAdminEmail(email: string | null | undefined, superAdminEmails: string | undefined): boolean {
-  if (!email || !superAdminEmails) return false
-  const normalizedEmail = email.trim().toLowerCase()
-  if (!normalizedEmail) return false
-  return superAdminEmails
-    .split(',')
-    .map((entry) => entry.trim().toLowerCase())
-    .filter(Boolean)
-    .includes(normalizedEmail)
-}
-
-function hasSuperAdminRole(role: unknown): boolean {
-  if (typeof role !== 'string') return false
-  const normalizedRole = role.trim().toLowerCase().replace(/[\s_-]/g, '')
-  return normalizedRole === 'superadmin'
-}
 
 /**
  * Tenant resolution middleware for ElysiaJS.
@@ -96,7 +80,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
           hasSuperAdminRole(sessionUserRole) || hasSuperAdminRole(sessionPayloadRole)
         if (
           isSuperAdminByRole ||
-          isSuperAdminEmail(session.user.email, typedEnv.SUPER_ADMIN_EMAILS)
+          isSuperAdminEmail(session.user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
         ) {
           return {
             tenant: {

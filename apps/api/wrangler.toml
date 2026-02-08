@@ -4,6 +4,12 @@ compatibility_date = "2025-06-02"
 compatibility_flags = ["nodejs_compat"]
 account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
 
+# Optional AI Gateway policy controls
+# Set these via `wrangler secret put` or environment variables at deploy time.
+# AI_GATEWAY_URL=https://gateway.ai.cloudflare.com/v1/<account>/<gateway>
+# AI_GATEWAY_ROUTE_ID=<dynamic-routing-policy-id>
+# AI_GATEWAY_GUARDRAILS_PROFILE_ID=<guardrails-profile-id>
+
 # Assets - serve admin SPA static files from Worker
 # Cloudflare Workers Static Assets: non-API routes serve from admin dist/
 [assets]
@@ -32,6 +38,11 @@ id = "18e8d489286649ef9594510295ca55d4"
 [[r2_buckets]]
 binding = "MEDIA"
 bucket_name = "edgecms-media"
+
+# Vectorize Index (semantic media search)
+[[vectorize]]
+binding = "ASSET_VECTORS"
+index_name = "edgecms-assets-vectors"
 
 # Durable Objects — Publish Scheduler
 [[durable_objects.bindings]]

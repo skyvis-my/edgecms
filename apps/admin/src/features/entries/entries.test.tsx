@@ -107,20 +107,41 @@ describe('Entries', () => {
     ).toBeInTheDocument()
   })
 
-  it('renders entries in a card-style list with quick actions when data is loaded', async () => {
+  it('renders entries in a table with inline details and row actions when data is loaded', async () => {
     const mockCollection = {
       id: 'test-collection-id',
       name: 'Blog Posts',
       slug: 'blog-posts',
       singleton: false,
-      fields: [],
+      fields: [
+        { name: 'title', type: 'text', required: true, localizable: false },
+        { name: 'summary', type: 'text', required: false, localizable: false },
+      ],
       defaultLocale: 'en',
       supportedLocales: ['en'],
     }
     const mockEntries = {
       data: [
-        { id: 'e1', slug: 'entry-1', status: 'draft' },
-        { id: 'e2', slug: 'entry-2', status: 'published' },
+        {
+          id: 'e1',
+          collectionId: 'test-collection-id',
+          slug: 'entry-1',
+          status: 'draft',
+          version: 3,
+          updatedAt: '2026-01-10T09:00:00.000Z',
+          createdAt: '2026-01-09T09:00:00.000Z',
+          data: { title: 'Entry 1 title', summary: 'Entry 1 summary' },
+        },
+        {
+          id: 'e2',
+          collectionId: 'test-collection-id',
+          slug: 'entry-2',
+          status: 'published',
+          version: 4,
+          updatedAt: '2026-01-11T09:00:00.000Z',
+          createdAt: '2026-01-10T09:00:00.000Z',
+          data: { title: 'Entry 2 title', summary: 'Entry 2 summary' },
+        },
       ],
       meta: { pagination: { total: 2, page: 1, perPage: 100, hasMore: false } },
     }
@@ -138,8 +159,10 @@ describe('Entries', () => {
 
     await renderEntries()
 
+    expect(screen.getByRole('table')).toBeInTheDocument()
     expect(screen.getByText('entry-1')).toBeInTheDocument()
     expect(screen.getByText('entry-2')).toBeInTheDocument()
+    expect(screen.getAllByText(/version/i)).toHaveLength(2)
     expect(screen.getAllByRole('link', { name: /edit/i })).toHaveLength(2)
     expect(screen.getAllByRole('button', { name: /delete/i })).toHaveLength(2)
     expect(screen.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
@@ -280,7 +303,7 @@ describe('Entries', () => {
 
     await renderEntries()
 
-    expect(screen.getByRole('button', { name: /all statuses/i })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^all$/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /draft/i })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /published/i })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: /create entry/i })).toBeInTheDocument()
@@ -329,6 +352,6 @@ describe('Entries', () => {
 
     await renderEntries()
 
-    expect(screen.getByText('Quick Filters')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^all$/i })).toBeInTheDocument()
   })
 })

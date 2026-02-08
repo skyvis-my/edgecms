@@ -28,7 +28,9 @@ vi.mock('../../collections/collections.service', () => ({
   collectionsService: mockCollectionsService,
 }))
 
-const { collectionsController } = await import(`../../collections/collections.controller?bypass=${Date.now()}`)
+const { collectionsController } = await import(
+  `../../collections/collections.controller?bypass=${Date.now()}`
+)
 
 describe('collectionsController', () => {
   const app = new Elysia().use(collectionsController)

@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { publicService } from './public.service'
 

@@ -76,6 +76,18 @@ export type EventListener = (event: WebhookEvent) => void | Promise<void>
 class EventBus {
   private listeners: Map<EventType, EventListener[]> = new Map()
 
+  private dispatchEvent(callbacks: EventListener[], event: WebhookEvent): Promise<void> {
+    return Promise.allSettled(
+      callbacks.map(async (cb) => {
+        try {
+          await cb(event)
+        } catch (err) {
+          console.error('Event listener error:', err instanceof Error ? err.message : err)
+        }
+      })
+    ).then(() => undefined)
+  }
+
   /**
    * Register an event listener.
    *
@@ -151,19 +163,14 @@ class EventBus {
     }
 
     const callbacks = this.listeners.get(eventType) || []
+    if (callbacks.length === 0) {
+      return
+    }
 
-    // Invoke all listeners in parallel (non-blocking)
-    // Wrap each callback to catch errors and prevent them from propagating
-    await Promise.allSettled(
-      callbacks.map(async (cb) => {
-        try {
-          await cb(event)
-        } catch (err) {
-          // Swallow listener errors to prevent them from breaking the event bus
-          console.error('Event listener error:', err instanceof Error ? err.message : err)
-        }
-      })
-    )
+    // Dispatch out-of-band so webhook listeners do not block request latency.
+    queueMicrotask(() => {
+      void this.dispatchEvent(callbacks, event)
+    })
   }
 }
 

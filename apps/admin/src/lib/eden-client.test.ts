@@ -68,6 +68,31 @@ describe('eden-client', () => {
     )
   })
 
+  it('edenGet preserves envelope siblings like meta for list responses', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 200,
+      text: vi.fn().mockResolvedValue(
+        JSON.stringify({
+          success: true,
+          data: [{ id: '1' }],
+          meta: { pagination: { total: 1, page: 1, perPage: 20, hasMore: false } },
+        })
+      ),
+    })
+
+    const { edenGet } = await import('./eden-client')
+    const result = await edenGet<{
+      data: Array<{ id: string }>
+      meta: { pagination: { total: number; page: number; perPage: number; hasMore: boolean } }
+    }>('/admin/entries')
+
+    expect(result).toEqual({
+      data: [{ id: '1' }],
+      meta: { pagination: { total: 1, page: 1, perPage: 20, hasMore: false } },
+    })
+  })
+
   it('edenPost prefixes tenant path and sends request body', async () => {
     localStorage.setItem('edgecms:active-tenant', 'acme')
     document.cookie = 'csrf_token=token-1; path=/'
@@ -94,6 +119,8 @@ describe('eden-client', () => {
   })
 
   it('edenGet does not send csrf header for safe methods', async () => {
+    localStorage.removeItem('edgecms:active-tenant')
+    window.dispatchEvent(new CustomEvent('edgecms:tenant-switch', { detail: { slug: null } }))
     document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
@@ -156,6 +183,8 @@ describe('eden-client', () => {
   })
 
   it('edenPut sends request body and returns non-envelope payload as-is', async () => {
+    localStorage.removeItem('edgecms:active-tenant')
+    window.dispatchEvent(new CustomEvent('edgecms:tenant-switch', { detail: { slug: null } }))
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,

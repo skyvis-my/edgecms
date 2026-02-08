@@ -1,18 +1,32 @@
+import type { UserRoleOption } from '../data/data'
 import { UsersActionDialog } from './users-action-dialog'
 import { UsersDeleteDialog } from './users-delete-dialog'
 import { UsersInviteDialog } from './users-invite-dialog'
 import { useUsers } from './users-provider'
 
-export function UsersDialogs() {
+type UsersDialogsProps = {
+  roleOptions: readonly UserRoleOption[]
+  tenantSlug?: string
+}
+
+export function UsersDialogs({ roleOptions, tenantSlug }: UsersDialogsProps) {
   const { open, setOpen, currentRow, setCurrentRow } = useUsers()
   return (
     <>
-      <UsersActionDialog key='user-add' open={open === 'add'} onOpenChange={() => setOpen('add')} />
+      <UsersActionDialog
+        key='user-add'
+        open={open === 'add'}
+        onOpenChange={(next) => setOpen(next ? 'add' : null)}
+        roleOptions={roleOptions}
+        tenantSlug={tenantSlug}
+      />
 
       <UsersInviteDialog
         key='user-invite'
         open={open === 'invite'}
-        onOpenChange={() => setOpen('invite')}
+        onOpenChange={(next) => setOpen(next ? 'invite' : null)}
+        roleOptions={roleOptions}
+        tenantSlug={tenantSlug}
       />
 
       {currentRow && (
@@ -20,25 +34,28 @@ export function UsersDialogs() {
           <UsersActionDialog
             key={`user-edit-${currentRow.id}`}
             open={open === 'edit'}
-            onOpenChange={() => {
-              setOpen('edit')
+            onOpenChange={(next) => {
+              setOpen(next ? 'edit' : null)
               setTimeout(() => {
                 setCurrentRow(null)
               }, 500)
             }}
             currentRow={currentRow}
+            roleOptions={roleOptions}
+            tenantSlug={tenantSlug}
           />
 
           <UsersDeleteDialog
             key={`user-delete-${currentRow.id}`}
             open={open === 'delete'}
-            onOpenChange={() => {
-              setOpen('delete')
+            onOpenChange={(next) => {
+              setOpen(next ? 'delete' : null)
               setTimeout(() => {
                 setCurrentRow(null)
               }, 500)
             }}
             currentRow={currentRow}
+            tenantSlug={tenantSlug}
           />
         </>
       )}

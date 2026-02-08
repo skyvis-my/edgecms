@@ -3,11 +3,12 @@ import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
+import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
+import { queueCommand } from '@/features/sync/queue-command'
+import { triggerSync } from '@/features/sync/sync-scheduler'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
-import { queueCommand } from '@/features/sync/queue-command'
-import { triggerSync } from '@/features/sync/sync-scheduler'
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet: vi.fn(),
@@ -31,9 +32,14 @@ vi.mock('@/features/sync/sync-scheduler', () => ({
   triggerSync: vi.fn(),
 }))
 
+vi.mock('@/features/sync/offline-http-queue', () => ({
+  canQueueOfflineMutation: vi.fn(),
+}))
+
 const mockedEdenPost = edenPost as unknown as ReturnType<typeof mock>
 const mockedQueueCommand = queueCommand as unknown as ReturnType<typeof mock>
 const mockedTriggerSync = triggerSync as unknown as ReturnType<typeof mock>
+const mockedCanQueueOfflineMutation = canQueueOfflineMutation as unknown as ReturnType<typeof mock>
 
 // Dynamic import
 const { useDryRunCommand, useExecuteCommand } = await import(
@@ -70,6 +76,7 @@ describe('useExecuteCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockedTriggerSync.mockResolvedValue(undefined)
+    mockedCanQueueOfflineMutation.mockReturnValue(false)
     Object.defineProperty(navigator, 'onLine', {
       configurable: true,
       value: true,
@@ -135,6 +142,7 @@ describe('useExecuteCommand', () => {
     mockedEdenPost.mockRejectedValueOnce(new TypeError('fetch failed'))
     mockedQueueCommand.mockResolvedValueOnce(undefined)
     mockedTriggerSync.mockResolvedValueOnce(undefined)
+    mockedCanQueueOfflineMutation.mockReturnValue(true)
     Object.defineProperty(navigator, 'onLine', {
       configurable: true,
       value: false,

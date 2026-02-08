@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { __resetRateLimitState, consumeRateLimit, getRateLimitKey } from '../../auth/rate-limit.middleware'
+import {
+  __resetRateLimitState,
+  consumeRateLimit,
+  getRateLimitKey,
+} from '../../auth/rate-limit.middleware'
 
 describe('rate limit middleware', () => {
   afterEach(() => __resetRateLimitState())

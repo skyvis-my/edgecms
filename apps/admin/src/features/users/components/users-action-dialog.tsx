@@ -1,7 +1,9 @@
 'use client'
 
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
+import { toast } from 'sonner'
 import { z } from 'zod'
 import { PasswordInput } from '@/components/password-input'
 import { SelectDropdown } from '@/components/select-dropdown'
@@ -23,8 +25,8 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { showSubmittedData } from '@/lib/show-submitted-data'
-import { roles } from '../data/data'
+import { edenPut } from '@/lib/eden-client'
+import { roles, type UserRoleOption } from '../data/data'
 import type { User } from '../data/schema'
 
 const formSchema = z
@@ -96,9 +98,18 @@ type UserActionDialogProps = {
   currentRow?: User
   open: boolean
   onOpenChange: (open: boolean) => void
+  roleOptions?: readonly UserRoleOption[]
+  tenantSlug?: string
 }
 
-export function UsersActionDialog({ currentRow, open, onOpenChange }: UserActionDialogProps) {
+export function UsersActionDialog({
+  currentRow,
+  open,
+  onOpenChange,
+  roleOptions = roles,
+  tenantSlug,
+}: UserActionDialogProps) {
+  const [isSaving, setIsSaving] = useState(false)
   const isEdit = !!currentRow
   const form = useForm<UserForm>({
     resolver: zodResolver(formSchema),
@@ -121,9 +132,29 @@ export function UsersActionDialog({ currentRow, open, onOpenChange }: UserAction
         },
   })
 
-  const onSubmit = (values: UserForm) => {
+  const onSubmit = async (values: UserForm) => {
+    if (!tenantSlug) {
+      toast.error('User mutations are only available in tenant context')
+      return
+    }
+
+    if (isEdit && currentRow) {
+      setIsSaving(true)
+      try {
+        await edenPut(`/admin/tenants/${tenantSlug}/users/${currentRow.id}`, { role: values.role })
+        toast.success('User updated')
+      } catch {
+        toast.error('Failed to update user')
+        return
+      } finally {
+        setIsSaving(false)
+      }
+    } else {
+      toast.error('Use Invite User to add new tenant users')
+      return
+    }
+
     form.reset()
-    showSubmittedData(values)
     onOpenChange(false)
   }
 
@@ -149,7 +180,7 @@ export function UsersActionDialog({ currentRow, open, onOpenChange }: UserAction
           <Form {...form}>
             <form
               id='user-form'
-              onSubmit={form.handleSubmit(onSubmit)}
+              onSubmit={form.handleSubmit((values) => void onSubmit(values))}
               className='space-y-4 px-0.5'
             >
               <FormField
@@ -225,7 +256,7 @@ export function UsersActionDialog({ currentRow, open, onOpenChange }: UserAction
                       onValueChange={field.onChange}
                       placeholder='Select a role'
                       className='col-span-4'
-                      items={roles.map(({ label, value }) => ({
+                      items={roleOptions.map(({ label, value }) => ({
                         label,
                         value,
                       }))}
@@ -273,8 +304,8 @@ export function UsersActionDialog({ currentRow, open, onOpenChange }: UserAction
           </Form>
         </div>
         <DialogFooter>
-          <Button type='submit' form='user-form'>
-            Save changes
+          <Button type='submit' form='user-form' disabled={isSaving}>
+            {isSaving ? 'Saving...' : 'Save changes'}
           </Button>
         </DialogFooter>
       </DialogContent>

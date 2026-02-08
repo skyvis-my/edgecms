@@ -8,7 +8,6 @@ describe('getSidebarNavGroups', () => {
     const allTitles = groups.flatMap((group) => group.items.map((item) => item.title))
     expect(allTitles).toContain('Tenants')
     expect(allTitles).toContain('Users')
-    expect(allTitles).not.toContain('Collections')
     expect(allTitles).not.toContain('Publishing')
     expect(allTitles).not.toContain('Settings')
   })
@@ -17,8 +16,7 @@ describe('getSidebarNavGroups', () => {
     const groups = getSidebarNavGroups('acme')
 
     const allTitles = groups.flatMap((group) => group.items.map((item) => item.title))
-    expect(allTitles).toContain('Dashboard')
-    expect(allTitles).toContain('Collections')
+    expect(allTitles).not.toContain('Dashboard')
     expect(allTitles).toContain('Publishing')
     expect(allTitles).toContain('Users')
     expect(allTitles).toContain('Tenants')

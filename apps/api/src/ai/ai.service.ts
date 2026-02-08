@@ -1,11 +1,14 @@
 import { generateText, tool } from 'ai'
+import { type CommandContext, executeCommand } from '@/commands/engine'
 import type { Database } from '@/database/db'
-import type { Env } from '@/main'
-import type { CommandEnvelope } from '@/shared/schemas/commands'
+import type { Env } from '@/env'
+import { incrementMetric } from '@/observability/metrics'
+import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
 import { arktypeToZod } from './adapters/arktype-to-zod'
 import { aiRepository } from './ai.repository'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
+import { hashPrompt, logAIRequest } from './gateway/ai-gateway.service'
 import { getModel } from './providers/registry'
 import { inferTierForPrompt } from './router/model-router'
 
@@ -28,6 +31,12 @@ export interface GenerateCommandsOptions {
     collectionSlug?: string
     entryId?: string
   }
+  metadata?: {
+    tenantId?: string
+    tenantSlug?: string
+    requestIntent?: string
+    routeClass?: string
+  }
   env: Env
   db: Database
 }
@@ -35,6 +44,13 @@ export interface GenerateCommandsOptions {
 export interface GenerateCommandsResult {
   commands: CommandEnvelope[]
   explanation: string
+}
+
+export interface ExecuteGeneratedCommandsResult {
+  commands: CommandEnvelope[]
+  explanation: string
+  results?: CommandResult[]
+  status: 'dry_run' | 'success' | 'failed'
 }
 
 /**
@@ -50,7 +66,7 @@ export interface GenerateCommandsResult {
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
-  const { prompt, context, env, db } = options
+  const { prompt, context, metadata, env, db } = options
 
   // Step 1: Build context pack
   const contextPack = await aiRepository.buildContextPack(db, {
@@ -77,7 +93,8 @@ export async function generateCommands(
   }
 
   // Step 4: Select model tier based on inferred request complexity.
-  const model = getModel(inferTierForPrompt(prompt), env)
+  const tier = inferTierForPrompt(prompt)
+  const model = getModel(tier, env, metadata)
 
   // Step 5: Call Vercel AI SDK generateText() with tools
   const result = await generateText({
@@ -85,6 +102,19 @@ export async function generateCommands(
     system: systemPrompt,
     prompt,
     tools,
+  })
+
+  logAIRequest({
+    promptHash: hashPrompt(prompt),
+    modelName: 'tier-selected',
+    tenantId: metadata?.tenantId,
+    tenantSlug: metadata?.tenantSlug,
+    requestIntent: metadata?.requestIntent,
+    commandTier: tier,
+    routeClass: metadata?.routeClass,
+    routeId: env.AI_GATEWAY_ROUTE_ID,
+    guardrailsProfileId: env.AI_GATEWAY_GUARDRAILS_PROFILE_ID,
+    timestamp: new Date().toISOString(),
   })
 
   // Step 6: Parse AI tool calls into command envelopes
@@ -103,16 +133,16 @@ export async function generateCommands(
 
           // Validate the tool arguments against the ArkType schema
           const toolDef = AI_TOOLS[toolCall.toolName as keyof typeof AI_TOOLS]
-          // biome-ignore lint/suspicious/noExplicitAny: Tool call args are dynamic
+          // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
           const validationResult = toolDef.parameters((toolCall as any).args)
 
-          // biome-ignore lint/suspicious/noExplicitAny: ArkType validation result is dynamic
+          // oxlint-disable-next-line lint/suspicious/noExplicitAny: ArkType validation result is dynamic
           if (validationResult instanceof Error || (validationResult as any).problems) {
             throw new Error(
               `Invalid tool arguments for ${toolCall.toolName}: ${
                 validationResult instanceof Error
                   ? validationResult.message
-                  : // biome-ignore lint/suspicious/noExplicitAny: ArkType validation result is dynamic
+                  : // oxlint-disable-next-line lint/suspicious/noExplicitAny: ArkType validation result is dynamic
                     JSON.stringify((validationResult as any).problems)
               }`
             )
@@ -121,7 +151,7 @@ export async function generateCommands(
           // Construct command envelope
           const envelope: CommandEnvelope = {
             type: toolCall.toolName as CommandEnvelope['type'],
-            // biome-ignore lint/suspicious/noExplicitAny: Tool call args are dynamic
+            // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
             payload: (toolCall as any).args as Record<string, unknown>,
             actor: {
               userId: '', // Will be set by the controller from authenticated user
@@ -143,4 +173,59 @@ export async function generateCommands(
     commands,
     explanation,
   }
+}
+
+export async function executeGeneratedCommands(options: {
+  prompt: string
+  context?: {
+    collectionSlug?: string
+    entryId?: string
+  }
+  dryRun?: boolean
+  userId: string
+  env: Env
+  db: Database
+  kv: KVNamespace
+  metadata?: GenerateCommandsOptions['metadata']
+}): Promise<ExecuteGeneratedCommandsResult> {
+  const { prompt, context, dryRun, userId, env, db, kv, metadata } = options
+  const { commands, explanation } = await generateCommands({
+    prompt,
+    context,
+    metadata,
+    env,
+    db,
+  })
+
+  const enrichedCommands: CommandEnvelope[] = commands.map((cmd) => ({
+    ...cmd,
+    actor: {
+      ...cmd.actor,
+      userId,
+    },
+  }))
+
+  if (dryRun) {
+    incrementMetric('ai_command_runs_total', { status: 'dry_run' })
+    return { commands: enrichedCommands, explanation, status: 'dry_run' }
+  }
+
+  const executionContext: CommandContext = {
+    db,
+    actor: { userId, source: 'ai' },
+    kv,
+  }
+
+  const results: CommandResult[] = []
+  for (const envelope of enrichedCommands) {
+    const result = await executeCommand(executionContext, envelope)
+    results.push(result)
+    if (result.status === 'failed') {
+      incrementMetric('ai_command_runs_total', { status: 'failed' })
+      return { commands: enrichedCommands, explanation, results, status: 'failed' }
+    }
+  }
+
+  incrementMetric('ai_command_runs_total', { status: 'success' })
+  return { commands: enrichedCommands, explanation, results, status: 'success' }
 }

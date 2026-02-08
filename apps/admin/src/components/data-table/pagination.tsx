@@ -26,7 +26,9 @@ export function DataTablePagination<TData>({ table, className }: DataTablePagina
   const pageNumbers = getPageNumbers(currentPage, totalPages)
 
   return (
-    <div
+    <nav
+      role='navigation'
+      aria-label='Table pagination'
       className={cn(
         'flex items-center justify-between overflow-clip px-2',
         '@max-2xl/content:flex-col-reverse @max-2xl/content:gap-4',
@@ -86,7 +88,7 @@ export function DataTablePagination<TData>({ table, className }: DataTablePagina
 
           {/* Page number buttons */}
           {pageNumbers.map((pageNumber, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: composite key with pageNumber for stable pagination rendering
+            // oxlint-disable-next-line lint/suspicious/noArrayIndexKey: composite key with pageNumber for stable pagination rendering
             <div key={`${pageNumber}-${index}`} className='flex items-center'>
               {pageNumber === '...' ? (
                 <span className='px-1 text-sm text-muted-foreground'>...</span>
@@ -95,6 +97,7 @@ export function DataTablePagination<TData>({ table, className }: DataTablePagina
                   variant={currentPage === pageNumber ? 'default' : 'outline'}
                   className='h-8 min-w-8 px-2'
                   onClick={() => table.setPageIndex((pageNumber as number) - 1)}
+                  aria-current={currentPage === pageNumber ? 'page' : undefined}
                 >
                   <span className='sr-only'>Go to page {pageNumber}</span>
                   {pageNumber}
@@ -123,6 +126,6 @@ export function DataTablePagination<TData>({ table, className }: DataTablePagina
           </Button>
         </div>
       </div>
-    </div>
+    </nav>
   )
 }

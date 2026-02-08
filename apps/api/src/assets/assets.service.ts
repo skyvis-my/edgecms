@@ -1,6 +1,8 @@
 import type { Database } from '@/database/db'
-import { assetsRepository } from './assets.repository'
+import type { Env } from '@/env'
+import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import { buildOriginalKey, buildVariantKey } from './r2-keys'
+import { indexAssetVector, removeAssetVectors, searchAssetVectorIds } from './vector-search'
 
 export interface UploadAssetInput {
   filename: string
@@ -15,8 +17,28 @@ export interface UploadAssetInput {
   }>
 }
 
+export interface SemanticAssetSearchInput {
+  query: string
+  limit?: number
+  folder?: string
+  mimeTypePrefix?: string
+}
+
+async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize)
+    await Promise.allSettled(chunk.map((item) => fn(item)))
+  }
+}
+
 export const assetsService = {
-  async upload(db: Database, r2: R2Bucket, input: UploadAssetInput, tenantId?: string) {
+  async upload(
+    db: Database,
+    r2: R2Bucket,
+    input: UploadAssetInput,
+    tenantId?: string,
+    workerEnv?: Env
+  ) {
     const now = new Date().toISOString()
     const assetId = crypto.randomUUID()
     const originalKey = buildOriginalKey(tenantId, assetId, input.filename)
@@ -54,12 +76,10 @@ export const assetsService = {
       }
     })
 
-    await Promise.all(
-      variantRows.map((variant) =>
-        r2.put(variant.objectKey, variant.bytes, {
-          httpMetadata: { contentType: `image/${variant.format}` },
-        })
-      )
+    await runInChunks(variantRows, 10, (variant) =>
+      r2.put(variant.objectKey, variant.bytes, {
+        httpMetadata: { contentType: `image/${variant.format}` },
+      })
     )
 
     await assetsRepository.createVariants(
@@ -67,7 +87,21 @@ export const assetsService = {
       variantRows.map(({ bytes: _bytes, ...row }) => row)
     )
 
-    return assetsRepository.findById(db, asset.id)
+    const createdAsset = await assetsRepository.findById(db, asset.id)
+
+    if (createdAsset && workerEnv) {
+      try {
+        await indexAssetVector(workerEnv, createdAsset, tenantId)
+      } catch (error) {
+        console.warn('Failed to index asset vector', {
+          assetId,
+          tenantId: tenantId ?? 'global',
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
+    return createdAsset
   },
 
   async list(db: Database) {
@@ -78,7 +112,13 @@ export const assetsService = {
     return assetsRepository.findById(db, id)
   },
 
-  async updateFilename(db: Database, id: string, filename: string) {
+  async updateFilename(
+    db: Database,
+    id: string,
+    filename: string,
+    tenantId?: string,
+    workerEnv?: Env
+  ) {
     const normalized = filename
       .replace(/\\/g, '/')
       .split('/')
@@ -90,31 +130,137 @@ export const assetsService = {
       return null
     }
 
-    return assetsRepository.updateFilename(db, id, normalized)
+    const updatedAsset = await assetsRepository.updateFilename(db, id, normalized)
+    if (updatedAsset && workerEnv) {
+      try {
+        await indexAssetVector(workerEnv, updatedAsset, tenantId)
+      } catch (error) {
+        console.warn('Failed to reindex asset vector after rename', {
+          id,
+          tenantId: tenantId ?? 'global',
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
+    return updatedAsset
   },
 
-  async deleteMany(db: Database, r2: R2Bucket, ids: string[]) {
+  async deleteMany(db: Database, r2: R2Bucket, ids: string[], tenantId?: string, workerEnv?: Env) {
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
     if (uniqueIds.length === 0) {
       return { deletedIds: [] as string[] }
     }
 
-    const existingAssets = (
-      await Promise.all(uniqueIds.map((id) => assetsRepository.findById(db, id)))
-    ).filter((asset): asset is NonNullable<typeof asset> => Boolean(asset))
+    const existingAssets = await assetsRepository.findByIds(db, uniqueIds)
 
-    await Promise.allSettled(
-      existingAssets.flatMap((asset) => [
-        r2.delete(asset.originalKey),
-        ...asset.variants.map((variant) => r2.delete(variant.objectKey)),
-      ])
-    )
+    const objectKeys = existingAssets.flatMap((asset) => [
+      asset.originalKey,
+      ...asset.variants.map((variant) => variant.objectKey),
+    ])
+    await runInChunks(objectKeys, 20, (objectKey) => r2.delete(objectKey))
 
     const deletedIds = await assetsRepository.deleteByIds(
       db,
       existingAssets.map((asset) => asset.id)
     )
+
+    if (deletedIds.length > 0 && workerEnv) {
+      try {
+        await removeAssetVectors(workerEnv, deletedIds, tenantId)
+      } catch (error) {
+        console.warn('Failed to delete asset vectors', {
+          tenantId: tenantId ?? 'global',
+          count: deletedIds.length,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+
     return { deletedIds }
+  },
+
+  async semanticSearch(
+    db: Database,
+    input: SemanticAssetSearchInput,
+    tenantId?: string,
+    workerEnv?: Env
+  ): Promise<Array<AssetWithVariants & { semanticScore?: number }>> {
+    const query = input.query.trim()
+    if (!query) {
+      return []
+    }
+
+    const limit = Math.min(Math.max(input.limit ?? 20, 1), 50)
+    const vectorMatches =
+      workerEnv && query.length > 1
+        ? await searchAssetVectorIds(
+            workerEnv,
+            { query, topK: Math.max(limit * 2, 20) },
+            tenantId
+          ).catch((error) => {
+            console.warn('Vector search failed, falling back to lexical search', {
+              tenantId: tenantId ?? 'global',
+              error: error instanceof Error ? error.message : String(error),
+            })
+            return []
+          })
+        : []
+
+    const matchedIds = vectorMatches.map((match) => match.id.split(':').pop() ?? '').filter(Boolean)
+    const scoreByAssetId = new Map(
+      vectorMatches
+        .map((match) => {
+          const assetId = match.id.split(':').pop() ?? ''
+          return assetId ? [assetId, match.score] : null
+        })
+        .filter((entry): entry is [string, number | undefined] => Boolean(entry))
+    )
+
+    const vectorAssets =
+      matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds) : []
+
+    const folderPrefix = input.folder ? `${input.folder}/` : undefined
+    const vectorFiltered = vectorAssets.filter((asset) => {
+      if (folderPrefix && !asset.filename.startsWith(folderPrefix)) {
+        return false
+      }
+      if (input.mimeTypePrefix && !asset.mimeType.startsWith(input.mimeTypePrefix)) {
+        return false
+      }
+      return true
+    })
+
+    if (vectorFiltered.length >= limit) {
+      return vectorFiltered.slice(0, limit).map((asset) => ({
+        ...asset,
+        semanticScore: scoreByAssetId.get(asset.id),
+      }))
+    }
+
+    const lexicalFallback = await assetsRepository.searchByTerm(db, {
+      term: query,
+      limit: limit * 2,
+      folder: input.folder,
+      mimeTypePrefix: input.mimeTypePrefix,
+    })
+
+    const combined = [...vectorFiltered]
+    const seenIds = new Set(combined.map((asset) => asset.id))
+    for (const candidate of lexicalFallback) {
+      if (!seenIds.has(candidate.id)) {
+        combined.push(candidate)
+        seenIds.add(candidate.id)
+      }
+      if (combined.length >= limit) {
+        break
+      }
+    }
+
+    return combined.slice(0, limit).map((asset) => ({
+      ...asset,
+      semanticScore: scoreByAssetId.get(asset.id),
+    }))
   },
 
   async getPublicVariant(db: Database, r2: R2Bucket, id: string, variant: string, format: string) {

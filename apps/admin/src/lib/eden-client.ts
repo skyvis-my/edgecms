@@ -3,6 +3,11 @@ import type { App } from 'edgecms-api/contract'
 import { resolveApiBasePath } from './api-base-path'
 import { ApiClientError, toApiClientError } from './api-error'
 import { getCookie, setCookie } from './cookies'
+import {
+  ACTIVE_TENANT_STORAGE_KEY,
+  TENANT_SWITCH_EVENT,
+  getCurrentTenantSlug,
+} from './tenant-storage'
 import { prefixTenantPath } from './tenant-path'
 
 type EdenLikeSuccess<T> = {
@@ -33,6 +38,33 @@ export { resolveApiBasePath } from './api-base-path'
 export const eden = treaty<App>(resolveApiBasePath())
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const CSRF_COOKIE_NAME = 'csrf_token'
+let cachedTenantSlug: string | null | undefined
+
+function getCachedTenantSlug(): string | null {
+  if (cachedTenantSlug !== undefined) {
+    if (cachedTenantSlug === null) {
+      const refreshed = getCurrentTenantSlug()
+      if (refreshed) {
+        cachedTenantSlug = refreshed
+      }
+    }
+    return cachedTenantSlug
+  }
+  cachedTenantSlug = getCurrentTenantSlug()
+  return cachedTenantSlug
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(TENANT_SWITCH_EVENT, (event) => {
+    const detail = (event as CustomEvent<{ slug: string | null }>).detail
+    cachedTenantSlug = detail?.slug ?? null
+  })
+  window.addEventListener('storage', (event) => {
+    if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
+      cachedTenantSlug = event.newValue
+    }
+  })
+}
 
 function createCsrfToken(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -49,13 +81,6 @@ function getOrCreateCsrfToken(): string | undefined {
   const token = createCsrfToken()
   setCookie(CSRF_COOKIE_NAME, token)
   return token
-}
-
-function getCurrentTenantSlug(): string | null {
-  if (typeof localStorage === 'undefined') {
-    return null
-  }
-  return localStorage.getItem('edgecms:active-tenant')
 }
 
 export function normalizeEdenResponse<T>(result: EdenLikeSuccess<T> | EdenLikeFailure): T {
@@ -91,7 +116,7 @@ async function request<T>(
     }
   }
 
-  const tenantPath = prefixTenantPath(path, options?.tenantSlug ?? getCurrentTenantSlug())
+  const tenantPath = prefixTenantPath(path, options?.tenantSlug ?? getCachedTenantSlug())
   const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, {
     method,
     credentials: 'include',
@@ -124,7 +149,13 @@ async function request<T>(
 
   if (isApiEnvelope(payload)) {
     if (payload.success) {
-      return payload.data as T
+      const envelope = payload as { success: true; data: unknown; [key: string]: unknown }
+      const envelopeKeys = Object.keys(envelope).filter((key) => key !== 'success')
+      if (envelopeKeys.length === 1 && envelopeKeys[0] === 'data') {
+        return envelope.data as T
+      }
+
+      return Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== 'success')) as T
     }
 
     throw new ApiClientError({

@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { ApiClientError } from '@/lib/api-error'
 import { signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
+import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -60,7 +61,8 @@ const queryClient = new QueryClient({
         }
       }
       if (isApiStatusError(error, 403)) {
-        // router.navigate("/forbidden", { replace: true });
+        toast.error('You do not have permission to access this resource.')
+        router.navigate({ to: '/403' })
       }
     },
   }),
@@ -74,6 +76,13 @@ const router = createRouter({
   // Avoid repeated network churn when users hover/focus the same links frequently.
   defaultPreloadStaleTime: 30_000,
 })
+
+if (
+  typeof window !== 'undefined' &&
+  !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+) {
+  enableNavigationViewTransitions(router)
+}
 
 // Register the router instance for type safety
 declare module '@tanstack/react-router' {

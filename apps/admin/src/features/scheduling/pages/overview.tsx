@@ -1,8 +1,15 @@
 import { Calendar, Send, X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { ConfigDrawer } from '@/components/config-drawer'
+import { Header } from '@/components/layout/header'
+import { Main } from '@/components/layout/main'
+import { ProfileDropdown } from '@/components/profile-dropdown'
+import { Search } from '@/components/search'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import {
   Select,
   SelectContent,
@@ -32,6 +39,11 @@ import { StatusBadge } from '../components/status-badge'
  */
 export function PublishingOverview() {
   const [selectedCollection, setSelectedCollection] = useState<string>('all')
+  const [pendingAction, setPendingAction] = useState<
+    | { type: 'publish'; entryId: string }
+    | { type: 'cancel'; entryId: string; collectionSlug: string }
+    | null
+  >(null)
   const executeCommand = useExecuteCommand()
 
   // Fetch collections for filter
@@ -60,6 +72,7 @@ export function PublishingOverview() {
       refetch()
     } catch (error) {
       console.error('Publish error:', error)
+      toast.error('Failed to publish entry')
     }
   }
 
@@ -83,6 +96,7 @@ export function PublishingOverview() {
       refetch()
     } catch (error) {
       console.error('Cancel schedule error:', error)
+      toast.error('Failed to cancel schedule')
     }
   }
 
@@ -93,124 +107,165 @@ export function PublishingOverview() {
   }
 
   return (
-    <div className='space-y-6'>
-      <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
-        <div>
-          <h2 className='text-2xl font-bold tracking-tight'>Publishing Schedule</h2>
-          <p className='text-muted-foreground'>
-            Manage upcoming scheduled publications and unpublications
-          </p>
+    <>
+      <Header fixed>
+        <Search />
+        <div className='ms-auto flex items-center space-x-4'>
+          <ThemeSwitch />
+          <ConfigDrawer />
+          <ProfileDropdown />
         </div>
+      </Header>
 
-        <div className='flex gap-2'>
-          <Select value={selectedCollection} onValueChange={setSelectedCollection}>
-            <SelectTrigger className='w-[200px]'>
-              <SelectValue placeholder='Filter by collection' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>All Collections</SelectItem>
-              {collections.map((collection) => (
-                <SelectItem key={collection.id} value={collection.id}>
-                  {collection.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-      </div>
-
-      {isLoading && (
-        <Card>
-          <CardContent className='p-6'>
-            <Skeleton className='h-64 w-full' />
-          </CardContent>
-        </Card>
-      )}
-
-      {!isLoading && scheduledEntries.length === 0 && (
-        <Card>
-          <CardContent className='flex flex-col items-center justify-center p-12 text-center'>
-            <Calendar className='mb-4 h-12 w-12 text-muted-foreground' />
-            <p className='mb-2 text-lg font-medium'>No scheduled entries</p>
+      <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
+        <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
+          <div>
+            <h2 className='text-2xl font-bold tracking-tight'>Publishing Schedule</h2>
             <p className='text-muted-foreground'>
-              Entries scheduled for publication will appear here
+              Manage upcoming scheduled publications and unpublications
             </p>
-          </CardContent>
-        </Card>
-      )}
+          </div>
 
-      {!isLoading && scheduledEntries.length > 0 && (
-        <Card>
-          <CardContent className='p-0'>
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Entry</TableHead>
-                  <TableHead>Collection</TableHead>
-                  <TableHead>Status</TableHead>
-                  <TableHead>Scheduled Date</TableHead>
-                  <TableHead className='text-right'>Actions</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {scheduledEntries.map((entry) => {
-                  // Extract scheduled date from entry data
-                  const scheduledDate = (entry.data.publishAt as string) || entry.updatedAt
-                  const collection = collections.find((c) => c.id === entry.collectionId)
-                  const titleField = entry.data.title || entry.data.name || entry.slug
+          <div className='flex gap-2'>
+            <Select value={selectedCollection} onValueChange={setSelectedCollection}>
+              <SelectTrigger className='w-[200px]'>
+                <SelectValue placeholder='Filter by collection' />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='all'>All Collections</SelectItem>
+                {collections.map((collection) => (
+                  <SelectItem key={collection.id} value={collection.id}>
+                    {collection.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </div>
 
-                  return (
-                    <TableRow key={entry.id}>
-                      <TableCell className='font-medium'>
-                        {typeof titleField === 'string'
-                          ? titleField
-                          : typeof titleField === 'object' && titleField !== null
-                            ? String(Object.values(titleField)[0] || entry.slug)
-                            : entry.slug}
-                      </TableCell>
-                      <TableCell>{getCollectionName(entry.collectionId)}</TableCell>
-                      <TableCell>
-                        <StatusBadge status={entry.status} scheduledDate={scheduledDate} />
-                      </TableCell>
-                      <TableCell>
-                        {scheduledDate ? (
-                          <span title={toBrowserDateTime(scheduledDate) ?? undefined}>
-                            {toRelativeTime(scheduledDate)}
-                          </span>
-                        ) : (
-                          '-'
-                        )}
-                      </TableCell>
-                      <TableCell className='text-right'>
-                        <div className='flex justify-end gap-2'>
-                          <Button
-                            size='sm'
-                            variant='outline'
-                            onClick={() => handlePublishNow(entry.id)}
-                            disabled={executeCommand.isPending}
-                          >
-                            <Send className='mr-1 h-3 w-3' />
-                            Publish Now
-                          </Button>
-                          <Button
-                            size='sm'
-                            variant='ghost'
-                            onClick={() => handleCancelSchedule(entry.id, collection?.slug || '')}
-                            disabled={executeCommand.isPending}
-                          >
-                            <X className='mr-1 h-3 w-3' />
-                            Cancel
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
-          </CardContent>
-        </Card>
-      )}
-    </div>
+        {isLoading && (
+          <Card>
+            <CardContent className='p-6'>
+              <Skeleton className='h-64 w-full' />
+            </CardContent>
+          </Card>
+        )}
+
+        {!isLoading && scheduledEntries.length === 0 && (
+          <Card>
+            <CardContent className='flex flex-col items-center justify-center p-12 text-center'>
+              <Calendar className='mb-4 h-12 w-12 text-muted-foreground' />
+              <p className='mb-2 text-lg font-medium'>No scheduled entries</p>
+              <p className='text-muted-foreground'>
+                Entries scheduled for publication will appear here
+              </p>
+            </CardContent>
+          </Card>
+        )}
+
+        {!isLoading && scheduledEntries.length > 0 && (
+          <Card>
+            <CardContent className='p-0'>
+              <div className='overflow-x-auto'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Entry</TableHead>
+                    <TableHead>Collection</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Scheduled Date</TableHead>
+                    <TableHead className='text-right'>Actions</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {scheduledEntries.map((entry) => {
+                    // Extract scheduled date from entry data
+                    const scheduledDate = (entry.data.publishAt as string) || entry.updatedAt
+                    const collection = collections.find((c) => c.id === entry.collectionId)
+                    const titleField = entry.data.title || entry.data.name || entry.slug
+
+                    return (
+                      <TableRow key={entry.id}>
+                        <TableCell className='font-medium'>
+                          {typeof titleField === 'string'
+                            ? titleField
+                            : typeof titleField === 'object' && titleField !== null
+                              ? String(Object.values(titleField)[0] || entry.slug)
+                              : entry.slug}
+                        </TableCell>
+                        <TableCell>{getCollectionName(entry.collectionId)}</TableCell>
+                        <TableCell>
+                          <StatusBadge status={entry.status} scheduledDate={scheduledDate} />
+                        </TableCell>
+                        <TableCell>
+                          {scheduledDate ? (
+                            <span title={toBrowserDateTime(scheduledDate) ?? undefined}>
+                              {toRelativeTime(scheduledDate)}
+                            </span>
+                          ) : (
+                            '-'
+                          )}
+                        </TableCell>
+                        <TableCell className='text-right'>
+                          <div className='flex justify-end gap-2'>
+                            <Button
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setPendingAction({ type: 'publish', entryId: entry.id })}
+                              disabled={executeCommand.isPending}
+                            >
+                              <Send className='mr-1 h-3 w-3' />
+                              Publish Now
+                            </Button>
+                            <Button
+                              size='sm'
+                              variant='ghost'
+                              onClick={() =>
+                                setPendingAction({
+                                  type: 'cancel',
+                                  entryId: entry.id,
+                                  collectionSlug: collection?.slug || '',
+                                })
+                              }
+                              disabled={executeCommand.isPending}
+                            >
+                              <X className='mr-1 h-3 w-3' />
+                              Cancel
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+      </Main>
+      <ConfirmDialog
+        open={!!pendingAction}
+        onOpenChange={(open) => {
+          if (!open) setPendingAction(null)
+        }}
+        title={pendingAction?.type === 'publish' ? 'Publish now?' : 'Cancel schedule?'}
+        desc={
+          pendingAction?.type === 'publish'
+            ? 'This will publish the entry immediately.'
+            : 'This will cancel the scheduled publication.'
+        }
+        confirmText={pendingAction?.type === 'publish' ? 'Publish Now' : 'Cancel Schedule'}
+        handleConfirm={async () => {
+          if (!pendingAction) return
+          if (pendingAction.type === 'publish') {
+            await handlePublishNow(pendingAction.entryId)
+          } else {
+            await handleCancelSchedule(pendingAction.entryId, pendingAction.collectionSlug)
+          }
+          setPendingAction(null)
+        }}
+      />
+    </>
   )
 }

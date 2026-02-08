@@ -25,6 +25,18 @@ export interface AIGatewayConfig {
   skipCache?: boolean
   /** Tenant identifier for multi-tenant rate limiting */
   tenantId?: string
+  /** Dynamic routing policy identifier configured in AI Gateway */
+  routeId?: string
+  /** Guardrails profile identifier configured in AI Gateway */
+  guardrailsProfileId?: string
+  /** Request intent (e.g., command_generation) */
+  requestIntent?: string
+  /** Command tier selected by model router */
+  commandTier?: string
+  /** Route class for analytics segmentation */
+  routeClass?: string
+  /** Tenant slug for analytics segmentation */
+  tenantSlug?: string
 }
 
 /**
@@ -47,6 +59,18 @@ export interface AIRequestMetadata {
   cached?: boolean
   /** Tenant identifier */
   tenantId?: string
+  /** Tenant slug */
+  tenantSlug?: string
+  /** Request intent */
+  requestIntent?: string
+  /** Command tier selected for request */
+  commandTier?: string
+  /** Gateway route class */
+  routeClass?: string
+  /** Dynamic routing policy identifier */
+  routeId?: string
+  /** Guardrails profile identifier */
+  guardrailsProfileId?: string
   /** Timestamp */
   timestamp: string
 }
@@ -67,7 +91,8 @@ export interface AIRequestMetadata {
 export function createGatewayOpenAIProvider(
   apiKey: string,
   originalBaseUrl: string,
-  gatewayUrl?: string
+  gatewayUrl?: string,
+  headers?: Record<string, string>
 ) {
   const baseURL = gatewayUrl
     ? `${gatewayUrl.replace(/\/$/, '')}/${originalBaseUrl.replace(/^https?:\/\//, '')}`
@@ -76,6 +101,7 @@ export function createGatewayOpenAIProvider(
   return createOpenAI({
     apiKey,
     baseURL,
+    headers,
   })
 }
 
@@ -89,7 +115,11 @@ export function createGatewayOpenAIProvider(
  * @param gatewayUrl - AI Gateway URL (optional)
  * @returns Gemini provider instance
  */
-export function createGatewayGeminiProvider(apiKey: string, gatewayUrl?: string) {
+export function createGatewayGeminiProvider(
+  apiKey: string,
+  gatewayUrl?: string,
+  headers?: Record<string, string>
+) {
   // Note: Google AI SDK v4 uses baseURL for the provider
   // For gateway routing, we need to use the gateway URL as baseURL
   if (gatewayUrl) {
@@ -99,11 +129,13 @@ export function createGatewayGeminiProvider(apiKey: string, gatewayUrl?: string)
     return createGoogleGenerativeAI({
       apiKey,
       baseURL,
+      headers,
     })
   }
 
   return createGoogleGenerativeAI({
     apiKey,
+    headers,
   })
 }
 
@@ -124,6 +156,43 @@ export function createGatewayCacheHeaders(config: AIGatewayConfig): Record<strin
   // Skip cache if requested
   if (config.skipCache) {
     headers['cf-aig-skip-cache'] = 'true'
+  }
+
+  return headers
+}
+
+/**
+ * Create request metadata headers for AI Gateway routing, guardrails, and analytics.
+ */
+export function createGatewayMetadataHeaders(config: AIGatewayConfig): Record<string, string> {
+  const headers: Record<string, string> = {}
+
+  if (config.routeId) {
+    headers['cf-aig-route-id'] = config.routeId
+  }
+
+  if (config.guardrailsProfileId) {
+    headers['cf-aig-guardrails-profile-id'] = config.guardrailsProfileId
+  }
+
+  if (config.requestIntent) {
+    headers['x-edgecms-ai-intent'] = config.requestIntent
+  }
+
+  if (config.commandTier) {
+    headers['x-edgecms-ai-command-tier'] = config.commandTier
+  }
+
+  if (config.routeClass) {
+    headers['x-edgecms-ai-route-class'] = config.routeClass
+  }
+
+  if (config.tenantId) {
+    headers['x-edgecms-tenant-id'] = config.tenantId
+  }
+
+  if (config.tenantSlug) {
+    headers['x-edgecms-tenant-slug'] = config.tenantSlug
   }
 
   return headers
@@ -203,8 +272,14 @@ export interface GatewayProviders {
 export function createGatewayProviders(
   qwenApiKey?: string,
   geminiApiKey?: string,
-  gatewayUrl?: string
+  gatewayUrl?: string,
+  config?: AIGatewayConfig
 ): GatewayProviders {
+  const headers = {
+    ...createGatewayCacheHeaders(config ?? {}),
+    ...createGatewayMetadataHeaders(config ?? {}),
+  }
+
   const providers: GatewayProviders = {
     qwen: {
       turbo: () => {
@@ -232,7 +307,8 @@ export function createGatewayProviders(
     const qwenProvider = createGatewayOpenAIProvider(
       qwenApiKey,
       'https://dashscope.aliyuncs.com/compatible-mode/v1',
-      gatewayUrl
+      gatewayUrl,
+      headers
     )
 
     providers.qwen = {
@@ -244,7 +320,7 @@ export function createGatewayProviders(
 
   // Configure Gemini providers if key is available
   if (geminiApiKey) {
-    const geminiProvider = createGatewayGeminiProvider(geminiApiKey, gatewayUrl)
+    const geminiProvider = createGatewayGeminiProvider(geminiApiKey, gatewayUrl, headers)
 
     providers.gemini = {
       flash2: () => geminiProvider('gemini-2.0-flash'),

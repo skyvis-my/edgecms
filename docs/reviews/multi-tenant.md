@@ -46,7 +46,7 @@ None found in frontend code. No XSS risks (no `dangerouslySetInnerHTML` or `inne
 
 8. **Tenant slug not validated in `useTenant` hook parameter:** The `useTenant(slug: string)` hook passes the slug directly into a URL template literal without sanitization. While the slug is validated on the form with a regex (`/^[a-z0-9-]+$/`), the hook itself accepts any string. Low risk since it is a same-origin API call, but worth noting for defense-in-depth.
 
-9. **Import ordering inconsistencies (frontend):** Several tenant files had unsorted imports per Biome rules. -- FIXED via `biome check --write`.
+9. **Import ordering inconsistencies (frontend):** Several tenant files had unsorted imports per Oxlint rules. -- FIXED via `oxlint check --write`.
 
 ## Fixes Applied
 
@@ -63,7 +63,7 @@ None found in frontend code. No XSS risks (no `dangerouslySetInnerHTML` or `inne
 1. **`api-client.ts`:** Removed duplicate `getCurrentTenantSlug()` function; now imports from `@/features/tenants/api`. Replaced inline tenant prefix logic with `prefixTenantPath()` from `tenant-path.ts`.
 2. **`tenant-path.ts`:** Fixed imprecise `/admin/tenants` exclusion to use exact match + prefix match instead of `startsWith('/admin/tenants')`. Added JSDoc comment.
 3. **`tenants.test.tsx`:** Removed broken `Object.defineProperty(window, 'localStorage', ...)` mock; now uses real `localStorage` with proper cleanup. Removed unused `vi` import.
-4. **All tenant files:** Applied Biome auto-fix for import sorting and formatting.
+4. **All tenant files:** Applied Oxlint auto-fix for import sorting and formatting.
 5. **New test file `api-client.test.ts`:** Added 3 integration tests for the Axios tenant interceptor (no tenant, with tenant, tenant management exclusion).
 6. **Expanded `tenant-path.test.ts`:** Added 11 new test cases covering nested routes, exact match edge case, non-admin routes, public routes, empty string slug.
 

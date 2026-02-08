@@ -18,10 +18,10 @@ bun run dev:api          # API only (wrangler dev with local D1)
 bun run build            # Build all workspaces
 bun run build:admin      # Vite build → apps/admin/dist/
 
-# Lint & Format (Biome)
-bun run lint             # biome check .
-bun run lint:fix         # biome check --write .
-bun run format           # biome format --write .
+# Lint & Format (Oxlint)
+bun run lint             # oxlint check .
+bun run lint:fix         # oxlint check --write .
+bun run format           # oxlint format --write .
 bun run typecheck        # TypeScript check all workspaces
 
 # Database (run from apps/api/)
@@ -95,7 +95,7 @@ Routes requiring auth use the `{ auth: true }` macro which resolves `user` and `
 
 ## Code Style
 
-- **Biome** handles linting and formatting (no ESLint/Prettier)
+- **Oxlint** handles linting and formatting (no ESLint/Prettier)
 - No semicolons (`semicolons: "asNeeded"`)
 - Single quotes for JS/JSX
 - Line width: 100

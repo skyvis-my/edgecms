@@ -113,7 +113,6 @@ describe('EntryEdit', () => {
     render(<EntryEdit />, { wrapper: createWrapper() })
 
     expect(screen.getByText((text) => text.includes('Edit Entry'))).toBeInTheDocument()
-    expect(screen.getByText('Update entry information and content.')).toBeInTheDocument()
     expect(screen.queryByTestId('entry-form')).not.toBeInTheDocument()
   })
 

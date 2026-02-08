@@ -14,7 +14,7 @@
 - `bun run test:admin` passes (245 tests).
 - `bun run --filter edgecms-api typecheck` fails (mock typing issues in tests).
 - `bun run --filter edgecms-admin typecheck` fails (`edgecms-api/contract` typed as `unknown`).
-- `bun run lint` fails (Biome errors + warnings).
+- `bun run lint` fails (Oxlint errors + warnings).
 
 This plan assumes no rollback of existing local work; all changes are additive/fix-forward.
 
@@ -37,7 +37,7 @@ This plan assumes no rollback of existing local work; all changes are additive/f
 
 ### A. Static and contract
 - API and Admin `typecheck` must pass with strict settings.
-- Lint gate must pass (`biome check .`).
+- Lint gate must pass (`oxlint check .`).
 - Contract typing test: admin `eden` client must compile against exported API contract type.
 
 ### B. Security and authorization
@@ -542,7 +542,7 @@ git commit -m "feat(observability): add request tracing and runtime metrics cove
 Add/ensure scripts:
 - `check:types` -> both app typechecks,
 - `check:tests` -> both app test suites,
-- `check:lint` -> biome,
+- `check:lint` -> oxlint,
 - optional coverage scripts (`--coverage`) for both apps.
 
 **Step 2: Run full gate locally**

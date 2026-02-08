@@ -34,6 +34,8 @@ export const webhooks = sqliteTable(
   (table) => [
     // Index for querying enabled webhooks by event type
     index('webhooks_enabled_idx').on(table.enabled),
+    // Composite index helps active-subscription scans.
+    index('webhooks_enabled_events_idx').on(table.enabled, table.events),
   ]
 )
 

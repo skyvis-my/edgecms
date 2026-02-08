@@ -35,10 +35,11 @@ function createWrapper() {
 describe('versioning api hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
   })
 
   it('fetches versions list and respects disabled state for missing entry id', async () => {
-    const { useVersions } = await import('./api')
+    const { useVersions } = await import(`./api?bypass=${Date.now()}`)
     edenGet.mockResolvedValueOnce({
       data: [],
       meta: { pagination: { total: 0, page: 2, perPage: 10, hasMore: false } },
@@ -56,7 +57,7 @@ describe('versioning api hooks', () => {
   })
 
   it('fetches single version and version diff with enabled guards', async () => {
-    const { useVersion, useVersionDiff } = await import('./api')
+    const { useVersion, useVersionDiff } = await import(`./api?bypass=${Date.now()}`)
     edenGet
       .mockResolvedValueOnce({
         id: 'version_1',
@@ -93,7 +94,7 @@ describe('versioning api hooks', () => {
   })
 
   it('rolls back a version and invalidates related caches', async () => {
-    const { versionKeys, useRollback } = await import('./api')
+    const { versionKeys, useRollback } = await import(`./api?bypass=${Date.now()}`)
     edenPost.mockResolvedValueOnce({
       id: 'version_2',
       entryId: 'entry_1',

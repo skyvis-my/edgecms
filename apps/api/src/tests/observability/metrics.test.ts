@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { getMetric, incrementMetric, resetMetrics, setMetricSink } from '../../observability/metrics'
+import {
+  getMetric,
+  incrementMetric,
+  resetMetrics,
+  setMetricSink,
+} from '../../observability/metrics'
 
 describe('metrics', () => {
   beforeEach(() => {

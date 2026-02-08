@@ -58,17 +58,18 @@ export const relationsResolver = {
     // Clone entry data to avoid mutating the original
     const populatedData = { ...entry.data }
 
-    // Get all relations for this entry (source)
-    const allRelations = await relationsRepository.findBySourceEntry(db, entry.id)
-
-    // If no fieldNames specified, populate all relation fields
+    // If no fieldNames specified, fetch all relation fields once.
+    const allRelations =
+      fieldNames.length === 0 ? await relationsRepository.findBySourceEntry(db, entry.id) : []
     const fieldsToPopulate =
       fieldNames.length > 0 ? fieldNames : Array.from(new Set(allRelations.map((r) => r.fieldName)))
 
     // Process each field
     for (const fieldName of fieldsToPopulate) {
-      // Get relations for this specific field
-      const fieldRelations = allRelations.filter((r) => r.fieldName === fieldName)
+      const fieldRelations =
+        fieldNames.length > 0
+          ? await relationsRepository.findBySourceEntry(db, entry.id, fieldName)
+          : allRelations.filter((r) => r.fieldName === fieldName)
 
       if (fieldRelations.length === 0) {
         continue

@@ -1,4 +1,5 @@
 import { resolveApiBasePath } from '@/lib/api-base-path'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { prefixTenantPath } from '@/lib/tenant-path'
 import { db } from './local-db'
 import { sync } from './sync-engine'
@@ -20,13 +21,6 @@ const SSE_DEBOUNCE_MS = 300
 const SSE_INITIAL_RECONNECT_DELAY = 1000
 const SSE_MAX_RECONNECT_DELAY = 30000
 let currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
-
-function getCurrentTenantSlug(): string | null {
-  if (typeof localStorage === 'undefined') {
-    return null
-  }
-  return localStorage.getItem('edgecms:active-tenant')
-}
 
 function getSyncStreamUrl(): string {
   const tenantPath = prefixTenantPath('/admin/sync/stream', getCurrentTenantSlug())

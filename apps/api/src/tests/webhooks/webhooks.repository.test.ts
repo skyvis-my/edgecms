@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { webhooksRepository } = await import(`../../webhooks/webhooks.repository?bypass=${Date.now()}`)
+const { webhooksRepository } = await import(
+  `../../webhooks/webhooks.repository?bypass=${Date.now()}`
+)
 
 describe('webhooksRepository', () => {
   it('covers webhook CRUD methods', async () => {

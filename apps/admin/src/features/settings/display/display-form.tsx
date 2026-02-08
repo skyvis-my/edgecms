@@ -19,13 +19,7 @@ import { useCurrentTenantSlug, useTenant, useUpdateTenant } from '@/features/ten
 
 const displayFormSchema = z.object({
   localeCatalog: z
-    .string()
-    .transform((value) =>
-      value
-        .split(',')
-        .map((locale) => locale.trim())
-        .filter((locale) => locale.length > 0)
-    )
+    .array(z.string().trim().min(1, { message: 'Locale code is required.' }))
     .refine((value) => value.length > 0, {
       message: 'At least one locale is required.',
     })
@@ -88,8 +82,8 @@ export function DisplayForm() {
               <div className='mb-4'>
                 <FormLabel className='text-base'>Locale Catalog</FormLabel>
                 <FormDescription>
-                  Comma-separated locale codes available for this tenant when configuring
-                  collection localization.
+                  Comma-separated locale codes available for this tenant when configuring collection
+                  localization.
                 </FormDescription>
               </div>
               <FormControl>

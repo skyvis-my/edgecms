@@ -1,7 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router'
 import z from 'zod'
-import { Users } from '@/features/users'
-import { roles } from '@/features/users/data/data'
+import { UsersPage } from '@/features/users'
+import { tenantScopedRoles } from '@/features/users/data/data'
 import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 const usersSearchSchema = z.object({
@@ -19,7 +19,9 @@ const usersSearchSchema = z.object({
     .optional()
     .catch([]),
   role: z
-    .array(z.enum(roles.map((r) => r.value as (typeof roles)[number]['value'])))
+    .array(
+      z.enum(tenantScopedRoles.map((r) => r.value as (typeof tenantScopedRoles)[number]['value']))
+    )
     .optional()
     .catch([]),
   username: z.string().optional().catch(''),
@@ -30,5 +32,20 @@ export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/users/
     requireActiveTenantSlug(location.href)
   },
   validateSearch: usersSearchSchema,
-  component: Users,
+  component: TenantUsersPage,
 })
+
+function TenantUsersPage() {
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
+  const { tenantSlug } = Route.useParams()
+
+  return (
+    <UsersPage
+      search={search}
+      navigate={navigate}
+      roleOptions={tenantScopedRoles}
+      tenantSlug={tenantSlug}
+    />
+  )
+}

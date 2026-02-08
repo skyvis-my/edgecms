@@ -30,7 +30,10 @@ export function StatusBadge({ status, scheduledDate, className }: StatusBadgePro
         {status.charAt(0).toUpperCase() + status.slice(1)}
       </Badge>
       {status === 'scheduled' && scheduledDate && (
-        <span className='text-xs text-muted-foreground' title={toBrowserDateTime(scheduledDate) ?? undefined}>
+        <span
+          className='text-xs text-muted-foreground'
+          title={toBrowserDateTime(scheduledDate) ?? undefined}
+        >
           {toRelativeTime(scheduledDate)}
         </span>
       )}

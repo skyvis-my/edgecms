@@ -55,12 +55,7 @@ function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={checkIsActive(href, item)} tooltip={item.title}>
-        <Link
-          to={item.url}
-          preload='intent'
-          preloadDelay={80}
-          onClick={() => setOpenMobile(false)}
-        >
+        <Link to={item.url} preload='intent' preloadDelay={80} onClick={() => setOpenMobile(false)}>
           {item.icon && <item.icon />}
           <span>{item.title}</span>
           {item.badge && <NavBadge>{item.badge}</NavBadge>}

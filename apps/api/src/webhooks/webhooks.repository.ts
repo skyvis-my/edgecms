@@ -36,7 +36,7 @@ export const webhooksRepository = {
   /** Insert a new webhook row. */
   async create(db: Database, data: WebhookInsert): Promise<WebhookRow> {
     const rows = await db.insert(webhooks).values(data).returning()
-    // biome-ignore lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
+    // oxlint-disable-next-line lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
     return rows[0]!
   },
 
@@ -81,7 +81,7 @@ export const webhooksRepository = {
   /** Insert a new webhook delivery record. */
   async createDelivery(db: Database, data: WebhookDeliveryInsert): Promise<WebhookDeliveryRow> {
     const rows = await db.insert(webhookDeliveries).values(data).returning()
-    // biome-ignore lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
+    // oxlint-disable-next-line lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
     return rows[0]!
   },
 

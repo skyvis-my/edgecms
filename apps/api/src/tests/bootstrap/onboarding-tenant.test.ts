@@ -33,7 +33,9 @@ describe('ensureUserHasOnboardingTenant', () => {
       ],
     })
 
-    const { ensureUserHasOnboardingTenant } = await import(`../../bootstrap/onboarding-tenant?case=${Date.now()}`)
+    const { ensureUserHasOnboardingTenant } = await import(
+      `../../bootstrap/onboarding-tenant?case=${Date.now()}`
+    )
 
     const result = await ensureUserHasOnboardingTenant({} as never, {
       id: 'user-1',
@@ -67,7 +69,9 @@ describe('ensureUserHasOnboardingTenant', () => {
       data: { tenantId: 'tenant-2', userId: 'user-1', role: 'owner' },
     })
 
-    const { ensureUserHasOnboardingTenant } = await import(`../../bootstrap/onboarding-tenant?case=${Date.now()}`)
+    const { ensureUserHasOnboardingTenant } = await import(
+      `../../bootstrap/onboarding-tenant?case=${Date.now()}`
+    )
 
     const result = await ensureUserHasOnboardingTenant({} as never, {
       id: 'user-1',
@@ -112,7 +116,9 @@ describe('ensureUserHasOnboardingTenant', () => {
       data: { tenantId: 'tenant-3', userId: 'user-1', role: 'owner' },
     })
 
-    const { ensureUserHasOnboardingTenant } = await import(`../../bootstrap/onboarding-tenant?case=${Date.now()}`)
+    const { ensureUserHasOnboardingTenant } = await import(
+      `../../bootstrap/onboarding-tenant?case=${Date.now()}`
+    )
 
     const result = await ensureUserHasOnboardingTenant({} as never, {
       id: 'user-1',

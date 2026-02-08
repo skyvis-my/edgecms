@@ -14,6 +14,19 @@ type SessionResult = {
   error: unknown
 }
 
+function isSessionDataShape(value: unknown): value is SessionDataShape {
+  if (!value || typeof value !== 'object') return false
+  if (!('session' in value) || !('user' in value)) return false
+
+  const candidate = value as { session?: unknown; user?: unknown }
+  return (
+    candidate.session !== null &&
+    typeof candidate.session === 'object' &&
+    candidate.user !== null &&
+    typeof candidate.user === 'object'
+  )
+}
+
 function toEpochMs(value: SessionShape['expiresAt']): number | null {
   if (!value) return null
 
@@ -47,15 +60,7 @@ export function readCachedSession(): SessionDataShape | null {
 
   try {
     const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object') return null
-
-    if (!('session' in parsed) || !('user' in parsed)) return null
-
-    const candidate = parsed as SessionDataShape
-    if (!candidate.session || typeof candidate.session !== 'object') return null
-    if (!candidate.user || typeof candidate.user !== 'object') return null
-
-    return candidate
+    return isSessionDataShape(parsed) ? parsed : null
   } catch {
     return null
   }
@@ -83,12 +88,13 @@ export async function getSessionWithLocalCache(
   }
 
   const result = await fetchSession()
+  const normalizedSession = isSessionDataShape(result.data) ? result.data : null
 
-  if (result.data && !isExpired(result.data)) {
-    writeCachedSession(result.data)
+  if (normalizedSession && !isExpired(normalizedSession)) {
+    writeCachedSession(normalizedSession)
   } else {
     clearCachedSession()
   }
 
-  return result
+  return { ...result, data: normalizedSession }
 }

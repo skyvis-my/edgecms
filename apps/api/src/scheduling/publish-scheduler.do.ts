@@ -8,7 +8,7 @@
 
 import { drizzle } from 'drizzle-orm/d1'
 import { executeCommand } from '@/commands/engine'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 
 /**
  * A single pending transition in the queue.

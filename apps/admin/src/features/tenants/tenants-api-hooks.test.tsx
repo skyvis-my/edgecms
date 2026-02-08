@@ -79,7 +79,7 @@ describe('tenants api hooks', () => {
 
     edenPost
       .mockResolvedValueOnce({ id: 't1', slug: 'acme' })
-      .mockResolvedValueOnce({ id: 'u1', role: 'editor' })
+      .mockResolvedValueOnce({ id: 'u1', role: 'member' })
     edenPut.mockResolvedValueOnce({ id: 't1', slug: 'acme' })
     edenDelete.mockResolvedValue(undefined)
 
@@ -101,11 +101,11 @@ describe('tenants api hooks', () => {
     const addUserHook = renderHook(() => useAddTenantUser(), { wrapper })
     await addUserHook.result.current.mutateAsync({
       slug: 'acme',
-      input: { userId: 'u1', role: 'editor' },
+      input: { userId: 'u1', role: 'member' },
     })
     expect(edenPost).toHaveBeenCalledWith('/admin/tenants/acme/users', {
       userId: 'u1',
-      role: 'editor',
+      role: 'member',
     })
 
     const removeUserHook = renderHook(() => useRemoveTenantUser(), { wrapper })
@@ -114,6 +114,21 @@ describe('tenants api hooks', () => {
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.all })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+  })
+
+  it('rejects superadmin when adding a tenant user', async () => {
+    const { useAddTenantUser } = await import('./api')
+    const { wrapper } = createWrapper()
+    const addUserHook = renderHook(() => useAddTenantUser(), { wrapper })
+
+    await expect(
+      addUserHook.result.current.mutateAsync({
+        slug: 'acme',
+        input: { userId: 'u1', role: 'superadmin' },
+      })
+    ).rejects.toThrow('Invalid tenant role')
+
+    expect(edenPost).not.toHaveBeenCalled()
   })
 
   it('queues delete mutation offline for sync replay', async () => {

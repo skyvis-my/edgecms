@@ -17,7 +17,7 @@ import {
   useReactTable,
   type VisibilityState,
 } from '@tanstack/react-table'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import {
   Table,
   TableBody,
@@ -45,18 +45,25 @@ type DataTableProps<TData, TValue> = {
   manualSorting?: boolean
   pageCount?: number
   rowCount?: number
+  isLoading?: boolean
   state?: {
     rowSelection?: RowSelectionState
     columnVisibility?: VisibilityState
     sorting?: SortingState
     columnFilters?: ColumnFiltersState
+    globalFilter?: string
     pagination?: PaginationState
   }
   onRowSelectionChange?: OnChangeFn<RowSelectionState>
   onColumnVisibilityChange?: OnChangeFn<VisibilityState>
   onSortingChange?: OnChangeFn<SortingState>
   onColumnFiltersChange?: OnChangeFn<ColumnFiltersState>
+  onGlobalFilterChange?: OnChangeFn<string>
   onPaginationChange?: OnChangeFn<PaginationState>
+  enableVirtualization?: boolean
+  virtualizationThreshold?: number
+  virtualizationEstimateSize?: number
+  virtualizationMaxHeight?: number
 }
 
 export function DataTable<TData, TValue>({
@@ -74,17 +81,24 @@ export function DataTable<TData, TValue>({
   manualSorting = false,
   pageCount,
   rowCount,
+  isLoading = false,
   state,
   onRowSelectionChange,
   onColumnVisibilityChange,
   onSortingChange,
   onColumnFiltersChange,
+  onGlobalFilterChange,
   onPaginationChange,
+  enableVirtualization = false,
+  virtualizationThreshold = 50,
+  virtualizationEstimateSize = 52,
+  virtualizationMaxHeight = 680,
 }: DataTableProps<TData, TValue>) {
   const [internalRowSelection, setInternalRowSelection] = useState<RowSelectionState>({})
   const [internalColumnVisibility, setInternalColumnVisibility] = useState<VisibilityState>({})
   const [internalSorting, setInternalSorting] = useState<SortingState>([])
   const [internalColumnFilters, setInternalColumnFilters] = useState<ColumnFiltersState>([])
+  const [internalGlobalFilter, setInternalGlobalFilter] = useState('')
   const [internalPagination, setInternalPagination] = useState<PaginationState>({
     pageIndex: 0,
     pageSize: 10,
@@ -94,6 +108,7 @@ export function DataTable<TData, TValue>({
   const columnVisibility = state?.columnVisibility ?? internalColumnVisibility
   const sorting = state?.sorting ?? internalSorting
   const columnFilters = state?.columnFilters ?? internalColumnFilters
+  const globalFilter = state?.globalFilter ?? internalGlobalFilter
   const pagination = state?.pagination ?? internalPagination
 
   const table = useReactTable<TData>({
@@ -104,12 +119,14 @@ export function DataTable<TData, TValue>({
       pagination,
       rowSelection,
       columnFilters,
+      globalFilter,
       columnVisibility,
     },
     enableRowSelection,
     getRowId,
     onPaginationChange: onPaginationChange ?? setInternalPagination,
     onColumnFiltersChange: onColumnFiltersChange ?? setInternalColumnFilters,
+    onGlobalFilterChange: onGlobalFilterChange ?? setInternalGlobalFilter,
     onRowSelectionChange: onRowSelectionChange ?? setInternalRowSelection,
     onSortingChange: onSortingChange ?? setInternalSorting,
     onColumnVisibilityChange: onColumnVisibilityChange ?? setInternalColumnVisibility,
@@ -129,6 +146,23 @@ export function DataTable<TData, TValue>({
         }),
     ...(manualSorting ? {} : { getSortedRowModel: getSortedRowModel() }),
   })
+  const tableContainerRef = useRef<HTMLDivElement | null>(null)
+  const rows = table.getRowModel().rows
+  const virtualized = !isLoading && enableVirtualization && rows.length > virtualizationThreshold
+  const [scrollTop, setScrollTop] = useState(0)
+  const overscan = 8
+  const startIndex = virtualized
+    ? Math.max(0, Math.floor(scrollTop / virtualizationEstimateSize) - overscan)
+    : 0
+  const endIndex = virtualized
+    ? Math.min(
+        rows.length,
+        Math.ceil((scrollTop + virtualizationMaxHeight) / virtualizationEstimateSize) + overscan
+      )
+    : rows.length
+  const topPadding = virtualized ? startIndex * virtualizationEstimateSize : 0
+  const bottomPadding = virtualized ? (rows.length - endIndex) * virtualizationEstimateSize : 0
+  const visibleRows = virtualized ? rows.slice(startIndex, endIndex) : rows
 
   return (
     <div
@@ -139,7 +173,12 @@ export function DataTable<TData, TValue>({
       )}
     >
       {toolbar ? <DataTableToolbar table={table} {...toolbar} /> : null}
-      <div className='overflow-hidden rounded-md border'>
+      <div
+        ref={tableContainerRef}
+        className='overflow-auto rounded-md border'
+        style={virtualized ? { maxHeight: `${virtualizationMaxHeight}px` } : undefined}
+        onScroll={virtualized ? (event) => setScrollTop(event.currentTarget.scrollTop) : undefined}
+      >
         <Table>
           <TableHeader>
             {table.getHeaderGroups().map((headerGroup) => (
@@ -148,6 +187,15 @@ export function DataTable<TData, TValue>({
                   <TableHead
                     key={header.id}
                     colSpan={header.colSpan}
+                    aria-sort={
+                      header.column.getCanSort()
+                        ? header.column.getIsSorted() === 'asc'
+                          ? 'ascending'
+                          : header.column.getIsSorted() === 'desc'
+                            ? 'descending'
+                            : 'none'
+                        : undefined
+                    }
                     className={cn(
                       'bg-background group-hover/row:bg-muted group-data-[state=selected]/row:bg-muted',
                       header.column.columnDef.meta?.className,
@@ -163,8 +211,20 @@ export function DataTable<TData, TValue>({
             ))}
           </TableHeader>
           <TableBody>
-            {table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
+            {isLoading ? (
+              <TableRow>
+                <TableCell colSpan={columns.length} className='h-24 text-center text-muted-foreground'>
+                  Loading...
+                </TableCell>
+              </TableRow>
+            ) : rows?.length ? (
+              <>
+                {virtualized && topPadding > 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={columns.length} style={{ height: `${topPadding}px` }} />
+                  </TableRow>
+                ) : null}
+                {visibleRows.map((row) => (
                 <TableRow
                   key={row.id}
                   data-state={row.getIsSelected() && 'selected'}
@@ -183,11 +243,19 @@ export function DataTable<TData, TValue>({
                     </TableCell>
                   ))}
                 </TableRow>
-              ))
+                ))}
+                {virtualized && bottomPadding > 0 ? (
+                  <TableRow>
+                    <TableCell colSpan={columns.length} style={{ height: `${bottomPadding}px` }} />
+                  </TableRow>
+                ) : null}
+              </>
             ) : (
               <TableRow>
                 <TableCell colSpan={columns.length} className='h-24 text-center'>
-                  {emptyMessage}
+                  <div className='space-y-2'>
+                    <p>{emptyMessage}</p>
+                  </div>
                 </TableCell>
               </TableRow>
             )}

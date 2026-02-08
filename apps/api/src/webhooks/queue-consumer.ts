@@ -8,7 +8,7 @@
 
 import { drizzle } from 'drizzle-orm/d1'
 import { webhookDeliveries } from '@/database/schema/webhooks.schema'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import type { WebhookQueueMessage } from './queue-producer'
 
 /**

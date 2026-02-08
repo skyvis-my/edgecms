@@ -1,5 +1,5 @@
 import { entriesService } from '@/entries/entries.service'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from '@/scheduling/scheduler.service'
 import type { CommandHandler } from '../engine'

@@ -137,7 +137,7 @@ export const snapshotService = {
     const nowIso = new Date().toISOString()
 
     // Fetch the collection definition by slug
-    const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
     if (!collection) {
       return null
     }
@@ -215,7 +215,7 @@ export const snapshotService = {
     tenantId?: string
   ): Promise<EntrySnapshot | null> {
     // Fetch the collection by slug
-    const collection = await collectionsRepository.findBySlug(db, collectionSlug)
+    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
     if (!collection) {
       return null
     }

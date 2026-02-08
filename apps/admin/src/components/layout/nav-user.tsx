@@ -39,7 +39,6 @@ export function NavUser({ user }: NavUserProps) {
   const [open, setOpen] = useDialogState()
   const initials = getInitials(user.name)
   const tenantSlug = getCurrentTenantSlug()
-  const settingsBasePath = tenantSlug ? `/tenants/${tenantSlug}/settings` : '/settings'
 
   return (
     <>
@@ -50,6 +49,7 @@ export function NavUser({ user }: NavUserProps) {
               <SidebarMenuButton
                 size='lg'
                 className='data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground'
+                aria-label='Open user menu'
               >
                 <Avatar className='h-8 w-8 rounded-lg'>
                   <AvatarImage src={user.avatar} alt={user.name} />
@@ -90,22 +90,43 @@ export function NavUser({ user }: NavUserProps) {
               <DropdownMenuSeparator />
               <DropdownMenuGroup>
                 <DropdownMenuItem asChild>
-                  <Link to={`${settingsBasePath}/account`}>
-                    <BadgeCheck />
-                    Account
-                  </Link>
+                  {tenantSlug ? (
+                    <Link to='/tenants/$tenantSlug/settings/account' params={{ tenantSlug }}>
+                      <BadgeCheck />
+                      Account
+                    </Link>
+                  ) : (
+                    <Link to='/settings/account'>
+                      <BadgeCheck />
+                      Account
+                    </Link>
+                  )}
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
-                  <Link to={settingsBasePath}>
-                    <CreditCard />
-                    Billing
-                  </Link>
+                  {tenantSlug ? (
+                    <Link to='/tenants/$tenantSlug/settings' params={{ tenantSlug }}>
+                      <CreditCard />
+                      Billing
+                    </Link>
+                  ) : (
+                    <Link to='/settings'>
+                      <CreditCard />
+                      Billing
+                    </Link>
+                  )}
                 </DropdownMenuItem>
                 <DropdownMenuItem asChild>
-                  <Link to={`${settingsBasePath}/notifications`}>
-                    <Bell />
-                    Notifications
-                  </Link>
+                  {tenantSlug ? (
+                    <Link to='/tenants/$tenantSlug/settings/notifications' params={{ tenantSlug }}>
+                      <Bell />
+                      Notifications
+                    </Link>
+                  ) : (
+                    <Link to='/settings/notifications'>
+                      <Bell />
+                      Notifications
+                    </Link>
+                  )}
                 </DropdownMenuItem>
               </DropdownMenuGroup>
               <DropdownMenuSeparator />

@@ -6,7 +6,7 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import type { Env } from '@/main'
+import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils/mock-env'
 import { type PendingTransition, PublishScheduler } from '../../scheduling/publish-scheduler.do'
 

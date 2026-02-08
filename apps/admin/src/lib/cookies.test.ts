@@ -3,9 +3,9 @@ import { getCookie, removeCookie, setCookie } from './cookies'
 
 describe('cookies', () => {
   beforeEach(() => {
-    // biome-ignore lint/suspicious/noDocumentCookie: test setup clears cookies via the same browser API used by production code.
+    // oxlint-disable-next-line lint/suspicious/noDocumentCookie: test setup clears cookies via the same browser API used by production code.
     document.cookie = 'test1=; max-age=0; path=/'
-    // biome-ignore lint/suspicious/noDocumentCookie: test setup clears cookies via the same browser API used by production code.
+    // oxlint-disable-next-line lint/suspicious/noDocumentCookie: test setup clears cookies via the same browser API used by production code.
     document.cookie = 'test2=; max-age=0; path=/'
   })
 

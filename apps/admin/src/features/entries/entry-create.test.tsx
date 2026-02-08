@@ -91,7 +91,6 @@ describe('EntryCreate', () => {
     render(<EntryCreate />, { wrapper: createWrapper() })
 
     expect(screen.getByText((text) => text.includes('Create Entry'))).toBeInTheDocument()
-    expect(screen.getByText('Add a new entry to this collection.')).toBeInTheDocument()
   })
 
   it('shows loading state while collection loads', () => {

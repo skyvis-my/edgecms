@@ -310,8 +310,31 @@ describe('entriesService', () => {
       )
     })
 
+    it('uses provided slug and does not derive from title/name fields', async () => {
+      const collection = makeCollectionRow({ id: 'c1' })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
+      mockEntriesRepo.create.mockResolvedValue(makeEntryRow({ slug: 'manual-slug' }))
+
+      await entriesService.create(db, {
+        collectionId: 'c1',
+        slug: 'Manual Slug',
+        data: { title: 'Should Not Be Used' },
+      })
+
+      expect(mockEntriesRepo.create).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ slug: 'manual-slug' })
+      )
+    })
+
     it('derives slug from localized title using defaultLocale', async () => {
-      const collection = makeCollectionRow({ id: 'c1', defaultLocale: 'en' })
+      const collection = makeCollectionRow({
+        id: 'c1',
+        defaultLocale: 'en',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+        supportedLocales: ['en', 'fr'],
+      })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
       mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
       mockEntriesRepo.create.mockResolvedValue(makeEntryRow())
@@ -327,25 +350,24 @@ describe('entriesService', () => {
       )
     })
 
-    it('falls back to UUID slug when localized candidate for default locale is not a string', async () => {
+    it('rejects localized title when default-locale value is not a string', async () => {
       const collection = makeCollectionRow({
         id: 'c1',
         defaultLocale: 'en',
+        supportedLocales: ['en', 'fr'],
         fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
       })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
-      mockEntriesRepo.create.mockResolvedValue(makeEntryRow())
 
-      await entriesService.create(db, {
+      const result = await entriesService.create(db, {
         collectionId: 'c1',
         data: { title: { en: 123 } },
       })
 
-      expect(mockEntriesRepo.create).toHaveBeenCalledWith(
-        db,
-        expect.objectContaining({ slug: 'mock-uui' })
-      )
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
     })
 
     it('rejects when collection not found', async () => {
@@ -419,7 +441,10 @@ describe('entriesService', () => {
     })
 
     it('handles slug conflict by appending suffix', async () => {
-      const collection = makeCollectionRow({ id: 'c1' })
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'title', type: 'text', required: false, localizable: false }],
+      })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
       mockEntriesRepo.findByCollectionAndSlug
         .mockResolvedValueOnce(makeEntryRow({ slug: 'test' }))
@@ -429,7 +454,7 @@ describe('entriesService', () => {
       await entriesService.create(db, {
         collectionId: 'c1',
         slug: 'test',
-        data: {},
+        data: { title: '' },
       })
 
       expect(mockEntriesRepo.create).toHaveBeenCalledWith(
@@ -439,7 +464,10 @@ describe('entriesService', () => {
     })
 
     it('generates UUID-based slug when no slug can be derived', async () => {
-      const collection = makeCollectionRow({ id: 'c1' })
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'title', type: 'text', required: false, localizable: false }],
+      })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
       mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
       mockEntriesRepo.create.mockResolvedValue(makeEntryRow())
@@ -472,6 +500,82 @@ describe('entriesService', () => {
       if (!result.success) {
         expect(result.error.code).toBe('VALIDATION_ERROR')
         expect(result.error.message).toContain('no locale values')
+      }
+    })
+
+    it('rejects when required fields are missing', async () => {
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+      })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        data: {},
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain("required field 'title'")
+      }
+    })
+
+    it('rejects incorrect primitive field types', async () => {
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'views', type: 'number', required: false, localizable: false }],
+      })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        data: { views: '10' },
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain("Field 'views'")
+      }
+    })
+
+    it('rejects invalid media field payloads', async () => {
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'cover', type: 'media', required: false, localizable: false }],
+      })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        data: { cover: { assetId: '' } },
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain("Field 'cover'")
+      }
+    })
+
+    it('rejects non-json-safe values for json fields', async () => {
+      const collection = makeCollectionRow({
+        id: 'c1',
+        fields: [{ name: 'meta', type: 'json', required: false, localizable: false }],
+      })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        data: { meta: { count: 10n } },
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain("Field 'meta'")
       }
     })
   })
@@ -624,6 +728,35 @@ describe('entriesService', () => {
       }
       expect(mockEntriesRepo.createVersion).not.toHaveBeenCalled()
     })
+
+    it('validates relation payload shape on update', async () => {
+      const existing = makeEntryRow({ id: 'e1', collectionId: 'c1' })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(
+        makeCollectionRow({
+          id: 'c1',
+          fields: [
+            {
+              name: 'related',
+              type: 'relation',
+              required: false,
+              localizable: false,
+              options: { relationType: 'one-to-many' },
+            },
+          ],
+        })
+      )
+
+      const result = await entriesService.update(db, 'e1', {
+        data: { related: 'entry-a' },
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain("Field 'related'")
+      }
+    })
   })
 
   describe('deleteById', () => {
@@ -669,6 +802,7 @@ function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
 function makeCollectionRow(overrides: Partial<CollectionRow> = {}): CollectionRow {
   return {
     id: 'test-collection-id',
+    tenantId: 'tenant-1',
     name: 'Test Collection',
     slug: 'test-collection',
     singleton: false,
