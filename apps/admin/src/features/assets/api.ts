@@ -1,5 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
+import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
 
 export type AssetVariant = {
   id: string
@@ -74,24 +76,45 @@ export function useUploadAsset() {
   })
 }
 
+const updateAssetFilenameDescriptor: OfflineMutationDescriptor<{
+  id: string
+  filename: string
+}> = {
+  method: 'PUT',
+  path: ({ id }) => `/admin/assets/${id}`,
+  body: ({ filename }) => ({ filename }),
+}
+
 export function useUpdateAssetFilename() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async ({ id, filename }: { id: string; filename: string }) =>
-      edenPut<Asset>(`/admin/assets/${id}`, { filename }),
-    onSuccess: (updated) => {
+  return useOfflineMutation<Asset, { id: string; filename: string }>({
+    descriptor: updateAssetFilenameDescriptor,
+    runOnline: ({ id, filename }) => edenPut<Asset>(`/admin/assets/${id}`, { filename }),
+    buildOfflineResult: (_queryClient, { id, filename }) => ({
+      id,
+      filename,
+      mimeType: '',
+      size: 0,
+      variants: [],
+    }),
+    onMutationSuccess: (queryClient, updated) => {
       queryClient.invalidateQueries({ queryKey: assetsKeys.all })
       queryClient.invalidateQueries({ queryKey: assetsKeys.detail(updated.id) })
     },
   })
 }
 
+const deleteAssetsDescriptor: OfflineMutationDescriptor<string[]> = {
+  method: 'POST',
+  path: () => '/admin/assets/delete',
+  body: (ids) => ({ ids }),
+}
+
 export function useDeleteAssets() {
-  const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: async (ids: string[]) =>
-      edenPost<{ deletedIds: string[] }>('/admin/assets/delete', { ids }),
-    onSuccess: () => {
+  return useOfflineMutation<{ deletedIds: string[] }, string[]>({
+    descriptor: deleteAssetsDescriptor,
+    runOnline: (ids) => edenPost<{ deletedIds: string[] }>('/admin/assets/delete', { ids }),
+    buildOfflineResult: (_queryClient, ids) => ({ deletedIds: ids }),
+    onMutationSuccess: (queryClient) => {
       queryClient.invalidateQueries({ queryKey: assetsKeys.all })
     },
   })
