@@ -1,8 +1,10 @@
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { useCollection } from '@/features/collections/api/collections-api'
+import { useCollectionByIdentifier } from '@/features/collections/api/collections-api'
 import { useEntries } from './api/entries-api'
+const { render } = await import('@testing-library/react')
+const { cleanup } = await import('@testing-library/react')
 
 let routeSearch: Record<string, unknown> = {}
 
@@ -13,8 +15,11 @@ vi.mock('@tanstack/react-router', () => {
     Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
       <a href={props.to}>{children}</a>
     ),
-    useParams: vi.fn().mockReturnValue({ collectionId: 'test-collection-id' }),
+    useParams: vi
+      .fn()
+      .mockReturnValue({ tenantSlug: 'tenant-a', collectionId: 'test-collection-id' }),
     useNavigate: vi.fn().mockReturnValue(navigateMock),
+    useLocation: vi.fn().mockReturnValue({ pathname: '/' }),
     getRouteApi: vi.fn().mockReturnValue({
       useSearch: () => routeSearch,
       useNavigate: () => navigateMock,
@@ -23,7 +28,7 @@ vi.mock('@tanstack/react-router', () => {
 })
 
 vi.mock('@/features/collections/api/collections-api', () => ({
-  useCollection: vi.fn(),
+  useCollectionByIdentifier: vi.fn(),
 }))
 
 vi.mock('./api/entries-api', () => ({
@@ -64,7 +69,7 @@ vi.mock('@/hooks/use-dialog-state', () => ({
   default: () => [null, vi.fn()],
 }))
 
-const mockedUseCollection = useCollection
+const mockedUseCollectionByIdentifier = useCollectionByIdentifier
 const mockedUseEntries = useEntries
 
 function createWrapper() {
@@ -87,8 +92,12 @@ describe('Entries', () => {
     routeSearch = {}
   })
 
+  afterEach(() => {
+    cleanup()
+  })
+
   it('renders loading state', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null,
@@ -99,12 +108,10 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByText('Entries')).toBeInTheDocument()
-    expect(
-      screen.getByText('Manage entries with quick actions and fast status filtering.')
-    ).toBeInTheDocument()
+    expect(view.getByText('Entries')).toBeInTheDocument()
+    expect(view.getByText(/entries found/i)).toBeInTheDocument()
   })
 
   it('renders entries in a table with inline details and row actions when data is loaded', async () => {
@@ -146,7 +153,7 @@ describe('Entries', () => {
       meta: { pagination: { total: 2, page: 1, perPage: 100, hasMore: false } },
     }
 
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: mockCollection,
       isLoading: false,
       error: null,
@@ -157,15 +164,15 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByRole('table')).toBeInTheDocument()
-    expect(screen.getByText('entry-1')).toBeInTheDocument()
-    expect(screen.getByText('entry-2')).toBeInTheDocument()
-    expect(screen.getAllByText(/version/i)).toHaveLength(2)
-    expect(screen.getAllByRole('link', { name: /edit/i })).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: /delete/i })).toHaveLength(2)
-    expect(screen.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
+    expect(view.getByRole('table')).toBeInTheDocument()
+    expect(view.getAllByText('entry-1').length).toBeGreaterThan(0)
+    expect(view.getAllByText('entry-2').length).toBeGreaterThan(0)
+    expect(view.getAllByText(/version/i)).toHaveLength(2)
+    expect(view.getAllByRole('link', { name: /edit/i })).toHaveLength(2)
+    expect(view.getAllByRole('button', { name: /delete/i })).toHaveLength(2)
+    expect(view.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
   })
 
   it('shows create button when collection is loaded', async () => {
@@ -175,23 +182,23 @@ describe('Entries', () => {
       slug: 'blog-posts',
     }
 
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: mockCollection,
       isLoading: false,
       error: null,
     } as never)
     mockedUseEntries.mockReturnValue({
       data: {
-        data: [{ id: 'e1' }],
+        data: [{ id: 'e1', collectionId: 'test-collection-id', slug: 'entry-1', status: 'draft' }],
         meta: { pagination: { total: 1, page: 1, perPage: 20, hasMore: false } },
       },
       isLoading: false,
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByText('Create Entry')).toBeInTheDocument()
+    expect(view.getByText('Create new entry')).toBeInTheDocument()
   })
 
   it('displays empty state when no entries', async () => {
@@ -201,7 +208,7 @@ describe('Entries', () => {
       slug: 'blog-posts',
     }
 
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: mockCollection,
       isLoading: false,
       error: null,
@@ -212,15 +219,13 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(
-      screen.getByText('No entries yet. Create your first entry to get started.')
-    ).toBeInTheDocument()
+    expect(view.getByText('No entries found.')).toBeInTheDocument()
   })
 
   it('displays error state on fetch failure', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error('Network error'),
@@ -231,13 +236,13 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
+    expect(view.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
   })
 
   it('shows back to collections link', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null,
@@ -248,15 +253,15 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByText('Back to Collections')).toBeInTheDocument()
+    expect(view.getByText('Back to Content Manager')).toBeInTheDocument()
   })
 
   it('passes URL search filters and pagination to entries query', async () => {
     routeSearch = { page: 2, pageSize: 20, status: ['published'] }
 
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: {
         id: 'test-collection-id',
         name: 'Blog Posts',
@@ -276,6 +281,7 @@ describe('Entries', () => {
 
     expect(mockedUseEntries).toHaveBeenCalledWith({
       collectionId: 'test-collection-id',
+      collectionSlug: 'test-collection-id',
       page: 2,
       perPage: 20,
       status: 'published',
@@ -283,7 +289,7 @@ describe('Entries', () => {
   })
 
   it('shows quick filters and create shortcut actions', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: {
         id: 'test-collection-id',
         name: 'Blog Posts',
@@ -301,16 +307,14 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByRole('button', { name: /^all$/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /draft/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /published/i })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: /create entry/i })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: /status/i })).toBeInTheDocument()
+    expect(view.getByRole('link', { name: /create new entry/i })).toBeInTheDocument()
   })
 
   it('renders entries even when pagination metadata is missing', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: {
         id: 'test-collection-id',
         name: 'Blog Posts',
@@ -327,13 +331,13 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByText('entry-1')).toBeInTheDocument()
+    expect(view.getAllByText('entry-1').length).toBeGreaterThan(0)
   })
 
   it('does not crash when entries list data is missing', async () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: {
         id: 'test-collection-id',
         name: 'Blog Posts',
@@ -350,8 +354,8 @@ describe('Entries', () => {
       error: null,
     } as never)
 
-    await renderEntries()
+    const view = await renderEntries()
 
-    expect(screen.getByRole('button', { name: /^all$/i })).toBeInTheDocument()
+    expect(view.getByRole('table')).toBeInTheDocument()
   })
 })

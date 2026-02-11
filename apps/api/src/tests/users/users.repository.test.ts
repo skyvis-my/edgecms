@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import { usersRepository } from '../../users/users.repository'
 
 describe('usersRepository', () => {
   it('uses leftJoin for global listing', async () => {
+    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
     const all = vi.fn(async () => [])
     const leftJoin = vi.fn(() => ({ all }))
     const innerJoin = vi.fn(() => ({ all }))
@@ -18,6 +18,7 @@ describe('usersRepository', () => {
   })
 
   it('uses innerJoin for tenant-scoped listing', async () => {
+    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
     const all = vi.fn(async () => [])
     const leftJoin = vi.fn(() => ({ all }))
     const innerJoin = vi.fn(() => ({ all }))

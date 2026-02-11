@@ -1,6 +1,6 @@
 import '../../../test-utils/setup'
-import { fireEvent, render, screen } from '@testing-library/react'
 import { AssetPicker } from './asset-picker'
+const { cleanup, fireEvent, render } = await import('@testing-library/react')
 
 vi.mock('./api', () => ({
   useAssets: vi.fn(),
@@ -22,6 +22,12 @@ describe('AssetPicker', () => {
     } as never)
   })
 
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+  })
+
   it('renders preview-first selected state with floating icon controls and no metadata labels', () => {
     mockedUseAssets.mockReturnValue({
       data: [
@@ -37,18 +43,20 @@ describe('AssetPicker', () => {
       error: null,
     } as never)
 
-    render(<AssetPicker value={{ assetId: 'asset-1', variant: 'medium' }} onChange={vi.fn()} />)
+    const view = render(
+      <AssetPicker value={{ assetId: 'asset-1', variant: 'medium' }} onChange={vi.fn()} />
+    )
 
-    expect(screen.getByRole('img', { name: 'Selected asset preview' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open asset browser' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Reselect current asset' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument()
+    expect(view.getByRole('img', { name: 'Selected asset preview' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Open asset browser' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Reselect current asset' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument()
 
-    expect(screen.queryByText(/^Variant$/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/Variant/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/root/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/image\/jpeg/i)).not.toBeInTheDocument()
-    expect(screen.queryByText(/hero.jpg/i)).not.toBeInTheDocument()
+    expect(view.queryByText(/^Variant$/i)).not.toBeInTheDocument()
+    expect(view.queryByText(/Variant/i)).not.toBeInTheDocument()
+    expect(view.queryByText(/root/i)).not.toBeInTheDocument()
+    expect(view.queryByText(/image\/jpeg/i)).not.toBeInTheDocument()
+    expect(view.queryByText(/hero.jpg/i)).not.toBeInTheDocument()
   })
 
   it('supports multiple selection with preview navigation controls', () => {
@@ -81,7 +89,7 @@ describe('AssetPicker', () => {
     } as never)
 
     const onChange = vi.fn()
-    render(
+    const view = render(
       <AssetPicker
         value={[
           { assetId: 'asset-1', variant: 'medium' },
@@ -92,17 +100,17 @@ describe('AssetPicker', () => {
       />
     )
 
-    expect(screen.getByRole('button', { name: 'Previous selected asset' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Next selected asset' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Previous selected asset' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Next selected asset' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Next selected asset' }))
-    expect(screen.getByRole('img', { name: 'Selected asset 2 of 3' })).toBeInTheDocument()
+    fireEvent.click(view.getByRole('button', { name: 'Next selected asset' }))
+    expect(view.getByRole('img', { name: 'Selected asset 2 of 3' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Previous selected asset' }))
-    expect(screen.getByRole('img', { name: 'Selected asset 1 of 3' })).toBeInTheDocument()
+    fireEvent.click(view.getByRole('button', { name: 'Previous selected asset' }))
+    expect(view.getByRole('img', { name: 'Selected asset 1 of 3' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open asset browser' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle asset selection asset-2' }))
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
+    fireEvent.click(view.getByRole('button', { name: 'Toggle asset selection asset-2' }))
 
     expect(onChange).toHaveBeenCalledWith([
       { assetId: 'asset-1', variant: 'medium' },
@@ -133,17 +141,17 @@ describe('AssetPicker', () => {
     } as never)
 
     const onChange = vi.fn()
-    render(<AssetPicker value={null} onChange={onChange} />)
+    const view = render(<AssetPicker value={null} onChange={onChange} />)
 
-    expect(screen.getByText('No asset selected')).toBeInTheDocument()
-    expect(screen.getByText('0 selected')).toBeInTheDocument()
+    expect(view.getByText('No asset selected')).toBeInTheDocument()
+    expect(view.getByText('0 selected')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open asset browser' }))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.getAllByText('Tap any thumbnail to add it to the preview queue.').length).toBe(2)
-    expect(screen.getByRole('button', { name: 'Close asset browser' })).toBeInTheDocument()
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
+    expect(view.getByRole('dialog')).toBeInTheDocument()
+    expect(view.getAllByText('Tap any thumbnail to add it to the preview queue.').length).toBe(2)
+    expect(view.getByRole('button', { name: 'Close asset browser' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle asset selection asset-1' }))
+    fireEvent.click(view.getByRole('button', { name: 'Toggle asset selection asset-1' }))
     expect(onChange).toHaveBeenCalledWith({ assetId: 'asset-1', variant: 'medium' })
   })
 
@@ -154,10 +162,10 @@ describe('AssetPicker', () => {
       error: null,
     } as never)
 
-    render(<AssetPicker value={null} onChange={vi.fn()} />)
+    const view = render(<AssetPicker value={null} onChange={vi.fn()} />)
 
-    fireEvent.click(screen.getByText('No asset selected'))
-    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    fireEvent.click(view.getByText('No asset selected'))
+    expect(view.getByRole('dialog')).toBeInTheDocument()
   })
 
   it('shows filename and directory in search results and supports directory filtering', () => {
@@ -182,18 +190,18 @@ describe('AssetPicker', () => {
       error: null,
     } as never)
 
-    render(<AssetPicker value={null} onChange={vi.fn()} />)
+    const view = render(<AssetPicker value={null} onChange={vi.fn()} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open asset browser' }))
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
 
-    expect(screen.getByText('hero.jpg')).toBeInTheDocument()
-    expect(screen.getByText('Folder:')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Filter folder blog' })).toBeInTheDocument()
+    expect(view.getByText('hero.jpg')).toBeInTheDocument()
+    expect(view.getByText('Folder:')).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Filter folder blog' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Filter folder team' }))
+    fireEvent.click(view.getByRole('button', { name: 'Filter folder team' }))
 
-    expect(screen.queryByText('hero.jpg')).not.toBeInTheDocument()
-    expect(screen.getByText('avatar.png')).toBeInTheDocument()
+    expect(view.queryByText('hero.jpg')).not.toBeInTheDocument()
+    expect(view.getByText('avatar.png')).toBeInTheDocument()
   })
 
   it('supports directory navigation and sorting controls in modal', () => {
@@ -228,19 +236,19 @@ describe('AssetPicker', () => {
       error: null,
     } as never)
 
-    render(<AssetPicker value={null} onChange={vi.fn()} />)
-    fireEvent.click(screen.getByRole('button', { name: 'Open asset browser' }))
+    const view = render(<AssetPicker value={null} onChange={vi.fn()} />)
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
 
-    expect(screen.getByRole('button', { name: 'Open directory blog' })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Open directory blog' }))
-    expect(screen.getByRole('button', { name: 'Navigate up directory' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Open directory blog/covers' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Open directory blog' })).toBeInTheDocument()
+    fireEvent.click(view.getByRole('button', { name: 'Open directory blog' }))
+    expect(view.getByRole('button', { name: 'Navigate up directory' })).toBeInTheDocument()
+    expect(view.getByRole('button', { name: 'Open directory blog/covers' })).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Open directory blog/covers' }))
-    fireEvent.change(screen.getByLabelText('Sort assets'), { target: { value: 'name' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Toggle sort direction' }))
+    fireEvent.click(view.getByRole('button', { name: 'Open directory blog/covers' }))
+    fireEvent.change(view.getByLabelText('Sort assets'), { target: { value: 'name' } })
+    fireEvent.click(view.getByRole('button', { name: 'Toggle sort direction' }))
 
-    const ordered = screen.getAllByRole('button', { name: /Toggle asset selection/ })
+    const ordered = view.getAllByRole('button', { name: /Toggle asset selection/ })
     expect(ordered[0]?.getAttribute('aria-label')).toBe('Toggle asset selection asset-2')
     expect(ordered[1]?.getAttribute('aria-label')).toBe('Toggle asset selection asset-1')
   })

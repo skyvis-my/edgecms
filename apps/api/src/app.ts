@@ -107,9 +107,24 @@ export const createApp = () =>
         const tenantSlug = extractTenantSlug(pathname)
         const typedEnv = env as Env
         const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
-        const actor = await resolveActorSessionDetails(ctx.request)
-        const actorId = actor.actorId
-        const actorRole = actor.actorRole
+        let actorId: string | undefined
+        let actorRole: ActorRole | undefined
+        let actorSessionRoleRaw: string | undefined
+        let actorUserRoleRaw: string | undefined
+        let actorEmail: string | undefined
+        try {
+          const actor = await resolveActorSessionDetails(ctx.request)
+          actorId = actor.actorId
+          actorRole = actor.actorRole
+          actorSessionRoleRaw = actor.actorSessionRoleRaw
+          actorUserRoleRaw = actor.actorUserRoleRaw
+          actorEmail = actor.actorEmail
+        } catch (err) {
+          console.warn(
+            'actor_session_resolution_failed_fallback_to_anonymous',
+            err instanceof Error ? err.message : err
+          )
+        }
 
         if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
           ctx.set.status = 403
@@ -133,9 +148,8 @@ export const createApp = () =>
               actorRole,
               tenantRole,
               isSuperAdmin:
-                hasSuperAdminRole(actor.actorSessionRoleRaw) ||
-                hasSuperAdminRole(actor.actorUserRoleRaw),
-              isSuperAdminByEmail: isSuperAdminEmail(actor.actorEmail, superAdminEmails),
+                hasSuperAdminRole(actorSessionRoleRaw) || hasSuperAdminRole(actorUserRoleRaw),
+              isSuperAdminByEmail: isSuperAdminEmail(actorEmail, superAdminEmails),
             },
           })
           if (!authorization.allowed) {

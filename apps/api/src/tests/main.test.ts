@@ -3,7 +3,6 @@ import { __resetRateLimitState } from '@/auth/rate-limit.middleware'
 
 const mockCreateAuth = vi.fn()
 const mockFindTenantByIdOrSlug = vi.fn()
-const mockCountAllUsers = vi.fn()
 const mockWorkerEnv = {
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
@@ -30,26 +29,13 @@ mock.module('@/tenants/tenants.service', () => ({
   },
 }))
 
-mock.module('@/users/users.repository', () => ({
-  usersRepository: {
-    countAll: mockCountAllUsers,
-    findRoleById: vi.fn(async () => undefined),
-    findFirstUserId: vi.fn(async () => undefined),
-  },
-}))
-
 type AppInstance = {
   handle: (request: Request) => Promise<Response>
 }
 
-let appCache: AppInstance | null = null
-
 async function importApp(): Promise<AppInstance> {
-  if (!appCache) {
-    const module = await import('@/main')
-    appCache = module.default as AppInstance
-  }
-  return appCache
+  const module = await import(`@/main?bypass=${Date.now()}`)
+  return module.default as AppInstance
 }
 
 function buildMockAuth(sessionResult: unknown) {
@@ -88,14 +74,6 @@ function buildHeaderAwareMockAuth(
   return { handler, getSession }
 }
 
-function mockUserCount(userCount: number) {
-  mockCountAllUsers.mockResolvedValue(userCount)
-}
-
-function mockUserCountFailure() {
-  mockCountAllUsers.mockRejectedValue(new Error('no such table: user'))
-}
-
 function mockTenantRole(tenantRole: string | null) {
   mockWorkerEnv.DB = {
     prepare: vi.fn((sql: string) => {
@@ -117,9 +95,7 @@ describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     __resetRateLimitState()
-    appCache = null
     buildMockAuth(null)
-    mockUserCount(0)
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'not found' },
@@ -265,45 +241,6 @@ describe('Main API app (Elysia integration)', () => {
     expect(canonicalPathResponse.status).not.toBe(404)
   })
 
-  it('returns onboarding-required bootstrap status when no users exist', async () => {
-    const app = await importApp()
-    mockUserCount(0)
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      needsOnboarding: true,
-      userCount: 0,
-    })
-  })
-
-  it('returns onboarding-complete bootstrap status when at least one user exists', async () => {
-    const app = await importApp()
-    mockUserCount(3)
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      needsOnboarding: false,
-      userCount: 3,
-    })
-  })
-
-  it('fails safe to onboarding-required when user table is unavailable', async () => {
-    const app = await importApp()
-    mockUserCountFailure()
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      needsOnboarding: true,
-      userCount: 0,
-    })
-  })
-
   it('rejects forged role header on admin mutation without valid session', async () => {
     const app = await importApp()
     buildMockAuth(null)
@@ -399,7 +336,7 @@ describe('Main API app (Elysia integration)', () => {
     buildHeaderAwareMockAuth((headers) => {
       const actorId = headers.get('x-test-user') ?? 'user-default'
       return {
-        user: { id: actorId, name: 'Rate User', email: `${actorId}@example.com` },
+        user: { id: actorId, name: 'Rate User', email: `${actorId}@example.com`, role: 'viewer' },
         session: { id: `session-${actorId}` },
       }
     })

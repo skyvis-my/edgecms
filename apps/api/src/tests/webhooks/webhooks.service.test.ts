@@ -174,6 +174,48 @@ describe('webhooksService', () => {
       }
     })
 
+    it('rejects private/loopback IPv6 targets', async () => {
+      const blocked = [
+        'https://[::1]/webhook',
+        'https://[fc00::1]/webhook',
+        'https://[fd12:3456:789a::1]/webhook',
+        'https://[fe80::1]/webhook',
+      ]
+
+      for (const url of blocked) {
+        const result = await webhooksService.create(mockDb, {
+          url,
+          events: ['entry.created'],
+        })
+        expect(result.success).toBe(false)
+        if (!result.success) {
+          expect(result.error.code).toBe('VALIDATION_ERROR')
+          expect(result.error.message).toContain('private network')
+        }
+      }
+    })
+
+    it('rejects IPv4-mapped loopback/private IPv6 targets', async () => {
+      const blocked = [
+        'https://[::ffff:127.0.0.1]/webhook',
+        'https://[::ffff:10.0.0.1]/webhook',
+        'https://[::ffff:192.168.1.5]/webhook',
+        'https://[::ffff:172.16.0.10]/webhook',
+      ]
+
+      for (const url of blocked) {
+        const result = await webhooksService.create(mockDb, {
+          url,
+          events: ['entry.created'],
+        })
+        expect(result.success).toBe(false)
+        if (!result.success) {
+          expect(result.error.code).toBe('VALIDATION_ERROR')
+          expect(result.error.message).toContain('private network')
+        }
+      }
+    })
+
     it('rejects empty events array', async () => {
       const result = await webhooksService.create(mockDb, {
         url: 'https://example.com/webhook',

@@ -50,7 +50,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1', title: 'Test Entry' } },
+        data: { after: { id: 'entry-1', title: 'Test Entry' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -101,7 +101,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -162,7 +162,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -206,7 +206,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -248,7 +248,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -285,7 +285,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -322,7 +322,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook1',
       webhookSecret: 'secret-1',
@@ -337,7 +337,7 @@ describe('handleQueue', () => {
         id: 'event-2',
         event: 'entry.updated',
         timestamp: '2025-01-01T00:00:01.000Z',
-        data: { after: { id: 'entry-2' } },
+        data: { after: { id: 'entry-2' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook2',
       webhookSecret: 'secret-2',
@@ -386,7 +386,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -439,7 +439,7 @@ describe('handleQueue', () => {
         id: 'event-1',
         event: 'entry.created',
         timestamp: '2025-01-01T00:00:00.000Z',
-        data: { after: { id: 'entry-1' } },
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
@@ -559,6 +559,84 @@ describe('handleQueue', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1)
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
+  })
+
+  it('acks and drops message when metadata.syncChannel is missing', async () => {
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-malformed-1',
+        event: 'entry.updated',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: {} },
+      },
+      webhookUrl: 'https://example.com/webhook',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+
+    const mockMessage = {
+      id: 'msg-malformed-1',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      'webhook_delivery_malformed_scope_dropped',
+      expect.objectContaining({ eventId: 'event-malformed-1' })
+    )
+    consoleWarnSpy.mockRestore()
+  })
+
+  it('acks and drops message when metadata.syncChannel is blank', async () => {
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-malformed-2',
+        event: 'entry.updated',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: '  ' } },
+      },
+      webhookUrl: 'https://example.com/webhook',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+
+    const mockMessage = {
+      id: 'msg-malformed-2',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      'webhook_delivery_malformed_scope_dropped',
+      expect.objectContaining({ eventId: 'event-malformed-2' })
+    )
+    consoleWarnSpy.mockRestore()
   })
 })
 

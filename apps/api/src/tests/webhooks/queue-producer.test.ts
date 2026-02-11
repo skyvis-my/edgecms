@@ -82,6 +82,7 @@ describe('initWebhookProducer', () => {
     // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
+      metadata: { syncChannel: 'global' },
     })
 
     // Wait for async processing
@@ -134,6 +135,7 @@ describe('initWebhookProducer', () => {
     // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
+      metadata: { syncChannel: 'global' },
     })
 
     // Wait for async processing
@@ -162,8 +164,8 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    await eventBus.emit('entry.created', { after: { id: 'entry-1' } })
-    await eventBus.emit('entry.updated', { after: { id: 'entry-1' } })
+    await eventBus.emit('entry.created', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
+    await eventBus.emit('entry.updated', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(1)
@@ -188,9 +190,9 @@ describe('initWebhookProducer', () => {
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    await eventBus.emit('entry.created', { after: { id: 'entry-1' } })
+    await eventBus.emit('entry.created', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
     invalidateWebhookSubscriptionCache()
-    await eventBus.emit('entry.created', { after: { id: 'entry-2' } })
+    await eventBus.emit('entry.created', { after: { id: 'entry-2' }, metadata: { syncChannel: 'global' } })
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(2)
@@ -222,6 +224,7 @@ describe('initWebhookProducer', () => {
     // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
+      metadata: { syncChannel: 'global' },
     })
 
     // Wait for async processing
@@ -260,7 +263,7 @@ describe('initWebhookProducer', () => {
     await eventBus.emit('entry.updated', {
       before: { id: 'entry-1', title: 'Old Title' },
       after: { id: 'entry-1', title: 'New Title' },
-      metadata: { userId: 'user-1', source: 'admin' },
+      metadata: { userId: 'user-1', source: 'admin', syncChannel: 'global' },
     })
 
     // Wait for async processing
@@ -276,7 +279,7 @@ describe('initWebhookProducer', () => {
           data: {
             before: { id: 'entry-1', title: 'Old Title' },
             after: { id: 'entry-1', title: 'New Title' },
-            metadata: { userId: 'user-1', source: 'admin' },
+            metadata: { userId: 'user-1', source: 'admin', syncChannel: 'global' },
           },
         }),
       })
@@ -316,6 +319,76 @@ describe('initWebhookProducer', () => {
         tenantId: 'tenant-acme',
       })
     )
+  })
+
+  it('drops event when metadata.syncChannel is missing', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        tenantId: 'global',
+        url: 'https://example.com/webhook1',
+        events: ['entry.updated'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.updated', {
+      after: { id: 'entry-1' },
+      metadata: {},
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).not.toHaveBeenCalled()
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      'webhook_enqueue_malformed_scope_dropped',
+      expect.objectContaining({ eventType: 'entry.updated' })
+    )
+    consoleWarnSpy.mockRestore()
+  })
+
+  it('drops event when metadata.syncChannel is blank', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        tenantId: 'global',
+        url: 'https://example.com/webhook1',
+        events: ['entry.updated'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.updated', {
+      after: { id: 'entry-1' },
+      metadata: { syncChannel: '   ' },
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).not.toHaveBeenCalled()
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      'webhook_enqueue_malformed_scope_dropped',
+      expect.objectContaining({ eventType: 'entry.updated' })
+    )
+    consoleWarnSpy.mockRestore()
   })
 
   it('tenant event enqueues only matching tenant webhooks', async () => {
@@ -473,6 +546,7 @@ describe('initWebhookProducer', () => {
     // Emit an event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
+      metadata: { syncChannel: 'global' },
     })
 
     // Wait for async processing

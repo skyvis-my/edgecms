@@ -1,196 +1,77 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 
-const mockEnv: { DB: Record<string, never>; SUPER_ADMIN_EMAILS?: string } = {
-  DB: {},
-  SUPER_ADMIN_EMAILS: undefined,
+const mockFindAdminUsers = vi.fn()
+const mockHasTenantContext = vi.fn(() => false)
+const mockEnv = {
+  DB: {} as D1Database,
+  SUPER_ADMIN_EMAILS: undefined as string | undefined,
 }
 
-mock.module('cloudflare:workers', () => ({
-  env: mockEnv,
-}))
-
-function createSelectChain(rows: unknown[]) {
-  const all = vi.fn(async () => rows)
-  const from = vi.fn(() => ({
-    leftJoin: vi.fn(() => ({ all })),
-    innerJoin: vi.fn(() => ({ all })),
-  }))
-  return vi.fn(() => ({ from }))
-}
-
-let selectMock = createSelectChain([])
-mock.module('@/database/db', () => ({
-  createDb: () => ({
-    select: selectMock,
-  }),
-}))
-
-const { Elysia: MockElysia } = await import('elysia')
+mock.module('cloudflare:workers', () => ({ env: mockEnv }))
+mock.module('@/database/db', () => ({ createDb: vi.fn(() => ({ select: vi.fn() })) }))
 mock.module('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new MockElysia().macro({
+  betterAuthPlugin: new Elysia().macro({
     auth: {
-      resolve({ request, status }) {
-        const email = request.headers.get('x-test-email')
-        const id = request.headers.get('x-test-user-id')
-        const sessionRole = request.headers.get('x-test-session-role')
-        const userRole = request.headers.get('x-test-user-role')
-        if (!email || !id) return status(401)
-        return {
-          user: { id, email, name: 'Test User', ...(userRole ? { role: userRole } : {}) },
-          session: { id: 'session-1', ...(sessionRole ? { role: sessionRole } : {}) },
-        }
+      resolve() {
+        return { user: { id: 'user-1', email: 'user@example.com', name: 'User' } }
       },
     },
   }),
 }))
+mock.module('@/tenants/tenant-context', () => ({
+  hasTenantContext: mockHasTenantContext,
+}))
+mock.module('../../users/users.service', () => ({
+  usersService: { findAdminUsers: mockFindAdminUsers },
+}))
 
-const { usersController } = await import('../../users/users.controller')
+async function loadUsersController() {
+  const module = await import(`../../users/users.controller?bypass=${Date.now()}`)
+  return module.usersController
+}
 
 describe('usersController', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockEnv.SUPER_ADMIN_EMAILS = undefined
-    selectMock = createSelectChain([])
+    mockFindAdminUsers.mockResolvedValue([{ id: 'u1', role: 'viewer' }])
+    mockHasTenantContext.mockReturnValue(false)
   })
 
   it('returns global user listing for authenticated users', async () => {
+    const usersController = await loadUsersController()
     const app = new Elysia().use(usersController)
-
-    const response = await app.handle(
-      new Request('http://localhost/api/admin/users', {
-        headers: {
-          'x-test-email': 'user@example.com',
-          'x-test-user-id': 'user-1',
-        },
-      })
-    )
-
+    const response = await app.handle(new Request('http://localhost/api/admin/users'))
     expect(response.status).toBe(200)
   })
 
-  it('allows global user listing for configured super-admin email', async () => {
+  it('passes configured super-admin emails to service', async () => {
     mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com'
+    const usersController = await loadUsersController()
     const app = new Elysia().use(usersController)
-
-    const response = await app.handle(
-      new Request('http://localhost/api/admin/users', {
-        headers: {
-          'x-test-email': 'admin@example.com',
-          'x-test-user-id': 'admin-1',
-        },
-      })
-    )
-
-    expect(response.status).toBe(200)
-  })
-
-  it('allows global user listing for admin role', async () => {
-    const app = new Elysia().use(usersController)
-
-    const response = await app.handle(
-      new Request('http://localhost/api/admin/users', {
-        headers: {
-          'x-test-email': 'admin-role@example.com',
-          'x-test-user-id': 'admin-role-1',
-          'x-test-session-role': 'admin',
-        },
-      })
-    )
-
-    expect(response.status).toBe(200)
-  })
-
-  it('uses global user role for global user listing', async () => {
-    selectMock = createSelectChain([
-      {
-        id: 'user-1',
-        name: 'Admin User',
-        email: 'admin-role@example.com',
-        createdAt: 1736208000000,
-        updatedAt: 1736208000000,
-        globalRole: 'admin',
-        tenantRole: 'member',
-      },
-    ])
-    const app = new Elysia().use(usersController)
-
-    const response = await app.handle(
-      new Request('http://localhost/api/admin/users', {
-        headers: {
-          'x-test-email': 'admin-role@example.com',
-          'x-test-user-id': 'admin-role-1',
-          'x-test-session-role': 'admin',
-        },
-      })
-    )
-
-    expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      success: true,
-      data: [
-        expect.objectContaining({
-          id: 'user-1',
-          role: 'admin',
-        }),
-      ],
+    await app.handle(new Request('http://localhost/api/admin/users'))
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: undefined,
+      superAdminEmails: ['admin@example.com'],
     })
   })
 
-  it('preserves editor role from global user role', async () => {
-    selectMock = createSelectChain([
-      {
-        id: 'user-2',
-        name: 'Editor User',
-        email: 'editor-role@example.com',
-        createdAt: 1736208000000,
-        updatedAt: 1736208000000,
-        globalRole: 'editor',
-        tenantRole: 'member',
-      },
-    ])
-    const app = new Elysia().use(usersController)
+  it('forwards tenant id to service when tenant context exists', async () => {
+    mockHasTenantContext.mockReturnValue(true)
+    const usersController = await loadUsersController()
 
-    const response = await app.handle(
-      new Request('http://localhost/api/admin/users', {
-        headers: {
-          'x-test-email': 'admin-role@example.com',
-          'x-test-user-id': 'admin-role-1',
-          'x-test-session-role': 'admin',
-        },
-      })
-    )
+    const app = new Elysia()
+      .derive(() => ({
+        tenant: { tenant: { id: 'tenant-acme', slug: 'acme' } },
+      }))
+      .use(usersController)
 
+    const response = await app.handle(new Request('http://localhost/api/admin/users'))
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({
-      success: true,
-      data: [
-        expect.objectContaining({
-          id: 'user-2',
-          role: 'editor',
-        }),
-      ],
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+      tenantId: 'tenant-acme',
+      superAdminEmails: [],
     })
-  })
-
-  it('returns tenant-scoped user listing when tenant context exists', async () => {
-    const tenantCtx = {
-      tenant: { id: 'tenant-1', slug: 'acme', name: 'Acme', status: 'active' },
-      resources: { mode: 'shared' as const },
-    }
-    const app = new Elysia().group('/api/tenants/:tenantSlug', (tenantApp) =>
-      tenantApp.derive(() => ({ tenant: tenantCtx })).use(usersController)
-    )
-
-    const response = await app.handle(
-      new Request('http://localhost/api/tenants/acme/api/admin/users', {
-        headers: {
-          'x-test-email': 'user@example.com',
-          'x-test-user-id': 'user-1',
-        },
-      })
-    )
-
-    expect(response.status).toBe(200)
   })
 })

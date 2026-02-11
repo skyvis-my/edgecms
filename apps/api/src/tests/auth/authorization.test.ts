@@ -36,6 +36,52 @@ describe('authorizeApiRequest', () => {
     })
   })
 
+  it('allows global admin user listing for admin role', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/users',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'admin',
+      },
+    })
+
+    expect(decision).toEqual({ allowed: true })
+  })
+
+  it('forbids global admin user listing for editor role', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/users',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'editor',
+      },
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Admin access required',
+    })
+  })
+
+  it('returns unauthorized for global admin user listing when actor is missing', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/users',
+      method: 'GET',
+      principal: {},
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Authentication required',
+    })
+  })
+
   it('allows tenant admin user listing for tenant owner', () => {
     const decision = authorizeApiRequest({
       pathname: '/api/tenants/acme/api/admin/users',
@@ -58,6 +104,25 @@ describe('authorizeApiRequest', () => {
         actorId: 'user-1',
         actorRole: 'viewer',
         tenantRole: 'member',
+      },
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Tenant admin access required',
+    })
+  })
+
+  it('forbids tenant admin user listing for tenant viewer', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/users',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'viewer',
       },
     })
 

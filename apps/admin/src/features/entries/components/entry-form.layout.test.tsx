@@ -1,8 +1,8 @@
 import '../../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { EntryForm } from './entry-form'
+const { cleanup, fireEvent, render } = await import('@testing-library/react')
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: vi.fn().mockReturnValue(vi.fn()),
@@ -62,8 +62,14 @@ function createWrapper() {
 }
 
 describe('EntryForm layout', () => {
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+  })
+
   it('renders a dedicated two-column content editor layout', () => {
-    render(
+    const view = render(
       <EntryForm
         mode='edit'
         entry={{
@@ -97,12 +103,12 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    const layout = screen.getByTestId('entry-content-layout')
+    const layout = view.getByTestId('entry-content-layout')
     expect(layout.className).toContain('lg:grid-cols-2')
   })
 
   it('keeps manual slug and does not override from title once slug has value', () => {
-    render(
+    const view = render(
       <EntryForm
         mode='create'
         collection={{
@@ -118,10 +124,10 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    fireEvent.change(screen.getByLabelText('Slug'), { target: { value: 'My Manual Slug' } })
-    expect((screen.getByLabelText('Slug') as HTMLInputElement).value).toBe('my-manual-slug')
+    fireEvent.change(view.getByLabelText('Slug'), { target: { value: 'My Manual Slug' } })
+    expect((view.getByLabelText('Slug') as HTMLInputElement).value).toBe('My Manual Slug')
 
-    fireEvent.change(screen.getByTestId('field-title'), { target: { value: 'New Title Here' } })
-    expect((screen.getByLabelText('Slug') as HTMLInputElement).value).toBe('my-manual-slug')
+    fireEvent.change(view.getByTestId('field-title'), { target: { value: 'New Title Here' } })
+    expect((view.getByLabelText('Slug') as HTMLInputElement).value).toBe('My Manual Slug')
   })
 })

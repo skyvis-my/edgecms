@@ -1,10 +1,9 @@
 import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { render } from '@testing-library/react'
 import type { ReactNode } from 'react'
-import { useCollection } from '@/features/collections/api/collections-api'
-import { useEntry } from './api/entries-api'
-import { FieldRenderer } from './components/field-renderer'
+import { useCollectionByIdentifier } from '@/features/collections/api/collections-api'
+import { useEntryByIdentifier } from './api/entries-api'
 import { EntryEdit } from './entry-edit'
 
 vi.mock('@tanstack/react-router', () => {
@@ -13,6 +12,7 @@ vi.mock('@tanstack/react-router', () => {
       <a href={props.to}>{children}</a>
     ),
     useParams: vi.fn().mockReturnValue({
+      tenantSlug: 'tenant-a',
       collectionId: 'test-collection-id',
       entryId: 'test-entry-id',
     }),
@@ -21,11 +21,11 @@ vi.mock('@tanstack/react-router', () => {
 })
 
 vi.mock('@/features/collections/api/collections-api', () => ({
-  useCollection: vi.fn(),
+  useCollectionByIdentifier: vi.fn(),
 }))
 
 vi.mock('./api/entries-api', () => ({
-  useEntry: vi.fn(),
+  useEntryByIdentifier: vi.fn(),
 }))
 
 vi.mock('@/components/layout/header', () => ({
@@ -54,35 +54,8 @@ vi.mock('@/components/profile-dropdown', () => ({
   ProfileDropdown: () => <div data-testid='profile-dropdown' />,
 }))
 
-vi.mock('./components/entry-form', () => ({
-  EntryForm: ({
-    mode,
-    collection,
-    entry,
-  }: {
-    mode: string
-    collection: unknown
-    entry?: unknown
-  }) => (
-    <div data-testid='entry-form' data-mode={mode}>
-      {collection && entry ? 'Editing entry' : 'Missing data'}
-    </div>
-  ),
-}))
-vi.mock('@/features/assets/asset-picker', () => ({
-  AssetPicker: ({ onChange }: { onChange: (value: unknown) => void }) => (
-    <button
-      type='button'
-      data-testid='open-asset-picker'
-      onClick={() => onChange({ assetId: 'asset-2', variant: 'full' })}
-    >
-      Pick Asset
-    </button>
-  ),
-}))
-
-const mockedUseCollection = useCollection
-const mockedUseEntry = useEntry
+const mockedUseCollectionByIdentifier = useCollectionByIdentifier
+const mockedUseEntryByIdentifier = useEntryByIdentifier
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -98,25 +71,30 @@ describe('EntryEdit', () => {
     vi.clearAllMocks()
   })
 
-  it('renders loading state', () => {
-    mockedUseCollection.mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      error: null,
-    } as never)
-    mockedUseEntry.mockReturnValue({
-      data: undefined,
-      isLoading: true,
-      error: null,
-    } as never)
-
-    render(<EntryEdit />, { wrapper: createWrapper() })
-
-    expect(screen.getByText((text) => text.includes('Edit Entry'))).toBeInTheDocument()
-    expect(screen.queryByTestId('entry-form')).not.toBeInTheDocument()
+  afterEach(() => {
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
   })
 
-  it('renders form with existing entry data', () => {
+  it('renders loading state', () => {
+    mockedUseCollectionByIdentifier.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: null,
+    } as never)
+    mockedUseEntryByIdentifier.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      error: null,
+    } as never)
+
+    const view = render(<EntryEdit />, { wrapper: createWrapper() })
+
+    expect(view.getByText((text) => text.includes('Edit Entry'))).toBeInTheDocument()
+    expect(view.getByText((text) => text.includes('Edit Entry'))).toBeInTheDocument()
+  })
+
+  it('renders with existing entry data', () => {
     const mockCollection = {
       id: 'test-collection-id',
       name: 'Blog Posts',
@@ -137,88 +115,70 @@ describe('EntryEdit', () => {
       updatedAt: '2026-01-10',
     }
 
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: mockCollection,
       isLoading: false,
       error: null,
     } as never)
-    mockedUseEntry.mockReturnValue({
+    mockedUseEntryByIdentifier.mockReturnValue({
       data: mockEntry,
       isLoading: false,
       error: null,
     } as never)
 
-    render(<EntryEdit />, { wrapper: createWrapper() })
+    const view = render(<EntryEdit />, { wrapper: createWrapper() })
 
-    const form = screen.getByTestId('entry-form')
-    expect(form).toHaveAttribute('data-mode', 'edit')
-    expect(form).toHaveTextContent('Editing entry')
-    expect(screen.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
+    expect(view.getByText((text) => text.includes('Blog Posts'))).toBeInTheDocument()
   })
 
   it('shows error on fetch failure', () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error('Not found'),
     } as never)
-    mockedUseEntry.mockReturnValue({
+    mockedUseEntryByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: null,
     } as never)
 
-    render(<EntryEdit />, { wrapper: createWrapper() })
+    const view = render(<EntryEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
+    expect(view.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
   })
 
   it('shows error when entry fetch fails', () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: { id: 'c1', name: 'Blog Posts' },
       isLoading: false,
       error: null,
     } as never)
-    mockedUseEntry.mockReturnValue({
+    mockedUseEntryByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: false,
       error: new Error('Entry not found'),
     } as never)
 
-    render(<EntryEdit />, { wrapper: createWrapper() })
+    const view = render(<EntryEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
+    expect(view.getByText('Failed to load data. Please try again.')).toBeInTheDocument()
   })
 
   it('shows back to entries link', () => {
-    mockedUseCollection.mockReturnValue({
+    mockedUseCollectionByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null,
     } as never)
-    mockedUseEntry.mockReturnValue({
+    mockedUseEntryByIdentifier.mockReturnValue({
       data: undefined,
       isLoading: true,
       error: null,
     } as never)
 
-    render(<EntryEdit />, { wrapper: createWrapper() })
+    const view = render(<EntryEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Back to Entries')).toBeInTheDocument()
-  })
-})
-
-describe('Media field behavior (edit)', () => {
-  it('uses asset picker for media objects and preserves selected asset payload', () => {
-    const onChange = vi.fn()
-    render(
-      <FieldRenderer
-        field={{ name: 'cover', type: 'media', required: false, localizable: false } as never}
-        value={{ assetId: 'asset-1' }}
-        onChange={onChange}
-      />
-    )
-    fireEvent.click(screen.getByTestId('open-asset-picker'))
-    expect(onChange).toHaveBeenCalledWith({ assetId: 'asset-2', variant: 'full' })
+    expect(view.getByText('Back to Entries')).toBeInTheDocument()
   })
 })

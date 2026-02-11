@@ -44,12 +44,15 @@ let invalidateSubscriptionCacheRef: (() => void) | undefined
  * Contract:
  * - Tenant command events must include metadata.syncChannel tenant id.
  * - Global events resolve to 'global'.
- * - Missing/invalid syncChannel is treated as 'global' (never as a tenant fallback).
+ * - Missing/invalid syncChannel is treated as malformed and returns null.
  */
-export function resolveEventTenantScope(event: WebhookEvent): string | 'global' {
+export function resolveEventTenantScope(event: WebhookEvent): string | 'global' | null {
   const metadata = event.data.metadata as { syncChannel?: string } | undefined
   const syncChannel = metadata?.syncChannel?.trim()
-  if (!syncChannel || syncChannel === 'global') {
+  if (!syncChannel) {
+    return null
+  }
+  if (syncChannel === 'global') {
     return 'global'
   }
   return syncChannel
@@ -156,6 +159,13 @@ export function initWebhookProducer(
         const subscriptions = await getSubscriptions()
         const matchingWebhooks = subscriptions.get(event.event) ?? []
         const eventScope = resolveEventTenantScope(event)
+        if (eventScope === null) {
+          console.warn('webhook_enqueue_malformed_scope_dropped', {
+            eventId: event.id,
+            eventType: event.event,
+          })
+          return
+        }
         const deliverableWebhooks = matchingWebhooks.filter((webhook) =>
           canDeliver(webhook.tenantId, eventScope)
         )

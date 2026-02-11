@@ -176,6 +176,16 @@ export async function handleQueue(
         .all()
       const webhook = rows[0]
       const eventScope = resolveEventTenantScope(message.eventPayload)
+      if (eventScope === null) {
+        console.warn('webhook_delivery_malformed_scope_dropped', {
+          webhookId: message.webhookId,
+          eventId: message.eventPayload.id,
+          eventType: message.eventPayload.event,
+          messageTenantId: message.tenantId,
+        })
+        msg.ack()
+        continue
+      }
 
       if (!webhook || !canDeliver(webhook.tenantId, eventScope)) {
         console.warn('webhook_delivery_scope_mismatch_dropped', {

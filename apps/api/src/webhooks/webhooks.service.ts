@@ -71,6 +71,7 @@ function validateUrl(url: string): { valid: true } | { valid: false; error: stri
       normalizedHost.startsWith('fd') ||
       normalizedHost.startsWith('fe80:')
     const isIpv4MappedLoopbackOrPrivate =
+      normalizedHost.startsWith('::ffff:') ||
       normalizedHost.startsWith('::ffff:127.') ||
       normalizedHost.startsWith('::ffff:10.') ||
       normalizedHost.startsWith('::ffff:192.168.') ||
