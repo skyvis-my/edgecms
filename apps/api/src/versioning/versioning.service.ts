@@ -1,3 +1,4 @@
+import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
@@ -183,7 +184,8 @@ export const versioningService = {
     db: Database,
     entryId: string,
     versionId: string,
-    userId?: string
+    userId?: string,
+    tenantScope?: string | null
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
     // Get the target version
     const versionResult = await versioningService.getVersion(db, entryId, versionId)
@@ -227,6 +229,32 @@ export const versioningService = {
         success: false,
         error: { code: 'ROLLBACK_FAILED', message: 'Failed to update entry during rollback' },
       }
+    }
+
+    // Write changelog entry (non-blocking — never fail the rollback)
+    try {
+      await commandsRepository.insertChangeLogEntries({
+        db,
+        commandId: null,
+        entries: [
+          {
+            entityType: 'entry',
+            entityId: entryId,
+            action: 'update',
+            changes: {
+              ...(updated.data as Record<string, unknown>),
+              _rollbackFromVersion: versionId,
+            },
+          },
+        ],
+        tenantScope: tenantScope ?? null,
+        timestamp: now,
+      })
+    } catch (err) {
+      console.error(
+        'Rollback changelog write failed (non-blocking):',
+        err instanceof Error ? err.message : err
+      )
     }
 
     return {

@@ -106,7 +106,8 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
         db,
         ctx.params.id,
         ctx.params.versionId,
-        userId
+        userId,
+        tenantCtx?.tenant.slug ?? null
       )
 
       if (!result.success) {
