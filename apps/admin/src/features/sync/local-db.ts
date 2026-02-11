@@ -91,17 +91,6 @@ export interface MediaQueueItem {
   error?: string
 }
 
-export interface HttpMutationQueueItem {
-  id?: number
-  method: 'POST' | 'PUT' | 'DELETE'
-  path: string
-  body?: unknown
-  status: 'pending' | 'syncing' | 'synced' | 'failed'
-  createdAt: string
-  syncedAt?: string
-  error?: string
-}
-
 /**
  * EdgeCMS IndexedDB database for offline-first data storage
  *
@@ -115,7 +104,6 @@ class EdgeCMSDatabase extends Dexie {
   commandQueue!: Table<CommandQueueItem, number>
   syncState!: Table<SyncState, string>
   mediaQueue!: Table<MediaQueueItem, number>
-  httpMutationQueue!: Table<HttpMutationQueueItem, number>
 
   constructor() {
     super('edgecms')
@@ -147,6 +135,33 @@ class EdgeCMSDatabase extends Dexie {
       mediaQueue: '++id, status, createdAt, type',
       httpMutationQueue: '++id, status, createdAt, method',
     })
+
+    this.version(4)
+      .stores({
+        httpMutationQueue: null, // Remove deprecated table
+      })
+      .upgrade(async (trans) => {
+        const oldQueue = trans.table('httpMutationQueue')
+        const pendingItems = await oldQueue.where('status').equals('pending').toArray()
+
+        const commandQueue = trans.table('commandQueue')
+        for (const item of pendingItems) {
+          await commandQueue.add({
+            envelope: {
+              type: 'httpMutation',
+              payload: {
+                method: item.method,
+                path: item.path,
+                body: item.body,
+              },
+              actor: { userId: 'local', source: 'admin' },
+              timestamp: item.createdAt,
+            },
+            status: 'pending',
+            createdAt: item.createdAt,
+          })
+        }
+      })
   }
 }
 

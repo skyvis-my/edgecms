@@ -7,7 +7,7 @@ const edenGet = vi.fn()
 const edenPost = vi.fn()
 const edenPut = vi.fn()
 const edenDelete = vi.fn()
-const enqueueOfflineHttpMutation = vi.fn()
+const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
@@ -17,9 +17,28 @@ vi.mock('@/lib/eden-client', () => ({
 }))
 
 vi.mock('@/features/sync/offline-http-queue', () => ({
-  enqueueOfflineHttpMutation,
   canQueueOfflineMutation: () => true,
-  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
+}))
+
+vi.mock('@/features/sync/local-db', () => ({
+  db: {
+    commandQueue: {
+      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
+      where: vi.fn().mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          count: vi.fn().mockResolvedValue(0),
+        }),
+      }),
+    },
+  },
+}))
+
+vi.mock('@/features/sync/sync-store', () => ({
+  useSyncStore: {
+    getState: () => ({
+      refreshCounts: vi.fn().mockResolvedValue(undefined),
+    }),
+  },
 }))
 
 function createWrapper() {
@@ -142,11 +161,19 @@ describe('tenants api hooks', () => {
     await result.current.mutateAsync('acme')
 
     expect(edenDelete).not.toHaveBeenCalled()
-    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
-      method: 'DELETE',
-      path: '/admin/tenants/acme',
-      body: undefined,
-    })
+    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        envelope: expect.objectContaining({
+          type: 'httpMutation',
+          payload: {
+            method: 'DELETE',
+            path: '/admin/tenants/acme',
+            body: undefined,
+          },
+        }),
+        status: 'pending',
+      })
+    )
 
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })

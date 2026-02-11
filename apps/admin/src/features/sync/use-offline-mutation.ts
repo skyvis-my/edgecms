@@ -1,9 +1,55 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
-import { canQueueOfflineMutation, enqueueOfflineHttpMutation } from './offline-http-queue'
-import {
-  buildOfflineMutationRequest,
-  type OfflineMutationDescriptor,
-} from './offline-mutation-descriptors'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { db } from './local-db'
+import { canQueueOfflineMutation, type OfflineHttpMethod } from './offline-http-queue'
+import { useSyncStore } from './sync-store'
+
+export type OfflineMutationDescriptor<TVariables> = {
+  method: OfflineHttpMethod
+  path: (variables: TVariables) => string
+  body?: (variables: TVariables) => unknown
+}
+
+export function buildOfflineMutationRequest<TVariables>(
+  descriptor: OfflineMutationDescriptor<TVariables>,
+  variables: TVariables
+): {
+  method: OfflineHttpMethod
+  path: string
+  body?: unknown
+} {
+  return {
+    method: descriptor.method,
+    path: descriptor.path(variables),
+    body: descriptor.body?.(variables),
+  }
+}
+
+async function enqueueHttpMutationCommand(request: {
+  method: string
+  path: string
+  body?: unknown
+}): Promise<void> {
+  await db.commandQueue.add({
+    envelope: {
+      type: 'httpMutation',
+      payload: {
+        method: request.method,
+        path: request.path,
+        body: request.body,
+      },
+      actor: { userId: 'local', source: 'admin' },
+      timestamp: new Date().toISOString(),
+    },
+    tenantSlug: getCurrentTenantSlug(),
+    status: 'pending',
+    createdAt: new Date().toISOString(),
+  })
+
+  // Refresh pending count in the sync store
+  const store = useSyncStore.getState()
+  await store.refreshCounts()
+}
 
 type OfflineMutationConfig<TData, TVariables, TContext> = {
   descriptor: OfflineMutationDescriptor<TVariables>
@@ -36,7 +82,7 @@ export function useOfflineMutation<TData, TVariables, TContext = unknown>(
       const request = buildOfflineMutationRequest(config.descriptor, variables)
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        await enqueueOfflineHttpMutation(request)
+        await enqueueHttpMutationCommand(request)
         return config.buildOfflineResult(queryClient, variables)
       }
 
@@ -46,7 +92,7 @@ export function useOfflineMutation<TData, TVariables, TContext = unknown>(
         if (!canQueueOfflineMutation(error)) {
           throw error
         }
-        await enqueueOfflineHttpMutation(request)
+        await enqueueHttpMutationCommand(request)
         return config.buildOfflineResult(queryClient, variables)
       }
     },

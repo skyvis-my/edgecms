@@ -7,7 +7,7 @@ const edenGet = vi.fn()
 const edenPost = vi.fn()
 const edenPut = vi.fn()
 const edenDelete = vi.fn()
-const enqueueOfflineHttpMutation = vi.fn()
+const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
@@ -17,9 +17,32 @@ vi.mock('@/lib/eden-client', () => ({
 }))
 
 vi.mock('@/features/sync/offline-http-queue', () => ({
-  enqueueOfflineHttpMutation,
   canQueueOfflineMutation: () => true,
-  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
+}))
+
+vi.mock('@/features/sync/local-db', () => ({
+  db: {
+    commandQueue: {
+      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
+      where: vi.fn().mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          count: vi.fn().mockResolvedValue(0),
+        }),
+      }),
+    },
+  },
+}))
+
+vi.mock('@/features/sync/sync-store', () => ({
+  useSyncStore: {
+    getState: () => ({
+      refreshCounts: vi.fn().mockResolvedValue(undefined),
+    }),
+  },
+}))
+
+vi.mock('@/lib/tenant-storage', () => ({
+  getCurrentTenantSlug: () => 'test-tenant',
 }))
 
 function createWrapper() {
@@ -115,11 +138,19 @@ describe('webhooks api hooks', () => {
     await result.current.mutateAsync({ id: 'w1', input: { status: 'disabled' } })
 
     expect(edenPut).not.toHaveBeenCalled()
-    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
-      method: 'PUT',
-      path: '/admin/webhooks/w1',
-      body: { status: 'disabled' },
-    })
+    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        envelope: expect.objectContaining({
+          type: 'httpMutation',
+          payload: {
+            method: 'PUT',
+            path: '/admin/webhooks/w1',
+            body: { status: 'disabled' },
+          },
+        }),
+        status: 'pending',
+      })
+    )
 
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })

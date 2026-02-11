@@ -1,5 +1,4 @@
 import { useQuery } from '@tanstack/react-query'
-import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
 import {
   appendListItem,
   filterListItems,
@@ -9,7 +8,7 @@ import {
   snapshotDetailQuery,
   snapshotListQuery,
 } from '@/features/sync/query-cache-optimistic'
-import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
+import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
 /**

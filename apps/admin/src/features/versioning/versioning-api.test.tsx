@@ -5,7 +5,7 @@ import type { ReactNode } from 'react'
 
 const edenGet = vi.fn()
 const edenPost = vi.fn()
-const enqueueOfflineHttpMutation = vi.fn()
+const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet,
@@ -15,9 +15,32 @@ vi.mock('@/lib/eden-client', () => ({
 }))
 
 vi.mock('@/features/sync/offline-http-queue', () => ({
-  enqueueOfflineHttpMutation,
   canQueueOfflineMutation: () => true,
-  processPendingHttpMutations: async () => ({ synced: 0, failed: 0 }),
+}))
+
+vi.mock('@/features/sync/local-db', () => ({
+  db: {
+    commandQueue: {
+      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
+      where: vi.fn().mockReturnValue({
+        equals: vi.fn().mockReturnValue({
+          count: vi.fn().mockResolvedValue(0),
+        }),
+      }),
+    },
+  },
+}))
+
+vi.mock('@/features/sync/sync-store', () => ({
+  useSyncStore: {
+    getState: () => ({
+      refreshCounts: vi.fn().mockResolvedValue(undefined),
+    }),
+  },
+}))
+
+vi.mock('@/lib/tenant-storage', () => ({
+  getCurrentTenantSlug: () => 'test-tenant',
 }))
 
 function createWrapper() {
@@ -128,11 +151,19 @@ describe('versioning api hooks', () => {
     await result.current.mutateAsync({ entryId: 'entry_1', versionId: 'version_1' })
 
     expect(edenPost).not.toHaveBeenCalled()
-    expect(enqueueOfflineHttpMutation).toHaveBeenCalledWith({
-      method: 'POST',
-      path: '/admin/entries/entry_1/versions/version_1/rollback',
-      body: undefined,
-    })
+    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        envelope: expect.objectContaining({
+          type: 'httpMutation',
+          payload: {
+            method: 'POST',
+            path: '/admin/entries/entry_1/versions/version_1/rollback',
+            body: undefined,
+          },
+        }),
+        status: 'pending',
+      })
+    )
 
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
   })

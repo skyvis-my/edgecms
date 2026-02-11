@@ -1,7 +1,6 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
-import { edenGet, edenPostForTenant } from '@/lib/eden-client'
+import { edenDelete, edenGet, edenPost, edenPostForTenant, edenPut } from '@/lib/eden-client'
 import { db } from './local-db'
-import { processPendingHttpMutations } from './offline-http-queue'
 
 /**
  * Server response types matching the sync backend API
@@ -241,12 +240,10 @@ async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Pr
  *
  * Process:
  * 1. Query pending commands from commandQueue
- * 2. Update status to 'syncing'
- * 3. POST to /admin/sync/push
- * 4. Handle results:
- *    - success → mark as 'synced'
- *    - conflict → mark as 'conflicted', store serverState
- *    - failed → revert to 'pending' with retry limit
+ * 2. Separate httpMutation commands from regular commands
+ * 3. Replay httpMutation commands as direct HTTP calls
+ * 4. Push regular commands via /admin/sync/push
+ * 5. Handle results
  */
 export async function pushPendingCommands(): Promise<PushSummary> {
   const summary: PushSummary = { synced: 0, conflicted: 0, failed: 0 }
@@ -259,9 +256,88 @@ export async function pushPendingCommands(): Promise<PushSummary> {
     return summary
   }
 
-  // Mark as syncing
+  // Partition into httpMutation commands and regular commands
+  const httpMutationItems = orderedPendingItems.filter(
+    (item) => (item.envelope as Record<string, unknown>).type === 'httpMutation'
+  )
+  const regularItems = orderedPendingItems.filter(
+    (item) => (item.envelope as Record<string, unknown>).type !== 'httpMutation'
+  )
+
+  // Process HTTP mutation commands first (replay as direct HTTP calls)
+  for (const item of httpMutationItems) {
+    if (item.id === undefined) continue
+
+    // Validate payload structure before using it
+    const envelope = item.envelope as Record<string, unknown>
+    const rawPayload = envelope.payload
+    if (
+      !isRecord(rawPayload) ||
+      typeof rawPayload.method !== 'string' ||
+      typeof rawPayload.path !== 'string'
+    ) {
+      await db.commandQueue.update(item.id, {
+        status: 'conflicted',
+        error: 'Malformed httpMutation payload: missing or invalid method/path',
+      })
+      summary.conflicted += 1
+      continue
+    }
+    const payload = rawPayload as { method: string; path: string; body?: unknown }
+
+    try {
+      await db.commandQueue.update(item.id, { status: 'syncing' })
+
+      if (payload.method === 'POST') {
+        await edenPost(payload.path, payload.body)
+      } else if (payload.method === 'PUT') {
+        await edenPut(payload.path, payload.body)
+      } else if (payload.method === 'DELETE') {
+        await edenDelete(payload.path)
+      } else {
+        // Unsupported HTTP method — mark as conflicted
+        await db.commandQueue.update(item.id, {
+          status: 'conflicted',
+          error: `Unsupported HTTP method: ${payload.method}`,
+        })
+        summary.conflicted += 1
+        continue
+      }
+
+      await db.commandQueue.update(item.id, {
+        status: 'synced',
+        syncedAt: new Date().toISOString(),
+      })
+      summary.synced += 1
+    } catch (error) {
+      // On retryable error (5xx/network), revert to pending
+      if (
+        error instanceof TypeError ||
+        (error &&
+          typeof error === 'object' &&
+          'status' in error &&
+          (error as { status: number }).status >= 500)
+      ) {
+        await db.commandQueue.update(item.id, { status: 'pending' })
+        throw error // Stop processing, retry next sync cycle
+      }
+      // Non-retryable error (4xx): mark as conflicted
+      await db.commandQueue.update(item.id, {
+        status: 'conflicted',
+        error: error instanceof Error ? error.message : 'HTTP mutation replay failed',
+      })
+      summary.failed += 1
+    }
+  }
+
+  // Process regular commands using existing batch/compaction/push logic
+  if (regularItems.length === 0) {
+    return summary
+  }
+
+  // Mark regular items as syncing
   await db.transaction('rw', db.commandQueue, async () => {
-    for (const item of orderedPendingItems) {
+    for (const item of regularItems) {
       if (item.id !== undefined) {
         await db.commandQueue.update(item.id, { status: 'syncing' })
       }
@@ -270,7 +346,7 @@ export async function pushPendingCommands(): Promise<PushSummary> {
 
   // Compact consecutive updateEntry commands for the same entry into a single payload.
   // Compaction is tenant-scoped to avoid cross-tenant replay on the wrong endpoint.
-  const queueBatches = buildQueueBatches(orderedPendingItems)
+  const queueBatches = buildQueueBatches(regularItems)
   const processedItemIds = new Set<number>()
 
   try {
@@ -339,7 +415,7 @@ export async function pushPendingCommands(): Promise<PushSummary> {
   } catch (error) {
     // Network/server failure: only revert commands that were not processed yet.
     await db.transaction('rw', db.commandQueue, async () => {
-      for (const item of orderedPendingItems) {
+      for (const item of regularItems) {
         if (item.id !== undefined && !processedItemIds.has(item.id)) {
           await db.commandQueue.update(item.id, { status: 'pending' })
         }
@@ -462,8 +538,6 @@ export async function pullChanges(): Promise<PullSummary> {
  * This is the main entry point for sync operations.
  */
 export async function sync(): Promise<SyncSummary> {
-  await processPendingHttpMutations()
-
   // Push-before-pull strategy
   const pushSummary = await pushPendingCommands()
   const pullSummary = await pullChanges()

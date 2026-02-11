@@ -1,18 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const mockedEdenGet = vi.fn()
+const mockedEdenPost = vi.fn()
+const mockedEdenPut = vi.fn()
+const mockedEdenDelete = vi.fn()
 const mockedEdenPostForTenant = vi.fn()
-const processPendingHttpMutations = vi.fn().mockResolvedValue({ synced: 0, failed: 0 })
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet: mockedEdenGet,
+  edenPost: mockedEdenPost,
+  edenPut: mockedEdenPut,
+  edenDelete: mockedEdenDelete,
   edenPostForTenant: mockedEdenPostForTenant,
-  edenPut: vi.fn(),
-  edenDelete: vi.fn(),
-}))
-
-vi.mock('./offline-http-queue', () => ({
-  processPendingHttpMutations,
 }))
 
 // Mock local-db with chainable Dexie-like API
@@ -21,6 +20,7 @@ const mockCommandQueueItems: Array<{
   envelope: Record<string, unknown>
   status: string
   createdAt: string
+  tenantSlug?: string
 }> = []
 const mockUpdate = vi.fn().mockResolvedValue(1)
 const mockPut = vi.fn().mockResolvedValue(undefined)
@@ -293,6 +293,136 @@ describe('pushPendingCommands', () => {
       'tenant-b'
     )
   })
+
+  it('replays httpMutation commands as direct HTTP calls', async () => {
+    mockCommandQueueItems.push({
+      id: 30,
+      envelope: {
+        type: 'httpMutation',
+        payload: { method: 'POST', path: '/admin/webhooks', body: { url: 'https://example.com' } },
+        actor: { userId: 'local', source: 'admin' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
+
+    const result = await pushPendingCommands()
+
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {
+      url: 'https://example.com',
+    })
+    expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
+    expect(result.synced).toBe(1)
+    expect(mockUpdate).toHaveBeenCalledWith(30, { status: 'syncing' })
+    expect(mockUpdate).toHaveBeenCalledWith(
+      30,
+      expect.objectContaining({ status: 'synced' })
+    )
+  })
+
+  it('replays httpMutation PUT and DELETE commands', async () => {
+    mockCommandQueueItems.push(
+      {
+        id: 31,
+        envelope: {
+          type: 'httpMutation',
+          payload: { method: 'PUT', path: '/admin/webhooks/w1', body: { status: 'disabled' } },
+          actor: { userId: 'local', source: 'admin' },
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:00.000Z',
+      },
+      {
+        id: 32,
+        envelope: {
+          type: 'httpMutation',
+          payload: { method: 'DELETE', path: '/admin/webhooks/w2' },
+          actor: { userId: 'local', source: 'admin' },
+          timestamp: '2026-01-15T10:00:01.000Z',
+        },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:01.000Z',
+      }
+    )
+
+    mockedEdenPut.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenDelete.mockResolvedValueOnce(undefined)
+
+    const result = await pushPendingCommands()
+
+    expect(mockedEdenPut).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' })
+    expect(mockedEdenDelete).toHaveBeenCalledWith('/admin/webhooks/w2')
+    expect(result.synced).toBe(2)
+  })
+
+  it('marks httpMutation as conflicted on 4xx error', async () => {
+    mockCommandQueueItems.push({
+      id: 33,
+      envelope: {
+        type: 'httpMutation',
+        payload: { method: 'POST', path: '/admin/webhooks', body: {} },
+        actor: { userId: 'local', source: 'admin' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      },
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    })
+
+    const clientError = new Error('Bad Request')
+    ;(clientError as unknown as { status: number }).status = 400
+    mockedEdenPost.mockRejectedValueOnce(clientError)
+
+    const result = await pushPendingCommands()
+
+    expect(result.failed).toBe(1)
+    expect(mockUpdate).toHaveBeenCalledWith(
+      33,
+      expect.objectContaining({ status: 'conflicted', error: 'Bad Request' })
+    )
+  })
+
+  it('processes httpMutation commands before regular commands', async () => {
+    mockCommandQueueItems.push(
+      {
+        id: 40,
+        envelope: {
+          type: 'httpMutation',
+          payload: { method: 'POST', path: '/admin/webhooks', body: {} },
+          actor: { userId: 'local', source: 'admin' },
+          timestamp: '2026-01-15T10:00:00.000Z',
+        },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:00.000Z',
+      },
+      {
+        id: 41,
+        envelope: { type: 'createEntry', payload: { collectionId: 'col-1' } },
+        status: 'pending',
+        createdAt: '2026-01-15T10:00:01.000Z',
+      }
+    )
+
+    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.synced).toBe(2)
+    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {})
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/sync/push',
+      {
+        commands: [{ type: 'createEntry', payload: { collectionId: 'col-1' } }],
+      },
+      null
+    )
+  })
 })
 
 describe('pullChanges', () => {
@@ -443,7 +573,6 @@ describe('sync', () => {
 
     const result = await sync()
 
-    expect(processPendingHttpMutations).toHaveBeenCalledTimes(1)
     expect(result.push).toEqual({ synced: 0, conflicted: 0, failed: 0 })
     expect(result.pull).toEqual({ changesApplied: 0, newCursor: 0 })
   })

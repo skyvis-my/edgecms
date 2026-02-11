@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPost, edenPut } from '@/lib/eden-client'
-import type { OfflineMutationDescriptor } from '@/features/sync/offline-mutation-descriptors'
-import { useOfflineMutation } from '@/features/sync/use-offline-mutation'
+import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 
 export type AssetVariant = {
   id: string
