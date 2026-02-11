@@ -1,7 +1,6 @@
 'use client'
 
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -25,7 +24,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { edenPut } from '@/lib/eden-client'
+import { useUpdateTenantUserRole, type TenantUserRole } from '@/features/tenants/api'
 import { roles, type UserRoleOption } from '../data/data'
 import type { User } from '../data/schema'
 
@@ -109,7 +108,7 @@ export function UsersActionDialog({
   roleOptions = roles,
   tenantSlug,
 }: UserActionDialogProps) {
-  const [isSaving, setIsSaving] = useState(false)
+  const updateRole = useUpdateTenantUserRole()
   const isEdit = !!currentRow
   const form = useForm<UserForm>({
     resolver: zodResolver(formSchema),
@@ -139,15 +138,16 @@ export function UsersActionDialog({
     }
 
     if (isEdit && currentRow) {
-      setIsSaving(true)
       try {
-        await edenPut(`/admin/tenants/${tenantSlug}/users/${currentRow.id}`, { role: values.role })
+        await updateRole.mutateAsync({
+          slug: tenantSlug,
+          userId: currentRow.id,
+          role: values.role as TenantUserRole,
+        })
         toast.success('User updated')
       } catch {
         toast.error('Failed to update user')
         return
-      } finally {
-        setIsSaving(false)
       }
     } else {
       toast.error('Use Invite User to add new tenant users')
@@ -304,8 +304,8 @@ export function UsersActionDialog({
           </Form>
         </div>
         <DialogFooter>
-          <Button type='submit' form='user-form' disabled={isSaving}>
-            {isSaving ? 'Saving...' : 'Save changes'}
+          <Button type='submit' form='user-form' disabled={updateRole.isPending}>
+            {updateRole.isPending ? 'Saving...' : 'Save changes'}
           </Button>
         </DialogFooter>
       </DialogContent>

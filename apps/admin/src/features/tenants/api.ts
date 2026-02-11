@@ -139,6 +139,16 @@ const removeTenantUserDescriptor: OfflineMutationDescriptor<{ slug: string; user
   path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
 }
 
+const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
+  slug: string
+  userId: string
+  role: TenantUserRole
+}> = {
+  method: 'PUT',
+  path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
+  body: ({ role }) => ({ role }),
+}
+
 /**
  * Get the current active tenant slug from localStorage
  */
@@ -362,6 +372,47 @@ export function useRemoveTenantUser() {
     },
     onMutationSuccess: (queryClient, _data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })
+    },
+  })
+}
+
+/**
+ * Hook to update a tenant user's role
+ */
+export function useUpdateTenantUserRole() {
+  return useOfflineMutation<
+    TenantUser,
+    { slug: string; userId: string; role: TenantUserRole },
+    { previousDetail: TenantDetail | null; slug: string }
+  >({
+    descriptor: updateTenantUserRoleDescriptor,
+    runOnline: ({ slug, userId, role }) =>
+      edenPut<TenantUser>(`/admin/tenants/${slug}/users/${userId}`, { role }),
+    buildOfflineResult: (_queryClient, { userId, role }) => ({
+      id: userId,
+      email: '',
+      name: '',
+      role,
+    }),
+    onMutateOptimistic: async (queryClient, { slug, userId, role }) => {
+      const previousDetail = await snapshotDetailQuery<TenantDetail>(
+        queryClient,
+        tenantKeys.detail(slug)
+      )
+      patchDetail(queryClient, tenantKeys.detail(slug), (detail: TenantDetail) => ({
+        ...detail,
+        users: detail.users.map((u) => (u.id === userId ? { ...u, role } : u)),
+      }))
+      return { previousDetail, slug }
+    },
+    onRollbackOptimistic: (queryClient, context) => {
+      if (context?.slug && context.previousDetail) {
+        restoreQuerySnapshot(queryClient, tenantKeys.detail(context.slug), context.previousDetail)
+      }
+    },
+    onMutationSuccess: (queryClient, _data, variables) => {
+      queryClient.invalidateQueries({ queryKey: tenantKeys.detail(variables.slug) })
+      queryClient.invalidateQueries({ queryKey: ['users'] })
     },
   })
 }

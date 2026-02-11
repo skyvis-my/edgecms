@@ -7,7 +7,7 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { edenDelete } from '@/lib/eden-client'
+import { useRemoveTenantUser } from '@/features/tenants/api'
 import type { User } from '../data/schema'
 
 type UserDeleteDialogProps = {
@@ -24,7 +24,7 @@ export function UsersDeleteDialog({
   tenantSlug,
 }: UserDeleteDialogProps) {
   const [value, setValue] = useState('')
-  const [isDeleting, setIsDeleting] = useState(false)
+  const removeTenantUser = useRemoveTenantUser()
 
   const handleDelete = async () => {
     if (value.trim() !== currentRow.username) return
@@ -33,15 +33,12 @@ export function UsersDeleteDialog({
       return
     }
 
-    setIsDeleting(true)
     try {
-      await edenDelete(`/admin/tenants/${tenantSlug}/users/${currentRow.id}`)
+      await removeTenantUser.mutateAsync({ slug: tenantSlug, userId: currentRow.id })
       toast.success('User removed from tenant')
     } catch {
       toast.error('Failed to remove user')
       return
-    } finally {
-      setIsDeleting(false)
     }
     onOpenChange(false)
   }
@@ -86,7 +83,7 @@ export function UsersDeleteDialog({
         </div>
       }
       confirmText='Delete'
-      isLoading={isDeleting}
+      isLoading={removeTenantUser.isPending}
       destructive
     />
   )

@@ -1,6 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { MailPlus, Send } from 'lucide-react'
-import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
@@ -25,7 +24,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { edenPost } from '@/lib/eden-client'
+import { useAddTenantUser, type TenantUserRole } from '@/features/tenants/api'
 import { roles, type UserRoleOption } from '../data/data'
 
 const formSchema = z.object({
@@ -51,7 +50,7 @@ export function UsersInviteDialog({
   roleOptions = roles,
   tenantSlug,
 }: UserInviteDialogProps) {
-  const [isSubmittingInvite, setIsSubmittingInvite] = useState(false)
+  const addUser = useAddTenantUser()
   const form = useForm<UserInviteForm>({
     resolver: zodResolver(formSchema),
     defaultValues: { email: '', role: '', desc: '' },
@@ -63,15 +62,15 @@ export function UsersInviteDialog({
       return
     }
 
-    setIsSubmittingInvite(true)
     try {
-      await edenPost(`/admin/tenants/${tenantSlug}/users`, { userId: values.email, role: values.role })
+      await addUser.mutateAsync({
+        slug: tenantSlug,
+        input: { userId: values.email, role: values.role as TenantUserRole },
+      })
       toast.success(`Invited ${values.email}`)
     } catch {
       toast.error('Failed to invite user')
       return
-    } finally {
-      setIsSubmittingInvite(false)
     }
     form.reset()
     onOpenChange(false)
@@ -156,7 +155,7 @@ export function UsersInviteDialog({
           <DialogClose asChild>
             <Button variant='outline'>Cancel</Button>
           </DialogClose>
-          <Button type='submit' form='user-invite-form' disabled={isSubmittingInvite}>
+          <Button type='submit' form='user-invite-form' disabled={addUser.isPending}>
             Invite <Send />
           </Button>
         </DialogFooter>
