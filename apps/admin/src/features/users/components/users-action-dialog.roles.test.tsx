@@ -1,5 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 import { tenantScopedRoles } from '../data/data'
 
 mock.module('@/components/select-dropdown', () => ({
@@ -12,17 +14,22 @@ mock.module('@/components/select-dropdown', () => ({
   ),
 }))
 
-if (typeof DocumentFragment === 'undefined') {
-  ;(globalThis as { DocumentFragment?: typeof DocumentFragment }).DocumentFragment =
-    (globalThis.window?.DocumentFragment as typeof DocumentFragment | undefined) ??
-    class DocumentFragment {}
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
 }
 
 const { UsersActionDialog } = await import(`./users-action-dialog?bypass=${Date.now()}`)
 
 describe('UsersActionDialog role options', () => {
   it('hides superadmin for tenant-scoped role options', () => {
-    render(<UsersActionDialog open onOpenChange={() => {}} roleOptions={tenantScopedRoles} />)
+    render(<UsersActionDialog open onOpenChange={() => {}} roleOptions={tenantScopedRoles} />, {
+      wrapper: createWrapper(),
+    })
 
     expect(screen.queryByText('Superadmin')).not.toBeInTheDocument()
     expect(screen.getByText('Admin')).toBeInTheDocument()

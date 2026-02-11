@@ -60,11 +60,11 @@ function validateUrl(url: string): { valid: true } | { valid: false; error: stri
     const host = parsed.hostname.toLowerCase()
     const normalizedHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
     const isPrivateIpv4 =
-      /^10\./.test(normalizedHost) ||
-      /^127\./.test(normalizedHost) ||
-      /^169\.254\./.test(normalizedHost) ||
+      normalizedHost.startsWith('10.') ||
+      normalizedHost.startsWith('127.') ||
+      normalizedHost.startsWith('169.254.') ||
       /^172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
-      /^192\.168\./.test(normalizedHost)
+      normalizedHost.startsWith('192.168.')
     const isIpv6LocalOrPrivate =
       normalizedHost === '::1' ||
       normalizedHost.startsWith('fc') ||

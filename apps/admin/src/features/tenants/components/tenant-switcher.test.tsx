@@ -1,33 +1,35 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock } from 'bun:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
 
-const resolveTenantSlugFromLocationMock = vi.fn(() => null)
-const recordTenantHistoryMock = vi.fn(() => [])
-const removeTenantHistoryItemMock = vi.fn(() => [])
+const resolveTenantSlugFromLocationMock = mock(() => null as string | null)
+const recordTenantHistoryMock = mock(
+  () => [] as Array<{ path: string; label: string; timestamp: string }>
+)
+const removeTenantHistoryItemMock = mock(
+  () => [] as Array<{ path: string; label: string; timestamp: string }>
+)
 let mockPathname = '/collections'
 let mockHistoryEntries: Array<{ path: string; label: string; timestamp: string }> = []
 
-vi.mock('@tanstack/react-query', () => ({
-  useQueryClient: () => ({
-    invalidateQueries: vi.fn(),
-  }),
-}))
-
-vi.mock('@tanstack/react-router', () => ({
+mock.module('@tanstack/react-router', () => ({
   useLocation: () => ({ pathname: mockPathname }),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => mock(() => {}),
 }))
 
-vi.mock('@/components/ui/dropdown-menu', () => ({
+mock.module('@/components/ui/dropdown-menu', () => ({
   DropdownMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  DropdownMenuItem: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  DropdownMenuItem: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
+    <div onClick={onClick}>{children}</div>
+  ),
   DropdownMenuLabel: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   DropdownMenuSeparator: () => <hr />,
   DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }))
 
-vi.mock('@/components/ui/sidebar', () => ({
+mock.module('@/components/ui/sidebar', () => ({
   SidebarMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   SidebarMenuButton: ({ children }: { children: React.ReactNode }) => (
     <button type='button'>{children}</button>
@@ -36,22 +38,33 @@ vi.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ isMobile: false }),
 }))
 
-vi.mock('../api', () => ({
+mock.module('../api', () => ({
   getCurrentTenantSlug: () => 'acme',
-  setCurrentTenantSlug: vi.fn(),
+  setCurrentTenantSlug: mock(() => {}),
   useTenants: () => ({
     data: [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }],
   }),
+  // Preserve exports that other test files may need
+  tenantsKeys: { all: ['tenants'], detail: (slug: string) => ['tenants', slug], current: ['tenant-current'] },
+  tenantKeys: { all: ['tenants'], detail: (slug: string) => ['tenants', slug], current: ['tenant-current'] },
+  TENANT_USER_ROLES: ['owner', 'admin', 'member'],
+  useUpdateTenantUserRole: () => ({ mutateAsync: mock(() => {}), isPending: false }),
+  useTenant: () => ({ data: null }),
+  useCreateTenant: () => ({ mutateAsync: mock(() => {}) }),
+  useUpdateTenant: () => ({ mutateAsync: mock(() => {}) }),
+  useDeleteTenant: () => ({ mutateAsync: mock(() => {}) }),
+  useInviteTenantUser: () => ({ mutateAsync: mock(() => {}) }),
+  useRemoveTenantUser: () => ({ mutateAsync: mock(() => {}) }),
 }))
 
-vi.mock('@/lib/tenant-route', () => ({
+mock.module('@/lib/tenant-route', () => ({
   buildTenantAdminUrl: (slug: string) => `/tenants/${slug}/collections`,
   buildTenantRedirectUrl: (path: string, slug: string) => `/tenants/${slug}${path}`,
   isTenantManagementPath: () => false,
   resolveTenantSlugFromLocation: resolveTenantSlugFromLocationMock,
 }))
 
-vi.mock('./tenant-history', () => ({
+mock.module('./tenant-history', () => ({
   getTenantHistoryStorageKey: () => 'edgecms:tenant-history:acme',
   readTenantHistory: () => mockHistoryEntries,
   recordTenantHistory: (...args: unknown[]) => recordTenantHistoryMock(...args),
@@ -63,6 +76,15 @@ vi.mock('./tenant-history', () => ({
 }))
 
 const { TenantSwitcher } = await import('./tenant-switcher')
+
+function createWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  })
+  return function Wrapper({ children }: { children: ReactNode }) {
+    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+  }
+}
 
 describe('TenantSwitcher copy', () => {
   beforeEach(() => {
@@ -77,7 +99,7 @@ describe('TenantSwitcher copy', () => {
   it('uses global wording when URL has no tenant slug', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue(null)
 
-    render(<TenantSwitcher />)
+    render(<TenantSwitcher />, { wrapper: createWrapper() })
 
     expect(screen.getByText('Global')).toBeInTheDocument()
     expect(screen.getByText('Tenants')).toBeInTheDocument()
@@ -88,7 +110,7 @@ describe('TenantSwitcher copy', () => {
   it('uses tenant wording when URL includes tenant slug', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue('acme')
 
-    render(<TenantSwitcher />)
+    render(<TenantSwitcher />, { wrapper: createWrapper() })
 
     expect(screen.getAllByText('Tenant').length).toBeGreaterThan(0)
     expect(screen.getByText('Tenants')).toBeInTheDocument()
@@ -96,7 +118,7 @@ describe('TenantSwitcher copy', () => {
 
   it('does not record current URL on first render, only when navigating away', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue('acme')
-    const { rerender } = render(<TenantSwitcher />)
+    const { rerender } = render(<TenantSwitcher />, { wrapper: createWrapper() })
 
     expect(recordTenantHistoryMock).not.toHaveBeenCalled()
 
@@ -113,7 +135,7 @@ describe('TenantSwitcher copy', () => {
     mockHistoryEntries = [
       { path: '/tenants/acme/collections', label: 'Collections', timestamp: 'now' },
     ]
-    render(<TenantSwitcher />)
+    render(<TenantSwitcher />, { wrapper: createWrapper() })
 
     expect(screen.getByTestId('current-history-dot')).toBeInTheDocument()
     expect(screen.queryByText('Current URL')).not.toBeInTheDocument()
@@ -127,7 +149,7 @@ describe('TenantSwitcher copy', () => {
     ]
     removeTenantHistoryItemMock.mockReturnValueOnce([])
 
-    render(<TenantSwitcher />)
+    render(<TenantSwitcher />, { wrapper: createWrapper() })
     fireEvent.click(screen.getByRole('button', { name: 'Clear history item Collections' }))
 
     expect(removeTenantHistoryItemMock).toHaveBeenCalled()

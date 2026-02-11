@@ -215,7 +215,7 @@ describe('tenantsController (repo-backed)', () => {
 
     const patch = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users/u2', {
-        method: 'PATCH',
+        method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ role: 'admin' }),
       })
@@ -252,7 +252,7 @@ describe('tenantsController (repo-backed)', () => {
 
     const patch = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users/u2', {
-        method: 'PATCH',
+        method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ role: 'admin' }),
       })
@@ -276,7 +276,7 @@ describe('tenantsController (repo-backed)', () => {
 
     const patch = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users/u2', {
-        method: 'PATCH',
+        method: 'PUT',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ role: 'superadmin' }),
       })

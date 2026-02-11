@@ -275,9 +275,9 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * PATCH /:slug/users/:userId — Update a user's role in a tenant.
+   * PUT /:slug/users/:userId — Update a user's role in a tenant.
    */
-  .patch(
+  .put(
     '/:slug/users/:userId',
     async ({ params, body, set }) => {
       const db = createDb((env as unknown as Env).DB)

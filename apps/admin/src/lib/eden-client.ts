@@ -117,12 +117,15 @@ async function request<T>(
   }
 
   const tenantPath = prefixTenantPath(path, options?.tenantSlug ?? getCachedTenantSlug())
-  const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, {
+  const fetchOptions: RequestInit = {
     method,
     credentials: 'include',
     headers: Object.keys(headers).length > 0 ? headers : undefined,
-    body: !SAFE_METHODS.has(method) && body !== undefined ? JSON.stringify(body) : undefined,
-  })
+  }
+  if (!SAFE_METHODS.has(method) && body !== undefined) {
+    fetchOptions.body = JSON.stringify(body)
+  }
+  const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, fetchOptions)
 
   let payload: unknown = null
   if (response.status !== 204 && response.status !== 205) {
