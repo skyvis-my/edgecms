@@ -20,7 +20,7 @@ export { db } from './local-db'
 // Pages
 export { Conflicts } from './pages/conflicts'
 // Command queue utilities
-export { queueCommand, queueCommands } from './queue-command'
+export { queueCommand } from './queue-command'
 export type { PullSummary, PushSummary, SyncSummary } from './sync-engine'
 // Core sync engine
 export { pullChanges, pushPendingCommands, sync } from './sync-engine'
