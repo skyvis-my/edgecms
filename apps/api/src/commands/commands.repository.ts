@@ -57,7 +57,7 @@ export const commandsRepository = {
 
   async insertChangeLogEntries(params: {
     db: Database
-    commandId: string
+    commandId: string | null
     entries: AuditEntry[]
     tenantScope: string | null
     timestamp: string

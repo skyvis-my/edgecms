@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
-const { collectionsService } = await import(
-  `../../collections/collections.service?bypass=${Date.now()}`
-)
-
-// Mock the repository module
+// Mock the repository modules before importing the service
 mock.module('../../collections/collections.repository', () => ({
   collectionsRepository: {
     findAll: mock(),
@@ -17,9 +13,20 @@ mock.module('../../collections/collections.repository', () => ({
   },
 }))
 
+mock.module('../../commands/commands.repository', () => ({
+  commandsRepository: {
+    insertChangeLogEntries: mock(),
+  },
+}))
+
+const { collectionsService } = await import(
+  `../../collections/collections.service?bypass=${Date.now()}`
+)
+
 import type { Database } from '@/database/db'
 // Import after mocking
 import { collectionsRepository } from '../../collections/collections.repository'
+import { commandsRepository } from '../../commands/commands.repository'
 
 const mockRepo = collectionsRepository as unknown as {
   findAll: ReturnType<typeof mock>
@@ -31,6 +38,10 @@ const mockRepo = collectionsRepository as unknown as {
   deleteById: ReturnType<typeof mock>
 }
 
+const mockCommandsRepo = commandsRepository as unknown as {
+  insertChangeLogEntries: ReturnType<typeof mock>
+}
+
 describe('collectionsService', () => {
   const db = {} as Database
 
@@ -39,6 +50,12 @@ describe('collectionsService', () => {
     Object.values(mockRepo).forEach((m) => {
       m.mockClear()
     })
+    Object.values(mockCommandsRepo).forEach((m) => {
+      m.mockClear()
+    })
+
+    // Default: changelog writes succeed
+    mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
 
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
@@ -317,6 +334,162 @@ describe('collectionsService', () => {
       if (!result.success) {
         expect(result.error.code).toBe('NOT_FOUND')
       }
+    })
+  })
+
+  // ==========================================================================
+  // Changelog entry tests
+  // ==========================================================================
+
+  describe('changelog entries', () => {
+    it('writes a changelog entry when a collection is created', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
+      mockRepo.create.mockResolvedValue(created)
+
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          db,
+          commandId: null,
+          entries: [
+            expect.objectContaining({
+              entityType: 'collection',
+              entityId: 'mock-uuid',
+              action: 'create',
+            }),
+          ],
+          tenantScope: null,
+        })
+      )
+    })
+
+    it('writes a changelog entry with tenantScope when creating a tenant-scoped collection', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
+      mockRepo.create.mockResolvedValue(created)
+
+      const result = await collectionsService.create(
+        db,
+        {
+          name: 'Blog Posts',
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        },
+        'tenant-123'
+      )
+
+      expect(result.success).toBe(true)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantScope: 'tenant-123',
+        })
+      )
+    })
+
+    it('writes a changelog entry when a collection is updated', async () => {
+      const existing = makeRow({ id: 'c1' })
+      mockRepo.findById.mockResolvedValue(existing)
+      const updated = makeRow({ id: 'c1', name: 'Updated Blog' })
+      mockRepo.update.mockResolvedValue(updated)
+
+      const result = await collectionsService.update(db, 'c1', { name: 'Updated Blog' })
+
+      expect(result.success).toBe(true)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          db,
+          commandId: null,
+          entries: [
+            expect.objectContaining({
+              entityType: 'collection',
+              entityId: 'c1',
+              action: 'update',
+            }),
+          ],
+          tenantScope: null,
+        })
+      )
+    })
+
+    it('writes a changelog entry when a collection is deleted', async () => {
+      mockRepo.deleteById.mockResolvedValue(true)
+
+      const result = await collectionsService.deleteById(db, 'c1')
+
+      expect(result.success).toBe(true)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
+      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          db,
+          commandId: null,
+          entries: [
+            expect.objectContaining({
+              entityType: 'collection',
+              entityId: 'c1',
+              action: 'delete',
+            }),
+          ],
+          tenantScope: null,
+        })
+      )
+    })
+
+    it('does not write a changelog entry when create fails validation', async () => {
+      const result = await collectionsService.create(db, {
+        name: '!!!',
+        fields: [],
+      })
+
+      expect(result.success).toBe(false)
+      expect(mockCommandsRepo.insertChangeLogEntries).not.toHaveBeenCalled()
+    })
+
+    it('does not write a changelog entry when update finds no collection', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await collectionsService.update(db, 'nonexistent', { name: 'X' })
+
+      expect(result.success).toBe(false)
+      expect(mockCommandsRepo.insertChangeLogEntries).not.toHaveBeenCalled()
+    })
+
+    it('does not write a changelog entry when delete finds no collection', async () => {
+      mockRepo.deleteById.mockResolvedValue(false)
+
+      const result = await collectionsService.deleteById(db, 'nonexistent')
+
+      expect(result.success).toBe(false)
+      expect(mockCommandsRepo.insertChangeLogEntries).not.toHaveBeenCalled()
+    })
+
+    it('does not fail the mutation when changelog write throws', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
+      mockRepo.create.mockResolvedValue(created)
+      mockCommandsRepo.insertChangeLogEntries.mockRejectedValue(new Error('DB write failed'))
+
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+      })
+
+      // Mutation should still succeed even though changelog failed
+      expect(result.success).toBe(true)
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('changelog write failed'),
+        expect.any(String)
+      )
+
+      consoleSpy.mockRestore()
     })
   })
 })

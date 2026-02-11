@@ -1,7 +1,44 @@
+import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
+
+/**
+ * Write a changelog entry for a collection mutation.
+ *
+ * Non-blocking: errors are logged but do not fail the mutation.
+ * `commandId` is null because collection CRUD bypasses the command engine.
+ */
+async function writeCollectionChangeLog(
+  db: Database,
+  entityId: string,
+  changeType: 'create' | 'update' | 'delete',
+  tenantScope: string | null,
+  payload: Record<string, unknown> | null
+): Promise<void> {
+  try {
+    await commandsRepository.insertChangeLogEntries({
+      db,
+      commandId: null,
+      entries: [
+        {
+          entityType: 'collection',
+          entityId,
+          action: changeType,
+          changes: payload ?? undefined,
+        },
+      ],
+      tenantScope,
+      timestamp: new Date().toISOString(),
+    })
+  } catch (err) {
+    console.error(
+      'Collection changelog write failed (non-blocking):',
+      err instanceof Error ? err.message : err
+    )
+  }
+}
 
 /** Input for creating a collection. */
 export interface CreateCollectionInput {
@@ -145,6 +182,12 @@ export const collectionsService = {
       updatedAt: now,
     })
 
+    await writeCollectionChangeLog(db, id, 'create', tenantId ?? null, {
+      name: input.name,
+      slug,
+      fields: input.fields,
+    })
+
     return { success: true, data: row }
   },
 
@@ -223,6 +266,10 @@ export const collectionsService = {
       }
     }
 
+    await writeCollectionChangeLog(db, id, 'update', tenantId ?? null, {
+      ...input,
+    })
+
     return { success: true, data: updated }
   },
 
@@ -241,6 +288,9 @@ export const collectionsService = {
         error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
       }
     }
+
+    await writeCollectionChangeLog(db, id, 'delete', tenantId ?? null, null)
+
     return { success: true, data: { id } }
   },
 }
