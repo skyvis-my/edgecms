@@ -12,6 +12,7 @@ vi.mock('./local-db', () => ({
     },
     collections: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
     entries: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
+    schemaSnapshots: { count: vi.fn().mockResolvedValue(0) },
     relations: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
     syncState: { get: vi.fn(), put: vi.fn() },
     transaction: vi.fn(),
@@ -28,6 +29,7 @@ describe('SyncStore', () => {
       lastSyncAt: null,
       conflictCount: 0,
       pendingCount: 0,
+      schemaSnapshotCount: 0,
       error: null,
     })
   })
@@ -117,6 +119,7 @@ describe('SyncStore', () => {
 
       const pendingCountMock = vi.fn().mockResolvedValue(3)
       const conflictCountMock = vi.fn().mockResolvedValue(2)
+      db.schemaSnapshots.count.mockResolvedValue(1)
 
       db.commandQueue.where.mockImplementation((field: string) => {
         return {
@@ -136,6 +139,7 @@ describe('SyncStore', () => {
 
       expect(useSyncStore.getState().pendingCount).toBe(3)
       expect(useSyncStore.getState().conflictCount).toBe(2)
+      expect(useSyncStore.getState().schemaSnapshotCount).toBe(1)
     })
 
     it('handles errors gracefully without throwing', async () => {

@@ -4,7 +4,8 @@
   "version": "1.0.0",
   "description": "EdgeCMS monorepo - Admin dashboard and API",
   "workspaces": [
-    "apps/*"
+    "apps/*",
+    "packages/*"
   ],
   "scripts": {
     "dev": "bun run --filter '*' dev",
@@ -22,13 +23,16 @@
     "test:watch": "bun test --watch",
     "test:api": "bun run --filter edgecms-api test",
     "test:admin": "bun run --filter edgecms-admin test",
+    "test:schemas": "bun test packages/schemas/src/__tests__/commands.test.ts",
     "test:e2e:admin": "bun run --filter edgecms-admin test:e2e",
+    "test:prd-smoke": "bun run --filter edgecms-admin test:e2e:prd-smoke",
     "db:studio:local": "bun run --filter edgecms-api db:studio:local",
     "check:merge-markers": "bash scripts/check-merge-markers.sh",
     "check:types": "bun run --filter edgecms-api typecheck && bun run --filter edgecms-admin typecheck",
-    "check:tests": "bun run test:api && bun run test:admin",
+    "check:tests": "bun run test:api && bun run test:admin && bun run test:schemas",
     "check:lint": "bun run lint",
     "check:all": "bun run check:merge-markers && bun run check:types && bun run check:tests && bun run check:lint",
+    "check:all:full": "bun run check:all && bun run test:prd-smoke",
     "clean": "bun run --filter '*' clean && rm -rf node_modules"
   },
   "devDependencies": {

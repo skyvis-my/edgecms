@@ -1,6 +1,7 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAI } from '@ai-sdk/openai'
 import type { LanguageModel } from 'ai'
+import { incrementMetric } from '@/observability/metrics'
 
 /**
  * Cloudflare AI Gateway Service
@@ -236,6 +237,8 @@ export function logAIRequest(metadata: AIRequestMetadata): void {
       ...metadata,
     })
   )
+  incrementMetric('ai_gateway_requests_total')
+  incrementMetric('ai_gateway_requests_total_by_model', { model: metadata.modelName })
 }
 
 /**

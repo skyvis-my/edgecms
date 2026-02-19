@@ -66,6 +66,25 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   )
 
   /**
+   * GET /signing — Return webhook signature header documentation.
+   */
+  .get(
+    '/signing',
+    async () => {
+      return {
+        success: true as const,
+        data: {
+          algorithm: 'HMAC-SHA256',
+          headers: ['x-edgecms-signature', 'x-webhook-signature'],
+          format: 'sha256=<hex digest>',
+          bodyEncoding: 'application/json',
+        },
+      }
+    },
+    { auth: true }
+  )
+
+  /**
    * GET /:id — Get a webhook by ID.
    */
   .get(

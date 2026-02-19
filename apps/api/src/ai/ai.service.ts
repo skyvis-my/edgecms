@@ -3,7 +3,10 @@ import { type CommandContext, executeCommand } from '@/commands/engine'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
-import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import type { PluginHookContext } from '@/plugins/plugin-hooks'
+import { getLoadedPluginAiTools } from '@/plugins/plugin-loader'
+import { pluginRegistry } from '@/plugins/plugin-registry'
+import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { arktypeToZod } from './adapters/arktype-to-zod'
 import { aiRepository } from './ai.repository'
 import { buildSystemPrompt } from './prompts/system'
@@ -11,6 +14,12 @@ import { AI_TOOLS } from './prompts/tools'
 import { hashPrompt, logAIRequest } from './gateway/ai-gateway.service'
 import { getModel } from './providers/registry'
 import { inferTierForPrompt } from './router/model-router'
+import {
+  runWorkflow,
+  type WorkflowResult,
+  type WorkflowStep,
+} from './workflows/workflow-engine'
+import type { WorkflowId } from './workflows/workflow-registry'
 
 /**
  * AI Service for Command Generation
@@ -37,6 +46,12 @@ export interface GenerateCommandsOptions {
     requestIntent?: string
     routeClass?: string
   }
+  hookContext?: {
+    requestId?: string
+    pathname?: string
+    method?: string
+    dryRun?: boolean
+  }
   env: Env
   db: Database
 }
@@ -53,6 +68,102 @@ export interface ExecuteGeneratedCommandsResult {
   status: 'dry_run' | 'success' | 'failed'
 }
 
+export interface RunWorkflowOptions {
+  workflow: WorkflowId
+  prompt: string
+  context?: {
+    collectionSlug?: string
+    entryId?: string
+  }
+  metadata?: {
+    tenantId?: string
+    tenantSlug?: string
+    requestIntent?: string
+    routeClass?: string
+  }
+  hookContext?: {
+    requestId?: string
+    pathname?: string
+    method?: string
+    dryRun?: boolean
+  }
+  env: Env
+  db: Database
+}
+
+export interface RunWorkflowResult {
+  workflow: WorkflowId
+  explanation: string
+  commands: CommandEnvelope[]
+  steps: WorkflowStep[]
+}
+
+function resolveAiPluginContext(options: {
+  prompt: string
+  metadata?: GenerateCommandsOptions['metadata']
+  hookContext?: GenerateCommandsOptions['hookContext']
+  commandCount?: number
+}): PluginHookContext {
+  return {
+    requestId: options.hookContext?.requestId ?? crypto.randomUUID(),
+    pathname: options.hookContext?.pathname ?? '/api/admin/ai/command',
+    method: options.hookContext?.method ?? 'POST',
+    tenantScope: options.metadata?.tenantId,
+    prompt: options.prompt,
+    dryRun: options.hookContext?.dryRun ?? false,
+    commandCount: options.commandCount,
+  }
+}
+
+async function runBeforeAiHookSafely(context: PluginHookContext): Promise<void> {
+  try {
+    await pluginRegistry.execute('beforeAiCommand', context)
+  } catch (err) {
+    console.error(
+      "Plugin hook 'beforeAiCommand' failed (non-blocking):",
+      err instanceof Error ? err.message : err
+    )
+  }
+}
+
+type RuntimeAiToolDefinition = {
+  name: string
+  description: string
+  parameters: Parameters<typeof arktypeToZod>[0]
+  toCommands: (args: Record<string, unknown>) => Array<{
+    type: CommandEnvelope['type']
+    payload: Record<string, unknown>
+  }>
+}
+
+function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
+  const coreTools: RuntimeAiToolDefinition[] = Object.entries(AI_TOOLS).map(([commandType, toolDef]) => ({
+    name: commandType,
+    description: toolDef.description,
+    parameters: toolDef.parameters,
+    toCommands: (args) => [
+      {
+        type: commandType as CommandEnvelope['type'],
+        payload: args,
+      },
+    ],
+  }))
+
+  const pluginTools: RuntimeAiToolDefinition[] = getLoadedPluginAiTools().map((toolDef) => ({
+    name: toolDef.name,
+    description: toolDef.description,
+    parameters: toolDef.parameters,
+    toCommands: toolDef.toCommands,
+  }))
+
+  const toolsByName = new Map<string, RuntimeAiToolDefinition>()
+  for (const toolDef of [...coreTools, ...pluginTools]) {
+    if (toolsByName.has(toolDef.name)) continue
+    toolsByName.set(toolDef.name, toolDef)
+  }
+  return [...toolsByName.values()]
+}
+
 /**
  * Generate structured commands from natural language input.
  *
@@ -66,7 +177,8 @@ export interface ExecuteGeneratedCommandsResult {
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
-  const { prompt, context, metadata, env, db } = options
+  const { prompt, context, metadata, hookContext, env, db } = options
+  await runBeforeAiHookSafely(resolveAiPluginContext({ prompt, metadata, hookContext }))
 
   // Step 1: Build context pack
   const contextPack = await aiRepository.buildContextPack(db, {
@@ -83,10 +195,14 @@ export async function generateCommands(
   })
 
   // Step 3: Convert ArkType tool schemas to Zod
+  const runtimeToolDefinitions = buildRuntimeAiTools()
+  const runtimeToolDefinitionByName = new Map(
+    runtimeToolDefinitions.map((toolDef) => [toolDef.name, toolDef] as const)
+  )
   const tools: Record<string, ReturnType<typeof tool<unknown, never>>> = {}
-  for (const [commandType, toolDef] of Object.entries(AI_TOOLS)) {
+  for (const toolDef of runtimeToolDefinitions) {
     const zodSchema = arktypeToZod(toolDef.parameters)
-    tools[commandType] = tool({
+    tools[toolDef.name] = tool({
       description: toolDef.description,
       inputSchema: zodSchema,
     })
@@ -127,14 +243,14 @@ export async function generateCommands(
       if (step.toolCalls) {
         for (const toolCall of step.toolCalls) {
           // Validate that the tool call corresponds to a known command type
-          if (!AI_TOOLS[toolCall.toolName as keyof typeof AI_TOOLS]) {
+          const toolDefinition = runtimeToolDefinitionByName.get(toolCall.toolName)
+          if (!toolDefinition) {
             throw new Error(`Unknown tool call: ${toolCall.toolName}`)
           }
 
           // Validate the tool arguments against the ArkType schema
-          const toolDef = AI_TOOLS[toolCall.toolName as keyof typeof AI_TOOLS]
           // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
-          const validationResult = toolDef.parameters((toolCall as any).args)
+          const validationResult = toolDefinition.parameters((toolCall as any).args)
 
           // oxlint-disable-next-line lint/suspicious/noExplicitAny: ArkType validation result is dynamic
           if (validationResult instanceof Error || (validationResult as any).problems) {
@@ -148,19 +264,21 @@ export async function generateCommands(
             )
           }
 
-          // Construct command envelope
-          const envelope: CommandEnvelope = {
-            type: toolCall.toolName as CommandEnvelope['type'],
-            // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
-            payload: (toolCall as any).args as Record<string, unknown>,
-            actor: {
-              userId: '', // Will be set by the controller from authenticated user
-              source: 'ai',
-            },
-            timestamp: now,
-          }
+          // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
+          const mappedCommands = toolDefinition.toCommands((toolCall as any).args as Record<string, unknown>)
+          for (const mappedCommand of mappedCommands) {
+            const envelope: CommandEnvelope = {
+              type: mappedCommand.type,
+              payload: mappedCommand.payload,
+              actor: {
+                userId: '', // Will be set by the controller from authenticated user
+                source: 'ai',
+              },
+              timestamp: now,
+            }
 
-          commands.push(envelope)
+            commands.push(envelope)
+          }
         }
       }
     }
@@ -187,12 +305,17 @@ export async function executeGeneratedCommands(options: {
   db: Database
   kv: KVNamespace
   metadata?: GenerateCommandsOptions['metadata']
+  hookContext?: GenerateCommandsOptions['hookContext']
 }): Promise<ExecuteGeneratedCommandsResult> {
-  const { prompt, context, dryRun, userId, env, db, kv, metadata } = options
+  const { prompt, context, dryRun, userId, env, db, kv, metadata, hookContext } = options
   const { commands, explanation } = await generateCommands({
     prompt,
     context,
     metadata,
+    hookContext: {
+      ...hookContext,
+      dryRun,
+    },
     env,
     db,
   })
@@ -214,6 +337,12 @@ export async function executeGeneratedCommands(options: {
     db,
     actor: { userId, source: 'ai' },
     kv,
+    tenantScope: metadata?.tenantId,
+    requestMeta: {
+      requestId: hookContext?.requestId,
+      pathname: hookContext?.pathname,
+      method: hookContext?.method,
+    },
   }
 
   const results: CommandResult[] = []
@@ -228,4 +357,28 @@ export async function executeGeneratedCommands(options: {
 
   incrementMetric('ai_command_runs_total', { status: 'success' })
   return { commands: enrichedCommands, explanation, results, status: 'success' }
+}
+
+export async function runAiWorkflow(options: RunWorkflowOptions): Promise<RunWorkflowResult> {
+  const workflowResult: WorkflowResult = await runWorkflow(
+    options.workflow,
+    {
+      prompt: options.prompt,
+      context: options.context,
+    },
+    {
+      env: options.env,
+      db: options.db,
+      metadata: options.metadata,
+    },
+    {
+      generateCommands: (generateOptions) =>
+        generateCommands({
+          ...generateOptions,
+          hookContext: options.hookContext,
+        }),
+    }
+  )
+
+  return workflowResult
 }

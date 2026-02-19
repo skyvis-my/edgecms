@@ -1,11 +1,48 @@
 const counters = new Map<string, number>()
-let metricSink: ((name: string, labels: Record<string, string>, value: number) => void) | undefined
+type MetricSink = (name: string, labels: Record<string, string>, value: number) => void
 
-function normalizeKey(name: string, labels: Record<string, string>): string {
-  const labelKey = Object.entries(labels)
+function normalizeLabelKey(labels: Record<string, string>): string {
+  const serialized = Object.entries(labels)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k}=${v}`)
     .join(',')
+  return serialized || 'none'
+}
+
+export function createConsoleMetricSink(): MetricSink {
+  return (name: string, labels: Record<string, string>, value: number) => {
+    console.log(
+      JSON.stringify({
+        type: 'metric',
+        name,
+        labels,
+        value,
+        timestamp: new Date().toISOString(),
+      })
+    )
+  }
+}
+
+export function createKvMetricSink(kv: KVNamespace, prefix = 'metrics'): MetricSink {
+  return (name: string, labels: Record<string, string>, value: number) => {
+    const key = `${prefix}:${name}:${normalizeLabelKey(labels)}`
+    const payload = JSON.stringify({ name, labels, value })
+    void kv.put(key, payload)
+  }
+}
+
+export function createCompositeMetricSink(...sinks: Array<MetricSink | undefined>): MetricSink {
+  return (name: string, labels: Record<string, string>, value: number) => {
+    for (const sink of sinks) {
+      sink?.(name, labels, value)
+    }
+  }
+}
+
+let metricSink: MetricSink | undefined
+
+function normalizeKey(name: string, labels: Record<string, string>): string {
+  const labelKey = normalizeLabelKey(labels)
   return `${name}|${labelKey}`
 }
 
@@ -25,7 +62,7 @@ export function getMetric(name: string, labels: Record<string, string> = {}): nu
 }
 
 export function setMetricSink(
-  sink: ((name: string, labels: Record<string, string>, value: number) => void) | undefined
+  sink: MetricSink | undefined
 ) {
   metricSink = sink
 }
@@ -33,4 +70,22 @@ export function setMetricSink(
 export function resetMetrics() {
   counters.clear()
   metricSink = undefined
+}
+
+export const metrics = {
+  get cache_hits_total() {
+    return getMetric('cache_hits_total', { layer: 'kv' })
+  },
+  get cache_misses_total() {
+    return getMetric('cache_misses_total', { layer: 'kv' })
+  },
+  get cache_hits_total_memory() {
+    return getMetric('cache_hits_total', { layer: 'memory' })
+  },
+  get cache_misses_total_memory() {
+    return getMetric('cache_misses_total', { layer: 'memory' })
+  },
+  get ai_gateway_requests_total() {
+    return getMetric('ai_gateway_requests_total')
+  },
 }

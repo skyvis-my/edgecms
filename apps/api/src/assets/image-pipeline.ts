@@ -23,6 +23,30 @@ export interface ImagePipeline {
   planVariants(input: ImagePipelineInput): PlannedVariant[]
 }
 
+const PRD_VARIANTS: Array<{ variant: VariantName; max: number }> = [
+  { variant: 'thumbnail', max: 150 },
+  { variant: 'small', max: 480 },
+  { variant: 'medium', max: 1024 },
+  { variant: 'large', max: 2048 },
+]
+
+function scaleDimensions(
+  width: number | undefined,
+  height: number | undefined,
+  max: number
+): { width?: number; height?: number } {
+  if (!width || !height) return {}
+  const longestEdge = Math.max(width, height)
+  if (longestEdge <= max) {
+    return { width, height }
+  }
+  const scale = max / longestEdge
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  }
+}
+
 export const imagePipeline: ImagePipeline = {
   planVariants(input) {
     const isImage = input.mimeType.startsWith('image/')
@@ -48,21 +72,23 @@ export const imagePipeline: ImagePipeline = {
         width: input.width,
         height: input.height,
       },
-      {
-        variant: 'md',
-        format: 'avif',
-        key: buildVariantKey(input.tenantId, input.assetId, 'md', 'avif'),
-        width: input.width,
-        height: input.height,
-      },
-      {
-        variant: 'md',
-        format: 'webp',
-        key: buildVariantKey(input.tenantId, input.assetId, 'md', 'webp'),
-        width: input.width,
-        height: input.height,
-      },
     ]
+
+    for (const variant of PRD_VARIANTS) {
+      const dimensions = scaleDimensions(input.width, input.height, variant.max)
+      variants.push({
+        variant: variant.variant,
+        format: 'avif',
+        key: buildVariantKey(input.tenantId, input.assetId, variant.variant, 'avif'),
+        ...dimensions,
+      })
+      variants.push({
+        variant: variant.variant,
+        format: 'webp',
+        key: buildVariantKey(input.tenantId, input.assetId, variant.variant, 'webp'),
+        ...dimensions,
+      })
+    }
 
     return variants
   },

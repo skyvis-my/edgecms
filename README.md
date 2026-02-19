@@ -58,7 +58,21 @@ bun run lint
 ## Tech Stack
 
 - **Admin**: React 19, Vite, Tailwind CSS, shadcn/ui, TanStack Router
-- **API**: Elysia, Drizzle ORM, PostgreSQL
+- **API**: Elysia, Drizzle ORM, Cloudflare D1/KV/R2, Durable Objects, Queues
+
+## API Environment
+
+Configure these for Phase 1 features (set via `wrangler secret put` / deploy env vars):
+
+- `BETTER_AUTH_SECRET`
+- `ENTRA_CLIENT_ID`
+- `ENTRA_CLIENT_SECRET`
+- `ENTRA_TENANT_ID`
+- `QWEN_API_KEY`
+- `GEMINI_API_KEY`
+- `AI_GATEWAY_URL`
+- `AI_GATEWAY_ROUTE_ID` (optional)
+- `AI_GATEWAY_GUARDRAILS_PROFILE_ID` (optional)
 
 ## Package Manager
 

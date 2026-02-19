@@ -2,7 +2,9 @@ import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidat
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
-import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import type { PluginHookContext } from '@/plugins/plugin-hooks'
+import { pluginRegistry } from '@/plugins/plugin-registry'
+import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import { commandsRepository } from './commands.repository'
@@ -39,6 +41,11 @@ export type CommandContext = {
   kv?: KVNamespace
   env?: Env
   syncChannel?: string
+  requestMeta?: {
+    requestId?: string
+    pathname?: string
+    method?: string
+  }
 }
 
 /**
@@ -96,6 +103,40 @@ const handlers: Record<string, CommandHandler> = {
   schedulePublish: handleSchedulePublish,
   scheduleUnpublish: handleScheduleUnpublish,
   cancelSchedule: handleCancelSchedule,
+}
+
+const DEFAULT_PLUGIN_PATHNAME = '/internal/commands'
+const DEFAULT_PLUGIN_METHOD = 'INTERNAL'
+
+function buildPluginHookContext(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  result?: CommandResult
+): PluginHookContext {
+  return {
+    requestId: ctx.requestMeta?.requestId ?? crypto.randomUUID(),
+    pathname: ctx.requestMeta?.pathname ?? DEFAULT_PLUGIN_PATHNAME,
+    method: ctx.requestMeta?.method ?? DEFAULT_PLUGIN_METHOD,
+    tenantScope: ctx.tenantScope,
+    commandType: envelope.type,
+    commandStatus: result?.status,
+    commandId: result?.commandId,
+    actorSource: envelope.actor.source,
+  }
+}
+
+async function runPluginHookSafely(
+  hook: Parameters<typeof pluginRegistry.execute>[0],
+  context: PluginHookContext
+) {
+  try {
+    await pluginRegistry.execute(hook, context)
+  } catch (err) {
+    console.error(
+      `Plugin hook '${hook}' failed (non-blocking):`,
+      err instanceof Error ? err.message : err
+    )
+  }
 }
 
 /**
@@ -204,6 +245,18 @@ async function executeSingleCommand(
 ): Promise<CommandResult> {
   const commandId = crypto.randomUUID()
   const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  const pluginHookContext = buildPluginHookContext(ctx, envelope)
+  await runPluginHookSafely('beforeCommand', pluginHookContext)
+
+  const finalize = async (result: CommandResult): Promise<CommandResult> => {
+    await runPluginHookSafely('afterCommand', {
+      ...pluginHookContext,
+      commandStatus: result.status,
+      commandId: result.commandId,
+    })
+    return result
+  }
+
   const handler = handlers[envelope.type]
 
   if (!handler) {
@@ -223,7 +276,7 @@ async function executeSingleCommand(
     })
     incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
-    return errorResult
+    return finalize(errorResult)
   }
 
   // Dry-run pathway: compute diff without executing mutations
@@ -237,23 +290,23 @@ async function executeSingleCommand(
       })
       incrementMetric('command_runs_total', { type: envelope.type, status: 'dry_run' })
 
-      return {
+      return finalize({
         commandId,
         type: envelope.type,
         status: 'dry_run',
         diff: diff as unknown as Record<string, unknown>[],
         executedAt: new Date().toISOString(),
-      }
+      })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
       incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-      return {
+      return finalize({
         commandId,
         type: envelope.type,
         status: 'failed',
         error: { code: 'DRY_RUN_ERROR', message },
         executedAt: new Date().toISOString(),
-      }
+      })
     }
   }
 
@@ -349,13 +402,13 @@ async function executeSingleCommand(
       }
 
       incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
-      return {
+      return finalize({
         commandId,
         type: envelope.type,
         status: 'success',
         data: handlerResult.data,
         executedAt: new Date().toISOString(),
-      }
+      })
     }
 
     // Handler returned failure
@@ -364,13 +417,13 @@ async function executeSingleCommand(
     })
     incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
-    return {
+    return finalize({
       commandId,
       type: envelope.type,
       status: 'failed',
       error: handlerResult.error,
       executedAt: new Date().toISOString(),
-    }
+    })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unknown error'
     const errorResult: CommandResult = {
@@ -390,7 +443,7 @@ async function executeSingleCommand(
     }
     incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
-    return errorResult
+    return finalize(errorResult)
   }
 }
 
@@ -410,18 +463,57 @@ async function handleTransaction(
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
   const transactionId = crypto.randomUUID()
+  const pluginHookContext = buildPluginHookContext(ctx, envelope)
+  await runPluginHookSafely('beforeCommand', pluginHookContext)
+
+  const finalize = async (result: CommandResult): Promise<CommandResult> => {
+    await runPluginHookSafely('afterCommand', {
+      ...pluginHookContext,
+      commandStatus: result.status,
+      commandId: result.commandId,
+    })
+    return result
+  }
+
   const payload = envelope.payload as { commands?: CommandEnvelope[] }
 
-  if (!payload.commands || !Array.isArray(payload.commands)) {
-    return {
+  if (!payload.commands || !Array.isArray(payload.commands) || payload.commands.length === 0) {
+    return finalize({
       commandId: transactionId,
       type: 'transaction',
       status: 'failed',
       error: {
         code: 'VALIDATION_ERROR',
-        message: 'Transaction payload must contain a "commands" array',
+        message: 'Transaction payload must contain a non-empty "commands" array',
       },
       executedAt: new Date().toISOString(),
+    })
+  }
+
+  for (const [index, subEnvelope] of payload.commands.entries()) {
+    if (subEnvelope.type === 'transaction') {
+      return finalize({
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Nested transaction at index ${index} is not supported`,
+        },
+        executedAt: new Date().toISOString(),
+      })
+    }
+    if (!handlers[subEnvelope.type]) {
+      return finalize({
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Unknown command type '${subEnvelope.type}' at index ${index}`,
+        },
+        executedAt: new Date().toISOString(),
+      })
     }
   }
 
@@ -462,7 +554,7 @@ async function handleTransaction(
     }
   )
 
-  return {
+  return finalize({
     commandId: transactionId,
     type: 'transaction',
     status: status as 'success' | 'failed',
@@ -479,7 +571,7 @@ async function handleTransaction(
           message: `Transaction failed: ${subResults.filter((r) => r.status === 'failed').length} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
-  }
+  })
 }
 
 // ============================================================================

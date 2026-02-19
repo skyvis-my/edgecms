@@ -59,6 +59,53 @@ describe('assetsRepository', () => {
     const deletedIds = await assetsRepository.deleteByIds(db as unknown as Database, ['a1'])
     expect(deletedIds).toEqual(['a1'])
   })
+
+  it('softDeleteByIds marks assets deleted and returns affected ids', async () => {
+    const db = createChainableDb({
+      selectResults: [[{ id: 'a1' }]],
+    })
+
+    const deletedIds = await assetsRepository.softDeleteByIds(db as unknown as Database, ['a1'])
+
+    expect(deletedIds).toEqual(['a1'])
+    expect((db.update as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0)
+  })
+
+  it('findById returns undefined for filtered rows (e.g. soft-deleted assets)', async () => {
+    const db = createChainableDb({
+      selectResults: [[]],
+    })
+
+    const result = await assetsRepository.findById(db as unknown as Database, 'soft-deleted')
+    expect(result).toBeUndefined()
+  })
+
+  it('persists blurhash and dimensions on assets', async () => {
+    const now = new Date().toISOString()
+    const createdRows = [
+      {
+        id: 'a1',
+        tenantId: 'global',
+        filename: 'a.jpg',
+        mimeType: 'image/jpeg',
+        size: 123,
+        originalKey: 'k',
+        width: 640,
+        height: 480,
+        blurhash: 'LEHV6nWB2yk8pyo0adR*.7kCMdnj',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]
+    const db = createChainableDb({
+      returningResult: createdRows,
+    })
+
+    const created = await assetsRepository.createAsset(db as unknown as Database, createdRows[0]!)
+    expect(created.blurhash).toBeTruthy()
+    expect(created.width).toBe(640)
+    expect(created.height).toBe(480)
+  })
 })
 
 function createChainableDb(opts: { selectResults?: unknown[][]; returningResult?: unknown[] }) {

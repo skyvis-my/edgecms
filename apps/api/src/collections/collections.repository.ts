@@ -8,6 +8,10 @@ export type CollectionRow = typeof collections.$inferSelect
 /** Insert type inferred from the collections table. */
 export type CollectionInsert = typeof collections.$inferInsert
 
+function resolveTenantScope(tenantId?: string): string {
+  return tenantId ?? 'global'
+}
+
 /**
  * Data access layer for the collections table.
  *
@@ -18,17 +22,14 @@ export type CollectionInsert = typeof collections.$inferInsert
 export const collectionsRepository = {
   /** List all collections ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string): Promise<CollectionRow[]> {
-    if (!tenantId) {
-      return db.select().from(collections).all()
-    }
-    return db.select().from(collections).where(eq(collections.tenantId, tenantId)).all()
+    const tenantScope = resolveTenantScope(tenantId)
+    return db.select().from(collections).where(eq(collections.tenantId, tenantScope)).all()
   },
 
   /** Find a single collection by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<CollectionRow | undefined> {
-    const condition = tenantId
-      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
-      : eq(collections.id, id)
+    const tenantScope = resolveTenantScope(tenantId)
+    const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
     const rows = await db.select().from(collections).where(condition).limit(1)
     return rows[0]
   },
@@ -39,9 +40,8 @@ export const collectionsRepository = {
     slug: string,
     tenantId?: string
   ): Promise<CollectionRow | undefined> {
-    const condition = tenantId
-      ? and(eq(collections.slug, slug), eq(collections.tenantId, tenantId))
-      : eq(collections.slug, slug)
+    const tenantScope = resolveTenantScope(tenantId)
+    const condition = and(eq(collections.slug, slug), eq(collections.tenantId, tenantScope))
     const rows = await db.select().from(collections).where(condition).limit(1)
     return rows[0]
   },
@@ -50,9 +50,8 @@ export const collectionsRepository = {
   async findSlugsByPrefix(db: Database, slugPrefix: string, tenantId?: string): Promise<string[]> {
     const escapedPrefix = slugPrefix.replace(/[%_]/g, (char) => `\\${char}`)
     const pattern = `${escapedPrefix}%`
-    const condition = tenantId
-      ? and(eq(collections.tenantId, tenantId), like(collections.slug, pattern))
-      : like(collections.slug, pattern)
+    const tenantScope = resolveTenantScope(tenantId)
+    const condition = and(eq(collections.tenantId, tenantScope), like(collections.slug, pattern))
     const rows = await db.select({ slug: collections.slug }).from(collections).where(condition)
     return rows.map((row) => row.slug)
   },
@@ -74,18 +73,16 @@ export const collectionsRepository = {
     data: Partial<Omit<CollectionInsert, 'id'>>,
     tenantId?: string
   ): Promise<CollectionRow | undefined> {
-    const condition = tenantId
-      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
-      : eq(collections.id, id)
+    const tenantScope = resolveTenantScope(tenantId)
+    const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
     const rows = await db.update(collections).set(data).where(condition).returning()
     return rows[0]
   },
 
   /** Delete a collection by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
-    const condition = tenantId
-      ? and(eq(collections.id, id), eq(collections.tenantId, tenantId))
-      : eq(collections.id, id)
+    const tenantScope = resolveTenantScope(tenantId)
+    const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
     const rows = await db
       .delete(collections)
       .where(condition)

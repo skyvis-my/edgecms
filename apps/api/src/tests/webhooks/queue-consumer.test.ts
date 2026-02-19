@@ -80,7 +80,8 @@ describe('handleQueue', () => {
         method: 'POST',
         headers: expect.objectContaining({
           'Content-Type': 'application/json',
-          'X-Webhook-Signature': expect.stringMatching(/^sha256=[a-f0-9]{64}$/),
+          'x-edgecms-signature': expect.stringMatching(/^sha256=[a-f0-9]{64}$/),
+          'x-webhook-signature': expect.stringMatching(/^sha256=[a-f0-9]{64}$/),
           'X-Custom': 'value',
         }),
         body: JSON.stringify(message.eventPayload),
@@ -130,10 +131,11 @@ describe('handleQueue', () => {
       throw new Error('Expected fetch to be called at least once')
     }
     const headers = fetchCall[1].headers
-    const signature = headers['X-Webhook-Signature']
+    const signature = headers['x-edgecms-signature']
 
     // Verify signature format
     expect(signature).toMatch(/^sha256=[a-f0-9]{64}$/)
+    expect(headers['x-webhook-signature']).toBe(signature)
 
     // Verify signature is deterministic (same input = same signature)
     mockFetch.mockClear()
@@ -143,7 +145,7 @@ describe('handleQueue', () => {
     if (!secondFetchCall) {
       throw new Error('Expected fetch to be called a second time')
     }
-    const secondSignature = secondFetchCall[1].headers['X-Webhook-Signature']
+    const secondSignature = secondFetchCall[1].headers['x-edgecms-signature']
     expect(signature).toBe(secondSignature)
   })
 

@@ -1,4 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { entryStatus } from '@edgecms/schemas/commands'
 import { useEffect, useMemo, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -11,6 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import { useVersion, useVersionDiff } from '@/features/versioning/api'
+import { RollbackDialog } from '@/features/versioning/components/rollback-dialog'
 import { VersionDiff } from '@/features/versioning/components/version-diff'
 import { VersionHistory } from '@/features/versioning/components/version-history'
 import { slugify } from '@/lib/slugify'
@@ -31,6 +33,10 @@ type EntryFormProps = {
   onSaved?: (slug: string) => void
 }
 
+const ENTRY_STATUSES = ['draft', 'published', 'scheduled', 'archived'] as const satisfies Array<
+  typeof entryStatus.infer
+>
+
 export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) {
   const createMutation = useCreateEntry()
   const updateMutation = useUpdateEntry()
@@ -40,6 +46,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
   const [activeTab, setActiveTab] = useState<'content' | 'history' | 'diff'>('content')
   const [selectedDiffPair, setSelectedDiffPair] = useState<{ v1: string; v2: string } | null>(null)
+  const [rollbackVersion, setRollbackVersion] = useState<{
+    id: string
+    version: number
+    timestamp: string
+  } | null>(null)
 
   const { data: selectedVersionOne } = useVersion(entry?.id ?? '', selectedDiffPair?.v1 ?? '')
   const { data: selectedVersionTwo } = useVersion(entry?.id ?? '', selectedDiffPair?.v2 ?? '')
@@ -255,10 +266,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
                             <SelectValue placeholder='Select status' />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value='draft'>Draft</SelectItem>
-                            <SelectItem value='published'>Published</SelectItem>
-                            <SelectItem value='scheduled'>Scheduled</SelectItem>
-                            <SelectItem value='archived'>Archived</SelectItem>
+                            {ENTRY_STATUSES.map((status) => (
+                              <SelectItem key={status} value={status}>
+                                {`${status.charAt(0).toUpperCase()}${status.slice(1)}`}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       )}
@@ -334,6 +346,15 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
                       diffs={versionDiffs ?? []}
                       olderVersion={selectedVersionOne?.version ?? 0}
                       newerVersion={selectedVersionTwo?.version ?? 0}
+                      onRollback={() => {
+                        if (!selectedVersionOne) return
+                        setRollbackVersion({
+                          id: selectedVersionOne.id,
+                          version: selectedVersionOne.version,
+                          timestamp: selectedVersionOne.createdAt,
+                        })
+                      }}
+                      rollbackDisabled={!selectedVersionOne}
                     />
                   )}
                 </CardContent>
@@ -343,6 +364,13 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         </Tabs>
       </div>
 
+      {mode === 'edit' && entry && (
+        <RollbackDialog
+          entryId={entry.id}
+          version={rollbackVersion}
+          onClose={() => setRollbackVersion(null)}
+        />
+      )}
     </form>
   )
 }

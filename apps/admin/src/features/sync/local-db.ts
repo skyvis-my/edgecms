@@ -40,6 +40,26 @@ export interface LocalEntry {
   updatedAt: string
 }
 
+export interface LocalAsset {
+  id: string
+  filename: string
+  mimeType: string
+  size: number
+  width?: number | null
+  height?: number | null
+  blurhash?: string | null
+  createdAt: string
+  updatedAt: string
+}
+
+export interface LocalSchemaSnapshot {
+  id: string
+  tenantId: string
+  schemaVersion: number
+  payload: Record<string, unknown>
+  createdAt: string
+}
+
 /**
  * Local relation structure mirroring the server schema
  */
@@ -100,6 +120,8 @@ export interface MediaQueueItem {
 class EdgeCMSDatabase extends Dexie {
   collections!: Table<LocalCollection, string>
   entries!: Table<LocalEntry, string>
+  assets!: Table<LocalAsset, string>
+  schemaSnapshots!: Table<LocalSchemaSnapshot, string>
   relations!: Table<LocalRelation, string>
   commandQueue!: Table<CommandQueueItem, number>
   syncState!: Table<SyncState, string>
@@ -162,6 +184,17 @@ class EdgeCMSDatabase extends Dexie {
           })
         }
       })
+
+    this.version(5).stores({
+      collections: 'id, slug',
+      entries: 'id, collectionId, slug, status, [collectionId+status]',
+      assets: 'id, filename, mimeType, createdAt',
+      schemaSnapshots: 'id, tenantId, schemaVersion, createdAt',
+      relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+      commandQueue: '++id, status, createdAt',
+      syncState: 'id',
+      mediaQueue: '++id, status, createdAt, type',
+    })
   }
 }
 

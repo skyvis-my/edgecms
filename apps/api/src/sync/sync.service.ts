@@ -1,7 +1,9 @@
+import { and, desc, eq, isNull } from 'drizzle-orm'
 import type { CommandContext } from '@/commands/engine'
 import type { Database } from '@/database/db'
+import { changeLog, schemaSnapshots } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
-import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { syncRepository } from './sync.repository'
 
 export const MAX_SYNC_PULL_LIMIT = 500
@@ -69,12 +71,17 @@ export async function pullSyncChanges(params: {
   cursor: number
   limit: number
   tenantScope?: string
+  includeAllTenants?: boolean
 }) {
-  const { db, cursor, limit, tenantScope } = params
+  const { db, cursor, limit, tenantScope, includeAllTenants = false } = params
+  if (!includeAllTenants) {
+    await ensureSchemaSnapshotChange(db, tenantScope)
+  }
   const changes = await syncRepository.findChangesAfterCursor(db, {
     cursor,
     limit,
     tenantScope,
+    includeAllTenants,
   })
 
   return buildSyncPullPayload(
@@ -91,6 +98,50 @@ export async function pullSyncChanges(params: {
     cursor,
     limit
   )
+}
+
+async function ensureSchemaSnapshotChange(db: Database, tenantScope?: string): Promise<void> {
+  const snapshotTenant = tenantScope ?? 'global'
+  const latestSnapshot = await db
+    .select()
+    .from(schemaSnapshots)
+    .where(eq(schemaSnapshots.tenantId, snapshotTenant))
+    .orderBy(desc(schemaSnapshots.createdAt))
+    .limit(1)
+
+  const snapshot = latestSnapshot[0]
+  if (!snapshot) return
+
+  const existing = await db
+    .select({ id: changeLog.id })
+    .from(changeLog)
+    .where(
+      and(
+        eq(changeLog.entityType, 'schema_snapshot'),
+        eq(changeLog.entityId, snapshot.id),
+        tenantScope ? eq(changeLog.tenantScope, tenantScope) : isNull(changeLog.tenantScope)
+      )
+    )
+    .limit(1)
+
+  if (existing.length > 0) return
+
+  await db.insert(changeLog).values({
+    id: crypto.randomUUID(),
+    entityType: 'schema_snapshot',
+    entityId: snapshot.id,
+    commandId: null,
+    changeType: 'upsert',
+    tenantScope: tenantScope ?? null,
+    payload: {
+      id: snapshot.id,
+      tenantId: snapshot.tenantId,
+      schemaVersion: snapshot.schemaVersion,
+      payload: snapshot.payload,
+      createdAt: snapshot.createdAt,
+    },
+    timestamp: new Date().toISOString(),
+  })
 }
 
 export async function executeSyncPushCommands(params: {

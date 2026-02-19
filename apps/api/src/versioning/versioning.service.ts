@@ -18,6 +18,42 @@ export interface VersionListResult {
   total: number
   page: number
   perPage: number
+  latestDiff: VersionDiffEntry[]
+}
+
+function computeFieldDiff(
+  beforeData: Record<string, unknown>,
+  afterData: Record<string, unknown>
+): VersionDiffEntry[] {
+  const diffs: VersionDiffEntry[] = []
+  const allKeys = new Set([...Object.keys(beforeData), ...Object.keys(afterData)])
+
+  for (const key of allKeys) {
+    const beforeValue = beforeData[key]
+    const afterValue = afterData[key]
+
+    if (JSON.stringify(beforeValue) === JSON.stringify(afterValue)) {
+      continue
+    }
+
+    let action: 'add' | 'update' | 'remove'
+    if (beforeValue === undefined && afterValue !== undefined) {
+      action = 'add'
+    } else if (beforeValue !== undefined && afterValue === undefined) {
+      action = 'remove'
+    } else {
+      action = 'update'
+    }
+
+    diffs.push({
+      field: key,
+      before: beforeValue,
+      after: afterValue,
+      action,
+    })
+  }
+
+  return diffs
 }
 
 /**
@@ -57,10 +93,14 @@ export const versioningService = {
 
     // Apply pagination
     const versions = allVersions.slice(offset, offset + perPage)
+    const latestDiff =
+      allVersions.length >= 2
+        ? computeFieldDiff(allVersions[1]?.data || {}, allVersions[0]?.data || {})
+        : []
 
     return {
       success: true,
-      data: { versions, total, page, perPage },
+      data: { versions, total, page, perPage, latestDiff },
     }
   },
 
@@ -130,43 +170,7 @@ export const versioningService = {
     const version1 = version1Result.data
     const version2 = version2Result.data
 
-    // Compute field-level diff
-    const diffs: VersionDiffEntry[] = []
-    const data1 = version1.data || {}
-    const data2 = version2.data || {}
-
-    // Find all unique field keys
-    const allKeys = new Set([...Object.keys(data1), ...Object.keys(data2)])
-
-    for (const key of allKeys) {
-      const value1 = data1[key]
-      const value2 = data2[key]
-
-      // Compare values using JSON stringification
-      const json1 = JSON.stringify(value1)
-      const json2 = JSON.stringify(value2)
-
-      if (json1 !== json2) {
-        let action: 'add' | 'update' | 'remove'
-
-        if (value1 === undefined && value2 !== undefined) {
-          action = 'add'
-        } else if (value1 !== undefined && value2 === undefined) {
-          action = 'remove'
-        } else {
-          action = 'update'
-        }
-
-        diffs.push({
-          field: key,
-          before: value1,
-          after: value2,
-          action,
-        })
-      }
-    }
-
-    return { success: true, data: diffs }
+    return { success: true, data: computeFieldDiff(version1.data || {}, version2.data || {}) }
   },
 
   /**

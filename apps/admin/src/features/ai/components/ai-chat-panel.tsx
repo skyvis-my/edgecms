@@ -13,7 +13,8 @@ import {
 } from '@/components/ui/sheet'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import type { CommandResult } from '@/features/commands/use-execute-command'
-import { useAiCommand } from '../api'
+import { type AiWorkflowStep, useAiCommand } from '../api'
+import { WorkflowPanel } from '../workflows/workflow-panel'
 
 /**
  * Message in the conversation history
@@ -24,6 +25,7 @@ type Message = {
   content: string
   commands?: CommandEnvelope[]
   results?: CommandResult[]
+  workflowSteps?: AiWorkflowStep[]
   timestamp: Date
   originalPrompt?: string // Track the user prompt that generated this AI response
 }
@@ -108,6 +110,18 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
         role: 'assistant',
         content: response.explanation,
         commands: response.commands,
+        workflowSteps: [
+          {
+            id: 'preview-generated',
+            label: 'Generate command preview',
+            status: 'completed',
+          },
+          {
+            id: 'ready-for-execution',
+            label: 'Ready for execution',
+            status: 'pending',
+          },
+        ],
         timestamp: new Date(),
         originalPrompt: userMessage.content, // Store the user's prompt for re-execution
       }
@@ -285,6 +299,10 @@ function MessageBubble({
                   Cancel
                 </Button>
               </div>
+            )}
+
+            {message.workflowSteps && message.workflowSteps.length > 0 && (
+              <WorkflowPanel steps={message.workflowSteps} />
             )}
           </div>
         )}

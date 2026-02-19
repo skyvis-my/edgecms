@@ -1,6 +1,6 @@
 import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
-import type { CommandEnvelope } from '@/shared/schemas/commands'
+import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
 type AuditEntry = {
   entityType: string

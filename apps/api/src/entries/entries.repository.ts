@@ -32,6 +32,10 @@ export interface PublicVisibilityFilters {
   now?: string
 }
 
+function resolveTenantScope(tenantId?: string): string {
+  return tenantId ?? 'global'
+}
+
 /**
  * Data access layer for the entries and entry_versions tables.
  *
@@ -124,15 +128,12 @@ export const entriesRepository = {
 
   /** Find a single entry by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<EntryRow | undefined> {
-    if (!tenantId) {
-      const rows = await db.select().from(entries).where(eq(entries.id, id)).limit(1)
-      return rows[0]
-    }
+    const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
       .from(entries)
       .innerJoin(collections, eq(collections.id, entries.collectionId))
-      .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
+      .where(and(eq(entries.id, id), eq(collections.tenantId, tenantScope)))
       .limit(1)
     return rows[0]?.entry
   },
@@ -144,14 +145,7 @@ export const entriesRepository = {
     slug: string,
     tenantId?: string
   ): Promise<EntryRow | undefined> {
-    if (!tenantId) {
-      const rows = await db
-        .select()
-        .from(entries)
-        .where(and(eq(entries.collectionId, collectionId), eq(entries.slug, slug)))
-        .limit(1)
-      return rows[0]
-    }
+    const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
       .from(entries)
@@ -160,7 +154,7 @@ export const entriesRepository = {
         and(
           eq(entries.collectionId, collectionId),
           eq(entries.slug, slug),
-          eq(collections.tenantId, tenantId)
+          eq(collections.tenantId, tenantScope)
         )
       )
       .limit(1)

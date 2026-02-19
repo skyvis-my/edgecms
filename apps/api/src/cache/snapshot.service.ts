@@ -212,7 +212,11 @@ export const snapshotService = {
     collectionSlug: string,
     entryIdOrSlug: string,
     locale: string,
-    tenantId?: string
+    tenantId?: string,
+    queryPattern?: {
+      populate?: string[]
+      depth?: number
+    }
   ): Promise<EntrySnapshot | null> {
     // Fetch the collection by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
@@ -234,8 +238,19 @@ export const snapshotService = {
       return null
     }
 
-    // Resolve relation fields (depth 2 for single entry snapshots)
-    const populated = await relationsResolver.populate(db, entry, [], 1, 2)
+    let populated = entry
+    if (queryPattern) {
+      const maxDepth = Math.min(Math.max(queryPattern.depth ?? 1, 1), 3)
+      const requestedFields = queryPattern.populate ?? []
+      if (requestedFields.length > 0) {
+        const relationFields =
+          requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
+        populated = await relationsResolver.populate(db, entry, relationFields, 1, maxDepth)
+      }
+    } else {
+      // Preserve historical behavior when no explicit query pattern is provided.
+      populated = await relationsResolver.populate(db, entry, [], 1, 2)
+    }
 
     // Flatten localized fields to the target locale
     const flattenedData = flattenLocaleFields(

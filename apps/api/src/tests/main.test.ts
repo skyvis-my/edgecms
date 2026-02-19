@@ -13,6 +13,12 @@ const mockWorkerEnv = {
   PUBLISH_SCHEDULER: {} as DurableObjectNamespace,
   WEBHOOK_QUEUE: {} as Queue,
   BETTER_AUTH_SECRET: 'test-secret-at-least-32-characters',
+  JWT_HS256_SECRET: undefined as string | undefined,
+  JWT_ISSUER: undefined as string | undefined,
+  JWT_AUDIENCE: undefined as string | undefined,
+  JWT_REQUIRED_FOR_ADMIN: undefined as string | undefined,
+  EDGE_PLUGINS_JSON: undefined as string | undefined,
+  EDGE_PLUGIN_HOOK_TIMEOUT_MS: undefined as string | undefined,
 }
 
 mock.module('cloudflare:workers', () => ({
@@ -36,6 +42,10 @@ type AppInstance = {
 async function importApp(): Promise<AppInstance> {
   const module = await import(`@/main?bypass=${Date.now()}`)
   return module.default as AppInstance
+}
+
+async function importAppModule() {
+  return import(`@/app?bypass=${Date.now()}`)
 }
 
 function buildMockAuth(sessionResult: unknown) {
@@ -91,10 +101,40 @@ function mockTenantRole(tenantRole: string | null) {
   } as unknown as D1Database
 }
 
+function toBase64UrlJson(value: unknown): string {
+  const json = JSON.stringify(value)
+  return btoa(json).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+}
+
+async function createHs256Jwt(payload: Record<string, unknown>, secret: string): Promise<string> {
+  const headerPart = toBase64UrlJson({ alg: 'HS256', typ: 'JWT' })
+  const payloadPart = toBase64UrlJson(payload)
+  const signingInput = `${headerPart}.${payloadPart}`
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput))
+  const signaturePart = btoa(String.fromCharCode(...new Uint8Array(signature)))
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '')
+  return `${headerPart}.${payloadPart}.${signaturePart}`
+}
+
 describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     __resetRateLimitState()
+    mockWorkerEnv.EDGE_PLUGINS_JSON = undefined
+    mockWorkerEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS = undefined
+    mockWorkerEnv.JWT_HS256_SECRET = undefined
+    mockWorkerEnv.JWT_ISSUER = undefined
+    mockWorkerEnv.JWT_AUDIENCE = undefined
+    mockWorkerEnv.JWT_REQUIRED_FOR_ADMIN = undefined
     buildMockAuth(null)
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: false,
@@ -108,6 +148,26 @@ describe('Main API app (Elysia integration)', () => {
 
   it('imports main app without route registration errors', async () => {
     await expect(importApp()).resolves.toBeDefined()
+  })
+
+  it('applies plugin hook timeout from EDGE_PLUGIN_HOOK_TIMEOUT_MS', async () => {
+    mockWorkerEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS = '375'
+    const { pluginRegistry } = await import('@/plugins/plugin-registry')
+    pluginRegistry.clear()
+
+    await importAppModule()
+
+    expect(pluginRegistry.getHookTimeoutMs()).toBe(375)
+  })
+
+  it('ignores invalid plugin hook timeout config and keeps default', async () => {
+    mockWorkerEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS = 'not-a-number'
+    const { pluginRegistry } = await import('@/plugins/plugin-registry')
+    pluginRegistry.clear()
+
+    await importAppModule()
+
+    expect(pluginRegistry.getHookTimeoutMs()).toBe(250)
   })
 
   it('serves health endpoint via app.handle(Request)', async () => {
@@ -225,6 +285,20 @@ describe('Main API app (Elysia integration)', () => {
     ).length
 
     expect(uploadRouteCount).toBe(1)
+  })
+
+  it('registers trusted plugin routes when EDGE_PLUGINS_JSON enables them', async () => {
+    mockWorkerEnv.EDGE_PLUGINS_JSON = JSON.stringify([{ name: 'audit-trace', enabled: true }])
+    const appModule = await importAppModule()
+    const app = appModule.createApp() as AppInstance & {
+      router?: { history?: Array<{ method: string; path: string }> }
+    }
+
+    const routeSignatures = (
+      app.router?.history ?? []
+    ).map((route) => `${route.method} ${route.path}`)
+
+    expect(routeSignatures).toContain('GET /api/admin/plugins/audit-trace/health')
   })
 
   it('supports tenant-scoped canonical paths without internal /api segment', async () => {
@@ -366,5 +440,61 @@ describe('Main API app (Elysia integration)', () => {
     }
 
     expect(lastStatus).toBe(429)
+  })
+
+  it('rejects malformed bearer JWT when JWT validation is configured', async () => {
+    mockWorkerEnv.JWT_HS256_SECRET = 'jwt-secret'
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/health', {
+        headers: { Authorization: 'Bearer malformed-token' },
+      })
+    )
+
+    expect(response.status).toBe(401)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('JWT_INVALID')
+  })
+
+  it('accepts valid bearer JWT when JWT validation is configured', async () => {
+    const secret = 'jwt-secret'
+    mockWorkerEnv.JWT_HS256_SECRET = secret
+    mockWorkerEnv.JWT_ISSUER = 'edgecms-tests'
+    mockWorkerEnv.JWT_AUDIENCE = 'edgecms-admin'
+    const app = await importApp()
+    const token = await createHs256Jwt(
+      {
+        sub: 'service-account',
+        iss: 'edgecms-tests',
+        aud: 'edgecms-admin',
+        exp: Math.floor(Date.now() / 1000) + 60,
+      },
+      secret
+    )
+
+    const response = await app.handle(
+      new Request('http://localhost/api/health', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    )
+
+    expect(response.status).toBe(200)
+  })
+
+  it('requires JWT on admin routes when JWT_REQUIRED_FOR_ADMIN is enabled', async () => {
+    mockWorkerEnv.JWT_HS256_SECRET = 'jwt-secret'
+    mockWorkerEnv.JWT_REQUIRED_FOR_ADMIN = 'true'
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/users', {
+        method: 'GET',
+      })
+    )
+
+    expect(response.status).toBe(401)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('JWT_REQUIRED')
   })
 })

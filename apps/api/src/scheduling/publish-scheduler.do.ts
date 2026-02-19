@@ -9,6 +9,7 @@
 import { drizzle } from 'drizzle-orm/d1'
 import { executeCommand } from '@/commands/engine'
 import type { Env } from '@/env'
+import { kvService } from '@/cache/kv.service'
 
 /**
  * A single pending transition in the queue.
@@ -17,6 +18,9 @@ export type PendingTransition = {
   entryId: string
   transitionType: 'publish' | 'unpublish'
   scheduledAt: string // ISO 8601 timestamp
+  collectionSlug?: string
+  locales?: string[]
+  tenantScope?: string
 }
 
 /**
@@ -96,7 +100,8 @@ export class PublishScheduler {
   async addPendingTransition(
     entryId: string,
     transitionType: 'publish' | 'unpublish',
-    scheduledAt: string
+    scheduledAt: string,
+    metadata?: { collectionSlug?: string; locales?: string[]; tenantScope?: string }
   ): Promise<void> {
     const queue = await this.getQueue()
 
@@ -106,7 +111,14 @@ export class PublishScheduler {
     )
 
     // Add the new transition
-    filteredQueue.push({ entryId, transitionType, scheduledAt })
+    filteredQueue.push({
+      entryId,
+      transitionType,
+      scheduledAt,
+      collectionSlug: metadata?.collectionSlug,
+      locales: metadata?.locales,
+      tenantScope: metadata?.tenantScope,
+    })
 
     // Sort by scheduled time
     const sortedQueue = this.sortQueue(filteredQueue)
@@ -217,6 +229,18 @@ export class PublishScheduler {
         timestamp: new Date().toISOString(),
       }
     )
+
+    if (transition.collectionSlug) {
+      const locales = transition.locales && transition.locales.length > 0 ? transition.locales : ['en']
+      for (const locale of locales) {
+        await kvService.incrementVersion(
+          this.env.CACHE,
+          transition.collectionSlug,
+          locale,
+          transition.tenantScope
+        )
+      }
+    }
   }
 
   /**
@@ -231,9 +255,16 @@ export class PublishScheduler {
         entryId: string
         transitionType: 'publish' | 'unpublish'
         scheduledAt: string
+        collectionSlug?: string
+        locales?: string[]
+        tenantScope?: string
       }
 
-      await this.addPendingTransition(body.entryId, body.transitionType, body.scheduledAt)
+      await this.addPendingTransition(body.entryId, body.transitionType, body.scheduledAt, {
+        collectionSlug: body.collectionSlug,
+        locales: body.locales,
+        tenantScope: body.tenantScope,
+      })
 
       return new Response(JSON.stringify({ success: true }), {
         headers: { 'Content-Type': 'application/json' },

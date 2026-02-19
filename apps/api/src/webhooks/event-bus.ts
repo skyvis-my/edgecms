@@ -153,6 +153,9 @@ class EventBus {
       before?: unknown
       after?: unknown
       metadata?: unknown
+    },
+    options?: {
+      mode?: 'async' | 'sync'
     }
   ): Promise<void> {
     const event: WebhookEvent = {
@@ -167,10 +170,26 @@ class EventBus {
       return
     }
 
+    if (options?.mode === 'sync') {
+      await this.dispatchEvent(callbacks, event)
+      return
+    }
+
     // Dispatch out-of-band so webhook listeners do not block request latency.
     queueMicrotask(() => {
       void this.dispatchEvent(callbacks, event)
     })
+  }
+
+  async emitSync(
+    eventType: EventType,
+    data: {
+      before?: unknown
+      after?: unknown
+      metadata?: unknown
+    }
+  ): Promise<void> {
+    await this.emit(eventType, data, { mode: 'sync' })
   }
 }
 

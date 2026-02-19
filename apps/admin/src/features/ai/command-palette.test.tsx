@@ -14,6 +14,8 @@ const mockUseAICommand = {
   isPending: false,
 }
 const mockUseAiCommandImpl = vi.fn(() => mockUseAICommand)
+const mockExecuteCommandMutateAsync = vi.fn()
+const mockDryRunCommandMutateAsync = vi.fn()
 vi.mock('@tanstack/react-router', () => {
   return {
     useNavigate: () => mockNavigate,
@@ -23,6 +25,15 @@ vi.mock('@tanstack/react-router', () => {
 // Mock AI API
 vi.mock('./api', () => ({
   useAiCommand: () => mockUseAiCommandImpl(),
+}))
+
+vi.mock('@/features/commands/use-execute-command', () => ({
+  useExecuteCommand: () => ({
+    mutateAsync: mockExecuteCommandMutateAsync,
+  }),
+  useDryRunCommand: () => ({
+    mutateAsync: mockDryRunCommandMutateAsync,
+  }),
 }))
 
 vi.mock('@/components/ui/command', () => ({
@@ -81,8 +92,14 @@ describe('CommandPalette', () => {
     vi.clearAllMocks()
     mockUseAICommand.isPending = false
     mockUseAiCommandImpl.mockImplementation(() => mockUseAICommand)
+    mockExecuteCommandMutateAsync.mockResolvedValue({})
+    mockDryRunCommandMutateAsync.mockResolvedValue([{ field: 'title' }])
     // Mock scrollIntoView for jsdom
     Element.prototype.scrollIntoView = vi.fn()
+    Object.defineProperty(window, 'confirm', {
+      writable: true,
+      value: vi.fn(() => true),
+    })
   })
 
   it('does not trigger a render loop when mutation hook identity changes', () => {
@@ -213,6 +230,46 @@ describe('CommandPalette', () => {
 
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections/create' })
+    })
+  })
+
+  it('executes AI command suggestions through command mutations', async () => {
+    const user = userEvent.setup()
+    mockAIMutate.mockImplementation(
+      (
+        _input: { prompt: string; dryRun: boolean },
+        options: {
+          onSuccess?: (result: {
+            commands: Array<{ type: string; payload: Record<string, unknown>; actor: { userId: string; source: 'ai' }; timestamp: string }>
+            explanation: string
+          }) => void
+        }
+      ) => {
+        options.onSuccess?.({
+          commands: [
+            {
+              type: 'updateEntry',
+              payload: { entryId: 'e1', data: { title: 'Updated' } },
+              actor: { userId: 'ai', source: 'ai' },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+          explanation: 'Update entry title',
+        })
+      }
+    )
+
+    render(<CommandPalette />, { wrapper: createWrapper() })
+    await user.keyboard('{Meta>}k{/Meta}')
+    const input = await screen.findByPlaceholderText('Type a command or search...')
+    await user.type(input, 'update title with ai')
+
+    const aiSuggestion = await screen.findByText('Update entry title')
+    await user.click(aiSuggestion)
+
+    await waitFor(() => {
+      expect(mockDryRunCommandMutateAsync).toHaveBeenCalledTimes(1)
+      expect(mockExecuteCommandMutateAsync).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -20,6 +20,13 @@ export interface TenantContext {
   /** Shared infrastructure metadata. */
   resources: {
     mode: 'shared'
+  } | {
+    mode: 'isolated'
+    bindings: {
+      db?: string
+      kv?: string
+      r2?: string
+    }
   }
 }
 
@@ -73,11 +80,31 @@ export function getTenantContext(ctx: { tenant: TenantContext }): TenantContext 
  * @returns Resolved bindings object with db, kv, and r2
  */
 export function resolveTenantBindings(
-  _tenantContext: TenantContext | undefined,
+  tenantContext: TenantContext | undefined,
   workerEnv: { DB: D1Database; CACHE: KVNamespace; MEDIA: R2Bucket }
 ): ResolvedBindings {
-  // Infrastructure is shared across all tenants.
-  // Tenant isolation must be enforced by tenant-scoped repository queries.
+  if (tenantContext?.resources.mode === 'isolated') {
+    const dbBindingName = tenantContext.resources.bindings.db
+    const kvBindingName = tenantContext.resources.bindings.kv
+    const r2BindingName = tenantContext.resources.bindings.r2
+
+    const dynamicBindings = workerEnv as unknown as Record<string, unknown>
+    const dbBinding = (dbBindingName ? dynamicBindings[dbBindingName] : undefined) as
+      | D1Database
+      | undefined
+    const kvBinding = (kvBindingName ? dynamicBindings[kvBindingName] : undefined) as
+      | KVNamespace
+      | undefined
+    const r2Binding = (r2BindingName ? dynamicBindings[r2BindingName] : undefined) as
+      | R2Bucket
+      | undefined
+
+    return {
+      db: createDb(dbBinding ?? workerEnv.DB),
+      kv: kvBinding ?? workerEnv.CACHE,
+      r2: r2Binding ?? workerEnv.MEDIA,
+    }
+  }
 
   return {
     db: createDb(workerEnv.DB),

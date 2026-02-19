@@ -15,66 +15,7 @@ import {
   resolveEventTenantScope,
   type WebhookQueueMessage,
 } from './queue-producer'
-
-/**
- * Exponential backoff delay calculation.
- *
- * Computes the delay in seconds for the next retry attempt based on the
- * number of attempts already made.
- *
- * Formula: delay = 10 * 3^(attempt - 1)
- * - Attempt 1: 10s
- * - Attempt 2: 30s
- * - Attempt 3: 90s
- * - Attempt 4: 270s
- * - Attempt 5: 810s
- *
- * @param attempt - The attempt number (1-based)
- * @returns Delay in seconds
- */
-function calculateBackoffDelay(attempt: number): number {
-  return 10 * 3 ** (attempt - 1)
-}
-
-/**
- * Generate HMAC-SHA256 signature for webhook payload.
- *
- * Signs the JSON-stringified event payload using the webhook's secret key
- * and returns the signature as a hex string prefixed with "sha256=".
- *
- * Uses the Web Crypto API available in Cloudflare Workers.
- *
- * @param payload - The webhook event payload object
- * @param secret - The webhook's HMAC secret key
- * @returns Promise resolving to signature string in format "sha256=<hex>"
- */
-async function generateHmacSignature(payload: unknown, secret: string): Promise<string> {
-  // Convert payload to JSON string
-  const payloadString = JSON.stringify(payload)
-
-  // Convert secret and payload to ArrayBuffers
-  const encoder = new TextEncoder()
-  const keyData = encoder.encode(secret)
-  const messageData = encoder.encode(payloadString)
-
-  // Import the secret as a CryptoKey
-  const cryptoKey = await crypto.subtle.importKey(
-    'raw',
-    keyData,
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  )
-
-  // Sign the payload
-  const signature = await crypto.subtle.sign('HMAC', cryptoKey, messageData)
-
-  // Convert signature to hex string
-  const hashArray = Array.from(new Uint8Array(signature))
-  const hashHex = hashArray.map((b) => b.toString(16).padStart(2, '0')).join('')
-
-  return `sha256=${hashHex}`
-}
+import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
 
 /**
  * Deliver a webhook HTTP POST request.
@@ -91,14 +32,13 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   body: string
 }> {
   try {
-    // Generate HMAC signature
-    const signature = await generateHmacSignature(message.eventPayload, message.webhookSecret)
+    const signingHeaders = await signPayload(message.webhookSecret, message.eventPayload)
 
     // Build headers
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'X-Webhook-Signature': signature,
       'User-Agent': 'EdgeCMS-Webhooks/1.0',
+      ...signingHeaders,
       ...message.webhookHeaders,
     }
 

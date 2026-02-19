@@ -23,7 +23,12 @@ export async function notifySchedule(
   env: Env,
   entryId: string,
   transitionType: 'publish' | 'unpublish',
-  scheduledAt: string
+  scheduledAt: string,
+  metadata?: {
+    collectionSlug?: string
+    locales?: string[]
+    tenantScope?: string
+  }
 ): Promise<void> {
   // Get the DO stub (singleton instance named 'default')
   const id = env.PUBLISH_SCHEDULER.idFromName('default')
@@ -37,6 +42,9 @@ export async function notifySchedule(
       entryId,
       transitionType,
       scheduledAt,
+      collectionSlug: metadata?.collectionSlug,
+      locales: metadata?.locales,
+      tenantScope: metadata?.tenantScope,
     }),
   })
 }

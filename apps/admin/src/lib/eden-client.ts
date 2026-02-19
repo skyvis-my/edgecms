@@ -102,10 +102,17 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
-  options?: { tenantSlug?: string | null }
+  options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart' }
 ): Promise<T> {
   const headers: Record<string, string> = {}
-  if (!SAFE_METHODS.has(method) && body !== undefined) {
+  const tenantSlug = options?.tenantSlug ?? getCachedTenantSlug()
+  const bodyType = options?.bodyType ?? 'json'
+
+  if (tenantSlug) {
+    headers['x-tenant'] = tenantSlug
+  }
+
+  if (!SAFE_METHODS.has(method) && body !== undefined && bodyType === 'json') {
     headers['Content-Type'] = 'application/json'
   }
 
@@ -116,14 +123,14 @@ async function request<T>(
     }
   }
 
-  const tenantPath = prefixTenantPath(path, options?.tenantSlug ?? getCachedTenantSlug())
+  const tenantPath = prefixTenantPath(path, tenantSlug)
   const fetchOptions: RequestInit = {
     method,
     credentials: 'include',
     headers: Object.keys(headers).length > 0 ? headers : undefined,
   }
   if (!SAFE_METHODS.has(method) && body !== undefined) {
-    fetchOptions.body = JSON.stringify(body)
+    fetchOptions.body = bodyType === 'multipart' ? (body as FormData) : JSON.stringify(body)
   }
   const response = await fetch(`${resolveApiBasePath()}${tenantPath}`, fetchOptions)
 
@@ -180,6 +187,8 @@ async function request<T>(
 
 export const edenGet = <T>(path: string) => request<T>('GET', path)
 export const edenPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
+export const edenPostMultipart = <T>(path: string, body: FormData) =>
+  request<T>('POST', path, body, { bodyType: 'multipart' })
 export const edenPut = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)
 export const edenDelete = <T = void>(path: string) => request<T>('DELETE', path)
 

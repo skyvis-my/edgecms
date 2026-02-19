@@ -35,6 +35,11 @@ export function createAuth(
   options?: {
     secret?: string
     baseURL?: string
+    entra?: {
+      clientId?: string
+      clientSecret?: string
+      tenantId?: string
+    }
   }
 ) {
   const db = drizzle(d1, { schema })
@@ -92,6 +97,16 @@ export function createAuth(
         enabled: false,
       },
     },
+    socialProviders:
+      options?.entra?.clientId && options?.entra?.clientSecret
+        ? {
+            microsoft: {
+              clientId: options.entra.clientId,
+              clientSecret: options.entra.clientSecret,
+              tenantId: options.entra.tenantId ?? 'common',
+            },
+          }
+        : undefined,
   })
 }
 

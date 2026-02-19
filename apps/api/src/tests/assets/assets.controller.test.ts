@@ -22,8 +22,8 @@ vi.mock('../../assets/assets.service', () => ({
     upload: vi.fn(),
     list: vi.fn(),
     getById: vi.fn(),
-    getPublicVariant: vi.fn(),
     updateFilename: vi.fn(),
+    softDelete: vi.fn(),
     deleteMany: vi.fn(),
   },
 }))
@@ -38,8 +38,8 @@ describe('assetsController', () => {
     upload: ReturnType<typeof vi.fn>
     list: ReturnType<typeof vi.fn>
     getById: ReturnType<typeof vi.fn>
-    getPublicVariant: ReturnType<typeof vi.fn>
     updateFilename: ReturnType<typeof vi.fn>
+    softDelete: ReturnType<typeof vi.fn>
     deleteMany: ReturnType<typeof vi.fn>
   }
 
@@ -48,7 +48,11 @@ describe('assetsController', () => {
   })
 
   it('POST /api/admin/assets/upload stores asset metadata + variants', async () => {
-    mockService.upload.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+    mockService.upload.mockResolvedValue({
+      id: 'a1',
+      blurhash: 'LEHV6nWB2yk8pyo0adR*.7kCMdnj',
+      variants: [{ id: 'v1' }, { id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }],
+    })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
@@ -64,9 +68,70 @@ describe('assetsController', () => {
     )
 
     expect(response.status).toBe(201)
-    const body = (await response.json()) as { success: boolean; data: { id: string } }
+    const body = (await response.json()) as {
+      success: boolean
+      data: { id: string; blurhash?: string; variants: unknown[] }
+    }
     expect(body.success).toBe(true)
     expect(body.data.id).toBe('a1')
+    expect(body.data.blurhash).toBeTruthy()
+    expect(body.data.variants.length).toBeGreaterThan(4)
+  })
+
+  it('POST /api/admin/assets/upload returns 413 when payload is too large', async () => {
+    mockService.upload.mockRejectedValueOnce(new Error('Asset upload exceeds maximum size of 10MB'))
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'too-large.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: btoa('small'),
+        }),
+      })
+    )
+
+    expect(response.status).toBe(413)
+    const body = (await response.json()) as { success: boolean; error?: { code?: string } }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('PAYLOAD_TOO_LARGE')
+  })
+
+  it('POST /api/admin/assets/upload accepts multipart upload payloads', async () => {
+    mockService.upload.mockResolvedValue({
+      id: 'a2',
+      variants: [],
+    })
+
+    const formData = new FormData()
+    formData.set(
+      'file',
+      new File([new Uint8Array([0x01, 0x02, 0x03])], 'hero.jpg', { type: 'image/jpeg' })
+    )
+    formData.set('filename', 'marketing/hero.jpg')
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/upload', {
+        method: 'POST',
+        body: formData,
+      })
+    )
+
+    expect(response.status).toBe(201)
+    expect(mockService.upload).toHaveBeenCalledWith(
+      mockDb,
+      mockR2,
+      expect.objectContaining({
+        filename: 'marketing/hero.jpg',
+        mimeType: 'image/jpeg',
+        contentBase64: expect.any(String),
+      }),
+      undefined,
+      expect.anything(),
+      undefined
+    )
   })
 
   it('GET /api/admin/assets and /api/admin/assets/:id return expected metadata', async () => {
@@ -121,20 +186,34 @@ describe('assetsController', () => {
     expect(body.data.deletedIds).toEqual(['a1', 'a2'])
   })
 
-  it('GET /api/public/assets/:id/:variant.:format returns variant bytes with cache headers', async () => {
-    mockService.getPublicVariant.mockResolvedValue({
-      object: {
-        body: new ReadableStream(),
-        httpMetadata: { contentType: 'image/webp' },
-      },
-      variant: { objectKey: 'assets/a1/thumb.webp' },
-    })
+  it('DELETE /api/admin/assets/:id soft deletes an asset', async () => {
+    mockService.softDelete.mockResolvedValue({ deletedIds: ['a1'] })
 
     const response = await app.handle(
-      new Request('http://localhost/api/public/assets/a1/thumb.webp')
+      new Request('http://localhost/api/admin/assets/a1', {
+        method: 'DELETE',
+      })
     )
+
     expect(response.status).toBe(200)
-    expect(response.headers.get('cache-control')).toContain('max-age=31536000')
-    expect(response.headers.get('content-type')).toBe('image/webp')
+    const body = (await response.json()) as { success: boolean; data: { deletedIds: string[] } }
+    expect(body.success).toBe(true)
+    expect(body.data.deletedIds).toEqual(['a1'])
   })
+
+  it('DELETE /api/admin/assets/:id returns 404 when asset does not exist', async () => {
+    mockService.softDelete.mockResolvedValue({ deletedIds: [] })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/missing', {
+        method: 'DELETE',
+      })
+    )
+
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as { success: boolean; error?: { code?: string } }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('NOT_FOUND')
+  })
+
 })

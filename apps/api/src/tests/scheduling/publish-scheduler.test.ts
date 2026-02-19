@@ -20,6 +20,24 @@ vi.mock('@/commands/engine', () => ({
   }),
 }))
 
+const incrementVersion = vi.fn(
+  async (kv: KVNamespace, collectionSlug: string, locale: string, tenantScope?: string) => {
+    const key = tenantScope
+      ? `${tenantScope}:version:${collectionSlug}:${locale}`
+      : `version:${collectionSlug}:${locale}`
+    const current = await kv.get(key)
+    const next = (current ? Number.parseInt(current, 10) : 1) + 1
+    await kv.put(key, String(next))
+    return next
+  }
+)
+
+vi.mock('@/cache/kv.service', () => ({
+  kvService: {
+    incrementVersion,
+  },
+}))
+
 /**
  * Mock DurableObjectState for testing
  */
@@ -80,6 +98,7 @@ describe('PublishScheduler Durable Object', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks()
+    incrementVersion.mockClear()
     mockState = new MockDurableObjectState()
     mockEnv = createMockEnv()
     scheduler = new PublishScheduler(mockState as unknown as DurableObjectState, mockEnv)
@@ -227,6 +246,23 @@ describe('PublishScheduler Durable Object', () => {
   })
 
   describe('alarm', () => {
+    it('bumps KV version even when no cache tags exist', async () => {
+      const now = Date.now()
+      const pastTime = new Date(now - 60000).toISOString()
+
+      await scheduler.addPendingTransition('entry-1', 'publish', pastTime, {
+        collectionSlug: 'posts',
+        locales: ['en'],
+      })
+
+      await scheduler.alarm()
+
+      expect(mockEnv.CACHE.put).toHaveBeenCalledWith(
+        expect.stringContaining('version:posts:en'),
+        expect.any(String)
+      )
+    })
+
     it('should process all due transitions', async () => {
       const { executeCommand } = await import('@/commands/engine')
 

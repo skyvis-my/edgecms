@@ -35,6 +35,7 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLFormElement> {
 
 export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
+  const [isEntraLoading, setIsEntraLoading] = useState(false)
   const navigate = useNavigate()
 
   const form = useForm<z.infer<typeof formSchema>>({
@@ -65,6 +66,28 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     // Redirect to the stored location or default to dashboard
     const targetPath = redirectTo || '/'
     navigate({ to: targetPath, replace: true })
+  }
+
+  async function onSignInWithEntra() {
+    const socialSignIn = (signIn as unknown as {
+      social?: (input: { provider: string; callbackURL?: string }) => Promise<{ error?: { message?: string } }>
+    }).social
+
+    if (!socialSignIn) {
+      toast.error('Entra ID sign-in is not configured')
+      return
+    }
+
+    setIsEntraLoading(true)
+    const result = await socialSignIn({
+      provider: 'microsoft',
+      callbackURL: redirectTo || '/',
+    })
+    setIsEntraLoading(false)
+
+    if (result?.error) {
+      toast.error(result.error.message ?? 'Entra ID sign in failed')
+    }
   }
 
   return (
@@ -109,6 +132,15 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         <Button className='mt-2' disabled={isLoading}>
           {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
           Sign in
+        </Button>
+        <Button
+          type='button'
+          variant='outline'
+          disabled={isEntraLoading}
+          onClick={onSignInWithEntra}
+        >
+          {isEntraLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
+          Sign in with Microsoft
         </Button>
       </form>
     </Form>

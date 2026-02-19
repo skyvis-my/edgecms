@@ -9,6 +9,9 @@ account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
 # AI_GATEWAY_URL=https://gateway.ai.cloudflare.com/v1/<account>/<gateway>
 # AI_GATEWAY_ROUTE_ID=<dynamic-routing-policy-id>
 # AI_GATEWAY_GUARDRAILS_PROFILE_ID=<guardrails-profile-id>
+# ENTRA_CLIENT_ID=<entra-app-client-id>
+# ENTRA_CLIENT_SECRET=<entra-app-client-secret>
+# ENTRA_TENANT_ID=<entra-tenant-id-or-common>
 
 # Assets - serve admin SPA static files from Worker
 # Cloudflare Workers Static Assets: non-API routes serve from admin dist/
@@ -62,6 +65,7 @@ binding = "WEBHOOK_QUEUE"
 queue = "edgecms-webhook-queue"
 max_batch_size = 10
 max_batch_timeout = 5
+max_retries = 5
 
 # --- Environment Overrides ---
 

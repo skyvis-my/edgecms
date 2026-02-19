@@ -43,7 +43,9 @@ const mockCommandsRepo = commandsRepository as unknown as {
 }
 
 describe('collectionsService', () => {
-  const db = {} as Database
+  let db: Database
+  let mockDbSelectLimit: ReturnType<typeof mock>
+  let mockDbInsertValues: ReturnType<typeof mock>
 
   beforeEach(() => {
     // Clear mocks
@@ -56,6 +58,31 @@ describe('collectionsService', () => {
 
     // Default: changelog writes succeed
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
+    mockRepo.findAll.mockResolvedValue([])
+
+    mockDbSelectLimit = mock().mockResolvedValue([])
+    const mockDbSelectOrderBy = mock().mockReturnValue({
+      limit: mockDbSelectLimit,
+    })
+    const mockDbSelectWhere = mock().mockReturnValue({
+      orderBy: mockDbSelectOrderBy,
+    })
+    const mockDbSelectFrom = mock().mockReturnValue({
+      where: mockDbSelectWhere,
+    })
+    const mockDbSelect = mock().mockReturnValue({
+      from: mockDbSelectFrom,
+    })
+
+    mockDbInsertValues = mock().mockResolvedValue(undefined)
+    const mockDbInsert = mock().mockReturnValue({
+      values: mockDbInsertValues,
+    })
+
+    db = {
+      select: mockDbSelect,
+      insert: mockDbInsert,
+    } as unknown as Database
 
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'mock-uuid' as `${string}-${string}-${string}-${string}-${string}`
@@ -489,6 +516,74 @@ describe('collectionsService', () => {
         expect.any(String)
       )
 
+      consoleSpy.mockRestore()
+    })
+  })
+
+  describe('schema snapshots', () => {
+    it('writes a schema snapshot after collection create', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
+      mockRepo.create.mockResolvedValue(created)
+      mockRepo.findAll.mockResolvedValue([created])
+
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockDbInsertValues).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'global',
+          schemaVersion: 1,
+          payload: expect.objectContaining({
+            collections: [
+              expect.objectContaining({
+                id: 'mock-uuid',
+                slug: 'blog-posts',
+              }),
+            ],
+          }),
+        })
+      )
+    })
+
+    it('increments schema version for tenant-scoped snapshots', async () => {
+      const existing = makeRow({ id: 'c1', tenantId: 'tenant-1' })
+      mockRepo.findById.mockResolvedValue(existing)
+      mockRepo.update.mockResolvedValue(makeRow({ id: 'c1', tenantId: 'tenant-1', name: 'Updated' }))
+      mockRepo.findAll.mockResolvedValue([makeRow({ id: 'c1', tenantId: 'tenant-1', name: 'Updated' })])
+      mockDbSelectLimit.mockResolvedValue([{ schemaVersion: 4 }])
+
+      const result = await collectionsService.update(db, 'c1', { name: 'Updated' }, 'tenant-1')
+
+      expect(result.success).toBe(true)
+      expect(mockDbInsertValues).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId: 'tenant-1',
+          schemaVersion: 5,
+        })
+      )
+    })
+
+    it('does not fail the mutation when schema snapshot write throws', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      mockRepo.create.mockResolvedValue(makeRow({ id: 'mock-uuid' }))
+      mockRepo.findAll.mockResolvedValue([makeRow({ id: 'mock-uuid' })])
+      mockDbInsertValues.mockRejectedValue(new Error('snapshot insert failed'))
+
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const result = await collectionsService.create(db, {
+        name: 'Blog Posts',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+      })
+
+      expect(result.success).toBe(true)
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining('Schema snapshot write failed'),
+        expect.any(String)
+      )
       consoleSpy.mockRestore()
     })
   })

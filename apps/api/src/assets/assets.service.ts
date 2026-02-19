@@ -1,6 +1,9 @@
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
+import { encodeBlurhash } from './blurhash'
+import { imageCodec } from './image-codec'
+import { imagePipeline } from './image-pipeline'
 import { buildOriginalKey, buildVariantKey } from './r2-keys'
 import { indexAssetVector, removeAssetVectors, searchAssetVectorIds } from './vector-search'
 
@@ -8,6 +11,9 @@ export interface UploadAssetInput {
   filename: string
   mimeType: string
   contentBase64: string
+  width?: number
+  height?: number
+  blurhash?: string
   variants?: Array<{
     variant: string
     format: string
@@ -31,23 +37,100 @@ async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Pr
   }
 }
 
+function bytesFromBase64(base64: string): Uint8Array {
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+}
+
+function estimateDecodedSize(base64: string): number {
+  const normalized = base64.trim()
+  if (normalized.length === 0) return 0
+  const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0
+  return Math.floor((normalized.length * 3) / 4) - padding
+}
+
+const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+
+const PRD_MAX_DIMENSION_BY_VARIANT = new Map<string, number>([
+  ['thumbnail', 150],
+  ['small', 480],
+  ['medium', 1024],
+  ['large', 2048],
+])
+
 export const assetsService = {
   async upload(
     db: Database,
     r2: R2Bucket,
     input: UploadAssetInput,
     tenantId?: string,
-    workerEnv?: Env
+    workerEnv?: Env,
+    createdBy?: string
   ) {
     const tenantScope = tenantId ?? 'global'
     const now = new Date().toISOString()
     const assetId = crypto.randomUUID()
     const originalKey = buildOriginalKey(tenantScope, assetId, input.filename)
 
-    const originalBytes = Uint8Array.from(atob(input.contentBase64), (c) => c.charCodeAt(0))
+    if (estimateDecodedSize(input.contentBase64) > MAX_UPLOAD_BYTES) {
+      throw new Error('Asset upload exceeds maximum size of 10MB')
+    }
+
+    const originalBytes = bytesFromBase64(input.contentBase64)
+    if (originalBytes.byteLength > MAX_UPLOAD_BYTES) {
+      throw new Error('Asset upload exceeds maximum size of 10MB')
+    }
+
     await r2.put(originalKey, originalBytes, {
       httpMetadata: { contentType: input.mimeType },
     })
+
+    const isImage = input.mimeType.startsWith('image/')
+
+    const inferredWidth =
+      input.width ??
+      input.variants?.reduce<number | undefined>(
+        (max, variant) => (variant.width && (max === undefined || variant.width > max) ? variant.width : max),
+        undefined
+      )
+    const inferredHeight =
+      input.height ??
+      input.variants?.reduce<number | undefined>(
+        (max, variant) => (variant.height && (max === undefined || variant.height > max) ? variant.height : max),
+        undefined
+      )
+
+    const requestedVariants = imagePipeline.planVariants({
+      tenantId: tenantScope,
+      assetId,
+      mimeType: input.mimeType,
+      bytes: originalBytes,
+      width: inferredWidth,
+      height: inferredHeight,
+    })
+
+    const providedVariantByKey = new Map(
+      (input.variants ?? []).map((variant) => [`${variant.variant}:${variant.format}`, variant] as const)
+    )
+
+    const needsGeneratedVariants =
+      isImage &&
+      requestedVariants.some((variant) => {
+        if (variant.variant === 'original') return false
+        const provided = providedVariantByKey.get(`${variant.variant}:${variant.format}`)
+        return !provided?.contentBase64
+      })
+
+    const needsDecodeForMetadata =
+      isImage &&
+      (inferredWidth === undefined || inferredHeight === undefined || input.blurhash === undefined)
+
+    const decoded = needsGeneratedVariants || needsDecodeForMetadata ? await imageCodec.decode(originalBytes) : null
+
+    const storedWidth = inferredWidth ?? decoded?.width ?? null
+    const storedHeight = inferredHeight ?? decoded?.height ?? null
+    const storedBlurhash =
+      input.blurhash ??
+      (decoded ? encodeBlurhash(decoded.rgba, decoded.width, decoded.height) : null)
 
     const asset = await assetsRepository.createAsset(db, {
       id: assetId,
@@ -55,32 +138,75 @@ export const assetsService = {
       filename: input.filename,
       mimeType: input.mimeType,
       size: originalBytes.byteLength,
+      width: storedWidth,
+      height: storedHeight,
+      blurhash: storedBlurhash,
+      createdBy: createdBy ?? null,
       originalKey,
       createdAt: now,
       updatedAt: now,
     })
 
-    const variantRows = (input.variants ?? []).map((variant) => {
+    const variantRows: Array<{
+      id: string
+      assetId: string
+      variant: string
+      format: string
+      width: number | null
+      height: number | null
+      fileSize: number
+      objectKey: string
+      createdAt: string
+      bytes: Uint8Array
+    }> = []
+
+    for (const variant of requestedVariants) {
+      if (variant.variant === 'original') continue
+
+      const provided = providedVariantByKey.get(`${variant.variant}:${variant.format}`)
       const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
-      const variantBytes = variant.contentBase64
-        ? Uint8Array.from(atob(variant.contentBase64), (c) => c.charCodeAt(0))
-        : originalBytes
-      return {
+
+      let variantBytes: Uint8Array | undefined = provided?.contentBase64
+        ? bytesFromBase64(provided.contentBase64)
+        : undefined
+      let width = provided?.width ?? variant.width ?? null
+      let height = provided?.height ?? variant.height ?? null
+
+      if (!variantBytes) {
+        if (isImage && (variant.format === 'webp' || variant.format === 'avif')) {
+          if (!decoded) {
+            throw new Error('Missing decoded image')
+          }
+          const maxDimension =
+            PRD_MAX_DIMENSION_BY_VARIANT.get(variant.variant) ?? Math.max(decoded.width, decoded.height)
+          const encoded = await imageCodec.encode(decoded, maxDimension, variant.format)
+          variantBytes = encoded.bytes
+          width = encoded.width
+          height = encoded.height
+        } else {
+          variantBytes = originalBytes
+        }
+      }
+
+      variantRows.push({
         id: crypto.randomUUID(),
         assetId,
         variant: variant.variant,
         format: variant.format,
-        width: variant.width ?? null,
-        height: variant.height ?? null,
+        width,
+        height,
+        fileSize: variantBytes.byteLength,
         objectKey,
         createdAt: now,
         bytes: variantBytes,
-      }
-    })
+      })
+    }
 
     await runInChunks(variantRows, 10, (variant) =>
       r2.put(variant.objectKey, variant.bytes, {
-        httpMetadata: { contentType: `image/${variant.format}` },
+        httpMetadata: {
+          contentType: variant.format === 'original' ? input.mimeType : `image/${variant.format}`,
+        },
       })
     )
 
@@ -149,7 +275,17 @@ export const assetsService = {
     return updatedAsset
   },
 
-  async deleteMany(db: Database, r2: R2Bucket, ids: string[], tenantId?: string, workerEnv?: Env) {
+  async softDelete(
+    db: Database,
+    r2: R2Bucket,
+    id: string,
+    tenantId?: string,
+    workerEnv?: Env
+  ) {
+    return this.deleteMany(db, r2, [id], tenantId, workerEnv)
+  },
+
+  async deleteMany(db: Database, _r2: R2Bucket, ids: string[], tenantId?: string, workerEnv?: Env) {
     const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
     if (uniqueIds.length === 0) {
@@ -157,14 +293,7 @@ export const assetsService = {
     }
 
     const existingAssets = await assetsRepository.findByIds(db, uniqueIds, tenantScope)
-
-    const objectKeys = existingAssets.flatMap((asset) => [
-      asset.originalKey,
-      ...asset.variants.map((variant) => variant.objectKey),
-    ])
-    await runInChunks(objectKeys, 20, (objectKey) => r2.delete(objectKey))
-
-    const deletedIds = await assetsRepository.deleteByIds(
+    const deletedIds = await assetsRepository.softDeleteByIds(
       db,
       existingAssets.map((asset) => asset.id),
       tenantScope
@@ -312,12 +441,11 @@ export const assetsService = {
 
     const prefersAvif = (accept ?? '').includes('image/avif')
     const prefersWebp = (accept ?? '').includes('image/webp')
-    const preferredFormats = [
-      ...(prefersAvif ? ['avif'] : []),
-      ...(prefersWebp ? ['webp'] : []),
-      'avif',
-      'webp',
-    ]
+    const preferredFormats = prefersAvif
+      ? (['avif', 'webp'] as const)
+      : prefersWebp
+        ? (['webp'] as const)
+        : ([] as const)
 
     for (const format of preferredFormats) {
       const matched = asset.variants.find((row) => row.variant === variant && row.format === format)

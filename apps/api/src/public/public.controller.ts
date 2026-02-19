@@ -1,10 +1,14 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
+import { assetsService } from '@/assets/assets.service'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { publicService } from './public.service'
 
 type CacheHeaders = Record<string, string | number>
+const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
+const PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS = 3600
+const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback
@@ -14,7 +18,8 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
 }
 
 function setPublicMissCache(headers: CacheHeaders) {
-  headers['Cache-Control'] = 'public, max-age=10'
+  headers['Cache-Control'] = 'no-store'
+  headers['CDN-Cache-Control'] = 'no-store'
 }
 
 function setPublicCacheHeaders(
@@ -23,14 +28,48 @@ function setPublicCacheHeaders(
   browserTTL: number,
   cdnTTL: number
 ) {
-  headers['Cache-Control'] = `public, max-age=${browserTTL}, stale-while-revalidate=300`
-  headers['CDN-Cache-Control'] = `public, max-age=${cdnTTL}`
+  headers['Cache-Control'] =
+    `public, max-age=${browserTTL}, ` +
+    `stale-while-revalidate=${PUBLIC_STALE_WHILE_REVALIDATE_SECONDS}, ` +
+    `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
+  headers['CDN-Cache-Control'] =
+    `public, max-age=${cdnTTL}, ` +
+    `stale-while-revalidate=${PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS}, ` +
+    `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
   headers.Vary = 'Accept-Encoding'
   headers['Cache-Tag'] = cacheTag
 }
 
 export const publicController = new Elysia({ prefix: '/api/public' })
-  .get('/assets/:id/:variant.:format', async (ctx) => {
+  .get('/assets/:id/:variant/:format', async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+
+    const result = await assetsService.getPublicVariant(
+      db,
+      r2,
+      ctx.params.id,
+      ctx.params.variant,
+      ctx.params.format,
+      tenantCtx?.tenant.id
+    )
+
+    if (!result) {
+      ctx.set.status = 404
+      return { error: 'Asset variant not found' }
+    }
+
+    return new Response(result.object.body, {
+      headers: {
+        'Content-Type':
+          result.object.httpMetadata?.contentType ?? `image/${ctx.params.format}`,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'CDN-Cache-Control': 'public, max-age=31536000',
+      },
+    })
+  })
+  .get('/assets/:id/:variant', async (ctx) => {
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
@@ -39,7 +78,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       db,
       r2,
       assetId: ctx.params.id,
-      variantParam: ctx.params['variant.:format'],
+      variantParam: ctx.params.variant,
       accept: ctx.request.headers.get('accept'),
       tenantId: tenantCtx?.tenant.id,
     })
@@ -71,6 +110,26 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         perPage,
         tenantId: tenantCtx?.tenant.id,
       })
+
+      if (!result.success && result.error.status === 404) {
+        const singletonFallback = await publicService.getSingletonEntry({
+          db,
+          kv,
+          collectionSlug: params.collection,
+          locale: (query.locale as string) || 'en',
+          tenantId: tenantCtx?.tenant.id,
+        })
+
+        if (singletonFallback.success) {
+          setPublicCacheHeaders(
+            set.headers,
+            singletonFallback.data.cache.cacheTag,
+            singletonFallback.data.cache.browserTTL,
+            singletonFallback.data.cache.cdnTTL
+          )
+          return singletonFallback.data.payload
+        }
+      }
 
       if (!result.success) {
         set.status = result.error.status

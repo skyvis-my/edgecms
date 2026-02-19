@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import { edenGet, edenPost, edenPostMultipart, edenPut } from '@/lib/eden-client'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 
 export type AssetVariant = {
@@ -65,10 +65,37 @@ export type UploadAssetInput = {
   }>
 }
 
+export type UploadAssetMultipartInput = {
+  file: File
+  filename?: string
+  mimeType?: string
+}
+
+function isMultipartInput(input: UploadAssetInput | UploadAssetMultipartInput): input is UploadAssetMultipartInput {
+  return (input as UploadAssetMultipartInput).file instanceof File
+}
+
+function buildUploadFormData(input: UploadAssetMultipartInput): FormData {
+  const formData = new FormData()
+  formData.set('file', input.file)
+  if (input.filename) {
+    formData.set('filename', input.filename)
+  }
+  if (input.mimeType) {
+    formData.set('mimeType', input.mimeType)
+  }
+  return formData
+}
+
 export function useUploadAsset() {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (input: UploadAssetInput) => edenPost<Asset>('/admin/assets/upload', input),
+    mutationFn: async (input: UploadAssetInput | UploadAssetMultipartInput) => {
+      if (isMultipartInput(input)) {
+        return edenPostMultipart<Asset>('/admin/assets/upload', buildUploadFormData(input))
+      }
+      return edenPost<Asset>('/admin/assets/upload', input)
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: assetsKeys.all })
     },

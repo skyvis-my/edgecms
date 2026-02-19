@@ -35,6 +35,32 @@ function resolveVariantParam(variantParam: string): string {
   return variantParam.includes('.') ? (variantParam.split('.')[0] ?? variantParam) : variantParam
 }
 
+function normalizePopulateQuery(populateParam: string): { cacheToken: string; fieldNames: string[] } {
+  const trimmed = populateParam.trim()
+  if (!trimmed) {
+    return { cacheToken: 'none', fieldNames: [] }
+  }
+
+  if (trimmed === '*') {
+    return { cacheToken: '*', fieldNames: ['*'] }
+  }
+
+  const fieldNames = Array.from(
+    new Set(
+      trimmed
+        .split(',')
+        .map((field) => field.trim())
+        .filter((field) => field.length > 0)
+    )
+  ).sort((a, b) => a.localeCompare(b))
+
+  if (fieldNames.length === 0) {
+    return { cacheToken: 'none', fieldNames: [] }
+  }
+
+  return { cacheToken: fieldNames.join(','), fieldNames }
+}
+
 export const publicService = {
   async getAssetVariant(params: {
     db: Database
@@ -66,6 +92,7 @@ export const publicService = {
     const response = new Response(object.body, {
       headers: {
         'Cache-Control': 'public, max-age=31536000, immutable',
+        'CDN-Cache-Control': 'public, max-age=31536000',
         'Content-Type': resolved.data.contentType,
       },
     })
@@ -142,7 +169,9 @@ export const publicService = {
     tenantId?: string
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
     const { db, kv, collectionSlug, idOrSlug, locale, populateParam, depth, tenantId } = params
-    const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${populateParam}:${depth}`
+    const { cacheToken, fieldNames } = normalizePopulateQuery(populateParam)
+    const normalizedDepth = Math.min(Math.max(depth, 1), 3)
+    const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
@@ -155,7 +184,11 @@ export const publicService = {
         collectionSlug,
         idOrSlug,
         locale,
-        tenantId
+        tenantId,
+        {
+          populate: fieldNames,
+          depth: normalizedDepth,
+        }
       )
 
       if (!generatedSnapshot) {

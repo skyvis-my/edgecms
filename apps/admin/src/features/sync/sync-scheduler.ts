@@ -213,6 +213,7 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
   if (!navigator.onLine) {
     store.setStatus('offline')
   }
+  void store.refreshCounts()
 
   // Register online/offline listeners
   if (!isOnlineListenerAttached) {

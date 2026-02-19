@@ -19,7 +19,9 @@
     "baseUrl": ".",
     "paths": {
       "@/*": ["./src/*"],
-      "edgecms-api/contract": ["./src/types/edgecms-api-contract.d.ts"]
+      "edgecms-api/contract": ["./src/types/edgecms-api-contract.d.ts"],
+      "@edgecms/schemas": ["../../packages/schemas/src/index.ts"],
+      "@edgecms/schemas/*": ["../../packages/schemas/src/*"]
     },
 
     /* Linting */

@@ -1,3 +1,4 @@
+import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesService } from '@/entries/entries.service'
 import type { Env } from '@/env'
 import { validateTransition } from '@/scheduling/lifecycle.service'
@@ -19,6 +20,11 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   }
 
   const currentStatus = entryResult.data.status
+  const collection = await collectionsRepository.findById(
+    ctx.db,
+    entryResult.data.collectionId,
+    ctx.tenantScope
+  )
 
   // Validate lifecycle transition (draft -> scheduled)
   const transition = validateTransition(currentStatus, 'scheduled')
@@ -43,7 +49,11 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   // Notify DO scheduler (non-blocking — failures are logged but don't fail the command)
   try {
     if (ctx.env) {
-      await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt)
+      await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt, {
+        collectionSlug: collection?.slug,
+        locales: collection?.supportedLocales,
+        tenantScope: ctx.tenantScope,
+      })
     }
   } catch (err) {
     console.error(
@@ -81,6 +91,11 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   }
 
   const currentStatus = entryResult.data.status
+  const collection = await collectionsRepository.findById(
+    ctx.db,
+    entryResult.data.collectionId,
+    ctx.tenantScope
+  )
 
   // Only published entries can schedule unpublish
   if (currentStatus !== 'published') {
@@ -110,7 +125,11 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   // Notify DO scheduler
   try {
     if (ctx.env) {
-      await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt)
+      await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt, {
+        collectionSlug: collection?.slug,
+        locales: collection?.supportedLocales,
+        tenantScope: ctx.tenantScope,
+      })
     }
   } catch (err) {
     console.error(

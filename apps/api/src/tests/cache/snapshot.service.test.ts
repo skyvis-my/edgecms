@@ -180,6 +180,58 @@ describe('snapshotService', () => {
       expect(result?.entry.data.title).toBe('Hello')
     })
 
+    it('skips relation population when query pattern has no populate fields', async () => {
+      const collection = makeCollection({
+        id: 'c1',
+        slug: 'articles',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+        defaultLocale: 'en',
+      })
+      const entry = makeEntry({
+        id: 'e1',
+        collectionId: 'c1',
+        status: 'published',
+        data: { title: { en: 'Hello' } },
+      })
+
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findById.mockResolvedValue(entry)
+
+      const result = await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en', undefined, {
+        populate: [],
+        depth: 3,
+      })
+
+      expect(result).not.toBeNull()
+      expect(mockResolver.populate).not.toHaveBeenCalled()
+    })
+
+    it('applies query pattern populate fields and depth when provided', async () => {
+      const collection = makeCollection({
+        id: 'c1',
+        slug: 'articles',
+        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+        defaultLocale: 'en',
+      })
+      const entry = makeEntry({
+        id: 'e1',
+        collectionId: 'c1',
+        status: 'published',
+        data: { title: { en: 'Hello' } },
+      })
+
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findById.mockResolvedValue(entry)
+      mockResolver.populate.mockResolvedValue(entry)
+
+      await snapshotService.generateEntrySnapshot(db, 'articles', 'e1', 'en', undefined, {
+        populate: ['author'],
+        depth: 3,
+      })
+
+      expect(mockResolver.populate).toHaveBeenCalledWith(db, entry, ['author'], 1, 3)
+    })
+
     it('excludes published entry when unpublishAt has passed', async () => {
       const now = Date.now()
       const collection = makeCollection({ id: 'c1', slug: 'articles' })

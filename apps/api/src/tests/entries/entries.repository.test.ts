@@ -50,7 +50,7 @@ describe('entriesRepository', () => {
   describe('findById', () => {
     it('returns entry when found', async () => {
       const row = makeEntryRow({ id: 'e1' })
-      const mockDb = createChainableDb({ selectResults: [[row]] })
+      const mockDb = createChainableDb({ selectResults: [[{ entry: row }]] })
 
       const result = await entriesRepository.findById(mockDb as unknown as Database, 'e1')
       expect(result).toEqual(row)
@@ -67,7 +67,7 @@ describe('entriesRepository', () => {
   describe('findByCollectionAndSlug', () => {
     it('returns entry matching collection and slug', async () => {
       const row = makeEntryRow({ collectionId: 'c1', slug: 'hello-world' })
-      const mockDb = createChainableDb({ selectResults: [[row]] })
+      const mockDb = createChainableDb({ selectResults: [[{ entry: row }]] })
 
       const result = await entriesRepository.findByCollectionAndSlug(
         mockDb as unknown as Database,
@@ -212,6 +212,7 @@ function createChainableDb(opts: { selectResults?: unknown[][]; returningResult?
 
     const chainBase = {
       from: vi.fn().mockReturnThis(),
+      innerJoin: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
       orderBy: vi.fn().mockReturnThis(),
       limit: vi.fn().mockReturnThis(),

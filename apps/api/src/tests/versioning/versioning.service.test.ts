@@ -131,6 +131,26 @@ describe('versioningService', () => {
         expect(result.data.perPage).toBe(20)
       }
     })
+
+    it('returns latestDiff computed from the two newest versions', async () => {
+      const entry = makeEntry({ id: 'entry1' })
+      const versions = [
+        makeVersion({ id: 'v2', version: 2, data: { title: 'New', status: 'published' } }),
+        makeVersion({ id: 'v1', version: 1, data: { title: 'Old', status: 'draft' } }),
+      ]
+      mockRepo.findEntryById.mockResolvedValue(entry)
+      mockRepo.findVersions.mockResolvedValue(versions)
+
+      const result = await versioningService.listVersions(db, 'entry1')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(Array.isArray((result.data as { latestDiff?: unknown }).latestDiff)).toBe(true)
+        expect((result.data as { latestDiff?: Array<{ field: string }> }).latestDiff?.[0]?.field).toBe(
+          'title'
+        )
+      }
+    })
   })
 
   describe('getVersion', () => {

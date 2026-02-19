@@ -14,6 +14,7 @@ describe('kvService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    kvService.__resetInMemorySnapshotCacheForTests()
     kv = createMockKV()
     mockKv = asMockedObj(kv) as {
       get: ReturnType<typeof vi.fn>
@@ -87,6 +88,16 @@ describe('kvService', () => {
       const result = await kvService.getSnapshot(kv, 'bad-json-key')
       expect(result).toBeNull()
       consoleSpy.mockRestore()
+    })
+
+    it('prefers in-memory snapshot cache before reading KV', async () => {
+      const data = { collection: { id: 'c-memory' }, entries: [{ id: 'e1' }] }
+      await kvService.putSnapshot(kv, 'v1:snapshot:posts:en:list', data, 120)
+      mockKv.get.mockClear()
+
+      const result = await kvService.getSnapshot(kv, 'v1:snapshot:posts:en:list')
+      expect(result).toEqual(data)
+      expect(mockKv.get).not.toHaveBeenCalled()
     })
   })
 

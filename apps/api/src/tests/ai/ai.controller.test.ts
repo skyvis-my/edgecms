@@ -9,8 +9,8 @@ type AiCommandResponseBody = {
 
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
-const mockGenerateCommands = vi.fn()
-const mockExecuteCommand = vi.fn()
+const mockExecuteGeneratedCommands = vi.fn()
+const mockRunAiWorkflow = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
@@ -26,8 +26,10 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 
-vi.mock('../../ai/ai.service', () => ({ generateCommands: mockGenerateCommands }))
-vi.mock('@/commands/engine', () => ({ executeCommand: mockExecuteCommand }))
+vi.mock('../../ai/ai.service', () => ({
+  executeGeneratedCommands: mockExecuteGeneratedCommands,
+  runAiWorkflow: mockRunAiWorkflow,
+}))
 
 const { aiController } = await import(`../../ai/ai.controller?bypass=${Date.now()}`)
 
@@ -37,7 +39,7 @@ describe('aiController', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('returns generated commands in dryRun mode', async () => {
-    mockGenerateCommands.mockResolvedValue({
+    mockExecuteGeneratedCommands.mockResolvedValue({
       commands: [
         {
           type: 'createEntry',
@@ -47,6 +49,7 @@ describe('aiController', () => {
         },
       ],
       explanation: 'Will create',
+      status: 'dry_run',
     })
 
     const response = await app.handle(
@@ -60,11 +63,16 @@ describe('aiController', () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as AiCommandResponseBody
     expect(body.success).toBe(true)
-    expect(body.data?.commands[0]?.actor.userId).toBe('u1')
+    expect(body.data?.commands[0]?.actor.userId).toBe('ignored')
+    expect(mockExecuteGeneratedCommands).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'u1',
+      })
+    )
   })
 
   it('executes commands and stops on first failed result', async () => {
-    mockGenerateCommands.mockResolvedValue({
+    mockExecuteGeneratedCommands.mockResolvedValue({
       commands: [
         {
           type: 'createEntry',
@@ -72,23 +80,19 @@ describe('aiController', () => {
           actor: { userId: 'x', source: 'ai' },
           timestamp: new Date().toISOString(),
         },
-        {
-          type: 'updateEntry',
-          payload: {},
-          actor: { userId: 'x', source: 'ai' },
-          timestamp: new Date().toISOString(),
-        },
       ],
       explanation: 'Run two',
+      status: 'failed',
+      results: [
+        {
+          commandId: 'cmd-1',
+          type: 'createEntry',
+          status: 'failed',
+          executedAt: new Date().toISOString(),
+          error: { code: 'INTERNAL_ERROR', message: 'nope' },
+        },
+      ],
     })
-
-    mockExecuteCommand
-      .mockResolvedValueOnce({ status: 'success', type: 'createEntry', data: { id: 'e1' } })
-      .mockResolvedValueOnce({
-        status: 'failed',
-        type: 'updateEntry',
-        error: { code: 'INTERNAL_ERROR', message: 'nope' },
-      })
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/ai/command', {
@@ -105,7 +109,7 @@ describe('aiController', () => {
   })
 
   it('maps generation exceptions to AI_GENERATION_FAILED (400)', async () => {
-    mockGenerateCommands.mockRejectedValue(new Error('provider unavailable'))
+    mockExecuteGeneratedCommands.mockRejectedValue(new Error('provider unavailable'))
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/ai/command', {
@@ -118,5 +122,30 @@ describe('aiController', () => {
     expect(response.status).toBe(400)
     const body = (await response.json()) as AiCommandResponseBody
     expect(body.error?.code).toBe('AI_GENERATION_FAILED')
+  })
+
+  it('runs named workflow and returns steps', async () => {
+    mockRunAiWorkflow.mockResolvedValue({
+      workflow: 'bulk_update',
+      explanation: 'Prepared workflow.',
+      commands: [],
+      steps: [{ id: 's1', status: 'completed' }],
+    })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/ai/workflow', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workflow: 'bulk_update', prompt: 'publish all drafts' }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      success: boolean
+      data?: { steps: Array<{ status: string }> }
+    }
+    expect(body.success).toBe(true)
+    expect(body.data?.steps[0]?.status).toBe('completed')
   })
 })

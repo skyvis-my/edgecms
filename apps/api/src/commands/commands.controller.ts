@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
-import type { CommandEnvelope, CommandResult } from '@/shared/schemas/commands'
+import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
@@ -43,6 +43,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
     '/',
     async (elysiaCtx) => {
       const { body, user, set } = elysiaCtx
+      const requestPathname = new URL(elysiaCtx.request.url).pathname
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
@@ -84,6 +85,12 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
         kv,
         env: workerEnv,
         syncChannel,
+        requestMeta: {
+          requestId:
+            (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
+          pathname: requestPathname,
+          method: elysiaCtx.request.method,
+        },
       }
 
       // Execute command through engine

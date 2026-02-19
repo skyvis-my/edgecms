@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { inspect } from 'node:util'
 import { Elysia } from 'elysia'
 
 const mockSelect = vi.fn()
@@ -9,7 +8,10 @@ const mockDb = {
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
 const mockFindEntryById = vi.fn()
+const mockFindChangesAfterCursor = vi.fn()
+const mockFindTenantBySlug = vi.fn()
 const syncListeners = new Map<string, Set<(event: { type: 'change'; timestamp: string }) => void>>()
+let mockAuthUser: { id: string; role?: string; email?: string } = { id: 'u1' }
 let mockTenantContext:
   | {
       tenant: {
@@ -29,7 +31,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
       resolve() {
-        return { user: { id: 'u1' } }
+        return { user: mockAuthUser }
       },
     },
   }),
@@ -39,6 +41,16 @@ vi.mock('@/commands/engine', () => ({ executeCommand: mockExecuteCommand }))
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: mockFindEntryById,
+  },
+}))
+vi.mock('@/sync/sync.repository', () => ({
+  syncRepository: {
+    findChangesAfterCursor: mockFindChangesAfterCursor,
+  },
+}))
+vi.mock('@/tenants/tenants.repository', () => ({
+  tenantsRepository: {
+    findBySlug: mockFindTenantBySlug,
   },
 }))
 vi.mock('@/sync/sync-events', () => ({
@@ -61,12 +73,25 @@ vi.mock('@/sync/sync-events', () => ({
   },
 }))
 vi.mock('@/tenants/tenant-context', () => ({
-  hasTenantContext: () => Boolean(mockTenantContext),
+  hasTenantContext: (ctx: unknown) => {
+    if (!mockTenantContext || typeof ctx !== 'object' || ctx === null) return false
+    Object.assign(ctx as Record<string, unknown>, { tenant: mockTenantContext })
+    return true
+  },
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
 }))
 
 const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
 const { publishSyncEvent } = await import('../../sync/sync-events')
+
+function createSelectChain(rows: unknown[]) {
+  const limit = vi.fn().mockResolvedValue(rows)
+  const orderBy = vi.fn(() => ({ limit }))
+  const where = vi.fn(() => ({ orderBy, limit }))
+  const from = vi.fn(() => ({ where }))
+
+  return { from, where, orderBy, limit }
+}
 
 describe('syncController', () => {
   const app = new Elysia().use(syncController)
@@ -75,6 +100,7 @@ describe('syncController', () => {
     vi.clearAllMocks()
     syncListeners.clear()
     mockTenantContext = undefined
+    mockAuthUser = { id: 'u1', role: 'viewer', email: 'viewer@example.com' }
     mockFindEntryById.mockResolvedValue({
       id: 'entry-1',
       version: 7,
@@ -87,11 +113,15 @@ describe('syncController', () => {
       publishAt: null,
       unpublishAt: null,
     })
+    mockFindChangesAfterCursor.mockResolvedValue([])
+    mockFindTenantBySlug.mockResolvedValue({
+      id: 'tenant-1',
+      slug: 'tenant-a',
+      name: 'Tenant A',
+      status: 'active',
+    })
 
-    const limit = vi.fn().mockResolvedValue([])
-    const orderBy = vi.fn(() => ({ limit }))
-    const where = vi.fn((..._args: unknown[]) => ({ orderBy }))
-    const from = vi.fn(() => ({ where }))
+    const { from } = createSelectChain([])
     mockSelect.mockReturnValue({ from })
   })
 
@@ -119,11 +149,9 @@ describe('syncController', () => {
       },
     ]
 
-    const limit = vi.fn().mockResolvedValue(changes)
-    const orderBy = vi.fn(() => ({ limit }))
-    const where = vi.fn(() => ({ orderBy }))
-    const from = vi.fn(() => ({ where }))
-    mockSelect.mockReturnValue({ from })
+    const schemaQuery = createSelectChain([])
+    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
+    mockFindChangesAfterCursor.mockResolvedValueOnce(changes)
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=1')
@@ -132,6 +160,15 @@ describe('syncController', () => {
     const body = (await response.json()) as { data: { hasMore: boolean; cursor: number } }
     expect(body.data.hasMore).toBe(true)
     expect(body.data.cursor).toBe(1)
+    expect(mockFindChangesAfterCursor).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({
+        cursor: 0,
+        limit: 1,
+        tenantScope: undefined,
+        includeAllTenants: false,
+      })
+    )
   })
 
   it('GET /pull returns only tenant-scoped changes on tenant routes', async () => {
@@ -169,21 +206,71 @@ describe('syncController', () => {
       },
     ]
 
-    const limit = vi.fn().mockResolvedValue(changes)
-    const orderBy = vi.fn(() => ({ limit }))
-    const where = vi.fn(() => ({ orderBy }))
-    const from = vi.fn(() => ({ where }))
-    mockSelect.mockReturnValue({ from })
+    const schemaQuery = createSelectChain([])
+    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
+    mockFindChangesAfterCursor.mockResolvedValueOnce(changes)
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=10')
     )
     expect(response.status).toBe(200)
-    expect(where).toHaveBeenCalledTimes(1)
-    const whereArg = (where as unknown as { mock: { calls: unknown[][] } }).mock.calls[0]?.[0]
-    expect(inspect(whereArg, { depth: 8 })).toContain('tenantScope')
+    expect(mockFindChangesAfterCursor).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({
+        tenantScope: 'tenant-1',
+        includeAllTenants: false,
+      })
+    )
     const body = (await response.json()) as { data: { changes: Array<{ tenantScope?: string }> } }
     expect(body.data.changes).toHaveLength(2)
+  })
+
+  it('GET /pull rejects tenant selector for non-admin users', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=10&tenantSlug=tenant-a')
+    )
+
+    expect(response.status).toBe(403)
+  })
+
+  it('GET /pull allows admin users to scope global sync by tenant slug', async () => {
+    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    const schemaQuery = createSelectChain([])
+    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
+    mockFindChangesAfterCursor.mockResolvedValueOnce([])
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=10&tenantSlug=tenant-a')
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockFindChangesAfterCursor).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({
+        tenantScope: 'tenant-1',
+        includeAllTenants: false,
+      })
+    )
+  })
+
+  it('GET /pull allows admin users to sync across all tenants using wildcard selector', async () => {
+    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    const schemaQuery = createSelectChain([])
+    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
+    mockFindChangesAfterCursor.mockResolvedValueOnce([])
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/pull?cursor=0&limit=10&tenantSlug=*')
+    )
+
+    expect(response.status).toBe(200)
+    expect(mockFindChangesAfterCursor).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({
+        tenantScope: undefined,
+        includeAllTenants: true,
+      })
+    )
   })
 
   it('POST /push validates non-empty commands', async () => {
@@ -414,6 +501,39 @@ describe('syncController', () => {
     const flushedChunk = decoder.decode(flushed.value ?? new Uint8Array())
     expect(flushedChunk).toContain('event: change')
 
+    await reader.cancel()
+  })
+
+  it('GET /stream rejects tenant selector for non-admin users', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/stream?tenantSlug=tenant-a')
+    )
+    expect(response.status).toBe(403)
+  })
+
+  it('GET /stream allows admin users to subscribe to tenant-scoped channel from global route', async () => {
+    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/sync/stream?tenantSlug=tenant-a')
+    )
+
+    expect(response.status).toBe(200)
+    const reader = response.body?.getReader()
+    expect(reader).toBeDefined()
+    if (!reader) throw new Error('Expected stream reader')
+    await reader.read() // connected event
+
+    publishSyncEvent(
+      {
+        type: 'change',
+        timestamp: new Date().toISOString(),
+      },
+      'tenant-1'
+    )
+
+    const decoder = new TextDecoder()
+    const chunk = await reader.read()
+    expect(decoder.decode(chunk.value ?? new Uint8Array())).toContain('event: change')
     await reader.cancel()
   })
 })

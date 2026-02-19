@@ -889,27 +889,42 @@ export function MediaManager({
         skipped++
         continue
       }
-      try {
-        const optimized = await optimizeImageForUpload({
-          file,
-          folderPath: currentPath,
-          quality: quality / 100,
-          maxDimension,
-        })
-        if (!isOnline) {
-          await enqueueMediaUpload(optimized)
-          queued++
-          continue
-        }
+      if (!isOnline) {
         try {
-          await uploadMutation.mutateAsync(optimized)
-          uploaded++
-        } catch {
+          const optimized = await optimizeImageForUpload({
+            file,
+            folderPath: currentPath,
+            quality: quality / 100,
+            maxDimension,
+          })
           await enqueueMediaUpload(optimized)
           queued++
+        } catch {
+          failed++
         }
+        continue
+      }
+
+      try {
+        await uploadMutation.mutateAsync({
+          file,
+          filename: buildAssetFilename(currentPath, file.name),
+          mimeType: file.type || undefined,
+        })
+        uploaded++
       } catch {
-        failed++
+        try {
+          const optimized = await optimizeImageForUpload({
+            file,
+            folderPath: currentPath,
+            quality: quality / 100,
+            maxDimension,
+          })
+          await enqueueMediaUpload(optimized)
+          queued++
+        } catch {
+          failed++
+        }
       }
     }
 

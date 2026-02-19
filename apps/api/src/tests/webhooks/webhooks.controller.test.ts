@@ -199,6 +199,17 @@ describe('webhooksController', () => {
     })
   })
 
+  it('GET /signing returns signature documentation', async () => {
+    const response = await app.handle(new Request('http://localhost/api/admin/webhooks/signing'))
+    const body = (await response.json()) as {
+      success: boolean
+      data: { headers: string[] }
+    }
+    expect(response.status).toBe(200)
+    expect(body.success).toBe(true)
+    expect(body.data.headers).toContain('x-edgecms-signature')
+  })
+
   it('GET /:id/deliveries parses limit/offset and returns data', async () => {
     mockWebhooksService.getDeliveries.mockResolvedValue({ success: true, data: { deliveries: [] } })
 

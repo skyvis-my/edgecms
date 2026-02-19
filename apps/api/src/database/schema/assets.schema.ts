@@ -8,13 +8,19 @@ export const assets = sqliteTable(
     filename: text('filename').notNull(),
     mimeType: text('mime_type').notNull(),
     size: integer('size').notNull(),
+    width: integer('width'),
+    height: integer('height'),
+    blurhash: text('blurhash'),
+    createdBy: text('created_by'),
     originalKey: text('original_key').notNull(),
+    deletedAt: text('deleted_at'),
     createdAt: text('created_at').notNull(),
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
     index('assets_tenant_id_idx').on(table.tenantId),
     index('assets_tenant_created_at_idx').on(table.tenantId, table.createdAt),
+    index('assets_tenant_deleted_created_at_idx').on(table.tenantId, table.deletedAt, table.createdAt),
   ]
 )
 
@@ -29,6 +35,7 @@ export const assetVariants = sqliteTable(
     format: text('format').notNull(),
     width: integer('width'),
     height: integer('height'),
+    fileSize: integer('file_size'),
     objectKey: text('object_key').notNull(),
     createdAt: text('created_at').notNull(),
   },

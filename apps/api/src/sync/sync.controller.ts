@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { executeCommand } from '@/commands/engine'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
@@ -12,10 +13,88 @@ import {
 } from '@/sync/sync.service'
 import { type SyncEvent, subscribeSyncEvents } from '@/sync/sync-events'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { tenantsRepository } from '@/tenants/tenants.repository'
 
 const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
 const SSE_EVENT_FLUSH_MS = 50
+
+type SyncUserLike = {
+  id: string
+  role?: unknown
+  email?: unknown
+}
+
+function isGlobalSyncAdmin(
+  user: SyncUserLike,
+  session: unknown,
+  workerEnv: Env
+): boolean {
+  if (user.role === 'admin') return true
+  if (hasSuperAdminRole(user.role)) return true
+  if (hasSuperAdminRole((session as { role?: unknown } | undefined)?.role)) return true
+  return (
+    typeof user.email === 'string' &&
+    isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
+  )
+}
+
+async function resolveGlobalSyncSelector(params: {
+  tenantSlug: string | undefined
+  user: SyncUserLike
+  session: unknown
+  db: ReturnType<typeof resolveTenantBindings>['db']
+  workerEnv: Env
+}):
+  Promise<
+    | { ok: true; tenantScope?: string; includeAllTenants: boolean; syncChannel: string }
+    | { ok: false; status: 403 | 404; code: 'FORBIDDEN' | 'NOT_FOUND'; message: string }
+  > {
+  const tenantSlug = params.tenantSlug?.trim()
+  if (!tenantSlug) {
+    return {
+      ok: true,
+      tenantScope: undefined,
+      includeAllTenants: false,
+      syncChannel: 'global',
+    }
+  }
+
+  if (!isGlobalSyncAdmin(params.user, params.session, params.workerEnv)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Admin role required to select tenant scope on global sync routes',
+    }
+  }
+
+  if (tenantSlug === '*') {
+    return {
+      ok: true,
+      tenantScope: undefined,
+      includeAllTenants: true,
+      syncChannel: '*',
+    }
+  }
+
+  const tenant = await tenantsRepository.findBySlug(params.db, tenantSlug)
+  if (!tenant) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'NOT_FOUND',
+      message: `Tenant '${tenantSlug}' not found`,
+    }
+  }
+
+  return {
+    ok: true,
+    tenantScope: tenant.id,
+    includeAllTenants: false,
+    syncChannel: tenant.id,
+  }
+}
 
 /**
  * ElysiaJS controller for offline-first sync endpoints.
@@ -54,13 +133,34 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       const { query } = ctx
       const cursor = query.cursor ?? 0
       const limit = normalizeSyncPullLimit(query.limit)
-      const tenantScope = tenantCtx?.tenant.id
+      let tenantScope = tenantCtx?.tenant.id
+      let includeAllTenants = false
+
+      if (!tenantCtx) {
+        const scope = await resolveGlobalSyncSelector({
+          tenantSlug: query.tenantSlug,
+          user: ctx.user as SyncUserLike,
+          session: (ctx as { session?: unknown }).session,
+          db,
+          workerEnv,
+        })
+        if (!scope.ok) {
+          ctx.set.status = scope.status
+          return {
+            success: false as const,
+            error: { code: scope.code, message: scope.message },
+          }
+        }
+        tenantScope = scope.tenantScope
+        includeAllTenants = scope.includeAllTenants
+      }
 
       const pullPayload = await pullSyncChanges({
         db,
         cursor,
         limit,
         tenantScope,
+        includeAllTenants,
       })
 
       incrementMetric('sync_pull_total', {
@@ -77,6 +177,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       query: t.Object({
         cursor: t.Optional(t.Number({ minimum: 0 })),
         limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_SYNC_PULL_LIMIT })),
+        tenantSlug: t.Optional(t.String({ minLength: 1 })),
       }),
     }
   )
@@ -90,8 +191,29 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   .get(
     '/stream',
     async (ctx) => {
+      const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const syncChannel = tenantCtx?.tenant.id ?? 'global'
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      let syncChannel = tenantCtx?.tenant.id ?? 'global'
+
+      if (!tenantCtx) {
+        const tenantSlug = new URL(ctx.request.url).searchParams.get('tenantSlug') ?? undefined
+        const scope = await resolveGlobalSyncSelector({
+          tenantSlug,
+          user: ctx.user as SyncUserLike,
+          session: (ctx as { session?: unknown }).session,
+          db,
+          workerEnv,
+        })
+        if (!scope.ok) {
+          ctx.set.status = scope.status
+          return {
+            success: false as const,
+            error: { code: scope.code, message: scope.message },
+          }
+        }
+        syncChannel = scope.syncChannel
+      }
       const encoder = new TextEncoder()
       let closeStream = () => {}
 

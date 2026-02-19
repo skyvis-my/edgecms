@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
@@ -8,6 +9,7 @@ const mockR2 = {
 } as unknown as R2Bucket
 const kvService = {
   getCurrentVersion: vi.fn(),
+  incrementVersion: vi.fn(),
   getVersionedKey: vi.fn(),
   getSnapshot: vi.fn(),
   putSnapshot: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock('@/tenants/tenant-context', () => ({
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: mockR2 }),
 }))
 const assetsService = {
+  getPublicVariant: vi.fn(),
   resolvePublicVariant: vi.fn(),
 }
 vi.mock('@/assets/assets.service', () => ({ assetsService }))
@@ -47,7 +50,7 @@ vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)
 
 describe('publicController', () => {
-  const app = new Elysia().use(publicController)
+  const app = applyPublicAssetFormatAliases(new Elysia().use(publicController))
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -68,7 +71,11 @@ describe('publicController', () => {
     const response = await app.handle(new Request('http://localhost/api/public/posts?locale=en'))
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('max-age=')
+    expect(response.headers.get('cache-control')).toContain('stale-while-revalidate=')
+    expect(response.headers.get('cache-control')).toContain('stale-if-error=')
     expect(response.headers.get('cdn-cache-control')).toContain('max-age=')
+    expect(response.headers.get('cdn-cache-control')).toContain('stale-while-revalidate=')
+    expect(response.headers.get('cdn-cache-control')).toContain('stale-if-error=')
     expect(response.headers.get('cache-tag')).toContain('collection:posts')
   })
 
@@ -78,6 +85,8 @@ describe('publicController', () => {
 
     const response = await app.handle(new Request('http://localhost/api/public/missing'))
     expect(response.status).toBe(404)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cdn-cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({ error: 'Collection not found' })
   })
 
@@ -108,6 +117,17 @@ describe('publicController', () => {
       expect.stringContaining(':entry:entry-1:author:3'),
       1,
       undefined
+    )
+    expect(snapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
+      mockDb,
+      'posts',
+      'entry-1',
+      'en',
+      undefined,
+      {
+        populate: ['author'],
+        depth: 3,
+      }
     )
     expect(kvService.putSnapshot).toHaveBeenCalled()
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
@@ -232,6 +252,24 @@ describe('publicController', () => {
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
   })
 
+  it('serves singleton via /api/public/:singleton slug alias', async () => {
+    kvService.getSnapshot.mockResolvedValueOnce(null) // list miss
+    snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
+    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'site-settings', singleton: true })
+    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
+      rows: [{ id: 'e1', collectionId: 'c1', slug: 'site-settings', status: 'published' }],
+    })
+    snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
+      data: { collection: { id: 'c1' } },
+      entry: { id: 'e1' },
+      locale: 'en',
+      generatedAt: new Date().toISOString(),
+    })
+
+    const response = await app.handle(new Request('http://localhost/api/public/site-settings'))
+    expect(response.status).toBe(200)
+  })
+
   it('GET /singleton/:collection uses visibility query for prefetch without explicit status filter', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
@@ -273,14 +311,13 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Failed to generate snapshot' })
   })
 
-  it('GET /assets/:id/:variant.:format negotiates and serves immutable cached variant', async () => {
-    assetsService.resolvePublicVariant.mockResolvedValue({
-      success: true,
-      data: { key: 'variants/a1/md.avif', contentType: 'image/avif' },
+  it('GET /assets/:id/:variant.:format serves explicit format when present', async () => {
+    assetsService.getPublicVariant.mockResolvedValue({
+      object: {
+        body: new ReadableStream(),
+        httpMetadata: { contentType: 'image/webp' },
+      },
     })
-    mockR2.get = vi.fn().mockResolvedValue({
-      body: new ReadableStream(),
-    } as unknown as R2ObjectBody)
 
     const response = await app.handle(
       new Request('http://localhost/api/public/assets/a1/md.webp', {
@@ -290,6 +327,28 @@ describe('publicController', () => {
 
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('immutable')
+    expect(response.headers.get('cdn-cache-control')).toContain('max-age=31536000')
+    expect(response.headers.get('content-type')).toBe('image/webp')
+  })
+
+  it('GET /assets/:id/:variant negotiates and serves best Accept match', async () => {
+    assetsService.resolvePublicVariant.mockResolvedValue({
+      success: true,
+      data: { key: 'variants/a1/md.avif', contentType: 'image/avif' },
+    })
+    mockR2.get = vi.fn().mockResolvedValue({
+      body: new ReadableStream(),
+    } as unknown as R2ObjectBody)
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/assets/a1/md', {
+        headers: { accept: 'image/avif,image/webp' },
+      })
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toContain('immutable')
+    expect(response.headers.get('cdn-cache-control')).toBe('public, max-age=31536000')
     expect(response.headers.get('content-type')).toContain('image/avif')
   })
 })

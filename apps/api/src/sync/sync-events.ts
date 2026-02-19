@@ -4,6 +4,7 @@ export type SyncEvent = {
 }
 
 const DEFAULT_SYNC_CHANNEL = 'global'
+const WILDCARD_SYNC_CHANNEL = '*'
 
 type SyncEventListener = (event: SyncEvent) => void
 
@@ -33,10 +34,19 @@ export function subscribeSyncEvents(
 }
 
 export function publishSyncEvent(event: SyncEvent, channel: string = DEFAULT_SYNC_CHANNEL): void {
-  const listeners = channelListeners.get(channel)
-  if (!listeners || listeners.size === 0) return
+  const targets = new Set<SyncEventListener>()
+  const scopedListeners = channelListeners.get(channel)
+  const wildcardListeners = channelListeners.get(WILDCARD_SYNC_CHANNEL)
 
-  for (const listener of listeners) {
+  if (scopedListeners) {
+    for (const listener of scopedListeners) targets.add(listener)
+  }
+  if (wildcardListeners && channel !== WILDCARD_SYNC_CHANNEL) {
+    for (const listener of wildcardListeners) targets.add(listener)
+  }
+  if (targets.size === 0) return
+
+  for (const listener of targets) {
     try {
       listener(event)
     } catch (err) {

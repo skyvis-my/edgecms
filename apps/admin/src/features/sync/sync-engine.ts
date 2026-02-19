@@ -8,7 +8,7 @@ import { db } from './local-db'
 interface ChangeLogEntry {
   sequence: number
   id: string
-  entityType: 'entry' | 'collection' | 'relation'
+  entityType: 'entry' | 'collection' | 'relation' | 'schema_snapshot'
   entityId: string
   commandId: string
   changeType: 'create' | 'update' | 'delete'
@@ -458,11 +458,12 @@ export async function pullChanges(): Promise<PullSummary> {
     // Apply changes to local database
     await db.transaction(
       'rw',
-      [db.collections, db.entries, db.relations, db.syncState],
+      [db.collections, db.entries, db.relations, db.schemaSnapshots, db.syncState],
       async () => {
         const entriesToPut: Record<string, unknown>[] = []
         const collectionsToPut: Record<string, unknown>[] = []
         const relationsToPut: Record<string, unknown>[] = []
+        const schemaSnapshotsToPut: Record<string, unknown>[] = []
         const entryIdsToDelete: string[] = []
         const collectionIdsToDelete: string[] = []
         const relationIdsToDelete: string[] = []
@@ -492,12 +493,20 @@ export async function pullChanges(): Promise<PullSummary> {
             } else if (change.changeType === 'delete') {
               relationIdsToDelete.push(change.entityId)
             }
+          } else if (change.entityType === 'schema_snapshot') {
+            if (isRecord(change.payload)) {
+              schemaSnapshotsToPut.push(change.payload)
+            }
           }
         }
 
         await bulkPutOrFallback(db.collections as unknown as DexiePutTable, collectionsToPut)
         await bulkPutOrFallback(db.entries as unknown as DexiePutTable, entriesToPut)
         await bulkPutOrFallback(db.relations as unknown as DexiePutTable, relationsToPut)
+        await bulkPutOrFallback(
+          db.schemaSnapshots as unknown as DexiePutTable,
+          schemaSnapshotsToPut
+        )
         await bulkDeleteOrFallback(
           db.collections as unknown as DexieDeleteTable,
           Array.from(new Set(collectionIdsToDelete))

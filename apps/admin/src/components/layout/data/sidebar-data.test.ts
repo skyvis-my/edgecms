@@ -21,5 +21,6 @@ describe('getSidebarNavGroups', () => {
     expect(allTitles).toContain('Users')
     expect(allTitles).toContain('Tenants')
     expect(allTitles).toContain('Settings')
+    expect(allTitles).toContain('Plugins')
   })
 })

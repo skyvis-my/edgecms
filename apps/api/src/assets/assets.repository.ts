@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, like, or, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
@@ -25,7 +25,13 @@ function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetV
 
 export const assetsRepository = {
   async createAsset(db: Database, data: typeof assets.$inferInsert): Promise<AssetRow> {
-    const rows = await db.insert(assets).values(data).returning()
+    const rows = await db
+      .insert(assets)
+      .values({
+        ...data,
+        tenantId: data.tenantId ?? 'global',
+      })
+      .returning()
     return rows[0] as AssetRow
   },
 
@@ -39,7 +45,7 @@ export const assetsRepository = {
     const assetRows = await db
       .select()
       .from(assets)
-      .where(eq(assets.tenantId, tenantScope))
+      .where(and(eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .orderBy(desc(assets.createdAt))
       .all()
     if (assetRows.length === 0) return []
@@ -66,7 +72,7 @@ export const assetsRepository = {
     const rows = await db
       .select()
       .from(assets)
-      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope)))
+      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .limit(1)
     const asset = rows[0]
     if (!asset) return undefined
@@ -89,7 +95,7 @@ export const assetsRepository = {
     const asset = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(eq(assets.id, assetId), eq(assets.tenantId, tenantScope)))
+      .where(and(eq(assets.id, assetId), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .limit(1)
       .all()
     if (asset.length === 0) {
@@ -115,8 +121,27 @@ export const assetsRepository = {
     await db
       .update(assets)
       .set({ filename, updatedAt: now })
-      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope)))
+      .where(and(eq(assets.id, id), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
     return this.findById(db, id, tenantScope)
+  },
+
+  async softDeleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
+    if (ids.length === 0) return []
+    const tenantScope = resolveTenantScope(tenantId)
+    const existing = await db
+      .select({ id: assets.id })
+      .from(assets)
+      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .all()
+    const existingIds = existing.map((row) => row.id)
+    if (existingIds.length === 0) return []
+
+    const now = new Date().toISOString()
+    await db
+      .update(assets)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(and(inArray(assets.id, existingIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+    return existingIds
   },
 
   async deleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
@@ -125,7 +150,7 @@ export const assetsRepository = {
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope)))
+      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
@@ -140,7 +165,7 @@ export const assetsRepository = {
     const assetRows = await db
       .select()
       .from(assets)
-      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope)))
+      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     if (assetRows.length === 0) return []
 
@@ -172,6 +197,7 @@ export const assetsRepository = {
     const tenantScope = resolveTenantScope(input.tenantId)
     const filters = [
       eq(assets.tenantId, tenantScope),
+      isNull(assets.deletedAt),
       or(like(assets.filename, likeTerm), like(assets.mimeType, likeTerm)),
       input.folder
         ? like(assets.filename, `${input.folder.replace(/[%_]/g, (char) => `\\${char}`)}/%`)

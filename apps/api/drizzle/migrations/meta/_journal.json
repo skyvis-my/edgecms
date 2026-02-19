@@ -50,6 +50,34 @@
       "when": 1770436191770,
       "tag": "0006_blue_manta",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1771322400000,
+      "tag": "0016_add_schema_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1771322460000,
+      "tag": "0017_extend_assets_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1771499400000,
+      "tag": "0018_assets_soft_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1771503000000,
+      "tag": "0019_assets_created_by",
+      "breakpoints": true
     }
   ]
 }

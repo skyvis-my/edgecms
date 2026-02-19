@@ -1,4 +1,5 @@
 import { AlertCircle } from 'lucide-react'
+import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -29,6 +30,13 @@ type RollbackDialogProps = {
 export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProps) {
   const rollbackMutation = useRollback()
   const { data: versionData } = useVersion(entryId, version?.id || '')
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (version) {
+      setErrorMessage(null)
+    }
+  }, [version])
 
   const handleRollback = async () => {
     if (!version) return
@@ -38,10 +46,12 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
         entryId,
         versionId: version.id,
       })
+      setErrorMessage(null)
       toast.success(`Rolled back to version ${version.version}`)
       onClose()
     } catch (error) {
       console.error('Rollback error:', error)
+      setErrorMessage('Failed to rollback. Please try again.')
       toast.error('Failed to rollback. Please try again.')
     }
   }
@@ -95,6 +105,13 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
                 </div>
               </div>
             </div>
+          )}
+
+          {errorMessage && (
+            <Alert variant='destructive'>
+              <AlertCircle className='size-4' />
+              <AlertDescription>{errorMessage}</AlertDescription>
+            </Alert>
           )}
         </div>
 

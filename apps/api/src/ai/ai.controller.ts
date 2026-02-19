@@ -3,7 +3,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
-import { executeGeneratedCommands } from './ai.service'
+import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
 
 /**
  * AI Controller
@@ -46,6 +46,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     '/command',
     async (elysiaCtx) => {
       const { body, user, set } = elysiaCtx
+      const requestPathname = new URL(elysiaCtx.request.url).pathname
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
@@ -64,6 +65,12 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
             tenantSlug: tenantCtx?.tenant.slug,
             requestIntent: 'command_generation',
             routeClass: 'admin_ai',
+          },
+          hookContext: {
+            requestId:
+              (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
+            pathname: requestPathname,
+            method: elysiaCtx.request.method,
           },
         })
 
@@ -125,6 +132,70 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
           })
         ),
         dryRun: t.Optional(t.Boolean()),
+      }),
+    }
+  )
+  .post(
+    '/workflow',
+    async (elysiaCtx) => {
+      const { body, set } = elysiaCtx
+      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+
+      try {
+        const result = await runAiWorkflow({
+          workflow: body.workflow,
+          prompt: body.prompt,
+          context: body.context,
+          db,
+          env: workerEnv,
+          metadata: {
+            tenantId: tenantCtx?.tenant.id,
+            tenantSlug: tenantCtx?.tenant.slug,
+            requestIntent: `workflow:${body.workflow}`,
+            routeClass: 'admin_ai_workflow',
+          },
+          hookContext: {
+            requestId:
+              (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
+            pathname: requestPathname,
+            method: elysiaCtx.request.method,
+          },
+        })
+
+        return {
+          success: true as const,
+          data: result,
+        }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unknown error'
+        set.status = 400
+        return {
+          success: false as const,
+          error: {
+            code: 'AI_WORKFLOW_FAILED',
+            message,
+          },
+        }
+      }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        workflow: t.Union([
+          t.Literal('bulk_update'),
+          t.Literal('bulk_localization'),
+          t.Literal('transaction_builder'),
+        ]),
+        prompt: t.String({ minLength: 1 }),
+        context: t.Optional(
+          t.Object({
+            collectionSlug: t.Optional(t.String()),
+            entryId: t.Optional(t.String()),
+          })
+        ),
       }),
     }
   )

@@ -11,6 +11,7 @@ import {
   CommandList,
 } from '@/components/ui/command'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
+import { useDryRunCommand, useExecuteCommand } from '@/features/commands/use-execute-command'
 import { getCurrentTenantSlug } from '@/features/tenants/api'
 import { useAiCommand } from '../api'
 
@@ -42,6 +43,8 @@ export function CommandPalette() {
   const tenantSlug = getCurrentTenantSlug()
   const tenantBasePath = tenantSlug ? `/tenants/${tenantSlug}` : '/admin/tenants'
   const { mutate: mutateAiCommand, isPending } = useAiCommand()
+  const { mutateAsync: executeCommandMutation } = useExecuteCommand()
+  const { mutateAsync: dryRunCommandMutation } = useDryRunCommand()
 
   // Static commands
   const staticCommands = useMemo<StaticCommand[]>(
@@ -135,22 +138,41 @@ export function CommandPalette() {
   }, [search, filteredStaticCommands.length, mutateAiCommand])
 
   // Execute command
-  const executeCommand = useCallback((command: StaticCommand | AICommandResult) => {
-    if ('action' in command) {
-      // Static command
-      command.action()
-      setOpen(false)
-      setSearch('')
-      setAiResults([])
-    } else {
-      // AI command - show confirmation and execute
-      toast.info(`Executing: ${command.explanation}`)
-      // TODO: Execute the actual commands via sync engine
-      setOpen(false)
-      setSearch('')
-      setAiResults([])
-    }
-  }, [])
+  const executeCommand = useCallback(
+    async (command: StaticCommand | AICommandResult) => {
+      if ('action' in command) {
+        // Static command
+        command.action()
+        setOpen(false)
+        setSearch('')
+        setAiResults([])
+        return
+      }
+
+      try {
+        const dryRunDiffs = await Promise.all(
+          command.commands.map(async (envelope) => dryRunCommandMutation(envelope))
+        )
+        const diffCount = dryRunDiffs.flat().length
+        const confirmed = window.confirm(
+          `Execute AI command?\n${command.explanation}\n\nPreviewed ${diffCount} field change(s).`
+        )
+        if (!confirmed) return
+
+        for (const envelope of command.commands) {
+          await executeCommandMutation(envelope)
+        }
+        toast.success('AI command executed')
+      } catch (error) {
+        toast.error(error instanceof Error ? error.message : 'Failed to execute AI command')
+      } finally {
+        setOpen(false)
+        setSearch('')
+        setAiResults([])
+      }
+    },
+    [dryRunCommandMutation, executeCommandMutation]
+  )
 
   // Keyboard shortcut handler
   useEffect(() => {
@@ -187,7 +209,13 @@ export function CommandPalette() {
         {filteredStaticCommands.length > 0 && (
           <CommandGroup heading='Commands'>
             {filteredStaticCommands.map((cmd) => (
-              <CommandItem key={cmd.id} value={cmd.id} onSelect={() => executeCommand(cmd)}>
+              <CommandItem
+                key={cmd.id}
+                value={cmd.id}
+                onSelect={() => {
+                  void executeCommand(cmd)
+                }}
+              >
                 <span>{cmd.label}</span>
               </CommandItem>
             ))}
@@ -200,7 +228,9 @@ export function CommandPalette() {
               <CommandItem
                 key={result.id}
                 value={result.id}
-                onSelect={() => executeCommand(result)}
+                onSelect={() => {
+                  void executeCommand(result)
+                }}
               >
                 <SparklesIcon className='mr-2 h-4 w-4 text-purple-500' />
                 <span>{result.label}</span>

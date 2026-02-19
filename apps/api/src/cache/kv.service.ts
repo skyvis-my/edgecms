@@ -1,3 +1,33 @@
+import { incrementMetric } from '@/observability/metrics'
+
+const DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS = 30
+const memorySnapshotCache = new Map<string, { value: unknown; expiresAtMs: number }>()
+
+function cloneCacheValue<T>(value: T): T {
+  try {
+    return structuredClone(value)
+  } catch {
+    return JSON.parse(JSON.stringify(value)) as T
+  }
+}
+
+function writeMemorySnapshot(key: string, value: unknown, ttlSeconds: number): void {
+  memorySnapshotCache.set(key, {
+    value: cloneCacheValue(value),
+    expiresAtMs: Date.now() + Math.max(1, ttlSeconds) * 1000,
+  })
+}
+
+function readMemorySnapshot(key: string): unknown | null {
+  const cached = memorySnapshotCache.get(key)
+  if (!cached) return null
+  if (cached.expiresAtMs <= Date.now()) {
+    memorySnapshotCache.delete(key)
+    return null
+  }
+  return cloneCacheValue(cached.value)
+}
+
 /**
  * KV Service — Handles versioned snapshot storage in Cloudflare KV.
  *
@@ -21,6 +51,10 @@
  * KV service interface for snapshot storage operations.
  */
 export const kvService = {
+  __resetInMemorySnapshotCacheForTests() {
+    memorySnapshotCache.clear()
+  },
+
   /**
    * Get the current version number for a collection + locale combination.
    *
@@ -97,13 +131,24 @@ export const kvService = {
    * @returns Parsed JSON data, or null if not found
    */
   async getSnapshot(kv: KVNamespace, key: string): Promise<unknown | null> {
+    const inMemoryValue = readMemorySnapshot(key)
+    if (inMemoryValue !== null) {
+      incrementMetric('cache_hits_total', { layer: 'memory' })
+      return inMemoryValue
+    }
+    incrementMetric('cache_misses_total', { layer: 'memory' })
+
     const value = await kv.get(key)
     if (!value) {
+      incrementMetric('cache_misses_total', { layer: 'kv' })
       return null
     }
+    incrementMetric('cache_hits_total', { layer: 'kv' })
 
     try {
-      return JSON.parse(value)
+      const parsed = JSON.parse(value)
+      writeMemorySnapshot(key, parsed, DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS)
+      return parsed
     } catch {
       console.error(`Failed to parse snapshot JSON for key: ${key}`)
       return null
@@ -130,6 +175,7 @@ export const kvService = {
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
     await kv.put(key, serialized, { expirationTtl: boundedTTL })
+    writeMemorySnapshot(key, data, boundedTTL)
   },
 
   /**
@@ -143,5 +189,6 @@ export const kvService = {
    */
   async deleteSnapshot(kv: KVNamespace, key: string): Promise<void> {
     await kv.delete(key)
+    memorySnapshotCache.delete(key)
   },
 }

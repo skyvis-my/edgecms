@@ -1,9 +1,12 @@
 import type { PluginHook, PluginHookContext } from './plugin-hooks'
+import { incrementMetric } from '@/observability/metrics'
 
-type HookName = 'beforeCommand' | 'afterCommand' | 'beforeAiCommand'
+export type HookName = 'beforeCommand' | 'afterCommand' | 'beforeAiCommand'
+const DEFAULT_HOOK_TIMEOUT_MS = 250
 
 class PluginRegistry {
   private hooks = new Map<HookName, PluginHook[]>()
+  private hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
 
   register(hook: HookName, handler: PluginHook) {
     const handlers = this.hooks.get(hook) ?? []
@@ -11,15 +14,57 @@ class PluginRegistry {
     this.hooks.set(hook, handlers)
   }
 
+  setHookTimeoutMs(timeoutMs: number) {
+    this.hookTimeoutMs = Math.max(0, Math.floor(timeoutMs))
+  }
+
+  getHookTimeoutMs() {
+    return this.hookTimeoutMs
+  }
+
+  private async executeHookWithTimeout(
+    hook: HookName,
+    handler: PluginHook,
+    ctx: PluginHookContext
+  ) {
+    const hookContext = Object.freeze({ ...ctx })
+    try {
+      if (this.hookTimeoutMs <= 0) {
+        await handler(hookContext)
+      } else {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        try {
+          await Promise.race([
+            handler(hookContext),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => {
+                reject(new Error(`Plugin hook timed out after ${this.hookTimeoutMs}ms`))
+              }, this.hookTimeoutMs)
+            }),
+          ])
+        } finally {
+          if (timer) clearTimeout(timer)
+        }
+      }
+      incrementMetric('plugin_hook_runs_total', { hook, status: 'success' })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      const status = message.includes('timed out') ? 'timeout' : 'failed'
+      incrementMetric('plugin_hook_runs_total', { hook, status })
+      throw err
+    }
+  }
+
   async execute(hook: HookName, ctx: PluginHookContext) {
     const handlers = this.hooks.get(hook) ?? []
     for (const handler of handlers) {
-      await handler(Object.freeze({ ...ctx }))
+      await this.executeHookWithTimeout(hook, handler, ctx)
     }
   }
 
   clear() {
     this.hooks.clear()
+    this.hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
   }
 }
 

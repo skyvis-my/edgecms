@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import type { CommandEnvelope } from '@/shared/schemas/commands'
+import type { CommandEnvelope } from '@edgecms/schemas/commands'
 import type { CommandContext } from '../../commands/engine'
 
 // Mock all handler modules
@@ -38,7 +38,14 @@ mock.module('@/sync/sync-events', () => ({
   publishSyncEvent: vi.fn(),
 }))
 
+mock.module('@/plugins/plugin-registry', () => ({
+  pluginRegistry: {
+    execute: vi.fn(),
+  },
+}))
+
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { pluginRegistry } from '@/plugins/plugin-registry'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { eventBus } from '@/webhooks/event-bus'
 import { computeDiff, type DiffEntry } from '../../commands/diff.service'
@@ -64,6 +71,7 @@ const mockComputeDiff = computeDiff as unknown as ReturnType<typeof mock>
 const mockExtractTags = extractCacheTagsFromCommand as unknown as ReturnType<typeof mock>
 const mockInvalidateByTags = invalidateByTags as unknown as ReturnType<typeof mock>
 const mockPublishSyncEvent = publishSyncEvent as unknown as ReturnType<typeof mock>
+const mockPluginExecute = pluginRegistry.execute as unknown as ReturnType<typeof mock>
 let mockEventBusEmit: ReturnType<typeof vi.spyOn>
 
 describe('executeCommand', () => {
@@ -137,6 +145,82 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('UNKNOWN_COMMAND')
+    })
+  })
+
+  describe('plugin hooks', () => {
+    it('executes beforeCommand and afterCommand hooks with command metadata', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(
+        {
+          ...ctx,
+          tenantScope: 'tenant-1',
+          requestMeta: {
+            requestId: 'req-1',
+            pathname: '/api/admin/commands',
+            method: 'POST',
+          },
+        },
+        {
+          type: 'createEntry',
+          payload: { collectionId: 'c1', data: {} },
+          actor: { userId: 'user1', source: 'admin' },
+          timestamp: new Date().toISOString(),
+        }
+      )
+
+      expect(result.status).toBe('success')
+      expect(mockPluginExecute).toHaveBeenNthCalledWith(
+        1,
+        'beforeCommand',
+        expect.objectContaining({
+          requestId: 'req-1',
+          pathname: '/api/admin/commands',
+          method: 'POST',
+          tenantScope: 'tenant-1',
+          commandType: 'createEntry',
+          actorSource: 'admin',
+        })
+      )
+      expect(mockPluginExecute).toHaveBeenNthCalledWith(
+        2,
+        'afterCommand',
+        expect.objectContaining({
+          requestId: 'req-1',
+          commandType: 'createEntry',
+          commandStatus: 'success',
+          commandId: 'cmd-uuid',
+        })
+      )
+    })
+
+    it('continues command execution when plugin hook throws', async () => {
+      mockPluginExecute.mockRejectedValueOnce(new Error('Plugin failed'))
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Plugin hook 'beforeCommand' failed"),
+        expect.any(String)
+      )
+      consoleSpy.mockRestore()
     })
   })
 
@@ -407,6 +491,76 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('VALIDATION_ERROR')
+    })
+
+    it('rejects transaction with empty commands array', async () => {
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: { commands: [] },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('fails fast when transaction contains unknown command type', async () => {
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: {
+          commands: [
+            {
+              type: 'createEntry',
+              payload: { collectionId: 'c1', data: {} },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+            {
+              type: 'unknownCommand' as CommandEnvelope['type'],
+              payload: {},
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            },
+          ],
+        },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('rejects nested transactions before executing sub-commands', async () => {
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: {
+          commands: [
+            {
+              type: 'transaction',
+              payload: { commands: [] },
+              actor: { userId: 'user1', source: 'admin' },
+              timestamp: new Date().toISOString(),
+            } as CommandEnvelope,
+          ],
+        },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+      expect(mockUpdateEntry).not.toHaveBeenCalled()
     })
   })
 

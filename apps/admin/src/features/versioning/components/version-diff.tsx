@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import {
   Table,
   TableBody,
@@ -14,6 +15,8 @@ type VersionDiffProps = {
   diffs: VersionDiffType[]
   olderVersion: number
   newerVersion: number
+  onRollback?: () => void
+  rollbackDisabled?: boolean
 }
 
 /**
@@ -54,7 +57,13 @@ function getActionStyles(action: VersionDiffType['action']): {
 /**
  * Version diff component that shows field-level changes between two versions
  */
-export function VersionDiff({ diffs, olderVersion, newerVersion }: VersionDiffProps) {
+export function VersionDiff({
+  diffs,
+  olderVersion,
+  newerVersion,
+  onRollback,
+  rollbackDisabled,
+}: VersionDiffProps) {
   if (diffs.length === 0) {
     return (
       <div className='text-center py-8 text-muted-foreground'>
@@ -65,10 +74,17 @@ export function VersionDiff({ diffs, olderVersion, newerVersion }: VersionDiffPr
 
   return (
     <div className='space-y-4'>
-      <div className='flex items-center gap-2 text-sm font-medium'>
-        <span>Version {olderVersion}</span>
-        <ArrowRight className='size-4 text-muted-foreground' />
-        <span>Version {newerVersion}</span>
+      <div className='flex items-center justify-between gap-2 text-sm font-medium'>
+        <div className='flex items-center gap-2'>
+          <span>Version {olderVersion}</span>
+          <ArrowRight className='size-4 text-muted-foreground' />
+          <span>Version {newerVersion}</span>
+        </div>
+        {onRollback && (
+          <Button type='button' size='sm' variant='outline' onClick={onRollback} disabled={rollbackDisabled}>
+            Rollback
+          </Button>
+        )}
       </div>
 
       <Table>

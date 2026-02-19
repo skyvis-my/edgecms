@@ -223,6 +223,13 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
               <p className='text-xs text-muted-foreground'>
                 Use this secret to verify webhook signatures
               </p>
+              <div className='rounded-md border bg-muted/40 p-3 space-y-1'>
+                <p className='text-xs font-medium'>Signature headers</p>
+                <p className='text-xs text-muted-foreground'>
+                  EdgeCMS sends <code>x-edgecms-signature</code> and <code>x-webhook-signature</code>{' '}
+                  with format <code>sha256=&lt;hex&gt;</code>.
+                </p>
+              </div>
             </div>
           )}
 

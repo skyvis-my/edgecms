@@ -118,6 +118,36 @@ describe('eden-client', () => {
     )
   })
 
+  it('edenPostMultipart sends FormData without forcing JSON content type', async () => {
+    localStorage.setItem('edgecms:active-tenant', 'acme')
+    document.cookie = 'csrf_token=token-1; path=/'
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ok: true,
+      status: 201,
+      text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: { id: 'asset-1' } })),
+    })
+
+    const { edenPostMultipart } = await import('./eden-client')
+    const form = new FormData()
+    form.set('file', new File(['hello'], 'hero.jpg', { type: 'image/jpeg' }))
+    form.set('filename', 'marketing/hero.jpg')
+    await edenPostMultipart('/admin/assets/upload', form)
+
+    const fetchCall = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
+    const init = fetchCall?.[1] as RequestInit | undefined
+    const headers = init?.headers as Record<string, string> | undefined
+
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      '/api/tenants/acme/admin/assets/upload',
+      expect.objectContaining({
+        method: 'POST',
+        body: form,
+      })
+    )
+    expect(headers?.['x-csrf-token']).toBe('token-1')
+    expect(headers?.['Content-Type']).toBeUndefined()
+  })
+
   it('edenGet does not send csrf header for safe methods', async () => {
     localStorage.removeItem('edgecms:active-tenant')
     window.dispatchEvent(new CustomEvent('edgecms:tenant-switch', { detail: { slug: null } }))

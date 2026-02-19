@@ -1,0 +1,68 @@
+import type { Type } from 'arktype'
+import { type } from 'arktype'
+import { Elysia } from 'elysia'
+import { id } from '@/shared/schemas'
+import type { PluginHook } from './plugin-hooks'
+import type { HookName } from './plugin-registry'
+import type { CommandEnvelope } from '@edgecms/schemas/commands'
+
+export type PluginAiGeneratedCommand = {
+  type: CommandEnvelope['type']
+  payload: Record<string, unknown>
+}
+
+export type AnyElysia = Elysia<any, any, any, any, any, any, any>
+
+export type TrustedPluginAiTool = {
+  name: string
+  description: string
+  parameters: Type
+  toCommands: (args: Record<string, unknown>) => PluginAiGeneratedCommand[]
+}
+
+export type TrustedPluginRouteFactory = () => AnyElysia
+
+export type TrustedPluginDefinition = {
+  hooks: Partial<Record<HookName, PluginHook>>
+  aiTools?: TrustedPluginAiTool[]
+  routes?: Record<string, TrustedPluginRouteFactory>
+}
+
+const noopHook: PluginHook = async () => {}
+const pluginUpdateEntryTool: TrustedPluginAiTool = {
+  name: 'pluginUpdateEntry',
+  description: 'Update a single entry payload through plugin-extensible AI routing.',
+  parameters: type({
+    id,
+    data: 'Record<string, unknown>',
+  }),
+  toCommands: (args) => [
+    {
+      type: 'updateEntry',
+      payload: args,
+    },
+  ],
+}
+
+// Only plugins listed here are allowed to register runtime hooks.
+const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
+  'audit-trace': {
+    hooks: {
+      beforeCommand: noopHook,
+      afterCommand: noopHook,
+      beforeAiCommand: noopHook,
+    },
+    aiTools: [pluginUpdateEntryTool],
+    routes: {
+      health: () =>
+        new Elysia().get('/api/admin/plugins/audit-trace/health', () => ({
+          success: true as const,
+          data: { plugin: 'audit-trace', status: 'ok' as const },
+        })) as AnyElysia,
+    },
+  },
+}
+
+export function getTrustedPluginDefinition(name: string): TrustedPluginDefinition | undefined {
+  return trustedPluginCatalog[name]
+}

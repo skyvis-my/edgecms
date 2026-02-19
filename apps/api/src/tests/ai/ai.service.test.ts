@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import type { TrustedPluginAiTool } from '@/plugins/trusted-plugin-catalog'
 
 // Mock the problematic version schema before imports
 vi.mock('@/shared/schemas/version', () => ({
@@ -34,6 +35,18 @@ vi.mock('ai', () => ({
 }))
 vi.mock('../../ai/adapters/arktype-to-zod', () => ({
   arktypeToZod: vi.fn(() => ({})),
+}))
+vi.mock('@/commands/engine', () => ({
+  executeCommand: vi.fn(),
+}))
+vi.mock('@/plugins/plugin-registry', () => ({
+  pluginRegistry: {
+    execute: vi.fn(),
+  },
+}))
+const mockGetLoadedPluginAiTools = vi.fn((): TrustedPluginAiTool[] => [])
+vi.mock('@/plugins/plugin-loader', () => ({
+  getLoadedPluginAiTools: mockGetLoadedPluginAiTools,
 }))
 
 // Mock the model registry
@@ -77,11 +90,17 @@ vi.mock('../../ai/context/context-builder', () => ({
   })),
 }))
 
-const { generateCommands } = await import(`../../ai/ai.service?bypass=${Date.now()}`)
+const { executeGeneratedCommands, generateCommands } = await import(
+  `../../ai/ai.service?bypass=${Date.now()}`
+)
+const { executeCommand } = await import('@/commands/engine')
+const { pluginRegistry } = await import('@/plugins/plugin-registry')
 
 describe('AI Service', () => {
   let mockEnv: Env
   let mockDb: Database
+  const mockExecuteCommand = executeCommand as unknown as ReturnType<typeof vi.fn>
+  const mockPluginExecute = pluginRegistry.execute as unknown as ReturnType<typeof vi.fn>
 
   beforeEach(() => {
     mockEnv = {
@@ -90,7 +109,9 @@ describe('AI Service', () => {
 
     mockDb = {} as Database
 
+    vi.restoreAllMocks()
     vi.clearAllMocks()
+    mockGetLoadedPluginAiTools.mockReturnValue([])
   })
 
   describe('generateCommands', () => {
@@ -430,6 +451,72 @@ describe('AI Service', () => {
       expect(call?.tools?.createEntry?.inputSchema).toBeDefined()
     })
 
+    it('supports plugin-provided AI tools mapped to command envelopes', async () => {
+      const { generateText } = await import('ai')
+      const { AI_TOOLS } = await import('../../ai/prompts/tools')
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
+
+      mockGetLoadedPluginAiTools.mockReturnValue([
+        {
+          name: 'pluginUpdateEntry',
+          description: 'Plugin tool wrapper around updateEntry',
+          parameters: AI_TOOLS.updateEntry.parameters,
+          toCommands: (args: Record<string, unknown>) => [
+            {
+              type: 'updateEntry',
+              payload: args,
+            },
+          ],
+        },
+      ])
+      mockGenerateText.mockResolvedValue({
+        text: 'Updated via plugin tool.',
+        steps: [
+          {
+            stepType: 'initial',
+            text: '',
+            toolCalls: [
+              {
+                toolCallId: 'call-1',
+                toolName: 'pluginUpdateEntry',
+                args: {
+                  id: 'entry-1',
+                  data: { title: { en: 'Updated' } },
+                },
+              },
+            ],
+            toolResults: [],
+            finishReason: 'tool-calls',
+            usage: { promptTokens: 10, completionTokens: 20 },
+            warnings: [],
+          },
+        ],
+        finishReason: 'stop',
+        usage: { promptTokens: 10, completionTokens: 20 },
+        warnings: [],
+      })
+
+      const result = await generateCommands({
+        prompt: 'update the title',
+        env: mockEnv,
+        db: mockDb,
+      })
+
+      expect(result.commands).toHaveLength(1)
+      expect(result.commands[0]).toEqual(
+        expect.objectContaining({
+          type: 'updateEntry',
+          payload: {
+            id: 'entry-1',
+            data: { title: { en: 'Updated' } },
+          },
+        })
+      )
+
+      const firstCall = mockGenerateText.mock.calls[0]?.[0]
+      expect(firstCall?.tools?.pluginUpdateEntry).toBeDefined()
+    })
+
     it('returns empty commands array when AI returns no tool calls', async () => {
       const { generateText } = await import('ai')
 
@@ -460,6 +547,111 @@ describe('AI Service', () => {
 
       expect(result.commands).toHaveLength(0)
       expect(result.explanation).toBe('I need more information to proceed.')
+    })
+
+    it('runs beforeAiCommand plugin hook with request context metadata', async () => {
+      const { generateText } = await import('ai')
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
+      mockGenerateText.mockResolvedValue({
+        text: 'Done.',
+        steps: [],
+        finishReason: 'stop',
+        usage: { promptTokens: 5, completionTokens: 5 },
+        warnings: [],
+      })
+
+      await generateCommands({
+        prompt: 'summarize this',
+        metadata: { tenantId: 'tenant-1' },
+        hookContext: {
+          requestId: 'req-1',
+          pathname: '/api/admin/ai/command',
+          method: 'POST',
+          dryRun: true,
+        },
+        env: mockEnv,
+        db: mockDb,
+      })
+
+      expect(mockPluginExecute).toHaveBeenCalledWith(
+        'beforeAiCommand',
+        expect.objectContaining({
+          requestId: 'req-1',
+          pathname: '/api/admin/ai/command',
+          method: 'POST',
+          tenantScope: 'tenant-1',
+          prompt: 'summarize this',
+          dryRun: true,
+        })
+      )
+    })
+  })
+
+  describe('executeGeneratedCommands', () => {
+    it('executes generated commands and forwards request metadata to command engine', async () => {
+      const { generateText } = await import('ai')
+      const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
+      mockGenerateText.mockResolvedValue({
+        text: 'Done.',
+        steps: [
+          {
+            stepType: 'initial',
+            text: '',
+            toolCalls: [
+              {
+                toolCallId: 'call-1',
+                toolName: 'createEntry',
+                args: { collectionId: 'coll-1', data: {} },
+              },
+            ],
+            toolResults: [],
+            finishReason: 'tool-calls',
+            usage: { promptTokens: 5, completionTokens: 5 },
+            warnings: [],
+          },
+        ],
+        finishReason: 'stop',
+        usage: { promptTokens: 5, completionTokens: 5 },
+        warnings: [],
+      })
+      mockExecuteCommand.mockResolvedValue({
+        commandId: 'cmd-1',
+        type: 'createEntry',
+        status: 'success',
+        data: { id: 'e1' },
+        executedAt: new Date().toISOString(),
+      })
+
+      const result = await executeGeneratedCommands({
+        prompt: 'create post',
+        userId: 'u1',
+        env: mockEnv,
+        db: mockDb,
+        kv: {} as KVNamespace,
+        metadata: { tenantId: 'tenant-1' },
+        hookContext: {
+          requestId: 'req-1',
+          pathname: '/api/admin/ai/command',
+          method: 'POST',
+        },
+      })
+
+      expect(result.status).toBe('success')
+      expect(mockExecuteCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          requestMeta: {
+            requestId: 'req-1',
+            pathname: '/api/admin/ai/command',
+            method: 'POST',
+          },
+          tenantScope: 'tenant-1',
+        }),
+        expect.objectContaining({
+          actor: expect.objectContaining({
+            userId: 'u1',
+          }),
+        })
+      )
     })
   })
 })

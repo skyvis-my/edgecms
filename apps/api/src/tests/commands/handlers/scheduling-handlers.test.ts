@@ -4,11 +4,6 @@ import type { EntryRow } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import type { CommandContext } from '../../../commands/engine'
 
-// Import handlers with cache bypass
-const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = await import(
-  `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
-)
-
 // Mock the dependencies
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {
@@ -26,9 +21,21 @@ vi.mock('@/scheduling/lifecycle.service', () => ({
   validateTransition: vi.fn(),
 }))
 
+vi.mock('@/collections/collections.repository', () => ({
+  collectionsRepository: {
+    findById: vi.fn(),
+  },
+}))
+
 import { entriesService } from '@/entries/entries.service'
+import { collectionsRepository } from '@/collections/collections.repository'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 import * as schedulerService from '@/scheduling/scheduler.service'
+
+// Import handlers with cache bypass after mocks are configured.
+const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = await import(
+  `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
+)
 
 const mockEntriesService = entriesService as unknown as {
   findById: ReturnType<typeof vi.fn>
@@ -38,6 +45,10 @@ const mockEntriesService = entriesService as unknown as {
 const mockSchedulerService = schedulerService as unknown as {
   notifySchedule: ReturnType<typeof vi.fn>
   cancelSchedule: ReturnType<typeof vi.fn>
+}
+
+const mockCollectionsRepository = collectionsRepository as unknown as {
+  findById: ReturnType<typeof vi.fn>
 }
 
 const mockLifecycleService = lifecycleService as unknown as {
@@ -66,6 +77,11 @@ describe('Scheduling Handlers', () => {
 
     // Reset mocks
     vi.clearAllMocks()
+    mockCollectionsRepository.findById.mockResolvedValue({
+      id: 'col-1',
+      slug: 'posts',
+      supportedLocales: ['en'],
+    })
   })
 
   afterEach(() => {
@@ -130,7 +146,12 @@ describe('Scheduling Handlers', () => {
         mockEnv,
         entryId,
         'publish',
-        publishAt
+        publishAt,
+        {
+          collectionSlug: 'posts',
+          locales: ['en'],
+          tenantScope: undefined,
+        }
       )
     })
 
@@ -285,7 +306,12 @@ describe('Scheduling Handlers', () => {
         mockEnv,
         entryId,
         'unpublish',
-        unpublishAt
+        unpublishAt,
+        {
+          collectionSlug: 'posts',
+          locales: ['en'],
+          tenantScope: undefined,
+        }
       )
     })
 

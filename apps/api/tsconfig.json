@@ -16,8 +16,8 @@
     "baseUrl": "./",
     "paths": {
       "@/*": ["./src/*"],
-      "@edgecms/schemas": ["./src/shared/schemas/index.ts"],
-      "@edgecms/schemas/*": ["./src/shared/schemas/*"]
+      "@edgecms/schemas": ["../../packages/schemas/src/index.ts"],
+      "@edgecms/schemas/*": ["../../packages/schemas/src/*"]
     }
   },
   "include": ["src/**/*.ts"],

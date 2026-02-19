@@ -11,13 +11,40 @@ export interface Env {
   PUBLISH_SCHEDULER: DurableObjectNamespace
   WEBHOOK_QUEUE: Queue
   BETTER_AUTH_SECRET?: string
+  JWT_HS256_SECRET?: string
+  JWT_ISSUER?: string
+  JWT_AUDIENCE?: string
+  JWT_REQUIRED_FOR_ADMIN?: string
+  ENTRA_CLIENT_ID?: string
+  ENTRA_CLIENT_SECRET?: string
+  ENTRA_TENANT_ID?: string
   QWEN_API_KEY?: string
   GEMINI_API_KEY?: string
   AI_GATEWAY_URL?: string
   AI_GATEWAY_ROUTE_ID?: string
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
+  EDGE_PLUGINS_JSON?: string
+  EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
 }
+
+export const envSchema = {
+  BETTER_AUTH_SECRET: 'string',
+  JWT_HS256_SECRET: 'string',
+  JWT_ISSUER: 'string',
+  JWT_AUDIENCE: 'string',
+  JWT_REQUIRED_FOR_ADMIN: 'string',
+  ENTRA_CLIENT_ID: 'string',
+  ENTRA_CLIENT_SECRET: 'string',
+  ENTRA_TENANT_ID: 'string',
+  QWEN_API_KEY: 'string',
+  GEMINI_API_KEY: 'string',
+  AI_GATEWAY_URL: 'string',
+  AI_GATEWAY_ROUTE_ID: 'string',
+  AI_GATEWAY_GUARDRAILS_PROFILE_ID: 'string',
+  EDGE_PLUGINS_JSON: 'string',
+  EDGE_PLUGIN_HOOK_TIMEOUT_MS: 'string',
+} as const

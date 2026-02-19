@@ -33,6 +33,11 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
     const auth = createAuth(typedEnv.DB, {
       secret: typedEnv.BETTER_AUTH_SECRET,
       baseURL,
+      entra: {
+        clientId: typedEnv.ENTRA_CLIENT_ID,
+        clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+        tenantId: typedEnv.ENTRA_TENANT_ID,
+      },
     })
     // better-auth handler expects the full URL path starting from basePath.
     // When Elysia mounts at /api/auth, it strips that prefix from the request,
@@ -53,6 +58,11 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
         const auth = createAuth(typedEnv.DB, {
           secret: typedEnv.BETTER_AUTH_SECRET,
           baseURL,
+          entra: {
+            clientId: typedEnv.ENTRA_CLIENT_ID,
+            clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+            tenantId: typedEnv.ENTRA_TENANT_ID,
+          },
         })
 
         const result = await auth.api.getSession({

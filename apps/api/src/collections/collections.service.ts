@@ -1,5 +1,7 @@
+import { desc, eq } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
+import { schemaSnapshots } from '@/database/schema'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
@@ -35,6 +37,53 @@ async function writeCollectionChangeLog(
   } catch (err) {
     console.error(
       'Collection changelog write failed (non-blocking):',
+      err instanceof Error ? err.message : err
+    )
+  }
+}
+
+function toSchemaSnapshotPayload(collections: CollectionRow[]): Record<string, unknown> {
+  return {
+    collections: collections.map((collection) => ({
+      id: collection.id,
+      tenantId: collection.tenantId,
+      name: collection.name,
+      slug: collection.slug,
+      singleton: collection.singleton,
+      fields: collection.fields,
+      defaultLocale: collection.defaultLocale,
+      supportedLocales: collection.supportedLocales,
+      createdAt: collection.createdAt,
+      updatedAt: collection.updatedAt,
+    })),
+  }
+}
+
+async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Promise<void> {
+  try {
+    const tenantId = tenantScope ?? 'global'
+    const [latestSnapshot, collections] = await Promise.all([
+      db
+        .select()
+        .from(schemaSnapshots)
+        .where(eq(schemaSnapshots.tenantId, tenantId))
+        .orderBy(desc(schemaSnapshots.schemaVersion))
+        .limit(1),
+      collectionsRepository.findAll(db, tenantScope ?? undefined),
+    ])
+
+    const nextSchemaVersion = (latestSnapshot[0]?.schemaVersion ?? 0) + 1
+
+    await db.insert(schemaSnapshots).values({
+      id: crypto.randomUUID(),
+      tenantId,
+      schemaVersion: nextSchemaVersion,
+      payload: toSchemaSnapshotPayload(collections),
+      createdAt: new Date().toISOString(),
+    })
+  } catch (err) {
+    console.error(
+      'Schema snapshot write failed (non-blocking):',
       err instanceof Error ? err.message : err
     )
   }
@@ -187,6 +236,7 @@ export const collectionsService = {
       slug,
       fields: input.fields,
     })
+    await writeSchemaSnapshot(db, tenantId ?? null)
 
     return { success: true, data: row }
   },
@@ -269,6 +319,7 @@ export const collectionsService = {
     await writeCollectionChangeLog(db, id, 'update', tenantId ?? null, {
       ...input,
     })
+    await writeSchemaSnapshot(db, tenantId ?? null)
 
     return { success: true, data: updated }
   },
@@ -290,6 +341,7 @@ export const collectionsService = {
     }
 
     await writeCollectionChangeLog(db, id, 'delete', tenantId ?? null, null)
+    await writeSchemaSnapshot(db, tenantId ?? null)
 
     return { success: true, data: { id } }
   },

@@ -7,6 +7,7 @@ import { assetsController } from '@/assets/assets.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
+import { validateRequestJwt } from '@/auth/jwt'
 import { consumeRateLimit, getRateLimitKey } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import type { ActorRole } from '@/auth/rbac'
@@ -18,9 +19,23 @@ import { createDb } from '@/database/db'
 import { entriesController } from '@/entries/entries.controller'
 import type { Env } from '@/env'
 import { buildHealthStatus } from '@/health'
-import { incrementMetric } from '@/observability/metrics'
+import {
+  createCompositeMetricSink,
+  createConsoleMetricSink,
+  createKvMetricSink,
+  incrementMetric,
+  setMetricSink,
+} from '@/observability/metrics'
 import { getOrCreateRequestId, setRequestIdHeader } from '@/observability/tracing'
+import {
+  createLoadedPluginRoutesController,
+  loadPlugins,
+  parsePluginConfig,
+} from '@/plugins/plugin-loader'
+import { pluginRegistry } from '@/plugins/plugin-registry'
+import { pluginsController } from '@/plugins/plugins.controller'
 import { publicController } from '@/public/public.controller'
+import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
@@ -38,6 +53,14 @@ const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 const CORS_MAX_AGE_SECONDS = '86400'
 const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
+
+const typedStartupEnv = env as Partial<Env>
+setMetricSink(
+  createCompositeMetricSink(
+    createConsoleMetricSink(),
+    typedStartupEnv.CACHE ? createKvMetricSink(typedStartupEnv.CACHE) : undefined
+  )
+)
 
 function normalizeOrigin(origin: string): string {
   return origin.replace(/\/$/, '')
@@ -77,8 +100,22 @@ function toResponseHeaders(headers: MutableHeaders): Record<string, string> {
   return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)]))
 }
 
+function parsePluginHookTimeoutMs(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined
+  const parsed = Number(raw)
+  if (!Number.isFinite(parsed)) return undefined
+  return parsed
+}
+
+function parseBooleanEnv(raw: string | undefined): boolean {
+  if (!raw) return false
+  const normalized = raw.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
+}
+
 export const createApp = () =>
-  applyTenantPathAliases(
+  applyPublicAssetFormatAliases(
+    applyTenantPathAliases(
     new Elysia({ adapter: CloudflareAdapter, aot: false })
       .derive(({ request }) => {
         return { requestId: getOrCreateRequestId(request) }
@@ -107,6 +144,19 @@ export const createApp = () =>
         const tenantSlug = extractTenantSlug(pathname)
         const typedEnv = env as Env
         const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
+        const jwtValidation = await validateRequestJwt(ctx.request, {
+          secret: typedEnv.JWT_HS256_SECRET,
+          issuer: typedEnv.JWT_ISSUER,
+          audience: typedEnv.JWT_AUDIENCE,
+          required: parseBooleanEnv(typedEnv.JWT_REQUIRED_FOR_ADMIN) && shouldCheckAuthorization,
+        })
+        if (!jwtValidation.valid) {
+          ctx.set.status = 401
+          return {
+            success: false as const,
+            error: { code: jwtValidation.code, message: jwtValidation.message },
+          }
+        }
         let actorId: string | undefined
         let actorRole: ActorRole | undefined
         let actorSessionRoleRaw: string | undefined
@@ -195,6 +245,8 @@ export const createApp = () =>
       .use(collectionsController)
       .use(commandsController)
       .use(entriesController)
+      .use(pluginsController)
+      .use(createLoadedPluginRoutesController())
       .use(relationsController)
       .use(syncController)
       .use(usersController)
@@ -210,6 +262,8 @@ export const createApp = () =>
           .use(collectionsController)
           .use(commandsController)
           .use(entriesController)
+          .use(pluginsController)
+          .use(createLoadedPluginRoutesController())
           .use(relationsController)
           .use(syncController)
           .use(usersController)
@@ -275,6 +329,14 @@ export const createApp = () =>
         })
         setRequestIdHeader(ctx.set, ctx.requestId)
       })
+    )
   )
+
+const startupEnv = env as Env
+const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(startupEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS)
+if (configuredPluginHookTimeoutMs !== undefined) {
+  pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)
+}
+void loadPlugins(parsePluginConfig(startupEnv.EDGE_PLUGINS_JSON))
 
 export type App = ReturnType<typeof createApp>
