@@ -3,7 +3,25 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { parseAllowedWebhookHosts } from './webhook-destination-policy'
 import { webhooksService } from './webhooks.service'
+
+const MAX_WEBHOOK_RETRIES = 5
+
+type SecretBearingWebhook = {
+  secret?: string
+} & Record<string, unknown>
+
+function redactWebhookSecret<T extends SecretBearingWebhook>(webhook: T): Omit<T, 'secret'> {
+  const { secret: _secret, ...safe } = webhook
+  return safe
+}
+
+function resolveWebhookDestinationPolicy(workerEnv: Partial<Env>) {
+  return {
+    allowedHosts: parseAllowedWebhookHosts(workerEnv.WEBHOOK_ALLOWED_HOSTS),
+  }
+}
 
 /**
  * ElysiaJS controller for webhook CRUD endpoints.
@@ -29,7 +47,10 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
-      return { success: true as const, data: result.data }
+      return {
+        success: true as const,
+        data: result.data.map((webhook) => redactWebhookSecret(webhook)),
+      }
     },
     { auth: true }
   )
@@ -43,7 +64,12 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await webhooksService.create(db, ctx.body, tenantCtx?.tenant.id)
+      const result = await webhooksService.create(
+        db,
+        ctx.body,
+        tenantCtx?.tenant.id,
+        resolveWebhookDestinationPolicy(workerEnv)
+      )
       if (!result.success) {
         ctx.set.status = 400
         return { success: false as const, error: result.error }
@@ -58,7 +84,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
         events: t.Array(t.String()),
         headers: t.Optional(t.Record(t.String(), t.String())),
         enabled: t.Optional(t.Boolean()),
-        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: 10 })),
+        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
         retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
         retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
       }),
@@ -97,7 +123,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
-      return { success: true as const, data: result.data }
+      return { success: true as const, data: redactWebhookSecret(result.data) }
     },
     { auth: true }
   )
@@ -111,12 +137,18 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await webhooksService.update(db, ctx.params.id, ctx.body, tenantCtx?.tenant.id)
+      const result = await webhooksService.update(
+        db,
+        ctx.params.id,
+        ctx.body,
+        tenantCtx?.tenant.id,
+        resolveWebhookDestinationPolicy(workerEnv)
+      )
       if (!result.success) {
         ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
       }
-      return { success: true as const, data: result.data }
+      return { success: true as const, data: redactWebhookSecret(result.data) }
     },
     {
       auth: true,
@@ -125,7 +157,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
         events: t.Optional(t.Array(t.String())),
         headers: t.Optional(t.Record(t.String(), t.String())),
         enabled: t.Optional(t.Boolean()),
-        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: 10 })),
+        retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
         retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
         retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
       }),

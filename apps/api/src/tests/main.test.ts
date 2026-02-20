@@ -339,6 +339,38 @@ describe('Main API app (Elysia integration)', () => {
     expect([400, 401, 403, 422]).toContain(response.status)
   })
 
+  it('returns 415 for unsupported content type on API mutations with payload', async () => {
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/commands', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+        },
+        body: 'invalid content type payload',
+      })
+    )
+
+    expect(response.status).toBe(415)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('UNSUPPORTED_MEDIA_TYPE')
+  })
+
+  it('returns structured NOT_FOUND envelope for unknown API routes', async () => {
+    const app = await importApp()
+
+    const response = await app.handle(new Request('http://localhost/api/unknown-route'))
+
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as {
+      success?: boolean
+      error?: { code?: string; message?: string }
+    }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('NOT_FOUND')
+  })
+
   it('allows tenant-scoped admin mutations when user has tenant editor role', async () => {
     const app = await importApp()
     mockTenantRole('editor')
@@ -369,6 +401,27 @@ describe('Main API app (Elysia integration)', () => {
     )
 
     expect(response.status).not.toBe(403)
+  })
+
+  it('forbids viewer role from reading admin webhook listings', async () => {
+    const app = await importApp()
+    buildMockAuth({
+      user: {
+        id: 'viewer-1',
+        name: 'Viewer User',
+        email: 'viewer@example.com',
+        role: 'viewer',
+      },
+      session: {
+        id: 'session-viewer-1',
+      },
+    })
+
+    const response = await app.handle(new Request('http://localhost/api/admin/webhooks'))
+
+    expect(response.status).toBe(403)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('FORBIDDEN')
   })
 
   it('returns cacheable tenant-specific CORS preflight response when origin matches tenant corsOrigin', async () => {

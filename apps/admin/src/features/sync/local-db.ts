@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie'
+import { logger } from '@/lib/logger'
 
 /**
  * Field definition structure matching the API collections schema
@@ -221,7 +222,7 @@ async function initializeDatabase(): Promise<void> {
 
 // Initialize database on module load
 initializeDatabase().catch((err) => {
-  console.error('Failed to initialize EdgeCMS database:', err)
+  logger.error('Failed to initialize EdgeCMS database:', err)
 })
 
 // Export the singleton instance and types

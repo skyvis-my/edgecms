@@ -67,6 +67,37 @@ describe('authorizeApiRequest', () => {
     })
   })
 
+  it('forbids global admin reads for viewer role', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/webhooks',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+      },
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Insufficient role',
+    })
+  })
+
+  it('allows global admin reads for editor role', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/admin/webhooks',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'editor',
+      },
+    })
+
+    expect(decision).toEqual({ allowed: true })
+  })
+
   it('returns unauthorized for global admin user listing when actor is missing', () => {
     const decision = authorizeApiRequest({
       pathname: '/api/admin/users',
@@ -131,6 +162,25 @@ describe('authorizeApiRequest', () => {
       status: 403,
       code: 'FORBIDDEN',
       message: 'Tenant admin access required',
+    })
+  })
+
+  it('forbids tenant admin reads for tenant viewer role', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/webhooks',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'viewer',
+      },
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Insufficient role',
     })
   })
 })

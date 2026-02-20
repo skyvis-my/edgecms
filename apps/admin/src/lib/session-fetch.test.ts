@@ -61,4 +61,41 @@ describe('getSessionWithLocalCache', () => {
 
     expect(fetchSession).toHaveBeenCalledTimes(1)
   })
+
+  it('does not require localStorage availability to cache sessions', async () => {
+    const localStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('localStorage unavailable')
+      },
+    })
+
+    try {
+      const expiresAt = new Date(Date.now() + 60_000).toISOString()
+      writeCachedSession({
+        user: { id: 'u1', email: 'user@example.com' },
+        session: { id: 's1', expiresAt },
+      })
+
+      const fetchSession = vi.fn(async () => ({
+        data: {
+          user: { id: 'u2', email: 'next@example.com' },
+          session: { id: 's2', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+        },
+        error: null,
+      }))
+
+      const result = await getSessionWithLocalCache(fetchSession)
+      expect(result.data?.session.id).toBe('s1')
+      expect(fetchSession).not.toHaveBeenCalled()
+    } finally {
+      if (localStorageDescriptor) {
+        Object.defineProperty(globalThis, 'localStorage', localStorageDescriptor)
+      } else {
+        Reflect.deleteProperty(globalThis, 'localStorage')
+      }
+    }
+  })
 })

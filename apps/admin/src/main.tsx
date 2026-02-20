@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { ApiClientError } from '@/lib/api-error'
 import { signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
+import { logger } from '@/lib/logger'
 import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -22,8 +23,7 @@ const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       retry: (failureCount, error) => {
-        // eslint-disable-next-line no-console
-        if (import.meta.env.DEV) console.log({ failureCount, error })
+        if (import.meta.env.DEV) logger.info({ failureCount, error })
 
         if (failureCount >= 0 && import.meta.env.DEV) return false
         if (failureCount > 3 && import.meta.env.PROD) return false

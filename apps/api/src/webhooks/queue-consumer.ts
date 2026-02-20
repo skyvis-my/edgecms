@@ -15,7 +15,25 @@ import {
   resolveEventTenantScope,
   type WebhookQueueMessage,
 } from './queue-producer'
+import {
+  parseAllowedWebhookHosts,
+  validateWebhookDestination,
+} from './webhook-destination-policy'
 import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
+
+const QUEUE_MAX_RETRIES = 5
+const MIN_WEBHOOK_TIMEOUT_SECONDS = 5
+const MAX_WEBHOOK_TIMEOUT_SECONDS = 120
+
+function clampRetryMaxRetries(value: number): number {
+  if (!Number.isFinite(value)) return QUEUE_MAX_RETRIES
+  return Math.min(QUEUE_MAX_RETRIES, Math.max(1, Math.trunc(value)))
+}
+
+function clampWebhookTimeoutSeconds(value: number): number {
+  if (!Number.isFinite(value)) return 30
+  return Math.min(MAX_WEBHOOK_TIMEOUT_SECONDS, Math.max(MIN_WEBHOOK_TIMEOUT_SECONDS, Math.trunc(value)))
+}
 
 /**
  * Deliver a webhook HTTP POST request.
@@ -127,7 +145,7 @@ export async function handleQueue(
         continue
       }
 
-      if (!webhook || !canDeliver(webhook.tenantId, eventScope)) {
+      if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
         console.warn('webhook_delivery_scope_mismatch_dropped', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
@@ -140,8 +158,30 @@ export async function handleQueue(
         continue
       }
 
+      const destinationValidation = validateWebhookDestination(webhook.url, {
+        allowedHosts: parseAllowedWebhookHosts(env.WEBHOOK_ALLOWED_HOSTS),
+      })
+      if (!destinationValidation.valid) {
+        console.warn('webhook_delivery_invalid_destination_dropped', {
+          webhookId: message.webhookId,
+          eventId: message.eventPayload.id,
+          error: destinationValidation.error,
+        })
+        msg.ack()
+        continue
+      }
+
+      const effectiveMessage: WebhookQueueMessage = {
+        ...message,
+        webhookUrl: webhook.url,
+        webhookSecret: webhook.secret,
+        webhookHeaders: (webhook.headers as Record<string, string> | null | undefined) ?? undefined,
+        maxRetries: clampRetryMaxRetries(webhook.retryMaxRetries),
+        timeout: clampWebhookTimeoutSeconds(webhook.retryTimeout),
+      }
+
       // Attempt delivery
-      const result = await deliverWebhook(message)
+      const result = await deliverWebhook(effectiveMessage)
 
       // Calculate current attempt number (0-based to 1-based)
       const currentAttempt = (msg.attempts || 0) + 1
@@ -167,7 +207,7 @@ export async function handleQueue(
         msg.ack()
       } else {
         // Delivery failed
-        if (currentAttempt < message.maxRetries) {
+        if (currentAttempt < effectiveMessage.maxRetries) {
           // Retry with exponential backoff
           const delaySeconds = calculateBackoffDelay(currentAttempt)
           const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()

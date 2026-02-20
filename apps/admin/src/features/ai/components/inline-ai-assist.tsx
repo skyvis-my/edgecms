@@ -2,6 +2,7 @@ import { Check, Loader2, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useAiCommand } from '../api'
+import { logger } from '@/lib/logger'
 
 type InlineAiAssistProps = {
   fieldName: string
@@ -68,7 +69,7 @@ export function InlineAiAssist({
         }
       }
     } catch (error) {
-      console.error('AI suggestion error:', error)
+      logger.error('AI suggestion error:', error)
     }
   }
 

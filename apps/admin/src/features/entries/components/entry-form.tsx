@@ -18,6 +18,7 @@ import { VersionHistory } from '@/features/versioning/components/version-history
 import { slugify } from '@/lib/slugify'
 import type { Entry } from '../api/entries-api'
 import { useCreateEntry, useUpdateEntry } from '../api/entries-api'
+import { logger } from '@/lib/logger'
 import {
   buildEntryFormSchema,
   buildInitialEntryData,
@@ -194,7 +195,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         onSaved(formData.slug)
       }
     } catch (error) {
-      console.error('Form submission error:', error)
+      logger.error('Form submission error:', error)
       toast.error(`Failed to ${mode === 'create' ? 'create' : 'update'} entry`)
     }
   }

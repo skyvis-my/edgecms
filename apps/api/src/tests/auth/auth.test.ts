@@ -86,4 +86,14 @@ describe('createAuth', () => {
       defaultValue: 'viewer',
     })
   })
+
+  it('throws when auth secret is missing', async () => {
+    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+
+    expect(() =>
+      createAuth({} as D1Database, {
+        baseURL: 'http://localhost:8787',
+      })
+    ).toThrow('BETTER_AUTH_SECRET must be configured')
+  })
 })

@@ -24,7 +24,7 @@ export function TopNav({ className, links, ...props }: TopNavProps) {
       <div className='lg:hidden'>
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <Button size='icon' variant='outline' className='md:size-7'>
+            <Button size='icon' variant='outline' className='md:size-7' aria-label='Open navigation menu'>
               <Menu />
             </Button>
           </DropdownMenuTrigger>

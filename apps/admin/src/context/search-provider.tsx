@@ -1,5 +1,10 @@
-import { createContext, useContext, useEffect, useState } from 'react'
-import { CommandMenu } from '@/components/command-menu'
+import { lazy, Suspense, createContext, useContext, useEffect, useState } from 'react'
+
+const LazyCommandPalette = lazy(() =>
+  import('@/features/ai/components/command-palette').then((module) => ({
+    default: module.CommandPalette,
+  }))
+)
 
 type SearchContextType = {
   open: boolean
@@ -29,7 +34,13 @@ export function SearchProvider({ children }: SearchProviderProps) {
   return (
     <SearchContext value={{ open, setOpen }}>
       {children}
-      <CommandMenu />
+      <Suspense fallback={null}>
+        <LazyCommandPalette
+          open={open}
+          onOpenChange={(nextOpen) => setOpen(nextOpen)}
+          enableKeyboardShortcut={false}
+        />
+      </Suspense>
     </SearchContext>
   )
 }

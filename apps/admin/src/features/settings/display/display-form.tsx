@@ -4,6 +4,7 @@ import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
+import { logger } from '@/lib/logger'
 import {
   Form,
   FormControl,
@@ -61,12 +62,12 @@ export function DisplayForm() {
       })
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after display settings submit:', syncError)
+          logger.error('Failed to trigger sync after display settings submit:', syncError)
         })
       }
       toast.success('Localization settings updated.')
     } catch (error) {
-      console.error('Failed to update localization settings', error)
+      logger.error('Failed to update localization settings', error)
       toast.error('Failed to update localization settings.')
     }
   }

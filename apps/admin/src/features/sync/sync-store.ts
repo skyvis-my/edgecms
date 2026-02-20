@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { db } from './local-db'
+import { logger } from '@/lib/logger'
 
 /**
  * Sync status state machine
@@ -69,7 +70,7 @@ export const useSyncStore = create<SyncStore>((set) => ({
 
       set({ pendingCount, conflictCount, schemaSnapshotCount })
     } catch (error) {
-      console.error('Failed to refresh sync counts:', error)
+      logger.error('Failed to refresh sync counts:', error)
     }
   },
 }))

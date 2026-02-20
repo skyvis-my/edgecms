@@ -36,6 +36,7 @@ export interface WebhookQueueMessage {
 }
 
 const SUBSCRIPTION_CACHE_TTL_MS = 30_000
+const QUEUE_MAX_RETRIES = 5
 let invalidateSubscriptionCacheRef: (() => void) | undefined
 
 /**
@@ -69,6 +70,11 @@ export function canDeliver(
 ): boolean {
   const normalizedWebhookTenant = webhookTenantId?.trim() || 'global'
   return normalizedWebhookTenant === eventScope
+}
+
+function normalizeQueueMaxRetries(value: number): number {
+  if (!Number.isFinite(value)) return QUEUE_MAX_RETRIES
+  return Math.min(QUEUE_MAX_RETRIES, Math.max(1, Math.trunc(value)))
 }
 
 export function invalidateWebhookSubscriptionCache(): void {
@@ -178,7 +184,7 @@ export function initWebhookProducer(
             webhookUrl: webhook.url,
             webhookSecret: webhook.secret,
             webhookHeaders: webhook.headers as Record<string, string> | undefined,
-            maxRetries: webhook.retryMaxRetries,
+            maxRetries: normalizeQueueMaxRetries(webhook.retryMaxRetries),
             timeout: webhook.retryTimeout,
             tenantId: eventScope,
           }

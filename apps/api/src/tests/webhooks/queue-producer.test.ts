@@ -145,6 +145,40 @@ describe('initWebhookProducer', () => {
     expect(mockQueue.send).toHaveBeenCalledTimes(2)
   })
 
+  it('clamps delivery retries to queue consumer maximum', async () => {
+    const allResult = [
+      {
+        id: 'webhook-1',
+        url: 'https://example.com/webhook1',
+        events: ['entry.created'],
+        secret: 'secret-1',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 9,
+        retryTimeout: 30,
+      },
+    ]
+
+    mockOrm = createMockDrizzleDb({ allResult })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+
+    initWebhookProducer(eventBus, mockDb, mockQueue)
+
+    await eventBus.emit('entry.created', {
+      after: { id: 'entry-1', title: 'Test Entry' },
+      metadata: { syncChannel: 'global' },
+    })
+
+    await new Promise((resolve) => setTimeout(resolve, 100))
+
+    expect(mockQueue.send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        webhookId: 'webhook-1',
+        maxRetries: 5,
+      })
+    )
+  })
+
   it('reuses an event subscription index instead of querying enabled webhooks per event', async () => {
     const allResult = [
       {

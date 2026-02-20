@@ -8,7 +8,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
 import { validateRequestJwt } from '@/auth/jwt'
-import { consumeRateLimit, getRateLimitKey } from '@/auth/rate-limit.middleware'
+import { consumeRateLimitDistributed, getRateLimitKey } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import type { ActorRole } from '@/auth/rbac'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
@@ -113,10 +113,110 @@ function parseBooleanEnv(raw: string | undefined): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
 }
 
+function createErrorEnvelope(code: string, message: string, details?: unknown) {
+  return {
+    success: false as const,
+    error: {
+      code,
+      message,
+      ...(details === undefined ? {} : { details }),
+    },
+  }
+}
+
+function toHttpErrorStatus(status: unknown): number {
+  if (typeof status !== 'number' || !Number.isInteger(status)) return 500
+  if (status < 400 || status > 599) return 500
+  return status
+}
+
+function mapStatusToErrorCode(status: number): string {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST'
+    case 401:
+      return 'UNAUTHORIZED'
+    case 403:
+      return 'FORBIDDEN'
+    case 404:
+      return 'NOT_FOUND'
+    case 405:
+      return 'METHOD_NOT_ALLOWED'
+    case 415:
+      return 'UNSUPPORTED_MEDIA_TYPE'
+    case 422:
+      return 'VALIDATION_ERROR'
+    case 429:
+      return 'RATE_LIMITED'
+    default:
+      return status >= 500 ? 'INTERNAL_ERROR' : 'BAD_REQUEST'
+  }
+}
+
+function hasRequestPayload(request: Request): boolean {
+  if (!['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase())) {
+    return false
+  }
+  const contentLength = request.headers.get('content-length')
+  if (contentLength !== null) {
+    const parsed = Number(contentLength)
+    if (Number.isFinite(parsed)) {
+      return parsed > 0
+    }
+  }
+  if (request.headers.has('transfer-encoding')) {
+    return true
+  }
+  return request.body !== null
+}
+
+function isApiRequestPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/')
+}
+
+function isAuthPath(pathname: string): boolean {
+  return pathname === '/api/auth' || pathname.startsWith('/api/auth/')
+}
+
+function isAssetsUploadPath(pathname: string): boolean {
+  return pathname === '/api/admin/assets/upload' || pathname.endsWith('/admin/assets/upload')
+}
+
+function isSupportedContentType(pathname: string, contentTypeHeader: string | null): boolean {
+  if (!contentTypeHeader) return false
+  const contentType = contentTypeHeader.toLowerCase()
+  if (isAssetsUploadPath(pathname)) {
+    return (
+      contentType.includes('application/json') || contentType.includes('multipart/form-data')
+    )
+  }
+  return contentType.includes('application/json')
+}
+
+function unsupportedContentTypeMessage(pathname: string): string {
+  if (isAssetsUploadPath(pathname)) {
+    return 'Unsupported content type. Use application/json or multipart/form-data.'
+  }
+  return 'Unsupported content type. Use application/json.'
+}
+
 export const createApp = () =>
   applyPublicAssetFormatAliases(
     applyTenantPathAliases(
     new Elysia({ adapter: CloudflareAdapter, aot: false })
+      .onRequest(({ request, set }) => {
+        const pathname = new URL(request.url).pathname
+        if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
+          const contentType = request.headers.get('content-type')
+          if (!isSupportedContentType(pathname, contentType)) {
+            set.status = 415
+            return createErrorEnvelope(
+              'UNSUPPORTED_MEDIA_TYPE',
+              unsupportedContentTypeMessage(pathname)
+            )
+          }
+        }
+      })
       .derive(({ request }) => {
         return { requestId: getOrCreateRequestId(request) }
       })
@@ -211,7 +311,13 @@ export const createApp = () =>
           }
         }
 
-        const rate = consumeRateLimit(getRateLimitKey(pathname, actorId, tenantSlug))
+        const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
+        const rate = await consumeRateLimitDistributed(
+          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
+          {
+            kv: typedEnv.CACHE,
+          }
+        )
         if (!rate.allowed) {
           ctx.set.status = 429
           return {
@@ -320,6 +426,27 @@ export const createApp = () =>
         }),
         { auth: true }
       )
+      .onError(({ code, error, set }) => {
+        if (code === 'VALIDATION') {
+          set.status = 422
+          return createErrorEnvelope('VALIDATION_ERROR', 'Request validation failed')
+        }
+        if (code === 'NOT_FOUND') {
+          set.status = 404
+          return createErrorEnvelope('NOT_FOUND', 'Route not found')
+        }
+
+        const status = toHttpErrorStatus(set.status)
+        set.status = status
+        const message =
+          status >= 500
+            ? 'Internal server error'
+            : error instanceof Error
+              ? error.message
+              : 'Request failed'
+
+        return createErrorEnvelope(mapStatusToErrorCode(status), message)
+      })
       .onAfterHandle((ctx) => {
         const pathname = new URL(ctx.request.url).pathname
         incrementMetric('http_requests_total', {
@@ -333,6 +460,9 @@ export const createApp = () =>
   )
 
 const startupEnv = env as Env
+if (!startupEnv.BETTER_AUTH_SECRET || startupEnv.BETTER_AUTH_SECRET.trim().length < 32) {
+  throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
+}
 const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(startupEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS)
 if (configuredPluginHookTimeoutMs !== undefined) {
   pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)

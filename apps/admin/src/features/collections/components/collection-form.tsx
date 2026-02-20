@@ -13,6 +13,7 @@ import { triggerSync } from '@/features/sync/sync-scheduler'
 import { CANONICAL_LOCALES } from '@/lib/locales'
 import { slugify } from '@/lib/slugify'
 import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
+import { logger } from '@/lib/logger'
 import {
   type CollectionDefinition,
   useCreateCollection,
@@ -129,13 +130,13 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
       }
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after collection submit:', syncError)
+          logger.error('Failed to trigger sync after collection submit:', syncError)
         })
       }
       navigate({ to: collectionsPath })
     } catch (error) {
       // Error is handled by the mutation's error handler
-      console.error('Form submission error:', error)
+      logger.error('Form submission error:', error)
     }
   }
 

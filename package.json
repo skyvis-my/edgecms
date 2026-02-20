@@ -25,6 +25,11 @@
     "test:admin": "bun run --filter edgecms-admin test",
     "test:schemas": "bun test packages/schemas/src/__tests__/commands.test.ts",
     "test:e2e:admin": "bun run --filter edgecms-admin test:e2e",
+    "test:integration:frontend": "bun run test:e2e:admin",
+    "test:integration:frontend:live": "bun run --filter edgecms-admin test:e2e:integration-live",
+    "test:integration:backend": "bun run test:api",
+    "test:integration:full": "bun run test:integration:backend && bun run test:integration:frontend",
+    "test:integration:full:live": "bun run test:integration:backend && bun run test:integration:frontend:live",
     "test:prd-smoke": "bun run --filter edgecms-admin test:e2e:prd-smoke",
     "db:studio:local": "bun run --filter edgecms-api db:studio:local",
     "check:merge-markers": "bash scripts/check-merge-markers.sh",
@@ -38,6 +43,9 @@
   "devDependencies": {
     "oxlint": "^1.27.0",
     "@types/bun": "latest"
+  },
+  "overrides": {
+    "drizzle-kit": "1.0.0-beta.15-859cf75"
   },
   "trustedDependencies": [
     "oxlint"

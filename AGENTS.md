@@ -98,4 +98,4 @@ Commands must be run from `apps/api` or via filter:
 *   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
 *   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
 *   **Imports:** Admin app forbids direct `axios` usage; use the typed API client (`@/lib/api-client`).
-*   **Best Practices:** See `docs/best-practices.md` for a list of key learnings and agent-specific guidelines.
+*   **Best Practices:** See `docs/best-practices.md` for project-wide patterns and `docs/elysia-typescript-backend-api-best-practices.md` for ElysiaJS + TypeScript backend API standards.

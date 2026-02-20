@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
+import { logger } from '@/lib/logger'
 import {
   type RelationType,
   useEntryRelations,
@@ -99,7 +100,7 @@ export function RelationField({
           })
           toast.success('Relation updated')
         } catch (error) {
-          console.error('Failed to link relation:', error)
+          logger.error('Failed to link relation:', error)
           toast.error('Failed to update relation')
         }
       }
@@ -128,7 +129,7 @@ export function RelationField({
           })
           toast.success('Relation added')
         } catch (error) {
-          console.error('Failed to link relation:', error)
+          logger.error('Failed to link relation:', error)
           toast.error('Failed to add relation')
         }
       }
@@ -151,7 +152,7 @@ export function RelationField({
         })
         toast.success('Relation removed')
       } catch (error) {
-        console.error('Failed to unlink relation:', error)
+        logger.error('Failed to unlink relation:', error)
         toast.error('Failed to remove relation')
       }
     }
@@ -189,7 +190,7 @@ export function RelationField({
       }
       toast.success('Order updated')
     } catch (error) {
-      console.error('Failed to reorder relations:', error)
+      logger.error('Failed to reorder relations:', error)
       toast.error('Failed to update order')
     }
   }

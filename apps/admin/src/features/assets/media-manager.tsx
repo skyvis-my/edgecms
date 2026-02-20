@@ -650,6 +650,7 @@ export function MediaManager({
     if (!hoverPreview) return
 
     let isDisposed = false
+    let viewportRaf: number | null = null
     const updatePosition = async () => {
       const floatingEl = hoverPreviewPopupRef.current
       if (!floatingEl) return
@@ -690,15 +691,22 @@ export function MediaManager({
     }
 
     const handleViewportChange = () => {
-      void updatePosition()
+      if (viewportRaf !== null) return
+      viewportRaf = window.requestAnimationFrame(() => {
+        viewportRaf = null
+        void updatePosition()
+      })
     }
 
     void updatePosition()
     window.addEventListener('resize', handleViewportChange)
-    window.addEventListener('scroll', handleViewportChange, true)
+    window.addEventListener('scroll', handleViewportChange, { capture: true, passive: true })
 
     return () => {
       isDisposed = true
+      if (viewportRaf !== null) {
+        window.cancelAnimationFrame(viewportRaf)
+      }
       window.removeEventListener('resize', handleViewportChange)
       window.removeEventListener('scroll', handleViewportChange, true)
     }

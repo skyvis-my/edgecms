@@ -80,9 +80,9 @@ describe('handleQueue', () => {
         method: 'POST',
         headers: expect.objectContaining({
           'Content-Type': 'application/json',
+          'User-Agent': 'EdgeCMS-Webhooks/1.0',
           'x-edgecms-signature': expect.stringMatching(/^sha256=[a-f0-9]{64}$/),
           'x-webhook-signature': expect.stringMatching(/^sha256=[a-f0-9]{64}$/),
-          'X-Custom': 'value',
         }),
         body: JSON.stringify(message.eventPayload),
       })
@@ -380,6 +380,19 @@ describe('handleQueue', () => {
   })
 
   it('includes custom headers in request', async () => {
+    mockOrm = createMockDrizzleDb({
+      webhookRows: [
+        {
+          id: 'webhook-1',
+          tenantId: 'global',
+          headers: {
+            'X-Custom-Header': 'custom-value',
+            Authorization: 'Bearer token123',
+          },
+        },
+      ],
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
     mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
     const message: WebhookQueueMessage = {
@@ -392,10 +405,7 @@ describe('handleQueue', () => {
       },
       webhookUrl: 'https://example.com/webhook',
       webhookSecret: 'test-secret',
-      webhookHeaders: {
-        'X-Custom-Header': 'custom-value',
-        Authorization: 'Bearer token123',
-      },
+      webhookHeaders: { 'X-From-Queue': 'ignored' },
       maxRetries: 5,
       timeout: 30,
       tenantId: 'global',
@@ -423,6 +433,110 @@ describe('handleQueue', () => {
     const headers = fetchCall[1].headers
     expect(headers['X-Custom-Header']).toBe('custom-value')
     expect(headers.Authorization).toBe('Bearer token123')
+  })
+
+  it('uses the latest webhook config from the database instead of queued payload fields', async () => {
+    mockOrm = createMockDrizzleDb({
+      webhookRows: [
+        {
+          id: 'webhook-1',
+          tenantId: 'global',
+          url: 'https://db.example.com/webhook',
+          secret: 'db-secret',
+          headers: { 'X-From-Db': 'true' },
+          enabled: true,
+          retryMaxRetries: 5,
+          retryTimeout: 30,
+        },
+      ],
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-1',
+        event: 'entry.created',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+      },
+      webhookUrl: 'https://queued.example.com/webhook',
+      webhookSecret: 'queued-secret',
+      webhookHeaders: { 'X-From-Queue': 'true' },
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+    const mockMessage = {
+      id: 'msg-db-source',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      'https://db.example.com/webhook',
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          'X-From-Db': 'true',
+        }),
+      })
+    )
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+  })
+
+  it('acks and drops delivery when webhook is disabled in database', async () => {
+    mockOrm = createMockDrizzleDb({
+      webhookRows: [
+        {
+          id: 'webhook-1',
+          tenantId: 'global',
+          url: 'https://db.example.com/webhook',
+          secret: 'db-secret',
+          headers: null,
+          enabled: false,
+          retryMaxRetries: 5,
+          retryTimeout: 30,
+        },
+      ],
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-disabled-1',
+        event: 'entry.created',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+      },
+      webhookUrl: 'https://queued.example.com/webhook',
+      webhookSecret: 'queued-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+    const mockMessage = {
+      id: 'msg-disabled-1',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
   it('handles unexpected errors during processing', async () => {
@@ -650,8 +764,28 @@ describe('handleQueue', () => {
  * Creates a mock Drizzle-like DB with support for insert operations.
  * Supports the pattern: db.insert(table).values(data) -> Promise<void>
  */
-function createMockDrizzleDb(opts?: { webhookRows?: Array<{ id: string; tenantId: string }> }) {
-  const webhookRows = opts?.webhookRows ?? [{ id: 'webhook-1', tenantId: 'global' }]
+function createMockDrizzleDb(opts?: {
+  webhookRows?: Array<{
+    id: string
+    tenantId: string
+    url?: string
+    secret?: string
+    headers?: Record<string, string> | null
+    enabled?: boolean
+    retryMaxRetries?: number
+    retryTimeout?: number
+  }>
+}) {
+  const webhookRows = (opts?.webhookRows ?? [{ id: 'webhook-1', tenantId: 'global' }]).map((row) => ({
+    id: row.id,
+    tenantId: row.tenantId,
+    url: row.url ?? 'https://example.com/webhook',
+    secret: row.secret ?? 'test-secret',
+    headers: row.headers ?? null,
+    enabled: row.enabled ?? true,
+    retryMaxRetries: row.retryMaxRetries ?? 5,
+    retryTimeout: row.retryTimeout ?? 30,
+  }))
   const selectChain = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),

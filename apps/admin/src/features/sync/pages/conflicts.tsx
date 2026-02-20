@@ -8,6 +8,7 @@ import { Search } from '@/components/search'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
+import { logger } from '@/lib/logger'
 import {
   Table,
   TableBody,
@@ -45,7 +46,7 @@ export function Conflicts() {
     try {
       await triggerSync()
     } catch (error) {
-      console.error('Manual sync failed:', error)
+      logger.error('Manual sync failed:', error)
     }
   }
 

@@ -34,7 +34,7 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
         entityType: 'entry',
         entityId: result.data.id,
         action: 'create',
-        changes: { collectionId, slug: result.data.slug, status: result.data.status, data },
+        changes: result.data as unknown as Record<string, unknown>,
       },
     ],
   }
@@ -44,7 +44,7 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
  * Handle updateEntry command.
  *
  * Supports optimistic concurrency via version checking.
- * Computes field-level changes for the audit trail.
+ * Emits the full updated row in audit changes for sync pull upsert semantics.
  */
 export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimisticVersion) => {
   const { entryId, slug, status, data } = payload as {
@@ -67,12 +67,6 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     return { success: false, error: result.error }
   }
 
-  // Compute field-level changes for audit
-  const changes: Record<string, unknown> = {}
-  if (slug !== undefined) changes.slug = slug
-  if (status !== undefined) changes.status = status
-  if (data !== undefined) changes.data = data
-
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
@@ -81,7 +75,8 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
         entityType: 'entry',
         entityId: entryId,
         action: 'update',
-        changes,
+        // Sync pull consumers require a full entry row for upsert semantics.
+        changes: result.data as unknown as Record<string, unknown>,
       },
     ],
   }
@@ -150,7 +145,7 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
         entityType: 'entry',
         entityId: entryId,
         action: 'update',
-        changes: updates as Record<string, unknown>,
+        changes: result.data as unknown as Record<string, unknown>,
       })
     } else {
       errors.push({ entryId, error: result.error })
@@ -225,7 +220,7 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
           entityType: 'entry',
           entityId: existingEntry.id,
           action: 'update',
-          changes: { data },
+          changes: result.data as unknown as Record<string, unknown>,
         },
       ],
     }
@@ -250,7 +245,7 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
         entityType: 'entry',
         entityId: result.data.id,
         action: 'create',
-        changes: { collectionId, data },
+        changes: result.data as unknown as Record<string, unknown>,
       },
     ],
   }

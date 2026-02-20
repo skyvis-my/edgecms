@@ -7,6 +7,7 @@ import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
+import { logger } from '@/lib/logger'
 
 /**
  * Sync Status Indicator Component
@@ -30,7 +31,7 @@ export function SyncStatusIndicator() {
       try {
         await triggerSync()
       } catch (err) {
-        console.error('Manual sync failed:', err)
+        logger.error('Manual sync failed:', err)
       }
     }
   }
@@ -69,6 +70,7 @@ export function SyncStatusIndicator() {
             variant='ghost'
             size='icon'
             onClick={handleClick}
+            aria-label={conflictCount > 0 ? 'Open sync conflicts' : 'Run sync now'}
             className={cn(
               'relative',
               status === 'syncing' && 'cursor-wait',

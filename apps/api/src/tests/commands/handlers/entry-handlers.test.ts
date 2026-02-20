@@ -44,7 +44,16 @@ describe('entry-handlers', () => {
     it('creates an entry and returns audit entry', async () => {
       mockService.create.mockResolvedValue({
         success: true,
-        data: { id: 'e1', slug: 'test', status: 'draft' } as unknown,
+        data: {
+          id: 'e1',
+          collectionId: 'c1',
+          slug: 'test',
+          status: 'draft',
+          data: { title: 'Test' },
+          version: 1,
+          createdAt: '2026-01-15T10:00:00.000Z',
+          updatedAt: '2026-01-15T10:00:00.000Z',
+        } as unknown,
       })
 
       const result = await handleCreateEntry(ctx, {
@@ -56,6 +65,14 @@ describe('entry-handlers', () => {
       expect(result.auditEntries).toHaveLength(1)
       expect(result.auditEntries?.[0].action).toBe('create')
       expect(result.auditEntries?.[0].entityType).toBe('entry')
+      expect(result.auditEntries?.[0].changes).toEqual(
+        expect.objectContaining({
+          id: 'e1',
+          collectionId: 'c1',
+          data: { title: 'Test' },
+          version: 1,
+        })
+      )
     })
 
     it('returns error when service fails', async () => {
@@ -133,6 +150,34 @@ describe('entry-handlers', () => {
       expect(result.success).toBe(false)
       expect(result.error?.code).toBe('NOT_FOUND')
     })
+
+    it('emits full updated entry payload in audit changes for sync consumers', async () => {
+      mockService.update.mockResolvedValue({
+        success: true,
+        data: {
+          id: 'e1',
+          collectionId: 'c1',
+          slug: 'entry-1',
+          status: 'draft',
+          data: { title: 'Updated' },
+          version: 2,
+          createdAt: '2026-01-15T10:00:00.000Z',
+          updatedAt: '2026-01-15T10:00:01.000Z',
+        } as unknown,
+      })
+
+      const result = await handleUpdateEntry(ctx, { entryId: 'e1', data: { title: 'Updated' } })
+
+      expect(result.success).toBe(true)
+      expect(result.auditEntries?.[0]?.changes).toEqual(
+        expect.objectContaining({
+          id: 'e1',
+          collectionId: 'c1',
+          version: 2,
+          data: { title: 'Updated' },
+        })
+      )
+    })
   })
 
   describe('handleDeleteEntry', () => {
@@ -192,8 +237,28 @@ describe('entry-handlers', () => {
   describe('handleBulkUpdate', () => {
     it('updates multiple entries and produces audit entries', async () => {
       mockService.update
-        .mockResolvedValueOnce({ success: true, data: { id: 'e1' } as unknown })
-        .mockResolvedValueOnce({ success: true, data: { id: 'e2' } as unknown })
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            id: 'e1',
+            collectionId: 'c1',
+            slug: 'entry-1',
+            status: 'published',
+            data: { title: 'One' },
+            version: 2,
+          } as unknown,
+        })
+        .mockResolvedValueOnce({
+          success: true,
+          data: {
+            id: 'e2',
+            collectionId: 'c1',
+            slug: 'entry-2',
+            status: 'published',
+            data: { title: 'Two' },
+            version: 3,
+          } as unknown,
+        })
 
       const result = await handleBulkUpdate(ctx, {
         entryIds: ['e1', 'e2'],
@@ -204,6 +269,20 @@ describe('entry-handlers', () => {
       expect(result.auditEntries).toHaveLength(2)
       expect(result.data?.totalUpdated).toBe(2)
       expect(result.data?.totalFailed).toBe(0)
+      expect(result.auditEntries?.[0]?.changes).toEqual(
+        expect.objectContaining({
+          id: 'e1',
+          collectionId: 'c1',
+          status: 'published',
+        })
+      )
+      expect(result.auditEntries?.[1]?.changes).toEqual(
+        expect.objectContaining({
+          id: 'e2',
+          collectionId: 'c1',
+          status: 'published',
+        })
+      )
     })
 
     it('collects errors for failed entries', async () => {
@@ -254,7 +333,14 @@ describe('entry-handlers', () => {
       })
       mockService.update.mockResolvedValue({
         success: true,
-        data: { id: 'e1' } as unknown,
+        data: {
+          id: 'e1',
+          collectionId: 'c1',
+          slug: 'singleton',
+          status: 'draft',
+          data: { title: 'Updated' },
+          version: 2,
+        } as unknown,
       })
 
       const result = await handleUpdateSingleton(ctx, {
@@ -264,6 +350,13 @@ describe('entry-handlers', () => {
 
       expect(result.success).toBe(true)
       expect(result.auditEntries?.[0].action).toBe('update')
+      expect(result.auditEntries?.[0]?.changes).toEqual(
+        expect.objectContaining({
+          id: 'e1',
+          collectionId: 'c1',
+          data: { title: 'Updated' },
+        })
+      )
     })
 
     it('creates new singleton entry when none exists', async () => {
@@ -273,7 +366,14 @@ describe('entry-handlers', () => {
       })
       mockService.create.mockResolvedValue({
         success: true,
-        data: { id: 'e1' } as unknown,
+        data: {
+          id: 'e1',
+          collectionId: 'c1',
+          slug: 'singleton',
+          status: 'draft',
+          data: { title: 'New' },
+          version: 1,
+        } as unknown,
       })
 
       const result = await handleUpdateSingleton(ctx, {
@@ -283,6 +383,13 @@ describe('entry-handlers', () => {
 
       expect(result.success).toBe(true)
       expect(result.auditEntries?.[0].action).toBe('create')
+      expect(result.auditEntries?.[0]?.changes).toEqual(
+        expect.objectContaining({
+          id: 'e1',
+          collectionId: 'c1',
+          data: { title: 'New' },
+        })
+      )
     })
 
     it('returns error when findAll fails', async () => {

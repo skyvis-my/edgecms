@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { logger } from '@/lib/logger'
 import {
   Sheet,
   SheetContent,
@@ -129,7 +130,7 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
       setMessages((prev) => [...prev, assistantMessage])
     } catch (error) {
       // Error already handled by mutation onError
-      console.error('AI command error:', error)
+      logger.error('AI command error:', error)
     }
   }
 
@@ -157,7 +158,7 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
         )
       )
     } catch (error) {
-      console.error('Command execution error:', error)
+      logger.error('Command execution error:', error)
     }
   }
 

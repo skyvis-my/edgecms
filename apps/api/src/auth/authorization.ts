@@ -38,9 +38,18 @@ type AuthorizationDecision =
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 const ADMIN_MUTATION_PREFIXES = ['/api/admin/', '/api/tenants/']
+const TENANT_ADMIN_PATH = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
 
 function isTenantScopedPath(pathname: string): boolean {
   return pathname.startsWith('/api/tenants/')
+}
+
+function isGlobalAdminPath(pathname: string): boolean {
+  return pathname.startsWith('/api/admin/')
+}
+
+function isTenantAdminPath(pathname: string): boolean {
+  return TENANT_ADMIN_PATH.test(pathname)
 }
 
 function isAdminMutationPath(pathname: string, method: string): boolean {
@@ -89,6 +98,24 @@ function resolveRequirement(
     }
   }
 
+  if (SAFE_METHODS.has(method) && isTenantAdminPath(pathname)) {
+    return {
+      action: 'read',
+      subject: 'TenantAdminApi',
+      unauthenticatedMessage: 'Authentication required',
+      forbiddenMessage: 'Insufficient role',
+    }
+  }
+
+  if (SAFE_METHODS.has(method) && isGlobalAdminPath(pathname)) {
+    return {
+      action: 'read',
+      subject: 'GlobalAdminApi',
+      unauthenticatedMessage: 'Authentication required',
+      forbiddenMessage: 'Insufficient role',
+    }
+  }
+
   return undefined
 }
 
@@ -106,11 +133,13 @@ function createAuthorizationAbility(principal: AuthorizationPrincipal) {
 
   if (principal.actorRole === 'admin') {
     can('mutate', 'GlobalAdminApi')
+    can('read', 'GlobalAdminApi')
     can('read', 'GlobalAdminUsers')
   }
 
   if (principal.actorRole === 'editor') {
     can('mutate', 'GlobalAdminApi')
+    can('read', 'GlobalAdminApi')
   }
 
   if (
@@ -120,6 +149,7 @@ function createAuthorizationAbility(principal: AuthorizationPrincipal) {
     principal.tenantRole === 'member'
   ) {
     can('mutate', 'TenantAdminApi')
+    can('read', 'TenantAdminApi')
   }
 
   if (principal.tenantRole === 'owner' || principal.tenantRole === 'admin') {

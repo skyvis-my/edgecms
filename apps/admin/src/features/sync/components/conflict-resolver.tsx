@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { logger } from '@/lib/logger'
 import {
   Dialog,
   DialogContent,
@@ -128,7 +129,7 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
 
       onClose()
     } catch (error) {
-      console.error('Failed to resolve conflict:', error)
+      logger.error('Failed to resolve conflict:', error)
       toast.error('Failed to resolve conflict', {
         description: error instanceof Error ? error.message : 'Unknown error',
       })

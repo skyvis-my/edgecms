@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { triggerSync } from '@/features/sync/sync-scheduler'
 import { useCurrentTenantSlug } from '@/features/tenants/api'
+import { logger } from '@/lib/logger'
 import {
   useCreateWebhook,
   useTestWebhook,
@@ -147,12 +148,12 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
       }
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after webhook submit:', syncError)
+          logger.error('Failed to trigger sync after webhook submit:', syncError)
         })
       }
       navigate({ to: webhooksPath })
     } catch (error) {
-      console.error('Form submission error:', error)
+      logger.error('Form submission error:', error)
     }
   }
 

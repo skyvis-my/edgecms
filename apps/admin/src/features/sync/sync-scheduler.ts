@@ -4,6 +4,7 @@ import { prefixTenantPath } from '@/lib/tenant-path'
 import { db } from './local-db'
 import { sync } from './sync-engine'
 import { useSyncStore } from './sync-store'
+import { logger } from '@/lib/logger'
 
 /**
  * Sync scheduler state
@@ -62,7 +63,7 @@ function scheduleSyncFromEvent() {
     syncEventDebounceTimeout = null
     if (!navigator.onLine) return
     triggerSync().catch((error) => {
-      console.error('Sync failed after SSE change event:', error)
+      logger.error('Sync failed after SSE change event:', error)
     })
   }, SSE_DEBOUNCE_MS)
 }
@@ -134,9 +135,9 @@ async function executeSyncWithStateUpdates(): Promise<void> {
     // Reset backoff on successful sync
     currentBackoffDelay = 1000
 
-    console.log('Sync completed:', summary)
+    logger.info('Sync completed:', summary)
   } catch (error) {
-    console.error('Sync failed:', error)
+    logger.error('Sync failed:', error)
     store.setStatus('error')
     store.setError(error instanceof Error ? error.message : 'Unknown sync error')
 
@@ -154,7 +155,7 @@ async function executeSyncWithStateUpdates(): Promise<void> {
 export async function triggerSync(): Promise<void> {
   // If there's an active backoff (after error), wait before syncing
   if (currentBackoffDelay > 1000) {
-    console.log(`Sync delayed by backoff: ${currentBackoffDelay}ms`)
+    logger.info(`Sync delayed by backoff: ${currentBackoffDelay}ms`)
     await new Promise((resolve) => setTimeout(resolve, currentBackoffDelay))
   }
 
@@ -166,7 +167,7 @@ export async function triggerSync(): Promise<void> {
  */
 function handleOnline() {
   const store = useSyncStore.getState()
-  console.log('Network connection restored')
+  logger.info('Network connection restored')
   store.setStatus('idle')
   currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
   startSyncEventStream()
@@ -174,7 +175,7 @@ function handleOnline() {
   // Trigger sync after a short delay to allow connection to stabilize
   setTimeout(() => {
     triggerSync().catch((error) => {
-      console.error('Auto-sync on reconnect failed:', error)
+      logger.error('Auto-sync on reconnect failed:', error)
     })
   }, 1000)
 }
@@ -184,7 +185,7 @@ function handleOnline() {
  */
 function handleOffline() {
   const store = useSyncStore.getState()
-  console.log('Network connection lost')
+  logger.info('Network connection lost')
   store.setStatus('offline')
   store.setError('Network connection unavailable')
   closeSyncEventSource()
@@ -202,11 +203,11 @@ function handleOffline() {
 export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): void {
   // Prevent double-start
   if (syncInterval !== null) {
-    console.warn('Sync scheduler already started')
+    logger.warn('Sync scheduler already started')
     return
   }
 
-  console.log(`Starting sync scheduler with interval: ${intervalMs}ms`)
+  logger.info(`Starting sync scheduler with interval: ${intervalMs}ms`)
 
   // Set initial online/offline status
   const store = useSyncStore.getState()
@@ -227,7 +228,7 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
     // Only sync if online
     if (navigator.onLine) {
       executeSyncWithStateUpdates().catch((error) => {
-        console.error('Periodic sync failed:', error)
+        logger.error('Periodic sync failed:', error)
       })
     }
   }, intervalMs)
@@ -242,7 +243,7 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
     initialSyncTimeout = setTimeout(() => {
       initialSyncTimeout = null
       triggerSync().catch((error) => {
-        console.error('Initial sync failed:', error)
+        logger.error('Initial sync failed:', error)
       })
     }, 1000)
   }
@@ -255,7 +256,7 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
  * - Removes online/offline event listeners
  */
 export function stopSyncScheduler(): void {
-  console.log('Stopping sync scheduler')
+  logger.info('Stopping sync scheduler')
 
   // Clear interval
   if (syncInterval !== null) {

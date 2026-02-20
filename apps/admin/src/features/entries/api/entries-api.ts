@@ -120,31 +120,44 @@ export function useEntry(id: string) {
 /**
  * Hook to fetch a single entry by ID, with slug fallback within a collection
  */
-export function useEntryByIdentifier(identifier: string, collectionId?: string) {
+export type EntryByIdentifierOptions = {
+  collectionId?: string
+  enabled?: boolean
+  preferCollectionLookup?: boolean
+}
+
+export function useEntryByIdentifier(identifier: string, options: EntryByIdentifierOptions = {}) {
+  const { collectionId, enabled = true, preferCollectionLookup = false } = options
+
   return useQuery({
     queryKey: entriesKeys.byIdentifier(identifier, collectionId),
     queryFn: async () => {
-      try {
-        return await edenGet<Entry>(`/admin/entries/${identifier}`)
-      } catch (error) {
+      const findByCollectionScope = async (): Promise<Entry | null> => {
+        if (!collectionId) return null
+
         const queryParams = new URLSearchParams()
-        if (collectionId) {
-          queryParams.set('collectionId', collectionId)
-        }
+        queryParams.set('collectionId', collectionId)
         queryParams.set('page', '1')
         queryParams.set('perPage', '200')
 
-        const response = await edenGet<EntriesListResponse>(
-          `/admin/entries?${queryParams.toString()}`
-        )
-        const matched = response.data.find(
-          (entry) => entry.slug === identifier || entry.id === identifier
-        )
+        const response = await edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
+        return response.data.find((entry) => entry.slug === identifier || entry.id === identifier) ?? null
+      }
+
+      if (preferCollectionLookup) {
+        const matched = await findByCollectionScope()
+        if (matched) return matched
+      }
+
+      try {
+        return await edenGet<Entry>(`/admin/entries/${identifier}`)
+      } catch (error) {
+        const matched = await findByCollectionScope()
         if (matched) return matched
         throw error
       }
     },
-    enabled: !!identifier,
+    enabled: enabled && !!identifier,
     staleTime: 30_000,
   })
 }

@@ -29,6 +29,7 @@ export interface Env {
   CLOUDFLARE_ACCOUNT_ID?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
+  WEBHOOK_ALLOWED_HOSTS?: string
 }
 
 export const envSchema = {
@@ -47,4 +48,5 @@ export const envSchema = {
   AI_GATEWAY_GUARDRAILS_PROFILE_ID: 'string',
   EDGE_PLUGINS_JSON: 'string',
   EDGE_PLUGIN_HOOK_TIMEOUT_MS: 'string',
+  WEBHOOK_ALLOWED_HOSTS: 'string',
 } as const

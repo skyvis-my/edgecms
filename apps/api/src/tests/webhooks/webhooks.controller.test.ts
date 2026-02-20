@@ -64,17 +64,42 @@ describe('webhooksController', () => {
     expect(failed.status).toBe(400)
   })
 
+  it('POST / rejects retryMaxRetries values above queue maximum', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/webhooks', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          url: 'https://x.com',
+          events: ['entry.created'],
+          retryMaxRetries: 9,
+        }),
+      })
+    )
+
+    expect(response.status).toBe(422)
+  })
+
   it('GET / and GET /:id return service envelopes', async () => {
     mockWebhooksService.findAll
-      .mockResolvedValueOnce({ success: true, data: [{ id: 'w1' }] })
+      .mockResolvedValueOnce({
+        success: true,
+        data: [{ id: 'w1', secret: 'super-secret', url: 'https://example.com/hook', events: [] }],
+      })
       .mockResolvedValueOnce({ success: false, error: { code: 'INTERNAL_ERROR', message: 'boom' } })
     mockWebhooksService.findById
-      .mockResolvedValueOnce({ success: true, data: { id: 'w1' } })
+      .mockResolvedValueOnce({
+        success: true,
+        data: { id: 'w1', secret: 'super-secret', url: 'https://example.com/hook', events: [] },
+      })
       .mockResolvedValueOnce({ success: false, error: { code: 'NOT_FOUND', message: 'missing' } })
 
     const listOk = await app.handle(new Request('http://localhost/api/admin/webhooks'))
     expect(listOk.status).toBe(200)
-    expect(await listOk.json()).toEqual({ success: true, data: [{ id: 'w1' }] })
+    expect(await listOk.json()).toEqual({
+      success: true,
+      data: [{ id: 'w1', url: 'https://example.com/hook', events: [] }],
+    })
 
     const listErr = await app.handle(new Request('http://localhost/api/admin/webhooks'))
     expect(listErr.status).toBe(200)
@@ -85,7 +110,10 @@ describe('webhooksController', () => {
 
     const byIdOk = await app.handle(new Request('http://localhost/api/admin/webhooks/w1'))
     expect(byIdOk.status).toBe(200)
-    expect(await byIdOk.json()).toEqual({ success: true, data: { id: 'w1' } })
+    expect(await byIdOk.json()).toEqual({
+      success: true,
+      data: { id: 'w1', url: 'https://example.com/hook', events: [] },
+    })
 
     const byIdErr = await app.handle(new Request('http://localhost/api/admin/webhooks/missing'))
     expect(byIdErr.status).toBe(200)

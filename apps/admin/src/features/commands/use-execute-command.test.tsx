@@ -15,6 +15,8 @@ vi.mock('@/lib/eden-client', () => ({
   edenPost: vi.fn(),
   edenPut: vi.fn(),
   edenDelete: vi.fn(),
+  edenPostForTenant: vi.fn(),
+  edenPostMultipart: vi.fn(),
 }))
 
 vi.mock('sonner', () => ({

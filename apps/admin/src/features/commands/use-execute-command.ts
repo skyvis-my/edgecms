@@ -6,6 +6,7 @@ import { triggerSync } from '@/features/sync/sync-scheduler'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
+import { logger } from '@/lib/logger'
 
 /**
  * Command execution response from the API
@@ -58,7 +59,7 @@ export function useExecuteCommand() {
         await queueCommand(envelope)
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           void triggerSync().catch((syncError) => {
-            console.error('Failed to trigger sync for queued command:', syncError)
+            logger.error('Failed to trigger sync for queued command:', syncError)
           })
         }
 
@@ -74,7 +75,7 @@ export function useExecuteCommand() {
     onSuccess: (result) => {
       if (result.status !== 'queued' && typeof navigator !== 'undefined' && navigator.onLine) {
         void triggerSync().catch((error) => {
-          console.error('Failed to trigger post-command sync:', error)
+          logger.error('Failed to trigger post-command sync:', error)
         })
       }
     },

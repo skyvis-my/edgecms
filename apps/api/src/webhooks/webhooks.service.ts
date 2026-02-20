@@ -1,6 +1,10 @@
 import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/types/result'
 import { invalidateWebhookSubscriptionCache } from './queue-producer'
+import {
+  type WebhookDestinationPolicy,
+  validateWebhookDestination,
+} from './webhook-destination-policy'
 import { type WebhookRow, webhooksRepository } from './webhooks.repository'
 
 /** Input for creating a webhook. */
@@ -33,6 +37,14 @@ export interface TestDeliveryResult {
 }
 
 const MAX_STORED_RESPONSE_BODY_BYTES = 10_240
+const MAX_QUEUE_RETRIES = 5
+
+function normalizeRetryMaxRetries(value: number | undefined): number {
+  if (typeof value !== 'number' || Number.isNaN(value)) {
+    return MAX_QUEUE_RETRIES
+  }
+  return Math.min(MAX_QUEUE_RETRIES, Math.max(1, Math.trunc(value)))
+}
 
 /**
  * Generate a cryptographically secure random hex string.
@@ -50,46 +62,11 @@ function generateSecret(length = 32): string {
  * Validate webhook URL.
  * Must be HTTPS for security.
  */
-function validateUrl(url: string): { valid: true } | { valid: false; error: string } {
-  try {
-    const parsed = new URL(url)
-    if (parsed.protocol !== 'https:') {
-      return { valid: false, error: 'Webhook URL must use HTTPS protocol' }
-    }
-
-    const host = parsed.hostname.toLowerCase()
-    const normalizedHost = host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
-    const isPrivateIpv4 =
-      normalizedHost.startsWith('10.') ||
-      normalizedHost.startsWith('127.') ||
-      normalizedHost.startsWith('169.254.') ||
-      /^172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
-      normalizedHost.startsWith('192.168.')
-    const isIpv6LocalOrPrivate =
-      normalizedHost === '::1' ||
-      normalizedHost.startsWith('fc') ||
-      normalizedHost.startsWith('fd') ||
-      normalizedHost.startsWith('fe80:')
-    const isIpv4MappedLoopbackOrPrivate =
-      normalizedHost.startsWith('::ffff:') ||
-      normalizedHost.startsWith('::ffff:127.') ||
-      normalizedHost.startsWith('::ffff:10.') ||
-      normalizedHost.startsWith('::ffff:192.168.') ||
-      /^::ffff:172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
-      normalizedHost.startsWith('::ffff:169.254.')
-    const isLocalHost =
-      normalizedHost === 'localhost' ||
-      normalizedHost.endsWith('.local') ||
-      normalizedHost.endsWith('.internal')
-
-    if (isPrivateIpv4 || isIpv6LocalOrPrivate || isIpv4MappedLoopbackOrPrivate || isLocalHost) {
-      return { valid: false, error: 'Webhook URL must not target local or private network hosts' }
-    }
-
-    return { valid: true }
-  } catch {
-    return { valid: false, error: 'Invalid URL format' }
-  }
+function validateUrl(
+  url: string,
+  policy?: WebhookDestinationPolicy
+): { valid: true } | { valid: false; error: string } {
+  return validateWebhookDestination(url, policy)
 }
 
 /**
@@ -160,10 +137,11 @@ export const webhooksService = {
   async create(
     db: Database,
     input: CreateWebhookInput,
-    tenantId?: string
+    tenantId?: string,
+    policy?: WebhookDestinationPolicy
   ): Promise<ServiceResult<WebhookRow>> {
     // Validate URL
-    const urlValidation = validateUrl(input.url)
+    const urlValidation = validateUrl(input.url, policy)
     if (!urlValidation.valid) {
       return {
         success: false,
@@ -193,7 +171,7 @@ export const webhooksService = {
       secret,
       headers: input.headers ?? null,
       enabled: input.enabled ?? true,
-      retryMaxRetries: input.retryMaxRetries ?? 5,
+      retryMaxRetries: normalizeRetryMaxRetries(input.retryMaxRetries),
       retryBackoff: input.retryBackoff ?? 'exponential',
       retryTimeout: input.retryTimeout ?? 30,
       createdAt: now,
@@ -209,7 +187,8 @@ export const webhooksService = {
     db: Database,
     id: string,
     input: UpdateWebhookInput,
-    tenantId?: string
+    tenantId?: string,
+    policy?: WebhookDestinationPolicy
   ): Promise<ServiceResult<WebhookRow>> {
     const existing = tenantId
       ? await webhooksRepository.findById(db, id, tenantId)
@@ -223,7 +202,7 @@ export const webhooksService = {
 
     // Validate URL if being updated
     if (input.url) {
-      const urlValidation = validateUrl(input.url)
+      const urlValidation = validateUrl(input.url, policy)
       if (!urlValidation.valid) {
         return {
           success: false,
@@ -244,18 +223,23 @@ export const webhooksService = {
     }
 
     const now = new Date().toISOString()
+    const updateInput: UpdateWebhookInput = { ...input }
+    if (updateInput.retryMaxRetries !== undefined) {
+      updateInput.retryMaxRetries = normalizeRetryMaxRetries(updateInput.retryMaxRetries)
+    }
+
     const updated = tenantId
       ? await webhooksRepository.update(
           db,
           id,
           {
-            ...input,
+            ...updateInput,
             updatedAt: now,
           },
           tenantId
         )
       : await webhooksRepository.update(db, id, {
-          ...input,
+          ...updateInput,
           updatedAt: now,
         })
 

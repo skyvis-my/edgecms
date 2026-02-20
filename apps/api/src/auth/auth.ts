@@ -42,6 +42,11 @@ export function createAuth(
     }
   }
 ) {
+  const secret = options?.secret?.trim()
+  if (!secret || secret.length < 32) {
+    throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
+  }
+
   const db = drizzle(d1, { schema })
   const trustedOrigins = Array.from(
     new Set(
@@ -59,7 +64,7 @@ export function createAuth(
 
   return betterAuth({
     basePath: '/api/auth',
-    secret: options?.secret ?? 'dev-secret-at-least-32-characters-long!',
+    secret,
     baseURL: options?.baseURL,
     trustedOrigins,
     database: drizzleAdapter(db, {

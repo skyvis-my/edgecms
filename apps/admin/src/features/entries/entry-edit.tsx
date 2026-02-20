@@ -26,7 +26,11 @@ export function EntryEdit() {
     data: entry,
     isLoading: isLoadingEntry,
     error: entryError,
-  } = useEntryByIdentifier(entryId, collection?.id)
+  } = useEntryByIdentifier(entryId, {
+    collectionId: collection?.id,
+    enabled: Boolean(collection?.id),
+    preferCollectionLookup: true,
+  })
 
   const isLoading = isLoadingCollection || isLoadingEntry
   const error = collectionError || entryError

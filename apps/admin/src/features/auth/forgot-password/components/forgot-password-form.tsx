@@ -15,7 +15,8 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { cn, sleep } from '@/lib/utils'
+import { authClient } from '@/lib/auth-client'
+import { cn } from '@/lib/utils'
 
 const formSchema = z.object({
   email: z.email({
@@ -32,21 +33,52 @@ export function ForgotPasswordForm({ className, ...props }: React.HTMLAttributes
     defaultValues: { email: '' },
   })
 
-  function onSubmit(data: z.infer<typeof formSchema>) {
+  async function onSubmit(data: z.infer<typeof formSchema>) {
     setIsLoading(true)
-    // eslint-disable-next-line no-console
-    console.log(data)
 
-    toast.promise(sleep(2000), {
-      loading: 'Sending email...',
-      success: () => {
-        setIsLoading(false)
-        form.reset()
-        navigate({ to: '/otp' })
-        return `Email sent to ${data.email}`
-      },
-      error: 'Error',
+    type ResetPasswordInput = {
+      email: string
+      redirectTo?: string
+      callbackURL?: string
+    }
+    type ResetPasswordResult = { error?: { message?: string } | null } | undefined
+
+    const resetPassword = (
+      authClient as unknown as {
+        forgetPassword?: (input: ResetPasswordInput) => Promise<ResetPasswordResult>
+        forgotPassword?: (input: ResetPasswordInput) => Promise<ResetPasswordResult>
+      }
+    ).forgetPassword ??
+      (
+        authClient as unknown as {
+          forgotPassword?: (input: ResetPasswordInput) => Promise<ResetPasswordResult>
+        }
+      ).forgotPassword
+
+    if (!resetPassword) {
+      setIsLoading(false)
+      toast.error('Password reset is not configured. Contact your administrator.')
+      return
+    }
+
+    const callbackURL =
+      typeof window !== 'undefined' ? `${window.location.origin}/otp` : 'http://localhost/otp'
+    const result = await resetPassword({
+      email: data.email,
+      redirectTo: callbackURL,
+      callbackURL,
     })
+
+    setIsLoading(false)
+
+    if (result?.error) {
+      toast.error(result.error.message ?? 'Password reset request failed.')
+      return
+    }
+
+    form.reset()
+    toast.success('If an account exists for that email, a reset link has been sent.')
+    navigate({ to: '/sign-in' })
   }
 
   return (

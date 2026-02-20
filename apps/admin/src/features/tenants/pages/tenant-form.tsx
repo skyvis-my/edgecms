@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
 import { z } from 'zod'
+import { logger } from '@/lib/logger'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -162,12 +163,12 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
       }
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after tenant submit:', syncError)
+          logger.error('Failed to trigger sync after tenant submit:', syncError)
         })
       }
       navigate({ to: '/admin/tenants' })
     } catch (error) {
-      console.error('Form submission error:', error)
+      logger.error('Form submission error:', error)
       toast.error('Failed to save tenant')
     }
   }
@@ -182,14 +183,14 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
       })
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after tenant user add:', syncError)
+          logger.error('Failed to trigger sync after tenant user add:', syncError)
         })
       }
       toast.success('User added to tenant')
       addUserForm.reset()
       setShowAddUser(false)
     } catch (error) {
-      console.error('Add user error:', error)
+      logger.error('Add user error:', error)
       toast.error('Failed to add user')
     }
   }
@@ -204,13 +205,13 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
       })
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {
-          console.error('Failed to trigger sync after tenant user removal:', syncError)
+          logger.error('Failed to trigger sync after tenant user removal:', syncError)
         })
       }
       toast.success('User removed from tenant')
       setUserToRemove(null)
     } catch (error) {
-      console.error('Remove user error:', error)
+      logger.error('Remove user error:', error)
       toast.error('Failed to remove user')
     }
   }

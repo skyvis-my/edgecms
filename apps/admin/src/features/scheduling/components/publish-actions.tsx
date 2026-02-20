@@ -1,6 +1,7 @@
 import { Calendar, Clock, Send, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
+import { logger } from '@/lib/logger'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -123,7 +124,7 @@ export function PublishActions({
       toast.success(`${action} successful`)
       onSuccess?.()
     } catch (error) {
-      console.error(`${action} error:`, error)
+      logger.error(`${action} error:`, error)
       // Error toast is already handled by useExecuteCommand
     } finally {
       setConfirmAction(null)

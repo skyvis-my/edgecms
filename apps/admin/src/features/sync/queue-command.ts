@@ -2,6 +2,7 @@ import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { db } from './local-db'
 import { useSyncStore } from './sync-store'
+import { logger } from '@/lib/logger'
 
 /**
  * Add a command to the local Dexie command queue.
@@ -42,9 +43,9 @@ export async function queueCommand(envelope: CommandEnvelope): Promise<void> {
     const store = useSyncStore.getState()
     await store.refreshCounts()
 
-    console.log('Command queued:', envelope.type)
+    logger.info('Command queued:', envelope.type)
   } catch (error) {
-    console.error('Failed to queue command:', error)
+    logger.error('Failed to queue command:', error)
     throw error
   }
 }

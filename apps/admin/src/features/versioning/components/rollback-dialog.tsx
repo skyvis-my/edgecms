@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { logger } from '@/lib/logger'
 import {
   Dialog,
   DialogContent,
@@ -50,7 +51,7 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
       toast.success(`Rolled back to version ${version.version}`)
       onClose()
     } catch (error) {
-      console.error('Rollback error:', error)
+      logger.error('Rollback error:', error)
       setErrorMessage('Failed to rollback. Please try again.')
       toast.error('Failed to rollback. Please try again.')
     }

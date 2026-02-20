@@ -1,5 +1,3 @@
-const SESSION_CACHE_KEY = 'edgecms:auth-session-cache'
-
 type SessionShape = {
   expiresAt?: string | number | Date | null
 } & Record<string, unknown>
@@ -13,6 +11,8 @@ type SessionResult = {
   data: SessionDataShape | null
   error: unknown
 }
+
+let inMemorySessionCache: SessionDataShape | null = null
 
 function isSessionDataShape(value: unknown): value is SessionDataShape {
   if (!value || typeof value !== 'object') return false
@@ -55,23 +55,15 @@ function isExpired(session: SessionDataShape, now = Date.now()) {
 }
 
 export function readCachedSession(): SessionDataShape | null {
-  const raw = globalThis.localStorage?.getItem(SESSION_CACHE_KEY)
-  if (!raw) return null
-
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    return isSessionDataShape(parsed) ? parsed : null
-  } catch {
-    return null
-  }
+  return inMemorySessionCache
 }
 
 export function writeCachedSession(session: SessionDataShape) {
-  globalThis.localStorage?.setItem(SESSION_CACHE_KEY, JSON.stringify(session))
+  inMemorySessionCache = session
 }
 
 export function clearCachedSession() {
-  globalThis.localStorage?.removeItem(SESSION_CACHE_KEY)
+  inMemorySessionCache = null
 }
 
 export async function getSessionWithLocalCache(

@@ -100,7 +100,13 @@ function SectionTitle({
     >
       {title}
       {showReset && onReset && (
-        <Button size='icon' variant='secondary' className='size-4 rounded-full' onClick={onReset}>
+        <Button
+          size='icon'
+          variant='secondary'
+          className='size-4 rounded-full'
+          onClick={onReset}
+          aria-label={`Reset ${title}`}
+        >
           <RotateCcw className='size-3' />
         </Button>
       )}

@@ -1,6 +1,6 @@
 import { useNavigate } from '@tanstack/react-router'
 import { SparklesIcon } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import {
   CommandDialog,
@@ -35,16 +35,45 @@ type AICommandResult = {
   explanation: string
 }
 
-export function CommandPalette() {
-  const [open, setOpen] = useState(false)
+type CommandPaletteProps = {
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
+  enableKeyboardShortcut?: boolean
+}
+
+export function CommandPalette({
+  open: openProp,
+  onOpenChange,
+  enableKeyboardShortcut = true,
+}: CommandPaletteProps = {}) {
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [aiResults, setAiResults] = useState<AICommandResult[]>([])
+  const latestAiRequestRef = useRef(0)
+  const latestSearchRef = useRef(search)
   const navigate = useNavigate()
   const tenantSlug = getCurrentTenantSlug()
   const tenantBasePath = tenantSlug ? `/tenants/${tenantSlug}` : '/admin/tenants'
   const { mutate: mutateAiCommand, isPending } = useAiCommand()
   const { mutateAsync: executeCommandMutation } = useExecuteCommand()
   const { mutateAsync: dryRunCommandMutation } = useDryRunCommand()
+  const isControlled = openProp !== undefined
+  const open = isControlled ? openProp : uncontrolledOpen
+
+  const setOpen = useCallback(
+    (nextOpen: boolean | ((previousOpen: boolean) => boolean)) => {
+      const resolvedOpen = typeof nextOpen === 'function' ? nextOpen(open) : nextOpen
+      if (!isControlled) {
+        setUncontrolledOpen(resolvedOpen)
+      }
+      onOpenChange?.(resolvedOpen)
+    },
+    [isControlled, onOpenChange, open]
+  )
+
+  useEffect(() => {
+    latestSearchRef.current = search
+  }, [search])
 
   // Static commands
   const staticCommands = useMemo<StaticCommand[]>(
@@ -105,20 +134,30 @@ export function CommandPalette() {
   useEffect(() => {
     // Only trigger AI when there's search input and no static matches
     if (!search || filteredStaticCommands.length > 0) {
+      latestAiRequestRef.current += 1
       setAiResults((prev) => (prev.length === 0 ? prev : []))
       return
     }
 
     const timer = setTimeout(() => {
+      const requestId = latestAiRequestRef.current + 1
+      latestAiRequestRef.current = requestId
+      const requestedPrompt = search
       mutateAiCommand(
-        { prompt: search, dryRun: true },
+        { prompt: requestedPrompt, dryRun: true },
         {
           onSuccess: (data) => {
+            if (
+              latestAiRequestRef.current !== requestId ||
+              latestSearchRef.current !== requestedPrompt
+            ) {
+              return
+            }
             if (data.commands.length > 0) {
               setAiResults([
                 {
                   id: `ai-${Date.now()}`,
-                  label: data.explanation || search,
+                  label: data.explanation || requestedPrompt,
                   commands: data.commands,
                   explanation: data.explanation,
                 },
@@ -128,6 +167,12 @@ export function CommandPalette() {
             }
           },
           onError: () => {
+            if (
+              latestAiRequestRef.current !== requestId ||
+              latestSearchRef.current !== requestedPrompt
+            ) {
+              return
+            }
             setAiResults((prev) => (prev.length === 0 ? prev : []))
           },
         }
@@ -176,6 +221,8 @@ export function CommandPalette() {
 
   // Keyboard shortcut handler
   useEffect(() => {
+    if (!enableKeyboardShortcut) return
+
     const down = (e: KeyboardEvent) => {
       if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
@@ -185,16 +232,17 @@ export function CommandPalette() {
 
     document.addEventListener('keydown', down)
     return () => document.removeEventListener('keydown', down)
-  }, [])
+  }, [enableKeyboardShortcut, setOpen])
 
   // Reset state when closing
   const handleOpenChange = useCallback((newOpen: boolean) => {
     setOpen(newOpen)
     if (!newOpen) {
+      latestAiRequestRef.current += 1
       setSearch('')
       setAiResults([])
     }
-  }, [])
+  }, [setOpen])
 
   return (
     <CommandDialog open={open} onOpenChange={handleOpenChange}>

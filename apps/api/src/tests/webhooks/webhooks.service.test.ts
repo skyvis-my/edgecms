@@ -174,6 +174,50 @@ describe('webhooksService', () => {
       }
     })
 
+    it('rejects URLs containing embedded credentials', async () => {
+      const result = await webhooksService.create(mockDb, {
+        url: 'https://user:pass@example.com/webhook',
+        events: ['entry.created'],
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('credentials')
+      }
+    })
+
+    it('rejects non-standard HTTPS ports', async () => {
+      const result = await webhooksService.create(mockDb, {
+        url: 'https://example.com:8443/webhook',
+        events: ['entry.created'],
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('port')
+      }
+    })
+
+    it('enforces allowed webhook hosts policy when configured', async () => {
+      const result = await webhooksService.create(
+        mockDb,
+        {
+          url: 'https://evil.example.net/webhook',
+          events: ['entry.created'],
+        },
+        undefined,
+        { allowedHosts: ['example.com'] }
+      )
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('VALIDATION_ERROR')
+        expect(result.error.message).toContain('allowed host')
+      }
+    })
+
     it('rejects private/loopback IPv6 targets', async () => {
       const blocked = [
         'https://[::1]/webhook',
@@ -313,6 +357,35 @@ describe('webhooksService', () => {
         expect(result.data.retryTimeout).toBe(60)
       }
     })
+
+    it('clamps retryMaxRetries to queue-safe maximum when creating', async () => {
+      mockWebhooksRepository.create.mockResolvedValue({
+        id: 'test-uuid-123',
+        url: 'https://example.com/webhook',
+        events: ['entry.created'],
+        secret: 'secret123',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryBackoff: 'exponential' as const,
+        retryTimeout: 30,
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-01T00:00:00Z',
+      })
+
+      await webhooksService.create(mockDb, {
+        url: 'https://example.com/webhook',
+        events: ['entry.created'],
+        retryMaxRetries: 9,
+      })
+
+      expect(mockWebhooksRepository.create).toHaveBeenCalledWith(
+        mockDb,
+        expect.objectContaining({
+          retryMaxRetries: 5,
+        })
+      )
+    })
   })
 
   describe('update', () => {
@@ -437,6 +510,38 @@ describe('webhooksService', () => {
       if (!result.success) {
         expect(result.error.code).toBe('NOT_FOUND')
       }
+    })
+
+    it('clamps retryMaxRetries to queue-safe maximum when updating', async () => {
+      const existingWebhook = {
+        id: '1',
+        url: 'https://example.com/webhook',
+        events: ['entry.created'],
+        secret: 'secret123',
+        headers: null,
+        enabled: true,
+        retryMaxRetries: 5,
+        retryBackoff: 'exponential' as const,
+        retryTimeout: 30,
+        createdAt: '2024-01-01T00:00:00Z',
+        updatedAt: '2024-01-01T00:00:00Z',
+      }
+      mockWebhooksRepository.findById.mockResolvedValue(existingWebhook)
+      mockWebhooksRepository.update.mockResolvedValue({
+        ...existingWebhook,
+        retryMaxRetries: 5,
+        updatedAt: expect.any(String),
+      })
+
+      await webhooksService.update(mockDb, '1', { retryMaxRetries: 9 })
+
+      expect(mockWebhooksRepository.update).toHaveBeenCalledWith(
+        mockDb,
+        '1',
+        expect.objectContaining({
+          retryMaxRetries: 5,
+        })
+      )
     })
   })
 

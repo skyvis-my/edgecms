@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { startSyncScheduler, stopSyncScheduler } from './sync-scheduler'
 import { useSyncStore } from './sync-store'
+import { logger } from '@/lib/logger'
 
 /**
  * Sync Provider Component
@@ -18,7 +19,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const setStatus = useSyncStore((state) => state.setStatus)
 
   useEffect(() => {
-    console.log('SyncProvider: Initializing sync engine')
+    logger.info('SyncProvider: Initializing sync engine')
 
     // Set initial online/offline status
     if (!navigator.onLine) {
@@ -27,7 +28,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
     // Refresh counts to show initial state
     refreshCounts().catch((error) => {
-      console.error('Failed to refresh initial sync counts:', error)
+      logger.error('Failed to refresh initial sync counts:', error)
     })
 
     // Start the sync scheduler
@@ -35,7 +36,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
 
     // Cleanup on unmount
     return () => {
-      console.log('SyncProvider: Stopping sync engine')
+      logger.info('SyncProvider: Stopping sync engine')
       stopSyncScheduler()
     }
   }, [refreshCounts, setStatus])

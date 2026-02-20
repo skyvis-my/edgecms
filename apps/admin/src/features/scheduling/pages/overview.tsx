@@ -10,6 +10,7 @@ import { ThemeSwitch } from '@/components/theme-switch'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { logger } from '@/lib/logger'
 import {
   Select,
   SelectContent,
@@ -71,7 +72,7 @@ export function PublishingOverview() {
       toast.success('Entry published successfully')
       refetch()
     } catch (error) {
-      console.error('Publish error:', error)
+      logger.error('Publish error:', error)
       toast.error('Failed to publish entry')
     }
   }
@@ -95,7 +96,7 @@ export function PublishingOverview() {
       toast.success('Schedule cancelled successfully')
       refetch()
     } catch (error) {
-      console.error('Cancel schedule error:', error)
+      logger.error('Cancel schedule error:', error)
       toast.error('Failed to cancel schedule')
     }
   }

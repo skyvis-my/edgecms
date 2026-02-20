@@ -1,6 +1,7 @@
 import { Check, Loader2, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
+import { logger } from '@/lib/logger'
 import {
   Dialog,
   DialogContent,
@@ -94,7 +95,7 @@ export function GenerateAll({
         setShowDialog(true)
       }
     } catch (error) {
-      console.error('AI generate all error:', error)
+      logger.error('AI generate all error:', error)
     }
   }
 
