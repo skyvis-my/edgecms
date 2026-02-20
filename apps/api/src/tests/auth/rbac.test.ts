@@ -125,7 +125,7 @@ describe('resolveActorFromSession', () => {
     expect(canMutateTenantRole('owner')).toBe(true)
     expect(canMutateTenantRole('admin')).toBe(true)
     expect(canMutateTenantRole('editor')).toBe(true)
-    expect(canMutateTenantRole('member')).toBe(true)
+    expect(canMutateTenantRole('member')).toBe(false)
     expect(canMutateTenantRole('viewer')).toBe(false)
     expect(canMutateTenantRole(undefined)).toBe(false)
   })

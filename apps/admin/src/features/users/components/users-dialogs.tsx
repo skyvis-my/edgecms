@@ -13,17 +13,9 @@ export function UsersDialogs({ roleOptions, tenantSlug }: UsersDialogsProps) {
   const { open, setOpen, currentRow, setCurrentRow } = useUsers()
   return (
     <>
-      <UsersActionDialog
-        key='user-add'
-        open={open === 'add'}
-        onOpenChange={(next) => setOpen(next ? 'add' : null)}
-        roleOptions={roleOptions}
-        tenantSlug={tenantSlug}
-      />
-
       <UsersInviteDialog
         key='user-invite'
-        open={open === 'invite'}
+        open={open === 'invite' || open === 'add'}
         onOpenChange={(next) => setOpen(next ? 'invite' : null)}
         roleOptions={roleOptions}
         tenantSlug={tenantSlug}

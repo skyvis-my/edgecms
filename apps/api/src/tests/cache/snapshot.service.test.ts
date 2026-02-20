@@ -229,7 +229,7 @@ describe('snapshotService', () => {
         depth: 3,
       })
 
-      expect(mockResolver.populate).toHaveBeenCalledWith(db, entry, ['author'], 1, 3)
+      expect(mockResolver.populate).toHaveBeenCalledWith(db, entry, ['author'], 1, 3, new Set(), undefined)
     })
 
     it('excludes published entry when unpublishAt has passed', async () => {

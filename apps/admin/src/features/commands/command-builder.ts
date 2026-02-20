@@ -22,8 +22,12 @@ export type CommandType =
   | 'transaction'
 
 export type CommandActor = {
-  userId: string
   source: 'admin' | 'ai' | 'sync' | 'scheduler'
+}
+
+/** Build the actor field for command envelopes. Server resolves userId from session. */
+function adminActor(): CommandActor {
+  return { source: 'admin' }
 }
 
 export type CommandEnvelope = {
@@ -53,10 +57,7 @@ export function buildCreateEntryCommand(
       slug,
       status,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -79,10 +80,7 @@ export function buildUpdateEntryCommand(
       slug,
       status,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     optimisticVersion,
     timestamp: new Date().toISOString(),
   }
@@ -97,10 +95,7 @@ export function buildDeleteEntryCommand(entryId: string): CommandEnvelope {
     payload: {
       entryId,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -128,10 +123,7 @@ export function buildLinkRelationCommand(params: {
       fieldName: params.fieldName,
       sortOrder: params.sortOrder,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -151,10 +143,7 @@ export function buildUnlinkRelationCommand(
       targetEntryId,
       fieldName,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -168,10 +157,7 @@ export function buildPublishNowCommand(entryId: string): CommandEnvelope {
     payload: {
       entryId,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -185,10 +171,7 @@ export function buildUnpublishNowCommand(entryId: string): CommandEnvelope {
     payload: {
       entryId,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -203,10 +186,7 @@ export function buildSchedulePublishCommand(entryId: string, publishAt: string):
       entryId,
       publishAt,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -224,10 +204,7 @@ export function buildScheduleUnpublishCommand(
       entryId,
       unpublishAt,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }
@@ -241,10 +218,7 @@ export function buildCancelScheduleCommand(entryId: string): CommandEnvelope {
     payload: {
       entryId,
     },
-    actor: {
-      userId: 'current-user', // Server overrides with authenticated user
-      source: 'admin',
-    },
+    actor: adminActor(),
     timestamp: new Date().toISOString(),
   }
 }

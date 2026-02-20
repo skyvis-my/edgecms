@@ -145,10 +145,13 @@ function createAuthorizationAbility(principal: AuthorizationPrincipal) {
   if (
     principal.tenantRole === 'owner' ||
     principal.tenantRole === 'admin' ||
-    principal.tenantRole === 'editor' ||
-    principal.tenantRole === 'member'
+    principal.tenantRole === 'editor'
   ) {
     can('mutate', 'TenantAdminApi')
+    can('read', 'TenantAdminApi')
+  }
+
+  if (principal.tenantRole === 'member') {
     can('read', 'TenantAdminApi')
   }
 

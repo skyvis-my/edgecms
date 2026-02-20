@@ -74,6 +74,48 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
+   * GET /batch — Get multiple entries by ID in a single request.
+   * Query params: ids (comma-separated entry IDs, max 50)
+   *
+   * Must be registered before /:id to avoid route shadowing.
+   */
+  .get(
+    '/batch',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      if (!tenantCtx) {
+        ctx.set.status = 400
+        return {
+          success: false as const,
+          error: { code: 'TENANT_REQUIRED', message: 'Tenant context is required' },
+        }
+      }
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const ids = ctx.query.ids.split(',').filter(Boolean)
+      if (ids.length === 0) {
+        ctx.set.status = 400
+        return {
+          success: false as const,
+          error: { code: 'VALIDATION_ERROR', message: 'At least one valid ID is required' },
+        }
+      }
+      const result = await entriesService.findByIds(db, ids, tenantCtx.tenant.id)
+      if (!result.success) {
+        ctx.set.status = 400
+        return { success: false as const, error: result.error }
+      }
+      return { success: true as const, data: result.data }
+    },
+    {
+      auth: true,
+      query: t.Object({
+        ids: t.String({ minLength: 1 }),
+      }),
+    }
+  )
+
+  /**
    * GET /:id — Get an entry by ID.
    * Optional query params: populate (comma-separated field names), depth (1-3), locale
    */

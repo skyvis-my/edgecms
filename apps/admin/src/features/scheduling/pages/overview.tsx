@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { Calendar, Send, X } from 'lucide-react'
 import { useState } from 'react'
 import { toast } from 'sonner'
@@ -28,7 +29,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { useCollections } from '@/features/collections/api/collections-api'
-import { buildPublishNowCommand } from '@/features/commands/command-builder'
+import { buildCancelScheduleCommand, buildPublishNowCommand } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { useEntries } from '@/features/entries/api/entries-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
@@ -42,10 +43,11 @@ export function PublishingOverview() {
   const [selectedCollection, setSelectedCollection] = useState<string>('all')
   const [pendingAction, setPendingAction] = useState<
     | { type: 'publish'; entryId: string }
-    | { type: 'cancel'; entryId: string; collectionSlug: string }
+    | { type: 'cancel'; entryId: string }
     | null
   >(null)
   const executeCommand = useExecuteCommand()
+  const queryClient = useQueryClient()
 
   // Fetch collections for filter
   const { data: collectionsResponse, isLoading: isLoadingCollections } = useCollections()
@@ -54,7 +56,6 @@ export function PublishingOverview() {
   const {
     data: entriesResponse,
     isLoading: isLoadingEntries,
-    refetch,
   } = useEntries({
     status: 'scheduled',
     collectionId: selectedCollection === 'all' ? undefined : selectedCollection,
@@ -70,31 +71,19 @@ export function PublishingOverview() {
       const command = buildPublishNowCommand(entryId)
       await executeCommand.mutateAsync(command)
       toast.success('Entry published successfully')
-      refetch()
+      queryClient.invalidateQueries({ queryKey: ['entries'] })
     } catch (error) {
       logger.error('Publish error:', error)
       toast.error('Failed to publish entry')
     }
   }
 
-  const handleCancelSchedule = async (entryId: string, collectionSlug: string) => {
+  const handleCancelSchedule = async (entryId: string) => {
     try {
-      // Build cancel schedule command
-      const command = {
-        type: 'cancelSchedule' as const,
-        payload: {
-          entryId,
-          collectionSlug,
-        },
-        actor: {
-          userId: 'current-user',
-          source: 'admin' as const,
-        },
-        timestamp: new Date().toISOString(),
-      }
+      const command = buildCancelScheduleCommand(entryId)
       await executeCommand.mutateAsync(command)
       toast.success('Schedule cancelled successfully')
-      refetch()
+      queryClient.invalidateQueries({ queryKey: ['entries'] })
     } catch (error) {
       logger.error('Cancel schedule error:', error)
       toast.error('Failed to cancel schedule')
@@ -225,7 +214,6 @@ export function PublishingOverview() {
                                 setPendingAction({
                                   type: 'cancel',
                                   entryId: entry.id,
-                                  collectionSlug: collection?.slug || '',
                                 })
                               }
                               disabled={executeCommand.isPending}
@@ -262,7 +250,7 @@ export function PublishingOverview() {
           if (pendingAction.type === 'publish') {
             await handlePublishNow(pendingAction.entryId)
           } else {
-            await handleCancelSchedule(pendingAction.entryId, pendingAction.collectionSlug)
+            await handleCancelSchedule(pendingAction.entryId)
           }
           setPendingAction(null)
         }}

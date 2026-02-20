@@ -212,17 +212,21 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { params, query } = ctx
-      const limit = query.limit ? Number.parseInt(query.limit, 10) : 50
-      const offset = query.offset ? Number.parseInt(query.offset, 10) : 0
 
       const result = await webhooksService.getDeliveries(db, params.id, tenantCtx?.tenant.id, {
-        limit,
-        offset,
+        limit: query.limit,
+        offset: query.offset,
       })
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
       return { success: true as const, data: result.data }
     },
-    { auth: true }
+    {
+      auth: true,
+      query: t.Object({
+        limit: t.Optional(t.Number({ minimum: 1, maximum: 200, default: 50 })),
+        offset: t.Optional(t.Number({ minimum: 0, default: 0 })),
+      }),
+    }
   )

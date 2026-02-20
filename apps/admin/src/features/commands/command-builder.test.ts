@@ -21,10 +21,7 @@ describe('Command Builder', () => {
         slug: undefined,
         status: undefined,
       })
-      expect(result.actor).toEqual({
-        userId: 'current-user',
-        source: 'admin',
-      })
+      expect(result.actor).toEqual({ source: 'admin' })
       expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     })
 
@@ -82,10 +79,7 @@ describe('Command Builder', () => {
 
       expect(result.type).toBe('deleteEntry')
       expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({
-        userId: 'current-user',
-        source: 'admin',
-      })
+      expect(result.actor).toEqual({ source: 'admin' })
       expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     })
   })
@@ -140,10 +134,7 @@ describe('Command Builder', () => {
         targetEntryId: 'entry-2',
         fieldName: 'related_posts',
       })
-      expect(result.actor).toEqual({
-        userId: 'current-user',
-        source: 'admin',
-      })
+      expect(result.actor).toEqual({ source: 'admin' })
       expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     })
   })
@@ -154,10 +145,7 @@ describe('Command Builder', () => {
 
       expect(result.type).toBe('publishNow')
       expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({
-        userId: 'current-user',
-        source: 'admin',
-      })
+      expect(result.actor).toEqual({ source: 'admin' })
       expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     })
   })
@@ -168,10 +156,7 @@ describe('Command Builder', () => {
 
       expect(result.type).toBe('unpublishNow')
       expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({
-        userId: 'current-user',
-        source: 'admin',
-      })
+      expect(result.actor).toEqual({ source: 'admin' })
       expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
     })
   })
@@ -197,7 +182,6 @@ describe('Command Builder', () => {
 
       for (const cmd of commands) {
         expect(cmd.actor.source).toBe('admin')
-        expect(cmd.actor.userId).toBe('current-user')
       }
     })
 

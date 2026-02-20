@@ -8,7 +8,8 @@ import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
 
-// Track whether webhook producer has been initialized (module-level singleton)
+// Track whether webhook producer has been initialized within this isolate.
+// Re-initializes on each new isolate spin-up, which is expected.
 let webhookProducerInitialized = false
 
 /**
@@ -49,15 +50,14 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
       const syncChannel = tenantCtx?.tenant.id ?? 'global'
 
-      // Initialize webhook producer (idempotent — only runs once per worker instance)
+      // Initialize webhook producer (guards against repeated init within same isolate)
       if (!webhookProducerInitialized && workerEnv.WEBHOOK_QUEUE) {
         try {
           initWebhookProducer(eventBus, workerEnv.DB, workerEnv.WEBHOOK_QUEUE)
           webhookProducerInitialized = true
         } catch (err) {
-          // Log initialization error but don't block command execution
           console.error(
-            'Webhook producer initialization failed (non-blocking):',
+            'Webhook producer init failed — webhook delivery will be unavailable:',
             err instanceof Error ? err.message : err
           )
         }

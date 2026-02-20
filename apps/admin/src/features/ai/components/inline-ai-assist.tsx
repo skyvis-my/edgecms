@@ -1,4 +1,4 @@
-import { Check, Loader2, Sparkles, X } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, Loader2, Sparkles, X } from 'lucide-react'
 import { useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { useAiCommand } from '../api'
@@ -29,6 +29,7 @@ export function InlineAiAssist({
 }: InlineAiAssistProps) {
   const [suggestion, setSuggestion] = useState<unknown>(null)
   const [showSuggestion, setShowSuggestion] = useState(false)
+  const [expanded, setExpanded] = useState(false)
   const aiCommandMutation = useAiCommand()
 
   const handleRequestSuggestion = async () => {
@@ -114,18 +115,28 @@ export function InlineAiAssist({
                 AI Suggestion
               </p>
               <p className='text-sm break-words'>
-                {typeof suggestion === 'string' && suggestion.length > 100 ? (
+                {typeof suggestion === 'string' && suggestion.length > 100 && !expanded ? (
                   <>
                     {suggestion.slice(0, 100)}...
                     <button
                       type='button'
-                      className='text-purple-600 dark:text-purple-400 underline ml-1'
-                      onClick={() => {
-                        // Show full text in a modal or expand inline
-                        alert(suggestion)
-                      }}
+                      className='inline-flex items-center gap-0.5 text-purple-600 dark:text-purple-400 underline ml-1'
+                      onClick={() => setExpanded(true)}
                     >
                       Show more
+                      <ChevronDown className='h-3 w-3' />
+                    </button>
+                  </>
+                ) : typeof suggestion === 'string' && suggestion.length > 100 && expanded ? (
+                  <>
+                    {suggestion}
+                    <button
+                      type='button'
+                      className='inline-flex items-center gap-0.5 text-purple-600 dark:text-purple-400 underline ml-1'
+                      onClick={() => setExpanded(false)}
+                    >
+                      Show less
+                      <ChevronUp className='h-3 w-3' />
                     </button>
                   </>
                 ) : (

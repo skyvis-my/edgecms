@@ -1,3 +1,7 @@
+import { createDb } from '@/database/db'
+import { tenantsRepository } from '@/tenants/tenants.repository'
+import { usersRepository } from '@/users/users.repository'
+
 export type ActorRole = 'viewer' | 'editor' | 'admin'
 export type TenantActorRole = 'viewer' | 'member' | 'editor' | 'admin' | 'owner'
 export type ActorSessionDetails = {
@@ -33,7 +37,7 @@ function asTenantActorRole(role: unknown): TenantActorRole | undefined {
 }
 
 export function canMutateTenantRole(role: TenantActorRole | undefined): boolean {
-  return role === 'owner' || role === 'admin' || role === 'editor' || role === 'member'
+  return role === 'owner' || role === 'admin' || role === 'editor'
 }
 
 function asActorRole(role: unknown): ActorRole | undefined {
@@ -113,6 +117,3 @@ export async function resolveTenantRoleForActor(
   const role = await tenantsRepository.findMembershipRole(db, actorId, tenantSlug)
   return asTenantActorRole(role)
 }
-import { createDb } from '@/database/db'
-import { tenantsRepository } from '@/tenants/tenants.repository'
-import { usersRepository } from '@/users/users.repository'

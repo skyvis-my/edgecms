@@ -1,7 +1,6 @@
-import { and, desc, eq, isNull } from 'drizzle-orm'
+import { schemaSnapshotsRepository } from '@/collections/schema-snapshots.repository'
 import type { CommandContext } from '@/commands/engine'
 import type { Database } from '@/database/db'
-import { changeLog, schemaSnapshots } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { syncRepository } from './sync.repository'
@@ -102,31 +101,17 @@ export async function pullSyncChanges(params: {
 
 async function ensureSchemaSnapshotChange(db: Database, tenantScope?: string): Promise<void> {
   const snapshotTenant = tenantScope ?? 'global'
-  const latestSnapshot = await db
-    .select()
-    .from(schemaSnapshots)
-    .where(eq(schemaSnapshots.tenantId, snapshotTenant))
-    .orderBy(desc(schemaSnapshots.createdAt))
-    .limit(1)
-
-  const snapshot = latestSnapshot[0]
+  const snapshot = await schemaSnapshotsRepository.findLatestSnapshot(db, snapshotTenant)
   if (!snapshot) return
 
-  const existing = await db
-    .select({ id: changeLog.id })
-    .from(changeLog)
-    .where(
-      and(
-        eq(changeLog.entityType, 'schema_snapshot'),
-        eq(changeLog.entityId, snapshot.id),
-        tenantScope ? eq(changeLog.tenantScope, tenantScope) : isNull(changeLog.tenantScope)
-      )
-    )
-    .limit(1)
+  const existing = await syncRepository.findExistingChangeLogEntry(db, {
+    entityType: 'schema_snapshot',
+    entityId: snapshot.id,
+    tenantScope,
+  })
+  if (existing) return
 
-  if (existing.length > 0) return
-
-  await db.insert(changeLog).values({
+  await syncRepository.insertChangeLogEntry(db, {
     id: crypto.randomUUID(),
     entityType: 'schema_snapshot',
     entityId: snapshot.id,

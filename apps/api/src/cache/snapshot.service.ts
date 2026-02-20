@@ -156,7 +156,7 @@ export const snapshotService = {
     const processedEntries = await Promise.all(
       visibleEntries.map(async (entry) => {
         // Resolve relation fields (depth 1 for list snapshots)
-        const populated = await relationsResolver.populate(db, entry, [], 1, 1)
+        const populated = await relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId)
 
         // Flatten localized fields to the target locale
         const flattenedData = flattenLocaleFields(
@@ -245,11 +245,13 @@ export const snapshotService = {
       if (requestedFields.length > 0) {
         const relationFields =
           requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
-        populated = await relationsResolver.populate(db, entry, relationFields, 1, maxDepth)
+        populated = await relationsResolver.populate(
+          db, entry, relationFields, 1, maxDepth, new Set(), tenantId
+        )
       }
     } else {
       // Preserve historical behavior when no explicit query pattern is provided.
-      populated = await relationsResolver.populate(db, entry, [], 1, 2)
+      populated = await relationsResolver.populate(db, entry, [], 1, 2, new Set(), tenantId)
     }
 
     // Flatten localized fields to the target locale

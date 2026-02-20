@@ -19,6 +19,15 @@ mock.module('../../commands/commands.repository', () => ({
   },
 }))
 
+const mockFindLatestSnapshot = mock()
+const mockCreateSnapshot = mock()
+mock.module('../../collections/schema-snapshots.repository', () => ({
+  schemaSnapshotsRepository: {
+    findLatestSnapshot: mockFindLatestSnapshot,
+    createSnapshot: mockCreateSnapshot,
+  },
+}))
+
 const { collectionsService } = await import(
   `../../collections/collections.service?bypass=${Date.now()}`
 )
@@ -59,6 +68,12 @@ describe('collectionsService', () => {
     // Default: changelog writes succeed
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
     mockRepo.findAll.mockResolvedValue([])
+
+    // Default: schema snapshots mocks
+    mockFindLatestSnapshot.mockReset()
+    mockCreateSnapshot.mockReset()
+    mockFindLatestSnapshot.mockResolvedValue(undefined)
+    mockCreateSnapshot.mockResolvedValue(undefined)
 
     mockDbSelectLimit = mock().mockResolvedValue([])
     const mockDbSelectOrderBy = mock().mockReturnValue({

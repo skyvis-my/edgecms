@@ -25,11 +25,29 @@ function createWrapper() {
 
 const { UsersActionDialog } = await import(`./users-action-dialog?bypass=${Date.now()}`)
 
+const mockUser = {
+  id: 'u1',
+  firstName: 'Test',
+  lastName: 'User',
+  username: 'testuser',
+  email: 'test@example.com',
+  role: 'editor',
+  status: 'active' as const,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+}
+
 describe('UsersActionDialog role options', () => {
   it('hides superadmin for tenant-scoped role options', () => {
-    render(<UsersActionDialog open onOpenChange={() => {}} roleOptions={tenantScopedRoles} />, {
-      wrapper: createWrapper(),
-    })
+    render(
+      <UsersActionDialog
+        open
+        onOpenChange={() => {}}
+        roleOptions={tenantScopedRoles}
+        currentRow={mockUser}
+      />,
+      { wrapper: createWrapper() }
+    )
 
     expect(screen.queryByText('Superadmin')).not.toBeInTheDocument()
     expect(screen.getByText('Admin')).toBeInTheDocument()

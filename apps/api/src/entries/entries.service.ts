@@ -400,6 +400,26 @@ export const entriesService = {
     }
   },
 
+  /** Get multiple entries by ID in a single query. */
+  async findByIds(
+    db: Database,
+    ids: string[],
+    tenantId?: string
+  ): Promise<ServiceResult<EntryRow[]>> {
+    if (ids.length === 0) return { success: true, data: [] }
+    if (ids.length > 50) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Maximum 50 IDs per batch request',
+        },
+      }
+    }
+    const data = await entriesRepository.findByIds(db, ids, tenantId)
+    return { success: true, data }
+  },
+
   /** Get an entry by ID. */
   async findById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<EntryRow>> {
     const entry = await entriesRepository.findById(db, id, tenantId)
@@ -475,7 +495,9 @@ export const entriesService = {
     if (!fieldNames || fieldNames.length === 0) {
       return baseResult
     }
-    const populatedEntry = await relationsResolver.populate(db, baseResult.data, fieldNames, 1, maxDepth)
+    const populatedEntry = await relationsResolver.populate(
+      db, baseResult.data, fieldNames, 1, maxDepth, new Set(), tenantId
+    )
     return { success: true, data: populatedEntry }
   },
 
@@ -566,7 +588,9 @@ export const entriesService = {
       return baseResult
     }
     const populatedEntries = await Promise.all(
-      baseResult.data.entries.map((entry) => relationsResolver.populate(db, entry, fieldNames, 1, maxDepth))
+      baseResult.data.entries.map((entry) =>
+        relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId)
+      )
     )
     return {
       success: true,

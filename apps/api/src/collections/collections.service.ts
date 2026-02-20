@@ -1,10 +1,9 @@
-import { desc, eq } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
-import { schemaSnapshots } from '@/database/schema'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
+import { schemaSnapshotsRepository } from './schema-snapshots.repository'
 
 /**
  * Write a changelog entry for a collection mutation.
@@ -63,23 +62,16 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
   try {
     const tenantId = tenantScope ?? 'global'
     const [latestSnapshot, collections] = await Promise.all([
-      db
-        .select()
-        .from(schemaSnapshots)
-        .where(eq(schemaSnapshots.tenantId, tenantId))
-        .orderBy(desc(schemaSnapshots.schemaVersion))
-        .limit(1),
+      schemaSnapshotsRepository.findLatestSnapshot(db, tenantId),
       collectionsRepository.findAll(db, tenantScope ?? undefined),
     ])
 
-    const nextSchemaVersion = (latestSnapshot[0]?.schemaVersion ?? 0) + 1
+    const nextSchemaVersion = (latestSnapshot?.schemaVersion ?? 0) + 1
 
-    await db.insert(schemaSnapshots).values({
-      id: crypto.randomUUID(),
+    await schemaSnapshotsRepository.createSnapshot(db, {
       tenantId,
       schemaVersion: nextSchemaVersion,
       payload: toSchemaSnapshotPayload(collections),
-      createdAt: new Date().toISOString(),
     })
   } catch (err) {
     console.error(

@@ -31,6 +31,7 @@ export const relationsResolver = {
    * @param depth - Current recursion depth
    * @param maxDepth - Maximum recursion depth (default 3)
    * @param visited - Set of visited entry IDs to prevent circular references
+   * @param tenantId - Tenant ID for tenant-scoped entry lookups
    * @returns Entry with resolved relation fields
    */
   async populate(
@@ -39,7 +40,8 @@ export const relationsResolver = {
     fieldNames: string[] = [],
     depth = 1,
     maxDepth = 3,
-    visited: Set<string> = new Set()
+    visited: Set<string> = new Set(),
+    tenantId?: string
   ): Promise<PopulatedEntry> {
     // Prevent circular references
     if (visited.has(entry.id)) {
@@ -77,7 +79,7 @@ export const relationsResolver = {
 
       // Batch-fetch all target entries for this field
       const targetEntryIds = fieldRelations.map((r) => r.targetEntryId)
-      const targetEntries = await this.batchFetchEntries(db, targetEntryIds)
+      const targetEntries = await this.batchFetchEntries(db, targetEntryIds, tenantId)
 
       // Create a map for quick lookup
       const targetEntriesMap = new Map(targetEntries.map((e) => [e.id, e]))
@@ -98,7 +100,8 @@ export const relationsResolver = {
             [],
             depth + 1,
             maxDepth,
-            newVisited
+            newVisited,
+            tenantId
           )
           populatedTargets.push(populated)
         } else {
@@ -126,10 +129,14 @@ export const relationsResolver = {
   /**
    * Batch-fetch multiple entries by IDs to avoid N+1 queries.
    */
-  async batchFetchEntries(db: Database, entryIds: string[]): Promise<EntryRow[]> {
+  async batchFetchEntries(
+    db: Database,
+    entryIds: string[],
+    tenantId?: string
+  ): Promise<EntryRow[]> {
     if (entryIds.length === 0) {
       return []
     }
-    return entriesRepository.findByIds(db, entryIds)
+    return entriesRepository.findByIds(db, entryIds, tenantId)
   },
 }

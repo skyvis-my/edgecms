@@ -161,12 +161,20 @@ export const entriesRepository = {
     return rows[0]?.entry
   },
 
-  /** Find multiple entries by ID using a single query. */
-  async findByIds(db: Database, ids: string[]): Promise<EntryRow[]> {
+  /** Find multiple entries by ID using a single query, scoped to a tenant. */
+  async findByIds(db: Database, ids: string[], tenantId?: string): Promise<EntryRow[]> {
     if (ids.length === 0) {
       return []
     }
-    return db.select().from(entries).where(inArray(entries.id, ids))
+    if (!tenantId) {
+      return db.select().from(entries).where(inArray(entries.id, ids))
+    }
+    const rows = await db
+      .select({ entry: entries })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(and(inArray(entries.id, ids), eq(collections.tenantId, tenantId)))
+    return rows.map((r) => r.entry)
   },
 
   /** Insert a new entry row. */

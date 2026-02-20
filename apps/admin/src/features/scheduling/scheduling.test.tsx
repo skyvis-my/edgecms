@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'bun:test'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -360,7 +361,14 @@ describe('PublishingOverview', () => {
       refetch: vi.fn(),
     })
 
-    render(<PublishingOverview />)
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <PublishingOverview />
+      </QueryClientProvider>
+    )
 
     await waitFor(() => {
       expect(screen.getByText('Posts')).toBeInTheDocument()

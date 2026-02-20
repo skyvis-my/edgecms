@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
-import type { Env } from '../main'
+import type { Env } from '@/env'
 import { createAuth } from './auth'
 
 /**

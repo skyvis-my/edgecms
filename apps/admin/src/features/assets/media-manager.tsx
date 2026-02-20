@@ -1,23 +1,12 @@
 import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
-  ArrowUpDown,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   FolderOpen,
-  FolderPlus,
   Image as ImageIcon,
-  LayoutGrid,
-  Link as LinkIcon,
-  List,
-  Minus,
-  Plus,
   RefreshCw,
-  SlidersHorizontal,
   Trash2,
   WifiOff,
-  X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -31,6 +20,11 @@ import { Input } from '@/components/ui/input'
 import { db } from '@/features/sync/local-db'
 import { toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
+import { ActivityLogPanel } from './activity-log-panel'
+import { HoverPreview } from './hover-preview'
+import { MediaContextMenu } from './media-context-menu'
+import { MediaPreviewModal } from './media-preview-modal'
+import { MediaToolbar } from './media-toolbar'
 import {
   type Asset,
   useAssets,
@@ -38,6 +32,15 @@ import {
   useUpdateAssetFilename,
   useUploadAsset,
 } from './api'
+import type {
+  AssetEntry,
+  ContextMenuState,
+  FileManagerEntry,
+  FolderEntry,
+  HoverPreviewLayout,
+  HoverPreviewState,
+  MediaActivity,
+} from './media-manager-types'
 import {
   type AssetSortBy,
   filterAssetsForManager,
@@ -60,40 +63,6 @@ import {
   enqueueMediaUpload,
   processMediaQueue,
 } from './offline-media-queue'
-
-type FolderEntry = { type: 'folder'; path: string; name: string }
-type AssetEntry = { type: 'asset'; asset: Asset }
-type FileManagerEntry = FolderEntry | AssetEntry
-
-type ContextMenuState =
-  | { open: false; x: number; y: number }
-  | { open: true; x: number; y: number; entry: FileManagerEntry }
-
-type MediaActivityStatus = 'success' | 'queued' | 'error'
-
-type MediaActivity = {
-  id: string
-  title: string
-  detail: string
-  status: MediaActivityStatus
-  createdAt: string
-}
-
-type HoverPreviewState = {
-  asset: Asset
-  previewPath: string
-  basename: string
-  folder: string
-  anchorX: number
-  anchorY: number
-}
-
-type HoverPreviewLayout = {
-  left: number
-  top: number
-  width: number
-  imageHeight: number
-}
 
 const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 const MAX_UPLOAD_BATCH_SIZE = 50
@@ -366,14 +335,6 @@ export function MediaManager({
     }
     setActivityLog((prev) => [next, ...prev].slice(0, MAX_ACTIVITY_ITEMS))
   }, [])
-
-  const getActivityBadgeVariant = (
-    status: MediaActivityStatus
-  ): 'outline' | 'secondary' | 'destructive' => {
-    if (status === 'error') return 'destructive'
-    if (status === 'queued') return 'secondary'
-    return 'outline'
-  }
 
   const persistFolders = useCallback((folders: string[]) => {
     setCustomFolders(folders)
@@ -1192,186 +1153,44 @@ export function MediaManager({
 
         <Card className='mt-4'>
           <CardContent className='space-y-4 p-4 sm:p-5'>
-            <div className='grid gap-3 lg:grid-cols-[minmax(0,1fr)_180px_180px_auto_auto]'>
-              <Input
-                value={searchTerm}
-                onChange={(event) => setSearchTerm(event.target.value)}
-                placeholder='Search filename, folder, or mime type'
-              />
-              <label className='sr-only' htmlFor='media-mime-filter'>
-                Filter by media category
-              </label>
-              <select
-                id='media-mime-filter'
-                value={mimeCategoryFilter}
-                onChange={(event) => setMimeCategoryFilter(event.target.value)}
-                className='h-9 rounded-md border bg-background px-3 text-sm'
-              >
-                <option value='all'>All types</option>
-                {mimeCategoryOptions.map((category) => (
-                  <option key={category} value={category}>
-                    {category}
-                  </option>
-                ))}
-              </select>
-              <label className='sr-only' htmlFor='media-sort-by'>
-                Sort assets
-              </label>
-              <select
-                id='media-sort-by'
-                value={sortBy}
-                onChange={(event) => setSortBy(event.target.value as AssetSortBy)}
-                className='h-9 rounded-md border bg-background px-3 text-sm'
-              >
-                <option value='uploadedAt'>Uploaded date</option>
-                <option value='filename'>Filename</option>
-                <option value='size'>File size</option>
-                <option value='mimeType'>MIME type</option>
-              </select>
-              <Button
-                type='button'
-                variant='outline'
-                onClick={() => setSortDirection((prev) => (prev === 'asc' ? 'desc' : 'asc'))}
-                size='icon'
-                aria-label='Toggle sort direction'
-                title={`Sort: ${sortDirection === 'asc' ? 'ascending' : 'descending'}`}
-              >
-                <ArrowUpDown className='h-4 w-4' />
-              </Button>
-              <div className='flex rounded-md border'>
-                <Button
-                  type='button'
-                  variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
-                  className='rounded-r-none border-r'
-                  onClick={() => setViewMode('grid')}
-                  aria-label='Grid view'
-                >
-                  <LayoutGrid className='h-4 w-4' />
-                </Button>
-                <Button
-                  type='button'
-                  variant={viewMode === 'list' ? 'secondary' : 'ghost'}
-                  className='rounded-l-none'
-                  onClick={() => setViewMode('list')}
-                  aria-label='List view'
-                >
-                  <List className='h-4 w-4' />
-                </Button>
-              </div>
-            </div>
-
-            <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/20 px-3 py-2'>
-              <div className='flex flex-wrap items-center gap-1 text-sm text-muted-foreground'>
-                {breadcrumbItems.map((item, index) => (
-                  <div key={item.path || '/'} className='inline-flex items-center gap-1'>
-                    {index > 0 && <span className='text-muted-foreground/70'>/</span>}
-                    <a
-                      href={item.path ? `#${item.path}` : '#/'}
-                      onClick={(event) => {
-                        event.preventDefault()
-                        setCurrentPath(item.path)
-                        setSelectedFolderPath(null)
-                      }}
-                      className={cn(
-                        'inline-flex items-center rounded px-2 py-1 hover:bg-muted',
-                        item.path === currentPath
-                          ? 'font-medium text-foreground'
-                          : 'text-muted-foreground'
-                      )}
-                      onDragOver={(event) => {
-                        if (
-                          !event.dataTransfer.types.includes(DRAG_ASSETS_DATA_TYPE) &&
-                          !event.dataTransfer.types.includes(DRAG_FOLDER_DATA_TYPE)
-                        ) {
-                          return
-                        }
-                        event.preventDefault()
-                      }}
-                      onDrop={async (event) => {
-                        await onFolderDrop(item.path, event)
-                      }}
-                    >
-                      {item.label}
-                    </a>
-                  </div>
-                ))}
-              </div>
-              <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground'>
-                <span>
-                  Total library:{' '}
-                  <span className='font-medium text-foreground'>
-                    {assets.length} assets
-                    <span className='ml-1 text-muted-foreground'>
-                      {formatBytes(librarySummary.totalBytes)}
-                    </span>
-                  </span>
-                </span>
-                <span>
-                  Current folder:{' '}
-                  <span className='font-medium text-foreground'>
-                    {visibleSummary.count} assets
-                    <span className='ml-1 text-muted-foreground'>
-                      {formatBytes(visibleSummary.totalBytes)}
-                    </span>
-                  </span>
-                </span>
-                <span>
-                  Selection:{' '}
-                  <span className='font-medium text-foreground'>
-                    {selectedSummary.count} assets
-                    <span className='ml-1 text-muted-foreground'>
-                      {formatBytes(selectedSummary.totalBytes)}
-                    </span>
-                  </span>
-                </span>
-                <span>
-                  Path: <span className='font-medium text-foreground'>{currentPath || '/'}</span>
-                </span>
-                <span>
-                  Queued: <span className='font-medium text-foreground'>{pendingMediaCount}</span>
-                </span>
-              </div>
-              <div className='flex items-center gap-2'>
-                <Button
-                  type='button'
-                  variant='outline'
-                  onClick={startCreatingFolder}
-                  size='sm'
-                  aria-label='Folder'
-                  title='Folder'
-                >
-                  <FolderPlus className='h-4 w-4' />
-                  Folder
-                </Button>
-                <Button
-                  type='button'
-                  variant='outline'
-                  onClick={() => setShowQualitySettings((prev) => !prev)}
-                  size='sm'
-                  aria-label='Settings'
-                  title='Settings'
-                >
-                  <SlidersHorizontal className='h-4 w-4' />
-                  Settings
-                </Button>
-              </div>
-            </div>
-            {showQualitySettings && (
-              <div className='rounded-md border bg-muted/20 p-3'>
-                <div className='mb-2 text-xs font-medium text-muted-foreground'>
-                  Upload quality: {quality}%
-                </div>
-                <Input
-                  type='range'
-                  min={40}
-                  max={95}
-                  step={1}
-                  value={quality}
-                  onChange={(event) => setQuality(Number(event.target.value))}
-                  title={`Quality ${quality}%`}
-                />
-              </div>
-            )}
+            <MediaToolbar
+              searchTerm={searchTerm}
+              onSearchTermChange={setSearchTerm}
+              mimeCategoryFilter={mimeCategoryFilter}
+              onMimeCategoryFilterChange={setMimeCategoryFilter}
+              mimeCategoryOptions={mimeCategoryOptions}
+              sortBy={sortBy}
+              onSortByChange={setSortBy}
+              sortDirection={sortDirection}
+              onSortDirectionToggle={() =>
+                setSortDirection((prev) =>
+                  prev === 'asc' ? 'desc' : 'asc'
+                )
+              }
+              viewMode={viewMode}
+              onViewModeChange={setViewMode}
+              breadcrumbItems={breadcrumbItems}
+              currentPath={currentPath}
+              onPathChange={(path) => {
+                setCurrentPath(path)
+                setSelectedFolderPath(null)
+              }}
+              onFolderDrop={onFolderDrop}
+              dragAssetDataType={DRAG_ASSETS_DATA_TYPE}
+              dragFolderDataType={DRAG_FOLDER_DATA_TYPE}
+              totalAssetCount={assets.length}
+              librarySummary={librarySummary}
+              visibleSummary={visibleSummary}
+              selectedSummary={selectedSummary}
+              pendingMediaCount={pendingMediaCount}
+              onStartCreatingFolder={startCreatingFolder}
+              showQualitySettings={showQualitySettings}
+              onToggleQualitySettings={() =>
+                setShowQualitySettings((prev) => !prev)
+              }
+              quality={quality}
+              onQualityChange={setQuality}
+            />
             {assetsQuery.error && (
               <div className='flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm'>
                 <span>Failed to load media assets. Retry to recover.</span>
@@ -1737,47 +1556,10 @@ export function MediaManager({
               </div>
             )}
 
-            <div className='rounded-md border bg-muted/20 p-3'>
-              <div className='mb-2 flex items-center justify-between'>
-                <div className='text-sm font-medium'>Recent Activity</div>
-                <Button
-                  type='button'
-                  variant='ghost'
-                  size='sm'
-                  disabled={activityLog.length === 0}
-                  onClick={() => setActivityLog([])}
-                >
-                  Clear
-                </Button>
-              </div>
-              {activityLog.length === 0 ? (
-                <div className='text-xs text-muted-foreground'>
-                  No operations recorded for this session.
-                </div>
-              ) : (
-                <div className='space-y-2'>
-                  {activityLog.map((activity) => (
-                    <div
-                      key={activity.id}
-                      className='flex items-center justify-between rounded border bg-background p-2'
-                    >
-                      <div>
-                        <div className='text-sm font-medium'>{activity.title}</div>
-                        <div className='text-xs text-muted-foreground'>{activity.detail}</div>
-                      </div>
-                      <div className='flex items-center gap-2'>
-                        <Badge variant={getActivityBadgeVariant(activity.status)}>
-                          {activity.status}
-                        </Badge>
-                        <span className='text-xs text-muted-foreground'>
-                          {toRelativeTime(activity.createdAt)}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <ActivityLogPanel
+              activityLog={activityLog}
+              onClear={() => setActivityLog([])}
+            />
           </CardContent>
         </Card>
 
@@ -1791,229 +1573,52 @@ export function MediaManager({
         )}
 
         {hoverPreview && hoverPreviewLayout && (
-          <div
-            ref={hoverPreviewPopupRef}
-            className='pointer-events-none fixed z-40 rounded-xl border border-border/80 bg-background/95 p-2 shadow-2xl backdrop-blur-sm'
-            style={{
-              top: `${hoverPreviewLayout.top}px`,
-              left: `${hoverPreviewLayout.left}px`,
-              width: `${hoverPreviewLayout.width}px`,
-            }}
-          >
-            <div className='overflow-hidden rounded-lg border bg-muted'>
-              {hoverPreview.previewPath ? (
-                <img
-                  src={hoverPreview.previewPath}
-                  alt={hoverPreview.asset.filename}
-                  className='w-full object-cover'
-                  style={{ height: `${hoverPreviewLayout.imageHeight}px` }}
-                  loading='lazy'
-                />
-              ) : (
-                <div
-                  className='flex items-center justify-center text-muted-foreground'
-                  style={{ height: `${hoverPreviewLayout.imageHeight}px` }}
-                >
-                  <ImageIcon className='h-10 w-10' />
-                </div>
-              )}
-            </div>
-            <div className='mt-2 space-y-1 text-xs'>
-              <p className='truncate font-medium text-foreground'>{hoverPreview.basename}</p>
-              <p className='truncate text-muted-foreground'>Type: {hoverPreview.asset.mimeType}</p>
-              <p className='truncate text-muted-foreground'>
-                Size: {formatBytes(hoverPreview.asset.size)} • Dimensions:{' '}
-                {formatAssetDimensions(hoverPreview.asset)}
-              </p>
-              <p className='truncate text-muted-foreground'>
-                Folder: {hoverPreview.folder || '/'} • Variants:{' '}
-                {hoverPreview.asset.variants.length}
-              </p>
-              <p className='truncate text-muted-foreground'>
-                Updated: {formatUpdatedDate(hoverPreview.asset)} • Uploaded:{' '}
-                {formatUploadedDate(hoverPreview.asset.createdAt)}
-              </p>
-            </div>
-          </div>
+          <HoverPreview
+            hoverPreview={hoverPreview}
+            hoverPreviewLayout={hoverPreviewLayout}
+            popupRef={hoverPreviewPopupRef}
+            formatAssetDimensions={formatAssetDimensions}
+            formatUpdatedDate={formatUpdatedDate}
+            formatUploadedDate={formatUploadedDate}
+          />
         )}
 
-        {contextMenu.open &&
-          (() => {
-            const entry = contextMenu.entry
-            return (
-              <div
-                className='fixed z-50 min-w-48 rounded-md border bg-popover p-1 text-sm shadow-md'
-                style={{ left: contextMenu.x, top: contextMenu.y }}
-                role='menu'
-                aria-label='Media actions'
-              >
-                {entry.type === 'folder' ? (
-                  <>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left hover:bg-muted'
-                      onClick={() => setCurrentPath(entry.path)}
-                    >
-                      Open Folder
-                    </button>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left hover:bg-muted'
-                      onClick={async () => {
-                        if (selectedAssetIds.length === 0) return
-                        await moveAssetsToFolder(selectedAssetIds, entry.path)
-                        closeContextMenu()
-                      }}
-                    >
-                      Move Selected Here
-                    </button>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left hover:bg-muted'
-                      onClick={() => {
-                        startRenamingFolder(entry.path)
-                        closeContextMenu()
-                      }}
-                    >
-                      Rename Folder
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left hover:bg-muted'
-                      onClick={() => {
-                        openPreviewAt(entry.asset.id)
-                        closeContextMenu()
-                      }}
-                    >
-                      Open Preview
-                    </button>
-                    <div className='px-2 py-1 text-xs text-muted-foreground'>
-                      {getAssetSizeLabel(entry.asset)}
-                    </div>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left hover:bg-muted'
-                      onClick={() => {
-                        setCurrentPath(splitAssetFilename(entry.asset.filename).folder)
-                        closeContextMenu()
-                      }}
-                    >
-                      Open Containing Folder
-                    </button>
-                    <button
-                      type='button'
-                      role='menuitem'
-                      className='w-full rounded px-2 py-1 text-left text-destructive hover:bg-muted'
-                      onClick={async () => {
-                        setPendingDeleteIds([entry.asset.id])
-                        closeContextMenu()
-                      }}
-                    >
-                      Delete
-                    </button>
-                  </>
-                )}
-              </div>
-            )
-          })()}
+        {contextMenu.open && (
+          <MediaContextMenu
+            contextMenu={contextMenu}
+            selectedAssetIds={selectedAssetIds}
+            getAssetSizeLabel={getAssetSizeLabel}
+            onOpenFolder={setCurrentPath}
+            onMoveSelectedToFolder={(path) =>
+              void moveAssetsToFolder(selectedAssetIds, path)
+            }
+            onRenameFolder={startRenamingFolder}
+            onOpenPreview={openPreviewAt}
+            onOpenContainingFolder={setCurrentPath}
+            onDeleteAsset={(id) => setPendingDeleteIds([id])}
+            onClose={closeContextMenu}
+          />
+        )}
 
         {previewAsset && (
-          <div
-            className='fixed inset-0 z-50 bg-black/80 backdrop-blur-sm'
-            role='dialog'
-            aria-modal='true'
-            aria-label='Media preview'
-            tabIndex={-1}
-            ref={previewDialogRef}
-            onKeyDown={trapPreviewFocus}
-          >
-            <button
-              type='button'
-              className='absolute right-4 top-4 z-20 rounded-full bg-white/10 p-2 text-white hover:bg-white/20'
-              onClick={() => setPreviewState(null)}
-              aria-label='Close preview'
-            >
-              <X className='h-5 w-5' />
-            </button>
-            <div className='absolute left-4 top-4 z-10 flex items-center gap-2 rounded-full bg-black/40 p-1 backdrop-blur-sm'>
-              <button
-                type='button'
-                className='rounded-full p-2 text-white hover:bg-white/20'
-                onClick={() => changePreviewZoom(-PREVIEW_ZOOM_STEP)}
-                disabled={previewZoom <= PREVIEW_MIN_ZOOM}
-                aria-label='Zoom out'
-              >
-                <Minus className='h-4 w-4' />
-              </button>
-              <button
-                type='button'
-                className='min-w-14 rounded-full px-3 py-1 text-xs font-medium text-white hover:bg-white/20'
-                onClick={resetPreviewZoom}
-                aria-label='Reset zoom'
-              >
-                {Math.round(previewZoom * 100)}%
-              </button>
-              <button
-                type='button'
-                className='rounded-full p-2 text-white hover:bg-white/20'
-                onClick={() => changePreviewZoom(PREVIEW_ZOOM_STEP)}
-                disabled={previewZoom >= PREVIEW_MAX_ZOOM}
-                aria-label='Zoom in'
-              >
-                <Plus className='h-4 w-4' />
-              </button>
-            </div>
-            <div className='h-full w-full'>
-              <img
-                src={getPreviewPath(previewAsset, ['large', 'medium', 'thumbnail'])}
-                alt={previewAsset.filename}
-                className='h-full w-full object-contain transition-transform duration-200 ease-out'
-                style={{
-                  transform: `scale(${previewZoom})`,
-                }}
-              />
-            </div>
-            <div className='pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-6 pb-6 pt-16 text-white'>
-              <div className='truncate text-sm font-medium opacity-50'>{previewAsset.filename}</div>
-              <div className='mt-1 flex items-center gap-2 text-xs text-white/80'>
-                <LinkIcon className='h-3.5 w-3.5' />
-                {getAssetSizeLabel(previewAsset)}
-              </div>
-              <div className='pointer-events-auto mt-3 flex items-center gap-2 text-xs text-white/70'>
-                <ChevronLeft className='h-4 w-4' />
-                <span>Prev</span>
-                <ChevronRight className='ml-1 h-4 w-4' />
-                <span>Next</span>
-                <span className='ml-2'>Use + / - to zoom</span>
-              </div>
-            </div>
-            <button
-              type='button'
-              className='absolute left-4 top-1/2 -translate-y-1/2 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40'
-              onClick={() => goPreview(-1)}
-              disabled={previewIndex <= 0}
-              aria-label='Previous image'
-            >
-              <ChevronLeft className='h-6 w-6' />
-            </button>
-            <button
-              type='button'
-              className='absolute right-4 top-1/2 -translate-y-1/2 rounded-full bg-white/10 p-2 text-white hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40'
-              onClick={() => goPreview(1)}
-              disabled={previewIndex < 0 || previewIndex >= visibleAssets.length - 1}
-              aria-label='Next image'
-            >
-              <ChevronRight className='h-6 w-6' />
-            </button>
-          </div>
+          <MediaPreviewModal
+            previewAsset={previewAsset}
+            previewZoom={previewZoom}
+            previewIndex={previewIndex}
+            visibleAssetsCount={visibleAssets.length}
+            previewDialogRef={previewDialogRef}
+            getPreviewPath={getPreviewPath}
+            getAssetSizeLabel={getAssetSizeLabel}
+            onClose={() => setPreviewState(null)}
+            onPrev={() => goPreview(-1)}
+            onNext={() => goPreview(1)}
+            onZoomIn={() => changePreviewZoom(PREVIEW_ZOOM_STEP)}
+            onZoomOut={() => changePreviewZoom(-PREVIEW_ZOOM_STEP)}
+            onZoomReset={resetPreviewZoom}
+            onTrapFocus={trapPreviewFocus}
+            minZoom={PREVIEW_MIN_ZOOM}
+            maxZoom={PREVIEW_MAX_ZOOM}
+          />
         )}
       </Main>
       <ConfirmDialog

@@ -1,4 +1,3 @@
-import { useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
 import { Building2, Check, ChevronsUpDown, Clock3, Globe, MoveRight, X } from 'lucide-react'
 import type { CSSProperties } from 'react'
@@ -40,7 +39,6 @@ export function TenantSwitcher() {
   const { isMobile } = useSidebar()
   const location = useLocation()
   const navigate = useNavigate()
-  const queryClient = useQueryClient()
   const { data: tenants = [] } = useTenants()
   const [history, setHistory] = useState<TenantHistoryItem[]>([])
 
@@ -67,13 +65,11 @@ export function TenantSwitcher() {
         : buildTenantRedirectUrl(currentPath, slug)
 
     setCurrentTenantSlug(slug)
-    queryClient.invalidateQueries()
     window.location.assign(targetPath)
   }
 
   const handleGlobalMode = () => {
     setCurrentTenantSlug(null)
-    queryClient.invalidateQueries()
     window.location.assign('/admin/tenants')
   }
 
@@ -85,14 +81,12 @@ export function TenantSwitcher() {
     const currentSlug = getCurrentTenantSlug()
     if (activeSlugFromUrl && activeSlugFromUrl !== currentSlug) {
       setCurrentTenantSlug(activeSlugFromUrl)
-      queryClient.invalidateQueries()
       return
     }
     if (!activeSlugFromUrl && currentSlug) {
       setCurrentTenantSlug(null)
-      queryClient.invalidateQueries()
     }
-  }, [activeSlugFromUrl, queryClient])
+  }, [activeSlugFromUrl])
 
   useEffect(() => {
     const previousPath = currentPathRef.current

@@ -6,6 +6,7 @@ const mockDb = {} as D1Database
 const mockEntriesService = {
   findAllWithLocaleAndPopulate: vi.fn(),
   findByIdWithLocaleAndPopulate: vi.fn(),
+  findByIds: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   deleteById: vi.fn(),
@@ -120,5 +121,65 @@ describe('entriesController', () => {
       new Request('http://localhost/api/admin/entries/e1', { method: 'DELETE' })
     )
     expect(del404.status).toBe(404)
+  })
+
+  describe('GET /batch', () => {
+    it('returns 400 when no tenant context', async () => {
+      const response = await app.handle(
+        new Request('http://localhost/api/admin/entries/batch?ids=e1,e2')
+      )
+      expect(response.status).toBe(400)
+      const body = (await response.json()) as { success: boolean; error: { code: string } }
+      expect(body.success).toBe(false)
+      expect(body.error.code).toBe('TENANT_REQUIRED')
+    })
+
+    it('returns entries when tenant context is present', async () => {
+      const tenantApp = new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
+            resources: { mode: 'shared' as const },
+          },
+        }))
+        .use(entriesController)
+
+      mockedEntriesService.findByIds.mockResolvedValueOnce({
+        success: true,
+        data: [{ id: 'e1' }, { id: 'e2' }],
+      })
+
+      const response = await tenantApp.handle(
+        new Request('http://localhost/api/admin/entries/batch?ids=e1,e2')
+      )
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as { success: boolean; data: unknown[] }
+      expect(body.success).toBe(true)
+      expect(body.data).toHaveLength(2)
+    })
+
+    it('returns 400 when service returns validation error', async () => {
+      const tenantApp = new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
+            resources: { mode: 'shared' as const },
+          },
+        }))
+        .use(entriesController)
+
+      mockedEntriesService.findByIds.mockResolvedValueOnce({
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: 'Maximum 50 IDs per batch request' },
+      })
+
+      const ids = Array.from({ length: 51 }, (_, i) => `e${i}`).join(',')
+      const response = await tenantApp.handle(
+        new Request(`http://localhost/api/admin/entries/batch?ids=${ids}`)
+      )
+      expect(response.status).toBe(400)
+      const body = (await response.json()) as { success: boolean; error: { code: string } }
+      expect(body.error.code).toBe('VALIDATION_ERROR')
+    })
   })
 })

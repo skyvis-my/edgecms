@@ -210,7 +210,7 @@ describe('relationsResolver', () => {
 
       const result = await relationsResolver.batchFetchEntries(db, ['e1', 'e2'])
       expect(result).toHaveLength(2)
-      expect(mockEntriesRepo.findByIds).toHaveBeenCalledWith(db, ['e1', 'e2'])
+      expect(mockEntriesRepo.findByIds).toHaveBeenCalledWith(db, ['e1', 'e2'], undefined)
     })
 
     it('filters out undefined results', async () => {

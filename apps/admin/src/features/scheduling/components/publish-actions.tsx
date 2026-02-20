@@ -13,10 +13,13 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
 import { Button } from '@/components/ui/button'
-import type { CommandEnvelope } from '@/features/commands/command-builder'
 import {
+  buildCancelScheduleCommand,
   buildPublishNowCommand,
+  buildSchedulePublishCommand,
+  buildScheduleUnpublishCommand,
   buildUnpublishNowCommand,
+  type CommandEnvelope,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import type { EntryStatus } from '@/features/entries/api/entries-api'
@@ -28,73 +31,11 @@ function formatDateForDialog(value: Date): string {
   return `${toRelativeTime(value)} (${browserDateTime})`
 }
 
-/**
- * Build schedule publish command (similar to buildPublishNowCommand)
- */
-function buildSchedulePublishCommand(
-  entryId: string,
-  collectionSlug: string,
-  publishAt: Date
-): CommandEnvelope {
-  return {
-    type: 'schedulePublish',
-    payload: {
-      entryId,
-      collectionSlug,
-      publishAt: publishAt.toISOString(),
-    },
-    actor: {
-      userId: 'current-user',
-      source: 'admin',
-    },
-    timestamp: new Date().toISOString(),
-  }
-}
 
-/**
- * Build schedule unpublish command
- */
-function buildScheduleUnpublishCommand(
-  entryId: string,
-  collectionSlug: string,
-  unpublishAt: Date
-): CommandEnvelope {
-  return {
-    type: 'scheduleUnpublish',
-    payload: {
-      entryId,
-      collectionSlug,
-      unpublishAt: unpublishAt.toISOString(),
-    },
-    actor: {
-      userId: 'current-user',
-      source: 'admin',
-    },
-    timestamp: new Date().toISOString(),
-  }
-}
-
-/**
- * Build cancel schedule command
- */
-function buildCancelScheduleCommand(entryId: string, collectionSlug: string): CommandEnvelope {
-  return {
-    type: 'cancelSchedule',
-    payload: {
-      entryId,
-      collectionSlug,
-    },
-    actor: {
-      userId: 'current-user',
-      source: 'admin',
-    },
-    timestamp: new Date().toISOString(),
-  }
-}
 
 type PublishActionsProps = {
   entryId: string
-  collectionSlug: string
+  collectionSlug?: string
   currentStatus: EntryStatus
   publishAt?: Date | null
   unpublishAt?: Date | null
@@ -108,7 +49,6 @@ type PublishActionsProps = {
  */
 export function PublishActions({
   entryId,
-  collectionSlug,
   currentStatus,
   publishAt,
   unpublishAt,
@@ -249,7 +189,7 @@ export function PublishActions({
           if (publishAt) {
             handleAction(
               'Schedule',
-              buildSchedulePublishCommand(entryId, collectionSlug, publishAt)
+              buildSchedulePublishCommand(entryId, publishAt.toISOString())
             )
           }
         },
@@ -258,7 +198,7 @@ export function PublishActions({
         title: 'Cancel Schedule',
         description: 'Are you sure you want to cancel the scheduled publication?',
         action: () =>
-          handleAction('Cancel schedule', buildCancelScheduleCommand(entryId, collectionSlug)),
+          handleAction('Cancel schedule', buildCancelScheduleCommand(entryId)),
       },
       unpublish: {
         title: 'Unpublish Entry',
@@ -274,7 +214,7 @@ export function PublishActions({
           if (unpublishAt) {
             handleAction(
               'Schedule unpublish',
-              buildScheduleUnpublishCommand(entryId, collectionSlug, unpublishAt)
+              buildScheduleUnpublishCommand(entryId, unpublishAt.toISOString())
             )
           }
         },

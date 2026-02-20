@@ -1,8 +1,10 @@
+import { useMemo } from 'react'
 import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { useCollection } from '@/features/collections/api/collections-api'
-import { useEntry } from '../api/entries-api'
+import { useCollections } from '@/features/collections/api/collections-api'
+import { useEntriesByIds } from '../api/entries-api'
+import type { Entry } from '../api/entries-api'
 import type { Relation } from '../api/relations-api'
 
 type RelatedEntriesDisplayProps = {
@@ -11,11 +13,10 @@ type RelatedEntriesDisplayProps = {
   onReorder?: (entryIds: string[]) => void
 }
 
-/**
- * Component for a single related entry chip
- */
 function RelatedEntryChip({
   relation,
+  entry,
+  collectionName,
   onUnlink,
   onMoveUp,
   onMoveDown,
@@ -24,6 +25,8 @@ function RelatedEntryChip({
   showReorder,
 }: {
   relation: Relation
+  entry?: Entry
+  collectionName?: string
   onUnlink: () => void
   onMoveUp?: () => void
   onMoveDown?: () => void
@@ -31,16 +34,15 @@ function RelatedEntryChip({
   canMoveDown: boolean
   showReorder: boolean
 }) {
-  const { data: entry } = useEntry(relation.targetEntryId)
-  const { data: collection } = useCollection(relation.targetCollectionId)
-
-  // Get display text for the entry
   const displayText = entry
     ? (() => {
-        // Try to find a text field to display
-        const textField = Object.values(entry.data).find((val) => typeof val === 'string')
+        const textField = Object.values(entry.data).find(
+          (val) => typeof val === 'string'
+        )
         if (textField && typeof textField === 'string') {
-          return textField.length > 40 ? `${textField.slice(0, 40)}...` : textField
+          return textField.length > 40
+            ? `${textField.slice(0, 40)}...`
+            : textField
         }
         return entry.slug
       })()
@@ -50,9 +52,9 @@ function RelatedEntryChip({
     <div className='flex items-center gap-2 bg-muted/50 rounded-md px-3 py-2'>
       <div className='flex-1 min-w-0 flex items-center gap-2'>
         <span className='truncate text-sm'>{displayText}</span>
-        {collection && (
+        {collectionName && (
           <Badge variant='secondary' className='shrink-0 text-xs'>
-            {collection.name}
+            {collectionName}
           </Badge>
         )}
       </div>
@@ -99,28 +101,60 @@ function RelatedEntryChip({
   )
 }
 
-/**
- * Display component for currently linked entries
- */
 export function RelatedEntriesDisplay({
   relations,
   onUnlink,
   onReorder,
 }: RelatedEntriesDisplayProps) {
-  // Sort relations by sortOrder
-  const sortedRelations = [...relations].sort((a, b) => a.sortOrder - b.sortOrder)
+  const sortedRelations = [...relations].sort(
+    (a, b) => a.sortOrder - b.sortOrder
+  )
+
+  const entryIds = useMemo(
+    () => [...new Set(relations.map((r) => r.targetEntryId))],
+    [relations]
+  )
+
+  const { data: entries } = useEntriesByIds(entryIds)
+  const { data: allCollections } = useCollections()
+
+  const entriesMap = useMemo(() => {
+    const map = new Map<string, Entry>()
+    if (entries) {
+      for (const entry of entries) {
+        map.set(entry.id, entry)
+      }
+    }
+    return map
+  }, [entries])
+
+  const collectionsMap = useMemo(() => {
+    const map = new Map<string, string>()
+    if (allCollections) {
+      for (const col of allCollections) {
+        map.set(col.id, col.name)
+      }
+    }
+    return map
+  }, [allCollections])
 
   const handleMoveUp = (index: number) => {
     if (index === 0 || !onReorder) return
     const newOrder = [...sortedRelations]
-    ;[newOrder[index - 1], newOrder[index]] = [newOrder[index], newOrder[index - 1]]
+    ;[newOrder[index - 1], newOrder[index]] = [
+      newOrder[index],
+      newOrder[index - 1],
+    ]
     onReorder(newOrder.map((r) => r.targetEntryId))
   }
 
   const handleMoveDown = (index: number) => {
     if (index === sortedRelations.length - 1 || !onReorder) return
     const newOrder = [...sortedRelations]
-    ;[newOrder[index], newOrder[index + 1]] = [newOrder[index + 1], newOrder[index]]
+    ;[newOrder[index], newOrder[index + 1]] = [
+      newOrder[index + 1],
+      newOrder[index],
+    ]
     onReorder(newOrder.map((r) => r.targetEntryId))
   }
 
@@ -140,6 +174,10 @@ export function RelatedEntriesDisplay({
         <RelatedEntryChip
           key={relation.id}
           relation={relation}
+          entry={entriesMap.get(relation.targetEntryId)}
+          collectionName={collectionsMap.get(
+            relation.targetCollectionId
+          )}
           onUnlink={() => onUnlink(relation.targetEntryId)}
           onMoveUp={() => handleMoveUp(index)}
           onMoveDown={() => handleMoveDown(index)}

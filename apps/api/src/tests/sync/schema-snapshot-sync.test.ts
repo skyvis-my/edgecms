@@ -1,10 +1,22 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const findChangesAfterCursor = vi.fn()
-vi.mock('../../sync/sync.repository', () => ({
+const findChangesAfterCursor = mock()
+const findLatestSnapshot = mock()
+const findExistingChangeLogEntry = mock()
+const insertChangeLogEntry = mock()
+
+mock.module('../../collections/schema-snapshots.repository', () => ({
+  schemaSnapshotsRepository: {
+    findLatestSnapshot,
+  },
+}))
+
+mock.module('../../sync/sync.repository', () => ({
   syncRepository: {
     findChangesAfterCursor,
+    findExistingChangeLogEntry,
+    insertChangeLogEntry,
   },
 }))
 
@@ -12,7 +24,13 @@ const { pullSyncChanges } = await import(`../../sync/sync.service?bypass=${Date.
 
 describe('schema snapshot sync', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    findChangesAfterCursor.mockReset()
+    findLatestSnapshot.mockReset()
+    findExistingChangeLogEntry.mockReset()
+    insertChangeLogEntry.mockReset()
+    findLatestSnapshot.mockResolvedValue(undefined)
+    findExistingChangeLogEntry.mockResolvedValue(undefined)
+    insertChangeLogEntry.mockResolvedValue(undefined)
   })
 
   it('includes schema snapshots in sync pull', async () => {
@@ -24,7 +42,9 @@ describe('schema snapshot sync', () => {
       createdAt: new Date().toISOString(),
     }
 
-    const db = createSyncDbMock([[snapshot], []])
+    findLatestSnapshot.mockResolvedValueOnce(snapshot)
+    findExistingChangeLogEntry.mockResolvedValueOnce(undefined)
+
     findChangesAfterCursor.mockResolvedValueOnce([
       {
         sequence: 1,
@@ -38,8 +58,10 @@ describe('schema snapshot sync', () => {
       },
     ])
 
+    const db = {} as unknown as Database
+
     const res = await pullSyncChanges({
-      db: db as unknown as Database,
+      db,
       cursor: 0,
       limit: 10,
     })
@@ -47,30 +69,6 @@ describe('schema snapshot sync', () => {
     expect(
       res.changes.some((change: { entityType?: string }) => change.entityType === 'schema_snapshot')
     ).toBe(true)
-    expect(db.insert).toHaveBeenCalledTimes(1)
+    expect(insertChangeLogEntry).toHaveBeenCalledTimes(1)
   })
 })
-
-function createSyncDbMock(selectResults: unknown[][]) {
-  let selectIndex = 0
-  const makeSelectChain = () => {
-    const result = selectResults[selectIndex] ?? []
-    selectIndex++
-    const chain = {
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockResolvedValue(result),
-    }
-    return Object.assign(Promise.resolve(result), chain)
-  }
-
-  const insertChain = {
-    values: vi.fn().mockResolvedValue(undefined),
-  }
-
-  return {
-    select: vi.fn().mockImplementation(() => makeSelectChain()),
-    insert: vi.fn().mockReturnValue(insertChain),
-  }
-}

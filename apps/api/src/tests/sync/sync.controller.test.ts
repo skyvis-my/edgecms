@@ -1,14 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 
-const mockSelect = vi.fn()
-const mockDb = {
-  select: mockSelect,
-}
+const mockDb = {}
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
 const mockFindEntryById = vi.fn()
 const mockFindChangesAfterCursor = vi.fn()
+const mockFindLatestSnapshot = vi.fn()
+const mockFindExistingChangeLogEntry = vi.fn()
+const mockInsertChangeLogEntry = vi.fn()
 const mockFindTenantBySlug = vi.fn()
 const syncListeners = new Map<string, Set<(event: { type: 'change'; timestamp: string }) => void>>()
 let mockAuthUser: { id: string; role?: string; email?: string } = { id: 'u1' }
@@ -43,9 +43,16 @@ vi.mock('@/entries/entries.repository', () => ({
     findById: mockFindEntryById,
   },
 }))
+mock.module('@/collections/schema-snapshots.repository', () => ({
+  schemaSnapshotsRepository: {
+    findLatestSnapshot: mockFindLatestSnapshot,
+  },
+}))
 vi.mock('@/sync/sync.repository', () => ({
   syncRepository: {
     findChangesAfterCursor: mockFindChangesAfterCursor,
+    findExistingChangeLogEntry: mockFindExistingChangeLogEntry,
+    insertChangeLogEntry: mockInsertChangeLogEntry,
   },
 }))
 vi.mock('@/tenants/tenants.repository', () => ({
@@ -84,15 +91,6 @@ vi.mock('@/tenants/tenant-context', () => ({
 const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
 const { publishSyncEvent } = await import('../../sync/sync-events')
 
-function createSelectChain(rows: unknown[]) {
-  const limit = vi.fn().mockResolvedValue(rows)
-  const orderBy = vi.fn(() => ({ limit }))
-  const where = vi.fn(() => ({ orderBy, limit }))
-  const from = vi.fn(() => ({ where }))
-
-  return { from, where, orderBy, limit }
-}
-
 describe('syncController', () => {
   const app = new Elysia().use(syncController)
 
@@ -114,15 +112,15 @@ describe('syncController', () => {
       unpublishAt: null,
     })
     mockFindChangesAfterCursor.mockResolvedValue([])
+    mockFindLatestSnapshot.mockResolvedValue(undefined)
+    mockFindExistingChangeLogEntry.mockResolvedValue(undefined)
+    mockInsertChangeLogEntry.mockResolvedValue(undefined)
     mockFindTenantBySlug.mockResolvedValue({
       id: 'tenant-1',
       slug: 'tenant-a',
       name: 'Tenant A',
       status: 'active',
     })
-
-    const { from } = createSelectChain([])
-    mockSelect.mockReturnValue({ from })
   })
 
   it('GET /pull returns change batch and hasMore', async () => {
@@ -149,8 +147,6 @@ describe('syncController', () => {
       },
     ]
 
-    const schemaQuery = createSelectChain([])
-    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
     mockFindChangesAfterCursor.mockResolvedValueOnce(changes)
 
     const response = await app.handle(
@@ -206,8 +202,6 @@ describe('syncController', () => {
       },
     ]
 
-    const schemaQuery = createSelectChain([])
-    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
     mockFindChangesAfterCursor.mockResolvedValueOnce(changes)
 
     const response = await app.handle(
@@ -235,8 +229,6 @@ describe('syncController', () => {
 
   it('GET /pull allows admin users to scope global sync by tenant slug', async () => {
     mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
-    const schemaQuery = createSelectChain([])
-    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
     mockFindChangesAfterCursor.mockResolvedValueOnce([])
 
     const response = await app.handle(
@@ -255,8 +247,6 @@ describe('syncController', () => {
 
   it('GET /pull allows admin users to sync across all tenants using wildcard selector', async () => {
     mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
-    const schemaQuery = createSelectChain([])
-    mockSelect.mockReturnValueOnce({ from: schemaQuery.from })
     mockFindChangesAfterCursor.mockResolvedValueOnce([])
 
     const response = await app.handle(

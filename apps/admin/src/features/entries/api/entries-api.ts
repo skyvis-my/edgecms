@@ -104,6 +104,25 @@ export function useEntries(params: EntriesListParams = {}) {
 }
 
 /**
+ * Hook to fetch multiple entries by ID in a single batch request.
+ * Eliminates N+1 queries when rendering lists of related entries.
+ */
+export function useEntriesByIds(ids: string[]) {
+  const sortedIds = [...ids].sort()
+  return useQuery({
+    queryKey: [...entriesKeys.all, 'batch', sortedIds.join(',')],
+    queryFn: async () => {
+      if (sortedIds.length === 0) return []
+      return edenGet<Entry[]>(
+        `/admin/entries/batch?ids=${sortedIds.join(',')}`
+      )
+    },
+    enabled: sortedIds.length > 0,
+    staleTime: 30_000,
+  })
+}
+
+/**
  * Hook to fetch a single entry by ID
  */
 export function useEntry(id: string) {
