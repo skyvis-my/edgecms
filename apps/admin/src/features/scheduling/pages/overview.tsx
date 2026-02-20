@@ -171,7 +171,6 @@ export function PublishingOverview() {
                   {scheduledEntries.map((entry) => {
                     // Extract scheduled date from entry data
                     const scheduledDate = (entry.data.publishAt as string) || entry.updatedAt
-                    const collection = collections.find((c) => c.id === entry.collectionId)
                     const titleField = entry.data.title || entry.data.name || entry.slug
 
                     return (

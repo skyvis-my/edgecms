@@ -548,7 +548,8 @@ describe('collectionsService', () => {
       })
 
       expect(result.success).toBe(true)
-      expect(mockDbInsertValues).toHaveBeenCalledWith(
+      expect(mockCreateSnapshot).toHaveBeenCalledWith(
+        db,
         expect.objectContaining({
           tenantId: 'global',
           schemaVersion: 1,
@@ -569,12 +570,13 @@ describe('collectionsService', () => {
       mockRepo.findById.mockResolvedValue(existing)
       mockRepo.update.mockResolvedValue(makeRow({ id: 'c1', tenantId: 'tenant-1', name: 'Updated' }))
       mockRepo.findAll.mockResolvedValue([makeRow({ id: 'c1', tenantId: 'tenant-1', name: 'Updated' })])
-      mockDbSelectLimit.mockResolvedValue([{ schemaVersion: 4 }])
+      mockFindLatestSnapshot.mockResolvedValue({ schemaVersion: 4 })
 
       const result = await collectionsService.update(db, 'c1', { name: 'Updated' }, 'tenant-1')
 
       expect(result.success).toBe(true)
-      expect(mockDbInsertValues).toHaveBeenCalledWith(
+      expect(mockCreateSnapshot).toHaveBeenCalledWith(
+        db,
         expect.objectContaining({
           tenantId: 'tenant-1',
           schemaVersion: 5,
@@ -586,7 +588,7 @@ describe('collectionsService', () => {
       mockRepo.findSlugsByPrefix.mockResolvedValue([])
       mockRepo.create.mockResolvedValue(makeRow({ id: 'mock-uuid' }))
       mockRepo.findAll.mockResolvedValue([makeRow({ id: 'mock-uuid' })])
-      mockDbInsertValues.mockRejectedValue(new Error('snapshot insert failed'))
+      mockCreateSnapshot.mockRejectedValue(new Error('snapshot insert failed'))
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
       const result = await collectionsService.create(db, {
