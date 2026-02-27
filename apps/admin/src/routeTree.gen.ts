@@ -21,6 +21,7 @@ import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as authOtpRouteImport } from './routes/(auth)/otp'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
 import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
+import { Route as AuthenticatedAdminRouteRouteImport } from './routes/_authenticated/admin/route'
 import { Route as AuthenticatedWebhooksIndexRouteImport } from './routes/_authenticated/webhooks/index'
 import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
 import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
@@ -119,6 +120,11 @@ const AuthenticatedSettingsRouteRoute =
     path: '/settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedAdminRouteRoute = AuthenticatedAdminRouteRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedWebhooksIndexRoute =
   AuthenticatedWebhooksIndexRouteImport.update({
     id: '/webhooks/',
@@ -191,15 +197,15 @@ const AuthenticatedErrorsErrorRoute =
   } as any)
 const AuthenticatedAdminUsersIndexRoute =
   AuthenticatedAdminUsersIndexRouteImport.update({
-    id: '/admin/users/',
-    path: '/admin/users/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/users/',
+    path: '/users/',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
 const AuthenticatedAdminTenantsIndexRoute =
   AuthenticatedAdminTenantsIndexRouteImport.update({
-    id: '/admin/tenants/',
-    path: '/admin/tenants/',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/tenants/',
+    path: '/tenants/',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
 const AuthenticatedTenantsTenantSlugSplatRoute =
   AuthenticatedTenantsTenantSlugSplatRouteImport.update({
@@ -209,15 +215,15 @@ const AuthenticatedTenantsTenantSlugSplatRoute =
   } as any)
 const AuthenticatedAdminTenantsNewRoute =
   AuthenticatedAdminTenantsNewRouteImport.update({
-    id: '/admin/tenants/new',
-    path: '/admin/tenants/new',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/tenants/new',
+    path: '/tenants/new',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
 const AuthenticatedAdminTenantsTenantSlugRoute =
   AuthenticatedAdminTenantsTenantSlugRouteImport.update({
-    id: '/admin/tenants/$tenantSlug',
-    path: '/admin/tenants/$tenantSlug',
-    getParentRoute: () => AuthenticatedRouteRoute,
+    id: '/tenants/$tenantSlug',
+    path: '/tenants/$tenantSlug',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
 const AuthenticatedTenantsTenantSlugSettingsRouteRoute =
   AuthenticatedTenantsTenantSlugSettingsRouteRouteImport.update({
@@ -348,6 +354,7 @@ const AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRo
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
+  '/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/settings': typeof AuthenticatedSettingsRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/otp': typeof authOtpRoute
@@ -397,6 +404,7 @@ export interface FileRoutesByFullPath {
   '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/': typeof AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesEntryIdIndexRoute
 }
 export interface FileRoutesByTo {
+  '/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/forgot-password': typeof authForgotPasswordRoute
   '/otp': typeof authOtpRoute
   '/sign-in': typeof authSignInRoute
@@ -447,6 +455,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
+  '/_authenticated/admin': typeof AuthenticatedAdminRouteRouteWithChildren
   '/_authenticated/settings': typeof AuthenticatedSettingsRouteRouteWithChildren
   '/(auth)/forgot-password': typeof authForgotPasswordRoute
   '/(auth)/otp': typeof authOtpRoute
@@ -500,6 +509,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/admin'
     | '/settings'
     | '/forgot-password'
     | '/otp'
@@ -549,6 +559,7 @@ export interface FileRouteTypes {
     | '/tenants/$tenantSlug/collections/$collectionId/entries/$entryId/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/admin'
     | '/forgot-password'
     | '/otp'
     | '/sign-in'
@@ -598,6 +609,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_authenticated'
+    | '/_authenticated/admin'
     | '/_authenticated/settings'
     | '/(auth)/forgot-password'
     | '/(auth)/otp'
@@ -747,6 +759,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/admin': {
+      id: '/_authenticated/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AuthenticatedAdminRouteRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/webhooks/': {
       id: '/_authenticated/webhooks/'
       path: '/webhooks'
@@ -833,17 +852,17 @@ declare module '@tanstack/react-router' {
     }
     '/_authenticated/admin/users/': {
       id: '/_authenticated/admin/users/'
-      path: '/admin/users'
+      path: '/users'
       fullPath: '/admin/users/'
       preLoaderRoute: typeof AuthenticatedAdminUsersIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedAdminRouteRoute
     }
     '/_authenticated/admin/tenants/': {
       id: '/_authenticated/admin/tenants/'
-      path: '/admin/tenants'
+      path: '/tenants'
       fullPath: '/admin/tenants/'
       preLoaderRoute: typeof AuthenticatedAdminTenantsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedAdminRouteRoute
     }
     '/_authenticated/tenants/$tenantSlug/$': {
       id: '/_authenticated/tenants/$tenantSlug/$'
@@ -854,17 +873,17 @@ declare module '@tanstack/react-router' {
     }
     '/_authenticated/admin/tenants/new': {
       id: '/_authenticated/admin/tenants/new'
-      path: '/admin/tenants/new'
+      path: '/tenants/new'
       fullPath: '/admin/tenants/new'
       preLoaderRoute: typeof AuthenticatedAdminTenantsNewRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedAdminRouteRoute
     }
     '/_authenticated/admin/tenants/$tenantSlug': {
       id: '/_authenticated/admin/tenants/$tenantSlug'
-      path: '/admin/tenants/$tenantSlug'
+      path: '/tenants/$tenantSlug'
       fullPath: '/admin/tenants/$tenantSlug'
       preLoaderRoute: typeof AuthenticatedAdminTenantsTenantSlugRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
+      parentRoute: typeof AuthenticatedAdminRouteRoute
     }
     '/_authenticated/tenants/$tenantSlug/settings': {
       id: '/_authenticated/tenants/$tenantSlug/settings'
@@ -1009,6 +1028,27 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AuthenticatedAdminRouteRouteChildren {
+  AuthenticatedAdminTenantsTenantSlugRoute: typeof AuthenticatedAdminTenantsTenantSlugRoute
+  AuthenticatedAdminTenantsNewRoute: typeof AuthenticatedAdminTenantsNewRoute
+  AuthenticatedAdminTenantsIndexRoute: typeof AuthenticatedAdminTenantsIndexRoute
+  AuthenticatedAdminUsersIndexRoute: typeof AuthenticatedAdminUsersIndexRoute
+}
+
+const AuthenticatedAdminRouteRouteChildren: AuthenticatedAdminRouteRouteChildren =
+  {
+    AuthenticatedAdminTenantsTenantSlugRoute:
+      AuthenticatedAdminTenantsTenantSlugRoute,
+    AuthenticatedAdminTenantsNewRoute: AuthenticatedAdminTenantsNewRoute,
+    AuthenticatedAdminTenantsIndexRoute: AuthenticatedAdminTenantsIndexRoute,
+    AuthenticatedAdminUsersIndexRoute: AuthenticatedAdminUsersIndexRoute,
+  }
+
+const AuthenticatedAdminRouteRouteWithChildren =
+  AuthenticatedAdminRouteRoute._addFileChildren(
+    AuthenticatedAdminRouteRouteChildren,
+  )
+
 interface AuthenticatedSettingsRouteRouteChildren {
   AuthenticatedSettingsAccountRoute: typeof AuthenticatedSettingsAccountRoute
   AuthenticatedSettingsAppearanceRoute: typeof AuthenticatedSettingsAppearanceRoute
@@ -1120,6 +1160,7 @@ const AuthenticatedTenantsTenantSlugRouteWithChildren =
   )
 
 interface AuthenticatedRouteRouteChildren {
+  AuthenticatedAdminRouteRoute: typeof AuthenticatedAdminRouteRouteWithChildren
   AuthenticatedSettingsRouteRoute: typeof AuthenticatedSettingsRouteRouteWithChildren
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedErrorsErrorRoute: typeof AuthenticatedErrorsErrorRoute
@@ -1129,13 +1170,10 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedSyncIndexRoute: typeof AuthenticatedSyncIndexRoute
   AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
   AuthenticatedWebhooksIndexRoute: typeof AuthenticatedWebhooksIndexRoute
-  AuthenticatedAdminTenantsTenantSlugRoute: typeof AuthenticatedAdminTenantsTenantSlugRoute
-  AuthenticatedAdminTenantsNewRoute: typeof AuthenticatedAdminTenantsNewRoute
-  AuthenticatedAdminTenantsIndexRoute: typeof AuthenticatedAdminTenantsIndexRoute
-  AuthenticatedAdminUsersIndexRoute: typeof AuthenticatedAdminUsersIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
+  AuthenticatedAdminRouteRoute: AuthenticatedAdminRouteRouteWithChildren,
   AuthenticatedSettingsRouteRoute: AuthenticatedSettingsRouteRouteWithChildren,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedErrorsErrorRoute: AuthenticatedErrorsErrorRoute,
@@ -1146,11 +1184,6 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSyncIndexRoute: AuthenticatedSyncIndexRoute,
   AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
   AuthenticatedWebhooksIndexRoute: AuthenticatedWebhooksIndexRoute,
-  AuthenticatedAdminTenantsTenantSlugRoute:
-    AuthenticatedAdminTenantsTenantSlugRoute,
-  AuthenticatedAdminTenantsNewRoute: AuthenticatedAdminTenantsNewRoute,
-  AuthenticatedAdminTenantsIndexRoute: AuthenticatedAdminTenantsIndexRoute,
-  AuthenticatedAdminUsersIndexRoute: AuthenticatedAdminUsersIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =

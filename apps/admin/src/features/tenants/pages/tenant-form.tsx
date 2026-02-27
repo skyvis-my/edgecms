@@ -51,10 +51,13 @@ import { cn } from '@/lib/utils'
 import {
   TENANT_USER_ROLES,
   type TenantDetail,
+  type TenantUserRole,
   useAddTenantUser,
   useCreateTenant,
+  useDeleteTenant,
   useRemoveTenantUser,
   useUpdateTenant,
+  useUpdateTenantUserRole,
 } from '../api'
 
 const tenantFormSchema = z.object({
@@ -89,11 +92,14 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
   const navigate = useNavigate()
   const createMutation = useCreateTenant()
   const updateMutation = useUpdateTenant()
+  const deleteMutation = useDeleteTenant()
   const addUserMutation = useAddTenantUser()
   const removeUserMutation = useRemoveTenantUser()
+  const updateRoleMutation = useUpdateTenantUserRole()
 
   const [showAddUser, setShowAddUser] = useState(false)
   const [userToRemove, setUserToRemove] = useState<string | null>(null)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [localeMenuOpen, setLocaleMenuOpen] = useState(false)
 
   const form = useForm<TenantFormValues>({
@@ -213,6 +219,37 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
     } catch (error) {
       logger.error('Remove user error:', error)
       toast.error('Failed to remove user')
+    }
+  }
+
+  const handleDeleteTenant = async () => {
+    if (!tenant) return
+
+    try {
+      await deleteMutation.mutateAsync(tenant.slug)
+      toast.success('Tenant deleted successfully')
+      navigate({ to: '/admin/tenants' })
+    } catch (error) {
+      logger.error('Delete tenant error:', error)
+      toast.error('Failed to delete tenant')
+    } finally {
+      setShowDeleteConfirm(false)
+    }
+  }
+
+  const handleUpdateUserRole = async (userId: string, newRole: TenantUserRole) => {
+    if (!tenant) return
+
+    try {
+      await updateRoleMutation.mutateAsync({
+        slug: tenant.slug,
+        userId,
+        role: newRole,
+      })
+      toast.success('User role updated')
+    } catch (error) {
+      logger.error('Update user role error:', error)
+      toast.error('Failed to update user role')
     }
   }
 
@@ -469,19 +506,35 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                         </TableCell>
                       </TableRow>
                     ) : (
-                      tenant.users.map((user) => (
-                        <TableRow key={user.id}>
-                          <TableCell className='font-medium'>{user.name}</TableCell>
-                          <TableCell>{user.email}</TableCell>
+                      tenant.users.map((tenantUser) => (
+                        <TableRow key={tenantUser.id}>
+                          <TableCell className='font-medium'>{tenantUser.name}</TableCell>
+                          <TableCell>{tenantUser.email}</TableCell>
                           <TableCell>
-                            <code className='rounded bg-muted px-2 py-1 text-xs'>{user.role}</code>
+                            <Select
+                              value={tenantUser.role}
+                              onValueChange={(value) =>
+                                handleUpdateUserRole(tenantUser.id, value as TenantUserRole)
+                              }
+                            >
+                              <SelectTrigger className='h-8 w-28'>
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {TENANT_USER_ROLES.map((r) => (
+                                  <SelectItem key={r} value={r}>
+                                    {r.charAt(0).toUpperCase() + r.slice(1)}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
                           </TableCell>
                           <TableCell className='text-right'>
                             <Button
                               type='button'
                               variant='ghost'
                               size='sm'
-                              onClick={() => setUserToRemove(user.id)}
+                              onClick={() => setUserToRemove(tenantUser.id)}
                             >
                               <Trash2 className='size-4 text-red-600' />
                             </Button>
@@ -492,6 +545,27 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
                   </TableBody>
                 </Table>
               </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {mode === 'edit' && tenant && (
+          <Card className='border-red-200'>
+            <CardHeader>
+              <CardTitle className='text-red-600'>Danger Zone</CardTitle>
+              <CardDescription>
+                Permanently delete this tenant and all its associated data.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Button
+                type='button'
+                variant='destructive'
+                onClick={() => setShowDeleteConfirm(true)}
+                disabled={deleteMutation.isPending}
+              >
+                {deleteMutation.isPending ? 'Deleting...' : 'Delete Tenant'}
+              </Button>
             </CardContent>
           </Card>
         )}
@@ -528,6 +602,28 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
               className='bg-red-600 hover:bg-red-700'
             >
               Remove
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Delete Tenant Confirmation Dialog */}
+      <AlertDialog open={showDeleteConfirm} onOpenChange={setShowDeleteConfirm}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Tenant</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to permanently delete &quot;{tenant?.name}&quot;? This action
+              cannot be undone. All tenant data, users, and resources will be removed.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleDeleteTenant}
+              className='bg-red-600 hover:bg-red-700'
+            >
+              Delete Permanently
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

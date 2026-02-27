@@ -5,7 +5,12 @@ import {
   provisionTenant as provisionTenantResources,
   type TenantResources,
 } from './provisioning.service'
-import { type TenantRow, tenantsRepository } from './tenants.repository'
+import {
+  type TenantRow,
+  type TenantUserDetail,
+  type TenantWithUserCount,
+  tenantsRepository,
+} from './tenants.repository'
 
 /** Input for creating a tenant. */
 export interface CreateTenantInput {
@@ -95,9 +100,9 @@ function validateHttpUrl(value: string, field: 'targetUrl' | 'corsOrigin'): stri
  * and error handling.
  */
 export const tenantsService = {
-  /** List all tenants. */
-  async findAll(db: Database): Promise<ServiceResult<TenantRow[]>> {
-    const data = await tenantsRepository.findAll(db)
+  /** List all tenants with user counts. */
+  async findAll(db: Database): Promise<ServiceResult<TenantWithUserCount[]>> {
+    const data = await tenantsRepository.findAllWithUserCount(db)
     return { success: true, data }
   },
 
@@ -114,6 +119,35 @@ export const tenantsService = {
       success: false,
       error: { code: 'NOT_FOUND', message: `Tenant '${idOrSlug}' not found` },
     }
+  },
+
+  /** Get a tenant by ID or slug with its users' details. */
+  async findByIdOrSlugWithUsers(
+    db: Database,
+    idOrSlug: string
+  ): Promise<ServiceResult<TenantRow & { users: TenantUserDetail[] }>> {
+    const tenantResult = await this.findByIdOrSlug(db, idOrSlug)
+    if (!tenantResult.success) return tenantResult
+
+    const users = await tenantsRepository.findTenantUsersWithDetails(db, tenantResult.data.id)
+    return { success: true, data: { ...tenantResult.data, users } }
+  },
+
+  /** Get tenant users with profile details. */
+  async findTenantUsersWithDetails(
+    db: Database,
+    tenantId: string
+  ): Promise<ServiceResult<TenantUserDetail[]>> {
+    const tenant = await tenantsRepository.findById(db, tenantId)
+    if (!tenant) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Tenant '${tenantId}' not found` },
+      }
+    }
+
+    const data = await tenantsRepository.findTenantUsersWithDetails(db, tenantId)
+    return { success: true, data }
   },
 
   /** Create a new tenant with validation. */
