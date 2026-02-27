@@ -4,6 +4,7 @@ import { ErrorBanner } from '@/components/error-banner'
 import { AuthPageHeader } from '@/components/layout/auth-page-header'
 import { Main } from '@/components/layout/main'
 import { Button } from '@/components/ui/button'
+import { FormSkeleton } from '@/components/form-skeleton'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useWebhook } from '@/features/webhooks/api'
 import { DeliveryLog } from '@/features/webhooks/delivery-log'
@@ -28,7 +29,7 @@ function WebhookEdit() {
           </Button>
           <div>
             <h2 className='text-2xl font-bold tracking-tight'>
-              {webhook ? 'Edit Webhook' : 'Loading...'}
+              {webhook ? 'Edit Webhook' : <Skeleton className='h-7 w-40' />}
             </h2>
             <p className='text-muted-foreground'>
               Update webhook configuration and view delivery logs
@@ -36,12 +37,7 @@ function WebhookEdit() {
           </div>
         </div>
 
-        {isLoading && (
-          <div className='space-y-4'>
-            <Skeleton className='h-48 w-full' />
-            <Skeleton className='h-64 w-full' />
-          </div>
-        )}
+        {isLoading && <FormSkeleton fields={5} />}
 
         {error && (
           <ErrorBanner message='Failed to load webhook. Please try again.' />

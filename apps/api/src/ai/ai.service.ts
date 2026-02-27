@@ -2,6 +2,7 @@ import { generateText, tool } from 'ai'
 import { type CommandContext, executeCommand } from '@/commands/engine'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 import type { PluginHookContext } from '@/plugins/plugin-hooks'
 import { getLoadedPluginAiTools } from '@/plugins/plugin-loader'
@@ -119,10 +120,7 @@ async function runBeforeAiHookSafely(context: PluginHookContext): Promise<void> 
   try {
     await pluginRegistry.execute('beforeAiCommand', context)
   } catch (err) {
-    console.error(
-      "Plugin hook 'beforeAiCommand' failed (non-blocking):",
-      err instanceof Error ? err.message : err
-    )
+    logger.error('plugin_hook_failed', { hook: 'beforeAiCommand', error: err instanceof Error ? err.message : String(err) })
   }
 }
 

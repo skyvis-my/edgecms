@@ -51,4 +51,10 @@ export const envSchema = {
   EDGE_PLUGINS_JSON: 'string',
   EDGE_PLUGIN_HOOK_TIMEOUT_MS: 'string',
   WEBHOOK_ALLOWED_HOSTS: 'string',
+  SUPER_ADMIN_EMAILS: 'string',
+  SUPER_ADMIN_DEV_MODE: 'string',
+  CORS_ALLOWED_ORIGINS: 'string',
+  BASE_URL: 'string',
+  CF_API_TOKEN: 'string',
+  CLOUDFLARE_ACCOUNT_ID: 'string',
 } as const

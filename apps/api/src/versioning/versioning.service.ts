@@ -1,5 +1,6 @@
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
+import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
 import { versioningRepository } from './versioning.repository'
@@ -255,10 +256,7 @@ export const versioningService = {
         timestamp: now,
       })
     } catch (err) {
-      console.error(
-        'Rollback changelog write failed (non-blocking):',
-        err instanceof Error ? err.message : err
-      )
+      logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
     }
 
     return {

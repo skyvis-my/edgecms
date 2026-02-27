@@ -20,6 +20,8 @@
  * - Relations: relation.linked, relation.unlinked
  * - Collections: collection.created, collection.updated, collection.deleted
  */
+import { logger } from '@/observability/logger'
+
 export type EventType =
   | 'entry.created'
   | 'entry.updated'
@@ -82,7 +84,7 @@ class EventBus {
         try {
           await cb(event)
         } catch (err) {
-          console.error('Event listener error:', err instanceof Error ? err.message : err)
+          logger.error('event_listener_error', { error: err instanceof Error ? err.message : String(err) })
         }
       })
     ).then(() => undefined)

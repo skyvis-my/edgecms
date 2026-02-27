@@ -1,4 +1,5 @@
 import type { Database } from '@/database/db'
+import { logger } from '@/observability/logger'
 import { tenantsRepository } from './tenants.repository'
 
 /**
@@ -266,13 +267,13 @@ export async function provisionTenant(
     }
   } catch (error) {
     // Attempt cleanup of already-created resources
-    console.error('Provisioning failed, attempting cleanup:', error)
+    logger.error('provisioning_failed_attempting_cleanup', { error: error instanceof Error ? error.message : String(error) })
 
     if (d1DatabaseId) {
       try {
         await deprovisionD1(accountId, d1DatabaseId, apiToken)
       } catch (cleanupError) {
-        console.error('Failed to cleanup D1 database:', cleanupError)
+        logger.error('provisioning_cleanup_d1_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
       }
     }
 
@@ -280,7 +281,7 @@ export async function provisionTenant(
       try {
         await deprovisionKV(accountId, kvNamespaceId, apiToken)
       } catch (cleanupError) {
-        console.error('Failed to cleanup KV namespace:', cleanupError)
+        logger.error('provisioning_cleanup_kv_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
       }
     }
 
@@ -288,7 +289,7 @@ export async function provisionTenant(
       try {
         await deprovisionR2(accountId, r2BucketName, apiToken)
       } catch (cleanupError) {
-        console.error('Failed to cleanup R2 bucket:', cleanupError)
+        logger.error('provisioning_cleanup_r2_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
       }
     }
 

@@ -54,6 +54,12 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     data?: Record<string, unknown>
   }
 
+  // Capture before-state for webhook events
+  const beforeResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
+  const before = beforeResult.success
+    ? (beforeResult.data as unknown as Record<string, unknown>)
+    : null
+
   const result = await entriesService.update(
     ctx.db,
     entryId,
@@ -70,6 +76,7 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -199,6 +206,9 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
   const existingEntry = listResult.data.entries[0]
 
   if (existingEntry) {
+    // Capture before-state for webhook events
+    const before = existingEntry as unknown as Record<string, unknown>
+
     // Update existing singleton entry
     const result = await entriesService.update(
       ctx.db,
@@ -215,6 +225,7 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
     return {
       success: true,
       data: result.data as unknown as Record<string, unknown>,
+      before,
       auditEntries: [
         {
           entityType: 'entry',

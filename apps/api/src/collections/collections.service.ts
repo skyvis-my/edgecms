@@ -1,5 +1,6 @@
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
+import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
@@ -34,10 +35,7 @@ async function writeCollectionChangeLog(
       timestamp: new Date().toISOString(),
     })
   } catch (err) {
-    console.error(
-      'Collection changelog write failed (non-blocking):',
-      err instanceof Error ? err.message : err
-    )
+    logger.error('collection_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
   }
 }
 
@@ -74,10 +72,7 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
       payload: toSchemaSnapshotPayload(collections),
     })
   } catch (err) {
-    console.error(
-      'Schema snapshot write failed (non-blocking):',
-      err instanceof Error ? err.message : err
-    )
+    logger.error('schema_snapshot_write_failed', { error: err instanceof Error ? err.message : String(err) })
   }
 }
 

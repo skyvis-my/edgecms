@@ -85,6 +85,24 @@ id = "STAGING_KV_NAMESPACE_ID"
 binding = "MEDIA"
 bucket_name = "edgecms-media-staging"
 
+[[env.staging.vectorize]]
+binding = "ASSET_VECTORS"
+index_name = "edgecms-assets-vectors-staging"
+
+[[env.staging.durable_objects.bindings]]
+name = "PUBLISH_SCHEDULER"
+class_name = "PublishScheduler"
+
+[[env.staging.queues.producers]]
+queue = "edgecms-webhook-queue-staging"
+binding = "WEBHOOK_QUEUE"
+
+[[env.staging.queues.consumers]]
+queue = "edgecms-webhook-queue-staging"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5
+
 [env.production]
 name = "edgecms-api-production"
 
@@ -100,3 +118,21 @@ id = "PRODUCTION_KV_NAMESPACE_ID"
 [[env.production.r2_buckets]]
 binding = "MEDIA"
 bucket_name = "edgecms-media-production"
+
+[[env.production.vectorize]]
+binding = "ASSET_VECTORS"
+index_name = "edgecms-assets-vectors-production"
+
+[[env.production.durable_objects.bindings]]
+name = "PUBLISH_SCHEDULER"
+class_name = "PublishScheduler"
+
+[[env.production.queues.producers]]
+queue = "edgecms-webhook-queue-production"
+binding = "WEBHOOK_QUEUE"
+
+[[env.production.queues.consumers]]
+queue = "edgecms-webhook-queue-production"
+max_batch_size = 10
+max_batch_timeout = 5
+max_retries = 5

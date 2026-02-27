@@ -1,6 +1,7 @@
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesService } from '@/entries/entries.service'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from '@/scheduling/scheduler.service'
 import type { CommandHandler } from '../engine'
@@ -32,6 +33,9 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
+  // Capture before-state for webhook events
+  const before = entryResult.data as unknown as Record<string, unknown>
+
   // Update entry: set status to 'scheduled' and publishAt timestamp
   const result = await entriesService.update(
     ctx.db,
@@ -56,15 +60,13 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
       })
     }
   } catch (err) {
-    console.error(
-      'Failed to notify scheduler (non-blocking):',
-      err instanceof Error ? err.message : err
-    )
+    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
   }
 
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -108,6 +110,9 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
     }
   }
 
+  // Capture before-state for webhook events
+  const before = entryResult.data as unknown as Record<string, unknown>
+
   // Update entry: set unpublishAt timestamp (status stays 'published')
   const result = await entriesService.update(
     ctx.db,
@@ -132,15 +137,13 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
       })
     }
   } catch (err) {
-    console.error(
-      'Failed to notify scheduler (non-blocking):',
-      err instanceof Error ? err.message : err
-    )
+    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
   }
 
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -166,6 +169,9 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   }
 
   const currentStatus = entryResult.data.status
+
+  // Capture before-state for webhook events
+  const before = entryResult.data as unknown as Record<string, unknown>
 
   // Determine new status and what to clear
   const updates: Record<string, unknown> = { publishAt: null, unpublishAt: null }
@@ -200,15 +206,13 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
       await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish')
     }
   } catch (err) {
-    console.error(
-      'Failed to cancel schedule (non-blocking):',
-      err instanceof Error ? err.message : err
-    )
+    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
   }
 
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',

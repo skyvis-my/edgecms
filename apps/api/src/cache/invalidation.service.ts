@@ -1,5 +1,6 @@
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
+import { logger } from '@/observability/logger'
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
 
@@ -160,10 +161,10 @@ export async function invalidateByTags(
       const logTuple = tenantSlug
         ? `${tenantSlug}:${collectionSlug}:${locale}`
         : `${collectionSlug}:${locale}`
-      console.error(
-        `Failed to increment version for ${logTuple}`,
-        err instanceof Error ? err.message : err
-      )
+      logger.error('cache_version_increment_failed', {
+        tuple: logTuple,
+        error: err instanceof Error ? err.message : String(err),
+      })
       // Continue with remaining invalidations even if one fails
     }
   }

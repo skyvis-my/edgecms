@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { executeCommand } from '@/commands/engine'
 import type { Env } from '@/env'
 import { kvService } from '@/cache/kv.service'
+import { logger } from '@/observability/logger'
 
 /**
  * A single pending transition in the queue.
@@ -184,10 +185,11 @@ export class PublishScheduler {
         await this.executeTransition(transition)
       } catch (err) {
         // Log error but continue processing other transitions
-        console.error(
-          `Failed to execute ${transition.transitionType} for entry ${transition.entryId}:`,
-          err instanceof Error ? err.message : err
-        )
+        logger.error('scheduler_transition_failed', {
+          transitionType: transition.transitionType,
+          entryId: transition.entryId,
+          error: err instanceof Error ? err.message : String(err),
+        })
       }
     }
 

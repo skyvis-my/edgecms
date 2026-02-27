@@ -1,3 +1,5 @@
+import { logger } from '@/observability/logger'
+
 export type SyncEvent = {
   type: 'change'
   timestamp: string
@@ -50,7 +52,7 @@ export function publishSyncEvent(event: SyncEvent, channel: string = DEFAULT_SYN
     try {
       listener(event)
     } catch (err) {
-      console.error('Sync event listener failed:', err instanceof Error ? err.message : err)
+      logger.error('sync_event_listener_failed', { error: err instanceof Error ? err.message : String(err) })
     }
   }
 }

@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { eq } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import {
   canDeliver,
   resolveEventTenantScope,
@@ -135,7 +136,7 @@ export async function handleQueue(
       const webhook = rows[0]
       const eventScope = resolveEventTenantScope(message.eventPayload)
       if (eventScope === null) {
-        console.warn('webhook_delivery_malformed_scope_dropped', {
+        logger.warn('webhook_delivery_malformed_scope_dropped', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
           eventType: message.eventPayload.event,
@@ -146,7 +147,7 @@ export async function handleQueue(
       }
 
       if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
-        console.warn('webhook_delivery_scope_mismatch_dropped', {
+        logger.warn('webhook_delivery_scope_mismatch_dropped', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
           eventType: message.eventPayload.event,
@@ -162,7 +163,7 @@ export async function handleQueue(
         allowedHosts: parseAllowedWebhookHosts(env.WEBHOOK_ALLOWED_HOSTS),
       })
       if (!destinationValidation.valid) {
-        console.warn('webhook_delivery_invalid_destination_dropped', {
+        logger.warn('webhook_delivery_invalid_destination_dropped', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
           error: destinationValidation.error,
@@ -250,20 +251,19 @@ export async function handleQueue(
           // Acknowledge to prevent infinite retry
           msg.ack()
 
-          console.error(
-            `Webhook delivery failed after ${currentAttempt} attempts:`,
-            `webhookId=${message.webhookId}`,
-            `eventId=${message.eventPayload.id}`,
-            `status=${result.status}`
-          )
+          logger.error('webhook_delivery_exhausted', {
+            webhookId: message.webhookId,
+            eventId: message.eventPayload.id,
+            attempts: currentAttempt,
+            status: result.status,
+          })
         }
       }
     } catch (error) {
       // Unexpected error during processing
-      console.error(
-        'Error processing webhook queue message:',
-        error instanceof Error ? error.message : error
-      )
+      logger.error('webhook_queue_processing_failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
 
       // Retry the message to prevent data loss
       msg.retry()

@@ -1,9 +1,11 @@
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { usePlugins } from './api'
+import { Switch } from '@/components/ui/switch'
+import { usePlugins, useTogglePlugin } from './api'
 
 export function PluginsPanel() {
   const { data: plugins = [], isLoading } = usePlugins()
+  const togglePlugin = useTogglePlugin()
 
   return (
     <div className='space-y-4'>
@@ -27,21 +29,34 @@ export function PluginsPanel() {
               <CardHeader className='pb-2'>
                 <CardTitle className='flex items-center justify-between text-base'>
                   <span className='font-mono text-sm'>{plugin.name}</span>
-                  <Badge
-                    variant={
-                      plugin.status === 'loaded'
-                        ? 'default'
+                  <div className='flex items-center gap-2'>
+                    <Switch
+                      checked={plugin.enabled}
+                      onCheckedChange={(checked) =>
+                        togglePlugin.mutate({
+                          pluginName: plugin.name,
+                          enabled: checked,
+                        })
+                      }
+                      disabled={plugin.status === 'blocked' || togglePlugin.isPending}
+                      aria-label={`Toggle ${plugin.name}`}
+                    />
+                    <Badge
+                      variant={
+                        plugin.status === 'loaded'
+                          ? 'default'
+                          : plugin.status === 'disabled'
+                            ? 'secondary'
+                            : 'destructive'
+                      }
+                    >
+                      {plugin.status === 'loaded'
+                        ? 'Loaded'
                         : plugin.status === 'disabled'
-                          ? 'secondary'
-                          : 'destructive'
-                    }
-                  >
-                    {plugin.status === 'loaded'
-                      ? 'Loaded'
-                      : plugin.status === 'disabled'
-                        ? 'Disabled'
-                        : 'Blocked'}
-                  </Badge>
+                          ? 'Disabled'
+                          : 'Blocked'}
+                    </Badge>
+                  </div>
                 </CardTitle>
               </CardHeader>
               <CardContent className='pt-0'>
