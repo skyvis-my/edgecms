@@ -1,4 +1,5 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
@@ -64,6 +65,7 @@ export type AuditEntry = {
 export type CommandHandlerResult = {
   success: boolean
   data?: Record<string, unknown>
+  before?: Record<string, unknown> | null
   error?: { code: string; message: string }
   auditEntries?: AuditEntry[]
 }
@@ -132,10 +134,7 @@ async function runPluginHookSafely(
   try {
     await pluginRegistry.execute(hook, context)
   } catch (err) {
-    console.error(
-      `Plugin hook '${hook}' failed (non-blocking):`,
-      err instanceof Error ? err.message : err
-    )
+    logger.error('plugin_hook_failed', { hook, error: err instanceof Error ? err.message : String(err) })
   }
 }
 
@@ -338,10 +337,7 @@ async function executeSingleCommand(
           )
         } catch (err) {
           // Change log recording failures should not block command success
-          console.error(
-            'Change log recording failed (non-blocking):',
-            err instanceof Error ? err.message : err
-          )
+          logger.error('changelog_recording_failed', { error: err instanceof Error ? err.message : String(err) })
         }
       }
 
@@ -356,17 +352,12 @@ async function executeSingleCommand(
           if (cacheTags.length > 0) {
             const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
             if (invalidatedKeys.length > 0) {
-              console.log(
-                `Cache invalidation: ${invalidatedKeys.length} snapshot(s) invalidated for tags: ${cacheTags.join(', ')}`
-              )
+              logger.info('cache_invalidation_completed', { invalidatedKeys: invalidatedKeys.length, tags: cacheTags.join(', ') })
             }
           }
         } catch (err) {
           // Cache invalidation failures should not block command success
-          console.error(
-            'Cache invalidation failed (non-blocking):',
-            err instanceof Error ? err.message : err
-          )
+          logger.error('cache_invalidation_failed', { error: err instanceof Error ? err.message : String(err) })
         }
       }
 
@@ -388,17 +379,14 @@ async function executeSingleCommand(
             syncChannel: normalizedSyncChannel,
           }
           await eventBus.emit(eventType, {
-            before: null, // TODO: capture before-state for updates
+            before: handlerResult.before ?? null,
             after: handlerResult.data,
             metadata: eventMetadata,
           })
         }
       } catch (err) {
         // Event emission failures should not block command success
-        console.error(
-          'Webhook event emission failed (non-blocking):',
-          err instanceof Error ? err.message : err
-        )
+        logger.error('webhook_event_emission_failed', { error: err instanceof Error ? err.message : String(err) })
       }
 
       incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })

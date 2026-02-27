@@ -1,3 +1,4 @@
+import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 
 const DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS = 30
@@ -150,7 +151,7 @@ export const kvService = {
       writeMemorySnapshot(key, parsed, DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS)
       return parsed
     } catch {
-      console.error(`Failed to parse snapshot JSON for key: ${key}`)
+      logger.error('snapshot_json_parse_failed', { key })
       return null
     }
   },

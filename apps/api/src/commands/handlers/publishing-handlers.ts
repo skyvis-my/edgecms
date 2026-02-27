@@ -25,6 +25,9 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
+  // Capture before-state for webhook events
+  const before = entryResult.data as unknown as Record<string, unknown>
+
   const result = await entriesService.update(
     ctx.db,
     entryId,
@@ -41,6 +44,7 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -75,6 +79,9 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
+  // Capture before-state for webhook events
+  const before = entryResult.data as unknown as Record<string, unknown>
+
   const result = await entriesService.update(
     ctx.db,
     entryId,
@@ -91,6 +98,7 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,
+    before,
     auditEntries: [
       {
         entityType: 'entry',

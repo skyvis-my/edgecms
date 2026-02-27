@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { eventBus } from '@/webhooks/event-bus'
@@ -56,10 +57,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
           initWebhookProducer(eventBus, workerEnv.DB, workerEnv.WEBHOOK_QUEUE)
           webhookProducerInitialized = true
         } catch (err) {
-          console.error(
-            'Webhook producer init failed — webhook delivery will be unavailable:',
-            err instanceof Error ? err.message : err
-          )
+          logger.error('webhook_producer_init_failed', { error: err instanceof Error ? err.message : String(err) })
         }
       }
 

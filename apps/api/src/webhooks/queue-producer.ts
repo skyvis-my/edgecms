@@ -8,6 +8,7 @@
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { webhooks } from '@/database/schema/webhooks.schema'
+import { logger } from '@/observability/logger'
 import type { EventType, WebhookEvent } from './event-bus'
 
 /**
@@ -166,7 +167,7 @@ export function initWebhookProducer(
         const matchingWebhooks = subscriptions.get(event.event) ?? []
         const eventScope = resolveEventTenantScope(event)
         if (eventScope === null) {
-          console.warn('webhook_enqueue_malformed_scope_dropped', {
+          logger.warn('webhook_enqueue_malformed_scope_dropped', {
             eventId: event.id,
             eventType: event.event,
           })
@@ -194,10 +195,10 @@ export function initWebhookProducer(
       } catch (error) {
         // Log error but don't throw — we don't want webhook delivery failures
         // to break the main event flow
-        console.error(
-          `Failed to enqueue webhooks for event ${event.event}:`,
-          error instanceof Error ? error.message : error
-        )
+        logger.error('webhook_enqueue_failed', {
+          eventType: event.event,
+          error: error instanceof Error ? error.message : String(error),
+        })
       }
     })
   }

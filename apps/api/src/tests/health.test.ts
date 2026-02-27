@@ -308,7 +308,7 @@ describe('buildHealthStatus', () => {
 
       const health = buildHealthStatus()
       for (const value of Object.values(health.subsystems)) {
-        expect(['ok', 'missing']).toContain(value)
+        expect(value === 'ok' || value === 'missing').toBe(true)
       }
     })
 

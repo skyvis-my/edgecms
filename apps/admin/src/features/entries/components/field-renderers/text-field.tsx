@@ -1,5 +1,6 @@
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { RichTextEditor } from './rich-text-editor'
 import type { FieldTypeProps } from './types'
 
 export function TextField({
@@ -52,12 +53,11 @@ export function RichTextField({
   disabled,
 }: FieldTypeProps) {
   return (
-    <Textarea
+    <RichTextEditor
       id={fieldId}
       value={(currentValue as string) || ''}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={`Enter ${name} (rich text editor coming soon)`}
-      rows={6}
+      onChange={(html) => onChange(html)}
+      placeholder={`Enter ${name}`}
       disabled={disabled}
       aria-invalid={!!error}
       aria-describedby={error ? errorId : undefined}

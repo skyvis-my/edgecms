@@ -99,7 +99,7 @@ function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
 }
 
 async function request<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
   options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart' }
@@ -190,6 +190,7 @@ export const edenPost = <T>(path: string, body?: unknown) => request<T>('POST', 
 export const edenPostMultipart = <T>(path: string, body: FormData) =>
   request<T>('POST', path, body, { bodyType: 'multipart' })
 export const edenPut = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)
+export const edenPatch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body)
 export const edenDelete = <T = void>(path: string) => request<T>('DELETE', path)
 
 export const edenPostForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>

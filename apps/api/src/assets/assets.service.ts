@@ -1,5 +1,6 @@
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import { encodeBlurhash } from './blurhash'
 import { imageCodec } from './image-codec'
@@ -221,7 +222,7 @@ export const assetsService = {
       try {
         await indexAssetVector(workerEnv, createdAsset, tenantScope)
       } catch (error) {
-        console.warn('Failed to index asset vector', {
+        logger.warn('asset_vector_index_failed', {
           assetId,
           tenantId: tenantScope,
           error: error instanceof Error ? error.message : String(error),
@@ -264,7 +265,7 @@ export const assetsService = {
       try {
         await indexAssetVector(workerEnv, updatedAsset, tenantScope)
       } catch (error) {
-        console.warn('Failed to reindex asset vector after rename', {
+        logger.warn('asset_vector_reindex_failed', {
           id,
           tenantId: tenantScope,
           error: error instanceof Error ? error.message : String(error),
@@ -303,7 +304,7 @@ export const assetsService = {
       try {
         await removeAssetVectors(workerEnv, deletedIds, tenantScope)
       } catch (error) {
-        console.warn('Failed to delete asset vectors', {
+        logger.warn('asset_vector_delete_failed', {
           tenantId: tenantScope,
           count: deletedIds.length,
           error: error instanceof Error ? error.message : String(error),
@@ -334,7 +335,7 @@ export const assetsService = {
             { query, topK: Math.max(limit * 2, 20) },
             tenantScope
           ).catch((error) => {
-            console.warn('Vector search failed, falling back to lexical search', {
+            logger.warn('vector_search_fallback_to_lexical', {
               tenantId: tenantScope,
               error: error instanceof Error ? error.message : String(error),
             })

@@ -62,6 +62,16 @@ class PluginRegistry {
     }
   }
 
+  async isPluginEnabled(kv: KVNamespace, pluginName: string): Promise<boolean> {
+    const raw = await kv.get(`plugin:${pluginName}:enabled`)
+    if (raw === null) return true // enabled by default
+    return JSON.parse(raw) === true
+  }
+
+  async setPluginEnabled(kv: KVNamespace, pluginName: string, enabled: boolean): Promise<void> {
+    await kv.put(`plugin:${pluginName}:enabled`, JSON.stringify(enabled))
+  }
+
   clear() {
     this.hooks.clear()
     this.hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS

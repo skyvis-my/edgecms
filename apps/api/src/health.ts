@@ -6,6 +6,7 @@ export type SubsystemStatus = 'ok' | 'missing'
 export interface HealthStatus {
   status: 'ok' | 'degraded'
   timestamp: string
+  version: string
   subsystems: {
     database: SubsystemStatus
     cache: SubsystemStatus
@@ -36,6 +37,7 @@ export function buildHealthStatus(): HealthStatus {
   return {
     status: hasMissingSubsystem ? 'degraded' : 'ok',
     timestamp: new Date().toISOString(),
+    version: '1.0.0',
     subsystems,
   }
 }

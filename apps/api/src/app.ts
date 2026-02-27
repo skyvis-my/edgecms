@@ -26,6 +26,7 @@ import {
   incrementMetric,
   setMetricSink,
 } from '@/observability/metrics'
+import { logger } from '@/observability/logger'
 import { getOrCreateRequestId, setRequestIdHeader } from '@/observability/tracing'
 import {
   createLoadedPluginRoutesController,
@@ -48,7 +49,19 @@ import { usersController } from '@/users/users.controller'
 import { versioningController } from '@/versioning/versioning.controller'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 
-const CORS_ALLOWED_ORIGINS = new Set(['http://localhost:5173'])
+function parseCorsAllowedOrigins(raw: string | undefined): Set<string> {
+  const defaults = new Set(['http://localhost:5173'])
+  if (!raw) return defaults
+  const parsed = raw
+    .split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean)
+  return parsed.length > 0 ? new Set(parsed) : defaults
+}
+
+const CORS_ALLOWED_ORIGINS = parseCorsAllowedOrigins(
+  (env as Partial<Env>).CORS_ALLOWED_ORIGINS
+)
 const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 const CORS_MAX_AGE_SECONDS = '86400'
@@ -74,6 +87,12 @@ async function resolveAllowedCorsOrigin(request: Request): Promise<string | null
   const normalizedOrigin = normalizeOrigin(origin)
   const pathname = new URL(request.url).pathname
   const tenantSlug = extractTenantSlug(pathname)
+
+  // Allow the configured BASE_URL origin (same-origin admin SPA)
+  const baseUrl = (env as Partial<Env>).BASE_URL
+  if (baseUrl && normalizeOrigin(baseUrl) === normalizedOrigin) {
+    return origin
+  }
 
   if (tenantSlug) {
     const db = createDb((env as Env).DB)
@@ -270,10 +289,7 @@ export const createApp = () =>
           actorUserRoleRaw = actor.actorUserRoleRaw
           actorEmail = actor.actorEmail
         } catch (err) {
-          console.warn(
-            'actor_session_resolution_failed_fallback_to_anonymous',
-            err instanceof Error ? err.message : err
-          )
+          logger.warn('actor_session_resolution_failed', { error: err instanceof Error ? err.message : String(err) })
         }
 
         if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
@@ -455,6 +471,26 @@ export const createApp = () =>
           status: String(ctx.set.status ?? 200),
         })
         setRequestIdHeader(ctx.set, ctx.requestId)
+
+        logger.info('request_completed', {
+          method: ctx.request.method,
+          path: pathname,
+          status: String(ctx.set.status ?? 200),
+          requestId: ctx.requestId,
+        })
+
+        // API version header
+        const headers = ctx.set.headers as MutableHeaders
+        headers['X-API-Version'] = '1.0.0'
+
+        // Security headers
+        headers['X-Content-Type-Options'] = 'nosniff'
+        headers['X-Frame-Options'] = 'DENY'
+        headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+        headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+        if (pathname.startsWith('/api/')) {
+          headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
+        }
       })
     )
   )
