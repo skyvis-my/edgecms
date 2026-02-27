@@ -18,6 +18,8 @@ export interface Env {
   ENTRA_CLIENT_ID?: string
   ENTRA_CLIENT_SECRET?: string
   ENTRA_TENANT_ID?: string
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
   QWEN_API_KEY?: string
   GEMINI_API_KEY?: string
   AI_GATEWAY_URL?: string
@@ -43,6 +45,8 @@ export const envSchema = {
   ENTRA_CLIENT_ID: 'string',
   ENTRA_CLIENT_SECRET: 'string',
   ENTRA_TENANT_ID: 'string',
+  GOOGLE_CLIENT_ID: 'string',
+  GOOGLE_CLIENT_SECRET: 'string',
   QWEN_API_KEY: 'string',
   GEMINI_API_KEY: 'string',
   AI_GATEWAY_URL: 'string',
