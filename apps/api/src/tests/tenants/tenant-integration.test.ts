@@ -1,11 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { TenantContext } from '../../tenants/tenant-context'
-import {
-  hasTenantContext,
-  resolveTenantBindings,
-  verifyTenantMembership,
-} from '../../tenants/tenant-context'
 
 // Mock the tenants repository for verifyTenantMembership
 vi.mock('../../tenants/tenants.repository', () => ({
@@ -13,6 +8,11 @@ vi.mock('../../tenants/tenants.repository', () => ({
     findTenantUser: vi.fn(),
   },
 }))
+
+// Use cache-busted dynamic import to avoid mock pollution from other test files
+const { hasTenantContext, resolveTenantBindings, verifyTenantMembership } = await import(
+  `../../tenants/tenant-context?bypass=${Date.now()}`
+)
 
 import { tenantsRepository } from '../../tenants/tenants.repository'
 
@@ -226,7 +226,7 @@ describe('Controller binding resolution pattern', () => {
     // Simulates a request to /api/admin/collections (no tenant middleware)
     const ctx = { params: {}, query: {} }
 
-    const tenantCtx = hasTenantContext(ctx) ? (ctx as { tenant: TenantContext }).tenant : undefined
+    const tenantCtx = hasTenantContext(ctx) ? (ctx as unknown as { tenant: TenantContext }).tenant : undefined
     const bindings = resolveTenantBindings(tenantCtx, mockEnv)
 
     expect(bindings.db).toBeDefined()

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 
 vi.mock('cloudflare:workers', () => ({
@@ -14,7 +14,28 @@ describe('pluginsController', () => {
   })
 
   it('returns loaded plugin manifests for admin UI', async () => {
-    const { loadPlugins } = await import('../../plugins/plugin-loader')
+    // Get fresh plugin-registry instance (not mocked by ai.service.test.ts etc.)
+    const { pluginRegistry } = await import(
+      `../../plugins/plugin-registry?bypass=${Date.now()}`
+    )
+
+    // Re-mock plugin-registry so plugin-loader picks up the fresh instance
+    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+
+    // Use cache-busted import to get fresh plugin-loader instance
+    const { loadPlugins, getLoadedPlugins } = await import(
+      `../../plugins/plugin-loader?bypass=${Date.now()}`
+    )
+
+    // Re-mock plugin-loader so the controller reads from the same instance
+    mock.module('@/plugins/plugin-loader', () => ({
+      loadPlugins,
+      getLoadedPlugins,
+      getLoadedPluginAiTools: vi.fn().mockReturnValue([]),
+      parsePluginConfig: vi.fn().mockReturnValue([]),
+      createLoadedPluginRoutesController: vi.fn(),
+    }))
+
     await loadPlugins([
       {
         name: 'audit-trace',

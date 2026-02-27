@@ -10,6 +10,13 @@ vi.mock('../../cache/kv.service', () => ({
   kvService: {
     incrementVersion: vi.fn().mockResolvedValue(2),
     getCurrentVersion: vi.fn().mockResolvedValue(1),
+    getVersionedKey: vi.fn((baseKey: string, version: number, tenantScope?: string) =>
+      tenantScope ? `${tenantScope}:v${version}:${baseKey}` : `v${version}:${baseKey}`
+    ),
+    getSnapshot: vi.fn().mockResolvedValue(null),
+    putSnapshot: vi.fn().mockResolvedValue(undefined),
+    deleteSnapshot: vi.fn().mockResolvedValue(undefined),
+    __resetInMemorySnapshotCacheForTests: vi.fn(),
   },
 }))
 

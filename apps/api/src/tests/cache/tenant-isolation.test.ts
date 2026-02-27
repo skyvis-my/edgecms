@@ -1,8 +1,53 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import { invalidateByTags } from '../../cache/invalidation.service'
-import { kvService } from '../../cache/kv.service'
-import { snapshotService } from '../../cache/snapshot.service'
+
+// Use cache-busted dynamic imports to avoid mock pollution from other test files
+const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+
+// Mock snapshotService at module level so invalidateByTags picks it up
+const mockGetSnapshotKeysByTag = vi.fn().mockResolvedValue([])
+mock.module('../../cache/snapshot.service', () => ({
+  snapshotService: {
+    getSnapshotKeysByTag: mockGetSnapshotKeysByTag,
+    generateListSnapshot: vi.fn(),
+    generateEntrySnapshot: vi.fn(),
+    generateCacheTags: vi.fn(),
+    storeCacheTags: vi.fn(),
+  },
+}))
+
+// Also re-mock kv.service with a real-like implementation, since invalidation.service.test.ts
+// may have previously replaced it with a minimal mock that lacks required methods
+mock.module('../../cache/kv.service', () => ({
+  kvService: {
+    async getCurrentVersion(kv: KVNamespace, collectionSlug: string, locale: string, tenantScope?: string) {
+      const versionKey = tenantScope
+        ? `${tenantScope}:version:${collectionSlug}:${locale}`
+        : `version:${collectionSlug}:${locale}`
+      const versionStr = await kv.get(versionKey)
+      return versionStr ? Number.parseInt(versionStr as string, 10) : 1
+    },
+    async incrementVersion(kv: KVNamespace, collectionSlug: string, locale: string, tenantScope?: string) {
+      const versionKey = tenantScope
+        ? `${tenantScope}:version:${collectionSlug}:${locale}`
+        : `version:${collectionSlug}:${locale}`
+      const versionStr = await kv.get(versionKey)
+      const current = versionStr ? Number.parseInt(versionStr as string, 10) : 1
+      const newVersion = current + 1
+      await kv.put(versionKey, newVersion.toString())
+      return newVersion
+    },
+    getVersionedKey(baseKey: string, version: number, tenantScope?: string) {
+      return tenantScope ? `${tenantScope}:v${version}:${baseKey}` : `v${version}:${baseKey}`
+    },
+    getSnapshot: vi.fn().mockResolvedValue(null),
+    putSnapshot: vi.fn().mockResolvedValue(undefined),
+    deleteSnapshot: vi.fn().mockResolvedValue(undefined),
+    __resetInMemorySnapshotCacheForTests: vi.fn(),
+  },
+}))
+
+const { invalidateByTags } = await import(`../../cache/invalidation.service?bypass=${Date.now()}`)
 
 /**
  * Test suite for cache tenant isolation.
@@ -220,21 +265,19 @@ describe('Snapshot Service Tenant Isolation', () => {
 
 describe('Invalidation Service Tenant Isolation', () => {
   let mockKV: KVNamespace
-  let mockDB: Database
 
   beforeEach(() => {
     mockKV = createMockKV()
-    // Simple mock DB - we'll mock service calls instead of DB queries
-    mockDB = {} as Database
+    vi.clearAllMocks()
   })
 
   describe('parseSnapshotKey (via invalidation)', () => {
     it('parses tenant-prefixed versioned key correctly', async () => {
-      // Mock getSnapshotKeysByTag to return the tenant-prefixed key
-      vi.spyOn(snapshotService, 'getSnapshotKeysByTag').mockResolvedValue([
+      mockGetSnapshotKeysByTag.mockResolvedValue([
         'acme:v1:snapshot:articles:en:list',
       ])
 
+      const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
       // Should have incremented the tenant-scoped version
@@ -243,11 +286,11 @@ describe('Invalidation Service Tenant Isolation', () => {
     })
 
     it('parses single-tenant versioned key correctly', async () => {
-      // Mock getSnapshotKeysByTag
-      vi.spyOn(snapshotService, 'getSnapshotKeysByTag').mockResolvedValue([
+      mockGetSnapshotKeysByTag.mockResolvedValue([
         'v1:snapshot:articles:en:list',
       ])
 
+      const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
       // Should have incremented the single-tenant version
@@ -256,12 +299,12 @@ describe('Invalidation Service Tenant Isolation', () => {
     })
 
     it('isolates invalidation across tenants', async () => {
-      // Mock two tenant-scoped snapshot keys
-      vi.spyOn(snapshotService, 'getSnapshotKeysByTag').mockResolvedValue([
+      mockGetSnapshotKeysByTag.mockResolvedValue([
         'acme:v1:snapshot:articles:en:list',
         'globex:v1:snapshot:articles:en:list',
       ])
 
+      const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
       // Should increment version for both tenants separately

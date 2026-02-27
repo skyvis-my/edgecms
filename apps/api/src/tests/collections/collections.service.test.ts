@@ -16,6 +16,8 @@ mock.module('../../collections/collections.repository', () => ({
 mock.module('../../commands/commands.repository', () => ({
   commandsRepository: {
     insertChangeLogEntries: mock(),
+    insertProcessedCommand: mock(),
+    insertAuditEntries: mock(),
   },
 }))
 
