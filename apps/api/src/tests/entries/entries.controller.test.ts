@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 import { asMockedObj } from '../../../test-utils/typed-mock'
 
@@ -24,6 +24,29 @@ vi.mock('@/auth/auth.middleware', () => ({
       },
     },
   }),
+}))
+
+// Re-mock tenant-context with real-like behavior so that the cache-busted
+// entries controller import picks up a working hasTenantContext
+mock.module('@/tenants/tenant-context', () => ({
+  hasTenantContext: (ctx: unknown) => {
+    return (
+      typeof ctx === 'object' &&
+      ctx !== null &&
+      'tenant' in ctx &&
+      typeof (ctx as { tenant: unknown }).tenant === 'object' &&
+      (ctx as { tenant: unknown }).tenant !== null &&
+      'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
+      'resources' in ((ctx as { tenant: unknown }).tenant as object)
+    )
+  },
+  resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: {} as R2Bucket }),
+  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
+  verifyTenantMembership: async (db: unknown, userId: string, tenantId: string) => {
+    const { tenantsRepository } = await import('../../tenants/tenants.repository')
+    const membership = await tenantsRepository.findTenantUser(db as never, tenantId, userId)
+    return membership?.role ?? null
+  },
 }))
 
 vi.mock('../../entries/entries.service', () => ({ entriesService: mockEntriesService }))

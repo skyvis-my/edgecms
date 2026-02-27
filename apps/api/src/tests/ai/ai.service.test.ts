@@ -42,11 +42,19 @@ vi.mock('@/commands/engine', () => ({
 vi.mock('@/plugins/plugin-registry', () => ({
   pluginRegistry: {
     execute: vi.fn(),
+    register: vi.fn(),
+    clear: vi.fn(),
+    setHookTimeoutMs: vi.fn(),
+    getHookTimeoutMs: vi.fn().mockReturnValue(250),
   },
 }))
 const mockGetLoadedPluginAiTools = vi.fn((): TrustedPluginAiTool[] => [])
 vi.mock('@/plugins/plugin-loader', () => ({
   getLoadedPluginAiTools: mockGetLoadedPluginAiTools,
+  loadPlugins: vi.fn(),
+  getLoadedPlugins: vi.fn().mockReturnValue([]),
+  parsePluginConfig: vi.fn().mockReturnValue([]),
+  createLoadedPluginRoutesController: vi.fn(),
 }))
 
 // Mock the model registry

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { getMetric, resetMetrics } from '../../observability/metrics'
-import { pluginRegistry } from '../../plugins/plugin-registry'
+
+// Use cache-busted dynamic import to avoid mock pollution from other test files
+const { pluginRegistry } = await import(`../../plugins/plugin-registry?bypass=${Date.now()}`)
 
 describe('pluginRegistry', () => {
   beforeEach(() => resetMetrics())

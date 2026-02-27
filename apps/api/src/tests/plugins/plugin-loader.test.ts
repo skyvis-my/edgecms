@@ -2,14 +2,16 @@ import { afterEach, describe, expect, it, vi } from 'bun:test'
 import { type } from 'arktype'
 import { Elysia } from 'elysia'
 import type { TrustedPluginDefinition } from '../../plugins/trusted-plugin-catalog'
-import {
+
+// Use cache-busted dynamic imports to avoid mock pollution from other test files
+const {
   createLoadedPluginRoutesController,
   getLoadedPluginAiTools,
   getLoadedPlugins,
   loadPlugins,
   parsePluginConfig,
-} from '../../plugins/plugin-loader'
-import { pluginRegistry } from '../../plugins/plugin-registry'
+} = await import(`../../plugins/plugin-loader?bypass=${Date.now()}`)
+const { pluginRegistry } = await import(`../../plugins/plugin-registry?bypass=${Date.now()}`)
 
 function asTrustedDefinition({
   hooks,
@@ -32,7 +34,7 @@ describe('loadPlugins', () => {
       {
         name: 'trusted-plugin',
       },
-    ], pluginRegistry, (name) =>
+    ], pluginRegistry, (name: string) =>
       name === 'trusted-plugin'
         ? asTrustedDefinition({
             hooks: {
@@ -94,7 +96,7 @@ describe('loadPlugins', () => {
         name: 'untrusted-plugin',
         enabled: true,
       },
-    ], pluginRegistry, (name) =>
+    ], pluginRegistry, (name: string) =>
       name.startsWith('trusted-')
         ? asTrustedDefinition({
             hooks: {
@@ -144,7 +146,7 @@ describe('loadPlugins', () => {
         name: 'trusted-timeout-safe-plugin',
         enabled: true,
       },
-    ], pluginRegistry, (name) =>
+    ], pluginRegistry, (name: string) =>
       name === 'trusted-timeout-safe-plugin'
         ? asTrustedDefinition({
             hooks: {
@@ -166,7 +168,7 @@ describe('loadPlugins', () => {
         },
       ],
       pluginRegistry,
-      (name) =>
+      (name: string) =>
         name === 'trusted-extensibility-plugin'
           ? asTrustedDefinition({
               hooks: {},
@@ -202,7 +204,7 @@ describe('loadPlugins', () => {
     await loadPlugins(
       [{ name: 'route-escape-plugin', enabled: true }],
       pluginRegistry,
-      (name) =>
+      (name: string) =>
         name === 'route-escape-plugin'
           ? asTrustedDefinition({
               hooks: {},
@@ -227,7 +229,7 @@ describe('loadPlugins', () => {
     await loadPlugins(
       [{ name: 'isolated-ai-plugin', enabled: true }],
       pluginRegistry,
-      (name) =>
+      (name: string) =>
         name === 'isolated-ai-plugin'
           ? asTrustedDefinition({
               hooks: {},
