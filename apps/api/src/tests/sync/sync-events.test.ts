@@ -227,8 +227,8 @@ describe('sync-events', () => {
       const event = makeEvent()
       publishSyncEvent(event)
 
-      expect(listener1.mock.calls[0][0]).toBe(event)
-      expect(listener2.mock.calls[0][0]).toBe(event)
+      expect(listener1.mock.calls[0]![0]).toBe(event)
+      expect(listener2.mock.calls[0]![0]).toBe(event)
     })
   })
 

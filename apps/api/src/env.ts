@@ -30,6 +30,8 @@ export interface Env {
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
   WEBHOOK_ALLOWED_HOSTS?: string
+  CORS_ALLOWED_ORIGINS?: string
+  BASE_URL?: string
 }
 
 export const envSchema = {
