@@ -26,10 +26,12 @@ let mockUser = { id: 'u1', email: 'admin@example.com' }
 const mockService = {
   findAll: vi.fn(),
   findByIdOrSlug: vi.fn(),
+  findByIdOrSlugWithUsers: vi.fn(),
   create: vi.fn(),
   update: vi.fn(),
   deleteById: vi.fn(),
   findTenantUsers: vi.fn(),
+  findTenantUsersWithDetails: vi.fn(),
   addUserToTenant: vi.fn(),
   removeUserFromTenant: vi.fn(),
   updateUserRole: vi.fn(),
@@ -70,8 +72,29 @@ describe('tenantsController (repo-backed)', () => {
     expect(response.status).toBe(200)
   })
 
+  it('GET /:slug returns tenant with users', async () => {
+    mockService.findByIdOrSlugWithUsers.mockResolvedValueOnce(
+      ok({
+        id: 't1',
+        slug: 'acme',
+        name: 'Acme',
+        users: [{ id: 'u1', name: 'Alice', email: 'alice@test.com', role: 'owner' }],
+      })
+    )
+
+    const response = await app.handle(new Request('http://localhost/api/admin/tenants/acme'))
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      success: boolean
+      data: { users: { name: string }[] }
+    }
+    expect(body.success).toBe(true)
+    expect(body.data.users).toHaveLength(1)
+    expect(body.data.users[0]?.name).toBe('Alice')
+  })
+
   it('GET /:slug returns NOT_FOUND envelope for unknown tenant', async () => {
-    mockService.findByIdOrSlug.mockResolvedValueOnce(fail('NOT_FOUND'))
+    mockService.findByIdOrSlugWithUsers.mockResolvedValueOnce(fail('NOT_FOUND'))
 
     const response = await app.handle(new Request('http://localhost/api/admin/tenants/missing'))
     expect(response.status).toBe(404)
@@ -191,13 +214,21 @@ describe('tenantsController (repo-backed)', () => {
 
   it('user routes map success states', async () => {
     mockService.findByIdOrSlug.mockResolvedValue(ok({ id: 't1' }))
-    mockService.findTenantUsers.mockResolvedValueOnce(ok([]))
+    mockService.findTenantUsersWithDetails.mockResolvedValueOnce(
+      ok([{ id: 'u1', name: 'Alice', email: 'alice@test.com', role: 'owner' }])
+    )
     mockService.addUserToTenant.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
     mockService.removeUserFromTenant.mockResolvedValueOnce(ok({ removed: true }))
     mockService.updateUserRole.mockResolvedValueOnce(ok({ tenantId: 't1', userId: 'u2' }))
 
     const users = await app.handle(new Request('http://localhost/api/admin/tenants/acme/users'))
     expect(users.status).toBe(200)
+    const usersBody = (await users.json()) as {
+      success: boolean
+      data: { id: string; name: string; email: string; role: string }[]
+    }
+    expect(usersBody.data[0]?.name).toBe('Alice')
+    expect(usersBody.data[0]?.email).toBe('alice@test.com')
 
     const add = await app.handle(
       new Request('http://localhost/api/admin/tenants/acme/users', {

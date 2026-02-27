@@ -135,6 +135,21 @@ describe('tenants api hooks', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
   })
 
+  it('useUpdateTenantUserRole calls PUT and invalidates queries', async () => {
+    const { tenantKeys, useUpdateTenantUserRole } = await import('./api')
+
+    edenPut.mockResolvedValueOnce({ tenantId: 't1', userId: 'u1', role: 'admin' })
+
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+
+    const hook = renderHook(() => useUpdateTenantUserRole(), { wrapper })
+    await hook.result.current.mutateAsync({ slug: 'acme', userId: 'u1', role: 'admin' })
+
+    expect(edenPut).toHaveBeenCalledWith('/admin/tenants/acme/users/u1', { role: 'admin' })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+  })
+
   it('rejects superadmin when adding a tenant user', async () => {
     const { useAddTenantUser } = await import('./api')
     const { wrapper } = createWrapper()

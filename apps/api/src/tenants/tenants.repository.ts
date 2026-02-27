@@ -1,5 +1,6 @@
-import { and, eq } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { user } from '@/database/schema/auth.schema'
 import { tenantResources, tenants, tenantUsers } from '@/database/schema'
 
 /** Row type inferred from the tenants table. */
@@ -19,6 +20,17 @@ export type TenantResourceRow = typeof tenantResources.$inferSelect
 
 /** Insert type inferred from the tenant_resources table. */
 export type TenantResourceInsert = typeof tenantResources.$inferInsert
+
+/** Tenant with user count for list views. */
+export type TenantWithUserCount = TenantRow & { userCount: number }
+
+/** Tenant user with profile details from the user table. */
+export type TenantUserDetail = {
+  id: string
+  name: string
+  email: string
+  role: string
+}
 
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en'] as const
 
@@ -69,6 +81,40 @@ export const tenantsRepository = {
         .all()
       return rows.map(withDefaultTenantColumns)
     }
+  },
+
+  /** List all tenants with their user counts. */
+  async findAllWithUserCount(db: Database): Promise<TenantWithUserCount[]> {
+    const userCountSubquery = db
+      .select({
+        tenantId: tenantUsers.tenantId,
+        userCount: count().as('userCount'),
+      })
+      .from(tenantUsers)
+      .groupBy(tenantUsers.tenantId)
+      .as('userCounts')
+
+    const rows = await db
+      .select({
+        id: tenants.id,
+        slug: tenants.slug,
+        name: tenants.name,
+        status: tenants.status,
+        localeCatalog: tenants.localeCatalog,
+        targetUrl: tenants.targetUrl,
+        corsOrigin: tenants.corsOrigin,
+        createdAt: tenants.createdAt,
+        updatedAt: tenants.updatedAt,
+        userCount: sql<number>`coalesce(${userCountSubquery.userCount}, 0)`,
+      })
+      .from(tenants)
+      .leftJoin(userCountSubquery, eq(tenants.id, userCountSubquery.tenantId))
+      .all()
+
+    return rows.map((row) => ({
+      ...row,
+      userCount: Number(row.userCount),
+    }))
   },
 
   /** Find a single tenant by its primary key. */
@@ -160,6 +206,23 @@ export const tenantsRepository = {
   /** Find all users in a tenant with their roles. */
   async findTenantUsers(db: Database, tenantId: string): Promise<TenantUserRow[]> {
     return db.select().from(tenantUsers).where(eq(tenantUsers.tenantId, tenantId)).all()
+  },
+
+  /** Find all users in a tenant with their profile details (name, email). */
+  async findTenantUsersWithDetails(db: Database, tenantId: string): Promise<TenantUserDetail[]> {
+    const rows = await db
+      .select({
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        role: tenantUsers.role,
+      })
+      .from(tenantUsers)
+      .innerJoin(user, eq(tenantUsers.userId, user.id))
+      .where(eq(tenantUsers.tenantId, tenantId))
+      .all()
+
+    return rows
   },
 
   /** Check if a user is a member of a tenant. */

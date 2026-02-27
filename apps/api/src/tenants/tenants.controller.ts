@@ -81,12 +81,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * GET /:slug — Get a tenant by ID or slug.
+   * GET /:slug — Get a tenant by ID or slug with user details.
    */
   .get(
     '/:slug', async ({ params, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const result = await tenantsService.findByIdOrSlug(db, params.slug)
+      const result = await tenantsService.findByIdOrSlugWithUsers(db, params.slug)
       if (!result.success) {
         set.status = 404
         return { success: false as const, error: result.error }
@@ -205,7 +205,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
         }
       }
 
-      const users = await tenantsService.findTenantUsers(db, tenantId)
+      const users = await tenantsService.findTenantUsersWithDetails(db, tenantId)
       if (!users.success) {
         return { success: false as const, error: users.error }
       }
