@@ -36,6 +36,11 @@ vi.mock('@/features/commands/use-execute-command', () => ({
   }),
 }))
 
+// Mock tenant slug so navigation paths are deterministic regardless of localStorage
+vi.mock('@/features/tenants/api', () => ({
+  getCurrentTenantSlug: () => 'test-tenant',
+}))
+
 vi.mock('@/components/ui/command', () => ({
   CommandDialog: ({
     open,
@@ -195,7 +200,7 @@ describe('CommandPalette', () => {
 
     // Should navigate and close palette
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/test-tenant/collections' })
       expect(screen.queryByPlaceholderText('Type a command or search...')).not.toBeInTheDocument()
     })
   })
@@ -215,7 +220,7 @@ describe('CommandPalette', () => {
     await user.click(entriesCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/test-tenant/collections' })
     })
   })
 
@@ -229,7 +234,7 @@ describe('CommandPalette', () => {
     await user.click(createCollectionCommand)
 
     await waitFor(() => {
-      expect(mockNavigate).toHaveBeenCalledWith({ to: '/admin/tenants/collections/create' })
+      expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/test-tenant/collections/create' })
     })
   })
 
