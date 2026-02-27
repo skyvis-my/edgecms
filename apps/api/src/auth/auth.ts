@@ -40,6 +40,10 @@ export function createAuth(
       clientSecret?: string
       tenantId?: string
     }
+    google?: {
+      clientId?: string
+      clientSecret?: string
+    }
   }
 ) {
   const secret = options?.secret?.trim()
@@ -102,8 +106,8 @@ export function createAuth(
         enabled: false,
       },
     },
-    socialProviders:
-      options?.entra?.clientId && options?.entra?.clientSecret
+    socialProviders: {
+      ...(options?.entra?.clientId && options?.entra?.clientSecret
         ? {
             microsoft: {
               clientId: options.entra.clientId,
@@ -111,7 +115,16 @@ export function createAuth(
               tenantId: options.entra.tenantId ?? 'common',
             },
           }
-        : undefined,
+        : {}),
+      ...(options?.google?.clientId && options?.google?.clientSecret
+        ? {
+            google: {
+              clientId: options.google.clientId,
+              clientSecret: options.google.clientSecret,
+            },
+          }
+        : {}),
+    },
   })
 }
 

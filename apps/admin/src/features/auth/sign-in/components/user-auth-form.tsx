@@ -36,6 +36,7 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLFormElement> {
 export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [isEntraLoading, setIsEntraLoading] = useState(false)
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false)
   const navigate = useNavigate()
 
   const form = useForm<z.infer<typeof formSchema>>({
@@ -90,6 +91,28 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     }
   }
 
+  async function onSignInWithGoogle() {
+    const socialSignIn = (signIn as unknown as {
+      social?: (input: { provider: string; callbackURL?: string }) => Promise<{ error?: { message?: string } }>
+    }).social
+
+    if (!socialSignIn) {
+      toast.error('Google sign-in is not configured')
+      return
+    }
+
+    setIsGoogleLoading(true)
+    const result = await socialSignIn({
+      provider: 'google',
+      callbackURL: redirectTo || '/',
+    })
+    setIsGoogleLoading(false)
+
+    if (result?.error) {
+      toast.error(result.error.message ?? 'Google sign in failed')
+    }
+  }
+
   return (
     <Form {...form}>
       <form
@@ -141,6 +164,15 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
         >
           {isEntraLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
           Sign in with Microsoft
+        </Button>
+        <Button
+          type='button'
+          variant='outline'
+          disabled={isGoogleLoading}
+          onClick={onSignInWithGoogle}
+        >
+          {isGoogleLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
+          Sign in with Google
         </Button>
       </form>
     </Form>
