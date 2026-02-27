@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
-import {
-  publishSyncEvent,
-  subscribeSyncEvents,
-  type SyncEvent,
-} from '../../sync/sync-events'
+import type { SyncEvent } from '../../sync/sync-events'
+
+// Use cache-busted dynamic import to avoid cross-file mock contamination
+const { publishSyncEvent, subscribeSyncEvents } = await import(
+  `../../sync/sync-events?_t=${Date.now()}`
+)
 
 describe('sync-events', () => {
   // Track all unsubscribe functions so we can clean up after each test

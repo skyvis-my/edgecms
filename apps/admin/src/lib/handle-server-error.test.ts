@@ -1,14 +1,15 @@
-import { beforeEach, describe, expect, it, mock } from 'bun:test'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { ApiClientError } from './api-error'
 
-// Mock sonner's toast before importing the module under test
-const toastError = mock(() => {})
-mock.module('sonner', () => ({
+// Mock sonner with vi.mock so handle-server-error picks up the mocked toast.
+// We use a cache-busted dynamic import for handle-server-error to isolate the
+// mock from other test files that also import from 'sonner'.
+const toastError = vi.fn()
+vi.mock('sonner', () => ({
   toast: { error: toastError },
 }))
 
-// Import after mocking
-const { handleServerError } = await import('./handle-server-error')
+const { handleServerError } = await import(`./handle-server-error?_t=${Date.now()}`)
 
 describe('handleServerError', () => {
   beforeEach(() => {
@@ -78,10 +79,7 @@ describe('handleServerError', () => {
   })
 
   it('falls back to generic message for ApiClientError with empty message', () => {
-    // ApiClientError extends Error, which always requires a message in constructor
-    // but the message property can be an empty string
     const error = new ApiClientError({ message: '', status: 500 })
-    // When message is empty string (falsy), it falls through to the generic message
     handleServerError(error)
     expect(toastError).toHaveBeenCalledWith('Something went wrong!')
   })
@@ -97,13 +95,11 @@ describe('handleServerError', () => {
   })
 
   it('shows "Content not found." for object with string status "204"', () => {
-    // Number(error.status) === 204 check handles string coercion
     handleServerError({ status: '204' })
     expect(toastError).toHaveBeenCalledWith('Content not found.')
   })
 
   it('shows generic message for object with non-204 status', () => {
-    // A plain object with status != 204 but no ApiClientError instance
     handleServerError({ status: 500, message: 'ignored' })
     expect(toastError).toHaveBeenCalledWith('Something went wrong!')
   })
