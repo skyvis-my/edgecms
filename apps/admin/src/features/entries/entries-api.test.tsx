@@ -24,6 +24,14 @@ vi.mock('@/features/commands/use-execute-command', () => ({
   }),
 }))
 
+// Other test files (entries.test.tsx, entry-edit.test.tsx, etc.) mock the
+// entire './api/entries-api' module. In Bun's test runner, vi.mock calls
+// are global and leak across files. We use a query-string suffix so Bun
+// treats the import as a distinct, un-mocked module specifier while still
+// resolving to the real source file (which uses our mocked edenGet and
+// useExecuteCommand above).
+const importEntriesApi = () => import('./api/entries-api?real')
+
 function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -42,7 +50,7 @@ describe('entries api hooks', () => {
   })
 
   it('fetches entries list with query params', async () => {
-    const { useEntries } = await import('./api/entries-api')
+    const { useEntries } = await importEntriesApi()
     edenGet.mockResolvedValueOnce({
       data: [],
       meta: { pagination: { total: 0, page: 1, perPage: 10, hasMore: false } },
@@ -51,17 +59,17 @@ describe('entries api hooks', () => {
     const { wrapper } = createWrapper()
     const { result } = renderHook(
       () => useEntries({ collectionId: 'c1', status: 'draft', page: 2, perPage: 20 }),
-      { wrapper }
+      { wrapper },
     )
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(edenGet).toHaveBeenCalledWith(
-      '/admin/entries?collectionId=c1&status=draft&page=2&perPage=20'
+      '/admin/entries?collectionId=c1&status=draft&page=2&perPage=20',
     )
   })
 
   it('fetches entry detail and respects enabled=false for empty id', async () => {
-    const { useEntry } = await import('./api/entries-api')
+    const { useEntry } = await importEntriesApi()
     edenGet.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
 
     const { wrapper } = createWrapper()
@@ -75,9 +83,8 @@ describe('entries api hooks', () => {
   })
 
   it('create/update/delete use command system and invalidate relevant keys', async () => {
-    const { entriesKeys, useCreateEntry, useUpdateEntry, useDeleteEntry } = await import(
-      './api/entries-api'
-    )
+    const { entriesKeys, useCreateEntry, useUpdateEntry, useDeleteEntry } =
+      await importEntriesApi()
 
     mutateAsync
       .mockResolvedValueOnce({ data: { id: 'e1', collectionId: 'c1' } })
@@ -104,7 +111,7 @@ describe('entries api hooks', () => {
           slug: 'a',
           status: 'draft',
         }),
-      })
+      }),
     )
 
     const updateHook = renderHook(() => useUpdateEntry(), { wrapper })
@@ -122,7 +129,7 @@ describe('entries api hooks', () => {
           entryId: 'e1',
           data: { title: 'B' },
         }),
-      })
+      }),
     )
 
     const deleteHook = renderHook(() => useDeleteEntry(), { wrapper })
@@ -132,7 +139,7 @@ describe('entries api hooks', () => {
       expect.objectContaining({
         type: 'deleteEntry',
         payload: { entryId: 'e1' },
-      })
+      }),
     )
 
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.lists() })

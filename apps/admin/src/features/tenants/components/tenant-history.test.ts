@@ -1,12 +1,15 @@
-import { describe, expect, it } from 'bun:test'
-import {
+import { describe, expect, it } from 'vitest'
+
+// Use cache-busted dynamic import to avoid cross-file mock contamination
+// (tenant-switcher.test.tsx uses mock.module('./tenant-history') which persists globally)
+const {
   buildHistoryLabel,
   extractTenantSlugFromHistoryPath,
   getTenantHistoryStorageKey,
   removeTenantHistoryItem,
   readTenantHistory,
   recordTenantHistory,
-} from './tenant-history'
+} = await import(`./tenant-history?_t=${Date.now()}`)
 
 function createMemoryStorage() {
   const store = new Map<string, string>()
