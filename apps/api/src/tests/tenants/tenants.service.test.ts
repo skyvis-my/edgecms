@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 vi.mock('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
     findAll: vi.fn(),
+    findAllWithUserCount: vi.fn(),
     findById: vi.fn(),
     findBySlug: vi.fn(),
     create: vi.fn(),
@@ -11,6 +12,7 @@ vi.mock('../../tenants/tenants.repository', () => ({
     deleteById: vi.fn(),
     findUserTenants: vi.fn(),
     findTenantUsers: vi.fn(),
+    findTenantUsersWithDetails: vi.fn(),
     findTenantUser: vi.fn(),
     addUserToTenant: vi.fn(),
     removeUserFromTenant: vi.fn(),
@@ -29,6 +31,7 @@ const { tenantsService } = await import(`../../tenants/tenants.service?bypass=${
 
 const mockRepo = tenantsRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
+  findAllWithUserCount: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
   findBySlug: ReturnType<typeof vi.fn>
   create: ReturnType<typeof vi.fn>
@@ -36,6 +39,7 @@ const mockRepo = tenantsRepository as unknown as {
   deleteById: ReturnType<typeof vi.fn>
   findUserTenants: ReturnType<typeof vi.fn>
   findTenantUsers: ReturnType<typeof vi.fn>
+  findTenantUsersWithDetails: ReturnType<typeof vi.fn>
   findTenantUser: ReturnType<typeof vi.fn>
   addUserToTenant: ReturnType<typeof vi.fn>
   removeUserFromTenant: ReturnType<typeof vi.fn>
@@ -648,7 +652,7 @@ describe('TenantsService', () => {
   })
 
   describe('findAll', () => {
-    it('returns all tenants', async () => {
+    it('returns all tenants with user counts', async () => {
       const tenants = [
         {
           id: 't1',
@@ -658,6 +662,7 @@ describe('TenantsService', () => {
           localeCatalog: ['en'],
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
+          userCount: 3,
         },
         {
           id: 't2',
@@ -669,16 +674,129 @@ describe('TenantsService', () => {
           corsOrigin: null,
           createdAt: '2026-01-01T00:00:00.000Z',
           updatedAt: '2026-01-01T00:00:00.000Z',
+          userCount: 0,
         },
       ]
 
-      mockRepo.findAll.mockResolvedValue(tenants)
+      mockRepo.findAllWithUserCount.mockResolvedValue(tenants)
 
       const result = await tenantsService.findAll(db)
 
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toHaveLength(2)
+        expect(result.data[0]?.userCount).toBe(3)
+        expect(result.data[1]?.userCount).toBe(0)
+      }
+    })
+  })
+
+  describe('findByIdOrSlugWithUsers', () => {
+    it('returns tenant with users when found by ID', async () => {
+      const tenant = {
+        id: 'uuid-123',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const users = [
+        { id: 'u1', name: 'Alice', email: 'alice@example.com', role: 'owner' },
+        { id: 'u2', name: 'Bob', email: 'bob@example.com', role: 'member' },
+      ]
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUsersWithDetails.mockResolvedValue(users)
+
+      const result = await tenantsService.findByIdOrSlugWithUsers(db, 'uuid-123')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.id).toBe('uuid-123')
+        expect(result.data.users).toHaveLength(2)
+        expect(result.data.users[0]?.name).toBe('Alice')
+        expect(result.data.users[0]?.email).toBe('alice@example.com')
+        expect(result.data.users[1]?.role).toBe('member')
+      }
+    })
+
+    it('returns NOT_FOUND when tenant does not exist', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+
+      const result = await tenantsService.findByIdOrSlugWithUsers(db, 'nonexistent')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
+      }
+      expect(mockRepo.findTenantUsersWithDetails).not.toHaveBeenCalled()
+    })
+
+    it('returns tenant with empty users array when no members', async () => {
+      const tenant = {
+        id: 'uuid-123',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUsersWithDetails.mockResolvedValue([])
+
+      const result = await tenantsService.findByIdOrSlugWithUsers(db, 'uuid-123')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.users).toEqual([])
+      }
+    })
+  })
+
+  describe('findTenantUsersWithDetails', () => {
+    it('returns users with profile details for existing tenant', async () => {
+      const tenant = {
+        id: 'test-id',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active' as const,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+      const users = [
+        { id: 'u1', name: 'Alice', email: 'alice@example.com', role: 'owner' },
+      ]
+
+      mockRepo.findById.mockResolvedValue(tenant)
+      mockRepo.findTenantUsersWithDetails.mockResolvedValue(users)
+
+      const result = await tenantsService.findTenantUsersWithDetails(db, 'test-id')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data).toHaveLength(1)
+        expect(result.data[0]?.name).toBe('Alice')
+        expect(result.data[0]?.email).toBe('alice@example.com')
+      }
+    })
+
+    it('returns NOT_FOUND for non-existent tenant', async () => {
+      mockRepo.findById.mockResolvedValue(undefined)
+
+      const result = await tenantsService.findTenantUsersWithDetails(db, 'non-existent')
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('NOT_FOUND')
       }
     })
   })

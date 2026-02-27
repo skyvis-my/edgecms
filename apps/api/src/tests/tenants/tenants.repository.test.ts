@@ -145,6 +145,64 @@ describe('tenantsRepository', () => {
     )
   })
 
+  it('findAllWithUserCount returns tenants with user counts', async () => {
+    const row = {
+      id: 't1',
+      slug: 'acme',
+      name: 'Acme',
+      status: 'active',
+      localeCatalog: ['en'],
+      targetUrl: null,
+      corsOrigin: null,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+      userCount: 3,
+    }
+    const db = createDbMock({
+      selectResults: [
+        [row], // subquery select (tenantUsers groupBy) - consumed by .as()
+        [row], // main select with leftJoin
+      ],
+      returningResults: [],
+    })
+
+    const result = await tenantsRepository.findAllWithUserCount(db as unknown as Database)
+    expect(result).toEqual([{ ...row, userCount: 3 }])
+  })
+
+  it('findTenantUsersWithDetails returns users with profile data', async () => {
+    const userDetails = [
+      { id: 'u1', name: 'Alice', email: 'alice@example.com', role: 'owner' },
+      { id: 'u2', name: 'Bob', email: 'bob@example.com', role: 'member' },
+    ]
+    const db = createDbMock({
+      selectResults: [userDetails],
+      returningResults: [],
+    })
+
+    const result = await tenantsRepository.findTenantUsersWithDetails(
+      db as unknown as Database,
+      't1'
+    )
+    expect(result).toEqual(userDetails)
+    expect(result).toHaveLength(2)
+    expect(result[0]?.name).toBe('Alice')
+    expect(result[1]?.email).toBe('bob@example.com')
+  })
+
+  it('findTenantUsersWithDetails returns empty array for tenant with no users', async () => {
+    const db = createDbMock({
+      selectResults: [[]],
+      returningResults: [],
+    })
+
+    const result = await tenantsRepository.findTenantUsersWithDetails(
+      db as unknown as Database,
+      't1'
+    )
+    expect(result).toEqual([])
+  })
+
   it('falls back to legacy tenant schema when localeCatalog column is missing', async () => {
     const legacyRow = {
       id: 't1',
@@ -188,6 +246,12 @@ function createDbMock(opts: { selectResults: unknown[]; returningResults: unknow
           where: vi.fn().mockReturnValue({
             all: vi.fn().mockImplementation(resolveResult),
           }),
+        }),
+        leftJoin: vi.fn().mockReturnValue({
+          all: vi.fn().mockImplementation(resolveResult),
+        }),
+        groupBy: vi.fn().mockReturnValue({
+          as: vi.fn().mockReturnValue({}),
         }),
         all: vi.fn().mockImplementation(resolveResult),
       }),
