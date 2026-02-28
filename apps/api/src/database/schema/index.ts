@@ -6,7 +6,6 @@
  */
 
 export * from './assets.schema'
-export * from './assets.schema'
 export * from './auth.schema'
 export * from './cache.schema'
 export * from './collections.schema'
