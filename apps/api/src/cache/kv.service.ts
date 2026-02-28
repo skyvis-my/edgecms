@@ -1,33 +1,18 @@
 import type { CacheMetadataTracker } from '@/cache/cache-metadata'
+import { LRUMemoryCache } from '@/cache/memory-cache'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 
-const DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS = 30
-const memorySnapshotCache = new Map<string, { value: unknown; expiresAtMs: number }>()
+const MEMORY_CACHE_MAX_BYTES = 25 * 1024 * 1024 // 25 MB
 
-function cloneCacheValue<T>(value: T): T {
-  try {
-    return structuredClone(value)
-  } catch {
-    return JSON.parse(JSON.stringify(value)) as T
-  }
-}
+const memorySnapshotCache = new LRUMemoryCache({ maxSizeBytes: MEMORY_CACHE_MAX_BYTES })
 
 function writeMemorySnapshot(key: string, value: unknown, ttlSeconds: number): void {
-  memorySnapshotCache.set(key, {
-    value: cloneCacheValue(value),
-    expiresAtMs: Date.now() + Math.max(1, ttlSeconds) * 1000,
-  })
+  memorySnapshotCache.set(key, value, ttlSeconds)
 }
 
 function readMemorySnapshot(key: string): unknown | null {
-  const cached = memorySnapshotCache.get(key)
-  if (!cached) return null
-  if (cached.expiresAtMs <= Date.now()) {
-    memorySnapshotCache.delete(key)
-    return null
-  }
-  return cloneCacheValue(cached.value)
+  return memorySnapshotCache.get(key)
 }
 
 /**
@@ -155,7 +140,8 @@ export const kvService = {
 
     try {
       const parsed = JSON.parse(value)
-      writeMemorySnapshot(key, parsed, DEFAULT_MEMORY_SNAPSHOT_TTL_SECONDS)
+      // Use 30s default TTL for memory cache (will be overridden by per-namespace TTLs in Task 2)
+      writeMemorySnapshot(key, parsed, 30)
       return parsed
     } catch {
       logger.error('snapshot_json_parse_failed', { key })
@@ -183,7 +169,7 @@ export const kvService = {
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
     await kv.put(key, serialized, { expirationTtl: boundedTTL })
-    writeMemorySnapshot(key, data, boundedTTL)
+    memorySnapshotCache.set(key, data, boundedTTL)
   },
 
   /**
