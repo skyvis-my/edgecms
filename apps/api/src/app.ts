@@ -5,6 +5,7 @@ import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
 import { warmPublicCache } from '@/cache/cache-warming'
 import { assetsController } from '@/assets/assets.controller'
+import { cacheStatsController } from '@/cache/cache-stats.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
@@ -385,6 +386,7 @@ export const createApp = () =>
       .use(syncController)
       .use(usersController)
       .use(versioningController)
+      .use(cacheStatsController)
       .use(webhooksController)
 
       // Tenant-scoped routes — apply tenant middleware to resolve tenant context
@@ -402,6 +404,7 @@ export const createApp = () =>
           .use(syncController)
           .use(usersController)
           .use(versioningController)
+          .use(cacheStatsController)
           .use(webhooksController)
           .use(assetsController)
           // Tenant-scoped public routes

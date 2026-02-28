@@ -43,6 +43,10 @@ export const kvService = {
     memorySnapshotCache.clear()
   },
 
+  getMemoryCacheStats() {
+    return memorySnapshotCache.stats()
+  },
+
   /**
    * Get the current version number for a collection + locale combination.
    *
