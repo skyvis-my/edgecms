@@ -9,9 +9,19 @@ import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
 
-// Track whether webhook producer has been initialized within this isolate.
-// Re-initializes on each new isolate spin-up, which is expected.
-let webhookProducerInitialized = false
+export function initializeWebhookProducerIfNeeded(
+  workerEnv: Env,
+  bus: typeof eventBus
+): void {
+  if (!workerEnv.WEBHOOK_QUEUE) return
+  try {
+    initWebhookProducer(bus, workerEnv.DB, workerEnv.WEBHOOK_QUEUE)
+  } catch (err) {
+    logger.error('webhook_producer_init_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
 
 /**
  * ElysiaJS controller for the command engine.
@@ -50,16 +60,6 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
       const syncChannel = tenantCtx?.tenant.id ?? 'global'
-
-      // Initialize webhook producer (guards against repeated init within same isolate)
-      if (!webhookProducerInitialized && workerEnv.WEBHOOK_QUEUE) {
-        try {
-          initWebhookProducer(eventBus, workerEnv.DB, workerEnv.WEBHOOK_QUEUE)
-          webhookProducerInitialized = true
-        } catch (err) {
-          logger.error('webhook_producer_init_failed', { error: err instanceof Error ? err.message : String(err) })
-        }
-      }
 
       // Build command envelope — override actor.userId with authenticated user for security
       const envelope: CommandEnvelope = {

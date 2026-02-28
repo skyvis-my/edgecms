@@ -14,7 +14,10 @@ import type { ActorRole } from '@/auth/rbac'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
-import { commandsController } from '@/commands/commands.controller'
+import {
+  commandsController,
+  initializeWebhookProducerIfNeeded,
+} from '@/commands/commands.controller'
 import { createDb } from '@/database/db'
 import { entriesController } from '@/entries/entries.controller'
 import type { Env } from '@/env'
@@ -47,6 +50,7 @@ import { tenantsService } from '@/tenants/tenants.service'
 import { usersRepository } from '@/users/users.repository'
 import { usersController } from '@/users/users.controller'
 import { versioningController } from '@/versioning/versioning.controller'
+import { eventBus } from '@/webhooks/event-bus'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 
 function parseCorsAllowedOrigins(raw: string | undefined): Set<string> {
@@ -504,5 +508,6 @@ if (configuredPluginHookTimeoutMs !== undefined) {
   pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)
 }
 void loadPlugins(parsePluginConfig(startupEnv.EDGE_PLUGINS_JSON))
+initializeWebhookProducerIfNeeded(startupEnv, eventBus)
 
 export type App = ReturnType<typeof createApp>
