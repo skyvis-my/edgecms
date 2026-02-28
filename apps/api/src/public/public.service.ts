@@ -4,6 +4,8 @@ import { kvService } from '@/cache/kv.service'
 import { snapshotService } from '@/cache/snapshot.service'
 import type { Database } from '@/database/db'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
+import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
+import { buildDrizzleConditions, buildSortClause, hashFilterParams } from '@/public/query-filter'
 import { publicRepository } from './public.repository'
 
 export type PublicCacheMeta = {
@@ -110,10 +112,13 @@ export const publicService = {
     page: number
     perPage: number
     tenantId?: string
+    filters?: ParsedFilter[]
+    sort?: ParsedSort
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
-    const { db, kv, collectionSlug, locale, page, perPage, tenantId } = params
+    const { db, kv, collectionSlug, locale, page, perPage, tenantId, filters = [], sort } = params
+    const filterHash = hashFilterParams(filters, sort)
     const tracker = new CacheMetadataTracker()
-    const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}`
+    const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
@@ -121,12 +126,16 @@ export const publicService = {
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
+      const extraConditions = buildDrizzleConditions(filters)
+      const orderByClause = buildSortClause(sort)
+
       const generatedSnapshot = await snapshotService.generateListSnapshot(
         db,
         collectionSlug,
         locale,
         tenantId,
-        { page, perPage }
+        { page, perPage },
+        { extraConditions, orderByClause }
       )
 
       if (!generatedSnapshot) {

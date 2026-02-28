@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'bun:test'
+
+const { parsePublicFilters, hashFilterParams } = await import(
+  `../public/query-filter?bypass=${Date.now()}`
+)
+
+describe('parsePublicFilters', () => {
+  it('returns empty filters when no query params', () => {
+    const result = parsePublicFilters({})
+    expect(result.sort).toBeUndefined()
+    expect(result.filters).toEqual([])
+  })
+
+  it('parses sort parameter', () => {
+    const result = parsePublicFilters({ sort: 'createdAt' })
+    expect(result.sort).toEqual({ field: 'createdAt', order: 'asc' })
+  })
+
+  it('parses sort with desc prefix', () => {
+    const result = parsePublicFilters({ sort: '-updatedAt' })
+    expect(result.sort).toEqual({ field: 'updatedAt', order: 'desc' })
+  })
+
+  it('rejects sort on disallowed fields', () => {
+    const result = parsePublicFilters({ sort: 'id' })
+    expect(result.sort).toBeUndefined()
+  })
+
+  it('parses filter[field]=value as equals', () => {
+    const result = parsePublicFilters({ 'filter[status]': 'active' })
+    expect(result.filters).toEqual([
+      { field: 'status', operator: 'eq', value: 'active' },
+    ])
+  })
+
+  it('parses filter[field][operator]=value', () => {
+    const result = parsePublicFilters({ 'filter[data.price][gte]': '100' })
+    expect(result.filters).toEqual([
+      { field: 'data.price', operator: 'gte', value: '100' },
+    ])
+  })
+
+  it('parses filter[field][in] as comma-separated list', () => {
+    const result = parsePublicFilters({ 'filter[data.category][in]': 'tech,science' })
+    expect(result.filters).toEqual([
+      { field: 'data.category', operator: 'in', value: ['tech', 'science'] },
+    ])
+  })
+
+  it('rejects unsupported operators', () => {
+    const result = parsePublicFilters({ 'filter[data.x][nope]': 'val' })
+    expect(result.filters).toEqual([])
+  })
+
+  it('limits to 10 filter conditions', () => {
+    const params: Record<string, string> = {}
+    for (let i = 0; i < 15; i++) {
+      params[`filter[data.f${i}]`] = `v${i}`
+    }
+    const result = parsePublicFilters(params)
+    expect(result.filters.length).toBe(10)
+  })
+})
+
+describe('hashFilterParams', () => {
+  it('returns stable hash for same filters', () => {
+    const filters = [{ field: 'data.status', operator: 'eq' as const, value: 'active' }]
+    const sort = { field: 'createdAt', order: 'desc' as const }
+    const hash1 = hashFilterParams(filters, sort)
+    const hash2 = hashFilterParams(filters, sort)
+    expect(hash1).toBe(hash2)
+  })
+
+  it('returns "none" for empty filters and no sort', () => {
+    expect(hashFilterParams([], undefined)).toBe('none')
+  })
+
+  it('returns different hashes for different filters', () => {
+    const hash1 = hashFilterParams(
+      [{ field: 'data.a', operator: 'eq' as const, value: 'x' }],
+      undefined
+    )
+    const hash2 = hashFilterParams(
+      [{ field: 'data.b', operator: 'eq' as const, value: 'y' }],
+      undefined
+    )
+    expect(hash1).not.toBe(hash2)
+  })
+})

@@ -1,4 +1,5 @@
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { collections, entries, entryVersions } from '@/database/schema'
 
@@ -30,6 +31,8 @@ export interface PublicVisibilityFilters {
   page?: number
   perPage?: number
   now?: string
+  extraConditions?: SQL[]
+  orderByClause?: SQL
 }
 
 function resolveTenantScope(tenantId?: string): string {
@@ -103,25 +106,41 @@ export const entriesRepository = {
     db: Database,
     filters: PublicVisibilityFilters
   ): Promise<{ rows: EntryRow[]; total: number }> {
-    const { collectionId, page = 1, perPage = 20, now = new Date().toISOString() } = filters
-    const where = and(
+    const {
+      collectionId,
+      page = 1,
+      perPage = 20,
+      now = new Date().toISOString(),
+      extraConditions = [],
+      orderByClause,
+    } = filters
+
+    const baseConditions = [
       eq(entries.collectionId, collectionId),
       inArray(entries.status, ['published', 'scheduled']),
       or(isNull(entries.publishAt), lte(entries.publishAt, now)),
-      or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now))
-    )
+      or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now)),
+    ]
+
+    const where = and(...baseConditions, ...extraConditions)
     const offset = (page - 1) * perPage
 
-    const countResult = await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
+    const countResult = await db
+      .select({ count: sql<number>`count(*)` })
+      .from(entries)
+      .where(where)
     const total = countResult[0]?.count ?? 0
 
-    const rows = await db
+    const query = db
       .select()
       .from(entries)
       .where(where)
-      .orderBy(desc(entries.createdAt))
       .limit(perPage)
       .offset(offset)
+
+    const rows = orderByClause
+      ? await query.orderBy(orderByClause)
+      : await query.orderBy(desc(entries.createdAt))
 
     return { rows, total }
   },

@@ -17,6 +17,7 @@ vi.mock('@/entries/entries.repository', () => ({
     findAll: vi.fn(),
     findById: vi.fn(),
     findByCollectionAndSlug: vi.fn(),
+    findVisibleByCollection: vi.fn(),
   },
 }))
 
@@ -75,7 +76,7 @@ describe('snapshotService', () => {
         status: 'published',
         data: { title: { en: 'Hello', fr: 'Bonjour' }, count: 42 },
       })
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [entry], total: 1 })
 
       // Resolver returns populated entry (no additional relations)
       mockResolver.populate.mockResolvedValue({
@@ -97,7 +98,7 @@ describe('snapshotService', () => {
 
     it('returns empty entries array when no published entries', async () => {
       mockCollRepo.findBySlug.mockResolvedValue(makeCollection({ slug: 'articles' }))
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [], total: 0 })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
 
       const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')
 
@@ -115,7 +116,7 @@ describe('snapshotService', () => {
         publishAt: new Date(now - 60_000).toISOString(),
         unpublishAt: new Date(now + 60_000).toISOString(),
       })
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [entry], total: 1 })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [entry], total: 1 })
       mockResolver.populate.mockResolvedValue({ ...entry, data: {} })
 
       const result = await snapshotService.generateListSnapshot(db, 'articles', 'en')

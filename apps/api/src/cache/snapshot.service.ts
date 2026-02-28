@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { eq, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
@@ -105,25 +105,24 @@ export const snapshotService = {
     collectionSlug: string,
     locale: string,
     tenantId?: string,
-    pagination?: { page?: number; perPage?: number }
+    pagination?: { page?: number; perPage?: number },
+    queryOptions?: {
+      extraConditions?: SQL[]
+      orderByClause?: SQL
+    }
   ): Promise<ListSnapshot | null> {
-    const nowIso = new Date().toISOString()
-
     // Fetch the collection definition by slug
     const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
     if (!collection) {
       return null
     }
 
-    const { rows: candidateEntries } = await entriesRepository.findAll(db, {
+    const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
       collectionId: collection.id,
       page: Math.max(1, pagination?.page ?? 1),
       perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
+      ...queryOptions,
     })
-
-    const visibleEntries = candidateEntries.filter((entry) =>
-      isEntryVisibleAtRequestTime(entry, nowIso)
-    )
 
     // Process each entry: flatten localized fields and resolve relations
     const processedEntries = await Promise.all(

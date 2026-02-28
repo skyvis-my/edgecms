@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
 import type { Env } from '@/env'
+import { parsePublicFilters } from '@/public/query-filter'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { publicService } from './public.service'
 
@@ -107,6 +108,9 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
+      const rawQuery = ctx.query as Record<string, string | undefined>
+      const { filters, sort } = parsePublicFilters(rawQuery)
+
       const result = await publicService.getCollectionList({
         db,
         kv,
@@ -115,6 +119,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         page,
         perPage,
         tenantId: tenantCtx?.tenant.id,
+        filters,
+        sort,
       })
 
       if (!result.success && result.error.status === 404) {
@@ -159,6 +165,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         locale: t.Optional(t.String()),
         page: t.Optional(t.String()),
         perPage: t.Optional(t.String()),
+        sort: t.Optional(t.String()),
       }),
     }
   )

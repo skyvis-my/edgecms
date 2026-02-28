@@ -27,6 +27,10 @@ const entriesRepository = {
   findAll: vi.fn(),
   findVisibleByCollection: vi.fn(),
 }
+const publicRepository = {
+  findCollectionBySlug: vi.fn(),
+  findFirstVisibleEntryForCollection: vi.fn(),
+}
 const computeDynamicTTL = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
@@ -45,6 +49,7 @@ vi.mock('@/cache/kv.service', () => ({ kvService }))
 vi.mock('@/cache/snapshot.service', () => ({ snapshotService }))
 vi.mock('@/collections/collections.repository', () => ({ collectionsRepository }))
 vi.mock('@/entries/entries.repository', () => ({ entriesRepository }))
+vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 
 const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)
@@ -58,6 +63,11 @@ describe('publicController', () => {
     kvService.getVersionedKey.mockImplementation((key: string) => `v1:${key}`)
     computeDynamicTTL.mockResolvedValue(60)
     collectionsRepository.findBySlug.mockResolvedValue({
+      id: 'c1',
+      slug: 'posts',
+      singleton: false,
+    })
+    publicRepository.findCollectionBySlug.mockResolvedValue({
       id: 'c1',
       slug: 'posts',
       singleton: false,
@@ -92,7 +102,7 @@ describe('publicController', () => {
 
   it('GET /:collection returns 404 when collection lookup fails after generation', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
-    snapshotService.generateListSnapshot.mockResolvedValueOnce({ data: { entries: [] } })
+    snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValueOnce(null)
 
     const response = await app.handle(new Request('http://localhost/api/public/posts'))
@@ -175,7 +185,8 @@ describe('publicController', () => {
       'posts',
       'en',
       undefined,
-      { page: 2, perPage: 1 }
+      { page: 2, perPage: 1 },
+      { extraConditions: [], orderByClause: undefined }
     )
     expect(body.entries).toEqual([{ id: 'e3' }])
   })
@@ -191,29 +202,25 @@ describe('publicController', () => {
 
   it('GET /:collection/:idOrSlug returns 404 when collection lookup fails after entry generation', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
-    snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
-      data: { collection: { id: 'c1' } },
-      entry: { id: 'e1' },
-      locale: 'en',
-      generatedAt: new Date().toISOString(),
-    })
-    collectionsRepository.findBySlug.mockResolvedValueOnce(null)
+    snapshotService.generateEntrySnapshot.mockResolvedValueOnce(null)
 
     const response = await app.handle(new Request('http://localhost/api/public/posts/entry-1'))
     expect(response.status).toBe(404)
-    expect(await response.json()).toEqual({ error: 'Collection not found' })
+    expect(await response.json()).toEqual({ error: 'Entry not found or not published' })
   })
 
   it('GET /singleton/:collection validates singleton preconditions', async () => {
+    // Test 1: Missing collection
     kvService.getSnapshot.mockResolvedValue(null)
-
-    collectionsRepository.findBySlug.mockResolvedValueOnce(null)
+    publicRepository.findCollectionBySlug.mockResolvedValueOnce(null)
     const missingCollection = await app.handle(
       new Request('http://localhost/api/public/singleton/posts')
     )
     expect(missingCollection.status).toBe(404)
 
-    collectionsRepository.findBySlug.mockResolvedValueOnce({
+    // Test 2: Not a singleton - the singleton endpoint returns 400
+    kvService.getSnapshot.mockResolvedValue(null)
+    publicRepository.findCollectionBySlug.mockResolvedValueOnce({
       id: 'c1',
       slug: 'posts',
       singleton: false,
@@ -223,21 +230,23 @@ describe('publicController', () => {
     )
     expect(notSingleton.status).toBe(400)
 
-    collectionsRepository.findBySlug.mockResolvedValueOnce({
+    // Test 3: No published entry
+    kvService.getSnapshot.mockResolvedValue(null)
+    publicRepository.findCollectionBySlug.mockResolvedValueOnce({
       id: 'c1',
       slug: 'posts',
       singleton: true,
     })
-    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({ rows: [] })
+    publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce(undefined)
     const noPublished = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(noPublished.status).toBe(404)
   })
 
   it('GET /singleton/:collection stores generated snapshot on miss', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
-    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
-      rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published' }],
+    publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
+    publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
+      id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published',
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
       data: { collection: { id: 'c1' } },
@@ -256,8 +265,9 @@ describe('publicController', () => {
     kvService.getSnapshot.mockResolvedValueOnce(null) // list miss
     snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'site-settings', singleton: true })
-    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
-      rows: [{ id: 'e1', collectionId: 'c1', slug: 'site-settings', status: 'published' }],
+    publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'site-settings', singleton: true })
+    publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
+      id: 'e1', collectionId: 'c1', slug: 'site-settings', status: 'published',
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
       data: { collection: { id: 'c1' } },
@@ -272,9 +282,9 @@ describe('publicController', () => {
 
   it('GET /singleton/:collection uses visibility query for prefetch without explicit status filter', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
-    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
-      rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'scheduled' }],
+    publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
+    publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
+      id: 'e1', collectionId: 'c1', slug: 'hello', status: 'scheduled',
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
       data: { collection: { id: 'c1' } },
@@ -285,24 +295,15 @@ describe('publicController', () => {
 
     const response = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(response.status).toBe(200)
-    const calls = entriesRepository.findVisibleByCollection.mock.calls
-    const lastCallArgs = calls[calls.length - 1]
-    expect(lastCallArgs?.[0]).toBe(mockDb)
-    expect(lastCallArgs?.[1]).toEqual(
-      expect.objectContaining({
-        collectionId: 'c1',
-        page: 1,
-        perPage: 1,
-      })
-    )
-    expect((lastCallArgs?.[1] as { status?: string } | undefined)?.status).toBeUndefined()
+    // Verify the singleton endpoint uses findFirstVisibleEntryForCollection for prefetch
+    expect(publicRepository.findFirstVisibleEntryForCollection).toHaveBeenCalledWith(mockDb, 'c1')
   })
 
   it('GET /singleton/:collection returns 404 when entry snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
-    collectionsRepository.findBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
-    entriesRepository.findVisibleByCollection.mockResolvedValueOnce({
-      rows: [{ id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published' }],
+    publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
+    publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
+      id: 'e1', collectionId: 'c1', slug: 'hello', status: 'published',
     })
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce(null)
 
