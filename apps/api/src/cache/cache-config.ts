@@ -8,10 +8,10 @@ export const CACHE_NAMESPACE = {
 export type CacheNamespace = (typeof CACHE_NAMESPACE)[keyof typeof CACHE_NAMESPACE]
 
 const MEMORY_TTL_SECONDS: Record<CacheNamespace, number> = {
-  content: 30,
-  collection: 120,
+  content: 60,
+  collection: 300,
   cors: 300,
-  api: 10,
+  api: 30,
 }
 
 const DEFAULT_MEMORY_TTL_SECONDS = 30
