@@ -109,7 +109,12 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
       const rawQuery = ctx.query as Record<string, string | undefined>
-      const { filters, sort } = parsePublicFilters(rawQuery)
+      const { filters, sort, errors } = parsePublicFilters(rawQuery)
+      if (errors.length > 0) {
+        set.status = 400
+        setPublicMissCache(set.headers)
+        return { error: 'Invalid filter parameters', details: errors }
+      }
 
       const result = await publicService.getCollectionList({
         db,

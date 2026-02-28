@@ -9,6 +9,7 @@ describe('parsePublicFilters', () => {
     const result = parsePublicFilters({})
     expect(result.sort).toEqual([])
     expect(result.filters).toEqual([])
+    expect(result.errors).toEqual([])
   })
 
   it('parses sort parameter', () => {
@@ -164,5 +165,26 @@ describe('buildDrizzleConditions', () => {
     ]
     const hash = hashFilterParams([], sort)
     expect(hash).not.toBe('none')
+  })
+
+  it('returns validation errors for invalid filter operator', () => {
+    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 7}`)
+    const result = parsePublicFilters({
+      'filter[status][invalid_op]': 'draft',
+    })
+    expect(result.errors).toEqual([
+      'Invalid operator "invalid_op" for field "status". Valid: eq, neq, gt, gte, lt, lte, contains, in, not_in, exists',
+    ])
+    expect(result.filters).toEqual([])
+  })
+
+  it('returns validation errors for disallowed filter field', () => {
+    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 8}`)
+    const result = parsePublicFilters({
+      'filter[id][eq]': 'abc',
+    })
+    expect(result.errors).toEqual([
+      'Field "id" is not filterable. Allowed top-level fields: slug, createdAt, updatedAt, status. Use data.fieldName for custom fields.',
+    ])
   })
 })

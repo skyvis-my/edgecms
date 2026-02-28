@@ -25,12 +25,14 @@ export type ParsedSort = {
 export type ParsedPublicQuery = {
   filters: ParsedFilter[]
   sort: ParsedSort[]
+  errors: string[]
 }
 
 export function parsePublicFilters(
   query: Record<string, string | undefined>
 ): ParsedPublicQuery {
   const filters: ParsedFilter[] = []
+  const errors: string[] = []
 
   const sortParam = query.sort
   const sort: ParsedSort[] = []
@@ -56,8 +58,18 @@ export function parsePublicFilters(
     const field = match[1]!
     const operatorStr = match[2] ?? 'eq'
 
-    if (!isValidOperator(operatorStr)) continue
-    if (!isAllowedFilterField(field)) continue
+    if (!isValidOperator(operatorStr)) {
+      errors.push(
+        `Invalid operator "${operatorStr}" for field "${field}". Valid: ${VALID_OPERATORS.join(', ')}`
+      )
+      continue
+    }
+    if (!isAllowedFilterField(field)) {
+      errors.push(
+        `Field "${field}" is not filterable. Allowed top-level fields: ${[...FILTERABLE_TOP_LEVEL].join(', ')}. Use data.fieldName for custom fields.`
+      )
+      continue
+    }
 
     const value =
       operatorStr === 'in' || operatorStr === 'not_in'
@@ -67,7 +79,7 @@ export function parsePublicFilters(
     filters.push({ field, operator: operatorStr, value })
   }
 
-  return { filters, sort }
+  return { filters, sort, errors }
 }
 
 export function hashFilterParams(
