@@ -7,23 +7,23 @@ const { parsePublicFilters, hashFilterParams } = await import(
 describe('parsePublicFilters', () => {
   it('returns empty filters when no query params', () => {
     const result = parsePublicFilters({})
-    expect(result.sort).toBeUndefined()
+    expect(result.sort).toEqual([])
     expect(result.filters).toEqual([])
   })
 
   it('parses sort parameter', () => {
     const result = parsePublicFilters({ sort: 'createdAt' })
-    expect(result.sort).toEqual({ field: 'createdAt', order: 'asc' })
+    expect(result.sort).toEqual([{ field: 'createdAt', order: 'asc' }])
   })
 
   it('parses sort with desc prefix', () => {
     const result = parsePublicFilters({ sort: '-updatedAt' })
-    expect(result.sort).toEqual({ field: 'updatedAt', order: 'desc' })
+    expect(result.sort).toEqual([{ field: 'updatedAt', order: 'desc' }])
   })
 
   it('rejects sort on disallowed fields', () => {
     const result = parsePublicFilters({ sort: 'id' })
-    expect(result.sort).toBeUndefined()
+    expect(result.sort).toEqual([])
   })
 
   it('parses filter[field]=value as equals', () => {
@@ -65,24 +65,24 @@ describe('parsePublicFilters', () => {
 describe('hashFilterParams', () => {
   it('returns stable hash for same filters', () => {
     const filters = [{ field: 'data.status', operator: 'eq' as const, value: 'active' }]
-    const sort = { field: 'createdAt', order: 'desc' as const }
+    const sort = [{ field: 'createdAt', order: 'desc' as const }]
     const hash1 = hashFilterParams(filters, sort)
     const hash2 = hashFilterParams(filters, sort)
     expect(hash1).toBe(hash2)
   })
 
   it('returns "none" for empty filters and no sort', () => {
-    expect(hashFilterParams([], undefined)).toBe('none')
+    expect(hashFilterParams([], [])).toBe('none')
   })
 
   it('returns different hashes for different filters', () => {
     const hash1 = hashFilterParams(
       [{ field: 'data.a', operator: 'eq' as const, value: 'x' }],
-      undefined
+      []
     )
     const hash2 = hashFilterParams(
       [{ field: 'data.b', operator: 'eq' as const, value: 'y' }],
-      undefined
+      []
     )
     expect(hash1).not.toBe(hash2)
   })
@@ -135,5 +135,34 @@ describe('buildDrizzleConditions', () => {
     expect(result.filters).toEqual([
       { field: 'data.subtitle', operator: 'exists', value: 'true' },
     ])
+  })
+
+  it('parses comma-separated multi-field sort', () => {
+    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 4}`)
+    const result = parsePublicFilters({ sort: '-createdAt,slug' })
+    expect(result.sort).toEqual([
+      { field: 'createdAt', order: 'desc' },
+      { field: 'slug', order: 'asc' },
+    ])
+  })
+
+  it('builds multi-field ORDER BY clause', () => {
+    const { buildSortClause } = require(`../public/query-filter?bypass=${Date.now() + 5}`)
+    const sort = [
+      { field: 'createdAt', order: 'desc' as const },
+      { field: 'slug', order: 'asc' as const },
+    ]
+    const clause = buildSortClause(sort)
+    expect(clause).toBeDefined()
+  })
+
+  it('hashes multi-sort for cache key', () => {
+    const { hashFilterParams } = require(`../public/query-filter?bypass=${Date.now() + 6}`)
+    const sort = [
+      { field: 'createdAt', order: 'desc' as const },
+      { field: 'slug', order: 'asc' as const },
+    ]
+    const hash = hashFilterParams([], sort)
+    expect(hash).not.toBe('none')
   })
 })

@@ -24,7 +24,7 @@ export type ParsedSort = {
 
 export type ParsedPublicQuery = {
   filters: ParsedFilter[]
-  sort?: ParsedSort
+  sort: ParsedSort[]
 }
 
 export function parsePublicFilters(
@@ -33,12 +33,16 @@ export function parsePublicFilters(
   const filters: ParsedFilter[] = []
 
   const sortParam = query.sort
-  let sort: ParsedSort | undefined
+  const sort: ParsedSort[] = []
   if (sortParam) {
-    const isDesc = sortParam.startsWith('-')
-    const field = isDesc ? sortParam.slice(1) : sortParam
-    if (SORTABLE_FIELDS.has(field) || field.startsWith('data.')) {
-      sort = { field, order: isDesc ? 'desc' : 'asc' }
+    const sortFields = sortParam.split(',').map((s) => s.trim())
+    for (const sortField of sortFields) {
+      if (!sortField) continue
+      const isDesc = sortField.startsWith('-')
+      const field = isDesc ? sortField.slice(1) : sortField
+      if (SORTABLE_FIELDS.has(field) || field.startsWith('data.')) {
+        sort.push({ field, order: isDesc ? 'desc' : 'asc' })
+      }
     }
   }
 
@@ -68,9 +72,9 @@ export function parsePublicFilters(
 
 export function hashFilterParams(
   filters: ParsedFilter[],
-  sort: ParsedSort | undefined
+  sort: ParsedSort[]
 ): string {
-  if (filters.length === 0 && !sort) return 'none'
+  if (filters.length === 0 && sort.length === 0) return 'none'
 
   const canonical = JSON.stringify({ f: filters, s: sort })
   let hash = 0
@@ -81,7 +85,7 @@ export function hashFilterParams(
   return `q${Math.abs(hash).toString(36)}`
 }
 
-const TOP_LEVEL_COLUMNS: Record<string, typeof entries.slug> = {
+const TOP_LEVEL_COLUMNS: Record<string, typeof entries.slug | typeof entries.createdAt | typeof entries.updatedAt | typeof entries.status> = {
   slug: entries.slug,
   createdAt: entries.createdAt,
   updatedAt: entries.updatedAt,
@@ -99,18 +103,25 @@ export function buildDrizzleConditions(filters: ParsedFilter[]): SQL[] {
   return conditions
 }
 
-export function buildSortClause(sort: ParsedSort | undefined): SQL | undefined {
-  if (!sort) return undefined
+export function buildSortClause(sort: ParsedSort[]): SQL | undefined {
+  if (sort.length === 0) return undefined
 
-  if (sort.field.startsWith('data.')) {
-    const jsonPath = `$.${sort.field.slice(5)}`
-    const extract = sql`json_extract(${entries.data}, ${jsonPath})`
-    return sort.order === 'desc' ? sql`${extract} DESC` : sql`${extract} ASC`
+  const clauses: SQL[] = []
+  for (const s of sort) {
+    if (s.field.startsWith('data.')) {
+      const jsonPath = `$.${s.field.slice(5)}`
+      const extract = sql`json_extract(${entries.data}, ${jsonPath})`
+      clauses.push(s.order === 'desc' ? sql`${extract} DESC` : sql`${extract} ASC`)
+    } else {
+      const column = TOP_LEVEL_COLUMNS[s.field]
+      if (column) {
+        clauses.push(s.order === 'desc' ? sql`${column} DESC` : sql`${column} ASC`)
+      }
+    }
   }
 
-  const column = TOP_LEVEL_COLUMNS[sort.field]
-  if (!column) return undefined
-  return sort.order === 'desc' ? sql`${column} DESC` : sql`${column} ASC`
+  if (clauses.length === 0) return undefined
+  return sql.join(clauses, sql`, `)
 }
 
 function buildSingleCondition(filter: ParsedFilter): SQL | null {
@@ -124,11 +135,11 @@ function buildSingleCondition(filter: ParsedFilter): SQL | null {
 
   const column = TOP_LEVEL_COLUMNS[field]
   if (!column) return null
-  return applyOperator(column, operator, value)
+  return applyOperator(sql`${column}`, operator, value)
 }
 
 function applyOperator(
-  column: SQL | typeof entries.slug,
+  column: SQL,
   operator: FilterOperator,
   value: string | string[]
 ): SQL | null {

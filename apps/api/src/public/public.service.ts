@@ -5,6 +5,7 @@ import { snapshotService } from '@/cache/snapshot.service'
 import type { Database } from '@/database/db'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
+
 import { buildDrizzleConditions, buildSortClause, hashFilterParams } from '@/public/query-filter'
 import { publicRepository } from './public.repository'
 
@@ -113,10 +114,10 @@ export const publicService = {
     perPage: number
     tenantId?: string
     filters?: ParsedFilter[]
-    sort?: ParsedSort
+    sort?: ParsedSort[]
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
     const { db, kv, collectionSlug, locale, page, perPage, tenantId, filters = [], sort } = params
-    const filterHash = hashFilterParams(filters, sort)
+    const filterHash = hashFilterParams(filters, sort ?? [])
     const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
@@ -127,7 +128,7 @@ export const publicService = {
 
     if (!snapshot) {
       const extraConditions = buildDrizzleConditions(filters)
-      const orderByClause = buildSortClause(sort)
+      const orderByClause = buildSortClause(sort ?? [])
 
       const generatedSnapshot = await snapshotService.generateListSnapshot(
         db,
