@@ -1,6 +1,7 @@
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { relationsResolver } from '@/relations/relations.resolver'
+import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
@@ -287,35 +288,6 @@ function validateEntryFieldData(
   }
 
   return { valid: true }
-}
-
-/**
- * Flatten localized fields in entry data for a specific locale.
- * For localizable fields, extracts the value for the requested locale,
- * falling back to the default locale if not found.
- */
-function flattenLocaleFields(
-  data: Record<string, unknown>,
-  fields: Array<{ name: string; localizable: boolean }>,
-  locale: string,
-  defaultLocale: string
-): Record<string, unknown> {
-  const flattened: Record<string, unknown> = {}
-
-  for (const [key, value] of Object.entries(data)) {
-    const fieldDef = fields.find((f) => f.name === key)
-
-    if (fieldDef?.localizable && value && typeof value === 'object' && !Array.isArray(value)) {
-      // This is a localizable field - extract the requested locale
-      const localeObj = value as Record<string, unknown>
-      flattened[key] = localeObj[locale] ?? localeObj[defaultLocale] ?? null
-    } else {
-      // Non-localizable field or field not in definition - keep as-is
-      flattened[key] = value
-    }
-  }
-
-  return flattened
 }
 
 function parsePopulateQuery(populate?: string, depth?: string): {

@@ -4,6 +4,7 @@ import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import { relationsResolver } from '@/relations/relations.resolver'
+import { flattenLocaleFields } from '@/shared/locale'
 
 /**
  * List snapshot structure returned by generateListSnapshot.
@@ -52,34 +53,6 @@ export interface EntrySnapshot {
   tenantId?: string
 }
 
-/**
- * Flatten localized fields in entry data for a specific locale.
- * For localizable fields, extracts the value for the requested locale,
- * falling back to the default locale if not found.
- */
-function flattenLocaleFields(
-  data: Record<string, unknown>,
-  fields: Array<{ name: string; localizable: boolean }>,
-  locale: string,
-  defaultLocale: string
-): Record<string, unknown> {
-  const flattened: Record<string, unknown> = {}
-
-  for (const [key, value] of Object.entries(data)) {
-    const fieldDef = fields.find((f) => f.name === key)
-
-    if (fieldDef?.localizable && value && typeof value === 'object' && !Array.isArray(value)) {
-      // This is a localizable field - extract the requested locale
-      const localeObj = value as Record<string, unknown>
-      flattened[key] = localeObj[locale] ?? localeObj[defaultLocale] ?? null
-    } else {
-      // Non-localizable field or field not in definition - keep as-is
-      flattened[key] = value
-    }
-  }
-
-  return flattened
-}
 
 function isEntryVisibleAtRequestTime(
   entry: {
