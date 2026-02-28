@@ -1,3 +1,4 @@
+import type { CacheMetadataTracker } from '@/cache/cache-metadata'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 
@@ -131,10 +132,15 @@ export const kvService = {
    * @param key - Versioned or unversioned key
    * @returns Parsed JSON data, or null if not found
    */
-  async getSnapshot(kv: KVNamespace, key: string): Promise<unknown | null> {
+  async getSnapshot(
+    kv: KVNamespace,
+    key: string,
+    tracker?: CacheMetadataTracker
+  ): Promise<unknown | null> {
     const inMemoryValue = readMemorySnapshot(key)
     if (inMemoryValue !== null) {
       incrementMetric('cache_hits_total', { layer: 'memory' })
+      tracker?.recordHit('memory')
       return inMemoryValue
     }
     incrementMetric('cache_misses_total', { layer: 'memory' })
@@ -145,6 +151,7 @@ export const kvService = {
       return null
     }
     incrementMetric('cache_hits_total', { layer: 'kv' })
+    tracker?.recordHit('kv')
 
     try {
       const parsed = JSON.parse(value)

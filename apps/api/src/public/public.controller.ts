@@ -26,7 +26,8 @@ function setPublicCacheHeaders(
   headers: CacheHeaders,
   cacheTag: string,
   browserTTL: number,
-  cdnTTL: number
+  cdnTTL: number,
+  debugHeaders?: Record<string, string>
 ) {
   headers['Cache-Control'] =
     `public, max-age=${browserTTL}, ` +
@@ -38,6 +39,11 @@ function setPublicCacheHeaders(
     `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
   headers.Vary = 'Accept-Encoding'
   headers['Cache-Tag'] = cacheTag
+  if (debugHeaders) {
+    for (const [key, value] of Object.entries(debugHeaders)) {
+      headers[key] = value
+    }
+  }
 }
 
 export const publicController = new Elysia({ prefix: '/api/public' })
@@ -125,7 +131,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
             set.headers,
             singletonFallback.data.cache.cacheTag,
             singletonFallback.data.cache.browserTTL,
-            singletonFallback.data.cache.cdnTTL
+            singletonFallback.data.cache.cdnTTL,
+            singletonFallback.data.cache.debugHeaders
           )
           return singletonFallback.data.payload
         }
@@ -141,7 +148,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         set.headers,
         result.data.cache.cacheTag,
         result.data.cache.browserTTL,
-        result.data.cache.cdnTTL
+        result.data.cache.cdnTTL,
+        result.data.cache.debugHeaders
       )
 
       return result.data.payload
@@ -186,7 +194,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         set.headers,
         result.data.cache.cacheTag,
         result.data.cache.browserTTL,
-        result.data.cache.cdnTTL
+        result.data.cache.cdnTTL,
+        result.data.cache.debugHeaders
       )
 
       return result.data.payload
@@ -226,7 +235,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         set.headers,
         result.data.cache.cacheTag,
         result.data.cache.browserTTL,
-        result.data.cache.cdnTTL
+        result.data.cache.cdnTTL,
+        result.data.cache.debugHeaders
       )
 
       return result.data.payload

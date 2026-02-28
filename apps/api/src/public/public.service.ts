@@ -1,4 +1,5 @@
 import { assetsService } from '@/assets/assets.service'
+import { CacheMetadataTracker } from '@/cache/cache-metadata'
 import { kvService } from '@/cache/kv.service'
 import { snapshotService } from '@/cache/snapshot.service'
 import type { Database } from '@/database/db'
@@ -9,6 +10,7 @@ export type PublicCacheMeta = {
   cacheTag: string
   browserTTL: number
   cdnTTL: number
+  debugHeaders: Record<string, string>
 }
 
 type PublicError = {
@@ -110,11 +112,12 @@ export const publicService = {
     tenantId?: string
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
     const { db, kv, collectionSlug, locale, page, perPage, tenantId } = params
+    const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
-    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
@@ -153,6 +156,7 @@ export const publicService = {
           cacheTag: `collection:${collectionSlug},locale:${locale}`,
           browserTTL,
           cdnTTL,
+          debugHeaders: tracker.toHeaders(),
         },
       },
     }
@@ -169,13 +173,14 @@ export const publicService = {
     tenantId?: string
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
     const { db, kv, collectionSlug, idOrSlug, locale, populateParam, depth, tenantId } = params
+    const tracker = new CacheMetadataTracker()
     const { cacheToken, fieldNames } = normalizePopulateQuery(populateParam)
     const normalizedDepth = Math.min(Math.max(depth, 1), 3)
     const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
-    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
@@ -225,6 +230,7 @@ export const publicService = {
           cacheTag: `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`,
           browserTTL,
           cdnTTL,
+          debugHeaders: tracker.toHeaders(),
         },
       },
     }
@@ -238,11 +244,12 @@ export const publicService = {
     tenantId?: string
   }): Promise<PublicResult<{ payload: unknown; cache: PublicCacheMeta }>> {
     const { db, kv, collectionSlug, locale, tenantId } = params
+    const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
-    let snapshot = await kvService.getSnapshot(kv, versionedKey)
+    let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 
     if (!snapshot) {
@@ -292,6 +299,7 @@ export const publicService = {
           cacheTag: `collection:${collectionSlug},locale:${locale}`,
           browserTTL,
           cdnTTL,
+          debugHeaders: tracker.toHeaders(),
         },
       },
     }
