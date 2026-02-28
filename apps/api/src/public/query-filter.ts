@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { entries } from '@/database/schema'
 
-const VALID_OPERATORS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'not_in'] as const
+const VALID_OPERATORS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'not_in', 'exists'] as const
 type FilterOperator = (typeof VALID_OPERATORS)[number]
 
 const SORTABLE_FIELDS = new Set(['createdAt', 'updatedAt', 'slug'])
@@ -157,6 +157,10 @@ function applyOperator(
       if (!Array.isArray(value) || value.length === 0) return null
       const placeholders = value.map((val) => sql`${val}`)
       return sql`${column} NOT IN (${sql.join(placeholders, sql`, `)})`
+    }
+    case 'exists': {
+      const isExists = (value as string) === 'true'
+      return isExists ? sql`${column} IS NOT NULL` : sql`${column} IS NULL`
     }
     default:
       return null

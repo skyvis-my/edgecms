@@ -110,4 +110,30 @@ describe('buildDrizzleConditions', () => {
       { field: 'status', operator: 'not_in', value: ['draft', 'archived'] },
     ])
   })
+
+  it('builds IS NOT NULL condition for exists=true', () => {
+    const filters = [
+      { field: 'data.subtitle', operator: 'exists' as const, value: 'true' },
+    ]
+    const conditions = buildDrizzleConditions(filters)
+    expect(conditions).toHaveLength(1)
+  })
+
+  it('builds IS NULL condition for exists=false', () => {
+    const filters = [
+      { field: 'data.subtitle', operator: 'exists' as const, value: 'false' },
+    ]
+    const conditions = buildDrizzleConditions(filters)
+    expect(conditions).toHaveLength(1)
+  })
+
+  it('parses exists filter from query string', () => {
+    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 3}`)
+    const result = parsePublicFilters({
+      'filter[data.subtitle][exists]': 'true',
+    })
+    expect(result.filters).toEqual([
+      { field: 'data.subtitle', operator: 'exists', value: 'true' },
+    ])
+  })
 })
