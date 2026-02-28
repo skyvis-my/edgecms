@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { entries } from '@/database/schema'
 
-const VALID_OPERATORS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in'] as const
+const VALID_OPERATORS = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'contains', 'in', 'not_in'] as const
 type FilterOperator = (typeof VALID_OPERATORS)[number]
 
 const SORTABLE_FIELDS = new Set(['createdAt', 'updatedAt', 'slug'])
@@ -56,7 +56,7 @@ export function parsePublicFilters(
     if (!isAllowedFilterField(field)) continue
 
     const value =
-      operatorStr === 'in'
+      operatorStr === 'in' || operatorStr === 'not_in'
         ? rawValue.split(',').map((v) => v.trim())
         : rawValue
 
@@ -152,6 +152,11 @@ function applyOperator(
       if (!Array.isArray(value) || value.length === 0) return null
       const placeholders = value.map((val) => sql`${val}`)
       return sql`${column} IN (${sql.join(placeholders, sql`, `)})`
+    }
+    case 'not_in': {
+      if (!Array.isArray(value) || value.length === 0) return null
+      const placeholders = value.map((val) => sql`${val}`)
+      return sql`${column} NOT IN (${sql.join(placeholders, sql`, `)})`
     }
     default:
       return null

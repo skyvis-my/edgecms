@@ -87,3 +87,27 @@ describe('hashFilterParams', () => {
     expect(hash1).not.toBe(hash2)
   })
 })
+
+const { buildDrizzleConditions } = await import(
+  `../public/query-filter?bypass=${Date.now() + 1}`
+)
+
+describe('buildDrizzleConditions', () => {
+  it('builds NOT IN condition for not_in operator', () => {
+    const filters = [
+      { field: 'status', operator: 'not_in' as const, value: ['draft', 'archived'] },
+    ]
+    const conditions = buildDrizzleConditions(filters)
+    expect(conditions).toHaveLength(1)
+  })
+
+  it('parses not_in filter from query string', () => {
+    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 2}`)
+    const result = parsePublicFilters({
+      'filter[status][not_in]': 'draft,archived',
+    })
+    expect(result.filters).toEqual([
+      { field: 'status', operator: 'not_in', value: ['draft', 'archived'] },
+    ])
+  })
+})
