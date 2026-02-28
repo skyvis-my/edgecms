@@ -3,6 +3,7 @@ import { openapi } from '@elysiajs/openapi'
 import { Elysia } from 'elysia'
 import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
+import { warmPublicCache } from '@/cache/cache-warming'
 import { assetsController } from '@/assets/assets.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
@@ -14,6 +15,7 @@ import type { ActorRole } from '@/auth/rbac'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
+import { collectionsRepository } from '@/collections/collections.repository'
 import {
   commandsController,
   initializeWebhookProducerIfNeeded,
@@ -39,6 +41,7 @@ import {
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import { pluginsController } from '@/plugins/plugins.controller'
 import { publicController } from '@/public/public.controller'
+import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
@@ -514,5 +517,24 @@ if (configuredPluginHookTimeoutMs !== undefined) {
 }
 void loadPlugins(parsePluginConfig(startupEnv.EDGE_PLUGINS_JSON))
 initializeWebhookProducerIfNeeded(startupEnv, eventBus)
+
+// Fire and forget — don't block worker startup
+if (startupEnv.CACHE && startupEnv.DB) {
+  void warmPublicCache({
+    db: createDb(startupEnv.DB),
+    kv: startupEnv.CACHE,
+    getCollections: async (db) => {
+      const rows = await collectionsRepository.findAll(db)
+      return rows.map((c) => ({
+        id: c.id,
+        slug: c.slug,
+        singleton: c.singleton,
+        defaultLocale: c.defaultLocale ?? 'en',
+      }))
+    },
+    getCollectionList: (p) => publicService.getCollectionList(p),
+    getSingletonEntry: (p) => publicService.getSingletonEntry(p),
+  })
+}
 
 export type App = ReturnType<typeof createApp>
