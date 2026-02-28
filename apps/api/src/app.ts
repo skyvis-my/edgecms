@@ -43,6 +43,7 @@ import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-norma
 import { relationsController } from '@/relations/relations.controller'
 import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
+import { getCachedCorsOrigin } from '@/tenants/cors-cache'
 import { extractTenantSlug } from '@/tenants/tenant-path'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
 import { tenantsController } from '@/tenants/tenants.controller'
@@ -99,10 +100,14 @@ async function resolveAllowedCorsOrigin(request: Request): Promise<string | null
   }
 
   if (tenantSlug) {
-    const db = createDb((env as Env).DB)
-    const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
-    if (tenantResult.success && tenantResult.data.corsOrigin) {
-      return normalizeOrigin(tenantResult.data.corsOrigin) === normalizedOrigin ? origin : null
+    const corsOrigin = await getCachedCorsOrigin(tenantSlug, async (slug) => {
+      const db = createDb((env as Env).DB)
+      const tenantResult = await tenantsService.findByIdOrSlug(db, slug)
+      return tenantResult.success ? (tenantResult.data.corsOrigin ?? null) : null
+    })
+
+    if (corsOrigin) {
+      return normalizeOrigin(corsOrigin) === normalizedOrigin ? origin : null
     }
   }
 
