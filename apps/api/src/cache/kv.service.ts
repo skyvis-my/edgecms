@@ -1,4 +1,5 @@
 import type { CacheMetadataTracker } from '@/cache/cache-metadata'
+import { CACHE_NAMESPACE, getMemoryTTL } from '@/cache/cache-config'
 import { LRUMemoryCache } from '@/cache/memory-cache'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
@@ -141,7 +142,7 @@ export const kvService = {
     try {
       const parsed = JSON.parse(value)
       // Use 30s default TTL for memory cache (will be overridden by per-namespace TTLs in Task 2)
-      writeMemorySnapshot(key, parsed, 30)
+      writeMemorySnapshot(key, parsed, getMemoryTTL(CACHE_NAMESPACE.CONTENT))
       return parsed
     } catch {
       logger.error('snapshot_json_parse_failed', { key })
@@ -169,7 +170,7 @@ export const kvService = {
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
     await kv.put(key, serialized, { expirationTtl: boundedTTL })
-    memorySnapshotCache.set(key, data, boundedTTL)
+    memorySnapshotCache.set(key, data, getMemoryTTL(CACHE_NAMESPACE.CONTENT))
   },
 
   /**

@@ -1,7 +1,11 @@
-const CORS_CACHE_TTL_MS = 5 * 60 * 1000 // 5 minutes
+import { CACHE_NAMESPACE, getMemoryTTL } from '@/cache/cache-config'
 
 type CorsEntry = { value: string | null; expiresAtMs: number }
 const corsCache = new Map<string, CorsEntry>()
+
+function getCorsCacheTTLMs(): number {
+  return getMemoryTTL(CACHE_NAMESPACE.CORS) * 1000
+}
 
 export async function getCachedCorsOrigin(
   tenantSlug: string,
@@ -15,7 +19,7 @@ export async function getCachedCorsOrigin(
   const value = await resolver(tenantSlug)
   corsCache.set(tenantSlug, {
     value,
-    expiresAtMs: Date.now() + CORS_CACHE_TTL_MS,
+    expiresAtMs: Date.now() + getCorsCacheTTLMs(),
   })
   return value
 }
