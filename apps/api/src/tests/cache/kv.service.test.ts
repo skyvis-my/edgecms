@@ -140,4 +140,39 @@ describe('kvService', () => {
       expect(kv.delete).toHaveBeenCalledWith('v1:snapshot:articles:en:list')
     })
   })
+
+  describe('per-namespace TTL', () => {
+    it('accepts namespace parameter for getSnapshot', async () => {
+      const { CACHE_NAMESPACE } = await import(`../../cache/cache-config?bypass=${Date.now() + 1}`)
+      const data = { entries: [] }
+      await kv.put('v1:snapshot:articles:en:list', JSON.stringify(data))
+
+      // Should work with namespace parameter
+      const result = await kvService.getSnapshot(
+        kv,
+        'v1:snapshot:articles:en:list',
+        undefined,
+        CACHE_NAMESPACE.COLLECTION
+      )
+      expect(result).toEqual(data)
+    })
+
+    it('accepts namespace parameter for putSnapshot', async () => {
+      const { CACHE_NAMESPACE } = await import(`../../cache/cache-config?bypass=${Date.now() + 2}`)
+      const data = { test: 'data' }
+
+      // Should work with namespace parameter
+      await kvService.putSnapshot(
+        kv,
+        'v1:snapshot:test',
+        data,
+        1800,
+        CACHE_NAMESPACE.COLLECTION
+      )
+
+      expect(kv.put).toHaveBeenCalledWith('v1:snapshot:test', JSON.stringify(data), {
+        expirationTtl: 1800,
+      })
+    })
+  })
 })

@@ -1,5 +1,5 @@
 import type { CacheMetadataTracker } from '@/cache/cache-metadata'
-import { CACHE_NAMESPACE, getMemoryTTL } from '@/cache/cache-config'
+import { CACHE_NAMESPACE, getMemoryTTL, type CacheNamespace } from '@/cache/cache-config'
 import { LRUMemoryCache } from '@/cache/memory-cache'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
@@ -121,7 +121,8 @@ export const kvService = {
   async getSnapshot(
     kv: KVNamespace,
     key: string,
-    tracker?: CacheMetadataTracker
+    tracker?: CacheMetadataTracker,
+    namespace: CacheNamespace = CACHE_NAMESPACE.CONTENT
   ): Promise<unknown | null> {
     const inMemoryValue = readMemorySnapshot(key)
     if (inMemoryValue !== null) {
@@ -142,7 +143,7 @@ export const kvService = {
     try {
       const parsed = JSON.parse(value)
       // Use 30s default TTL for memory cache (will be overridden by per-namespace TTLs in Task 2)
-      writeMemorySnapshot(key, parsed, getMemoryTTL(CACHE_NAMESPACE.CONTENT))
+      writeMemorySnapshot(key, parsed, getMemoryTTL(namespace))
       return parsed
     } catch {
       logger.error('snapshot_json_parse_failed', { key })
@@ -165,12 +166,18 @@ export const kvService = {
    * @param data - Snapshot data to serialize
    * @param ttl - Time-to-live in seconds (should be computed dynamically)
    */
-  async putSnapshot(kv: KVNamespace, key: string, data: unknown, ttl: number): Promise<void> {
+  async putSnapshot(
+    kv: KVNamespace,
+    key: string,
+    data: unknown,
+    ttl: number,
+    namespace: CacheNamespace = CACHE_NAMESPACE.CONTENT
+  ): Promise<void> {
     // Clamp TTL between min (60s) and max (3600s) for safety
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
     await kv.put(key, serialized, { expirationTtl: boundedTTL })
-    memorySnapshotCache.set(key, data, getMemoryTTL(CACHE_NAMESPACE.CONTENT))
+    memorySnapshotCache.set(key, data, getMemoryTTL(namespace))
   },
 
   /**
