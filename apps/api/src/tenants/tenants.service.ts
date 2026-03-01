@@ -1,5 +1,6 @@
 import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/types/result'
+import { rbacService } from '@/auth/rbac.service'
 import {
   deprovisionTenant as deprovisionTenantResources,
   provisionTenant as provisionTenantResources,
@@ -212,6 +213,9 @@ export const tenantsService = {
       createdAt: now,
       updatedAt: now,
     })
+
+    // Seed built-in RBAC roles for the new tenant
+    await rbacService.seedBuiltInRoles(db, id)
 
     return { success: true, data: row }
   },

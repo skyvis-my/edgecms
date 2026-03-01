@@ -23,9 +23,17 @@ vi.mock('../../tenants/tenants.repository', () => ({
   },
 }))
 
+// Mock rbacService for role seeding
+vi.mock('../../auth/rbac.service', () => ({
+  rbacService: {
+    seedBuiltInRoles: vi.fn(),
+  },
+}))
+
 import type { Database } from '@/database/db'
 // Import after mocking
 import { tenantsRepository } from '../../tenants/tenants.repository'
+import { rbacService } from '../../auth/rbac.service'
 
 const { tenantsService } = await import(`../../tenants/tenants.service?bypass=${Date.now()}`)
 
@@ -47,6 +55,10 @@ const mockRepo = tenantsRepository as unknown as {
   getResources: ReturnType<typeof vi.fn>
   setResources: ReturnType<typeof vi.fn>
   deleteResources: ReturnType<typeof vi.fn>
+}
+
+const mockRbacService = rbacService as unknown as {
+  seedBuiltInRoles: ReturnType<typeof vi.fn>
 }
 
 describe('TenantsService', () => {
@@ -259,6 +271,32 @@ describe('TenantsService', () => {
         expect(result.error.code).toBe('CONFLICT')
         expect(result.error.message).toContain('already exists')
       }
+    })
+
+    it('seeds built-in RBAC roles after creating tenant', async () => {
+      const created = {
+        id: 'mock-uuid',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }
+
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.create.mockResolvedValue(created)
+      mockRbacService.seedBuiltInRoles.mockResolvedValue(undefined)
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRbacService.seedBuiltInRoles).toHaveBeenCalledWith(db, 'mock-uuid')
     })
   })
 
