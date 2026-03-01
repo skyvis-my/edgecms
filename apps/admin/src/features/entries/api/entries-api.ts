@@ -5,7 +5,7 @@ import {
   buildUpdateEntryCommand,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
-import { edenGet } from '@/lib/eden-client'
+import { edenGet, edenPost } from '@/lib/eden-client'
 
 /**
  * Query key factory for entries
@@ -252,6 +252,28 @@ export function useDeleteEntry() {
     mutationFn: async (id: string) => {
       const command = buildDeleteEntryCommand(id)
       await executeCommand.mutateAsync(command)
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+    },
+  })
+}
+
+/**
+ * Hook to duplicate an entry
+ */
+export function useDuplicateEntry() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async (entryId: string): Promise<Entry> => {
+      const response = await edenPost<{ success: boolean; data: Entry; error?: { message: string } }>(
+        `/admin/entries/${entryId}/duplicate`
+      )
+      if (!response.success) {
+        throw new Error(response.error?.message ?? 'Failed to duplicate entry')
+      }
+      return response.data
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
