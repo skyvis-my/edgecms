@@ -197,4 +197,40 @@ export const kvService = {
     await kv.delete(key)
     memorySnapshotCache.delete(key)
   },
+
+  /**
+   * Get a value from cache or compute it using the factory function.
+   *
+   * This is a cache-aside helper that checks the cache first, and if not found,
+   * calls the factory function to compute the value, stores it in cache, and returns it.
+   *
+   * @param kv - KV namespace binding
+   * @param key - Cache key
+   * @param factory - Async function to compute the value if not cached
+   * @param ttl - Time-to-live in seconds
+   * @param namespace - Cache namespace for memory cache TTL
+   * @param tracker - Optional cache metadata tracker
+   * @returns The cached or computed value, or null if factory returns null
+   */
+  async getOrSet<T>(
+    kv: KVNamespace,
+    key: string,
+    factory: () => Promise<T | null>,
+    ttl: number,
+    namespace: CacheNamespace = CACHE_NAMESPACE.CONTENT,
+    tracker?: CacheMetadataTracker
+  ): Promise<T | null> {
+    const cached = await this.getSnapshot(kv, key, tracker, namespace)
+    if (cached !== null) {
+      return cached as T
+    }
+
+    const fresh = await factory()
+    if (fresh === null || fresh === undefined) {
+      return null
+    }
+
+    await this.putSnapshot(kv, key, fresh, ttl, namespace)
+    return fresh
+  },
 }
