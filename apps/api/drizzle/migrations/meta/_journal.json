@@ -78,6 +78,20 @@
       "when": 1771503000000,
       "tag": "0019_assets_created_by",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1771506600000,
+      "tag": "0020_add_collection_display_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1771510200000,
+      "tag": "0021_add_rbac_tables",
+      "breakpoints": true
     }
   ]
 }
