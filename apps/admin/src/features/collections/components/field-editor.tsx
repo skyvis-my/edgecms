@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Plus, Trash } from 'lucide-react'
+import { ArrowDown, ArrowUp, Eye, Plus, Trash } from 'lucide-react'
 import {
   type Control,
   Controller,
@@ -27,6 +27,7 @@ type FieldEditorProps = {
 const FIELD_TYPES = [
   { value: 'text', label: 'Text' },
   { value: 'richtext', label: 'Rich Text' },
+  { value: 'markdown', label: 'Markdown' },
   { value: 'number', label: 'Number' },
   { value: 'boolean', label: 'Boolean' },
   { value: 'date', label: 'Date' },
@@ -34,6 +35,11 @@ const FIELD_TYPES = [
   { value: 'relation', label: 'Relation' },
   { value: 'json', label: 'JSON' },
   { value: 'array', label: 'Array' },
+  { value: 'select', label: 'Select' },
+  { value: 'email', label: 'Email' },
+  { value: 'url', label: 'URL' },
+  { value: 'slug', label: 'Slug' },
+  { value: 'color', label: 'Color' },
 ]
 
 export function FieldEditor({ control, setValue }: FieldEditorProps) {
@@ -87,6 +93,7 @@ export function FieldEditor({ control, setValue }: FieldEditorProps) {
             index={index}
             control={control}
             total={fields.length}
+            allFields={fields}
             onMoveUp={handleMoveUp}
             onMoveDown={handleMoveDown}
             onRemove={remove}
@@ -109,6 +116,7 @@ type FieldEditorRowProps = {
   index: number
   control: Control<CollectionFormValues>
   total: number
+  allFields: { id: string; name?: string; type?: string }[]
   onMoveUp: (index: number) => void
   onMoveDown: (index: number) => void
   onRemove: (index: number) => void
@@ -119,6 +127,7 @@ function FieldEditorRow({
   index,
   control,
   total,
+  allFields,
   onMoveUp,
   onMoveDown,
   onRemove,
@@ -135,6 +144,14 @@ function FieldEditorRow({
   const widthValue = useWatch({
     control,
     name: `fields.${index}.options.width`,
+  })
+  const dependsOnValue = useWatch({
+    control,
+    name: `fields.${index}.options.dependsOn`,
+  })
+  const showWhenOperator = useWatch({
+    control,
+    name: `fields.${index}.options.showWhen.operator`,
   })
   const arrayItemFields =
     (useWatch({
@@ -516,6 +533,119 @@ function FieldEditorRow({
                 </Select>
               )}
             />
+          </div>
+
+          {/* Conditional Display */}
+          <div className='space-y-3 border-t border-border/50 pt-3'>
+            <p className='flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground'>
+              <Eye className='size-3' />
+              Conditional Display
+            </p>
+
+            <div className='space-y-2'>
+              <Label htmlFor={`fields.${index}.options.dependsOn`}>Show When Field</Label>
+              <Controller
+                control={control}
+                name={`fields.${index}.options.dependsOn`}
+                render={({ field }) => (
+                  <Select
+                    value={(field.value as string | undefined) ?? ''}
+                    onValueChange={(value) => {
+                      field.onChange(value || undefined)
+                      if (!value) {
+                        // Clear showWhen when dependsOn is cleared
+                        setValue(`fields.${index}.options.showWhen`, undefined, { shouldDirty: true })
+                      }
+                    }}
+                  >
+                    <SelectTrigger id={`fields.${index}.options.dependsOn`}>
+                      <SelectValue placeholder='Select field...' />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value=''>Always show</SelectItem>
+                      {allFields
+                        .filter((_, i) => i !== index) // Exclude current field
+                        .filter((f) => f.name?.trim()) // Only fields with names
+                        .map((f) => (
+                          <SelectItem key={f.id} value={f.name as string}>
+                            {f.name}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
+                )}
+              />
+            </div>
+
+            {dependsOnValue ? (
+              <div className='space-y-3'>
+                <div className='space-y-2'>
+                  <Label htmlFor={`fields.${index}.options.showWhen.operator`}>Operator</Label>
+                  <Controller
+                    control={control}
+                    name={`fields.${index}.options.showWhen.operator`}
+                    render={({ field }) => (
+                      <Select
+                        value={(field.value as string | undefined) ?? 'eq'}
+                        onValueChange={field.onChange}
+                      >
+                        <SelectTrigger id={`fields.${index}.options.showWhen.operator`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value='eq'>Equals</SelectItem>
+                          <SelectItem value='neq'>Not equals</SelectItem>
+                          <SelectItem value='in'>Is one of</SelectItem>
+                          <SelectItem value='not_in'>Is not one of</SelectItem>
+                          <SelectItem value='exists'>Has any value</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    )}
+                  />
+                </div>
+
+                {showWhenOperator !== 'exists' && (
+                  <div className='space-y-2'>
+                    <Label htmlFor={`fields.${index}.options.showWhen.value`}>Value</Label>
+                    <Controller
+                      control={control}
+                      name={`fields.${index}.options.showWhen.value`}
+                      render={({ field }) => (
+                        <Input
+                          id={`fields.${index}.options.showWhen.value`}
+                          value={
+                            Array.isArray(field.value)
+                              ? (field.value as string[]).join(', ')
+                              : ((field.value as string | undefined) ?? '')
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value
+                            if (showWhenOperator === 'in' || showWhenOperator === 'not_in') {
+                              // For in/not_in, store as array
+                              field.onChange(
+                                val.split(',').map((v) => v.trim()).filter(Boolean)
+                              )
+                            } else {
+                              field.onChange(val || undefined)
+                            }
+                          }}
+                          placeholder={
+                            showWhenOperator === 'in' || showWhenOperator === 'not_in'
+                              ? 'value1, value2, value3'
+                              : 'Enter value...'
+                          }
+                        />
+                      )}
+                    />
+                    {(showWhenOperator === 'in' || showWhenOperator === 'not_in') && (
+                      <p className='text-xs text-muted-foreground'>
+                        Enter multiple values separated by commas
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            ) : null}
           </div>
         </div>
       </div>
