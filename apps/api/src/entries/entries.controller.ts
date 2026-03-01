@@ -4,6 +4,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { entriesService } from './entries.service'
+import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
 
 /**
  * ElysiaJS controller for entry CRUD endpoints.
@@ -23,6 +24,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   /**
    * GET / — List entries with optional filtering.
    * Query params: collectionId, status, page, perPage, populate, depth, locale
+   * Filter params: filter[field][operator]=value, sort=-field1,field2
    */
   .get(
     '/',
@@ -31,6 +33,22 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { query } = ctx
+
+      // Parse filter and sort params from query string
+      const allQueryParams = ctx.query as Record<string, string | undefined>
+      const { filters, sort, errors } = parsePublicFilters(allQueryParams)
+
+      if (errors.length > 0) {
+        ctx.set.status = 400
+        return {
+          success: false as const,
+          error: { code: 'VALIDATION_ERROR', message: errors.join('; ') },
+        }
+      }
+
+      const extraConditions = buildDrizzleConditions(filters)
+      const orderByClause = buildSortClause(sort)
+
       const result = await entriesService.findAllWithLocaleAndPopulate(db, {
         collectionId: query.collectionId,
         collectionSlug: query.collectionSlug,
@@ -40,6 +58,8 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         locale: query.locale,
         populate: query.populate,
         depth: query.depth,
+        extraConditions,
+        orderByClause,
       }, tenantCtx?.tenant.id)
       if (!result.success) {
         return { success: false as const, error: result.error }
@@ -69,6 +89,13 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
         populate: t.Optional(t.String()),
         depth: t.Optional(t.String()),
         locale: t.Optional(t.String()),
+        sort: t.Optional(t.String()),
+        'filter[data.title][contains]': t.Optional(t.String()),
+        'filter[data.category][eq]': t.Optional(t.String()),
+        'filter[slug][eq]': t.Optional(t.String()),
+        'filter[status][eq]': t.Optional(t.String()),
+        'filter[createdAt][gte]': t.Optional(t.String()),
+        'filter[createdAt][lte]': t.Optional(t.String()),
       }),
     }
   )

@@ -23,6 +23,8 @@ export interface EntryFilters {
   status?: string
   page?: number
   perPage?: number
+  extraConditions?: SQL[]
+  orderByClause?: SQL
 }
 
 /** Filters for listing publicly visible entries at request time. */
@@ -52,7 +54,7 @@ export const entriesRepository = {
     db: Database,
     filters: EntryFilters = {}
   ): Promise<{ rows: EntryRow[]; total: number }> {
-    const { collectionId, status, tenantId, page = 1, perPage = 20 } = filters
+    const { collectionId, status, tenantId, page = 1, perPage = 20, extraConditions = [], orderByClause } = filters
     const conditions = []
 
     if (collectionId) {
@@ -64,6 +66,9 @@ export const entriesRepository = {
     if (tenantId) {
       conditions.push(eq(collections.tenantId, tenantId))
     }
+
+    // Add extra conditions from query filters
+    conditions.push(...extraConditions)
 
     const where = conditions.length > 0 ? and(...conditions) : undefined
     const offset = (page - 1) * perPage
@@ -78,25 +83,24 @@ export const entriesRepository = {
       : await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
     const total = countResult[0]?.count ?? 0
 
+    // Build base query for rows
+    const baseQuery = tenantId
+      ? db
+          .select({ entry: entries })
+          .from(entries)
+          .innerJoin(collections, eq(collections.id, entries.collectionId))
+          .where(where)
+      : db.select().from(entries).where(where)
+
+    // Apply order by clause
+    const orderedQuery = orderByClause
+      ? baseQuery.orderBy(orderByClause)
+      : baseQuery.orderBy(desc(entries.createdAt))
+
     // Get paginated rows
     const rows = tenantId
-      ? (
-          await db
-            .select({ entry: entries })
-            .from(entries)
-            .innerJoin(collections, eq(collections.id, entries.collectionId))
-            .where(where)
-            .orderBy(desc(entries.createdAt))
-            .limit(perPage)
-            .offset(offset)
-        ).map((row) => row.entry)
-      : await db
-          .select()
-          .from(entries)
-          .where(where)
-          .orderBy(desc(entries.createdAt))
-          .limit(perPage)
-          .offset(offset)
+      ? (await orderedQuery.limit(perPage).offset(offset)).map((row) => row.entry)
+      : await orderedQuery.limit(perPage).offset(offset)
 
     return { rows, total }
   },

@@ -364,6 +364,8 @@ export const entriesService = {
       status: filters.status,
       page,
       perPage,
+      extraConditions: filters.extraConditions,
+      orderByClause: filters.orderByClause,
     })
 
     return {
