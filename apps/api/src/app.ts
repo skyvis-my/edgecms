@@ -15,6 +15,7 @@ import { consumeRateLimitDistributed, getRateLimitKey } from '@/auth/rate-limit.
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import type { ActorRole } from '@/auth/rbac'
 import { rbacService } from '@/auth/rbac.service'
+import { rbacController } from '@/auth/rbac.controller'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
@@ -423,6 +424,7 @@ export const createApp = () =>
           .use(cacheStatsController)
           .use(systemController)
           .use(webhooksController)
+          .use(rbacController)
           .use(assetsController)
           // Tenant-scoped public routes
           .use(publicController)
