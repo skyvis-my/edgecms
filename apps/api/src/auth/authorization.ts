@@ -1,13 +1,19 @@
 import { AbilityBuilder, createMongoAbility } from '@casl/ability'
 import type { ActorRole, TenantActorRole } from './rbac'
 
-type AuthorizationAction = 'manage' | 'mutate' | 'read'
-type AuthorizationSubject =
+export type AuthorizationAction = 'manage' | 'mutate' | 'read'
+export type AuthorizationSubject =
   | 'all'
   | 'GlobalAdminApi'
   | 'TenantAdminApi'
   | 'GlobalAdminUsers'
   | 'TenantAdminUsers'
+  | 'collection:*'
+  | 'collection'
+  | 'entry'
+  | 'asset'
+  | 'user'
+  | 'settings'
 
 export type AuthorizationAbility = ReturnType<typeof createAuthorizationAbility>
 
@@ -17,6 +23,12 @@ export type AuthorizationPrincipal = {
   tenantRole?: TenantActorRole
   isSuperAdmin?: boolean
   isSuperAdminByEmail?: boolean
+}
+
+export type DbPermission = {
+  subject: string
+  action: string
+  conditions?: string | null
 }
 
 type AuthorizationRequirement = {
@@ -123,7 +135,10 @@ export function requiresAuthorizationCheck(pathname: string, method: string): bo
   return resolveRequirement(pathname, method) !== undefined
 }
 
-function createAuthorizationAbility(principal: AuthorizationPrincipal) {
+export function createAuthorizationAbility(
+  principal: AuthorizationPrincipal,
+  customPermissions?: DbPermission[]
+) {
   const { can, build } = new AbilityBuilder(createMongoAbility)
 
   if (principal.isSuperAdmin || principal.isSuperAdminByEmail) {
@@ -159,7 +174,43 @@ function createAuthorizationAbility(principal: AuthorizationPrincipal) {
     can('read', 'TenantAdminUsers')
   }
 
+  // Apply custom permissions from database
+  if (customPermissions && customPermissions.length > 0) {
+    for (const perm of customPermissions) {
+      const subject = mapDbSubjectToAuthorizationSubject(perm.subject)
+      const action = mapDbActionToAuthorizationAction(perm.action)
+      if (subject && action) {
+        can(action, subject)
+      }
+    }
+  }
+
   return build()
+}
+
+/** Map database permission subject to authorization subject. */
+function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSubject | null {
+  // Direct mapping for API subjects
+  if (dbSubject === 'TenantAdminApi') return 'TenantAdminApi'
+  if (dbSubject === 'GlobalAdminApi') return 'GlobalAdminApi'
+  if (dbSubject === '*:*' || dbSubject.startsWith('collection:*')) return 'collection:*'
+  if (dbSubject.startsWith('collection:')) return 'collection'
+  if (dbSubject.startsWith('entry:')) return 'entry'
+  if (dbSubject.startsWith('asset:')) return 'asset'
+  if (dbSubject.startsWith('user:')) return 'user'
+  if (dbSubject.startsWith('settings:')) return 'settings'
+  return null
+}
+
+/** Map database permission action to authorization action. */
+function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
+  if (dbAction === 'manage' || dbAction === '*') return 'manage'
+  if (dbAction === 'read') return 'read'
+  if (dbAction === 'mutate') return 'mutate'
+  if (dbAction === 'create' || dbAction === 'update' || dbAction === 'delete' || dbAction === 'publish') {
+    return 'mutate'
+  }
+  return null
 }
 
 export function defineAbilityForPrincipal(principal: AuthorizationPrincipal): AuthorizationAbility {
@@ -170,6 +221,7 @@ export function authorizeApiRequest(input: {
   pathname: string
   method: string
   principal: AuthorizationPrincipal
+  customPermissions?: DbPermission[]
 }): AuthorizationDecision {
   const requirement = resolveRequirement(input.pathname, input.method)
   if (!requirement) return { allowed: true }
@@ -183,7 +235,7 @@ export function authorizeApiRequest(input: {
     }
   }
 
-  const ability = defineAbilityForPrincipal(input.principal)
+  const ability = createAuthorizationAbility(input.principal, input.customPermissions)
   if (ability.can(requirement.action, requirement.subject)) {
     return { allowed: true }
   }

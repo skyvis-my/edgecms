@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { authorizeApiRequest, defineAbilityForPrincipal } from '../../auth/authorization'
+import { authorizeApiRequest, defineAbilityForPrincipal, createAuthorizationAbility } from '../../auth/authorization'
 
 describe('authorization abilities', () => {
   it('allows tenant admin mutations for tenant editor role', () => {
@@ -17,6 +17,18 @@ describe('authorization abilities', () => {
     })
 
     expect(ability.can('read', 'GlobalAdminUsers')).toBe(false)
+  })
+
+  it('allows mutate TenantAdminApi with custom permission', () => {
+    const ability = createAuthorizationAbility({
+      actorId: 'user-1',
+      actorRole: 'viewer',
+      tenantRole: 'content-editor',
+    }, [
+      { subject: 'TenantAdminApi', action: 'mutate' },
+    ])
+
+    expect(ability.can('mutate', 'TenantAdminApi')).toBe(true)
   })
 })
 
@@ -182,5 +194,80 @@ describe('authorizeApiRequest', () => {
       code: 'FORBIDDEN',
       message: 'Insufficient role',
     })
+  })
+
+  it('allows tenant admin API access with custom permission from database', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/collections',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'content-editor',
+      },
+      customPermissions: [
+        { subject: 'collection:*', action: 'read' },
+        { subject: 'TenantAdminApi', action: 'read' },
+      ],
+    })
+
+    expect(decision).toEqual({ allowed: true })
+  })
+
+  it('forbids settings access when custom permission is missing', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/settings',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'content-editor',
+      },
+      customPermissions: [
+        { subject: 'collection:blog', action: 'read' },
+      ],
+    })
+
+    expect(decision).toEqual({
+      allowed: false,
+      status: 403,
+      code: 'FORBIDDEN',
+      message: 'Insufficient role',
+    })
+  })
+
+  it('allows entry mutation with custom permission from database', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/entries',
+      method: 'POST',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'content-editor',
+      },
+      customPermissions: [
+        { subject: 'TenantAdminApi', action: 'mutate' },
+      ],
+    })
+
+    expect(decision).toEqual({ allowed: true })
+  })
+
+  it('allows all collections with collection:* wildcard permission', () => {
+    const decision = authorizeApiRequest({
+      pathname: '/api/tenants/acme/api/admin/collections',
+      method: 'GET',
+      principal: {
+        actorId: 'user-1',
+        actorRole: 'viewer',
+        tenantRole: 'content-reader',
+      },
+      customPermissions: [
+        { subject: 'collection:*', action: 'read' },
+        { subject: 'TenantAdminApi', action: 'read' },
+      ],
+    })
+
+    expect(decision).toEqual({ allowed: true })
   })
 })

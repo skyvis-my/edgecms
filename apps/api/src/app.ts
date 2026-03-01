@@ -6,6 +6,7 @@ import { aiController } from '@/ai/ai.controller'
 import { warmPublicCache } from '@/cache/cache-warming'
 import { assetsController } from '@/assets/assets.controller'
 import { cacheStatsController } from '@/cache/cache-stats.controller'
+import { systemController } from '@/system/system.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
@@ -13,6 +14,7 @@ import { validateRequestJwt } from '@/auth/jwt'
 import { consumeRateLimitDistributed, getRateLimitKey } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import type { ActorRole } from '@/auth/rbac'
+import { rbacService } from '@/auth/rbac.service'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
@@ -54,6 +56,7 @@ import { tenantsController } from '@/tenants/tenants.controller'
 import { tenantsService } from '@/tenants/tenants.service'
 import { usersRepository } from '@/users/users.repository'
 import { usersController } from '@/users/users.controller'
+import { API_VERSION } from '@/version'
 import { versioningController } from '@/versioning/versioning.controller'
 import { eventBus } from '@/webhooks/event-bus'
 import { webhooksController } from '@/webhooks/webhooks.controller'
@@ -319,6 +322,17 @@ export const createApp = () =>
             actorId && tenantSlug
               ? await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
               : undefined
+
+          // Fetch custom permissions from database if tenant role exists
+          let customPermissions: import('@/auth/authorization').DbPermission[] | undefined
+          if (actorId && tenantSlug && tenantRole) {
+            const db = createDb(typedEnv.DB)
+            const permissionsResult = await rbacService.getEffectivePermissions(db, tenantSlug, tenantRole)
+            if (permissionsResult.success) {
+              customPermissions = permissionsResult.data
+            }
+          }
+
           const authorization = authorizeApiRequest({
             pathname,
             method,
@@ -330,6 +344,7 @@ export const createApp = () =>
                 hasSuperAdminRole(actorSessionRoleRaw) || hasSuperAdminRole(actorUserRoleRaw),
               isSuperAdminByEmail: isSuperAdminEmail(actorEmail, superAdminEmails),
             },
+            customPermissions,
           })
           if (!authorization.allowed) {
             ctx.set.status = authorization.status
@@ -361,7 +376,7 @@ export const createApp = () =>
           documentation: {
             info: {
               title: 'EdgeCMS API',
-              version: '0.1.0',
+              version: API_VERSION,
               description:
                 'Content Management System API powered by ElysiaJS on Cloudflare Workers',
             },
@@ -387,6 +402,7 @@ export const createApp = () =>
       .use(usersController)
       .use(versioningController)
       .use(cacheStatsController)
+      .use(systemController)
       .use(webhooksController)
 
       // Tenant-scoped routes — apply tenant middleware to resolve tenant context
@@ -405,14 +421,15 @@ export const createApp = () =>
           .use(usersController)
           .use(versioningController)
           .use(cacheStatsController)
+          .use(systemController)
           .use(webhooksController)
           .use(assetsController)
           // Tenant-scoped public routes
           .use(publicController)
       )
 
-      .get('/api', () => buildHealthStatus())
-      .get('/api/health', () => buildHealthStatus())
+      .get('/api', async () => buildHealthStatus())
+      .get('/api/health', async () => buildHealthStatus())
       .get('/api/bootstrap/status', async () => {
         const typedEnv = env as Env
         try {
@@ -496,7 +513,7 @@ export const createApp = () =>
 
         // API version header
         const headers = ctx.set.headers as MutableHeaders
-        headers['X-API-Version'] = '1.0.0'
+        headers['X-API-Version'] = API_VERSION
 
         // Security headers
         headers['X-Content-Type-Options'] = 'nosniff'
@@ -522,7 +539,14 @@ void loadPlugins(parsePluginConfig(startupEnv.EDGE_PLUGINS_JSON))
 initializeWebhookProducerIfNeeded(startupEnv, eventBus)
 
 // Fire and forget — don't block worker startup
-if (startupEnv.CACHE && startupEnv.DB) {
+const hasWarmableBindings =
+  !!startupEnv.CACHE &&
+  typeof startupEnv.CACHE.get === 'function' &&
+  typeof startupEnv.CACHE.put === 'function' &&
+  !!startupEnv.DB &&
+  typeof startupEnv.DB.prepare === 'function'
+
+if (hasWarmableBindings) {
   void warmPublicCache({
     db: createDb(startupEnv.DB),
     kv: startupEnv.CACHE,
@@ -537,6 +561,12 @@ if (startupEnv.CACHE && startupEnv.DB) {
     },
     getCollectionList: (p) => publicService.getCollectionList(p),
     getSingletonEntry: (p) => publicService.getSingletonEntry(p),
+  })
+} else if (startupEnv.CACHE && startupEnv.DB) {
+  logger.warn('public_cache_warming_skipped_missing_bindings', {
+    hasDbPrepare: typeof (startupEnv.DB as unknown as { prepare?: unknown }).prepare === 'function',
+    hasKvGet: typeof (startupEnv.CACHE as unknown as { get?: unknown }).get === 'function',
+    hasKvPut: typeof (startupEnv.CACHE as unknown as { put?: unknown }).put === 'function',
   })
 }
 
