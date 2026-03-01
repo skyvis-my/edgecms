@@ -1,40 +1,32 @@
-import { describe, it, expect, beforeEach } from 'bun:test'
+import { describe, it, expect } from 'bun:test'
 import type { Database } from '@/database/db'
+import type { EntryRow } from '@/entries/entries.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 
 const { entriesService } = await import(`@/entries/entries.service?bypass=${Date.now()}`)
 
 describe('entriesService.duplicate', () => {
-  let mockDb: Database
+  const mockDb = {} as Database
 
   it('creates a new entry with cloned data and draft status', async () => {
     // Setup mock data
-    const originalEntry = {
+    const originalEntry: EntryRow = {
       id: 'entry-1',
       collectionId: 'col-1',
       slug: 'original-slug',
-      status: 'published' as const,
+      status: 'published',
       data: { title: 'Original Title', content: 'Original Content' },
       version: 3,
       createdAt: '2024-01-01T00:00:00Z',
       updatedAt: '2024-01-02T00:00:00Z',
-    }
-
-    const duplicatedEntry = {
-      id: 'mock-uuid-1',
-      collectionId: 'col-1',
-      slug: 'original-slug-copy',
-      status: 'draft' as const,
-      data: { title: 'Original Title', content: 'Original Content' },
-      version: 1,
-      createdAt: expect.any(String),
-      updatedAt: expect.any(String),
+      publishAt: null,
+      unpublishAt: null,
     }
 
     // Mock the repository methods
     entriesRepository.findById = async () => originalEntry
     entriesRepository.findByCollectionAndSlug = async () => undefined
-    entriesRepository.create = async () => duplicatedEntry
+    entriesRepository.create = async (_db, data) => data as EntryRow
 
     const result = await entriesService.duplicate(mockDb, 'entry-1', 'user-1', 'tenant-1')
 
@@ -59,15 +51,17 @@ describe('entriesService.duplicate', () => {
   })
 
   it('generates unique slug with suffix if copy already exists', async () => {
-    const originalEntry = {
+    const originalEntry: EntryRow = {
       id: 'entry-1',
       collectionId: 'col-1',
       slug: 'original-slug',
-      status: 'published' as const,
+      status: 'published',
       data: { title: 'Original Title' },
       version: 1,
       createdAt: '2024-01-01T00:00:00Z',
       updatedAt: '2024-01-01T00:00:00Z',
+      publishAt: null,
+      unpublishAt: null,
     }
 
     let slugCheckCount = 0
@@ -78,14 +72,14 @@ describe('entriesService.duplicate', () => {
       // Third check: original-slug-copy-2 is available
       slugCheckCount++
       if (slug === 'original-slug-copy' && slugCheckCount === 1) {
-        return { id: 'existing-copy-1' } as any
+        return { id: 'existing-copy-1' } as EntryRow
       }
       if (slug === 'original-slug-copy-1' && slugCheckCount === 2) {
-        return { id: 'existing-copy-2' } as any
+        return { id: 'existing-copy-2' } as EntryRow
       }
       return undefined
     }
-    entriesRepository.create = async (db, data) => data as any
+    entriesRepository.create = async (_db, data) => data as EntryRow
 
     const result = await entriesService.duplicate(mockDb, 'entry-1', 'user-1', 'tenant-1')
 

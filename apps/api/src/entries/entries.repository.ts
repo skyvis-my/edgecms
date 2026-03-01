@@ -99,8 +99,8 @@ export const entriesRepository = {
 
     // Get paginated rows
     const rows = tenantId
-      ? (await orderedQuery.limit(perPage).offset(offset)).map((row) => row.entry)
-      : await orderedQuery.limit(perPage).offset(offset)
+      ? (await orderedQuery.limit(perPage).offset(offset)).map((row) => (row as unknown as { entry: EntryRow }).entry)
+      : (await orderedQuery.limit(perPage).offset(offset)) as EntryRow[]
 
     return { rows, total }
   },

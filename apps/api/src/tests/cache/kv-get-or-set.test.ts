@@ -38,8 +38,8 @@ describe('kvService.getOrSet', () => {
     const result = await kvService.getOrSet(mockKv, 'test-key', factory, 300)
     expect(result).toEqual({ fresh: true })
     expect(stored).toHaveLength(1)
-    expect(stored[0].key).toBe('test-key')
-    expect(JSON.parse(stored[0].value)).toEqual({ fresh: true })
+    expect(stored[0]!.key).toBe('test-key')
+    expect(JSON.parse(stored[0]!.value)).toEqual({ fresh: true })
   })
 
   it('returns null when factory returns null', async () => {
