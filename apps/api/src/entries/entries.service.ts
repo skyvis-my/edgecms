@@ -808,4 +808,45 @@ export const entriesService = {
     }
     return { success: true, data: { id } }
   },
+
+  /** Duplicate an entry by ID. Creates a copy with draft status and new slug. */
+  async duplicate(
+    db: Database,
+    entryId: string,
+    _userId?: string,
+    tenantId?: string
+  ): Promise<ServiceResult<EntryRow>> {
+    const existing = await entriesRepository.findById(db, entryId, tenantId)
+    if (!existing) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Entry '${entryId}' not found` },
+      }
+    }
+
+    // Generate unique slug with -copy suffix
+    const baseSlug = `${existing.slug}-copy`
+    let slug = baseSlug
+    let suffix = 1
+    while (await entriesRepository.findByCollectionAndSlug(db, existing.collectionId, slug, tenantId)) {
+      slug = `${baseSlug}-${suffix}`
+      suffix++
+    }
+
+    const id = crypto.randomUUID()
+    const now = new Date().toISOString()
+
+    const newEntry = await entriesRepository.create(db, {
+      id,
+      collectionId: existing.collectionId,
+      slug,
+      status: 'draft',
+      data: existing.data,
+      version: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+
+    return { success: true, data: newEntry }
+  },
 }

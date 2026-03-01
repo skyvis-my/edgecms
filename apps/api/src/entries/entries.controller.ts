@@ -143,6 +143,32 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
+   * POST /:id/duplicate — Duplicate an entry by ID.
+   * Creates a copy with draft status and a new slug ending in -copy.
+   */
+  .post(
+    '/:id/duplicate',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      const result = await entriesService.duplicate(
+        db,
+        ctx.params.id,
+        ctx.user?.id,
+        tenantCtx?.tenant.id
+      )
+      if (!result.success) {
+        ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+        return { success: false as const, error: result.error }
+      }
+      ctx.set.status = 201
+      return { success: true as const, data: result.data }
+    },
+    { auth: true }
+  )
+
+  /**
    * GET /:id — Get an entry by ID.
    * Optional query params: populate (comma-separated field names), depth (1-3), locale
    */
