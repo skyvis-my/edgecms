@@ -72,6 +72,26 @@ export { entry, entryStatus } from './entry'
 export type { FieldType } from './field-types'
 // Field types
 export { FIELD_TYPES, fieldType } from './field-types'
+export type {
+  ArrayFieldOptions,
+  MediaFieldOptions,
+  NumberFieldOptions,
+  ReferenceFieldOptions,
+  SelectFieldOptions,
+  ShowWhenCondition,
+  TextFieldOptions,
+} from './field-options'
+// Field options
+export {
+  arrayFieldOptions,
+  baseFieldOptions,
+  mediaFieldOptions,
+  numberFieldOptions,
+  referenceFieldOptions,
+  selectFieldOptions,
+  showWhenCondition,
+  textFieldOptions,
+} from './field-options'
 export type { Locale, LocaleQueryParam, LocalizedValue } from './locale'
 // Locales
 export { locale, localeQueryParam, localizedValue } from './locale'
