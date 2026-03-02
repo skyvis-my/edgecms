@@ -267,13 +267,7 @@ export function useDuplicateEntry() {
 
   return useMutation({
     mutationFn: async (entryId: string): Promise<Entry> => {
-      const response = await edenPost<{ success: boolean; data: Entry; error?: { message: string } }>(
-        `/admin/entries/${entryId}/duplicate`
-      )
-      if (!response.success) {
-        throw new Error(response.error?.message ?? 'Failed to duplicate entry')
-      }
-      return response.data
+      return edenPost<Entry>(`/admin/entries/${entryId}/duplicate`)
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })

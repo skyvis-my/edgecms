@@ -88,4 +88,41 @@ describe('entriesService.duplicate', () => {
       expect(result.data.slug).toBe('original-slug-copy-2')
     }
   })
+
+  it('preserves localized field data across all locales', async () => {
+    const localizedData = {
+      title: { en: 'Hello World', fr: 'Bonjour le monde', de: 'Hallo Welt' },
+      description: { en: 'A description', fr: 'Une description', de: 'Eine Beschreibung' },
+      category: 'news',
+    }
+
+    const originalEntry: EntryRow = {
+      id: 'entry-localized',
+      collectionId: 'col-1',
+      slug: 'localized-entry',
+      status: 'published',
+      data: localizedData,
+      version: 2,
+      createdAt: '2024-01-01T00:00:00Z',
+      updatedAt: '2024-01-02T00:00:00Z',
+      publishAt: null,
+      unpublishAt: null,
+    }
+
+    entriesRepository.findById = async () => originalEntry
+    entriesRepository.findByCollectionAndSlug = async () => undefined
+    entriesRepository.create = async (_db, data) => data as EntryRow
+
+    const result = await entriesService.duplicate(mockDb, 'entry-localized', 'user-1', 'tenant-1')
+
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.data).toEqual(localizedData)
+      const clonedTitle = result.data.data.title as Record<string, string>
+      expect(clonedTitle.en).toBe('Hello World')
+      expect(clonedTitle.fr).toBe('Bonjour le monde')
+      expect(clonedTitle.de).toBe('Hallo Welt')
+      expect(result.data.data.category).toBe('news')
+    }
+  })
 })
