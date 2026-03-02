@@ -9,6 +9,46 @@ function normalizeLabelKey(labels: Record<string, string>): string {
   return serialized || 'none'
 }
 
+export class RequestMetrics {
+  private counters = new Map<string, number>()
+
+  private normalizeKey(name: string, labels: Record<string, string>): string {
+    const labelKey = normalizeLabelKey(labels)
+    return `${name}|${labelKey}`
+  }
+
+  increment(name: string, labels: Record<string, string> = {}) {
+    const key = this.normalizeKey(name, labels)
+    const value = (this.counters.get(key) ?? 0) + 1
+    this.counters.set(key, value)
+  }
+
+  flush(sink: MetricSink) {
+    for (const [key, value] of this.counters.entries()) {
+      const [name, ...labelParts] = key.split('|')
+      const labels: Record<string, string> = {}
+      if (labelParts.length > 0 && labelParts[0] !== 'none') {
+        for (const part of labelParts.join('|').split(',')) {
+          const [k, v] = part.split('=')
+          if (k && v !== undefined) {
+            labels[k] = v
+          }
+        }
+      }
+      sink(name, labels, value)
+    }
+    this.counters.clear()
+  }
+
+  snapshot(): Map<string, number> {
+    return new Map(this.counters)
+  }
+}
+
+export function createRequestMetrics(): RequestMetrics {
+  return new RequestMetrics()
+}
+
 export function createConsoleMetricSink(): MetricSink {
   return (name: string, labels: Record<string, string>, value: number) => {
     console.log(

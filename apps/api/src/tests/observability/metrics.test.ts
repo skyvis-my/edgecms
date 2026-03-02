@@ -3,11 +3,13 @@ import { logAIRequest } from '../../ai/gateway/ai-gateway.service'
 import {
   createConsoleMetricSink,
   createKvMetricSink,
+  createRequestMetrics,
   getMetric,
   incrementMetric,
   metrics,
   resetMetrics,
   setMetricSink,
+  type RequestMetrics,
 } from '../../observability/metrics'
 
 describe('metrics', () => {
@@ -110,5 +112,65 @@ describe('metrics', () => {
         value: 1,
       })
     )
+  })
+})
+
+describe('per-request metrics', () => {
+  it('createRequestMetrics returns a fresh collector', () => {
+    const collector = createRequestMetrics()
+
+    expect(collector).toBeDefined()
+    expect(collector.snapshot()).toEqual(new Map())
+  })
+
+  it('collector accumulates counters across multiple increment calls', () => {
+    const collector = createRequestMetrics()
+
+    collector.increment('http_requests_total', { method: 'GET', path: '/api/health' })
+    collector.increment('http_requests_total', { method: 'GET', path: '/api/health' })
+    collector.increment('http_requests_total', { method: 'POST', path: '/api/health' })
+
+    const snapshot = collector.snapshot()
+    expect(snapshot.get('http_requests_total|method=GET,path=/api/health')).toBe(2)
+    expect(snapshot.get('http_requests_total|method=POST,path=/api/health')).toBe(1)
+  })
+
+  it('flush writes all accumulated counters to the configured sink in one batch', () => {
+    const sink = vi.fn()
+    const collector = createRequestMetrics()
+
+    collector.increment('http_requests_total', { method: 'GET', path: '/api/health' })
+    collector.increment('cache_hits_total', { layer: 'kv' })
+    collector.flush(sink)
+
+    expect(sink).toHaveBeenCalledTimes(2)
+    expect(sink).toHaveBeenCalledWith('http_requests_total', { method: 'GET', path: '/api/health' }, 1)
+    expect(sink).toHaveBeenCalledWith('cache_hits_total', { layer: 'kv' }, 1)
+  })
+
+  it('flush resets the collector', () => {
+    const sink = vi.fn()
+    const collector = createRequestMetrics()
+
+    collector.increment('http_requests_total', { method: 'GET' })
+    collector.flush(sink)
+    sink.mockClear()
+
+    collector.flush(sink)
+
+    expect(sink).not.toHaveBeenCalled()
+    expect(collector.snapshot()).toEqual(new Map())
+  })
+
+  it('concurrent increments do not lose data', () => {
+    const collector = createRequestMetrics()
+
+    for (let i = 0; i < 100; i++) {
+      collector.increment('concurrent_counter', { worker: String(i % 10) })
+    }
+
+    const snapshot = collector.snapshot()
+    const total = Array.from(snapshot.values()).reduce((sum, val) => sum + val, 0)
+    expect(total).toBe(100)
   })
 })

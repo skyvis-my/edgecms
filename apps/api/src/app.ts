@@ -32,8 +32,10 @@ import {
   createCompositeMetricSink,
   createConsoleMetricSink,
   createKvMetricSink,
+  createRequestMetrics,
   incrementMetric,
   setMetricSink,
+  type RequestMetrics,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { getOrCreateRequestId, setRequestIdHeader, createTraceparentHeader } from '@/observability/tracing'
@@ -254,7 +256,10 @@ export const createApp = () =>
         }
       })
       .derive(({ request }) => {
-        return { requestId: getOrCreateRequestId(request) }
+        return { 
+          requestId: getOrCreateRequestId(request),
+          requestMetrics: createRequestMetrics(),
+        }
       })
       .options('/*', async ({ request, set }) => {
         const allowedOrigin = await resolveAllowedCorsOrigin(request)
@@ -499,6 +504,12 @@ export const createApp = () =>
       })
       .onAfterHandle((ctx) => {
         const pathname = new URL(ctx.request.url).pathname
+        
+        // Flush per-request metrics in batch
+        ctx.requestMetrics.flush((name, labels, value) => {
+          incrementMetric(name, labels)
+        })
+        
         incrementMetric('http_requests_total', {
           method: ctx.request.method,
           path: pathname,
