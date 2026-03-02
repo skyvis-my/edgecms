@@ -217,8 +217,11 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('success')
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining("Plugin hook 'beforeCommand' failed"),
-        expect.any(String)
+        'plugin_hook_failed',
+        expect.objectContaining({
+          hook: 'beforeCommand',
+          error: 'Plugin failed',
+        })
       )
       consoleSpy.mockRestore()
     })

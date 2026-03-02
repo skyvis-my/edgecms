@@ -44,7 +44,7 @@ describe('env schema', () => {
 
   describe('schema value types', () => {
     it('defines all schema values as string type', () => {
-      for (const [key, value] of Object.entries(envSchema)) {
+      for (const [_key, value] of Object.entries(envSchema)) {
         expect(value).toBe('string')
       }
     })

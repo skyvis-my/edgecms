@@ -1,7 +1,6 @@
 import { createGoogleGenerativeAI } from '@ai-sdk/google'
 import { createOpenAI } from '@ai-sdk/openai'
 import type { LanguageModel } from 'ai'
-import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 
 /**
@@ -232,7 +231,12 @@ export function hashPrompt(prompt: string | unknown[]): string {
  * @param metadata - Request metadata
  */
 export function logAIRequest(metadata: AIRequestMetadata): void {
-  logger.info('ai_request', metadata as unknown as Record<string, unknown>)
+  console.log(
+    JSON.stringify({
+      type: 'ai_request',
+      ...metadata,
+    })
+  )
   incrementMetric('ai_gateway_requests_total')
   incrementMetric('ai_gateway_requests_total_by_model', { model: metadata.modelName })
 }

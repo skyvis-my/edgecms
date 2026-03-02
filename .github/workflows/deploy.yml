@@ -48,7 +48,7 @@ jobs:
 
       - name: Run D1 migrations (staging)
         working-directory: apps/api
-        run: bunx wrangler d1 migrations apply edgecms-db --env staging --remote
+        run: bunx wrangler d1 migrations apply DB --env staging --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -91,7 +91,7 @@ jobs:
 
       - name: Run D1 migrations (production)
         working-directory: apps/api
-        run: bunx wrangler d1 migrations apply edgecms-db --env production --remote
+        run: bunx wrangler d1 migrations apply DB --env production --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

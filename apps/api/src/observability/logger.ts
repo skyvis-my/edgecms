@@ -1,23 +1,21 @@
 type LogLevel = 'info' | 'warn' | 'error'
 
-function formatLog(level: LogLevel, message: string, context?: Record<string, unknown>) {
-  const entry: Record<string, unknown> = {
+function buildContext(level: LogLevel, context: Record<string, unknown>) {
+  return {
     level,
-    message,
     timestamp: new Date().toISOString(),
     ...context,
-  }
-  return JSON.stringify(entry)
+  } satisfies Record<string, unknown>
 }
 
 export const logger = {
-  info(message: string, context?: Record<string, unknown>) {
-    console.log(formatLog('info', message, context))
+  info(message: string, context: Record<string, unknown> = {}) {
+    console.log(message, buildContext('info', context))
   },
-  warn(message: string, context?: Record<string, unknown>) {
-    console.warn(formatLog('warn', message, context))
+  warn(message: string, context: Record<string, unknown> = {}) {
+    console.warn(message, buildContext('warn', context))
   },
-  error(message: string, context?: Record<string, unknown>) {
-    console.error(formatLog('error', message, context))
+  error(message: string, context: Record<string, unknown> = {}) {
+    console.error(message, buildContext('error', context))
   },
 }

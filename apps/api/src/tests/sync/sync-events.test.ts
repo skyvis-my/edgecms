@@ -169,8 +169,10 @@ describe('sync-events', () => {
       // Failing listener should not prevent healthy listener from executing
       expect(healthyListener).toHaveBeenCalled()
       expect(consoleSpy).toHaveBeenCalledWith(
-        'Sync event listener failed:',
-        'Listener error'
+        'sync_event_listener_failed',
+        expect.objectContaining({
+          error: 'Listener error',
+        })
       )
 
       consoleSpy.mockRestore()
@@ -188,8 +190,10 @@ describe('sync-events', () => {
       publishSyncEvent(makeEvent())
 
       expect(consoleSpy).toHaveBeenCalledWith(
-        'Sync event listener failed:',
-        'string error'
+        'sync_event_listener_failed',
+        expect.objectContaining({
+          error: 'string error',
+        })
       )
 
       consoleSpy.mockRestore()

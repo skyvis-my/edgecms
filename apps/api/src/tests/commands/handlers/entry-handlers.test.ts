@@ -7,6 +7,7 @@ vi.mock('@/entries/entries.service', () => ({
     create: vi.fn(),
     update: vi.fn(),
     deleteById: vi.fn(),
+    findById: vi.fn(),
     findAll: vi.fn(),
   },
 }))
@@ -26,6 +27,7 @@ const mockService = entriesService as unknown as {
   create: ReturnType<typeof vi.fn>
   update: ReturnType<typeof vi.fn>
   deleteById: ReturnType<typeof vi.fn>
+  findById: ReturnType<typeof vi.fn>
   findAll: ReturnType<typeof vi.fn>
 }
 
@@ -38,6 +40,10 @@ describe('entry-handlers', () => {
       db: {} as unknown as Database,
       actor: { userId: 'user1', source: 'admin' },
     }
+    mockService.findById.mockResolvedValue({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'Entry not found' },
+    })
   })
 
   describe('handleCreateEntry', () => {

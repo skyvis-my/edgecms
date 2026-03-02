@@ -623,8 +623,10 @@ describe('versioningService', () => {
       // Rollback should still succeed even though changelog failed
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('changelog write failed'),
-        expect.any(String)
+        'rollback_changelog_write_failed',
+        expect.objectContaining({
+          error: 'DB write failed',
+        })
       )
 
       consoleSpy.mockRestore()

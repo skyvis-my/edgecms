@@ -350,6 +350,14 @@ function makeCollection(overrides: Partial<CollectionRow> = {}): CollectionRow {
     supportedLocales: ['en'],
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
+    displayName: null,
+    description: null,
+    icon: null,
+    color: null,
+    listFields: null,
+    searchFields: null,
+    defaultSort: null,
+    defaultSortOrder: null,
     ...overrides,
   }
 }

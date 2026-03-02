@@ -35,6 +35,17 @@ export const collections = sqliteTable(
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */
     updatedAt: text('updatedAt').notNull(),
+    /** Display metadata */
+    displayName: text('displayName'),
+    description: text('description'),
+    icon: text('icon'),
+    color: text('color'),
+    /** JSON-serialised array of field names for list view. */
+    listFields: text('listFields', { mode: 'json' }).$type<string[]>(),
+    /** JSON-serialised array of field names for search. */
+    searchFields: text('searchFields', { mode: 'json' }).$type<string[]>(),
+    defaultSort: text('defaultSort'),
+    defaultSortOrder: text('defaultSortOrder'),
   },
   (table) => [
     uniqueIndex('collections_tenant_slug_unique').on(table.tenantId, table.slug),

@@ -494,7 +494,7 @@ test.beforeEach(async ({ page }) => {
 // Authentication & Navigation E2E Tests
 // ============================================================
 
-test('e2e: redirects unauthenticated user to sign-in page', async ({ page, context }) => {
+test('e2e: redirects unauthenticated user to sign-in page', async ({ page, context: _context }) => {
   // Clear auth session
   await page.addInitScript(() => {
     localStorage.removeItem('edgecms:auth-session-cache')

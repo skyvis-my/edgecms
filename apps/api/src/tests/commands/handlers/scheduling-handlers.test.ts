@@ -246,8 +246,10 @@ describe('Scheduling Handlers', () => {
 
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to notify scheduler'),
-        'DO unavailable'
+        'scheduler_notification_failed',
+        expect.objectContaining({
+          error: 'DO unavailable',
+        })
       )
 
       consoleSpy.mockRestore()

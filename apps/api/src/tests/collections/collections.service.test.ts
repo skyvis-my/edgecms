@@ -529,8 +529,10 @@ describe('collectionsService', () => {
       // Mutation should still succeed even though changelog failed
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('changelog write failed'),
-        expect.any(String)
+        'collection_changelog_write_failed',
+        expect.objectContaining({
+          error: 'DB write failed',
+        })
       )
 
       consoleSpy.mockRestore()
@@ -600,8 +602,10 @@ describe('collectionsService', () => {
 
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Schema snapshot write failed'),
-        expect.any(String)
+        'schema_snapshot_write_failed',
+        expect.objectContaining({
+          error: 'snapshot insert failed',
+        })
       )
       consoleSpy.mockRestore()
     })

@@ -90,6 +90,14 @@ export interface CreateCollectionInput {
   }>
   defaultLocale?: string
   supportedLocales?: string[]
+  displayName?: string
+  description?: string
+  icon?: string
+  color?: string
+  listFields?: string[]
+  searchFields?: string[]
+  defaultSort?: string
+  defaultSortOrder?: 'asc' | 'desc'
 }
 
 /** Input for updating a collection. */
@@ -105,6 +113,14 @@ export interface UpdateCollectionInput {
   }>
   defaultLocale?: string
   supportedLocales?: string[]
+  displayName?: string
+  description?: string
+  icon?: string
+  color?: string
+  listFields?: string[]
+  searchFields?: string[]
+  defaultSort?: string
+  defaultSortOrder?: 'asc' | 'desc'
 }
 
 /**
@@ -214,6 +230,14 @@ export const collectionsService = {
       fields: input.fields,
       defaultLocale,
       supportedLocales,
+      displayName: input.displayName ?? null,
+      description: input.description ?? null,
+      icon: input.icon ?? null,
+      color: input.color ?? null,
+      listFields: input.listFields ?? null,
+      searchFields: input.searchFields ?? null,
+      defaultSort: input.defaultSort ?? null,
+      defaultSortOrder: input.defaultSortOrder ?? null,
       createdAt: now,
       updatedAt: now,
     })

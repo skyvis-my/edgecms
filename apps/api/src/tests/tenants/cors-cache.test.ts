@@ -1,7 +1,11 @@
-import { afterEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import { getCachedCorsOrigin, __resetCorsCacheForTests } from '../../tenants/cors-cache'
 
 describe('getCachedCorsOrigin', () => {
+  beforeEach(() => {
+    __resetCorsCacheForTests()
+  })
+
   afterEach(() => {
     __resetCorsCacheForTests()
   })

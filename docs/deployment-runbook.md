@@ -152,7 +152,7 @@ bun run db:migrate:remote -- --env production
 To verify migration status:
 
 ```bash
-wrangler d1 migrations list edgecms-db-<env> --env <env>
+wrangler d1 migrations list DB --env <env>
 ```
 
 ### Local Development Migrations

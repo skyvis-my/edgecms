@@ -390,8 +390,11 @@ describe('PublishScheduler Durable Object', () => {
 
       // Should have logged the error
       expect(consoleSpy).toHaveBeenCalledWith(
-        expect.stringContaining('Failed to execute publish for entry entry-1'),
-        'Command execution failed'
+        'scheduler_transition_failed',
+        expect.objectContaining({
+          entryId: 'entry-1',
+          error: 'Command execution failed',
+        })
       )
 
       consoleSpy.mockRestore()

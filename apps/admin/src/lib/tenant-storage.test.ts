@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import {
   ACTIVE_TENANT_STORAGE_KEY,
   TENANT_SWITCH_EVENT,

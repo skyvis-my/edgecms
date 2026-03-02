@@ -3,9 +3,29 @@ import { __resetRateLimitState } from '@/auth/rate-limit.middleware'
 
 const mockCreateAuth = vi.fn()
 const mockFindTenantByIdOrSlug = vi.fn()
+
+function createMockDB(): D1Database {
+  const stmt = {
+    bind: vi.fn(() => stmt),
+    first: vi.fn(async () => ({ ok: 1 })),
+    all: vi.fn(async () => ({ results: [] })),
+    run: vi.fn(async () => ({ success: true })),
+  }
+
+  return {
+    prepare: vi.fn(() => stmt),
+  } as unknown as D1Database
+}
+
+function createMockKV(): KVNamespace {
+  return {
+    get: vi.fn(async () => null),
+  } as unknown as KVNamespace
+}
+
 const mockWorkerEnv = {
-  DB: {} as D1Database,
-  CACHE: {} as KVNamespace,
+  DB: createMockDB(),
+  CACHE: createMockKV(),
   MEDIA: {} as R2Bucket,
   ASSETS: {
     fetch: vi.fn(),
@@ -180,25 +200,23 @@ describe('Main API app (Elysia integration)', () => {
       status: string
       timestamp: string
       subsystems: {
-        database: string
-        cache: string
-        media: string
-        assets: string
-        scheduler: string
-        webhooks: string
+        database: { status: string }
+        cache: { status: string }
+        media: { status: string }
+        assets: { status: string }
+        scheduler: { status: string }
+        webhooks: { status: string }
       }
     }
 
     expect(body.status).toBe('ok')
     expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false)
-    expect(body.subsystems).toEqual({
-      database: 'ok',
-      cache: 'ok',
-      media: 'ok',
-      assets: 'ok',
-      scheduler: 'ok',
-      webhooks: 'ok',
-    })
+    expect(body.subsystems.database.status).toBe('ok')
+    expect(body.subsystems.cache.status).toBe('ok')
+    expect(body.subsystems.media.status).toBe('ok')
+    expect(body.subsystems.assets.status).toBe('ok')
+    expect(body.subsystems.scheduler.status).toBe('ok')
+    expect(body.subsystems.webhooks.status).toBe('ok')
   })
 
   it('serves API root health endpoint with per-subsystem status', async () => {
@@ -210,19 +228,17 @@ describe('Main API app (Elysia integration)', () => {
     const body = (await response.json()) as {
       status: string
       timestamp: string
-      subsystems: Record<string, string>
+      subsystems: Record<string, { status: string }>
     }
 
     expect(body.status).toBe('ok')
     expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false)
-    expect(body.subsystems).toEqual({
-      database: 'ok',
-      cache: 'ok',
-      media: 'ok',
-      assets: 'ok',
-      scheduler: 'ok',
-      webhooks: 'ok',
-    })
+    expect(body.subsystems.database?.status).toBe('ok')
+    expect(body.subsystems.cache?.status).toBe('ok')
+    expect(body.subsystems.media?.status).toBe('ok')
+    expect(body.subsystems.assets?.status).toBe('ok')
+    expect(body.subsystems.scheduler?.status).toBe('ok')
+    expect(body.subsystems.webhooks?.status).toBe('ok')
   })
 
   it('returns 401 for protected endpoint without session', async () => {

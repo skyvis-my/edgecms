@@ -90,6 +90,14 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
         ),
         defaultLocale: t.Optional(t.String()),
         supportedLocales: t.Optional(t.Array(t.String())),
+        displayName: t.Optional(t.String()),
+        description: t.Optional(t.String()),
+        icon: t.Optional(t.String()),
+        color: t.Optional(t.String()),
+        listFields: t.Optional(t.Array(t.String())),
+        searchFields: t.Optional(t.Array(t.String())),
+        defaultSort: t.Optional(t.String()),
+        defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       }),
     }
   )
@@ -128,6 +136,14 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
         ),
         defaultLocale: t.Optional(t.String()),
         supportedLocales: t.Optional(t.Array(t.String())),
+        displayName: t.Optional(t.String()),
+        description: t.Optional(t.String()),
+        icon: t.Optional(t.String()),
+        color: t.Optional(t.String()),
+        listFields: t.Optional(t.Array(t.String())),
+        searchFields: t.Optional(t.Array(t.String())),
+        defaultSort: t.Optional(t.String()),
+        defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       }),
     }
   )

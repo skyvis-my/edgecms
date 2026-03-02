@@ -23,8 +23,8 @@
     "format": "oxlint --fix .",
     "format:check": "oxlint .",
     "db:generate": "drizzle-kit generate",
-    "db:migrate:local": "wrangler d1 migrations apply edgecms-db --local",
-    "db:migrate:remote": "wrangler d1 migrations apply edgecms-db --remote",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "db:studio": "drizzle-kit studio",
     "db:studio:local": "drizzle-kit studio --config=drizzle.local.config.ts"
   },
