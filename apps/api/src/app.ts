@@ -36,7 +36,7 @@ import {
   setMetricSink,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
-import { getOrCreateRequestId, setRequestIdHeader } from '@/observability/tracing'
+import { getOrCreateRequestId, setRequestIdHeader, createTraceparentHeader } from '@/observability/tracing'
 import {
   createLoadedPluginRoutesController,
   loadPlugins,
@@ -506,6 +506,11 @@ export const createApp = () =>
         })
         setRequestIdHeader(ctx.set, ctx.requestId)
 
+        // Set W3C traceparent header for distributed tracing
+        const traceparent = createTraceparentHeader(ctx.requestId)
+        const headers = ctx.set.headers as MutableHeaders
+        headers['traceparent'] = traceparent
+
         logger.info('request_completed', {
           method: ctx.request.method,
           path: pathname,
@@ -514,7 +519,6 @@ export const createApp = () =>
         })
 
         // API version header
-        const headers = ctx.set.headers as MutableHeaders
         headers['X-API-Version'] = API_VERSION
 
         // Security headers
