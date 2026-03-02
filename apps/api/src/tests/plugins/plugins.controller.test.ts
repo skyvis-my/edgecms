@@ -11,7 +11,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 // Import loadPlugins from the original module so it shares state (loadedPlugins)
 // with the controller's getLoadedPlugins import. Use a cache-busted pluginRegistry
 // to avoid mock contamination from engine.test.ts.
-const { pluginRegistry } = await import(`../../plugins/plugin-registry?_t=${Date.now()}`)
+await import(`../../plugins/plugin-registry?_t=${Date.now()}`)
 
 describe('pluginsController', () => {
   beforeEach(() => {
@@ -107,5 +107,52 @@ describe('pluginsController', () => {
         reason: 'Plugin is not in trusted catalog and was not loaded',
       },
     ])
+  })
+
+  it('loads seo-metadata plugin with fields and AI tools', async () => {
+    const { pluginRegistry } = await import(
+      `../../plugins/plugin-registry?bypass=${Date.now()}`
+    )
+
+    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+
+    const { loadPlugins, getLoadedPlugins, getLoadedPluginFields } = await import(
+      `../../plugins/plugin-loader?bypass=${Date.now()}`
+    )
+
+    await loadPlugins([
+      {
+        name: 'seo-metadata',
+        enabled: true,
+      },
+    ], pluginRegistry)
+
+    const plugins = getLoadedPlugins()
+    const seoPlugin = plugins.find((p) => p.name === 'seo-metadata')
+
+    expect(seoPlugin).toBeDefined()
+    expect(seoPlugin?.status).toBe('loaded')
+    expect(seoPlugin?.aiTools).toContain('pluginGenerateSeoMetadata')
+    expect(seoPlugin?.routes).toContain('health')
+
+    const fields = getLoadedPluginFields()
+    const seoField = fields.find((f) => f.type === 'seo-preview')
+    expect(seoField).toBeDefined()
+    expect(seoField?.label).toBe('SEO Preview')
+  })
+
+  it('seo-metadata plugin has health route', async () => {
+    const { getTrustedPluginDefinition } = await import(
+      `../../plugins/trusted-plugin-catalog?bypass=${Date.now()}`
+    )
+
+    const definition = getTrustedPluginDefinition('seo-metadata')
+
+    expect(definition).toBeDefined()
+    expect(definition?.routes).toHaveProperty('health')
+    expect(definition?.aiTools).toHaveLength(1)
+    expect(definition?.aiTools?.[0].name).toBe('pluginGenerateSeoMetadata')
+    expect(definition?.fields).toHaveLength(1)
+    expect(definition?.fields?.[0].type).toBe('seo-preview')
   })
 })

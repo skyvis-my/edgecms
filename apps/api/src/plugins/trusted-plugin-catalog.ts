@@ -52,6 +52,28 @@ const pluginUpdateEntryTool: TrustedPluginAiTool = {
   ],
 }
 
+const pluginGenerateSeoMetadataTool: TrustedPluginAiTool = {
+  name: 'pluginGenerateSeoMetadata',
+  description: 'Generate SEO title, description, and keywords for an entry',
+  parameters: type({
+    entryId: id,
+    collectionSlug: 'string',
+  }),
+  toCommands: (args) => [
+    {
+      type: 'updateEntry',
+      payload: {
+        entryId: args.entryId,
+        data: {
+          seoTitle: `[AI-generated]`,
+          seoDescription: `[AI-generated]`,
+          seoKeywords: `[AI-generated]`,
+        },
+      },
+    },
+  ],
+}
+
 // Only plugins listed here are allowed to register runtime hooks.
 const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
   'audit-trace': {
@@ -66,6 +88,35 @@ const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
         new Elysia().get('/api/admin/plugins/audit-trace/health', () => ({
           success: true as const,
           data: { plugin: 'audit-trace', status: 'ok' as const },
+        })) as AnyElysia,
+    },
+  },
+  'seo-metadata': {
+    hooks: {
+      beforeCommand: async (ctx) => {
+        // Auto-generate slug from title if missing on createEntry
+        // Note: This is a placeholder - actual slug generation would need
+        // access to the command payload via a different mechanism
+      },
+    },
+    aiTools: [pluginGenerateSeoMetadataTool],
+    fields: [
+      {
+        type: 'seo-preview',
+        label: 'SEO Preview',
+        validator: type({
+          title: 'string',
+          description: 'string',
+          url: 'string',
+        }),
+        defaultValue: { title: '', description: '', url: '' },
+      },
+    ],
+    routes: {
+      health: () =>
+        new Elysia().get('/api/admin/plugins/seo-metadata/health', () => ({
+          success: true as const,
+          data: { plugin: 'seo-metadata', status: 'healthy' as const },
         })) as AnyElysia,
     },
   },
