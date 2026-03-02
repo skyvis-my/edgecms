@@ -8,6 +8,7 @@ import {
   getTrustedPluginDefinition,
   type TrustedPluginAiTool,
   type TrustedPluginDefinition,
+  type TrustedPluginFieldType,
   type TrustedPluginRouteFactory,
 } from './trusted-plugin-catalog'
 
@@ -35,6 +36,7 @@ export type LoadedPluginMetadata = {
 
 let loadedPlugins: LoadedPluginMetadata[] = []
 let loadedPluginAiTools: TrustedPluginAiTool[] = []
+let loadedPluginFields: TrustedPluginFieldType[] = []
 let loadedPluginRoutes: Array<{
   pluginName: string
   routeName: string
@@ -127,6 +129,7 @@ export async function loadPlugins(
   registry.setHookTimeoutMs(currentHookTimeoutMs)
   loadedPlugins = []
   loadedPluginAiTools = []
+  loadedPluginFields = []
   loadedPluginRoutes = []
   const loadedToolNames = new Set<string>()
 
@@ -176,6 +179,9 @@ export async function loadPlugins(
         },
       })
       loadedToolNames.add(aiTool.name)
+    }
+    for (const field of trustedPlugin.fields ?? []) {
+      loadedPluginFields.push({ ...field })
     }
     const loadedRouteNames: string[] = []
     const blockedRouteNames: string[] = []
@@ -232,6 +238,10 @@ export function getLoadedPlugins(): LoadedPluginMetadata[] {
 
 export function getLoadedPluginAiTools(): TrustedPluginAiTool[] {
   return loadedPluginAiTools.map((tool) => ({ ...tool }))
+}
+
+export function getLoadedPluginFields(): TrustedPluginFieldType[] {
+  return loadedPluginFields.map((field) => ({ ...field }))
 }
 
 export function createLoadedPluginRoutesController(): AnyElysia {

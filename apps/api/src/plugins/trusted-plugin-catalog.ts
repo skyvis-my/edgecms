@@ -22,10 +22,18 @@ export type TrustedPluginAiTool = {
 
 export type TrustedPluginRouteFactory = () => AnyElysia
 
+export type TrustedPluginFieldType = {
+  type: string
+  label: string
+  validator: Type
+  defaultValue?: unknown
+}
+
 export type TrustedPluginDefinition = {
   hooks: Partial<Record<HookName, PluginHook>>
   aiTools?: TrustedPluginAiTool[]
   routes?: Record<string, TrustedPluginRouteFactory>
+  fields?: TrustedPluginFieldType[]
 }
 
 const noopHook: PluginHook = async () => {}
