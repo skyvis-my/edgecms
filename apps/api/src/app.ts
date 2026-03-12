@@ -35,7 +35,6 @@ import {
   createRequestMetrics,
   incrementMetric,
   setMetricSink,
-  type RequestMetrics,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { getOrCreateRequestId, setRequestIdHeader, createTraceparentHeader } from '@/observability/tracing'
@@ -506,7 +505,7 @@ export const createApp = () =>
         const pathname = new URL(ctx.request.url).pathname
         
         // Flush per-request metrics in batch
-        ctx.requestMetrics.flush((name, labels, value) => {
+        ctx.requestMetrics.flush((name: string, labels: Record<string, string>, _value: number) => {
           incrementMetric(name, labels)
         })
         

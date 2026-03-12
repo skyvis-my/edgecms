@@ -1,7 +1,7 @@
 {
   "name": "edgecms",
   "private": true,
-  "version": "1.0.0",
+  "version": "0.1.0",
   "description": "EdgeCMS monorepo - Admin dashboard and API",
   "workspaces": [
     "apps/*",

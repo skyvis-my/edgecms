@@ -1,6 +1,6 @@
 import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/types/result'
-import { rbacRepository, type NewRole, type NewPermission } from './rbac.repository'
+import { rbacRepository } from './rbac.repository'
 
 /** Built-in role names. */
 export type BuiltInRoleName = 'viewer' | 'editor' | 'admin' | 'owner'
@@ -79,6 +79,7 @@ export const rbacService = {
       if (existing) continue
 
       const role = await rbacRepository.createRole(db, {
+        id: crypto.randomUUID(),
         tenantId,
         name: roleName,
         description: roleDescriptions[roleName],
@@ -91,6 +92,7 @@ export const rbacService = {
       const permissions = BUILTIN_PERMISSIONS[roleName]
       for (const perm of permissions) {
         await rbacRepository.createPermission(db, {
+          id: crypto.randomUUID(),
           roleId: role.id,
           subject: perm.subject,
           action: perm.action,
@@ -199,6 +201,7 @@ export const rbacService = {
     if (input.permissions && input.permissions.length > 0) {
       for (const perm of input.permissions) {
         await rbacRepository.createPermission(db, {
+          id: crypto.randomUUID(),
           roleId: role.id,
           subject: perm.subject,
           action: perm.action,

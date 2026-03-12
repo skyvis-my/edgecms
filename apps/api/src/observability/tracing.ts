@@ -4,8 +4,9 @@ export function getOrCreateRequestId(request: Request): string {
   const traceparent = request.headers.get('traceparent')
   if (traceparent) {
     const match = traceparent.match(TRACEPARENT_REGEX)
-    if (match) {
-      return match[1] // extract traceId
+    const traceId = match?.[1]
+    if (traceId) {
+      return traceId
     }
   }
   return request.headers.get('x-request-id') ?? crypto.randomUUID()

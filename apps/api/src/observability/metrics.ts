@@ -25,7 +25,10 @@ export class RequestMetrics {
 
   flush(sink: MetricSink) {
     for (const [key, value] of this.counters.entries()) {
-      const [name, ...labelParts] = key.split('|')
+      const [rawName, ...labelParts] = key.split('|')
+      if (!rawName) {
+        continue
+      }
       const labels: Record<string, string> = {}
       if (labelParts.length > 0 && labelParts[0] !== 'none') {
         for (const part of labelParts.join('|').split(',')) {
@@ -35,7 +38,7 @@ export class RequestMetrics {
           }
         }
       }
-      sink(name, labels, value)
+      sink(rawName, labels, value)
     }
     this.counters.clear()
   }

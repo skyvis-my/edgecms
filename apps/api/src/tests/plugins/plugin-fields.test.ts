@@ -1,6 +1,4 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
-import { Elysia } from 'elysia'
-import { type } from 'arktype'
 
 vi.mock('cloudflare:workers', () => ({
   env: {},

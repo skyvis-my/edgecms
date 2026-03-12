@@ -128,7 +128,7 @@ describe('pluginsController', () => {
     ], pluginRegistry)
 
     const plugins = getLoadedPlugins()
-    const seoPlugin = plugins.find((p) => p.name === 'seo-metadata')
+    const seoPlugin = plugins.find((p: { name: string }) => p.name === 'seo-metadata')
 
     expect(seoPlugin).toBeDefined()
     expect(seoPlugin?.status).toBe('loaded')
@@ -136,7 +136,7 @@ describe('pluginsController', () => {
     expect(seoPlugin?.routes).toContain('health')
 
     const fields = getLoadedPluginFields()
-    const seoField = fields.find((f) => f.type === 'seo-preview')
+    const seoField = fields.find((f: { type: string }) => f.type === 'seo-preview')
     expect(seoField).toBeDefined()
     expect(seoField?.label).toBe('SEO Preview')
   })

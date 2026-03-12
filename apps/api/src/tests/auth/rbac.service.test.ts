@@ -36,22 +36,30 @@ describe('rbacService', () => {
       await rbacService.seedBuiltInRoles({} as Database, 't1')
 
       expect(mockRbacRepository.createRole).toHaveBeenCalledTimes(4)
-      expect(mockRbacRepository.createRole).toHaveBeenCalledWith(expect.anything(), {
-        tenantId: 't1',
-        name: 'viewer',
-        description: 'Can read content only',
-        isDefault: true,
-        createdAt: expect.any(String),
-        updatedAt: expect.any(String),
-      })
-      expect(mockRbacRepository.createRole).toHaveBeenCalledWith(expect.anything(), {
-        tenantId: 't1',
-        name: 'admin',
-        description: 'Can manage all content and users',
-        isDefault: false,
-        createdAt: expect.any(String),
-        updatedAt: expect.any(String),
-      })
+      expect(mockRbacRepository.createRole).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          id: expect.any(String),
+          tenantId: 't1',
+          name: 'viewer',
+          description: 'Can read content only',
+          isDefault: true,
+          createdAt: expect.any(String),
+          updatedAt: expect.any(String),
+        })
+      )
+      expect(mockRbacRepository.createRole).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({
+          id: expect.any(String),
+          tenantId: 't1',
+          name: 'admin',
+          description: 'Can manage all content and users',
+          isDefault: false,
+          createdAt: expect.any(String),
+          updatedAt: expect.any(String),
+        })
+      )
     })
 
     it('skips roles that already exist', async () => {

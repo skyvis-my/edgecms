@@ -1,11 +1,10 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { authorizeApiRequest } from '@/auth/authorization'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
+import { hasTenantContext } from '@/tenants/tenant-context'
 import { rbacService } from './rbac.service'
-import { tenantsService } from '@/tenants/tenants.service'
 
 /**
  * ElysiaJS controller for RBAC admin endpoints.
@@ -22,7 +21,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .get(
     '/',
     async ({ set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {
@@ -48,7 +47,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .get(
     '/:roleId',
     async ({ params, set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {
@@ -100,7 +99,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .post(
     '/',
     async ({ body, set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {
@@ -147,7 +146,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .put(
     '/:roleId',
     async ({ params, body, set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {
@@ -184,7 +183,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .delete(
     '/:roleId',
     async ({ params, set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {
@@ -212,7 +211,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .get(
     '/:roleId/permissions',
     async ({ params, set, store }) => {
-      const tenantCtx = store.tenant
+      const tenantCtx = hasTenantContext(store) ? store.tenant : undefined
       if (!tenantCtx?.tenant) {
         set.status = 400
         return {

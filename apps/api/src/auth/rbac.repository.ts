@@ -14,11 +14,11 @@ export type PermissionRow = typeof permissions.$inferSelect
 /** Insert type inferred from the permissions table. */
 export type PermissionInsert = typeof permissions.$inferInsert
 
-/** New role input type (without id). */
-export type NewRole = Omit<RoleInsert, 'id'>
+/** New role input type. */
+export type NewRole = RoleInsert
 
-/** New permission input type (without id). */
-export type NewPermission = Omit<PermissionInsert, 'id'>
+/** New permission input type. */
+export type NewPermission = PermissionInsert
 
 /**
  * Data access layer for RBAC roles and permissions.

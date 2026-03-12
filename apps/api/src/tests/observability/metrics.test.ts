@@ -9,7 +9,6 @@ import {
   metrics,
   resetMetrics,
   setMetricSink,
-  type RequestMetrics,
 } from '../../observability/metrics'
 
 describe('metrics', () => {

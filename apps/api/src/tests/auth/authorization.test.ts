@@ -23,7 +23,7 @@ describe('authorization abilities', () => {
     const ability = createAuthorizationAbility({
       actorId: 'user-1',
       actorRole: 'viewer',
-      tenantRole: 'content-editor',
+      tenantRole: 'viewer',
     }, [
       { subject: 'TenantAdminApi', action: 'mutate' },
     ])
@@ -203,7 +203,7 @@ describe('authorizeApiRequest', () => {
       principal: {
         actorId: 'user-1',
         actorRole: 'viewer',
-        tenantRole: 'content-editor',
+        tenantRole: 'viewer',
       },
       customPermissions: [
         { subject: 'collection:*', action: 'read' },
@@ -221,7 +221,7 @@ describe('authorizeApiRequest', () => {
       principal: {
         actorId: 'user-1',
         actorRole: 'viewer',
-        tenantRole: 'content-editor',
+        tenantRole: 'viewer',
       },
       customPermissions: [
         { subject: 'collection:blog', action: 'read' },
@@ -243,7 +243,7 @@ describe('authorizeApiRequest', () => {
       principal: {
         actorId: 'user-1',
         actorRole: 'viewer',
-        tenantRole: 'content-editor',
+        tenantRole: 'viewer',
       },
       customPermissions: [
         { subject: 'TenantAdminApi', action: 'mutate' },
@@ -260,7 +260,7 @@ describe('authorizeApiRequest', () => {
       principal: {
         actorId: 'user-1',
         actorRole: 'viewer',
-        tenantRole: 'content-reader',
+        tenantRole: 'viewer',
       },
       customPermissions: [
         { subject: 'collection:*', action: 'read' },

@@ -93,7 +93,7 @@ const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
   },
   'seo-metadata': {
     hooks: {
-      beforeCommand: async (ctx) => {
+      beforeCommand: async (_ctx) => {
         // Auto-generate slug from title if missing on createEntry
         // Note: This is a placeholder - actual slug generation would need
         // access to the command payload via a different mechanism

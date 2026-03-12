@@ -24,6 +24,14 @@ import { logger } from '@/observability/logger'
  * - heavy: Most capable models for complex reasoning (Qwen3 Max / Gemini 2.5 Flash)
  */
 export type ModelTier = 'nano' | 'mid' | 'heavy'
+type ResolvedLanguageModel = Exclude<LanguageModel, string>
+
+function asResolvedLanguageModel(model: LanguageModel): ResolvedLanguageModel {
+  if (typeof model === 'string') {
+    throw new Error('Expected a provider-backed language model instance')
+  }
+  return model
+}
 
 /**
  * Create a failover wrapper for AI model calls.
@@ -40,22 +48,22 @@ export type ModelTier = 'nano' | 'mid' | 'heavy'
  * @returns Language model with failover capability
  */
 function createFailoverModel(
-  primary: () => LanguageModel,
-  fallback: (() => LanguageModel) | undefined,
+  primary: () => ResolvedLanguageModel,
+  fallback: (() => ResolvedLanguageModel) | undefined,
   tier: ModelTier
-): LanguageModel {
+): ResolvedLanguageModel {
   // Return a proxy that wraps the model's generate methods with failover logic
   const primaryModel = primary()
-  
+
   return new Proxy(primaryModel, {
-    get(target, prop) {
-      const originalValue = (target as unknown as Record<string, unknown>)[prop]
-      
+    get(target, prop, receiver) {
+      const originalValue = Reflect.get(target as object, prop, receiver)
+
       // Only wrap function properties that are likely to be model generation methods
       if (typeof originalValue !== 'function') {
         return originalValue
       }
-      
+
       // Wrap the function with failover logic
       return async function (...args: unknown[]) {
         try {
@@ -81,7 +89,7 @@ function createFailoverModel(
             if (fallback) {
               try {
                 const fallbackModel = fallback()
-                const fallbackMethod = (fallbackModel as unknown as Record<string, unknown>)[prop]
+                const fallbackMethod = Reflect.get(fallbackModel as object, prop)
                 if (typeof fallbackMethod === 'function') {
                   logger.info('ai_provider_failover_triggered', {
                     tier,
@@ -147,8 +155,8 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
   const gatewayUrl = env.AI_GATEWAY_URL
 
   // Helper to get primary and fallback model generators
-  const getPrimaryModel = () => {
-    if (gatewayUrl) {
+  const getPrimaryModel = (): ResolvedLanguageModel => {
+    if (gatewayUrl && qwenKey) {
       const gatewayConfig: AIGatewayConfig = {
         routeId: env.AI_GATEWAY_ROUTE_ID,
         guardrailsProfileId: env.AI_GATEWAY_GUARDRAILS_PROFILE_ID,
@@ -160,10 +168,13 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
       }
       const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl, gatewayConfig)
       switch (tier) {
-        case 'nano': return providers.qwen.turbo()
-        case 'mid': return providers.qwen.mid()
-        case 'heavy': return providers.qwen.max()
+        case 'nano': return asResolvedLanguageModel(providers.qwen.turbo())
+        case 'mid': return asResolvedLanguageModel(providers.qwen.mid())
+        case 'heavy': return asResolvedLanguageModel(providers.qwen.max())
       }
+    }
+    if (!qwenKey) {
+      throw new Error('Qwen API key not configured')
     }
     // Direct access (no gateway)
     switch (tier) {
@@ -173,8 +184,8 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
     }
   }
 
-  const getFallbackModel = () => {
-    if (gatewayUrl) {
+  const getFallbackModel = (): ResolvedLanguageModel => {
+    if (gatewayUrl && geminiKey) {
       const gatewayConfig: AIGatewayConfig = {
         routeId: env.AI_GATEWAY_ROUTE_ID,
         guardrailsProfileId: env.AI_GATEWAY_GUARDRAILS_PROFILE_ID,
@@ -187,9 +198,12 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
       const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl, gatewayConfig)
       switch (tier) {
         case 'nano':
-        case 'mid': return providers.gemini.flash2()
-        case 'heavy': return providers.gemini.flash25()
+        case 'mid': return asResolvedLanguageModel(providers.gemini.flash2())
+        case 'heavy': return asResolvedLanguageModel(providers.gemini.flash25())
       }
+    }
+    if (!geminiKey) {
+      throw new Error('Gemini API key not configured')
     }
     // Direct access (no gateway)
     switch (tier) {

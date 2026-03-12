@@ -1,4 +1,4 @@
-import { index, sqliteTable, text, integer, primaryKey } from 'drizzle-orm/sqlite-core'
+import { index, sqliteTable, text, integer } from 'drizzle-orm/sqlite-core'
 import { tenants } from './tenants.schema'
 
 /**
