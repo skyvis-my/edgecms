@@ -85,7 +85,9 @@ vi.mock('@/tenants/tenant-context', () => ({
     Object.assign(ctx as Record<string, unknown>, { tenant: mockTenantContext })
     return true
   },
+  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
+  verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 
 const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)

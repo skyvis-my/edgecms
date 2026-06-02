@@ -108,7 +108,10 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const rawQuery = ctx.query as Record<string, string | undefined>
+      const rawQuery = Object.fromEntries(new URL(ctx.request.url).searchParams.entries()) as Record<
+        string,
+        string | undefined
+      >
       const { filters, sort, errors } = parsePublicFilters(rawQuery)
       if (errors.length > 0) {
         set.status = 400

@@ -17,7 +17,16 @@ GET /api/health
 ```json
 {
   "status": "ok",
-  "timestamp": "2026-02-27T12:00:00.000Z"
+  "timestamp": "2026-03-12T12:00:00.000Z",
+  "version": "0.1.0",
+  "subsystems": {
+    "database": { "status": "ok", "latencyMs": 3 },
+    "cache": { "status": "ok", "latencyMs": 1 },
+    "media": { "status": "ok", "latencyMs": 0 },
+    "assets": { "status": "ok", "latencyMs": 0 },
+    "scheduler": { "status": "ok", "latencyMs": 0 },
+    "webhooks": { "status": "ok", "latencyMs": 0 }
+  }
 }
 ```
 

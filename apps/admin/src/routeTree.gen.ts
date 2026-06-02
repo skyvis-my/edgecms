@@ -45,6 +45,7 @@ import { Route as AuthenticatedTenantsTenantSlugUsersIndexRouteImport } from './
 import { Route as AuthenticatedTenantsTenantSlugSyncIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/sync/index'
 import { Route as AuthenticatedTenantsTenantSlugSettingsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/index'
 import { Route as AuthenticatedTenantsTenantSlugPublishingIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/publishing/index'
+import { Route as AuthenticatedTenantsTenantSlugPluginsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/plugins/index'
 import { Route as AuthenticatedTenantsTenantSlugMediaIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/media/index'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/index'
 import { Route as AuthenticatedTenantsTenantSlugWebhooksNewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/new'
@@ -261,6 +262,12 @@ const AuthenticatedTenantsTenantSlugPublishingIndexRoute =
     path: '/publishing/',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
+const AuthenticatedTenantsTenantSlugPluginsIndexRoute =
+  AuthenticatedTenantsTenantSlugPluginsIndexRouteImport.update({
+    id: '/plugins/',
+    path: '/plugins/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
 const AuthenticatedTenantsTenantSlugMediaIndexRoute =
   AuthenticatedTenantsTenantSlugMediaIndexRouteImport.update({
     id: '/media/',
@@ -393,6 +400,7 @@ export interface FileRoutesByFullPath {
   '/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
   '/tenants/$tenantSlug/collections/': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
   '/tenants/$tenantSlug/media/': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/tenants/$tenantSlug/plugins/': typeof AuthenticatedTenantsTenantSlugPluginsIndexRoute
   '/tenants/$tenantSlug/publishing/': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
   '/tenants/$tenantSlug/settings/': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
   '/tenants/$tenantSlug/sync/': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
@@ -442,6 +450,7 @@ export interface FileRoutesByTo {
   '/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
   '/tenants/$tenantSlug/collections': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
   '/tenants/$tenantSlug/media': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/tenants/$tenantSlug/plugins': typeof AuthenticatedTenantsTenantSlugPluginsIndexRoute
   '/tenants/$tenantSlug/publishing': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
   '/tenants/$tenantSlug/settings': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
   '/tenants/$tenantSlug/sync': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
@@ -495,6 +504,7 @@ export interface FileRoutesById {
   '/_authenticated/tenants/$tenantSlug/webhooks/new': typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
   '/_authenticated/tenants/$tenantSlug/collections/': typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
   '/_authenticated/tenants/$tenantSlug/media/': typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  '/_authenticated/tenants/$tenantSlug/plugins/': typeof AuthenticatedTenantsTenantSlugPluginsIndexRoute
   '/_authenticated/tenants/$tenantSlug/publishing/': typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
   '/_authenticated/tenants/$tenantSlug/settings/': typeof AuthenticatedTenantsTenantSlugSettingsIndexRoute
   '/_authenticated/tenants/$tenantSlug/sync/': typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
@@ -548,6 +558,7 @@ export interface FileRouteTypes {
     | '/tenants/$tenantSlug/webhooks/new'
     | '/tenants/$tenantSlug/collections/'
     | '/tenants/$tenantSlug/media/'
+    | '/tenants/$tenantSlug/plugins/'
     | '/tenants/$tenantSlug/publishing/'
     | '/tenants/$tenantSlug/settings/'
     | '/tenants/$tenantSlug/sync/'
@@ -597,6 +608,7 @@ export interface FileRouteTypes {
     | '/tenants/$tenantSlug/webhooks/new'
     | '/tenants/$tenantSlug/collections'
     | '/tenants/$tenantSlug/media'
+    | '/tenants/$tenantSlug/plugins'
     | '/tenants/$tenantSlug/publishing'
     | '/tenants/$tenantSlug/settings'
     | '/tenants/$tenantSlug/sync'
@@ -649,6 +661,7 @@ export interface FileRouteTypes {
     | '/_authenticated/tenants/$tenantSlug/webhooks/new'
     | '/_authenticated/tenants/$tenantSlug/collections/'
     | '/_authenticated/tenants/$tenantSlug/media/'
+    | '/_authenticated/tenants/$tenantSlug/plugins/'
     | '/_authenticated/tenants/$tenantSlug/publishing/'
     | '/_authenticated/tenants/$tenantSlug/settings/'
     | '/_authenticated/tenants/$tenantSlug/sync/'
@@ -927,6 +940,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
+    '/_authenticated/tenants/$tenantSlug/plugins/': {
+      id: '/_authenticated/tenants/$tenantSlug/plugins/'
+      path: '/plugins'
+      fullPath: '/tenants/$tenantSlug/plugins/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPluginsIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
     '/_authenticated/tenants/$tenantSlug/media/': {
       id: '/_authenticated/tenants/$tenantSlug/media/'
       path: '/media'
@@ -1108,6 +1128,7 @@ interface AuthenticatedTenantsTenantSlugRouteChildren {
   AuthenticatedTenantsTenantSlugWebhooksNewRoute: typeof AuthenticatedTenantsTenantSlugWebhooksNewRoute
   AuthenticatedTenantsTenantSlugCollectionsIndexRoute: typeof AuthenticatedTenantsTenantSlugCollectionsIndexRoute
   AuthenticatedTenantsTenantSlugMediaIndexRoute: typeof AuthenticatedTenantsTenantSlugMediaIndexRoute
+  AuthenticatedTenantsTenantSlugPluginsIndexRoute: typeof AuthenticatedTenantsTenantSlugPluginsIndexRoute
   AuthenticatedTenantsTenantSlugPublishingIndexRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRoute
   AuthenticatedTenantsTenantSlugSyncIndexRoute: typeof AuthenticatedTenantsTenantSlugSyncIndexRoute
   AuthenticatedTenantsTenantSlugUsersIndexRoute: typeof AuthenticatedTenantsTenantSlugUsersIndexRoute
@@ -1136,6 +1157,8 @@ const AuthenticatedTenantsTenantSlugRouteChildren: AuthenticatedTenantsTenantSlu
       AuthenticatedTenantsTenantSlugCollectionsIndexRoute,
     AuthenticatedTenantsTenantSlugMediaIndexRoute:
       AuthenticatedTenantsTenantSlugMediaIndexRoute,
+    AuthenticatedTenantsTenantSlugPluginsIndexRoute:
+      AuthenticatedTenantsTenantSlugPluginsIndexRoute,
     AuthenticatedTenantsTenantSlugPublishingIndexRoute:
       AuthenticatedTenantsTenantSlugPublishingIndexRoute,
     AuthenticatedTenantsTenantSlugSyncIndexRoute:

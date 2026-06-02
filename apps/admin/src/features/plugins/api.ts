@@ -2,6 +2,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPatch } from '@/lib/eden-client'
 
 export type PluginMetadata = {
+  displayName: string
+  description: string
+  version: string
+  author?: string
+  category?: string
+  permissions?: string[]
+}
+
+export type PluginAdminMenuItem = {
+  label: string
+  path: string
+  group?: string
+}
+
+export type PluginStatus = {
   name: string
   enabled: boolean
   hooks: string[]
@@ -9,6 +24,8 @@ export type PluginMetadata = {
   routes: string[]
   status: 'loaded' | 'blocked' | 'disabled'
   sandbox: 'trusted_catalog'
+  metadata?: PluginMetadata
+  adminMenu: PluginAdminMenuItem[]
   reason?: string
 }
 
@@ -19,7 +36,7 @@ export const pluginsKeys = {
 export function usePlugins() {
   return useQuery({
     queryKey: pluginsKeys.all,
-    queryFn: async () => edenGet<PluginMetadata[]>('/admin/plugins'),
+    queryFn: async () => edenGet<PluginStatus[]>('/admin/plugins'),
   })
 }
 
@@ -34,9 +51,9 @@ export function useTogglePlugin() {
     },
     onMutate: async ({ pluginName, enabled }) => {
       await queryClient.cancelQueries({ queryKey: pluginsKeys.all })
-      const previousPlugins = queryClient.getQueryData<PluginMetadata[]>(pluginsKeys.all)
+      const previousPlugins = queryClient.getQueryData<PluginStatus[]>(pluginsKeys.all)
 
-      queryClient.setQueryData<PluginMetadata[]>(pluginsKeys.all, (old) =>
+      queryClient.setQueryData<PluginStatus[]>(pluginsKeys.all, (old) =>
         old?.map((plugin) =>
           plugin.name === pluginName
             ? {

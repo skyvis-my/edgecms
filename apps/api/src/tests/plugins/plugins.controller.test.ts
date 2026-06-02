@@ -73,6 +73,14 @@ describe('pluginsController', () => {
         routes: string[]
         status: 'loaded' | 'blocked' | 'disabled'
         sandbox: 'trusted_catalog'
+        metadata?: {
+          displayName: string
+          description: string
+          version: string
+          category?: string
+          permissions?: string[]
+        }
+        adminMenu: Array<{ label: string; path: string; group?: string }>
         reason?: string
       }>
     }
@@ -86,6 +94,20 @@ describe('pluginsController', () => {
         routes: ['health'],
         status: 'loaded',
         sandbox: 'trusted_catalog',
+        metadata: {
+          displayName: 'Audit Trace',
+          description: 'Records command lifecycle hooks for operational audit visibility.',
+          version: '1.0.0',
+          category: 'operations',
+          permissions: ['commands:read'],
+        },
+        adminMenu: [
+          {
+            label: 'Audit Trace',
+            path: '/settings/plugins/audit-trace',
+            group: 'Operations',
+          },
+        ],
       },
       {
         name: 'legacy-plugin',
@@ -95,6 +117,7 @@ describe('pluginsController', () => {
         routes: [],
         status: 'disabled',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
       },
       {
         name: 'unknown-plugin',
@@ -104,6 +127,7 @@ describe('pluginsController', () => {
         routes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
       },
     ])
@@ -132,6 +156,14 @@ describe('pluginsController', () => {
 
     expect(seoPlugin).toBeDefined()
     expect(seoPlugin?.status).toBe('loaded')
+    expect(seoPlugin?.metadata?.displayName).toBe('SEO Metadata')
+    expect(seoPlugin?.adminMenu).toEqual([
+      {
+        label: 'SEO Metadata',
+        path: '/settings/plugins/seo-metadata',
+        group: 'Content',
+      },
+    ])
     expect(seoPlugin?.aiTools).toContain('pluginGenerateSeoMetadata')
     expect(seoPlugin?.routes).toContain('health')
 

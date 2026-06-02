@@ -10,6 +10,7 @@ import {
   hashPrompt,
   logAIRequest,
 } from '../../../ai/gateway/ai-gateway.service'
+import { resetMetrics } from '../../../observability/metrics'
 
 describe('createGatewayOpenAIProvider', () => {
   it('uses original base URL when no gateway URL provided', () => {
@@ -209,10 +210,12 @@ describe('hashPrompt', () => {
 describe('logAIRequest', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
+    resetMetrics()
   })
 
   it('logs request metadata as structured JSON', () => {
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    consoleSpy.mockClear()
 
     const metadata: AIRequestMetadata = {
       promptHash: 'abc123',
@@ -238,6 +241,7 @@ describe('logAIRequest', () => {
 
   it('logs with minimal metadata', () => {
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    consoleSpy.mockClear()
 
     const metadata: AIRequestMetadata = {
       promptHash: 'xyz789',
@@ -258,6 +262,7 @@ describe('logAIRequest', () => {
 
   it('includes tenant ID when provided', () => {
     const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    consoleSpy.mockClear()
 
     const metadata: AIRequestMetadata = {
       promptHash: 'def456',

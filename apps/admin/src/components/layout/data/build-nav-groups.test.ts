@@ -7,14 +7,18 @@ describe('buildNavGroups', () => {
     const groups = buildNavGroups(sidebarData.navGroups, 'acme')
     const cmsGroup = groups.find((group) => group.title === 'CMS')
     const usersItem = cmsGroup?.items.find((item) => item.title === 'Users')
+    const contentModelsItem = cmsGroup?.items.find((item) => item.title === 'Content Models')
     expect(usersItem).toMatchObject({ url: '/tenants/acme/users' })
+    expect(contentModelsItem).toMatchObject({ url: '/tenants/acme/collections' })
   })
 
   it('prefixes sync route with /tenants/:slug in tenant mode', () => {
     const groups = buildNavGroups(sidebarData.navGroups, 'acme')
     const systemGroup = groups.find((group) => group.title === 'System')
     const syncItem = systemGroup?.items.find((item) => item.title === 'Sync')
+    const pluginsItem = systemGroup?.items.find((item) => item.title === 'Plugins')
     expect(syncItem).toMatchObject({ url: '/tenants/acme/sync' })
+    expect(pluginsItem).toMatchObject({ url: '/tenants/acme/plugins' })
   })
 
   it('does not prefix global tenant admin routes', () => {

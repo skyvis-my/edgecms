@@ -320,6 +320,7 @@ export const entriesService = {
     tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
     let effectiveCollectionId = filters.collectionId
+    let validatedCollectionId: string | undefined
     if (!effectiveCollectionId && filters.collectionSlug) {
       const collectionBySlug = await collectionsRepository.findBySlug(db, filters.collectionSlug, tenantId)
       if (!collectionBySlug) {
@@ -329,10 +330,11 @@ export const entriesService = {
         }
       }
       effectiveCollectionId = collectionBySlug.id
+      validatedCollectionId = collectionBySlug.id
     }
 
     // If collectionId is specified, validate it exists
-    if (effectiveCollectionId) {
+    if (effectiveCollectionId && validatedCollectionId !== effectiveCollectionId) {
       const collection = await collectionsRepository.findById(db, effectiveCollectionId, tenantId)
       if (!collection) {
         return {
@@ -499,42 +501,38 @@ export const entriesService = {
     }
 
     // Flatten entries by locale
-    // Group entries by collection to minimize collection lookups
-    const collectionCache = new Map<
-      string,
-      Awaited<ReturnType<typeof collectionsRepository.findById>>
-    >()
-
-    const flattenedEntries = await Promise.all(
-      result.data.entries.map(async (entry) => {
-        // Get or fetch collection
-        let collection = collectionCache.get(entry.collectionId)
-        if (!collection) {
-          collection = await collectionsRepository.findById(db, entry.collectionId, tenantId)
-          if (collection) {
-            collectionCache.set(entry.collectionId, collection)
-          }
-        }
-
-        if (!collection) {
-          // Return entry as-is if collection not found
-          return entry
-        }
-
-        // Flatten localized fields
-        const flattenedData = flattenLocaleFields(
-          entry.data,
-          collection.fields,
-          locale,
-          collection.defaultLocale
-        )
-
-        return {
-          ...entry,
-          data: flattenedData,
-        }
-      })
+    // Group entries by collection to avoid repeated D1 collection lookups.
+    const uniqueCollectionIds = Array.from(
+      new Set(result.data.entries.map((entry) => entry.collectionId))
     )
+    const collectionPairs = await Promise.all(
+      uniqueCollectionIds.map(async (collectionId) => [
+        collectionId,
+        await collectionsRepository.findById(db, collectionId, tenantId),
+      ] as const)
+    )
+    const collectionCache = new Map(collectionPairs)
+
+    const flattenedEntries = result.data.entries.map((entry) => {
+      const collection = collectionCache.get(entry.collectionId)
+      if (!collection) {
+        // Return entry as-is if collection not found
+        return entry
+      }
+
+      // Flatten localized fields
+      const flattenedData = flattenLocaleFields(
+        entry.data,
+        collection.fields,
+        locale,
+        collection.defaultLocale
+      )
+
+      return {
+        ...entry,
+        data: flattenedData,
+      }
+    })
 
     return {
       success: true,

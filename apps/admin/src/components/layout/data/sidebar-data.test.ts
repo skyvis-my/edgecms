@@ -17,10 +17,20 @@ describe('getSidebarNavGroups', () => {
 
     const allTitles = groups.flatMap((group) => group.items.map((item) => item.title))
     expect(allTitles).not.toContain('Dashboard')
+    expect(allTitles).toContain('Content Models')
     expect(allTitles).toContain('Publishing')
     expect(allTitles).toContain('Users')
     expect(allTitles).toContain('Tenants')
     expect(allTitles).toContain('Settings')
     expect(allTitles).toContain('Plugins')
+  })
+
+  it('points plugin management at the tenant plugins page', () => {
+    const groups = getSidebarNavGroups('acme')
+    const pluginsItem = groups
+      .flatMap((group) => group.items)
+      .find((item) => item.title === 'Plugins')
+
+    expect(pluginsItem).toMatchObject({ url: '/plugins' })
   })
 })

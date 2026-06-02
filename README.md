@@ -23,7 +23,7 @@ bun install
 bun run dev
 
 # Or start individually
-bun run dev:api    # API on http://localhost:3000
+bun run dev:api    # API on http://localhost:8787
 bun run dev:admin  # Admin on http://localhost:5173
 ```
 

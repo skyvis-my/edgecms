@@ -4,6 +4,7 @@ import {
   consumeRateLimit,
   consumeRateLimitDistributed,
   getRateLimitKey,
+  getRateLimitPolicy,
 } from '../../auth/rate-limit.middleware'
 
 describe('rate limit middleware', () => {
@@ -33,6 +34,27 @@ describe('rate limit middleware', () => {
     const keyB = getRateLimitKey('/api/health', 'GET', undefined, undefined, '203.0.113.2')
 
     expect(keyA).not.toBe(keyB)
+  })
+
+  it('uses tighter policy for auth-sensitive endpoints', () => {
+    expect(getRateLimitPolicy('/api/auth/sign-in/email', 'POST')).toEqual({
+      windowMs: 60_000,
+      limit: 30,
+    })
+    expect(getRateLimitPolicy('/api/csrf', 'GET')).toEqual({ windowMs: 60_000, limit: 30 })
+  })
+
+  it('uses route-specific policies for expensive and public surfaces', () => {
+    expect(getRateLimitPolicy('/api/admin/ai/command', 'POST')).toEqual({
+      windowMs: 60_000,
+      limit: 20,
+    })
+    expect(getRateLimitPolicy('/api/admin/entries', 'POST')).toEqual({ windowMs: 60_000, limit: 60 })
+    expect(getRateLimitPolicy('/api/public/articles', 'GET')).toEqual({
+      windowMs: 60_000,
+      limit: 300,
+    })
+    expect(getRateLimitPolicy('/api/health', 'GET')).toEqual({ windowMs: 60_000, limit: 120 })
   })
 
   it('uses KV-backed buckets across requests when KV is available', async () => {

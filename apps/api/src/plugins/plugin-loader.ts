@@ -7,8 +7,10 @@ import {
   type AnyElysia,
   getTrustedPluginDefinition,
   type TrustedPluginAiTool,
+  type TrustedPluginAdminMenuItem,
   type TrustedPluginDefinition,
   type TrustedPluginFieldType,
+  type TrustedPluginMetadata,
   type TrustedPluginRouteFactory,
 } from './trusted-plugin-catalog'
 
@@ -31,6 +33,8 @@ export type LoadedPluginMetadata = {
   routes: string[]
   status: 'loaded' | 'blocked' | 'disabled'
   sandbox: 'trusted_catalog'
+  metadata?: TrustedPluginMetadata
+  adminMenu: TrustedPluginAdminMenuItem[]
   reason?: string
 }
 
@@ -96,6 +100,31 @@ function isSandboxedPluginRoute(pluginName: string, path: string): boolean {
   return path.startsWith(`/api/admin/plugins/${pluginName}/`)
 }
 
+function isSafeAdminMenuPath(pluginName: string, path: string): boolean {
+  if (!path.startsWith('/')) return false
+  if (path.startsWith('//')) return false
+  if (path.includes('://')) return false
+  return path.startsWith('/settings') || path.startsWith(`/plugins/${pluginName}`)
+}
+
+function getTrustedAdminMenu(
+  pluginName: string,
+  trustedPlugin: TrustedPluginDefinition | undefined
+): { adminMenu: TrustedPluginAdminMenuItem[]; blockedAdminMenuLabels: string[] } {
+  const adminMenu: TrustedPluginAdminMenuItem[] = []
+  const blockedAdminMenuLabels: string[] = []
+
+  for (const item of trustedPlugin?.adminMenu ?? []) {
+    if (isSafeAdminMenuPath(pluginName, item.path)) {
+      adminMenu.push({ ...item })
+    } else {
+      blockedAdminMenuLabels.push(item.label)
+    }
+  }
+
+  return { adminMenu, blockedAdminMenuLabels }
+}
+
 export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
   if (!raw) return []
 
@@ -138,6 +167,10 @@ export async function loadPlugins(
     const trustedPlugin = trustedPluginResolver(manifest.name)
 
     if (!enabled) {
+      const { adminMenu, blockedAdminMenuLabels } = getTrustedAdminMenu(
+        manifest.name,
+        trustedPlugin
+      )
       loadedPlugins.push({
         name: manifest.name,
         enabled: false,
@@ -146,6 +179,12 @@ export async function loadPlugins(
         routes: Object.keys(trustedPlugin?.routes ?? {}),
         status: 'disabled',
         sandbox: 'trusted_catalog',
+        metadata: trustedPlugin?.metadata ? { ...trustedPlugin.metadata } : undefined,
+        adminMenu,
+        reason:
+          blockedAdminMenuLabels.length > 0
+            ? `Blocked unsafe plugin admin menu items: ${blockedAdminMenuLabels.join(', ')}`
+            : undefined,
       })
       continue
     }
@@ -159,6 +198,7 @@ export async function loadPlugins(
         routes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
       })
       continue
@@ -185,6 +225,10 @@ export async function loadPlugins(
     }
     const loadedRouteNames: string[] = []
     const blockedRouteNames: string[] = []
+    const { adminMenu, blockedAdminMenuLabels } = getTrustedAdminMenu(
+      manifest.name,
+      trustedPlugin
+    )
     for (const [routeName, routeFactory] of Object.entries(trustedPlugin.routes ?? {})) {
       const probeApp = routeFactory() as AnyElysia
       const routePaths = getRoutePaths(probeApp)
@@ -213,9 +257,20 @@ export async function loadPlugins(
       routes: loadedRouteNames,
       status: 'loaded',
       sandbox: 'trusted_catalog',
+      metadata: trustedPlugin.metadata ? { ...trustedPlugin.metadata } : undefined,
+      adminMenu,
       reason:
-        blockedRouteNames.length > 0
-          ? `Blocked unsandboxed plugin routes: ${blockedRouteNames.join(', ')}`
+        blockedRouteNames.length > 0 || blockedAdminMenuLabels.length > 0
+          ? [
+              blockedRouteNames.length > 0
+                ? `Blocked unsandboxed plugin routes: ${blockedRouteNames.join(', ')}`
+                : undefined,
+              blockedAdminMenuLabels.length > 0
+                ? `Blocked unsafe plugin admin menu items: ${blockedAdminMenuLabels.join(', ')}`
+                : undefined,
+            ]
+              .filter(Boolean)
+              .join('; ')
           : undefined,
     })
   }
@@ -232,6 +287,8 @@ export function getLoadedPlugins(): LoadedPluginMetadata[] {
     routes: [...plugin.routes],
     status: plugin.status,
     sandbox: plugin.sandbox,
+    metadata: plugin.metadata ? { ...plugin.metadata } : undefined,
+    adminMenu: plugin.adminMenu.map((item) => ({ ...item })),
     reason: plugin.reason,
   }))
 }

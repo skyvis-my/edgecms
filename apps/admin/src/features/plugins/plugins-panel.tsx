@@ -28,7 +28,9 @@ export function PluginsPanel() {
             <Card key={plugin.name}>
               <CardHeader className='pb-2'>
                 <CardTitle className='flex items-center justify-between text-base'>
-                  <span className='font-mono text-sm'>{plugin.name}</span>
+                  <span className='text-sm'>
+                    {plugin.metadata?.displayName ?? plugin.name}
+                  </span>
                   <div className='flex items-center gap-2'>
                     <Switch
                       checked={plugin.enabled}
@@ -60,6 +62,15 @@ export function PluginsPanel() {
                 </CardTitle>
               </CardHeader>
               <CardContent className='pt-0'>
+                {plugin.metadata ? (
+                  <div className='mb-3 space-y-1 text-xs text-muted-foreground'>
+                    <p>{plugin.metadata.description}</p>
+                    <p>
+                      Version {plugin.metadata.version}
+                      {plugin.metadata.category ? ` • ${plugin.metadata.category}` : ''}
+                    </p>
+                  </div>
+                ) : null}
                 <p className='text-xs text-muted-foreground'>
                   Hooks: {plugin.hooks.length > 0 ? plugin.hooks.join(', ') : 'none'}
                 </p>
@@ -69,6 +80,12 @@ export function PluginsPanel() {
                 <p className='mt-1 text-xs text-muted-foreground'>
                   Routes: {plugin.routes.length > 0 ? plugin.routes.join(', ') : 'none'}
                 </p>
+                {plugin.adminMenu.length > 0 ? (
+                  <p className='mt-1 text-xs text-muted-foreground'>
+                    Admin menu:{' '}
+                    {plugin.adminMenu.map((item) => `${item.label} (${item.path})`).join(', ')}
+                  </p>
+                ) : null}
                 {plugin.reason ? (
                   <p className='mt-1 text-xs text-muted-foreground'>{plugin.reason}</p>
                 ) : null}

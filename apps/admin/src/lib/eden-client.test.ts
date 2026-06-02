@@ -173,8 +173,15 @@ describe('eden-client', () => {
     )
   })
 
-  it('edenPost creates csrf cookie/header when missing', async () => {
-    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
+  it('edenPost fetches csrf token when missing', async () => {
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: vi
+        .fn()
+        .mockResolvedValue({ success: true, data: { csrfToken: 'server-signed-token' } }),
+    })
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       ok: true,
       status: 200,
       text: vi.fn().mockResolvedValue(JSON.stringify({ success: true, data: { ok: true } })),
@@ -183,16 +190,21 @@ describe('eden-client', () => {
     const { edenPost } = await import('./eden-client')
     await edenPost('/admin/entries', { title: 'Hello' })
 
-    expect(document.cookie).toContain('csrf_token=')
+    expect(globalThis.fetch).toHaveBeenNthCalledWith(
+      1,
+      '/api/csrf',
+      expect.objectContaining({ method: 'GET', credentials: 'include' })
+    )
 
-    const fetchCall = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0]
+    const fetchCall = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[1]
     const init = fetchCall?.[1] as RequestInit | undefined
     const headers = init?.headers as Record<string, string> | undefined
 
-    expect(headers?.['x-csrf-token']).toBeTruthy()
+    expect(headers?.['x-csrf-token']).toBe('server-signed-token')
   })
 
   it('edenDelete returns null for 204 no-content responses', async () => {
+    document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 204,
@@ -204,6 +216,7 @@ describe('eden-client', () => {
   })
 
   it('edenDelete returns null for 205 reset-content responses', async () => {
+    document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 205,
@@ -217,6 +230,7 @@ describe('eden-client', () => {
   it('edenPut sends request body and returns non-envelope payload as-is', async () => {
     localStorage.removeItem('edgecms:active-tenant')
     window.dispatchEvent(new CustomEvent('edgecms:tenant-switch', { detail: { slug: null } }))
+    document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: true,
       status: 200,
@@ -236,6 +250,7 @@ describe('eden-client', () => {
   })
 
   it('throws ApiClientError fields from failed envelope', async () => {
+    document.cookie = 'csrf_token=token-1; path=/'
     ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockResolvedValue({
       ok: false,
       status: 422,

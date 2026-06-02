@@ -10,6 +10,7 @@ const FILTERABLE_TOP_LEVEL = new Set(['slug', 'createdAt', 'updatedAt', 'status'
 const MAX_FILTERS = 10
 
 const FILTER_KEY_REGEX = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/
+const DATA_FIELD_REGEX = /^data\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
 
 export type ParsedFilter = {
   field: string
@@ -42,18 +43,26 @@ export function parsePublicFilters(
       if (!sortField) continue
       const isDesc = sortField.startsWith('-')
       const field = isDesc ? sortField.slice(1) : sortField
-      if (SORTABLE_FIELDS.has(field) || field.startsWith('data.')) {
+      if (isAllowedSortField(field)) {
         sort.push({ field, order: isDesc ? 'desc' : 'asc' })
+      } else {
+        errors.push(
+          `Field "${field}" is not sortable. Allowed top-level fields: ${[...SORTABLE_FIELDS].join(', ')}. Use data.fieldName for custom fields.`
+        )
       }
     }
   }
 
   for (const [key, rawValue] of Object.entries(query)) {
-    if (filters.length >= MAX_FILTERS) break
     if (!rawValue) continue
 
     const match = FILTER_KEY_REGEX.exec(key)
     if (!match) continue
+
+    if (filters.length >= MAX_FILTERS) {
+      errors.push(`Too many filter conditions. Max: ${MAX_FILTERS}`)
+      break
+    }
 
     const field = match[1]!
     const operatorStr = match[2] ?? 'eq'
@@ -73,8 +82,16 @@ export function parsePublicFilters(
 
     const value =
       operatorStr === 'in' || operatorStr === 'not_in'
-        ? rawValue.split(',').map((v) => v.trim())
+        ? rawValue
+            .split(',')
+            .map((v) => v.trim())
+            .filter((v) => v.length > 0)
         : rawValue
+
+    if ((operatorStr === 'in' || operatorStr === 'not_in') && value.length === 0) {
+      errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
+      continue
+    }
 
     filters.push({ field, operator: operatorStr, value })
   }
@@ -195,6 +212,11 @@ function isValidOperator(op: string): op is FilterOperator {
 }
 
 function isAllowedFilterField(field: string): boolean {
-  if (field.startsWith('data.')) return true
+  if (field.startsWith('data.')) return DATA_FIELD_REGEX.test(field)
   return FILTERABLE_TOP_LEVEL.has(field)
+}
+
+function isAllowedSortField(field: string): boolean {
+  if (field.startsWith('data.')) return DATA_FIELD_REGEX.test(field)
+  return SORTABLE_FIELDS.has(field)
 }

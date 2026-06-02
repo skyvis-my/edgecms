@@ -1,8 +1,12 @@
-import { afterAll, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { afterAll, afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { requiresAuthorizationCheck } from '@/auth/authorization'
+import { createSignedCsrfToken, requiresCsrf } from '@/auth/csrf.middleware'
 import type { Env } from '@/env'
+import { normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
 import {
   API_ROUTE_MANIFEST,
   EXPECTED_REGISTERED_ROUTE_SIGNATURES,
+  deriveRouteSecurity,
 } from './api-route-manifest'
 import { runBenchmarkCase, type BenchmarkCase } from './benchmark-harness'
 
@@ -155,17 +159,195 @@ const mockExecuteCommand = vi.fn(async () => ({
   type: 'updateEntry',
   commandId: 'command-1',
 }))
+function normalizeBenchmarkSyncPullLimit(limit?: number): number {
+  return Math.min(limit ?? 100, 500)
+}
+
+function buildBenchmarkSyncPullPayload(
+  changes: Array<{
+    sequence: number
+    id: string
+    entityType: string
+    entityId: string
+    commandId: string | null
+    changeType: string
+    payload: Record<string, unknown> | null
+    timestamp: string
+  }>,
+  cursor: number,
+  limit: number
+) {
+  const hasMore = changes.length > limit
+  const returnedChanges = hasMore ? changes.slice(0, limit) : changes
+  const lastChange = returnedChanges[returnedChanges.length - 1]
+  return {
+    changes: returnedChanges,
+    cursor: lastChange?.sequence ?? cursor,
+    hasMore,
+  }
+}
+
+async function pullBenchmarkSyncChanges(params: {
+  db: unknown
+  cursor: number
+  limit: number
+  tenantScope?: string
+  includeAllTenants?: boolean
+}) {
+  if (params.db === mockWorkerEnv.DB) {
+    return { changes: [], cursor: 0, hasMore: false }
+  }
+
+  if (!params.includeAllTenants) {
+    const { schemaSnapshotsRepository } = await import('@/collections/schema-snapshots.repository')
+    const { syncRepository } = await import('@/sync/sync.repository')
+    const snapshot = await schemaSnapshotsRepository.findLatestSnapshot(
+      params.db as never,
+      params.tenantScope ?? 'global'
+    )
+    if (snapshot) {
+      const existing = await syncRepository.findExistingChangeLogEntry(params.db as never, {
+        entityType: 'schema_snapshot',
+        entityId: snapshot.id,
+        tenantScope: params.tenantScope,
+      })
+      if (!existing) {
+        await syncRepository.insertChangeLogEntry(params.db as never, {
+          id: crypto.randomUUID(),
+          entityType: 'schema_snapshot',
+          entityId: snapshot.id,
+          commandId: null,
+          changeType: 'upsert',
+          tenantScope: params.tenantScope ?? null,
+          payload: {
+            id: snapshot.id,
+            tenantId: snapshot.tenantId,
+            schemaVersion: snapshot.schemaVersion,
+            payload: snapshot.payload,
+            createdAt: snapshot.createdAt,
+          },
+          timestamp: new Date().toISOString(),
+        })
+      }
+    }
+  }
+
+  const { syncRepository } = await import('@/sync/sync.repository')
+  const changes = await syncRepository.findChangesAfterCursor(params.db as never, {
+    cursor: params.cursor,
+    limit: params.limit,
+    tenantScope: params.tenantScope,
+    includeAllTenants: params.includeAllTenants ?? false,
+  })
+  return buildBenchmarkSyncPullPayload(
+    changes.map((change) => ({
+      sequence: change.sequence,
+      id: change.id,
+      entityType: change.entityType,
+      entityId: change.entityId,
+      commandId: change.commandId,
+      changeType: change.changeType,
+      payload: change.payload,
+      timestamp: change.timestamp,
+    })),
+    params.cursor,
+    params.limit
+  )
+}
+
+async function executeBenchmarkSyncPushCommands(params: {
+  commands: Array<{
+    type: string
+    payload: Record<string, unknown>
+    timestamp?: string
+    optimisticVersion?: number
+    dryRun?: boolean
+    transactionId?: string
+  }>
+  userId: string
+  db: unknown
+  kv: KVNamespace
+  syncChannel: string
+  executeCommandFn: (ctx: unknown, command: Record<string, unknown>) => Promise<{
+    status: string
+    data?: Record<string, unknown>
+    error?: { code?: string; message?: string }
+  }>
+  findEntryByIdFn?: (db: unknown, id: string) => Promise<Record<string, unknown> | undefined>
+}) {
+  if (params.db === mockWorkerEnv.DB) {
+    return [{ index: 0, status: 'success' as const, data: { commandId: 'command-1' } }]
+  }
+
+  const results = []
+  for (const [index, command] of params.commands.entries()) {
+    try {
+      const enrichedCommand = {
+        type: command.type,
+        payload: command.payload,
+        actor: { userId: params.userId, source: 'sync' },
+        timestamp: command.timestamp ?? new Date().toISOString(),
+        optimisticVersion: command.optimisticVersion,
+        dryRun: command.dryRun,
+        transactionId: command.transactionId,
+      }
+      const result = await params.executeCommandFn(
+        {
+          db: params.db,
+          actor: enrichedCommand.actor,
+          kv: params.kv,
+          syncChannel: params.syncChannel,
+        },
+        enrichedCommand
+      )
+      if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
+        const entryId =
+          typeof command.payload.entryId === 'string' ? command.payload.entryId : undefined
+        const findEntryByIdFn =
+          params.findEntryByIdFn ??
+          (async (db: unknown, id: string) => {
+            const { entriesRepository } = await import('@/entries/entries.repository')
+            return entriesRepository.findById(db as never, id)
+          })
+        const latestEntry = entryId ? await findEntryByIdFn(params.db, entryId) : undefined
+        const data = command.payload.data
+        results.push({
+          index,
+          status: 'conflict',
+          error: result.error,
+          serverState: latestEntry
+            ? {
+                entry: latestEntry,
+                version: latestEntry.version,
+                conflictingFields:
+                  data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [],
+              }
+            : undefined,
+        })
+        continue
+      }
+      if (result.status === 'success') {
+        results.push({ index, status: 'success', data: result.data })
+        continue
+      }
+      results.push({ index, status: 'failed', error: result.error })
+    } catch (error) {
+      results.push({
+        index,
+        status: 'failed',
+        error: { code: 'INTERNAL_ERROR', message: error instanceof Error ? error.message : 'Unknown error' },
+      })
+    }
+  }
+  return results
+}
+
 const mockSyncService = {
   MAX_SYNC_PULL_LIMIT: 500,
-  normalizeSyncPullLimit: vi.fn((limit?: number) => limit ?? 100),
-  pullSyncChanges: vi.fn(async () => ({
-    changes: [],
-    cursor: 0,
-    hasMore: false,
-  })),
-  executeSyncPushCommands: vi.fn(async () => [
-    { status: 'success', commandId: 'command-1', type: 'updateEntry' },
-  ]),
+  normalizeSyncPullLimit: vi.fn(normalizeBenchmarkSyncPullLimit),
+  buildSyncPullPayload: vi.fn(buildBenchmarkSyncPullPayload),
+  pullSyncChanges: vi.fn(pullBenchmarkSyncChanges),
+  executeSyncPushCommands: vi.fn(executeBenchmarkSyncPushCommands),
 }
 const mockWebhooksService = {
   findAll: vi.fn(async () => ({ success: true, data: [] })),
@@ -247,84 +429,129 @@ const mockWorkerEnv: Env = {
   SUPER_ADMIN_EMAILS: 'bench@example.com',
 }
 
-mock.module('cloudflare:workers', () => ({
-  env: mockWorkerEnv,
-}))
+function installBenchmarkModuleMocks(): void {
+  mock.module('cloudflare:workers', () => ({
+    env: mockWorkerEnv,
+  }))
 
-mock.module('@/auth/auth', () => ({
-  createAuth: vi.fn(() => ({
-    handler: mockAuthHandler,
-    api: {
-      getSession: mockGetSession,
+  mock.module('@/auth/auth', () => ({
+    createAuth: vi.fn(() => ({
+      handler: mockAuthHandler,
+      api: {
+        getSession: mockGetSession,
+      },
+    })),
+  }))
+
+  mock.module('@/public/public.service', () => ({
+    publicService: mockPublicService,
+  }))
+
+  mock.module('@/entries/entries.service', () => ({
+    entriesService: mockEntriesService,
+  }))
+
+  mock.module('@/collections/collections.service', () => ({
+    collectionsService: mockCollectionsService,
+  }))
+
+  mock.module('@/tenants/tenants.service', () => ({
+    tenantsService: mockTenantsService,
+  }))
+
+  mock.module('@/tenants/tenants.repository', () => ({
+    tenantsRepository: mockTenantsRepository,
+  }))
+
+  mock.module('../../tenants/tenants.repository', () => ({
+    tenantsRepository: mockTenantsRepository,
+  }))
+
+  mock.module('@/tenants/tenant-context', () => ({
+    hasTenantContext: (ctx: unknown) => {
+      return (
+        typeof ctx === 'object' &&
+        ctx !== null &&
+        'tenant' in ctx &&
+        typeof (ctx as { tenant: unknown }).tenant === 'object' &&
+        (ctx as { tenant: unknown }).tenant !== null &&
+        'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
+        'resources' in ((ctx as { tenant: unknown }).tenant as object)
+      )
     },
-  })),
-}))
+    getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
+    resolveTenantBindings: () => ({
+      db: mockWorkerEnv.DB,
+      kv: mockWorkerEnv.CACHE,
+      r2: mockWorkerEnv.MEDIA,
+    }),
+    verifyTenantMembership: vi.fn(async () => 'owner'),
+  }))
 
-mock.module('@/public/public.service', () => ({
-  publicService: mockPublicService,
-}))
+  mock.module('@/system/system.service', () => ({
+    systemService: mockSystemService,
+  }))
 
-mock.module('@/entries/entries.service', () => ({
-  entriesService: mockEntriesService,
-}))
+  mock.module('@/assets/assets.service', () => ({
+    assetsService: mockAssetsService,
+  }))
 
-mock.module('@/collections/collections.service', () => ({
-  collectionsService: mockCollectionsService,
-}))
+  mock.module('@/relations/relations.service', () => ({
+    relationsService: mockRelationsService,
+  }))
 
-mock.module('@/tenants/tenants.service', () => ({
-  tenantsService: mockTenantsService,
-}))
+  mock.module('@/users/users.service', () => ({
+    usersService: mockUsersService,
+  }))
 
-mock.module('@/tenants/tenants.repository', () => ({
-  tenantsRepository: mockTenantsRepository,
-}))
+  mock.module('@/users/users.repository', () => ({
+    usersRepository: mockUsersRepository,
+  }))
 
-mock.module('../../tenants/tenants.repository', () => ({
-  tenantsRepository: mockTenantsRepository,
-}))
+  mock.module('@/bootstrap/onboarding-tenant', () => ({
+    ensureUserHasOnboardingTenant: mockEnsureUserHasOnboardingTenant,
+  }))
 
-mock.module('@/system/system.service', () => ({
-  systemService: mockSystemService,
-}))
+  mock.module('@/versioning/versioning.service', () => ({
+    versioningService: mockVersioningService,
+  }))
 
-mock.module('@/assets/assets.service', () => ({
-  assetsService: mockAssetsService,
-}))
+  mock.module('@/commands/engine', () => ({
+    executeCommand: mockExecuteCommand,
+  }))
 
-mock.module('@/relations/relations.service', () => ({
-  relationsService: mockRelationsService,
-}))
+  mock.module('@/auth/rbac.service', () => ({
+    rbacService: mockRbacService,
+  }))
 
-mock.module('@/users/users.service', () => ({
-  usersService: mockUsersService,
-}))
+  mock.module('@/cache/kv.service', () => ({
+    kvService: {
+      getMemoryCacheStats: vi.fn(() => ({
+        entryCount: 0,
+        sizeBytes: 0,
+        maxSizeBytes: 1,
+      })),
+    },
+  }))
 
-mock.module('@/users/users.repository', () => ({
-  usersRepository: mockUsersRepository,
-}))
+  mock.module('@/plugins/plugin-registry', () => ({
+    pluginRegistry: {
+      register: vi.fn(),
+      execute: vi.fn(async () => undefined),
+      isPluginEnabled: vi.fn(async () => true),
+      setPluginEnabled: vi.fn(async () => undefined),
+      setHookTimeoutMs: vi.fn(),
+      getHookTimeoutMs: vi.fn(() => 250),
+      clear: vi.fn(),
+    },
+  }))
 
-mock.module('@/bootstrap/onboarding-tenant', () => ({
-  ensureUserHasOnboardingTenant: mockEnsureUserHasOnboardingTenant,
-}))
+  mock.module('@/sync/sync.service', () => mockSyncService)
 
-mock.module('@/versioning/versioning.service', () => ({
-  versioningService: mockVersioningService,
-}))
-
-mock.module('@/commands/engine', () => ({
-  executeCommand: mockExecuteCommand,
-}))
-
-mock.module('@/auth/rbac.service', () => ({
-  rbacService: mockRbacService,
-}))
-
-mock.module('@/sync/sync.service', () => mockSyncService)
-
-mock.module('@/webhooks/webhooks.service', () => ({
-  webhooksService: mockWebhooksService,
-}))
+  mock.module('@/webhooks/webhooks.service', () => ({
+    webhooksService: mockWebhooksService,
+  }))
+}
 
 type AppInstance = {
   handle: (request: Request) => Promise<Response>
@@ -333,21 +560,46 @@ type AppInstance = {
   }
 }
 
-async function importCreateApp(): Promise<() => AppInstance> {
+type AppModule = {
+  createApp: () => AppInstance
+  classifyCorsSurface: (pathname: string) => 'admin' | 'public' | 'none'
+}
+
+async function importAppModule(): Promise<AppModule> {
   const mod = await import(`@/app?bench=${Date.now()}`)
-  return mod.createApp as () => AppInstance
+  return mod as AppModule
+}
+
+async function importCreateApp(): Promise<() => AppInstance> {
+  return (await importAppModule()).createApp
 }
 
 function routeSignatures(app: AppInstance): string[] {
   return (app.router?.history ?? []).map((route) => `${route.method} ${route.path}`)
 }
 
+function sampleManifestPath(path: string): string {
+  if (path === '/*') return '/api/unknown-route'
+  return path
+    .replace(':tenantSlug', 'acme')
+    .replace(':pluginName', 'audit-trace')
+    .replace(':collection', 'articles')
+    .replace(':idOrSlug', 'entry-1')
+    .replace(':variant', 'thumb')
+    .replace(':format', 'webp')
+    .replace(':slug', 'acme')
+    .replace(':userId', 'bench-user-1')
+    .replace(':id', 'entry-1')
+    .replace(':entryId', 'entry-1')
+    .replace(':versionId', 'version-1')
+    .replace(':targetVersionId', 'version-2')
+    .replace(':roleId', 'role-owner')
+}
+
+let currentJsonHeaders: HeadersInit = { 'content-type': 'application/json' }
+
 function jsonHeaders(): HeadersInit {
-  return {
-    'content-type': 'application/json',
-    'x-csrf-token': 'bench-token',
-    cookie: 'csrf_token=bench-token',
-  }
+  return currentJsonHeaders
 }
 
 function parseJsonBody(body: string): unknown {
@@ -367,6 +619,7 @@ function expectErrorEnvelope(body: string): void {
 
 describe('API in-process benchmark contract', () => {
   beforeEach(async () => {
+    installBenchmarkModuleMocks()
     vi.clearAllMocks()
     mockWorkerEnv.DB = createMockD1()
     mockWorkerEnv.CACHE = createMockKV()
@@ -392,6 +645,12 @@ describe('API in-process benchmark contract', () => {
     mockSyncService.pullSyncChanges.mockClear()
     mockWebhooksService.findAll.mockClear()
     mockRbacService.getRolesForTenant.mockClear()
+    const token = await createSignedCsrfToken(mockWorkerEnv.BETTER_AUTH_SECRET!)
+    currentJsonHeaders = {
+      'content-type': 'application/json',
+      'x-csrf-token': token,
+      cookie: `csrf_token=${token}`,
+    }
     const rateLimit = await import('@/auth/rate-limit.middleware')
     rateLimit.__resetRateLimitState()
   })
@@ -400,9 +659,13 @@ describe('API in-process benchmark contract', () => {
     mock.restore()
   })
 
+  afterEach(() => {
+    mock.restore()
+  })
+
   it('keeps a manifest for all first-party API route classes', async () => {
-    const createApp = await importCreateApp()
-    const app = createApp()
+    const appModule = await importAppModule()
+    const app = appModule.createApp()
     const registered = routeSignatures(app)
 
     expect(API_ROUTE_MANIFEST.length).toBeGreaterThan(40)
@@ -413,6 +676,29 @@ describe('API in-process benchmark contract', () => {
     expect(API_ROUTE_MANIFEST.some((entry) => entry.benchmarkStatus === 'special-class')).toBe(true)
     expect(API_ROUTE_MANIFEST.filter((entry) => entry.benchmarkStatus === 'fixture-required')).toEqual([])
     expect(API_ROUTE_MANIFEST.filter((entry) => entry.method.includes('|'))).toEqual([])
+    for (const entry of API_ROUTE_MANIFEST) {
+      const security = deriveRouteSecurity(entry)
+      const samplePath = sampleManifestPath(entry.path)
+      const normalizedPath = normalizeTenantScopedPath(samplePath)
+      const method = entry.method === 'ANY' ? 'GET' : entry.method
+      expect(security.authorizationCheckRequired).toBe(
+        requiresAuthorizationCheck(normalizedPath, method)
+      )
+      expect(security.csrfRequired).toBe(requiresCsrf(normalizedPath, method))
+      expect(security.corsSurface).toBe(appModule.classifyCorsSurface(samplePath))
+      if (!entry.security && (entry.routeClass === 'public' || entry.routeClass === 'tenant-public')) {
+        expect(security).toMatchObject({
+          authRequired: false,
+          csrfRequired: false,
+          corsSurface: 'public',
+        })
+      }
+      if (!entry.security && (entry.routeClass === 'admin' || entry.routeClass === 'tenant-admin')) {
+        expect(security.authRequired).toBe(true)
+        expect(security.corsSurface).toBe('admin')
+        expect(security.csrfRequired).toBe(!['GET', 'HEAD', 'OPTIONS'].includes(entry.method))
+      }
+    }
 
     for (const signature of EXPECTED_REGISTERED_ROUTE_SIGNATURES) {
       expect(registered).toContain(signature)
@@ -440,6 +726,17 @@ describe('API in-process benchmark contract', () => {
         assertResponse: (_response, body) => {
           const parsed = parseJsonBody(body) as { id?: unknown }
           expect(parsed.id).toBe('bench-user-1')
+        },
+      },
+      {
+        name: 'GET /api/csrf signed token full app',
+        expectedStatus: 200,
+        request: () => new Request('http://localhost/api/csrf'),
+        assertResponse: (response, body) => {
+          const parsed = parseJsonBody(body) as { success?: unknown; data?: { csrfToken?: unknown } }
+          expect(parsed.success).toBe(true)
+          expect(String(parsed.data?.csrfToken).startsWith('v1.')).toBe(true)
+          expect(response.headers.get('set-cookie')).toContain('csrf_token=v1.')
         },
       },
       {

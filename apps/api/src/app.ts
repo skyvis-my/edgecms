@@ -9,9 +9,18 @@ import { cacheStatsController } from '@/cache/cache-stats.controller'
 import { systemController } from '@/system/system.controller'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
-import { requiresCsrf, validateCsrfToken } from '@/auth/csrf.middleware'
+import {
+  createSignedCsrfToken,
+  formatCsrfCookieHeader,
+  requiresCsrf,
+  validateCsrfToken,
+} from '@/auth/csrf.middleware'
 import { validateRequestJwt } from '@/auth/jwt'
-import { consumeRateLimitDistributed, getRateLimitKey } from '@/auth/rate-limit.middleware'
+import {
+  consumeRateLimitDistributed,
+  getRateLimitKey,
+  getRateLimitPolicy,
+} from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
 import type { ActorRole } from '@/auth/rbac'
 import { rbacService } from '@/auth/rbac.service'
@@ -53,7 +62,7 @@ import { syncController } from '@/sync/sync.controller'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
 import { getCachedCorsOrigin } from '@/tenants/cors-cache'
 import { extractTenantSlug } from '@/tenants/tenant-path'
-import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
+import { applyTenantPathAliases, normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
 import { tenantsController } from '@/tenants/tenants.controller'
 import { tenantsService } from '@/tenants/tenants.service'
 import { usersRepository } from '@/users/users.repository'
@@ -63,19 +72,41 @@ import { versioningController } from '@/versioning/versioning.controller'
 import { eventBus } from '@/webhooks/event-bus'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 
-function parseCorsAllowedOrigins(raw: string | undefined): Set<string> {
-  const defaults = new Set(['http://localhost:5173'])
-  if (!raw) return defaults
-  const parsed = raw
-    .split(',')
-    .map((o) => o.trim().replace(/\/$/, ''))
-    .filter(Boolean)
-  return parsed.length > 0 ? new Set(parsed) : defaults
+function isLocalHttpOrigin(url: URL): boolean {
+  return (
+    url.protocol === 'http:' &&
+    (url.hostname === 'localhost' || url.hostname === '127.0.0.1' || url.hostname === '::1')
+  )
 }
 
-const CORS_ALLOWED_ORIGINS = parseCorsAllowedOrigins(
-  (env as Partial<Env>).CORS_ALLOWED_ORIGINS
-)
+function normalizeConfiguredOrigin(origin: string): string {
+  const trimmed = origin.trim().replace(/\/$/, '')
+  if (trimmed === '*' || trimmed === 'null') {
+    throw new Error(`Invalid CORS origin '${origin}'`)
+  }
+  const parsed = new URL(trimmed)
+  if (!['http:', 'https:'].includes(parsed.protocol)) {
+    throw new Error(`Invalid CORS origin '${origin}'`)
+  }
+  if (parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new Error(`CORS origin must not include path, query, or hash: '${origin}'`)
+  }
+  if (parsed.protocol === 'http:' && !isLocalHttpOrigin(parsed)) {
+    throw new Error(`HTTP CORS origin is only allowed for local development: '${origin}'`)
+  }
+  return parsed.origin
+}
+
+function parseCorsAllowedOrigins(raw: string | undefined, defaults: string[] = []): Set<string> {
+  if (!raw) return new Set(defaults)
+  const parsed = raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+    .map((origin) => normalizeConfiguredOrigin(origin))
+  return new Set(parsed.length > 0 ? parsed : defaults)
+}
+
 const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
 const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 const CORS_MAX_AGE_SECONDS = '86400'
@@ -94,19 +125,59 @@ function normalizeOrigin(origin: string): string {
 }
 
 type MutableHeaders = Record<string, string | number>
+type CorsSurface = 'admin' | 'public' | 'none'
+
+export function classifyCorsSurface(pathname: string): CorsSurface {
+  const normalizedPathname = normalizeTenantScopedPath(pathname)
+  if (
+    normalizedPathname === '/api/me' ||
+    normalizedPathname === '/api/csrf' ||
+    normalizedPathname === '/api/docs' ||
+    normalizedPathname === '/api/bootstrap' ||
+    normalizedPathname.startsWith('/api/bootstrap/') ||
+    normalizedPathname === '/api/auth' ||
+    normalizedPathname.startsWith('/api/auth/') ||
+    normalizedPathname === '/api/admin' ||
+    normalizedPathname.startsWith('/api/admin/') ||
+    /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/.test(normalizedPathname)
+  ) {
+    return 'admin'
+  }
+  if (
+    normalizedPathname === '/api/public' ||
+    normalizedPathname.startsWith('/api/public/') ||
+    /^\/api\/tenants\/[^/]+\/api\/public(?:\/|$)/.test(normalizedPathname)
+  ) {
+    return 'public'
+  }
+  return 'none'
+}
 
 async function resolveAllowedCorsOrigin(request: Request): Promise<string | null> {
   const origin = request.headers.get('origin')
   if (!origin) return null
   const normalizedOrigin = normalizeOrigin(origin)
+  const currentEnv = env as Partial<Env>
+  const currentBaseUrlOrigin = currentEnv.BASE_URL
+    ? normalizeConfiguredOrigin(currentEnv.BASE_URL)
+    : undefined
+  const adminCorsAllowedOrigins = parseCorsAllowedOrigins(
+    currentEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? currentEnv.CORS_ALLOWED_ORIGINS,
+    ['http://localhost:5173', ...(currentBaseUrlOrigin ? [currentBaseUrlOrigin] : [])]
+  )
+  const publicCorsAllowedOrigins = parseCorsAllowedOrigins(
+    currentEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
+    []
+  )
   const pathname = new URL(request.url).pathname
-  const tenantSlug = extractTenantSlug(pathname)
+  const corsSurface = classifyCorsSurface(pathname)
+  if (corsSurface === 'none') return null
 
-  // Allow the configured BASE_URL origin (same-origin admin SPA)
-  const baseUrl = (env as Partial<Env>).BASE_URL
-  if (baseUrl && normalizeOrigin(baseUrl) === normalizedOrigin) {
-    return origin
+  if (corsSurface === 'admin') {
+    return adminCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
   }
+
+  const tenantSlug = extractTenantSlug(pathname)
 
   if (tenantSlug) {
     const corsOrigin = await getCachedCorsOrigin(tenantSlug, async (slug) => {
@@ -120,7 +191,7 @@ async function resolveAllowedCorsOrigin(request: Request): Promise<string | null
     }
   }
 
-  return CORS_ALLOWED_ORIGINS.has(normalizedOrigin) ? origin : null
+  return publicCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
 }
 
 function setCorsHeaders(headers: MutableHeaders, origin: string) {
@@ -142,6 +213,29 @@ function parsePluginHookTimeoutMs(raw: string | undefined): number | undefined {
   const parsed = Number(raw)
   if (!Number.isFinite(parsed)) return undefined
   return parsed
+}
+
+function buildHstsHeader(config: Partial<Env>): string | undefined {
+  const rawMaxAge = config.HSTS_MAX_AGE_SECONDS
+  if (!rawMaxAge) return undefined
+  const maxAge = Number.parseInt(rawMaxAge, 10)
+  if (!Number.isFinite(maxAge) || maxAge < 0) {
+    throw new Error('HSTS_MAX_AGE_SECONDS must be a non-negative integer')
+  }
+  const includeSubDomains = parseBooleanEnv(config.HSTS_INCLUDE_SUBDOMAINS)
+  const preload = parseBooleanEnv(config.HSTS_PRELOAD)
+  if (preload && (!includeSubDomains || maxAge < 31_536_000)) {
+    throw new Error(
+      'HSTS_PRELOAD requires HSTS_INCLUDE_SUBDOMAINS=true and HSTS_MAX_AGE_SECONDS >= 31536000'
+    )
+  }
+  return [
+    `max-age=${maxAge}`,
+    includeSubDomains ? 'includeSubDomains' : undefined,
+    preload ? 'preload' : undefined,
+  ]
+    .filter(Boolean)
+    .join('; ')
 }
 
 function parseBooleanEnv(raw: string | undefined): boolean {
@@ -243,6 +337,10 @@ export const createApp = () =>
     new Elysia({ adapter: CloudflareAdapter, aot: false })
       .onRequest(({ request, set }) => {
         const pathname = new URL(request.url).pathname
+        const hstsHeader = buildHstsHeader(env as Partial<Env>)
+        if (hstsHeader && new URL(request.url).protocol === 'https:') {
+          ;(set.headers as MutableHeaders)['Strict-Transport-Security'] = hstsHeader
+        }
         if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
           const contentType = request.headers.get('content-type')
           if (!isSupportedContentType(pathname, contentType)) {
@@ -313,7 +411,28 @@ export const createApp = () =>
           logger.warn('actor_session_resolution_failed', { error: err instanceof Error ? err.message : String(err) })
         }
 
-        if (requiresCsrf(pathname, method) && !validateCsrfToken(ctx.request)) {
+        const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
+        const rateLimitPolicy = getRateLimitPolicy(pathname, method)
+        const rate = await consumeRateLimitDistributed(
+          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
+          {
+            kv: typedEnv.CACHE,
+            windowMs: rateLimitPolicy.windowMs,
+            limit: rateLimitPolicy.limit,
+          }
+        )
+        if (!rate.allowed) {
+          ctx.set.status = 429
+          return {
+            success: false as const,
+            error: { code: 'RATE_LIMITED', message: 'Too many requests' },
+          }
+        }
+
+        if (
+          requiresCsrf(pathname, method) &&
+          !(await validateCsrfToken(ctx.request, typedEnv.BETTER_AUTH_SECRET!))
+        ) {
           ctx.set.status = 403
           return {
             success: false as const,
@@ -360,20 +479,6 @@ export const createApp = () =>
           }
         }
 
-        const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
-        const rate = await consumeRateLimitDistributed(
-          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
-          {
-            kv: typedEnv.CACHE,
-          }
-        )
-        if (!rate.allowed) {
-          ctx.set.status = 429
-          return {
-            success: false as const,
-            error: { code: 'RATE_LIMITED', message: 'Too many requests' },
-          }
-        }
       })
       .use(
         openapi({
@@ -389,6 +494,13 @@ export const createApp = () =>
         })
       )
       .use(betterAuthPlugin)
+      .get('/api/csrf', async ({ request, set }) => {
+        const token = await createSignedCsrfToken((env as Env).BETTER_AUTH_SECRET!)
+        ;(set.headers as MutableHeaders)['Set-Cookie'] = formatCsrfCookieHeader(token, {
+          secure: new URL(request.url).protocol === 'https:',
+        })
+        return { success: true as const, data: { csrfToken: token } }
+      })
 
       // Global admin routes — tenant management (super-admin)
       .use(tenantsController)
@@ -536,6 +648,10 @@ export const createApp = () =>
         headers['X-Frame-Options'] = 'DENY'
         headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
         headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+        const hstsHeader = buildHstsHeader(env as Partial<Env>)
+        if (hstsHeader && new URL(ctx.request.url).protocol === 'https:') {
+          headers['Strict-Transport-Security'] = hstsHeader
+        }
         if (pathname.startsWith('/api/')) {
           headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
         }

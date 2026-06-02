@@ -25,6 +25,9 @@ describe('parsePublicFilters', () => {
   it('rejects sort on disallowed fields', () => {
     const result = parsePublicFilters({ sort: 'id' })
     expect(result.sort).toEqual([])
+    expect(result.errors).toEqual([
+      'Field "id" is not sortable. Allowed top-level fields: createdAt, updatedAt, slug. Use data.fieldName for custom fields.',
+    ])
   })
 
   it('parses filter[field]=value as equals', () => {
@@ -60,6 +63,33 @@ describe('parsePublicFilters', () => {
     }
     const result = parsePublicFilters(params)
     expect(result.filters.length).toBe(10)
+    expect(result.errors).toEqual(['Too many filter conditions. Max: 10'])
+  })
+
+  it('rejects malformed custom field paths', () => {
+    const result = parsePublicFilters({
+      'filter[data.]': 'empty',
+      'filter[data.title.*]': 'wildcard',
+      sort: '-data.',
+    })
+    expect(result.filters).toEqual([])
+    expect(result.sort).toEqual([])
+    expect(result.errors).toEqual([
+      'Field "data." is not sortable. Allowed top-level fields: createdAt, updatedAt, slug. Use data.fieldName for custom fields.',
+      'Field "data." is not filterable. Allowed top-level fields: slug, createdAt, updatedAt, status. Use data.fieldName for custom fields.',
+      'Field "data.title.*" is not filterable. Allowed top-level fields: slug, createdAt, updatedAt, status. Use data.fieldName for custom fields.',
+    ])
+  })
+
+  it('rejects empty in/not_in filter values', () => {
+    const result = parsePublicFilters({
+      'filter[data.category][in]': ', ,',
+      'filter[status][not_in]': '',
+    })
+    expect(result.filters).toEqual([])
+    expect(result.errors).toEqual([
+      'Filter "data.category" with operator "in" must include at least one value',
+    ])
   })
 })
 

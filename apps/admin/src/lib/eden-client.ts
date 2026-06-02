@@ -2,7 +2,7 @@ import { treaty } from '@elysiajs/eden'
 import type { App } from 'edgecms-api/contract'
 import { resolveApiBasePath } from './api-base-path'
 import { ApiClientError, toApiClientError } from './api-error'
-import { getCookie, setCookie } from './cookies'
+import { getCookie } from './cookies'
 import {
   ACTIVE_TENANT_STORAGE_KEY,
   TENANT_SWITCH_EVENT,
@@ -66,21 +66,20 @@ if (typeof window !== 'undefined') {
   })
 }
 
-function createCsrfToken(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID()
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`
-}
-
-function getOrCreateCsrfToken(): string | undefined {
+async function getOrFetchCsrfToken(): Promise<string | undefined> {
   const existing = getCookie(CSRF_COOKIE_NAME)
   if (existing) return existing
 
-  if (typeof document === 'undefined') return undefined
-  const token = createCsrfToken()
-  setCookie(CSRF_COOKIE_NAME, token)
-  return token
+  if (typeof document === 'undefined' || typeof fetch === 'undefined') return undefined
+  const response = await fetch(`${resolveApiBasePath()}/csrf`, {
+    method: 'GET',
+    credentials: 'include',
+  })
+  if (!response.ok) return undefined
+
+  const payload = (await response.json()) as ApiEnvelope<{ csrfToken: string }>
+  if (payload.success) return payload.data.csrfToken
+  return getCookie(CSRF_COOKIE_NAME)
 }
 
 export function normalizeEdenResponse<T>(result: EdenLikeSuccess<T> | EdenLikeFailure): T {
@@ -117,7 +116,7 @@ async function request<T>(
   }
 
   if (!SAFE_METHODS.has(method)) {
-    const csrfToken = getOrCreateCsrfToken()
+    const csrfToken = await getOrFetchCsrfToken()
     if (csrfToken) {
       headers['x-csrf-token'] = csrfToken
     }

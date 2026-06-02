@@ -21,6 +21,7 @@ const snapshotService = {
   storeCacheTags: vi.fn(),
 }
 const collectionsRepository = {
+  findAll: vi.fn(),
   findBySlug: vi.fn(),
 }
 const entriesRepository = {
@@ -37,8 +38,17 @@ vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: mockKv, MEDIA: mockR2 },
 }))
 vi.mock('@/tenants/tenant-context', () => ({
-  hasTenantContext: () => false,
+  hasTenantContext: (ctx: unknown) =>
+    typeof ctx === 'object' &&
+    ctx !== null &&
+    'tenant' in ctx &&
+    typeof (ctx as { tenant: unknown }).tenant === 'object' &&
+    (ctx as { tenant: unknown }).tenant !== null &&
+    'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
+    'resources' in ((ctx as { tenant: unknown }).tenant as object),
+  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: mockR2 }),
+  verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 const assetsService = {
   getPublicVariant: vi.fn(),
@@ -67,6 +77,7 @@ describe('publicController', () => {
       slug: 'posts',
       singleton: false,
     })
+    collectionsRepository.findAll.mockResolvedValue([])
     publicRepository.findCollectionBySlug.mockResolvedValue({
       id: 'c1',
       slug: 'posts',
@@ -189,6 +200,36 @@ describe('publicController', () => {
       { extraConditions: [], orderByClause: undefined }
     )
     expect(body.entries).toEqual([{ id: 'e3' }])
+  })
+
+  it('GET /:collection passes raw filter query params through route schema', async () => {
+    kvService.getSnapshot.mockResolvedValue(null)
+    snapshotService.generateListSnapshot.mockResolvedValueOnce({
+      collection: { id: 'c1', name: 'Posts', slug: 'posts' },
+      locale: 'en',
+      entries: [{ id: 'e3' }],
+      generatedAt: new Date().toISOString(),
+      total: 1,
+    })
+
+    const response = await app.handle(
+      new Request(
+        'http://localhost/api/public/posts?filter[status]=published&sort=-updatedAt&page=2&perPage=1'
+      )
+    )
+
+    expect(response.status).toBe(200)
+    expect(snapshotService.generateListSnapshot).toHaveBeenCalledWith(
+      mockDb,
+      'posts',
+      'en',
+      undefined,
+      { page: 2, perPage: 1 },
+      {
+        extraConditions: expect.arrayContaining([expect.any(Object)]),
+        orderByClause: expect.any(Object),
+      }
+    )
   })
 
   it('GET /:collection/:idOrSlug returns 404 when entry snapshot generation fails', async () => {

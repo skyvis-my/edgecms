@@ -41,8 +41,17 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('@/tenants/tenant-context', () => ({
-  hasTenantContext: () => false,
+  hasTenantContext: (ctx: unknown) =>
+    typeof ctx === 'object' &&
+    ctx !== null &&
+    'tenant' in ctx &&
+    typeof (ctx as { tenant: unknown }).tenant === 'object' &&
+    (ctx as { tenant: unknown }).tenant !== null &&
+    'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
+    'resources' in ((ctx as { tenant: unknown }).tenant as object),
+  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
   resolveTenantBindings: () => ({ db: mockDb, kv: mockKv, r2: {} as R2Bucket }),
+  verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 
 vi.mock('@/tenants/tenants.repository', () => ({

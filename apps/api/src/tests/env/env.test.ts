@@ -127,6 +127,13 @@ describe('env schema', () => {
         SUPER_ADMIN_EMAILS: 'admin@example.com',
         SUPER_ADMIN_DEV_MODE: 'true',
         WEBHOOK_ALLOWED_HOSTS: 'example.com,other.com',
+        CORS_ALLOWED_ORIGINS: 'https://legacy.example.com',
+        ADMIN_CORS_ALLOWED_ORIGINS: 'https://admin.example.com',
+        PUBLIC_CORS_ALLOWED_ORIGINS: 'https://www.example.com',
+        BASE_URL: 'https://cms.example.com',
+        HSTS_MAX_AGE_SECONDS: '31536000',
+        HSTS_INCLUDE_SUBDOMAINS: 'true',
+        HSTS_PRELOAD: 'true',
       }
 
       expect(mockEnv.BETTER_AUTH_SECRET).toBe('my-secret')
@@ -135,6 +142,8 @@ describe('env schema', () => {
       expect(mockEnv.AI_GATEWAY_URL).toBe('https://gateway.example.com')
       expect(mockEnv.EDGE_PLUGINS_JSON).toBe('[]')
       expect(mockEnv.WEBHOOK_ALLOWED_HOSTS).toBe('example.com,other.com')
+      expect(mockEnv.ADMIN_CORS_ALLOWED_ORIGINS).toBe('https://admin.example.com')
+      expect(mockEnv.HSTS_PRELOAD).toBe('true')
     })
   })
 
@@ -185,6 +194,8 @@ describe('env schema', () => {
       'ENTRA_CLIENT_ID',
       'ENTRA_CLIENT_SECRET',
       'ENTRA_TENANT_ID',
+      'GOOGLE_CLIENT_ID',
+      'GOOGLE_CLIENT_SECRET',
       'QWEN_API_KEY',
       'GEMINI_API_KEY',
       'AI_GATEWAY_URL',
@@ -193,6 +204,17 @@ describe('env schema', () => {
       'EDGE_PLUGINS_JSON',
       'EDGE_PLUGIN_HOOK_TIMEOUT_MS',
       'WEBHOOK_ALLOWED_HOSTS',
+      'SUPER_ADMIN_EMAILS',
+      'SUPER_ADMIN_DEV_MODE',
+      'CORS_ALLOWED_ORIGINS',
+      'ADMIN_CORS_ALLOWED_ORIGINS',
+      'PUBLIC_CORS_ALLOWED_ORIGINS',
+      'BASE_URL',
+      'HSTS_MAX_AGE_SECONDS',
+      'HSTS_INCLUDE_SUBDOMAINS',
+      'HSTS_PRELOAD',
+      'CF_API_TOKEN',
+      'CLOUDFLARE_ACCOUNT_ID',
     ]
 
     for (const key of expectedKeys) {
@@ -206,6 +228,24 @@ describe('env schema', () => {
       for (const key of expectedKeys) {
         expect(schemaKeys).toContain(key)
       }
+    })
+
+    it('does not drift from expected schema keys', () => {
+      expect(Object.keys(envSchema).sort()).toEqual([...expectedKeys].sort())
+    })
+  })
+
+  describe('wrangler binding drift', () => {
+    it('declares every required Worker binding in wrangler.toml for each env', async () => {
+      const wranglerToml = await Bun.file(new URL('../../../wrangler.toml', import.meta.url)).text()
+      const count = (pattern: RegExp) => wranglerToml.match(pattern)?.length ?? 0
+
+      expect(count(/binding = "ASSETS"/g)).toBe(1)
+      expect(count(/binding = "DB"/g)).toBe(3)
+      expect(count(/binding = "CACHE"/g)).toBe(3)
+      expect(count(/binding = "MEDIA"/g)).toBe(3)
+      expect(count(/name = "PUBLISH_SCHEDULER"/g)).toBe(3)
+      expect(count(/binding = "WEBHOOK_QUEUE"/g)).toBe(3)
     })
   })
 })

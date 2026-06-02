@@ -100,6 +100,22 @@ describe('entriesService', () => {
       const result = await entriesService.findAll(db, { collectionId: 'c1' })
       expect(result.success).toBe(true)
     })
+
+    it('does not re-fetch a collection already resolved by slug', async () => {
+      const collection = makeCollectionRow({ id: 'c1', slug: 'articles' })
+      mockCollectionsRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [], total: 0 })
+
+      const result = await entriesService.findAll(db, { collectionSlug: 'articles' }, 'tenant-1')
+
+      expect(result.success).toBe(true)
+      expect(mockCollectionsRepo.findBySlug).toHaveBeenCalledWith(db, 'articles', 'tenant-1')
+      expect(mockCollectionsRepo.findById).not.toHaveBeenCalled()
+      expect(mockEntriesRepo.findAll).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({ collectionId: 'c1', tenantId: 'tenant-1' })
+      )
+    })
   })
 
   describe('findById', () => {
@@ -271,6 +287,48 @@ describe('entriesService', () => {
         expect(result.data.entries[0]?.data).toEqual({ title: 'Bonjour', count: 1 })
         expect(result.data.entries[1]?.data).toEqual({ title: { en: 'Fallback' } })
       }
+    })
+
+    it('fetches each collection once when flattening a list by locale', async () => {
+      const rows = [
+        makeEntryRow({
+          id: 'e1',
+          collectionId: 'c1',
+          data: { title: { en: 'Hello', fr: 'Bonjour' } },
+        }),
+        makeEntryRow({
+          id: 'e2',
+          collectionId: 'c1',
+          data: { title: { en: 'Welcome', fr: 'Bienvenue' } },
+        }),
+        makeEntryRow({
+          id: 'e3',
+          collectionId: 'c2',
+          data: { title: { en: 'Other', fr: 'Autre' } },
+        }),
+      ]
+      mockEntriesRepo.findAll.mockResolvedValue({ rows, total: 3 })
+      mockCollectionsRepo.findById.mockImplementation(async (_db, id) =>
+        makeCollectionRow({
+          id,
+          fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+          defaultLocale: 'en',
+        })
+      )
+
+      const result = await entriesService.findAllWithLocale(db, { locale: 'fr' }, 'tenant-1')
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.entries.map((entry: EntryRow) => entry.data.title)).toEqual([
+          'Bonjour',
+          'Bienvenue',
+          'Autre',
+        ])
+      }
+      expect(mockCollectionsRepo.findById).toHaveBeenCalledTimes(2)
+      expect(mockCollectionsRepo.findById).toHaveBeenNthCalledWith(1, db, 'c1', 'tenant-1')
+      expect(mockCollectionsRepo.findById).toHaveBeenNthCalledWith(2, db, 'c2', 'tenant-1')
     })
   })
 

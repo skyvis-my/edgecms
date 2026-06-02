@@ -4,6 +4,13 @@ const PRUNE_TARGET_SIZE = 4000
 const KV_RATE_LIMIT_PREFIX = 'rate-limit:'
 
 type RateLimitResult = { allowed: boolean; remaining: number; resetAt: number }
+export type RateLimitPolicy = { windowMs: number; limit: number }
+const DEFAULT_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 120 }
+const AUTH_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 30 }
+const ADMIN_MUTATION_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 60 }
+const AI_COMMAND_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 20 }
+const PUBLIC_READ_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 300 }
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
 function pruneExpiredBuckets(now: number): void {
   for (const [key, bucket] of buckets) {
@@ -41,6 +48,37 @@ export function getRateLimitKey(
   const identity = actorId ? `user:${actorId}` : clientIp ? `ip:${clientIp}` : 'anon:shared'
   const normalizedPath = normalizePathForRateLimit(pathname)
   return `${tenantScope}:${identity}:${method.toUpperCase()}:${normalizedPath}`
+}
+
+export function getRateLimitPolicy(pathname: string, method: string): RateLimitPolicy {
+  const normalizedMethod = method.toUpperCase()
+  if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
+    return AUTH_POLICY
+  }
+  if (pathname === '/api/csrf') {
+    return AUTH_POLICY
+  }
+  if (
+    pathname === '/api/admin/ai/command' ||
+    pathname === '/api/admin/ai/workflow' ||
+    pathname.endsWith('/admin/ai/command') ||
+    pathname.endsWith('/admin/ai/workflow')
+  ) {
+    return AI_COMMAND_POLICY
+  }
+  if (
+    !SAFE_METHODS.has(normalizedMethod) &&
+    (pathname.startsWith('/api/admin/') || pathname.includes('/admin/'))
+  ) {
+    return ADMIN_MUTATION_POLICY
+  }
+  if (
+    SAFE_METHODS.has(normalizedMethod) &&
+    (pathname.startsWith('/api/public/') || pathname.includes('/public/'))
+  ) {
+    return PUBLIC_READ_POLICY
+  }
+  return DEFAULT_POLICY
 }
 
 export function consumeRateLimit(

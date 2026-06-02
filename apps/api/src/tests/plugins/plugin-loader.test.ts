@@ -17,8 +17,10 @@ function asTrustedDefinition({
   hooks,
   aiTools = [],
   routes = {},
+  metadata,
+  adminMenu = [],
 }: TrustedPluginDefinition) {
-  return { hooks, aiTools, routes }
+  return { hooks, aiTools, routes, metadata, adminMenu }
 }
 
 describe('loadPlugins', () => {
@@ -115,6 +117,7 @@ describe('loadPlugins', () => {
         routes: [],
         status: 'loaded',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
       },
       {
         name: 'trusted-disabled-plugin',
@@ -124,6 +127,7 @@ describe('loadPlugins', () => {
         routes: [],
         status: 'disabled',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
       },
       {
         name: 'untrusted-plugin',
@@ -133,6 +137,7 @@ describe('loadPlugins', () => {
         routes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
+        adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
       },
     ])
@@ -223,6 +228,99 @@ describe('loadPlugins', () => {
     expect(loaded[0]?.status).toBe('loaded')
     expect(loaded[0]?.routes).toEqual([])
     expect(loaded[0]?.reason).toContain('Blocked unsandboxed plugin routes')
+  })
+
+  it('copies trusted catalog metadata and safe admin menu descriptors', async () => {
+    await loadPlugins(
+      [{ name: 'catalog-ui-plugin', enabled: true }],
+      pluginRegistry,
+      (name: string) =>
+        name === 'catalog-ui-plugin'
+          ? asTrustedDefinition({
+              metadata: {
+                displayName: 'Catalog UI',
+                description: 'Trusted catalog metadata for admin display',
+                version: '1.2.3',
+                category: 'content',
+              },
+              hooks: {},
+              adminMenu: [
+                {
+                  label: 'Catalog UI',
+                  path: '/settings/plugins/catalog-ui-plugin',
+                  group: 'Content',
+                },
+              ],
+            })
+          : undefined
+    )
+
+    expect(getLoadedPlugins()[0]).toMatchObject({
+      name: 'catalog-ui-plugin',
+      metadata: {
+        displayName: 'Catalog UI',
+        description: 'Trusted catalog metadata for admin display',
+        version: '1.2.3',
+        category: 'content',
+      },
+      adminMenu: [
+        {
+          label: 'Catalog UI',
+          path: '/settings/plugins/catalog-ui-plugin',
+          group: 'Content',
+        },
+      ],
+    })
+  })
+
+  it('ignores manifest-provided metadata and admin menu for untrusted plugins', async () => {
+    const manifests = parsePluginConfig(
+      JSON.stringify([
+        {
+          name: 'untrusted-plugin',
+          metadata: { displayName: 'Forged' },
+          adminMenu: [{ label: 'Unsafe', path: 'https://evil.example' }],
+        },
+      ])
+    )
+
+    await loadPlugins(manifests, pluginRegistry, () => undefined)
+
+    expect(manifests).toEqual([{ name: 'untrusted-plugin', enabled: true }])
+    expect(getLoadedPlugins()[0]).toEqual({
+      name: 'untrusted-plugin',
+      enabled: true,
+      hooks: [],
+      aiTools: [],
+      routes: [],
+      status: 'blocked',
+      sandbox: 'trusted_catalog',
+      adminMenu: [],
+      reason: 'Plugin is not in trusted catalog and was not loaded',
+    })
+  })
+
+  it('blocks unsafe trusted plugin admin menu descriptors', async () => {
+    await loadPlugins(
+      [{ name: 'unsafe-menu-plugin', enabled: true }],
+      pluginRegistry,
+      (name: string) =>
+        name === 'unsafe-menu-plugin'
+          ? asTrustedDefinition({
+              hooks: {},
+              adminMenu: [
+                { label: 'Safe', path: '/settings/plugins/unsafe-menu-plugin' },
+                { label: 'External', path: 'https://evil.example' },
+              ],
+            })
+          : undefined
+    )
+
+    const loaded = getLoadedPlugins()[0]
+    expect(loaded?.adminMenu).toEqual([
+      { label: 'Safe', path: '/settings/plugins/unsafe-menu-plugin' },
+    ])
+    expect(loaded?.reason).toContain('Blocked unsafe plugin admin menu items: External')
   })
 
   it('isolates plugin AI tool arguments from host state via sandbox cloning', async () => {

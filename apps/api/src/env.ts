@@ -33,7 +33,12 @@ export interface Env {
   SUPER_ADMIN_DEV_MODE?: string
   WEBHOOK_ALLOWED_HOSTS?: string
   CORS_ALLOWED_ORIGINS?: string
+  ADMIN_CORS_ALLOWED_ORIGINS?: string
+  PUBLIC_CORS_ALLOWED_ORIGINS?: string
   BASE_URL?: string
+  HSTS_MAX_AGE_SECONDS?: string
+  HSTS_INCLUDE_SUBDOMAINS?: string
+  HSTS_PRELOAD?: string
 }
 
 export const envSchema = {
@@ -58,7 +63,12 @@ export const envSchema = {
   SUPER_ADMIN_EMAILS: 'string',
   SUPER_ADMIN_DEV_MODE: 'string',
   CORS_ALLOWED_ORIGINS: 'string',
+  ADMIN_CORS_ALLOWED_ORIGINS: 'string',
+  PUBLIC_CORS_ALLOWED_ORIGINS: 'string',
   BASE_URL: 'string',
+  HSTS_MAX_AGE_SECONDS: 'string',
+  HSTS_INCLUDE_SUBDOMAINS: 'string',
+  HSTS_PRELOAD: 'string',
   CF_API_TOKEN: 'string',
   CLOUDFLARE_ACCOUNT_ID: 'string',
 } as const

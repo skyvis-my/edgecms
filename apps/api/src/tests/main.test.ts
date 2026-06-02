@@ -1,5 +1,7 @@
 import { afterAll, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { createSignedCsrfToken } from '@/auth/csrf.middleware'
 import { __resetRateLimitState } from '@/auth/rate-limit.middleware'
+import type { Env } from '@/env'
 
 const mockCreateAuth = vi.fn()
 const mockFindTenantByIdOrSlug = vi.fn()
@@ -23,7 +25,7 @@ function createMockKV(): KVNamespace {
   } as unknown as KVNamespace
 }
 
-const mockWorkerEnv = {
+const mockWorkerEnv: Env = {
   DB: createMockDB(),
   CACHE: createMockKV(),
   MEDIA: {} as R2Bucket,
@@ -66,6 +68,14 @@ async function importApp(): Promise<AppInstance> {
 
 async function importAppModule() {
   return import(`@/app?bypass=${Date.now()}`)
+}
+
+async function signedCsrfHeaders(): Promise<Record<string, string>> {
+  const token = await createSignedCsrfToken(mockWorkerEnv.BETTER_AUTH_SECRET!)
+  return {
+    'x-csrf-token': token,
+    cookie: `csrf_token=${token}`,
+  }
 }
 
 function buildMockAuth(sessionResult: unknown) {
@@ -155,6 +165,13 @@ describe('Main API app (Elysia integration)', () => {
     mockWorkerEnv.JWT_ISSUER = undefined
     mockWorkerEnv.JWT_AUDIENCE = undefined
     mockWorkerEnv.JWT_REQUIRED_FOR_ADMIN = undefined
+    mockWorkerEnv.CORS_ALLOWED_ORIGINS = undefined
+    mockWorkerEnv.ADMIN_CORS_ALLOWED_ORIGINS = undefined
+    mockWorkerEnv.PUBLIC_CORS_ALLOWED_ORIGINS = undefined
+    mockWorkerEnv.BASE_URL = undefined
+    mockWorkerEnv.HSTS_MAX_AGE_SECONDS = undefined
+    mockWorkerEnv.HSTS_INCLUDE_SUBDOMAINS = undefined
+    mockWorkerEnv.HSTS_PRELOAD = undefined
     buildMockAuth(null)
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: false,
@@ -339,9 +356,9 @@ describe('Main API app (Elysia integration)', () => {
       new Request('http://localhost/api/admin/commands', {
         method: 'POST',
         headers: {
+          ...(await signedCsrfHeaders()),
           'x-edge-role': 'admin',
           'x-edge-actor-id': 'forged-user',
-          'x-csrf-token': 'token-1',
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -405,7 +422,7 @@ describe('Main API app (Elysia integration)', () => {
       new Request('http://localhost/api/tenants/acme/admin/commands', {
         method: 'POST',
         headers: {
-          'x-csrf-token': 'token-1',
+          ...(await signedCsrfHeaders()),
           'content-type': 'application/json',
         },
         body: JSON.stringify({
@@ -440,7 +457,7 @@ describe('Main API app (Elysia integration)', () => {
     expect(body.error?.code).toBe('FORBIDDEN')
   })
 
-  it('returns cacheable tenant-specific CORS preflight response when origin matches tenant corsOrigin', async () => {
+  it('rejects tenant CORS origin on tenant admin preflight', async () => {
     const app = await importApp()
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: true,
@@ -469,9 +486,140 @@ describe('Main API app (Elysia integration)', () => {
     )
 
     expect(response.status).toBe(204)
-    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.acme.com')
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
+    expect(mockFindTenantByIdOrSlug).not.toHaveBeenCalled()
+  })
+
+  it('returns cacheable tenant-specific CORS preflight response for tenant public API', async () => {
+    const app = await importApp()
+    mockFindTenantByIdOrSlug.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'tenant-1',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: 'https://upstream.example.com',
+        corsOrigin: 'https://public.acme.com',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/public/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://public.acme.com',
+          'access-control-request-method': 'GET',
+        },
+      })
+    )
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://public.acme.com')
     expect(response.headers.get('access-control-max-age')).toBe('86400')
     expect(response.headers.get('cache-control')).toContain('max-age=86400')
+  })
+
+  it('allows configured admin CORS origins for admin preflight', async () => {
+    mockWorkerEnv.ADMIN_CORS_ALLOWED_ORIGINS = 'https://admin.edgecms.test'
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://admin.edgecms.test',
+          'access-control-request-method': 'POST',
+        },
+      })
+    )
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.edgecms.test')
+  })
+
+  it('ignores blank entries in configured CORS origin lists', async () => {
+    mockWorkerEnv.ADMIN_CORS_ALLOWED_ORIGINS = 'https://admin.edgecms.test, '
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://admin.edgecms.test',
+          'access-control-request-method': 'POST',
+        },
+      })
+    )
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://admin.edgecms.test')
+  })
+
+  it('rejects admin origins on global public API unless public CORS allows them', async () => {
+    mockWorkerEnv.ADMIN_CORS_ALLOWED_ORIGINS = 'https://admin.edgecms.test'
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/articles', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://admin.edgecms.test',
+          'access-control-request-method': 'GET',
+        },
+      })
+    )
+
+    expect(response.status).toBe(204)
+    expect(response.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
+  it('sets HSTS on HTTPS responses when configured', async () => {
+    mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '31536000'
+    mockWorkerEnv.HSTS_INCLUDE_SUBDOMAINS = 'true'
+    mockWorkerEnv.HSTS_PRELOAD = 'true'
+    const app = await importApp()
+
+    const response = await app.handle(new Request('https://localhost/api/health'))
+
+    expect(response.headers.get('strict-transport-security')).toBe(
+      'max-age=31536000; includeSubDomains; preload'
+    )
+  })
+
+  it('omits HSTS on HTTP responses', async () => {
+    mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '31536000'
+    const app = await importApp()
+
+    const response = await app.handle(new Request('http://localhost/api/health'))
+
+    expect(response.headers.get('strict-transport-security')).toBeNull()
+  })
+
+  it('rejects invalid HSTS max-age configuration', async () => {
+    mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '-1'
+    const app = await importApp()
+
+    const response = await app.handle(new Request('https://localhost/api/health'))
+
+    expect(response.status).toBe(500)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('INTERNAL_ERROR')
+  })
+
+  it('rejects HSTS preload without includeSubDomains and long max-age', async () => {
+    mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '300'
+    mockWorkerEnv.HSTS_PRELOAD = 'true'
+    const app = await importApp()
+
+    const response = await app.handle(new Request('https://localhost/api/health'))
+
+    expect(response.status).toBe(500)
+    const body = (await response.json()) as { error?: { code?: string } }
+    expect(body.error?.code).toBe('INTERNAL_ERROR')
   })
 
   it('uses per-user rate-limit buckets for authenticated reads', async () => {
@@ -509,6 +657,42 @@ describe('Main API app (Elysia integration)', () => {
     }
 
     expect(lastStatus).toBe(429)
+  })
+
+  it('rate-limits invalid CSRF attempts before returning CSRF errors', async () => {
+    const app = await importApp()
+    buildMockAuth(null)
+
+    for (let i = 0; i < 60; i++) {
+      const response = await app.handle(
+        new Request('http://localhost/api/admin/commands', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            type: 'createEntry',
+            payload: {},
+            actor: { userId: 'invalid-csrf-user', source: 'admin' },
+            timestamp: '2026-06-01T00:00:00.000Z',
+          }),
+        })
+      )
+      expect(response.status).toBe(403)
+    }
+
+    const blocked = await app.handle(
+      new Request('http://localhost/api/admin/commands', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          type: 'createEntry',
+          payload: {},
+          actor: { userId: 'invalid-csrf-user', source: 'admin' },
+          timestamp: '2026-06-01T00:00:00.000Z',
+        }),
+      })
+    )
+
+    expect(blocked.status).toBe(429)
   })
 
   it('rejects malformed bearer JWT when JWT validation is configured', async () => {

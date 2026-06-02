@@ -1,6 +1,7 @@
 import { defineConfig, devices } from '@playwright/test'
 
 const useLiveApi = process.env.E2E_LIVE_API === '1'
+const baseURL = process.env.BASE_URL ?? 'http://127.0.0.1:4173'
 
 const frontendWebServer = {
   command: 'bun run dev --host 127.0.0.1 --port 4173',
@@ -30,7 +31,7 @@ export default defineConfig({
   retries: process.env.CI ? 1 : 0,
   reporter: 'list',
   use: {
-    baseURL: 'http://127.0.0.1:4173',
+    baseURL,
     trace: 'retain-on-failure',
   },
   projects: [
@@ -44,5 +45,9 @@ export default defineConfig({
       },
     },
   ],
-  webServer: useLiveApi ? [apiWebServer, frontendWebServer] : frontendWebServer,
+  webServer: process.env.BASE_URL
+    ? undefined
+    : useLiveApi
+      ? [apiWebServer, frontendWebServer]
+      : frontendWebServer,
 })

@@ -329,6 +329,45 @@ describe('publicService', () => {
       )
     })
 
+    it('keys list snapshots by filters and sort params', async () => {
+      mockKvService.getSnapshot.mockResolvedValue(null)
+      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
+        id: 'c1',
+        slug: 'posts',
+      })
+      mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
+      mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
+
+      const result = await publicService.getCollectionList({
+        db,
+        kv,
+        collectionSlug: 'posts',
+        locale: 'en',
+        page: 2,
+        perPage: 10,
+        filters: [{ field: 'status', operator: 'eq', value: 'published' }],
+        sort: [{ field: 'updatedAt', direction: 'desc' }],
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockKvService.getVersionedKey).toHaveBeenCalledWith(
+        expect.stringMatching(/^snapshot:posts:en:list:2:10:(?!none$).+/),
+        1,
+        undefined
+      )
+      expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledWith(
+        db,
+        'posts',
+        'en',
+        undefined,
+        { page: 2, perPage: 10 },
+        {
+          extraConditions: expect.arrayContaining([expect.any(Object)]),
+          orderByClause: expect.any(Object),
+        }
+      )
+    })
+
     it('resolves cache TTLs from dynamic TTL computation', async () => {
       mockKvService.getSnapshot.mockResolvedValue({ entries: [] })
       mockPublicRepository.findCollectionBySlug.mockResolvedValue({

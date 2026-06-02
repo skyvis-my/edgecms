@@ -29,6 +29,11 @@ const tenantNavGroups: SidebarData['navGroups'] = [
     title: 'CMS',
     items: [
       {
+        title: 'Content Models',
+        url: '/collections',
+        icon: Construction,
+      },
+      {
         title: 'Users',
         url: '/users',
         icon: Users,
@@ -65,7 +70,7 @@ const tenantNavGroups: SidebarData['navGroups'] = [
       },
       {
         title: 'Plugins',
-        url: '/settings',
+        url: '/plugins',
         icon: Plug,
       },
     ],
