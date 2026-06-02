@@ -9,7 +9,7 @@ Before deploying EdgeCMS, ensure the following are installed and configured:
 | Prerequisite | Minimum Version | Notes |
 |---|---|---|
 | Cloudflare account | — | With Workers Paid plan (required for Durable Objects, Queues, Vectorize) |
-| Wrangler CLI | >= 3.x | `npm install -g wrangler` then `wrangler login` |
+| Wrangler CLI | >= 4.x | `npm install -g wrangler` then `wrangler login` |
 | Bun | >= 1.1 | [bun.sh](https://bun.sh) — used as the package manager and runtime |
 | Git | >= 2.x | For cloning the repository |
 
@@ -34,6 +34,7 @@ wrangler d1 create edgecms-db-<env>
 # Note the database_id from the output and update wrangler.toml:
 #   [[env.<env>.d1_databases]]
 #   database_id = "<returned-database-id>"
+#   migrations_dir = "drizzle/migrations"
 ```
 
 ### KV Namespace

@@ -3,6 +3,14 @@ name: Deploy Staging
 on:
   push:
     branches: [main]
+    paths:
+      - ".github/workflows/deploy-staging.yml"
+      - ".github/workflows/ci.yml"
+      - "apps/**"
+      - "packages/**"
+      - "scripts/**"
+      - "bun.lock"
+      - "package.json"
 
 concurrency:
   group: deploy-staging
@@ -27,6 +35,9 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
+
+      - name: Check release readiness
+        run: bun run check:release
 
       - name: Deploy to staging
         run: cd apps/api && bun run deploy:staging

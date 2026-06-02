@@ -78,6 +78,7 @@ name = "edgecms-api-staging"
 binding = "DB"
 database_name = "edgecms-db-staging"
 database_id = "STAGING_DATABASE_ID"
+migrations_dir = "drizzle/migrations"
 
 [[env.staging.kv_namespaces]]
 binding = "CACHE"
@@ -112,6 +113,7 @@ name = "edgecms-api-production"
 binding = "DB"
 database_name = "edgecms-db-production"
 database_id = "PRODUCTION_DATABASE_ID"
+migrations_dir = "drizzle/migrations"
 
 [[env.production.kv_namespaces]]
 binding = "CACHE"

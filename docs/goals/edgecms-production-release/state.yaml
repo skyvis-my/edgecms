@@ -1,0 +1,357 @@
+# GoalBuddy v2 state.yaml
+version: 2
+goal:
+  title: "EdgeCMS production release"
+  slug: "edgecms-production-release"
+  kind: existing_plan
+  tranche: "Validate and execute the production release plan as far as safely possible, ending with production smoke proof or exact external blocker receipt."
+  status: blocked
+  oracle:
+    signal: "Release gates, staging rehearsal, production deploy/smoke evidence, rollback readiness, and final audit prove production release outcome."
+    cadence: "after each Worker package and at final audit"
+    final_proof: "Final Judge/PM audit maps receipts to the release plan and records full_outcome_complete: true, or records exact blocker if production execution cannot proceed."
+  intake:
+    original_request: "write new goal"
+    interpreted_outcome: "Create a GoalBuddy board to carry the EdgeCMS production release plan through verified execution."
+    input_shape: existing_plan
+    audience: "EdgeCMS release owner and operator"
+    authority: requested
+    proof_type: review
+    completion_proof: "Production release completed with deploy ID, commit SHA, health/admin/API smoke evidence, and post-deploy watch result, or exact external blocker receipt."
+    likely_misfire: "Stopping after writing or validating the plan without completing safe release work or proving why production cannot proceed."
+    blind_spots_considered:
+      - "Dirty working tree may contain unrelated user changes."
+      - "Cloudflare binding placeholders block release readiness."
+      - "Production env naming mismatch can deploy to the wrong target or fail deploy."
+      - "Production secrets and Cloudflare access may be absent."
+      - "D1 migration and rollback path need proof before production."
+      - "Tenant isolation, auth, CORS, queues, R2, KV, Vectorize, and AI gateway need smoke coverage."
+    existing_plan_facts:
+      - "Use docs/plans/2026-06-01-production-release-plan.md as the source release plan."
+      - "Plan starts from NO-GO until release candidate scope, Cloudflare placeholders, env naming, and release checks are resolved."
+      - "Release requires local gates, staging rehearsal, production preflight, deploy evidence, smoke evidence, and post-deploy watch."
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+agents:
+  scout: installed
+  worker: installed
+  judge: installed
+visual_board:
+  selected: local
+  local:
+    status: blocked
+    cmd: "npx goalbuddy board docs/goals/edgecms-production-release"
+    url: "http://goalbuddy.localhost:41737/edgecms-production-release/"
+    blocker: "npx goalbuddy board exited with catalog fetch HTTP 404 for https://raw.githubusercontent.com/tolibear/goalbuddy/main/extend/catalog.json"
+active_task: null
+tasks:
+  - id: T001
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Validate the production release plan against current repo state and choose the first largest safe release work package."
+    inputs:
+      - "docs/plans/2026-06-01-production-release-plan.md"
+      - "docs/deployment-runbook.md"
+      - "docs/Agentic_Skepticism_Playbook.md"
+      - "package.json"
+      - "apps/api/package.json"
+      - "apps/api/wrangler.toml"
+      - "git status"
+      - "bun run check:release"
+    constraints:
+      - "Read-only."
+      - "Do not deploy."
+      - "Do not edit files."
+      - "Preserve unrelated dirty work."
+      - "Find blockers before feature ideas."
+      - "If release is unsafe, define exact Worker package or blocker."
+    expected_output:
+      - "GO | NO-GO decision for continuing release work."
+      - "Concrete blockers with file/command evidence."
+      - "Exact first Worker objective."
+      - "allowed_files for the first Worker."
+      - "verify commands for the first Worker."
+      - "stop_if conditions for the first Worker."
+    receipt: "docs/goals/edgecms-production-release/notes/T001-plan-validation-receipt.md"
+  - id: T002
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Execute the first safe release-readiness work package selected by Judge."
+    inputs:
+      - "T001 receipt"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+    constraints:
+      - "Implement only the Worker package selected by Judge."
+      - "Preserve unrelated dirty work."
+      - "Do not deploy to production."
+      - "Do not touch files outside allowed_files."
+    allowed_files:
+      - "docs/plans/2026-06-01-production-release-plan.md"
+      - "scripts/check-release-readiness.sh"
+      - "scripts/check-release-readiness.test.ts"
+    verify:
+      - "bun test scripts/check-release-readiness.test.ts"
+      - "bun run check:release"
+      - "bun run check:merge-markers"
+    stop_if:
+      - "Need files outside allowed_files."
+      - "Need production credentials or Cloudflare access not already available."
+      - "Need destructive migration, rollback, or production deploy approval."
+      - "Verification fails twice with the same blocker."
+      - "Release behavior or target env is ambiguous."
+    receipt: "docs/goals/edgecms-production-release/notes/T002-local-release-readiness-receipt.md"
+  - id: T003
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: default
+    objective: "Map Cloudflare production/staging prerequisites and smoke-test evidence still needed after local release-readiness fixes."
+    inputs:
+      - "T002 receipt if available"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+      - "docs/deployment-runbook.md"
+      - "apps/api/wrangler.toml"
+    constraints:
+      - "Read-only."
+      - "Do not deploy."
+      - "Do not read secret values."
+      - "Use names/existence checks only for secrets."
+    expected_output:
+      - "Cloudflare env readiness checklist."
+      - "Required smoke tests."
+      - "External blockers, if any."
+      - "Candidate next Worker or operator-gated task."
+    receipt: "docs/goals/edgecms-production-release/notes/T003-cloudflare-prereqs-receipt.md"
+  - id: T004
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Run the release/security skeptic gate and decide whether staging or production execution is safe."
+    inputs:
+      - "All prior receipts"
+      - "Latest local verification output"
+      - "docs/Agentic_Skepticism_Playbook.md"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+    constraints:
+      - "Read-only."
+      - "Findings before ideas."
+      - "Any unresolved High severity finding blocks release unless user explicitly accepts risk."
+    expected_output:
+      - "security_critic findings"
+      - "data_critic findings"
+      - "release_critic findings"
+      - "edge_perf_critic findings"
+      - "GO | NO-GO for staging rehearsal or production preflight"
+      - "Next safe task if NO-GO"
+    receipt: "docs/goals/edgecms-production-release/notes/T004-skeptic-gate-receipt.md"
+  - id: T006
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Make Wrangler env D1 migration path explicit and checker-covered without real IDs, secrets, deploys, migrations, or rollbacks."
+    inputs:
+      - "T004 receipt"
+      - "apps/api/wrangler.toml"
+      - "scripts/check-release-readiness.sh"
+      - "scripts/check-release-readiness.test.ts"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+      - "docs/deployment-runbook.md"
+    constraints:
+      - "Do not add real Cloudflare resource IDs."
+      - "Do not read or write secret values."
+      - "Do not deploy, apply migrations, or roll back."
+      - "Preserve unrelated dirty work."
+    allowed_files:
+      - "apps/api/wrangler.toml"
+      - "scripts/check-release-readiness.sh"
+      - "scripts/check-release-readiness.test.ts"
+      - "docs/deployment-runbook.md"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+    verify:
+      - "bun test scripts/check-release-readiness.test.ts"
+      - "cd apps/api && bunx wrangler d1 migrations list DB --env staging --local"
+      - "cd apps/api && bunx wrangler d1 migrations list DB --env production --local"
+      - "bun run check:release"
+      - "bun run check:merge-markers"
+    stop_if:
+      - "Need real Cloudflare resource IDs."
+      - "Need secret values."
+      - "Need deploy, migration apply, rollback, or production access."
+      - "Need files outside allowed_files."
+      - "Wrangler still searches apps/api/migrations after one scoped fix."
+    receipt: "docs/goals/edgecms-production-release/notes/T006-migration-path-readiness-receipt.md"
+  - id: T007
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Add release-readiness gate before staging and production deploy commands without changing deploy commands, env names, triggers, credentials, or Cloudflare state."
+    inputs:
+      - "T004 receipt"
+      - ".github/workflows/deploy-staging.yml"
+      - ".github/workflows/deploy-production.yml"
+      - "scripts/check-release-readiness.sh"
+      - "scripts/check-release-readiness.test.ts"
+    constraints:
+      - "Do not edit global CI because check:release is intentionally red until operator-supplied Cloudflare IDs exist."
+      - "Do not deploy, apply migrations, roll back, or read secret values."
+      - "Do not change deploy commands, env names, branch/tag triggers, or credentials."
+    allowed_files:
+      - ".github/workflows/deploy-staging.yml"
+      - ".github/workflows/deploy-production.yml"
+      - "scripts/check-release-readiness.sh"
+      - "scripts/check-release-readiness.test.ts"
+    verify:
+      - "bunx actionlint .github/workflows/deploy-staging.yml .github/workflows/deploy-production.yml"
+      - "bun test scripts/check-release-readiness.test.ts"
+      - "bun run check:release"
+      - "bun run check:merge-markers"
+    stop_if:
+      - "Need real Cloudflare IDs, secret values, migration apply, rollback, staging deploy, or production deploy."
+      - "Need files outside allowed_files."
+      - "Patch weakens, skips, or conditionally bypasses check:release."
+      - "check:release fails for any reason other than known placeholder IDs."
+    receipt: "docs/goals/edgecms-production-release/notes/T007-deploy-workflow-gate-receipt.md"
+  - id: T008
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: medium
+    objective: "Classify current dirty working tree for production release candidate freeze without staging, reverting, or editing unrelated files."
+    inputs:
+      - "git status --short"
+      - "git diff --stat"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+    constraints:
+      - "Read-only except receipt updates."
+      - "Do not stage, revert, or delete user changes."
+      - "Do not deploy, apply migrations, roll back, or read secret values."
+    expected_output:
+      - "Dirty scope grouped by release-readiness, product code, tests/generated files, docs/process, and owner-decision items."
+      - "Release candidate freeze blocker statement."
+      - "Recommended next safe action."
+    receipt: "docs/goals/edgecms-production-release/notes/T008-release-candidate-scope-receipt.md"
+  - id: T009
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Decide whether the current full dirty tree can be frozen as the EdgeCMS 0.1.0 release candidate, and partition scope if not."
+    inputs:
+      - "git status --porcelain -uall"
+      - "git diff --shortstat"
+      - "T008 receipt"
+      - "T004/T005/T999 receipts"
+    constraints:
+      - "Read-only except receipt updates."
+      - "Do not stage, revert, commit, tag, deploy, apply migrations, roll back, or read secret values."
+    expected_output:
+      - "GO/NO-GO for freezing current full dirty tree as RC."
+      - "Recommended partition slices."
+      - "Files needing owner decision."
+      - "Files to exclude or defer."
+      - "Stop conditions."
+    receipt: "docs/goals/edgecms-production-release/notes/T009-rc-scope-partition-receipt.md"
+  - id: T010
+    type: owner_decision
+    assignee: Release Owner
+    status: blocked
+    reasoning_hint: high
+    objective: "Choose RC scope: minimal release-readiness slice, broad API/admin hardening RC, or another explicit partition."
+    inputs:
+      - "T009 receipt"
+      - "Current dirty tree"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+    constraints:
+      - "No deploy, migration apply, rollback, or RC tag until scope choice is explicit and check:release is GO."
+      - "No product hardening files in RC without review and verification."
+    expected_output:
+      - "Approved RC file set or partition plan."
+      - "Whether GoalBuddy receipts are included in product RC or kept as process evidence."
+      - "Verification commands for selected scope."
+    receipt: null
+  - id: T005
+    type: worker
+    assignee: Worker
+    status: blocked
+    reasoning_hint: high
+    objective: "Run staging rehearsal, then production preflight/deploy only if prior receipts prove GO and required operator access/approval exists."
+    inputs:
+      - "T004 receipt"
+      - "docs/plans/2026-06-01-production-release-plan.md"
+      - "docs/deployment-runbook.md"
+    constraints:
+      - "Do not proceed if any prior High severity finding is unresolved."
+      - "Do not run production deploy unless release gates are green."
+      - "Do not expose secret values."
+      - "Record deploy IDs, commit SHA, smoke checks, and rollback target."
+      - "If production access, approval, or credentials are missing, mark this task blocked with exact requirement and keep board active if safe local work remains."
+    allowed_files:
+      - "docs/goals/edgecms-production-release/state.yaml"
+      - "docs/goals/edgecms-production-release/notes/"
+    verify:
+      - "bun run check:all"
+      - "bun run check:release"
+      - "bun run build"
+      - "bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts"
+      - "staging smoke checklist from docs/plans/2026-06-01-production-release-plan.md"
+      - "production smoke checklist from docs/plans/2026-06-01-production-release-plan.md"
+    stop_if:
+      - "Production approval is missing."
+      - "Production credentials are missing."
+      - "D1 backup or rollback target is not confirmed."
+      - "Any release gate fails."
+      - "Any staging smoke test fails."
+      - "Deploy target env is ambiguous."
+    receipt: "docs/goals/edgecms-production-release/notes/T005-deploy-task-blocked-receipt.md"
+  - id: T999
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Audit whether the production release goal is complete."
+    inputs:
+      - "All done task receipts"
+      - "Latest verification"
+      - "Current dirty diff"
+      - "Production deploy/smoke evidence or blocked-task receipt"
+    constraints:
+      - "Read-only."
+      - "Reject completion if production release is only planned, locally verified, or staging-only."
+      - "Reject completion if required Worker work is still queued or active."
+      - "If external production dependency blocks release, record full_outcome_complete: false unless user accepts blocker-backed closure."
+    expected_output:
+      - "complete | not_complete"
+      - "full_outcome_complete: true | false"
+      - "evidence mapped to oracle"
+      - "missing evidence"
+      - "next task if not complete"
+    receipt: "docs/goals/edgecms-production-release/notes/T999-final-audit-receipt.md"
+verification:
+  dirty_fingerprint: "dirty tree classified during T008; release candidate scope remains not frozen"
+  last_verification:
+    result: "blocked: local gates mostly green and deploy workflows now gate on check:release, but check:release is red on Cloudflare placeholder IDs and staging/production execution lacks resource, secret, rollback, approval, and frozen RC proof"
+    command: "bun run check:all && bun run build && bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts && bun test scripts/check-release-readiness.test.ts && bun run check:release && bun run check:merge-markers && bunx actionlint .github/workflows/deploy-staging.yml .github/workflows/deploy-production.yml && read-only wrangler list checks"
+    at: "2026-06-01T14:19:27Z"
