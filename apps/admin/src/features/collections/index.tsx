@@ -45,15 +45,15 @@ export function Collections() {
           </div>
           <div className='flex items-center gap-2'>
             <Button asChild variant='outline'>
-              <Link to={createSingletonPath}>
+              <Link to={createSingletonPath} aria-label='Create Singleton'>
                 <Plus className='mr-2 size-4' />
-                Create Singleton
+                Singleton
               </Link>
             </Button>
             <Button asChild>
-              <Link to={createCollectionPath}>
+              <Link to={createCollectionPath} aria-label='Create Collection'>
                 <Plus className='mr-2 size-4' />
-                Create Collection
+                Collection
               </Link>
             </Button>
           </div>
