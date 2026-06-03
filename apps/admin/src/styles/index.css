@@ -8,9 +8,9 @@
 @layer base {
   :root {
     --edge-luxury-ease: cubic-bezier(0.22, 1, 0.36, 1);
-    --edge-luxury-page-duration: 620ms;
-    --edge-luxury-surface-duration: 520ms;
-    --edge-luxury-interaction-duration: 260ms;
+    --edge-luxury-page-duration: 220ms;
+    --edge-luxury-surface-duration: 300ms;
+    --edge-luxury-interaction-duration: 180ms;
   }
 
   * {
@@ -69,7 +69,6 @@
   .edge-luxury-shell {
     isolation: isolate;
     position: relative;
-    view-transition-name: edge-admin-shell;
   }
 
   .edge-luxury-shell::before {
@@ -86,41 +85,11 @@
 
   .edge-luxury-header {
     animation: edgeLuxuryHeaderIn var(--edge-luxury-page-duration) var(--edge-luxury-ease) both;
-    animation-delay: 80ms;
-    view-transition-name: edge-admin-header;
   }
 
   .edge-luxury-page {
     animation: edgeLuxuryPageIn var(--edge-luxury-page-duration) var(--edge-luxury-ease) both;
     contain: paint;
-    view-transition-name: edge-admin-page;
-  }
-
-  .edge-luxury-page > * {
-    opacity: 0;
-    animation: edgeLuxuryContentIn calc(var(--edge-luxury-page-duration) - 80ms)
-      var(--edge-luxury-ease) both;
-    animation-delay: calc(120ms + var(--edge-luxury-stagger, 0ms));
-  }
-
-  .edge-luxury-page > :nth-child(2) {
-    --edge-luxury-stagger: 70ms;
-  }
-
-  .edge-luxury-page > :nth-child(3) {
-    --edge-luxury-stagger: 130ms;
-  }
-
-  .edge-luxury-page > :nth-child(4) {
-    --edge-luxury-stagger: 180ms;
-  }
-
-  .edge-luxury-page > :nth-child(5) {
-    --edge-luxury-stagger: 230ms;
-  }
-
-  .edge-luxury-page > :nth-child(6) {
-    --edge-luxury-stagger: 280ms;
   }
 
   .edge-luxury-surface {
@@ -373,37 +342,18 @@
 @keyframes edgeLuxuryHeaderIn {
   from {
     opacity: 0;
-    transform: translateY(-10px);
-    filter: blur(8px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
-    filter: blur(0);
   }
 }
 
 @keyframes edgeLuxuryPageIn {
   from {
     opacity: 0;
-    transform: translateY(14px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes edgeLuxuryContentIn {
-  from {
-    opacity: 0;
-    transform: translateY(18px);
-    filter: blur(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-    filter: blur(0);
   }
 }
 
@@ -452,46 +402,6 @@
   }
 }
 
-::view-transition-old(edge-admin-page),
-::view-transition-new(edge-admin-page) {
-  animation-duration: var(--edge-luxury-page-duration);
-  animation-timing-function: var(--edge-luxury-ease);
-}
-
-::view-transition-old(edge-admin-page) {
-  animation-name: edgeLuxuryRouteOut;
-}
-
-::view-transition-new(edge-admin-page) {
-  animation-name: edgeLuxuryRouteIn;
-}
-
-@keyframes edgeLuxuryRouteIn {
-  from {
-    opacity: 0;
-    transform: translateY(14px) scale(0.996);
-    filter: blur(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
-  }
-}
-
-@keyframes edgeLuxuryRouteOut {
-  from {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-    filter: blur(0);
-  }
-  to {
-    opacity: 0;
-    transform: translateY(-10px) scale(0.995);
-    filter: blur(6px);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .edge-luxury-shell::before {
     animation: none;
@@ -499,7 +409,6 @@
 
   .edge-luxury-header,
   .edge-luxury-page,
-  .edge-luxury-page > *,
   .edge-luxury-surface,
   .edge-history-item,
   [data-slot="dialog-content"],
@@ -572,8 +481,8 @@
     transform: none;
   }
 
-  ::view-transition-old(edge-admin-page),
-  ::view-transition-new(edge-admin-page) {
+  ::view-transition-old(root),
+  ::view-transition-new(root) {
     animation: none;
   }
 }
