@@ -11,6 +11,7 @@ type MediaContextMenuProps = {
   onMoveSelectedToFolder: (path: string) => void
   onRenameFolder: (path: string) => void
   onOpenPreview: (assetId: string) => void
+  onCopyAssetLink: (asset: Asset) => void
   onOpenContainingFolder: (folder: string) => void
   onDeleteAsset: (assetId: string) => void
   onClose: () => void
@@ -25,6 +26,7 @@ export function MediaContextMenu({
   onMoveSelectedToFolder,
   onRenameFolder,
   onOpenPreview,
+  onCopyAssetLink,
   onOpenContainingFolder,
   onDeleteAsset,
   onClose,
@@ -97,6 +99,17 @@ export function MediaContextMenu({
           >
             Download Original
           </a>
+          <button
+            type='button'
+            role='menuitem'
+            className='w-full rounded px-2 py-1 text-left hover:bg-muted'
+            onClick={() => {
+              onCopyAssetLink(entry.asset)
+              onClose()
+            }}
+          >
+            Copy Link
+          </button>
           <button
             type='button'
             role='menuitem'

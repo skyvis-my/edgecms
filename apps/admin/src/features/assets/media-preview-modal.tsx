@@ -2,6 +2,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  FileText,
   Link as LinkIcon,
   Minus,
   Plus,
@@ -33,6 +34,22 @@ type MediaPreviewModalProps = {
   maxZoom: number
 }
 
+function getPreviewKind(asset: Asset) {
+  const mimeType = asset.mimeType.toLowerCase()
+  if (mimeType.startsWith('image/')) return 'image'
+  if (mimeType === 'application/pdf') return 'pdf'
+  if (
+    mimeType === 'application/json'
+    || mimeType === 'text/plain'
+    || mimeType === 'text/yaml'
+    || mimeType === 'application/yaml'
+    || mimeType === 'application/x-yaml'
+  ) {
+    return 'text'
+  }
+  return 'unsupported'
+}
+
 export function MediaPreviewModal({
   previewAsset,
   previewZoom,
@@ -52,6 +69,10 @@ export function MediaPreviewModal({
   minZoom,
   maxZoom,
 }: MediaPreviewModalProps) {
+  const previewKind = getPreviewKind(previewAsset)
+  const canZoom = previewKind === 'image'
+  const originalPath = getDownloadPath(previewAsset)
+
   return (
     <div
       className='fixed inset-0 z-50 bg-black/80 backdrop-blur-sm'
@@ -78,47 +99,76 @@ export function MediaPreviewModal({
       >
         <X className='h-5 w-5' />
       </button>
-      <div className='absolute left-4 top-4 z-10 flex items-center gap-2 rounded-full bg-black/40 p-1 backdrop-blur-sm'>
-        <button
-          type='button'
-          className='rounded-full p-2 text-white hover:bg-white/20'
-          onClick={onZoomOut}
-          disabled={previewZoom <= minZoom}
-          aria-label='Zoom out'
-        >
-          <Minus className='h-4 w-4' />
-        </button>
-        <button
-          type='button'
-          className='min-w-14 rounded-full px-3 py-1 text-xs font-medium text-white hover:bg-white/20'
-          onClick={onZoomReset}
-          aria-label='Reset zoom'
-        >
-          {Math.round(previewZoom * 100)}%
-        </button>
-        <button
-          type='button'
-          className='rounded-full p-2 text-white hover:bg-white/20'
-          onClick={onZoomIn}
-          disabled={previewZoom >= maxZoom}
-          aria-label='Zoom in'
-        >
-          <Plus className='h-4 w-4' />
-        </button>
-      </div>
+      {canZoom && (
+        <div className='absolute left-4 top-4 z-10 flex items-center gap-2 rounded-full bg-black/40 p-1 backdrop-blur-sm'>
+          <button
+            type='button'
+            className='rounded-full p-2 text-white hover:bg-white/20'
+            onClick={onZoomOut}
+            disabled={previewZoom <= minZoom}
+            aria-label='Zoom out'
+          >
+            <Minus className='h-4 w-4' />
+          </button>
+          <button
+            type='button'
+            className='min-w-14 rounded-full px-3 py-1 text-xs font-medium text-white hover:bg-white/20'
+            onClick={onZoomReset}
+            aria-label='Reset zoom'
+          >
+            {Math.round(previewZoom * 100)}%
+          </button>
+          <button
+            type='button'
+            className='rounded-full p-2 text-white hover:bg-white/20'
+            onClick={onZoomIn}
+            disabled={previewZoom >= maxZoom}
+            aria-label='Zoom in'
+          >
+            <Plus className='h-4 w-4' />
+          </button>
+        </div>
+      )}
       <div className='h-full w-full'>
-        <img
-          src={getPreviewPath(previewAsset, [
-            'large',
-            'medium',
-            'thumbnail',
-          ])}
-          alt={previewAsset.filename}
-          className='h-full w-full object-contain transition-transform duration-200 ease-out'
-          style={{
-            transform: `scale(${previewZoom})`,
-          }}
-        />
+        {previewKind === 'image' && (
+          <img
+            src={getPreviewPath(previewAsset, [
+              'large',
+              'medium',
+              'thumbnail',
+            ])}
+            alt={previewAsset.filename}
+            className='h-full w-full object-contain transition-transform duration-200 ease-out'
+            style={{
+              transform: `scale(${previewZoom})`,
+            }}
+          />
+        )}
+        {previewKind === 'pdf' && (
+          <div className='h-full w-full px-6 py-16'>
+            <iframe
+              src={originalPath}
+              title={previewAsset.filename}
+              className='h-full w-full rounded-lg border border-white/10 bg-white'
+            />
+          </div>
+        )}
+        {previewKind === 'text' && (
+          <div className='h-full w-full px-6 py-16'>
+            <iframe
+              src={originalPath}
+              title={previewAsset.filename}
+              sandbox=''
+              className='h-full w-full rounded-lg border border-white/10 bg-white'
+            />
+          </div>
+        )}
+        {previewKind === 'unsupported' && (
+          <div className='flex h-full w-full flex-col items-center justify-center gap-3 text-white/80'>
+            <FileText className='h-12 w-12' />
+            <p className='text-sm font-medium'>Preview unavailable for this file type</p>
+          </div>
+        )}
       </div>
       <div className='pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-6 pb-6 pt-16 text-white'>
         <div className='truncate text-sm font-medium opacity-50'>
@@ -133,7 +183,7 @@ export function MediaPreviewModal({
           <span>Prev</span>
           <ChevronRight className='ml-1 h-4 w-4' />
           <span>Next</span>
-          <span className='ml-2'>Use + / - to zoom</span>
+          {canZoom && <span className='ml-2'>Use + / - to zoom</span>}
         </div>
       </div>
       <button

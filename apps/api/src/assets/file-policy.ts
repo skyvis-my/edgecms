@@ -2,6 +2,7 @@ export const DEFAULT_ASSET_ALLOWED_MIME_TYPES: string[] = [
   'image/*',
   'application/pdf',
   'text/plain',
+  'text/yaml',
   'text/csv',
   'application/json',
   'application/msword',
@@ -92,6 +93,8 @@ const MIME_BY_EXTENSION = new Map<string, string>([
   ['webp', 'image/webp'],
   ['xls', 'application/vnd.ms-excel'],
   ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  ['yaml', 'text/yaml'],
+  ['yml', 'text/yaml'],
 ])
 
 function getExtension(filename: string) {

@@ -373,6 +373,24 @@ export function MediaManager({
   }
   const getAssetDownloadPath = (asset: Asset) => buildAssetDownloadPath(asset, tenantSlug)
 
+  const copyAssetLink = useCallback(
+    async (asset: Asset) => {
+      const path = getAssetDownloadPath(asset)
+      const url =
+        typeof window === 'undefined'
+          ? path
+          : new URL(path, window.location.origin).toString()
+
+      try {
+        await navigator.clipboard.writeText(url)
+        toast.success('Asset link copied to clipboard')
+      } catch {
+        toast.error('Failed to copy asset link')
+      }
+    },
+    [tenantSlug]
+  )
+
   const getAssetSizeLabel = (asset: Asset) => {
     const sizedVariant =
       asset.variants.find((v) => v.variant === 'large' && v.width && v.height) ??
@@ -1719,6 +1737,7 @@ export function MediaManager({
             }
             onRenameFolder={startRenamingFolder}
             onOpenPreview={openPreviewAt}
+            onCopyAssetLink={(asset) => void copyAssetLink(asset)}
             onOpenContainingFolder={setCurrentPath}
             onDeleteAsset={(id) => setPendingDeleteIds([id])}
             onClose={closeContextMenu}
