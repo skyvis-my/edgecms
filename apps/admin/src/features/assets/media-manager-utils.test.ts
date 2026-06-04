@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { Asset } from './api'
 import {
+  buildAssetDownloadPath,
   filterAssetsForManager,
   getMimeCategoryOptions,
   sortAssetsForManager,
@@ -35,6 +36,12 @@ const fixtureAssets: Asset[] = [
 ]
 
 describe('media-manager-utils', () => {
+  it('builds original asset download paths', () => {
+    expect(buildAssetDownloadPath({ id: 'asset 1/hero' })).toBe(
+      '/api/public/assets/asset%201%2Fhero/original'
+    )
+  })
+
   it('builds stable mime category options', () => {
     expect(getMimeCategoryOptions(fixtureAssets)).toEqual(['application', 'image', 'video'])
   })

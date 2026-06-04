@@ -4,6 +4,10 @@ import { splitAssetFilename } from './media-utils'
 export type AssetSortBy = 'uploadedAt' | 'filename' | 'size' | 'mimeType'
 export type SortDirection = 'asc' | 'desc'
 
+export function buildAssetDownloadPath(asset: Pick<Asset, 'id'>): string {
+  return `/api/public/assets/${encodeURIComponent(asset.id)}/original`
+}
+
 export function getMimeCategory(mimeType: string): string {
   const category = mimeType.split('/')[0]
   return category?.trim().toLowerCase() || 'unknown'

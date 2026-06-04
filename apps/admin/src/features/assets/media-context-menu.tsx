@@ -5,6 +5,7 @@ import { splitAssetFilename } from './media-utils'
 type MediaContextMenuProps = {
   contextMenu: ContextMenuState & { open: true; entry: FileManagerEntry }
   selectedAssetIds: string[]
+  getAssetDownloadPath: (asset: Asset) => string
   getAssetSizeLabel: (asset: Asset) => string
   onOpenFolder: (path: string) => void
   onMoveSelectedToFolder: (path: string) => void
@@ -18,6 +19,7 @@ type MediaContextMenuProps = {
 export function MediaContextMenu({
   contextMenu,
   selectedAssetIds,
+  getAssetDownloadPath,
   getAssetSizeLabel,
   onOpenFolder,
   onMoveSelectedToFolder,
@@ -86,6 +88,15 @@ export function MediaContextMenu({
           <div className='px-2 py-1 text-xs text-muted-foreground'>
             {getAssetSizeLabel(entry.asset)}
           </div>
+          <a
+            role='menuitem'
+            className='block w-full rounded px-2 py-1 text-left hover:bg-muted'
+            href={getAssetDownloadPath(entry.asset)}
+            download={splitAssetFilename(entry.asset.filename).basename}
+            onClick={onClose}
+          >
+            Download Original
+          </a>
           <button
             type='button'
             role='menuitem'

@@ -2,6 +2,7 @@ import { computePosition, flip, offset, shift } from '@floating-ui/dom'
 import { useLiveQuery } from 'dexie-react-hooks'
 import {
   CheckCircle2,
+  Download,
   FolderOpen,
   Image as ImageIcon,
   RefreshCw,
@@ -45,6 +46,7 @@ import type {
 } from './media-manager-types'
 import {
   type AssetSortBy,
+  buildAssetDownloadPath,
   filterAssetsForManager,
   getMimeCategoryOptions,
   type SortDirection,
@@ -342,6 +344,7 @@ export function MediaManager({
     () => assets.filter((asset) => selectedAssetIds.includes(asset.id)),
     [assets, selectedAssetIds]
   )
+  const selectedDownloadAsset = selectedAssets.length === 1 ? selectedAssets[0] : null
   const selectedSummary = useMemo(() => summarizeAssets(selectedAssets), [selectedAssets])
   const previewIndex = previewAssetId
     ? visibleAssets.findIndex((asset) => asset.id === previewAssetId)
@@ -355,6 +358,7 @@ export function MediaManager({
     if (!variant) return ''
     return `/api/public/assets/${asset.id}/${variant.variant}.${variant.format}`
   }
+  const getAssetDownloadPath = (asset: Asset) => buildAssetDownloadPath(asset)
 
   const getAssetSizeLabel = (asset: Asset) => {
     const sizedVariant =
@@ -1185,6 +1189,22 @@ export function MediaManager({
             )}
             <Badge variant='secondary'>{pendingMediaCount} queued</Badge>
             <Badge variant='outline'>{selectedSummary.count} selected</Badge>
+            {selectedDownloadAsset ? (
+              <Button variant='outline' size='sm' asChild>
+                <a
+                  href={getAssetDownloadPath(selectedDownloadAsset)}
+                  download={splitAssetFilename(selectedDownloadAsset.filename).basename}
+                >
+                  <Download className='h-4 w-4' />
+                  Download Selected
+                </a>
+              </Button>
+            ) : (
+              <Button variant='outline' size='sm' disabled>
+                <Download className='h-4 w-4' />
+                Download Selected
+              </Button>
+            )}
             <Button
               variant='outline'
               onClick={() => void replayQueuedMedia()}
@@ -1410,6 +1430,17 @@ export function MediaManager({
                         {isSelected && (
                           <span className='pointer-events-none absolute left-1.5 top-1/2 z-20 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-primary/80' />
                         )}
+                        <a
+                          className='absolute right-2 top-2 z-20 rounded-md bg-background/90 p-1.5 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-foreground focus:opacity-100 group-hover:opacity-100'
+                          href={getAssetDownloadPath(asset)}
+                          download={basename}
+                          aria-label={`Download original file ${basename}`}
+                          title='Download original'
+                          onClick={(event) => event.stopPropagation()}
+                          onDoubleClick={(event) => event.stopPropagation()}
+                        >
+                          <Download className='h-4 w-4' />
+                        </a>
                         <div
                           className='relative block h-40 w-full overflow-hidden bg-muted'
                           draggable
@@ -1663,6 +1694,7 @@ export function MediaManager({
           <MediaContextMenu
             contextMenu={contextMenu}
             selectedAssetIds={selectedAssetIds}
+            getAssetDownloadPath={getAssetDownloadPath}
             getAssetSizeLabel={getAssetSizeLabel}
             onOpenFolder={setCurrentPath}
             onMoveSelectedToFolder={(path) =>
@@ -1684,6 +1716,7 @@ export function MediaManager({
             visibleAssetsCount={visibleAssets.length}
             previewDialogRef={previewDialogRef}
             getPreviewPath={getPreviewPath}
+            getDownloadPath={getAssetDownloadPath}
             getAssetSizeLabel={getAssetSizeLabel}
             onClose={() => setPreviewState(null)}
             onPrev={() => goPreview(-1)}

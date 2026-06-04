@@ -1,12 +1,14 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Download,
   Link as LinkIcon,
   Minus,
   Plus,
   X,
 } from 'lucide-react'
 import type { Asset } from './api'
+import { splitAssetFilename } from './media-utils'
 
 type MediaPreviewModalProps = {
   previewAsset: Asset
@@ -18,6 +20,7 @@ type MediaPreviewModalProps = {
     asset: Asset,
     preferred?: string[]
   ) => string
+  getDownloadPath: (asset: Asset) => string
   getAssetSizeLabel: (asset: Asset) => string
   onClose: () => void
   onPrev: () => void
@@ -37,6 +40,7 @@ export function MediaPreviewModal({
   visibleAssetsCount,
   previewDialogRef,
   getPreviewPath,
+  getDownloadPath,
   getAssetSizeLabel,
   onClose,
   onPrev,
@@ -58,6 +62,14 @@ export function MediaPreviewModal({
       ref={previewDialogRef}
       onKeyDown={onTrapFocus}
     >
+      <a
+        className='absolute right-16 top-4 z-20 rounded-full bg-white/10 p-2 text-white hover:bg-white/20'
+        href={getDownloadPath(previewAsset)}
+        download={splitAssetFilename(previewAsset.filename).basename}
+        aria-label='Download original file'
+      >
+        <Download className='h-5 w-5' />
+      </a>
       <button
         type='button'
         className='absolute right-4 top-4 z-20 rounded-full bg-white/10 p-2 text-white hover:bg-white/20'
