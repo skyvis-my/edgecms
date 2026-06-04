@@ -3,9 +3,22 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
-import { assetsService, type UploadAssetInput } from './assets.service'
+import {
+  DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+  DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  assetsService,
+  normalizeAllowedAssetMimeTypes,
+  type UploadAssetInput,
+} from './assets.service'
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+function buildUploadTooLargeMessage(maxUploadBytes: number) {
+  return `Asset upload exceeds maximum size of ${maxUploadBytes} bytes`
+}
+
+function isUploadTypeBlockedError(error: unknown): error is Error {
+  return error instanceof Error && error.message.includes('Asset upload type is not allowed')
+}
 
 function bytesToBase64(bytes: Uint8Array): string {
   let binary = ''
@@ -70,6 +83,7 @@ function parseUploadBody(body: unknown): UploadAssetInput {
 async function normalizeUploadInput(ctx: {
   body: unknown
   request: Request
+  maxUploadBytes: number
 }): Promise<UploadAssetInput> {
   const contentType = ctx.request.headers.get('content-type') ?? ''
   if (!contentType.includes('multipart/form-data')) {
@@ -84,8 +98,8 @@ async function normalizeUploadInput(ctx: {
   if (!(payloadFile instanceof Blob)) {
     throw new Error('Upload payload requires a multipart file field')
   }
-  if (payloadFile.size > MAX_UPLOAD_BYTES) {
-    throw new Error('Asset upload exceeds maximum size of 10MB')
+  if (payloadFile.size > ctx.maxUploadBytes) {
+    throw new Error(buildUploadTooLargeMessage(ctx.maxUploadBytes))
   }
   const fileName = (payloadFile as Blob & { name?: string }).name
 
@@ -127,6 +141,13 @@ async function normalizeUploadInput(ctx: {
   }
 }
 
+function getDeferredWorkScheduler(ctx: unknown) {
+  const waitUntil = (ctx as { waitUntil?: unknown }).waitUntil
+  return typeof waitUntil === 'function'
+    ? (promise: Promise<unknown>) => waitUntil.call(ctx, promise)
+    : undefined
+}
+
 export const assetsController = new Elysia()
   .use(betterAuthPlugin)
   .group('/api/admin/assets', (app) =>
@@ -137,17 +158,30 @@ export const assetsController = new Elysia()
           const workerEnv = env as unknown as Env
           const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
           const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+          const maxUploadBytes =
+            tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES
+          const maxUploadDimension =
+            tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION
+          const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
+            tenantCtx?.tenant.mediaAllowedMimeTypes ?? [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
+          )
 
           let uploadInput: UploadAssetInput
           try {
-            uploadInput = await normalizeUploadInput(ctx)
+            uploadInput = await normalizeUploadInput({ ...ctx, maxUploadBytes })
           } catch (error) {
-            ctx.set.status = 400
+            const isPayloadTooLarge =
+              error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
+            ctx.set.status = isPayloadTooLarge ? 413 : 400
             return {
               success: false as const,
               error: {
-                code: 'BAD_REQUEST',
-                message: error instanceof Error ? error.message : 'Invalid upload payload',
+                code: isPayloadTooLarge ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
+                message: isPayloadTooLarge
+                  ? buildUploadTooLargeMessage(maxUploadBytes)
+                  : error instanceof Error
+                    ? error.message
+                    : 'Invalid upload payload',
               },
             }
           }
@@ -163,21 +197,35 @@ export const assetsController = new Elysia()
               uploadInput,
               tenantCtx?.tenant.id,
               workerEnv,
-              actorId
+              actorId,
+              getDeferredWorkScheduler(ctx),
+              maxUploadBytes,
+              maxUploadDimension,
+              allowedMimeTypes
             )
             ctx.set.status = 201
             return { success: true as const, data: asset }
           } catch (error) {
             if (
               error instanceof Error &&
-              error.message.includes('Asset upload exceeds maximum size of 10MB')
+              error.message.includes('Asset upload exceeds maximum size')
             ) {
               ctx.set.status = 413
               return {
                 success: false as const,
                 error: {
                   code: 'PAYLOAD_TOO_LARGE',
-                  message: 'Asset upload exceeds maximum size of 10MB',
+                  message: buildUploadTooLargeMessage(maxUploadBytes),
+                },
+              }
+            }
+            if (isUploadTypeBlockedError(error)) {
+              ctx.set.status = 415
+              return {
+                success: false as const,
+                error: {
+                  code: 'UNSUPPORTED_MEDIA_TYPE',
+                  message: error.message,
                 },
               }
             }
@@ -192,30 +240,63 @@ export const assetsController = new Elysia()
       )
       .get(
         '/',
-    async (ctx) => {
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const assets = await assetsService.list(db, tenantCtx?.tenant.id)
-      return { success: true as const, data: assets }
-    },
-    { auth: true }
-  )
+        async (ctx) => {
+          const workerEnv = env as unknown as Env
+          const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+          const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+          const assets = await assetsService.list(db, tenantCtx?.tenant.id)
+          return { success: true as const, data: assets }
+        },
+        { auth: true }
+      )
+      .get(
+        '/config',
+        async (ctx) => {
+          const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+          return {
+            success: true as const,
+            data: {
+              maxUploadBytes:
+                tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+              maxUploadDimension:
+                tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
+              allowedMimeTypes: normalizeAllowedAssetMimeTypes(
+                tenantCtx?.tenant.mediaAllowedMimeTypes ?? [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
+              ),
+            },
+          }
+        },
+        { auth: true }
+      )
+      .get(
+        '/usage',
+        async (ctx) => {
+          const workerEnv = env as unknown as Env
+          const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+          const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+          const usage = await assetsService.usage(db, tenantCtx?.tenant.id)
+          return { success: true as const, data: usage }
+        },
+        { auth: true }
+      )
       .get(
         '/:id',
-    async (ctx) => {
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const asset = await assetsService.getById(db, ctx.params.id, tenantCtx?.tenant.id)
-      if (!asset) {
-        ctx.set.status = 404
-        return { success: false as const, error: { code: 'NOT_FOUND', message: 'Asset not found' } }
-      }
-      return { success: true as const, data: asset }
-    },
-    { auth: true }
-  )
+        async (ctx) => {
+          const workerEnv = env as unknown as Env
+          const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+          const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+          const asset = await assetsService.getById(db, ctx.params.id, tenantCtx?.tenant.id)
+          if (!asset) {
+            ctx.set.status = 404
+            return {
+              success: false as const,
+              error: { code: 'NOT_FOUND', message: 'Asset not found' },
+            }
+          }
+          return { success: true as const, data: asset }
+        },
+        { auth: true }
+      )
       .put(
         '/:id',
     async (ctx) => {
@@ -227,7 +308,8 @@ export const assetsController = new Elysia()
         ctx.params.id,
         ctx.body.filename,
         tenantCtx?.tenant.id,
-        workerEnv
+        workerEnv,
+        getDeferredWorkScheduler(ctx)
       )
 
       if (!updated) {
@@ -259,7 +341,8 @@ export const assetsController = new Elysia()
             r2,
             ctx.params.id,
             tenantCtx?.tenant.id,
-            workerEnv
+            workerEnv,
+            getDeferredWorkScheduler(ctx)
           )
 
           if (result.deletedIds.length === 0) {
@@ -285,7 +368,8 @@ export const assetsController = new Elysia()
         r2,
         ctx.body.ids,
         tenantCtx?.tenant.id,
-        workerEnv
+        workerEnv,
+        getDeferredWorkScheduler(ctx)
       )
       return { success: true as const, data: result }
     },

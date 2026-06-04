@@ -204,6 +204,8 @@ describe('publicService', () => {
       }
       // Should not generate a new snapshot
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
+      expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
+      expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
     })
 
     it('generates and stores snapshot on KV miss', async () => {
@@ -299,12 +301,8 @@ describe('publicService', () => {
       }
     })
 
-    it('passes tenantId through to KV and repository calls', async () => {
+    it('keeps tenant-scoped KV keying on cache hit without repository calls', async () => {
       mockKvService.getSnapshot.mockResolvedValue({ entries: [] })
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
 
       await publicService.getCollectionList({
         db,
@@ -322,11 +320,12 @@ describe('publicService', () => {
         'en',
         'tenant-1'
       )
-      expect(mockPublicRepository.findCollectionBySlug).toHaveBeenCalledWith(
-        db,
-        'posts',
+      expect(mockKvService.getVersionedKey).toHaveBeenCalledWith(
+        expect.stringContaining('snapshot:posts:en:list'),
+        1,
         'tenant-1'
       )
+      expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
     })
 
     it('keys list snapshots by filters and sort params', async () => {
@@ -369,11 +368,13 @@ describe('publicService', () => {
     })
 
     it('resolves cache TTLs from dynamic TTL computation', async () => {
-      mockKvService.getSnapshot.mockResolvedValue({ entries: [] })
+      mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue({
         id: 'c1',
         slug: 'posts',
       })
+      mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
+      mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
       // Dynamic TTL returns 30 for both calls (lower than defaults)
       mockComputeDynamicTTL.mockResolvedValue(30)
 
@@ -391,6 +392,7 @@ describe('publicService', () => {
         expect(result.data.cache.browserTTL).toBeLessThanOrEqual(60)
         expect(result.data.cache.cdnTTL).toBeLessThanOrEqual(300)
       }
+      expect(mockComputeDynamicTTL).toHaveBeenCalled()
     })
   })
 
@@ -421,6 +423,8 @@ describe('publicService', () => {
         expect(result.data.payload).toEqual(cachedData)
         expect(result.data.cache.cacheTag).toBe('collection:posts,locale:en,entry:e1')
       }
+      expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
+      expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
     })
 
     it('generates and caches snapshot on KV miss', async () => {
@@ -621,6 +625,8 @@ describe('publicService', () => {
         expect(result.data.payload).toEqual(cachedData)
         expect(result.data.cache.cacheTag).toBe('collection:settings,locale:en')
       }
+      expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
+      expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
     })
 
     it('returns 404 when collection not found', async () => {

@@ -33,6 +33,9 @@ export const tenant = type({
   localeCatalog: 'string[]',
   'targetUrl?': 'string',
   'corsOrigin?': 'string',
+  mediaUploadMaxBytes: 'number',
+  mediaUploadMaxDimension: 'number',
+  mediaAllowedMimeTypes: 'string[]',
   createdAt: timestamp,
   updatedAt: timestamp,
 })
@@ -48,6 +51,9 @@ export const createTenantInput = type({
   'localeCatalog?': 'string[]',
   'targetUrl?': 'string',
   'corsOrigin?': 'string',
+  'mediaUploadMaxBytes?': 'number',
+  'mediaUploadMaxDimension?': 'number',
+  'mediaAllowedMimeTypes?': 'string[]',
 })
 
 export type CreateTenantInput = typeof createTenantInput.infer
@@ -62,6 +68,9 @@ export const updateTenantInput = type({
   'localeCatalog?': 'string[]',
   'targetUrl?': 'string',
   'corsOrigin?': 'string',
+  'mediaUploadMaxBytes?': 'number',
+  'mediaUploadMaxDimension?': 'number',
+  'mediaAllowedMimeTypes?': 'string[]',
 })
 
 export type UpdateTenantInput = typeof updateTenantInput.infer

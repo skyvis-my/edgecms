@@ -56,6 +56,7 @@ import { Route as AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport } 
 import { Route as AuthenticatedTenantsTenantSlugSettingsAccountRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/account'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create-singleton'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create'
+import { Route as AuthenticatedTenantsTenantSlugAiImportReviewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/ai/import-review'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/index'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/index'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create'
@@ -328,6 +329,12 @@ const AuthenticatedTenantsTenantSlugCollectionsCreateRoute =
     path: '/collections/create',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
+const AuthenticatedTenantsTenantSlugAiImportReviewRoute =
+  AuthenticatedTenantsTenantSlugAiImportReviewRouteImport.update({
+    id: '/ai/import-review',
+    path: '/ai/import-review',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
 const AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute =
   AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport.update({
     id: '/collections/$collectionId/',
@@ -390,6 +397,7 @@ export interface FileRoutesByFullPath {
   '/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
   '/admin/users/': typeof AuthenticatedAdminUsersIndexRoute
+  '/tenants/$tenantSlug/ai/import-review': typeof AuthenticatedTenantsTenantSlugAiImportReviewRoute
   '/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
   '/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
   '/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
@@ -440,6 +448,7 @@ export interface FileRoutesByTo {
   '/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/admin/tenants': typeof AuthenticatedAdminTenantsIndexRoute
   '/admin/users': typeof AuthenticatedAdminUsersIndexRoute
+  '/tenants/$tenantSlug/ai/import-review': typeof AuthenticatedTenantsTenantSlugAiImportReviewRoute
   '/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
   '/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
   '/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
@@ -494,6 +503,7 @@ export interface FileRoutesById {
   '/_authenticated/tenants/$tenantSlug/$': typeof AuthenticatedTenantsTenantSlugSplatRoute
   '/_authenticated/admin/tenants/': typeof AuthenticatedAdminTenantsIndexRoute
   '/_authenticated/admin/users/': typeof AuthenticatedAdminUsersIndexRoute
+  '/_authenticated/tenants/$tenantSlug/ai/import-review': typeof AuthenticatedTenantsTenantSlugAiImportReviewRoute
   '/_authenticated/tenants/$tenantSlug/collections/create': typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
   '/_authenticated/tenants/$tenantSlug/collections/create-singleton': typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
   '/_authenticated/tenants/$tenantSlug/settings/account': typeof AuthenticatedTenantsTenantSlugSettingsAccountRoute
@@ -548,6 +558,7 @@ export interface FileRouteTypes {
     | '/tenants/$tenantSlug/$'
     | '/admin/tenants/'
     | '/admin/users/'
+    | '/tenants/$tenantSlug/ai/import-review'
     | '/tenants/$tenantSlug/collections/create'
     | '/tenants/$tenantSlug/collections/create-singleton'
     | '/tenants/$tenantSlug/settings/account'
@@ -598,6 +609,7 @@ export interface FileRouteTypes {
     | '/tenants/$tenantSlug/$'
     | '/admin/tenants'
     | '/admin/users'
+    | '/tenants/$tenantSlug/ai/import-review'
     | '/tenants/$tenantSlug/collections/create'
     | '/tenants/$tenantSlug/collections/create-singleton'
     | '/tenants/$tenantSlug/settings/account'
@@ -651,6 +663,7 @@ export interface FileRouteTypes {
     | '/_authenticated/tenants/$tenantSlug/$'
     | '/_authenticated/admin/tenants/'
     | '/_authenticated/admin/users/'
+    | '/_authenticated/tenants/$tenantSlug/ai/import-review'
     | '/_authenticated/tenants/$tenantSlug/collections/create'
     | '/_authenticated/tenants/$tenantSlug/collections/create-singleton'
     | '/_authenticated/tenants/$tenantSlug/settings/account'
@@ -1017,6 +1030,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
+    '/_authenticated/tenants/$tenantSlug/ai/import-review': {
+      id: '/_authenticated/tenants/$tenantSlug/ai/import-review'
+      path: '/ai/import-review'
+      fullPath: '/tenants/$tenantSlug/ai/import-review'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugAiImportReviewRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
     '/_authenticated/tenants/$tenantSlug/collections/$collectionId/': {
       id: '/_authenticated/tenants/$tenantSlug/collections/$collectionId/'
       path: '/collections/$collectionId'
@@ -1122,6 +1142,7 @@ const AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren =
 interface AuthenticatedTenantsTenantSlugRouteChildren {
   AuthenticatedTenantsTenantSlugSettingsRouteRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren
   AuthenticatedTenantsTenantSlugSplatRoute: typeof AuthenticatedTenantsTenantSlugSplatRoute
+  AuthenticatedTenantsTenantSlugAiImportReviewRoute: typeof AuthenticatedTenantsTenantSlugAiImportReviewRoute
   AuthenticatedTenantsTenantSlugCollectionsCreateRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRoute
   AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute
   AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute: typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute
@@ -1145,6 +1166,8 @@ const AuthenticatedTenantsTenantSlugRouteChildren: AuthenticatedTenantsTenantSlu
       AuthenticatedTenantsTenantSlugSettingsRouteRouteWithChildren,
     AuthenticatedTenantsTenantSlugSplatRoute:
       AuthenticatedTenantsTenantSlugSplatRoute,
+    AuthenticatedTenantsTenantSlugAiImportReviewRoute:
+      AuthenticatedTenantsTenantSlugAiImportReviewRoute,
     AuthenticatedTenantsTenantSlugCollectionsCreateRoute:
       AuthenticatedTenantsTenantSlugCollectionsCreateRoute,
     AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute:

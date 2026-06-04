@@ -36,6 +36,25 @@ async function resolveCacheHeaderTtls(db: Database, collectionId: string | undef
   return { browserTTL, cdnTTL }
 }
 
+function buildCachedPublicResult(
+  payload: unknown,
+  cacheTag: string,
+  tracker: CacheMetadataTracker
+): PublicResult<{ payload: unknown; cache: PublicCacheMeta }> {
+  return {
+    success: true,
+    data: {
+      payload,
+      cache: {
+        cacheTag,
+        browserTTL: 60,
+        cdnTTL: 300,
+        debugHeaders: tracker.toHeaders(),
+      },
+    },
+  }
+}
+
 function resolveVariantParam(variantParam: string): string {
   return variantParam.includes('.') ? (variantParam.split('.')[0] ?? variantParam) : variantParam
 }
@@ -124,8 +143,12 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+    const cacheTag = `collection:${collectionSlug},locale:${locale}`
+    if (snapshot) {
+      return buildCachedPublicResult(snapshot, cacheTag, tracker)
+    }
 
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
     if (!snapshot) {
       const extraConditions = buildDrizzleConditions(filters)
       const orderByClause = buildSortClause(sort ?? [])
@@ -163,7 +186,7 @@ export const publicService = {
       data: {
         payload: snapshot,
         cache: {
-          cacheTag: `collection:${collectionSlug},locale:${locale}`,
+          cacheTag,
           browserTTL,
           cdnTTL,
           debugHeaders: tracker.toHeaders(),
@@ -191,8 +214,12 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+    const cacheTag = `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`
+    if (snapshot) {
+      return buildCachedPublicResult(snapshot, cacheTag, tracker)
+    }
 
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
     if (!snapshot) {
       const generatedSnapshot = await snapshotService.generateEntrySnapshot(
         db,
@@ -237,7 +264,7 @@ export const publicService = {
       data: {
         payload: snapshot,
         cache: {
-          cacheTag: `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`,
+          cacheTag,
           browserTTL,
           cdnTTL,
           debugHeaders: tracker.toHeaders(),
@@ -260,8 +287,12 @@ export const publicService = {
     const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
 
     let snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+    const cacheTag = `collection:${collectionSlug},locale:${locale}`
+    if (snapshot) {
+      return buildCachedPublicResult(snapshot, cacheTag, tracker)
+    }
 
+    const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
     if (!snapshot) {
       if (!collection) {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
@@ -306,7 +337,7 @@ export const publicService = {
       data: {
         payload: snapshot,
         cache: {
-          cacheTag: `collection:${collectionSlug},locale:${locale}`,
+          cacheTag,
           browserTTL,
           cdnTTL,
           debugHeaders: tracker.toHeaders(),

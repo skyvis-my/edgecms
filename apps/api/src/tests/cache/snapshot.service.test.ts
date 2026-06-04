@@ -269,6 +269,38 @@ describe('snapshotService', () => {
       expect(result).not.toBeNull()
       expect(result?.entry.id).toBe('e2')
     })
+
+    it('passes tenantId through entry id and slug lookups', async () => {
+      const collection = makeCollection({ id: 'c1', slug: 'articles', tenantId: 'tenant-smoke' })
+      mockCollRepo.findBySlug.mockResolvedValue(collection)
+      mockEntriesRepo.findById.mockResolvedValue(undefined)
+      const entryBySlug = makeEntry({
+        id: 'e-tenant',
+        collectionId: 'c1',
+        slug: 'hello',
+        status: 'published',
+        data: {},
+      })
+      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(entryBySlug)
+      mockResolver.populate.mockResolvedValue({ ...entryBySlug, data: {} })
+
+      const result = await snapshotService.generateEntrySnapshot(
+        db,
+        'articles',
+        'hello',
+        'en',
+        'tenant-smoke'
+      )
+
+      expect(result).not.toBeNull()
+      expect(mockEntriesRepo.findById).toHaveBeenCalledWith(db, 'hello', 'tenant-smoke')
+      expect(mockEntriesRepo.findByCollectionAndSlug).toHaveBeenCalledWith(
+        db,
+        'c1',
+        'hello',
+        'tenant-smoke'
+      )
+    })
   })
 
   describe('generateCacheTags', () => {

@@ -26,12 +26,27 @@ export const assetsKeys = {
   detail: (id: string) => ['assets', id] as const,
   search: (query: string, folder: string, mimeTypePrefix: string) =>
     ['assets', 'search', query, folder, mimeTypePrefix] as const,
+  config: ['assets', 'config'] as const,
 }
 
 export function useAssets() {
   return useQuery({
     queryKey: assetsKeys.all,
     queryFn: async () => edenGet<Asset[]>('/admin/assets'),
+  })
+}
+
+export type AssetUploadConfig = {
+  maxUploadBytes: number
+  maxUploadDimension: number
+  allowedMimeTypes: string[]
+}
+
+export function useAssetUploadConfig() {
+  return useQuery({
+    queryKey: assetsKeys.config,
+    queryFn: async () => edenGet<AssetUploadConfig>('/admin/assets/config'),
+    staleTime: 10 * 60 * 1000,
   })
 }
 
@@ -56,6 +71,9 @@ export type UploadAssetInput = {
   filename: string
   mimeType: string
   contentBase64: string
+  width?: number
+  height?: number
+  blurhash?: string
   variants?: Array<{
     variant: string
     format: string

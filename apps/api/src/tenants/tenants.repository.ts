@@ -1,4 +1,5 @@
 import { and, count, eq, sql } from 'drizzle-orm'
+import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/assets/file-policy'
 import type { Database } from '@/database/db'
 import { user } from '@/database/schema/auth.schema'
 import { tenantResources, tenants, tenantUsers } from '@/database/schema'
@@ -33,6 +34,9 @@ export type TenantUserDetail = {
 }
 
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en'] as const
+const DEFAULT_MEDIA_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+const DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION = 2048
+const DEFAULT_MEDIA_ALLOWED_MIME_TYPES = [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
 
 function isMissingOptionalTenantColumnsError(error: unknown): boolean {
   if (!(error instanceof Error)) return false
@@ -41,18 +45,32 @@ function isMissingOptionalTenantColumnsError(error: unknown): boolean {
     message.includes('no such column') &&
     (message.includes('localecatalog') ||
       message.includes('targeturl') ||
-      message.includes('corsorigin'))
+      message.includes('corsorigin') ||
+      message.includes('mediauploadmaxbytes') ||
+      message.includes('mediauploadmaxdimension') ||
+      message.includes('mediaallowedmimetypes'))
   )
 }
 
 function withDefaultTenantColumns<
-  T extends Omit<TenantRow, 'localeCatalog' | 'targetUrl' | 'corsOrigin'>,
+  T extends Omit<
+    TenantRow,
+    | 'localeCatalog'
+    | 'targetUrl'
+    | 'corsOrigin'
+    | 'mediaUploadMaxBytes'
+    | 'mediaUploadMaxDimension'
+    | 'mediaAllowedMimeTypes'
+  >,
 >(row: T): TenantRow {
   return {
     ...row,
     localeCatalog: [...DEFAULT_TENANT_LOCALE_CATALOG],
     targetUrl: null,
     corsOrigin: null,
+    mediaUploadMaxBytes: DEFAULT_MEDIA_UPLOAD_MAX_BYTES,
+    mediaUploadMaxDimension: DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION,
+    mediaAllowedMimeTypes: DEFAULT_MEDIA_ALLOWED_MIME_TYPES,
   }
 }
 
@@ -103,6 +121,9 @@ export const tenantsRepository = {
         localeCatalog: tenants.localeCatalog,
         targetUrl: tenants.targetUrl,
         corsOrigin: tenants.corsOrigin,
+        mediaUploadMaxBytes: tenants.mediaUploadMaxBytes,
+        mediaUploadMaxDimension: tenants.mediaUploadMaxDimension,
+        mediaAllowedMimeTypes: tenants.mediaAllowedMimeTypes,
         createdAt: tenants.createdAt,
         updatedAt: tenants.updatedAt,
         userCount: sql<number>`coalesce(${userCountSubquery.userCount}, 0)`,

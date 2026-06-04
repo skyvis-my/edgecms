@@ -1,7 +1,7 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
 import { tenantsService } from './tenants.service'
@@ -26,15 +26,25 @@ async function resolveTenantId(db: ReturnType<typeof createDb>, slug: string): P
 /**
  * Super-admin authorization guard macro.
  *
- * Checks if the authenticated user's email is in the SUPER_ADMIN_EMAILS
- * environment variable (comma-separated list). If the variable is not set,
- * access is denied unless explicitly enabled by SUPER_ADMIN_DEV_MODE=true.
+ * Checks either the authenticated user's superadmin role or email configured
+ * in SUPER_ADMIN_EMAILS. If neither is present, access is denied unless
+ * explicitly enabled by SUPER_ADMIN_DEV_MODE=true.
  */
 const superAdminGuard = () => ({
-  beforeHandle({ user, set }: { user: { email: string }; set: { status?: number | string } }) {
+  beforeHandle({
+    user,
+    set,
+  }: {
+    user: { email: string; role?: unknown }
+    set: { status?: number | string }
+  }) {
     const workerEnv = env as unknown as Env
     const superAdminEmails = parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
     const allowDevMode = workerEnv.SUPER_ADMIN_DEV_MODE === 'true'
+
+    if (hasSuperAdminRole(user.role)) {
+      return
+    }
 
     // Fail closed unless dev mode is explicitly enabled.
     if (superAdminEmails.length === 0) {
@@ -120,6 +130,9 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
         localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
         targetUrl: t.Optional(t.String({ minLength: 1 })),
         corsOrigin: t.Optional(t.String({ minLength: 1 })),
+        mediaUploadMaxBytes: t.Optional(t.Number({ minimum: 1 })),
+        mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
+        mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
       }),
     }
   )
@@ -159,6 +172,9 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
         localeCatalog: t.Optional(t.Array(t.String({ minLength: 1 }))),
         targetUrl: t.Optional(t.String({ minLength: 1 })),
         corsOrigin: t.Optional(t.String({ minLength: 1 })),
+        mediaUploadMaxBytes: t.Optional(t.Number({ minimum: 1 })),
+        mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
+        mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
       }),
     }
   )

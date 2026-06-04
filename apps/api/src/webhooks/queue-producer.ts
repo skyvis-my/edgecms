@@ -38,6 +38,7 @@ export interface WebhookQueueMessage {
 
 const SUBSCRIPTION_CACHE_TTL_MS = 30_000
 const QUEUE_MAX_RETRIES = 5
+const QUEUE_SEND_BATCH_SIZE = 100
 let invalidateSubscriptionCacheRef: (() => void) | undefined
 
 /**
@@ -177,9 +178,7 @@ export function initWebhookProducer(
           canDeliver(webhook.tenantId, eventScope)
         )
 
-        // Enqueue a delivery message for each matching webhook
-        for (const webhook of deliverableWebhooks) {
-          const message: WebhookQueueMessage = {
+        const messages: WebhookQueueMessage[] = deliverableWebhooks.map((webhook) => ({
             webhookId: webhook.id,
             eventPayload: event,
             webhookUrl: webhook.url,
@@ -188,9 +187,11 @@ export function initWebhookProducer(
             maxRetries: normalizeQueueMaxRetries(webhook.retryMaxRetries),
             timeout: webhook.retryTimeout,
             tenantId: eventScope,
-          }
+          }))
 
-          await queue.send(message)
+        for (let i = 0; i < messages.length; i += QUEUE_SEND_BATCH_SIZE) {
+          const chunk = messages.slice(i, i + QUEUE_SEND_BATCH_SIZE)
+          await queue.sendBatch(chunk.map((body) => ({ body })))
         }
       } catch (error) {
         // Log error but don't throw — we don't want webhook delivery failures

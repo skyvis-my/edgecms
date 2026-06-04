@@ -43,6 +43,9 @@ describe('resolveTenantBindings', () => {
         slug: 'acme-corp',
         name: 'Acme Corp',
         status: 'active',
+        mediaUploadMaxBytes: 5 * 1024 * 1024,
+        mediaUploadMaxDimension: 2048,
+        mediaAllowedMimeTypes: ['image/*'],
       },
       resources: {
         mode: 'shared',
@@ -64,6 +67,9 @@ describe('resolveTenantBindings', () => {
         slug: 'beta-co',
         name: 'Beta Co',
         status: 'active',
+        mediaUploadMaxBytes: 5 * 1024 * 1024,
+        mediaUploadMaxDimension: 2048,
+        mediaAllowedMimeTypes: ['image/*'],
       },
       resources: { mode: 'shared' },
     }
@@ -323,6 +329,9 @@ describe('Membership verification integration', () => {
         slug: 'my-tenant',
         name: 'My Tenant',
         status: 'active',
+        mediaUploadMaxBytes: 5 * 1024 * 1024,
+        mediaUploadMaxDimension: 2048,
+        mediaAllowedMimeTypes: ['image/*'],
       },
       resources: { mode: 'shared' },
     }

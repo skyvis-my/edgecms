@@ -112,6 +112,7 @@ wrangler secret put <SECRET_NAME> --env <env>
 | `QWEN_API_KEY` | Qwen (DashScope) API key for AI features | Yes (if AI enabled) |
 | `GEMINI_API_KEY` | Google Gemini API key (fallback AI provider) | Yes (if AI enabled) |
 | `AI_GATEWAY_URL` | Cloudflare AI Gateway endpoint URL | Yes (if AI enabled) |
+| `ENABLE_AI_IMPORT_REVIEW` | Enables post-launch AI import review beta endpoints | No for `0.1.0`; yes only for beta |
 
 ### Example: Setting All Secrets for Production
 
@@ -128,6 +129,8 @@ wrangler secret put BASE_URL --env $ENV
 wrangler secret put QWEN_API_KEY --env $ENV
 wrangler secret put GEMINI_API_KEY --env $ENV
 wrangler secret put AI_GATEWAY_URL --env $ENV
+# Post-launch beta only:
+# wrangler secret put ENABLE_AI_IMPORT_REVIEW --env $ENV
 ```
 
 Each command will prompt you interactively for the secret value.
@@ -138,6 +141,44 @@ Each command will prompt you interactively for the secret value.
 wrangler secret list --env <env>
 ```
 
+## GitHub Actions Deployment
+
+Deployment workflows live in `.github/workflows/`:
+
+| Workflow | Trigger | Target | Gates |
+|---|---|---|---|
+| `deploy-staging.yml` | Push to `main` or manual dispatch | `https://edgecms-api-staging.alphareds.workers.dev` | CI, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
+| `deploy-production.yml` | Manual dispatch or `v*` tag | `https://edgecms-api-production.alphareds.workers.dev` | CI, production environment approval, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
+
+Configure these GitHub environment or repository secrets before using the workflows:
+
+| Secret | Purpose |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | Authenticates Wrangler in GitHub Actions |
+| `CLOUDFLARE_ACCOUNT_ID` | Selects the Cloudflare account for Wrangler |
+
+Runtime Worker secrets such as `BETTER_AUTH_SECRET`, `JWT_HS256_SECRET`, `SUPER_ADMIN_EMAILS`, `CORS_ALLOWED_ORIGINS`, and `BASE_URL` still belong in Cloudflare via `wrangler secret put --env <env>`. GitHub Actions does not write those runtime secrets during deploy.
+
+## E2E Smoke Checks
+
+Use the root smoke runner instead of remembering individual Playwright commands:
+
+| Scope | Command |
+|---|---|
+| Local mocked admin smoke | `bun run smoke:e2e:local` |
+| Local admin + Wrangler API smoke | `bun run smoke:e2e:local-live` |
+| Seed local smoke tenant/user/collection | `bun run db:seed:smoke` |
+| Local persisted smoke | `E2E_ADMIN_EMAIL=smoke.admin@example.com E2E_ADMIN_PASSWORD=<seed-password> E2E_TENANT_SLUG=smoke E2E_COLLECTION_SLUG=smoke-posts bun run smoke:e2e:local-live -- --live-persisted` |
+| Custom deployed URL | `BASE_URL=https://<worker-url> bun run smoke:e2e:remote` |
+| Staging deployment | `bun run smoke:e2e:staging` |
+| Production deployment | `bun run smoke:e2e:production` |
+| Optional live persisted staging check | `E2E_ADMIN_EMAIL=<email> E2E_ADMIN_PASSWORD=<password> E2E_TENANT_SLUG=<slug> E2E_COLLECTION_SLUG=<collection> bun run smoke:e2e:staging -- --live-persisted` |
+| Broader local UI smoke | `bun run smoke:e2e:full` |
+
+The runner performs merge-marker, admin typecheck, admin build, Playwright Chromium, and mode-specific health checks before the smoke specs. It exits non-zero on failed specs, browser page errors, console errors, visible 500/503 error pages, or a failed `/api/health` check, then prints a compact JSON summary.
+
+Default remote smoke validates health and deployed admin UI regressions. The optional live persisted smoke is the P1 gate for first publish, public API read, and media upload against real backend state.
+
 ## Database Migrations
 
 Migrations must be applied **before** (or immediately after) deploying a new version that depends on schema changes.
@@ -146,8 +187,8 @@ Migrations must be applied **before** (or immediately after) deploying a new ver
 cd apps/api
 
 # Apply migrations to the remote D1 database for the target environment
-bun run db:migrate:remote -- --env staging
-bun run db:migrate:remote -- --env production
+bunx wrangler d1 migrations apply DB --remote --env staging
+bunx wrangler d1 migrations apply DB --remote --env production
 ```
 
 To verify migration status:
@@ -213,12 +254,12 @@ bun run deploy
 
 ### Full Deployment Checklist
 
-1. Ensure all tests pass: `bun run typecheck && bun run lint`
-2. Build the admin SPA: `bun run build:admin`
-3. Apply database migrations: `cd apps/api && bun run db:migrate:remote -- --env <env>`
+1. Ensure local gates pass: `bun run check:all`
+2. Build deploy artifacts: `bun run build`
+3. Apply database migrations: `cd apps/api && bunx wrangler d1 migrations apply DB --remote --env <env>`
 4. Deploy the Worker: `cd apps/api && bun run deploy:<env>`
-5. Verify the health endpoint: `curl https://<worker-url>/api/health`
-6. Run a smoke test against key API routes
+5. Verify the health endpoint: `node -e "fetch('https://<worker-url>/api/health').then(r=>r.json()).then(console.log)"`
+6. Run the deploy smoke: `BASE_URL=https://<worker-url> bun run smoke:e2e:remote`
 
 ## Rollback Procedures
 

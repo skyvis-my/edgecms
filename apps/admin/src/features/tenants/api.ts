@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { z } from 'zod'
+import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/features/assets/file-policy'
 import {
   appendListItem,
   filterListItems,
@@ -51,6 +52,9 @@ export type Tenant = {
   localeCatalog: string[]
   targetUrl?: string | null
   corsOrigin?: string | null
+  mediaUploadMaxBytes: number
+  mediaUploadMaxDimension: number
+  mediaAllowedMimeTypes: string[]
   createdAt: string
   updatedAt: string
   userCount?: number
@@ -66,6 +70,9 @@ export type CreateTenantInput = {
   localeCatalog?: string[]
   targetUrl?: string
   corsOrigin?: string
+  mediaUploadMaxBytes?: number
+  mediaUploadMaxDimension?: number
+  mediaAllowedMimeTypes?: string[]
 }
 
 export type UpdateTenantInput = Partial<CreateTenantInput> & {
@@ -95,6 +102,9 @@ function buildOptimisticTenant(input: CreateTenantInput): Tenant {
     localeCatalog: input.localeCatalog ?? ['en'],
     targetUrl: input.targetUrl ?? null,
     corsOrigin: input.corsOrigin ?? null,
+    mediaUploadMaxBytes: input.mediaUploadMaxBytes ?? 5 * 1024 * 1024,
+    mediaUploadMaxDimension: input.mediaUploadMaxDimension ?? 2048,
+    mediaAllowedMimeTypes: input.mediaAllowedMimeTypes ?? [...DEFAULT_ASSET_ALLOWED_MIME_TYPES],
     createdAt: now,
     updatedAt: now,
     userCount: 0,

@@ -299,3 +299,15 @@ Dead-lettered messages can be inspected in the Cloudflare dashboard. To replay t
 | Max delivery latency (5 retries) | ~5 minutes |
 
 Monitor these metrics through Cloudflare Queue analytics and set up alerts for sustained increases in retry rates or dead-letter volume.
+
+### Launch Success Metrics
+
+For the `0.1.0` launch, treat the release as healthy only when these pilot metrics pass:
+
+| Metric | Target |
+|---|---|
+| First publish | A seeded user can publish one entry successfully |
+| Public API read | The published entry is readable through tenant public API |
+| Media workflow | A seeded user can upload media and retrieve it from the media list |
+
+Use `bun run smoke:e2e:staging -- --live-persisted` with seeded staging credentials to verify these metrics before production.

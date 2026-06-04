@@ -215,8 +215,12 @@ export const rbacService = {
   },
 
   /** Delete a custom role (cannot delete built-in roles). */
-  async deleteCustomRole(db: Database, roleId: string): Promise<ServiceResult<{ id: string }>> {
-    const role = await rbacRepository.findRoleById(db, roleId)
+  async deleteCustomRole(
+    db: Database,
+    tenantId: string,
+    roleId: string
+  ): Promise<ServiceResult<{ id: string }>> {
+    const role = await rbacRepository.findRoleByTenantAndId(db, tenantId, roleId)
     if (!role) {
       return {
         success: false,
@@ -236,7 +240,7 @@ export const rbacService = {
       }
     }
 
-    const deleted = await rbacRepository.deleteRole(db, roleId)
+    const deleted = await rbacRepository.deleteRole(db, tenantId, roleId)
     if (!deleted) {
       return {
         success: false,
@@ -250,10 +254,11 @@ export const rbacService = {
   /** Update a role's metadata. */
   async updateRole(
     db: Database,
+    tenantId: string,
     roleId: string,
     updates: { name?: string; description?: string }
   ): Promise<ServiceResult<RoleRow>> {
-    const existing = await rbacRepository.findRoleById(db, roleId)
+    const existing = await rbacRepository.findRoleByTenantAndId(db, tenantId, roleId)
     if (!existing) {
       return {
         success: false,
@@ -273,7 +278,7 @@ export const rbacService = {
       }
     }
 
-    const updated = await rbacRepository.updateRole(db, roleId, {
+    const updated = await rbacRepository.updateRole(db, tenantId, roleId, {
       ...(updates.name && { name: updates.name }),
       ...(updates.description !== undefined && { description: updates.description }),
       updatedAt: new Date().toISOString(),

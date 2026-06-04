@@ -4,11 +4,17 @@ on:
   workflow_dispatch:
   push:
     tags:
-      - 'v*'
+      - "v*"
+
+permissions:
+  contents: read
 
 concurrency:
   group: deploy-production
   cancel-in-progress: false
+
+env:
+  DEPLOY_URL: https://edgecms-api-production.alphareds.workers.dev
 
 jobs:
   ci:
@@ -21,6 +27,7 @@ jobs:
     needs: ci
     environment:
       name: production
+      url: https://edgecms-api-production.alphareds.workers.dev
     steps:
       - uses: actions/checkout@v4
 
@@ -34,8 +41,38 @@ jobs:
       - name: Check release readiness
         run: bun run check:release
 
-      - name: Deploy to production
-        run: cd apps/api && bun run deploy:production
+      - name: Build deploy artifacts
+        run: bun run build
+
+      - name: Apply D1 migrations
+        working-directory: apps/api
+        run: bunx wrangler d1 migrations apply DB --remote --env production
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Deploy Worker and admin assets
+        working-directory: apps/api
+        run: bun run deploy:production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Smoke health endpoint
+        run: |
+          node <<'NODE'
+          const url = `${process.env.DEPLOY_URL}/api/health`
+          const res = await fetch(url)
+          if (!res.ok) throw new Error(`Health check failed: ${res.status}`)
+          const body = await res.json()
+          if (!['ok', 'degraded'].includes(body.status)) {
+            throw new Error(`Unexpected health status: ${body.status}`)
+          }
+          console.log(`Health check passed: ${body.status}`)
+          NODE
+
+      - name: Install Playwright browsers
+        run: bunx playwright install --with-deps chromium
+
+      - name: Smoke deployed admin
+        run: bun run smoke:e2e:production

@@ -16,6 +16,9 @@ export interface TenantContext {
     slug: string
     name: string
     status: string
+    mediaUploadMaxBytes: number
+    mediaUploadMaxDimension: number
+    mediaAllowedMimeTypes: string[]
   }
   /** Shared infrastructure metadata. */
   resources: {

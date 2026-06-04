@@ -182,6 +182,7 @@ export async function generateCommands(
   const contextPack = await aiRepository.buildContextPack(db, {
     collectionSlug: context?.collectionSlug,
     entryId: context?.entryId,
+    tenantId: metadata?.tenantId,
     locale: 'en',
   })
 

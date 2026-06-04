@@ -2,6 +2,26 @@ import { describe, expect, it } from 'bun:test'
 import { authorizeApiRequest, defineAbilityForPrincipal, createAuthorizationAbility } from '../../auth/authorization'
 
 describe('authorization abilities', () => {
+  it('allows superadmin principals to manage all admin surfaces', () => {
+    const byRole = createAuthorizationAbility({
+      actorId: 'super-1',
+      actorRole: 'viewer',
+      isSuperAdmin: true,
+    })
+    const byEmail = createAuthorizationAbility({
+      actorId: 'super-2',
+      actorRole: 'viewer',
+      isSuperAdminByEmail: true,
+    })
+
+    expect(byRole.can('read', 'GlobalAdminUsers')).toBe(true)
+    expect(byRole.can('mutate', 'GlobalAdminApi')).toBe(true)
+    expect(byRole.can('mutate', 'TenantAdminApi')).toBe(true)
+    expect(byEmail.can('read', 'GlobalAdminUsers')).toBe(true)
+    expect(byEmail.can('mutate', 'GlobalAdminApi')).toBe(true)
+    expect(byEmail.can('mutate', 'TenantAdminApi')).toBe(true)
+  })
+
   it('allows tenant admin mutations for tenant editor role', () => {
     const ability = defineAbilityForPrincipal({
       actorRole: 'viewer',

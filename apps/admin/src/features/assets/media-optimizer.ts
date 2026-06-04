@@ -1,4 +1,5 @@
 import type { UploadAssetInput } from './api'
+import { resolveFileMimeType } from './file-policy'
 import { buildAssetFilename } from './media-utils'
 
 const VARIANTS = [
@@ -7,7 +8,10 @@ const VARIANTS = [
   { variant: 'medium', maxDimension: 1024 },
   { variant: 'large', maxDimension: 2048 },
 ] as const
+
 const AVIF_QUALITY = 0.5
+const DEFAULT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+const MIN_CAPPED_WEBP_QUALITY = 0.35
 
 async function readImage(file: File): Promise<HTMLImageElement> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -36,6 +40,39 @@ function canvasToBase64(
     return null
   }
   return dataUrl.split(',')[1] ?? null
+}
+
+function estimateBase64Bytes(base64: string): number {
+  const padding = base64.endsWith('==') ? 2 : base64.endsWith('=') ? 1 : 0
+  return Math.floor((base64.length * 3) / 4) - padding
+}
+
+function replaceExtension(filename: string, extension: string): string {
+  const normalizedExtension = extension.startsWith('.') ? extension : `.${extension}`
+  const lastSlash = filename.lastIndexOf('/')
+  const slashPrefix = lastSlash >= 0 ? filename.slice(0, lastSlash + 1) : ''
+  const basename = lastSlash >= 0 ? filename.slice(lastSlash + 1) : filename
+  const extensionIndex = basename.lastIndexOf('.')
+  const stem = extensionIndex > 0 ? basename.slice(0, extensionIndex) : basename
+  return `${slashPrefix}${stem || 'upload'}${normalizedExtension}`
+}
+
+function canvasToCappedWebpBase64(
+  canvas: HTMLCanvasElement,
+  quality: number,
+  maxUploadBytes: number
+): string {
+  let nextQuality = quality
+
+  while (nextQuality >= MIN_CAPPED_WEBP_QUALITY) {
+    const base64 = canvasToBase64(canvas, 'webp', nextQuality)
+    if (base64 && estimateBase64Bytes(base64) <= maxUploadBytes) {
+      return base64
+    }
+    nextQuality -= 0.1
+  }
+
+  throw new Error('Image remains above upload size cap after optimization')
 }
 
 function resizeToCanvas(
@@ -71,11 +108,37 @@ export async function optimizeImageForUpload(args: {
   folderPath: string
   quality: number
   maxDimension: number
+  maxUploadBytes?: number
 }): Promise<UploadAssetInput> {
-  const { file, folderPath, quality, maxDimension } = args
+  const {
+    file,
+    folderPath,
+    quality,
+    maxDimension,
+    maxUploadBytes = DEFAULT_UPLOAD_MAX_BYTES,
+  } = args
+  const mimeType = resolveFileMimeType(file) || 'application/octet-stream'
+  if (!mimeType.startsWith('image/')) {
+    return {
+      filename: buildAssetFilename(folderPath, file.name),
+      mimeType,
+      contentBase64: await fileToBase64(file),
+      variants: [],
+    }
+  }
+
   const image = await readImage(file)
-  const filename = buildAssetFilename(folderPath, file.name)
-  const originalBase64 = await fileToBase64(file)
+  const originalFilename = buildAssetFilename(folderPath, file.name)
+  const longestEdge = Math.max(image.width, image.height)
+  const cappedOriginal =
+    longestEdge > maxDimension || file.size > maxUploadBytes
+      ? resizeToCanvas(image, maxDimension, maxDimension)
+      : null
+  const originalBase64 = cappedOriginal
+    ? canvasToCappedWebpBase64(cappedOriginal.canvas, quality, maxUploadBytes)
+    : await fileToBase64(file)
+  const filename = cappedOriginal ? replaceExtension(originalFilename, 'webp') : originalFilename
+  const uploadMimeType = cappedOriginal ? 'image/webp' : mimeType
 
   const variants: NonNullable<UploadAssetInput['variants']> = []
 
@@ -108,8 +171,10 @@ export async function optimizeImageForUpload(args: {
 
   return {
     filename,
-    mimeType: file.type || 'application/octet-stream',
+    mimeType: uploadMimeType,
     contentBase64: originalBase64,
+    width: cappedOriginal?.width ?? image.width,
+    height: cappedOriginal?.height ?? image.height,
     variants,
   }
 }

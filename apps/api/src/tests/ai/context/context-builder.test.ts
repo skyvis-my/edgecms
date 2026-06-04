@@ -152,10 +152,13 @@ describe('context-builder', () => {
       db: {} as D1Database,
       collectionSlug: 'posts',
       entryId: 'e1',
+      tenantId: 'tenant-a',
       locale: 'en',
     })
 
     expect(context.collections.length).toBe(2)
     expect(context.currentEntry?.id).toBe('e1')
+    expect(mockedCollectionsRepository.findAll).toHaveBeenCalledWith({} as D1Database, 'tenant-a')
+    expect(mockedEntriesRepository.findById).toHaveBeenCalledWith({} as D1Database, 'e1', 'tenant-a')
   })
 })

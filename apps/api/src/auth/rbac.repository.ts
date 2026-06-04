@@ -37,6 +37,20 @@ export const rbacRepository = {
     return rows[0]
   },
 
+  /** Find a role by its primary key within a tenant. */
+  async findRoleByTenantAndId(
+    db: Database,
+    tenantId: string,
+    roleId: string
+  ): Promise<RoleRow | undefined> {
+    const rows = await db
+      .select()
+      .from(roles)
+      .where(and(eq(roles.tenantId, tenantId), eq(roles.id, roleId)))
+      .limit(1)
+    return rows[0]
+  },
+
   /** Find a role by tenant ID and name. */
   async findRoleByTenantAndName(
     db: Database,
@@ -76,19 +90,27 @@ export const rbacRepository = {
     return row
   },
 
-  /** Update an existing role by ID. Returns the updated row or undefined if not found. */
+  /** Update an existing role by tenant and ID. Returns the updated row or undefined if not found. */
   async updateRole(
     db: Database,
+    tenantId: string,
     roleId: string,
     updates: Partial<Omit<RoleRow, 'id' | 'tenantId'>>
   ): Promise<RoleRow | undefined> {
-    const rows = await db.update(roles).set(updates).where(eq(roles.id, roleId)).returning()
+    const rows = await db
+      .update(roles)
+      .set(updates)
+      .where(and(eq(roles.tenantId, tenantId), eq(roles.id, roleId)))
+      .returning()
     return rows[0]
   },
 
-  /** Delete a role by ID. Returns true if a row was deleted. */
-  async deleteRole(db: Database, roleId: string): Promise<boolean> {
-    const rows = await db.delete(roles).where(eq(roles.id, roleId)).returning({ id: roles.id })
+  /** Delete a role by tenant and ID. Returns true if a row was deleted. */
+  async deleteRole(db: Database, tenantId: string, roleId: string): Promise<boolean> {
+    const rows = await db
+      .delete(roles)
+      .where(and(eq(roles.tenantId, tenantId), eq(roles.id, roleId)))
+      .returning({ id: roles.id })
     return rows.length > 0
   },
 

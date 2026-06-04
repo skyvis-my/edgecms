@@ -88,18 +88,20 @@ describe('initWebhookProducer', () => {
     // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify queue.send was called once (only webhook-1 matches)
-    expect(mockQueue.send).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-1',
-        webhookUrl: 'https://example.com/webhook1',
-        webhookSecret: 'secret-1',
-        webhookHeaders: { 'X-Custom': 'value1' },
-        maxRetries: 5,
-        timeout: 30,
-      })
-    )
+    // Verify sendBatch was called once (only webhook-1 matches)
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          webhookId: 'webhook-1',
+          webhookUrl: 'https://example.com/webhook1',
+          webhookSecret: 'secret-1',
+          webhookHeaders: { 'X-Custom': 'value1' },
+          maxRetries: 5,
+          timeout: 30,
+        }),
+      },
+    ])
   })
 
   it('enqueues messages for all matching webhooks', async () => {
@@ -141,8 +143,8 @@ describe('initWebhookProducer', () => {
     // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify queue.send was called twice
-    expect(mockQueue.send).toHaveBeenCalledTimes(2)
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect((mockQueue.sendBatch as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toHaveLength(2)
   })
 
   it('clamps delivery retries to queue consumer maximum', async () => {
@@ -171,12 +173,14 @@ describe('initWebhookProducer', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-1',
-        maxRetries: 5,
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          webhookId: 'webhook-1',
+          maxRetries: 5,
+        }),
+      },
+    ])
   })
 
   it('reuses an event subscription index instead of querying enabled webhooks per event', async () => {
@@ -203,7 +207,7 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledTimes(2)
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(2)
   })
 
   it('refreshes subscriptions after explicit cache invalidation', async () => {
@@ -230,7 +234,7 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(2)
-    expect(mockQueue.send).toHaveBeenCalledTimes(2)
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(2)
   })
 
   it('does not enqueue disabled webhooks', async () => {
@@ -264,13 +268,10 @@ describe('initWebhookProducer', () => {
     // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify queue.send was called once (only enabled webhook)
-    expect(mockQueue.send).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-1',
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      { body: expect.objectContaining({ webhookId: 'webhook-1' }) },
+    ])
   })
 
   it('includes full event payload in queue message', async () => {
@@ -304,20 +305,22 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     // Verify the event payload structure
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventPayload: expect.objectContaining({
-          id: expect.any(String),
-          event: 'entry.updated',
-          timestamp: expect.any(String),
-          data: {
-            before: { id: 'entry-1', title: 'Old Title' },
-            after: { id: 'entry-1', title: 'New Title' },
-            metadata: { userId: 'user-1', source: 'admin', syncChannel: 'global' },
-          },
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          eventPayload: expect.objectContaining({
+            id: expect.any(String),
+            event: 'entry.updated',
+            timestamp: expect.any(String),
+            data: {
+              before: { id: 'entry-1', title: 'Old Title' },
+              after: { id: 'entry-1', title: 'New Title' },
+              metadata: { userId: 'user-1', source: 'admin', syncChannel: 'global' },
+            },
+          }),
         }),
-      })
-    )
+      },
+    ])
   })
 
   it('propagates tenant scope from event metadata into queue message', async () => {
@@ -347,12 +350,9 @@ describe('initWebhookProducer', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-1',
-        tenantId: 'tenant-acme',
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      { body: expect.objectContaining({ webhookId: 'webhook-1', tenantId: 'tenant-acme' }) },
+    ])
   })
 
   it('drops event when metadata.syncChannel is missing', async () => {
@@ -382,7 +382,7 @@ describe('initWebhookProducer', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).not.toHaveBeenCalled()
+    expect(mockQueue.sendBatch).not.toHaveBeenCalled()
     expect(consoleWarnSpy).toHaveBeenCalledWith(
       'webhook_enqueue_malformed_scope_dropped',
       expect.objectContaining({ eventType: 'entry.updated' })
@@ -417,7 +417,7 @@ describe('initWebhookProducer', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).not.toHaveBeenCalled()
+    expect(mockQueue.sendBatch).not.toHaveBeenCalled()
     expect(consoleWarnSpy).toHaveBeenCalledWith(
       'webhook_enqueue_malformed_scope_dropped',
       expect.objectContaining({ eventType: 'entry.updated' })
@@ -460,13 +460,15 @@ describe('initWebhookProducer', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-tenant-acme',
-        tenantId: 'tenant-acme',
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          webhookId: 'webhook-tenant-acme',
+          tenantId: 'tenant-acme',
+        }),
+      },
+    ])
   })
 
   it('global event enqueues only global webhooks', async () => {
@@ -504,13 +506,15 @@ describe('initWebhookProducer', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-global',
-        tenantId: 'global',
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          webhookId: 'webhook-global',
+          tenantId: 'global',
+        }),
+      },
+    ])
   })
 
   it('mixed subscriptions remain strictly isolated by tenant scope', async () => {
@@ -559,13 +563,15 @@ describe('initWebhookProducer', () => {
     })
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    expect(mockQueue.send).toHaveBeenCalledTimes(1)
-    expect(mockQueue.send).toHaveBeenCalledWith(
-      expect.objectContaining({
-        webhookId: 'webhook-tenant-contoso',
-        tenantId: 'tenant-contoso',
-      })
-    )
+    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
+    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
+      {
+        body: expect.objectContaining({
+          webhookId: 'webhook-tenant-contoso',
+          tenantId: 'tenant-contoso',
+        }),
+      },
+    ])
   })
 
   it('handles database errors gracefully', async () => {
@@ -586,9 +592,9 @@ describe('initWebhookProducer', () => {
     // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify error was logged and queue.send was not called
+    // Verify error was logged and queue.sendBatch was not called
     expect(consoleErrorSpy).toHaveBeenCalled()
-    expect(mockQueue.send).not.toHaveBeenCalled()
+    expect(mockQueue.sendBatch).not.toHaveBeenCalled()
 
     consoleErrorSpy.mockRestore()
   })

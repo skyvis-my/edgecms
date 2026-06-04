@@ -89,6 +89,9 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
                 slug: tenant.slug,
                 name: tenant.name,
                 status: tenant.status,
+                mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+                mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+                mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
               },
               resources: {
                 mode: 'shared',
@@ -112,6 +115,9 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
             slug: tenant.slug,
             name: tenant.name,
             status: tenant.status,
+            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
           },
           resources: {
             mode: 'shared',

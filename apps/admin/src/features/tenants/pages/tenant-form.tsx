@@ -44,6 +44,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Textarea } from '@/components/ui/textarea'
+import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/features/assets/file-policy'
 import { triggerSync } from '@/features/sync/sync-scheduler'
 import { CANONICAL_LOCALES } from '@/lib/locales'
 import { slugify } from '@/lib/slugify'
@@ -60,6 +62,11 @@ import {
   useUpdateTenantUserRole,
 } from '../api'
 
+const DEFAULT_MEDIA_UPLOAD_MAX_MB = 5
+const DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION = 2048
+const BYTES_PER_MB = 1024 * 1024
+const DEFAULT_MEDIA_ALLOWED_MIME_TYPES_TEXT = DEFAULT_ASSET_ALLOWED_MIME_TYPES.join('\n')
+
 const tenantFormSchema = z.object({
   name: z.string().min(1, 'Tenant name is required'),
   slug: z
@@ -70,6 +77,15 @@ const tenantFormSchema = z.object({
   localeCatalog: z.array(z.string().min(1, 'Locale code cannot be empty')).min(1),
   targetUrl: z.string().url('Target URL must be a valid URL').optional().or(z.literal('')),
   corsOrigin: z.string().url('CORS origin must be a valid URL').optional().or(z.literal('')),
+  mediaUploadMaxMb: z
+    .number()
+    .int('Upload cap must be a whole number')
+    .min(1, 'Upload cap must be at least 1 MB'),
+  mediaUploadMaxDimension: z
+    .number()
+    .int('Resize cap must be a whole number')
+    .min(1, 'Resize cap must be at least 1 px'),
+  mediaAllowedMimeTypesText: z.string().min(1, 'Allowed file types are required'),
 })
 
 export type TenantFormValues = z.infer<typeof tenantFormSchema>
@@ -87,6 +103,13 @@ type TenantFormProps = {
 }
 
 const localeOptions = CANONICAL_LOCALES
+
+function parseAllowedMimeTypes(value: string): string[] {
+  return value
+    .split(/[\n,]/)
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+}
 
 export function TenantForm({ tenant, mode }: TenantFormProps) {
   const navigate = useNavigate()
@@ -112,6 +135,16 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           localeCatalog: tenant.localeCatalog?.length ? tenant.localeCatalog : ['en'],
           targetUrl: tenant.targetUrl ?? '',
           corsOrigin: tenant.corsOrigin ?? '',
+          mediaUploadMaxMb: Math.max(
+            1,
+            Math.round((tenant.mediaUploadMaxBytes ?? 5 * 1024 * 1024) / BYTES_PER_MB)
+          ),
+          mediaUploadMaxDimension:
+            tenant.mediaUploadMaxDimension ?? DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION,
+          mediaAllowedMimeTypesText: (tenant.mediaAllowedMimeTypes?.length
+            ? tenant.mediaAllowedMimeTypes
+            : DEFAULT_ASSET_ALLOWED_MIME_TYPES
+          ).join('\n'),
         }
       : {
           name: '',
@@ -120,6 +153,9 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           localeCatalog: ['en'],
           targetUrl: '',
           corsOrigin: '',
+          mediaUploadMaxMb: DEFAULT_MEDIA_UPLOAD_MAX_MB,
+          mediaUploadMaxDimension: DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION,
+          mediaAllowedMimeTypesText: DEFAULT_MEDIA_ALLOWED_MIME_TYPES_TEXT,
         },
   })
 
@@ -151,6 +187,9 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
           localeCatalog: data.localeCatalog,
           targetUrl: data.targetUrl || undefined,
           corsOrigin: data.corsOrigin || undefined,
+          mediaUploadMaxBytes: data.mediaUploadMaxMb * BYTES_PER_MB,
+          mediaUploadMaxDimension: data.mediaUploadMaxDimension,
+          mediaAllowedMimeTypes: parseAllowedMimeTypes(data.mediaAllowedMimeTypesText),
         })
         toast.success('Tenant created successfully')
       } else if (tenant) {
@@ -163,6 +202,9 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
             localeCatalog: data.localeCatalog,
             targetUrl: data.targetUrl || undefined,
             corsOrigin: data.corsOrigin || undefined,
+            mediaUploadMaxBytes: data.mediaUploadMaxMb * BYTES_PER_MB,
+            mediaUploadMaxDimension: data.mediaUploadMaxDimension,
+            mediaAllowedMimeTypes: parseAllowedMimeTypes(data.mediaAllowedMimeTypesText),
           },
         })
         toast.success('Tenant updated successfully')
@@ -338,6 +380,64 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
               )}
               <p className='text-xs text-muted-foreground'>
                 Optional allowed origin used for tenant preflight and CORS headers.
+              </p>
+            </div>
+
+            <div className='space-y-2'>
+              <Label htmlFor='mediaUploadMaxMb'>Media Upload Cap (MB)</Label>
+              <Input
+                {...register('mediaUploadMaxMb', { valueAsNumber: true })}
+                id='mediaUploadMaxMb'
+                type='number'
+                min={1}
+                step={1}
+                disabled={isSubmitting}
+              />
+              {errors.mediaUploadMaxMb && (
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>
+                  {errors.mediaUploadMaxMb.message}
+                </p>
+              )}
+              <p className='text-xs text-muted-foreground'>
+                Maximum original file payload accepted for this tenant. Default is 5 MB.
+              </p>
+            </div>
+
+            <div className='space-y-2'>
+              <Label htmlFor='mediaUploadMaxDimension'>Image Resize Cap (px)</Label>
+              <Input
+                {...register('mediaUploadMaxDimension', { valueAsNumber: true })}
+                id='mediaUploadMaxDimension'
+                type='number'
+                min={1}
+                step={1}
+                disabled={isSubmitting}
+              />
+              {errors.mediaUploadMaxDimension && (
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>
+                  {errors.mediaUploadMaxDimension.message}
+                </p>
+              )}
+              <p className='text-xs text-muted-foreground'>
+                Longest image edge after upload optimization. Default is 2048 px.
+              </p>
+            </div>
+
+            <div className='space-y-2 md:col-span-2'>
+              <Label htmlFor='mediaAllowedMimeTypesText'>Allowed File Types</Label>
+              <Textarea
+                {...register('mediaAllowedMimeTypesText')}
+                id='mediaAllowedMimeTypesText'
+                rows={8}
+                disabled={isSubmitting}
+              />
+              {errors.mediaAllowedMimeTypesText && (
+                <p className='text-sm text-red-600' role='alert' aria-live='polite'>
+                  {errors.mediaAllowedMimeTypesText.message}
+                </p>
+              )}
+              <p className='text-xs text-muted-foreground'>
+                One MIME type per line. Safe wildcards: image/*, audio/*, video/*.
               </p>
             </div>
 

@@ -15,6 +15,28 @@ vi.mock('../../assets/assets.repository', () => ({
   },
 }))
 
+vi.mock('../../assets/image-codec', () => ({
+  imageCodec: {
+    decode: vi.fn(async () => ({
+      width: 4,
+      height: 3,
+      rgba: new Uint8ClampedArray(4 * 3 * 4),
+    })),
+    encode: vi.fn(async (decoded: { width: number; height: number }, maxDimension: number, format: string) => {
+      const longestEdge = Math.max(decoded.width, decoded.height)
+      const scale = longestEdge > maxDimension ? maxDimension / longestEdge : 1
+      const width = Math.max(1, Math.round(decoded.width * scale))
+      const height = Math.max(1, Math.round(decoded.height * scale))
+      const bytes =
+        format === 'webp'
+          ? Uint8Array.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80])
+          : Uint8Array.from([0, 0, 0, 24, 102, 116, 121, 112, 97, 118, 105, 102])
+
+      return { bytes, width, height }
+    }),
+  },
+}))
+
 import { assetsRepository } from '../../assets/assets.repository'
 
 const { assetsService } = await import(`../../assets/assets.service?bypass=${Date.now()}`)
@@ -103,8 +125,8 @@ describe('assetsService', () => {
     )
   })
 
-  it('rejects uploads larger than 10MB', async () => {
-    const oversized = Buffer.alloc(10 * 1024 * 1024 + 1).toString('base64')
+  it('rejects uploads larger than the default 5MB cap', async () => {
+    const oversized = Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64')
 
     await expect(
       assetsService.upload(db, r2, {
@@ -112,7 +134,113 @@ describe('assetsService', () => {
         mimeType: 'image/jpeg',
         contentBase64: oversized,
       })
-    ).rejects.toThrow('Asset upload exceeds maximum size of 10MB')
+    ).rejects.toThrow('Asset upload exceeds maximum size of 5242880 bytes')
+  })
+
+  it('uses caller-provided upload cap for tenant-specific limits', async () => {
+    const customCap = 6 * 1024 * 1024
+    const oversized = Buffer.alloc(customCap + 1).toString('base64')
+
+    await expect(
+      assetsService.upload(
+        db,
+        r2,
+        {
+          filename: 'too-large.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: oversized,
+        },
+        'tenant-1',
+        undefined,
+        undefined,
+        undefined,
+        customCap,
+        2048
+      )
+    ).rejects.toThrow(`Asset upload exceeds maximum size of ${customCap} bytes`)
+  })
+
+  it('uploads safe non-image files without generating image variants', async () => {
+    mockRepo.createAsset.mockResolvedValue({ id: 'a-doc' })
+    mockRepo.findById.mockResolvedValue({ id: 'a-doc', variants: [] })
+
+    await assetsService.upload(db, r2, {
+      filename: 'docs/menu.pdf',
+      mimeType: 'application/pdf',
+      contentBase64: Buffer.from('%PDF-1.7').toString('base64'),
+    })
+
+    expect(mockRepo.createAsset).toHaveBeenCalledWith(
+      db,
+      expect.objectContaining({
+        filename: 'docs/menu.pdf',
+        mimeType: 'application/pdf',
+        width: null,
+        height: null,
+      })
+    )
+    expect(mockRepo.createVariants).toHaveBeenCalledWith(db, [])
+  })
+
+  it('rejects dangerous MIME types even when tenant config allows them', async () => {
+    await expect(
+      assetsService.upload(
+        db,
+        r2,
+        {
+          filename: 'payload.html',
+          mimeType: 'text/html',
+          contentBase64: Buffer.from('<script>alert(1)</script>').toString('base64'),
+        },
+        'tenant-1',
+        undefined,
+        undefined,
+        undefined,
+        5 * 1024 * 1024,
+        2048,
+        ['text/html']
+      )
+    ).rejects.toThrow('Asset upload type is not allowed: text/html')
+  })
+
+  it('rejects dangerous filename extensions when MIME type is misleading', async () => {
+    await expect(
+      assetsService.upload(db, r2, {
+        filename: 'payload.svg',
+        mimeType: 'image/png',
+        contentBase64: Buffer.from('<svg onload="alert(1)" />').toString('base64'),
+      })
+    ).rejects.toThrow('Asset upload type is not allowed: image/png')
+  })
+
+  it('uses caller-provided resize cap for generated large variants', async () => {
+    mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
+    mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
+
+    await assetsService.upload(
+      db,
+      r2,
+      {
+        filename: 'hero.jpg',
+        mimeType: 'image/jpeg',
+        contentBase64: VALID_JPEG_BASE64,
+      },
+      'tenant-1',
+      undefined,
+      undefined,
+      undefined,
+      5 * 1024 * 1024,
+      2
+    )
+
+    const rows = mockRepo.createVariants.mock.calls[0]?.[1] as Array<{
+      variant: string
+      width: number | null
+      height: number | null
+    }>
+    expect(rows.find((row) => row.variant === 'large')).toEqual(
+      expect.objectContaining({ width: 2, height: 2 })
+    )
   })
 
   it('upload uses tenant-prefixed object keys for tenant-scoped uploads', async () => {

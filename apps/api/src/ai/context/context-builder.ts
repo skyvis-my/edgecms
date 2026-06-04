@@ -70,6 +70,7 @@ export interface ContextBuilderOptions {
   collections?: Collection[]
   entryId?: string
   collectionSlug?: string
+  tenantId?: string
   locale?: string
   tenant?: {
     slug: string
@@ -136,8 +137,8 @@ export function buildContextPack(options: ContextBuilderOptions): ContextPack {
 export async function buildContextPackFromDb(
   options: DbContextBuilderOptions
 ): Promise<ContextPack> {
-  const { db, collectionSlug, entryId } = options
-  const collectionRows = await collectionsRepository.findAll(db)
+  const { db, collectionSlug, entryId, tenantId } = options
+  const collectionRows = await collectionsRepository.findAll(db, tenantId)
   const collections: Collection[] = collectionRows.map((row) => ({
     id: row.id,
     name: row.name,
@@ -154,7 +155,7 @@ export async function buildContextPackFromDb(
     return base
   }
 
-  const entry = await entriesRepository.findById(db, entryId)
+  const entry = await entriesRepository.findById(db, entryId, tenantId)
   if (!entry) {
     return base
   }

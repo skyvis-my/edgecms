@@ -25,6 +25,17 @@ import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
 const QUEUE_MAX_RETRIES = 5
 const MIN_WEBHOOK_TIMEOUT_SECONDS = 5
 const MAX_WEBHOOK_TIMEOUT_SECONDS = 120
+export const WEBHOOK_CONSUMER_CONCURRENCY = 5
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T) => Promise<void>
+) {
+  for (let i = 0; i < items.length; i += concurrency) {
+    await Promise.all(items.slice(i, i + concurrency).map((item) => fn(item)))
+  }
+}
 
 function clampRetryMaxRetries(value: number): number {
   if (!Number.isFinite(value)) return QUEUE_MAX_RETRIES
@@ -122,7 +133,7 @@ export async function handleQueue(
 ): Promise<void> {
   const orm = drizzle(env.DB)
 
-  for (const msg of batch.messages) {
+  await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, async (msg) => {
     const message = msg.body
 
     try {
@@ -143,7 +154,7 @@ export async function handleQueue(
           messageTenantId: message.tenantId,
         })
         msg.ack()
-        continue
+        return
       }
 
       if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
@@ -156,7 +167,7 @@ export async function handleQueue(
           webhookTenantId: webhook?.tenantId ?? null,
         })
         msg.ack()
-        continue
+        return
       }
 
       const destinationValidation = validateWebhookDestination(webhook.url, {
@@ -169,7 +180,7 @@ export async function handleQueue(
           error: destinationValidation.error,
         })
         msg.ack()
-        continue
+        return
       }
 
       const effectiveMessage: WebhookQueueMessage = {
@@ -268,5 +279,5 @@ export async function handleQueue(
       // Retry the message to prevent data loss
       msg.retry()
     }
-  }
+  })
 }

@@ -4,6 +4,7 @@ import type { Database } from '@/database/db'
 const mockRbacRepository = {
   findRolesByTenant: vi.fn(),
   findRoleById: vi.fn(),
+  findRoleByTenantAndId: vi.fn(),
   findRoleByTenantAndName: vi.fn(),
   findPermissionsByRole: vi.fn(),
   createRole: vi.fn(),
@@ -302,26 +303,32 @@ describe('rbacService', () => {
 
   describe('deleteCustomRole', () => {
     it('deletes a custom role', async () => {
-      mockRbacRepository.findRoleById.mockResolvedValue({
+      mockRbacRepository.findRoleByTenantAndId.mockResolvedValue({
         id: 'r1',
         name: 'custom-role',
         tenantId: 't1',
       })
       mockRbacRepository.deleteRole.mockResolvedValue(true)
 
-      const result = await rbacService.deleteCustomRole({} as Database, 'r1')
+      const result = await rbacService.deleteCustomRole({} as Database, 't1', 'r1')
 
       expect(result).toEqual({ success: true, data: { id: 'r1' } })
+      expect(mockRbacRepository.findRoleByTenantAndId).toHaveBeenCalledWith(
+        expect.anything(),
+        't1',
+        'r1'
+      )
+      expect(mockRbacRepository.deleteRole).toHaveBeenCalledWith(expect.anything(), 't1', 'r1')
     })
 
     it('prevents deletion of built-in roles', async () => {
-      mockRbacRepository.findRoleById.mockResolvedValue({
+      mockRbacRepository.findRoleByTenantAndId.mockResolvedValue({
         id: 'r1',
         name: 'admin',
         tenantId: 't1',
       })
 
-      const result = await rbacService.deleteCustomRole({} as Database, 'r1')
+      const result = await rbacService.deleteCustomRole({} as Database, 't1', 'r1')
 
       expect(result).toEqual({
         success: false,
@@ -330,9 +337,9 @@ describe('rbacService', () => {
     })
 
     it('returns error when role not found', async () => {
-      mockRbacRepository.findRoleById.mockResolvedValue(undefined)
+      mockRbacRepository.findRoleByTenantAndId.mockResolvedValue(undefined)
 
-      const result = await rbacService.deleteCustomRole({} as Database, 'missing')
+      const result = await rbacService.deleteCustomRole({} as Database, 't1', 'missing')
 
       expect(result).toEqual({
         success: false,
@@ -343,7 +350,7 @@ describe('rbacService', () => {
 
   describe('updateRole', () => {
     it('updates a custom role', async () => {
-      mockRbacRepository.findRoleById.mockResolvedValue({
+      mockRbacRepository.findRoleByTenantAndId.mockResolvedValue({
         id: 'r1',
         name: 'custom-role',
         tenantId: 't1',
@@ -354,7 +361,7 @@ describe('rbacService', () => {
         tenantId: 't1',
       })
 
-      const result = await rbacService.updateRole({} as Database, 'r1', {
+      const result = await rbacService.updateRole({} as Database, 't1', 'r1', {
         name: 'updated-role',
       })
 
@@ -362,16 +369,22 @@ describe('rbacService', () => {
         success: true,
         data: { id: 'r1', name: 'updated-role', tenantId: 't1' },
       })
+      expect(mockRbacRepository.updateRole).toHaveBeenCalledWith(
+        expect.anything(),
+        't1',
+        'r1',
+        expect.objectContaining({ name: 'updated-role' })
+      )
     })
 
     it('prevents renaming built-in roles', async () => {
-      mockRbacRepository.findRoleById.mockResolvedValue({
+      mockRbacRepository.findRoleByTenantAndId.mockResolvedValue({
         id: 'r1',
         name: 'admin',
         tenantId: 't1',
       })
 
-      const result = await rbacService.updateRole({} as Database, 'r1', {
+      const result = await rbacService.updateRole({} as Database, 't1', 'r1', {
         name: 'super-admin',
       })
 

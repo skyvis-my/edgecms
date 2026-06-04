@@ -21,12 +21,14 @@ import { db } from '@/features/sync/local-db'
 import { toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { ActivityLogPanel } from './activity-log-panel'
+import { buildAssetAcceptValue, isFileAllowedForUpload, resolveFileMimeType } from './file-policy'
 import { HoverPreview } from './hover-preview'
 import { MediaContextMenu } from './media-context-menu'
 import { MediaPreviewModal } from './media-preview-modal'
 import { MediaToolbar } from './media-toolbar'
 import {
   type Asset,
+  useAssetUploadConfig,
   useAssets,
   useDeleteAssets,
   useUpdateAssetFilename,
@@ -64,8 +66,9 @@ import {
   processMediaQueue,
 } from './offline-media-queue'
 
-const MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024
 const MAX_UPLOAD_BATCH_SIZE = 50
+const DEFAULT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+const DEFAULT_UPLOAD_MAX_DIMENSION = 2048
 const MAX_ACTIVITY_ITEMS = 12
 const DRAG_ASSETS_DATA_TYPE = 'application/x-edgecms-assets'
 const DRAG_FOLDER_DATA_TYPE = 'application/x-edgecms-folder'
@@ -98,6 +101,34 @@ type MediaManagerProps = {
   onPathChange?: (path: string) => void
 }
 
+type UploadFileSelection = {
+  file: File
+  folderPath: string
+}
+
+type DirectoryInputProps = React.InputHTMLAttributes<HTMLInputElement> & {
+  webkitdirectory?: string
+}
+
+function getFileRelativePath(file: File): string {
+  return (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? file.name
+}
+
+function buildUploadSelections(files: File[], currentPath: string): UploadFileSelection[] {
+  return files.map((file) => {
+    const relativePath = getFileRelativePath(file)
+      .replace(/\\/g, '/')
+      .split('/')
+      .map((segment) => segment.trim())
+      .filter(Boolean)
+    const relativeFolders = relativePath.slice(0, -1)
+    return {
+      file,
+      folderPath: normalizeFolderPath([currentPath, ...relativeFolders].filter(Boolean).join('/')),
+    }
+  })
+}
+
 export function MediaManager({
   currentPath: controlledCurrentPath,
   onPathChange,
@@ -108,7 +139,6 @@ export function MediaManager({
   )
   const [showQualitySettings, setShowQualitySettings] = useState(false)
   const [quality, setQuality] = useState(80)
-  const [maxDimension] = useState(2048)
   const [selectedAssetIds, setSelectedAssetIds] = useState<string[]>([])
   const [selectedFolderPath, setSelectedFolderPath] = useState<string | null>(null)
   const [anchorIndex, setAnchorIndex] = useState<number | null>(null)
@@ -143,6 +173,8 @@ export function MediaManager({
   const [renamingFolderName, setRenamingFolderName] = useState('')
   const newFolderInputRef = useRef<HTMLInputElement>(null)
   const renameFolderInputRef = useRef<HTMLInputElement>(null)
+  const filesUploadInputRef = useRef<HTMLInputElement>(null)
+  const folderUploadInputRef = useRef<HTMLInputElement>(null)
   const hoverPreviewTimerRef = useRef<number | null>(null)
   const hoverPreviewPopupRef = useRef<HTMLDivElement>(null)
   const previewDialogRef = useRef<HTMLDivElement>(null)
@@ -168,6 +200,7 @@ export function MediaManager({
   }, [])
 
   const assetsQuery = useAssets()
+  const uploadConfigQuery = useAssetUploadConfig()
   const uploadMutation = useUploadAsset()
   const updateFilenameMutation = useUpdateAssetFilename()
   const deleteAssetsMutation = useDeleteAssets()
@@ -217,6 +250,11 @@ export function MediaManager({
   )
 
   const assets = assetsQuery.data ?? []
+  const maxUploadBytes = uploadConfigQuery.data?.maxUploadBytes ?? DEFAULT_UPLOAD_MAX_BYTES
+  const maxUploadDimension =
+    uploadConfigQuery.data?.maxUploadDimension ?? DEFAULT_UPLOAD_MAX_DIMENSION
+  const allowedMimeTypes = uploadConfigQuery.data?.allowedMimeTypes ?? []
+  const uploadAccept = buildAssetAcceptValue(allowedMimeTypes)
   const mimeCategoryOptions = useMemo(() => getMimeCategoryOptions(assets), [assets])
   const filteredAssets = useMemo(
     () => filterAssetsForManager(assets, searchTerm, mimeCategoryFilter),
@@ -841,30 +879,36 @@ export function MediaManager({
   }, [replayQueuedMedia])
 
   const queueAwareUpload = async (files: File[]) => {
-    const uploadBatch = files.slice(0, MAX_UPLOAD_BATCH_SIZE)
-    if (files.length > MAX_UPLOAD_BATCH_SIZE) {
+    const selections = buildUploadSelections(files, currentPath)
+    const uploadBatch = selections.slice(0, MAX_UPLOAD_BATCH_SIZE)
+    if (selections.length > MAX_UPLOAD_BATCH_SIZE) {
       toast.info(
-        `Upload batch limited to ${MAX_UPLOAD_BATCH_SIZE} files. ${files.length - MAX_UPLOAD_BATCH_SIZE} skipped.`
+        `Upload batch limited to ${MAX_UPLOAD_BATCH_SIZE} files. ${selections.length - MAX_UPLOAD_BATCH_SIZE} skipped.`
       )
     }
 
     let uploaded = 0
     let queued = 0
-    let skipped = 0
+    let blocked = 0
     let failed = 0
 
-    for (const file of uploadBatch) {
-      if (!file.type.startsWith('image/') || file.size > MAX_UPLOAD_SIZE_BYTES) {
-        skipped++
+    for (const { file, folderPath } of uploadBatch) {
+      const mimeType = resolveFileMimeType(file)
+      if (
+        !isFileAllowedForUpload(file, allowedMimeTypes) ||
+        (!mimeType.startsWith('image/') && file.size > maxUploadBytes)
+      ) {
+        blocked++
         continue
       }
       if (!isOnline) {
         try {
           const optimized = await optimizeImageForUpload({
             file,
-            folderPath: currentPath,
+            folderPath,
             quality: quality / 100,
-            maxDimension,
+            maxDimension: maxUploadDimension,
+            maxUploadBytes,
           })
           await enqueueMediaUpload(optimized)
           queued++
@@ -875,19 +919,23 @@ export function MediaManager({
       }
 
       try {
-        await uploadMutation.mutateAsync({
+        const optimized = await optimizeImageForUpload({
           file,
-          filename: buildAssetFilename(currentPath, file.name),
-          mimeType: file.type || undefined,
+          folderPath,
+          quality: quality / 100,
+          maxDimension: maxUploadDimension,
+          maxUploadBytes,
         })
+        await uploadMutation.mutateAsync(optimized)
         uploaded++
       } catch {
         try {
           const optimized = await optimizeImageForUpload({
             file,
-            folderPath: currentPath,
+            folderPath,
             quality: quality / 100,
-            maxDimension,
+            maxDimension: maxUploadDimension,
+            maxUploadBytes,
           })
           await enqueueMediaUpload(optimized)
           queued++
@@ -922,15 +970,22 @@ export function MediaManager({
 
     if (uploaded > 0 || queued > 0) {
       toast.success(
-        `Processed uploads: ${uploaded} uploaded, ${queued} queued${skipped > 0 ? `, ${skipped} skipped` : ''}`
+        `Processed uploads: ${uploaded} uploaded, ${queued} queued${blocked > 0 ? `, ${blocked} blocked` : ''}`
       )
-    } else if (skipped > 0) {
+    } else if (blocked > 0) {
       toast.info(
-        `No files uploaded. ${skipped} skipped (non-image files or files above ${formatBytes(MAX_UPLOAD_SIZE_BYTES)}).`
+        `No files uploaded. ${blocked} blocked by tenant file policy.`
       )
     }
 
     await assetsQuery.refetch()
+  }
+
+  const handleUploadInputChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    if (files.length === 0) return
+    await queueAwareUpload(files)
   }
 
   const moveAssetsToFolder = async (assetIds: string[], folderPath: string) => {
@@ -1184,12 +1239,33 @@ export function MediaManager({
               selectedSummary={selectedSummary}
               pendingMediaCount={pendingMediaCount}
               onStartCreatingFolder={startCreatingFolder}
+              onUploadFiles={() => filesUploadInputRef.current?.click()}
+              onUploadFolder={() => folderUploadInputRef.current?.click()}
               showQualitySettings={showQualitySettings}
               onToggleQualitySettings={() =>
                 setShowQualitySettings((prev) => !prev)
               }
               quality={quality}
               onQualityChange={setQuality}
+              maxUploadBytes={maxUploadBytes}
+              maxUploadDimension={maxUploadDimension}
+            />
+            <input
+              ref={filesUploadInputRef}
+              type='file'
+              accept={uploadAccept}
+              multiple
+              className='hidden'
+              onChange={(event) => void handleUploadInputChange(event)}
+            />
+            <input
+              ref={folderUploadInputRef}
+              type='file'
+              accept={uploadAccept}
+              multiple
+              className='hidden'
+              onChange={(event) => void handleUploadInputChange(event)}
+              {...({ webkitdirectory: '' } satisfies DirectoryInputProps)}
             />
             {assetsQuery.error && (
               <div className='flex items-center justify-between rounded-md border border-destructive/40 bg-destructive/10 p-3 text-sm'>

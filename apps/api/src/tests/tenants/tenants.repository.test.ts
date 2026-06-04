@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'bun:test'
+import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/assets/file-policy'
 import type { Database } from '@/database/db'
 
 const { tenantsRepository } = await import(`../../tenants/tenants.repository?bypass=${Date.now()}`)
@@ -218,7 +219,15 @@ describe('tenantsRepository', () => {
     })
 
     await expect(tenantsRepository.findAll(db as unknown as Database)).resolves.toEqual([
-      { ...legacyRow, localeCatalog: ['en'], targetUrl: null, corsOrigin: null },
+      {
+        ...legacyRow,
+        localeCatalog: ['en'],
+        targetUrl: null,
+        corsOrigin: null,
+        mediaUploadMaxBytes: 5 * 1024 * 1024,
+        mediaUploadMaxDimension: 2048,
+        mediaAllowedMimeTypes: DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+      },
     ])
   })
 })

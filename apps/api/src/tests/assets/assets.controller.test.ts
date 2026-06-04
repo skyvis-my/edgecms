@@ -27,9 +27,14 @@ vi.mock('@/tenants/tenant-context', () => ({
   verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 vi.mock('../../assets/assets.service', () => ({
+  DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
+  DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES: ['image/*', 'application/pdf'],
+  normalizeAllowedAssetMimeTypes: (input?: string[]) => input ?? ['image/*', 'application/pdf'],
   assetsService: {
     upload: vi.fn(),
     list: vi.fn(),
+    usage: vi.fn(),
     getById: vi.fn(),
     updateFilename: vi.fn(),
     softDelete: vi.fn(),
@@ -46,6 +51,7 @@ describe('assetsController', () => {
   const mockService = assetsService as unknown as {
     upload: ReturnType<typeof vi.fn>
     list: ReturnType<typeof vi.fn>
+    usage: ReturnType<typeof vi.fn>
     getById: ReturnType<typeof vi.fn>
     updateFilename: ReturnType<typeof vi.fn>
     softDelete: ReturnType<typeof vi.fn>
@@ -88,7 +94,9 @@ describe('assetsController', () => {
   })
 
   it('POST /api/admin/assets/upload returns 413 when payload is too large', async () => {
-    mockService.upload.mockRejectedValueOnce(new Error('Asset upload exceeds maximum size of 10MB'))
+    mockService.upload.mockRejectedValueOnce(
+      new Error('Asset upload exceeds maximum size of 5242880 bytes')
+    )
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
@@ -138,9 +146,72 @@ describe('assetsController', () => {
         contentBase64: expect.any(String),
       }),
       undefined,
-      expect.anything(),
-      undefined
+      expect.objectContaining({
+        DB: mockDb,
+        MEDIA: mockR2,
+      }),
+      undefined,
+      undefined,
+      5 * 1024 * 1024,
+      2048,
+      ['image/*', 'application/pdf']
     )
+  })
+
+  it('GET /api/admin/assets/config returns default upload cap', async () => {
+    const response = await app.handle(new Request('http://localhost/api/admin/assets/config'))
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as {
+      success: boolean
+      data: { maxUploadBytes: number; maxUploadDimension: number; allowedMimeTypes: string[] }
+    }
+    expect(body.success).toBe(true)
+    expect(body.data.maxUploadBytes).toBe(5 * 1024 * 1024)
+    expect(body.data.maxUploadDimension).toBe(2048)
+    expect(body.data.allowedMimeTypes).toEqual(['image/*', 'application/pdf'])
+  })
+
+  it('POST /api/admin/assets/upload returns 415 when file type is blocked', async () => {
+    mockService.upload.mockRejectedValueOnce(new Error('Asset upload type is not allowed: text/html'))
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'payload.html',
+          mimeType: 'text/html',
+          contentBase64: btoa('<script>alert(1)</script>'),
+        }),
+      })
+    )
+
+    expect(response.status).toBe(415)
+    const body = (await response.json()) as { success: boolean; error?: { code?: string } }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('UNSUPPORTED_MEDIA_TYPE')
+  })
+
+  it('GET /api/admin/assets/usage returns grouped tenant media usage', async () => {
+    mockService.usage.mockResolvedValue([
+      { tenantId: 'tenant_1', assetCount: 3, totalBytes: 1024 },
+      { tenantId: 'tenant_2', assetCount: 1, totalBytes: 2048 },
+    ])
+
+    const response = await app.handle(new Request('http://localhost/api/admin/assets/usage'))
+
+    expect(response.status).toBe(200)
+    expect(mockService.usage).toHaveBeenCalledWith(mockDb, undefined)
+    const body = (await response.json()) as {
+      success: boolean
+      data: Array<{ tenantId: string; assetCount: number; totalBytes: number }>
+    }
+    expect(body.success).toBe(true)
+    expect(body.data).toEqual([
+      { tenantId: 'tenant_1', assetCount: 3, totalBytes: 1024 },
+      { tenantId: 'tenant_2', assetCount: 1, totalBytes: 2048 },
+    ])
   })
 
   it('GET /api/admin/assets and /api/admin/assets/:id return expected metadata', async () => {

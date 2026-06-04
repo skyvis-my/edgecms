@@ -4,6 +4,22 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
+import { aiImportService } from './imports.service'
+
+function isAiImportReviewEnabled(workerEnv: Env) {
+  return workerEnv.ENABLE_AI_IMPORT_REVIEW === 'true'
+}
+
+function aiImportReviewDisabled(set: { status?: unknown }) {
+  set.status = 404
+  return {
+    success: false as const,
+    err: {
+      code: 'AI_IMPORT_REVIEW_DISABLED',
+      msg: 'AI import review is post-launch and disabled in this environment.',
+    },
+  }
+}
 
 /**
  * AI Controller
@@ -133,6 +149,291 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         ),
         dryRun: t.Optional(t.Boolean()),
       }),
+    }
+  )
+  .post(
+    '/import-batches',
+    async (elysiaCtx) => {
+      const { body, user, set } = elysiaCtx
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+
+      try {
+        const batch = await aiImportService.createBatch(
+          db,
+          {
+            intent: body.intent,
+            targetCollectionSlug: body.targetCollectionSlug,
+            targetEntryId: body.targetEntryId,
+            sourceLocale: body.sourceLocale,
+            targetLocales: body.targetLocales,
+          },
+          user.id,
+          tenantCtx?.tenant.id
+        )
+        set.status = 201
+        return { success: true as const, data: { batch } }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_BATCH_FAILED',
+            msg: err instanceof Error ? err.message : 'Import batch creation failed',
+          },
+        }
+      }
+    },
+    {
+      auth: true,
+      body: t.Object({
+        intent: t.String({ minLength: 1 }),
+        targetCollectionSlug: t.Optional(t.String()),
+        targetEntryId: t.Optional(t.String()),
+        sourceLocale: t.Optional(t.String()),
+        targetLocales: t.Optional(t.Array(t.String())),
+      }),
+    }
+  )
+  .post(
+    '/import-batches/:batchId/sources',
+    async (elysiaCtx) => {
+      const { params, request, set } = elysiaCtx
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+
+      try {
+        const contentType = request.headers.get('content-type') ?? ''
+        if (contentType.includes('multipart/form-data')) {
+          const form = await request.formData()
+          const file = form.get('file')
+          if (!(file instanceof File)) throw new Error('File is required')
+          const source = await aiImportService.addSource(
+            db,
+            workerEnv,
+            params.batchId,
+            { kind: 'file', file },
+            tenantCtx?.tenant.id
+          )
+          set.status = 201
+          return { success: true as const, data: { source } }
+        }
+
+        const payload = (await request.json()) as
+          | { kind?: 'text'; text?: string }
+          | { kind?: 'asset'; existingAssetId?: string }
+        const source =
+          payload.kind === 'asset'
+            ? await aiImportService.addSource(
+                db,
+                workerEnv,
+                params.batchId,
+                { kind: 'asset', existingAssetId: payload.existingAssetId ?? '' },
+                tenantCtx?.tenant.id
+              )
+            : await aiImportService.addSource(
+                db,
+                workerEnv,
+                params.batchId,
+                {
+                  kind: 'text',
+                  text: 'text' in payload && typeof payload.text === 'string' ? payload.text : '',
+                },
+                tenantCtx?.tenant.id
+              )
+        set.status = 201
+        return { success: true as const, data: { source } }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_SOURCE_FAILED',
+            msg: err instanceof Error ? err.message : 'Import source upload failed',
+          },
+        }
+      }
+    },
+    { auth: true, params: t.Object({ batchId: t.String({ minLength: 1 }) }) }
+  )
+  .post(
+    '/import-batches/:batchId/analyze',
+    async (elysiaCtx) => {
+      const { params, set } = elysiaCtx
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      try {
+        const result = await aiImportService.analyze(db, params.batchId, tenantCtx?.tenant.id)
+        return { success: true as const, data: result }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_ANALYZE_FAILED',
+            msg: err instanceof Error ? err.message : 'Import analysis failed',
+          },
+        }
+      }
+    },
+    { auth: true, params: t.Object({ batchId: t.String({ minLength: 1 }) }) }
+  )
+  .get(
+    '/import-batches/:batchId',
+    async (elysiaCtx) => {
+      const { params, query, set } = elysiaCtx
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      try {
+        const detail = await aiImportService.getBatchDetail(db, params.batchId, tenantCtx?.tenant.id, {
+          page: query.page ? Number(query.page) : undefined,
+          perPage: query.perPage ? Number(query.perPage) : undefined,
+          status: query.status,
+        })
+        return { success: true as const, data: detail }
+      } catch (err) {
+        set.status = 404
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_BATCH_NOT_FOUND',
+            msg: err instanceof Error ? err.message : 'Import batch was not found',
+          },
+        }
+      }
+    },
+    {
+      auth: true,
+      params: t.Object({ batchId: t.String({ minLength: 1 }) }),
+      query: t.Object({
+        page: t.Optional(t.String()),
+        perPage: t.Optional(t.String()),
+        status: t.Optional(t.String()),
+      }),
+    }
+  )
+  .patch(
+    '/suggestions/:suggestionId',
+    async (elysiaCtx) => {
+      const { params, body, set } = elysiaCtx
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      try {
+        const suggestion = await aiImportService.updateSuggestion(
+          db,
+          params.suggestionId,
+          tenantCtx?.tenant.id,
+          {
+            status: body.status,
+            editedValue: body.editedValue,
+          }
+        )
+        return { success: true as const, data: { suggestion } }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_SUGGESTION_FAILED',
+            msg: err instanceof Error ? err.message : 'Suggestion update failed',
+          },
+        }
+      }
+    },
+    {
+      auth: true,
+      params: t.Object({ suggestionId: t.String({ minLength: 1 }) }),
+      body: t.Object({
+        status: t.Optional(t.Union([t.Literal('pending'), t.Literal('accepted'), t.Literal('rejected')])),
+        editedValue: t.Optional(t.Unknown()),
+      }),
+    }
+  )
+  .post(
+    '/suggestion-sets/:id/dry-run',
+    async (elysiaCtx) => {
+      const { params, user, set } = elysiaCtx
+      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      try {
+        const result = await aiImportService.dryRunSuggestionSet(
+          db,
+          kv,
+          params.id,
+          user.id,
+          tenantCtx?.tenant.id,
+          {
+            requestId: (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
+            pathname: requestPathname,
+            method: elysiaCtx.request.method,
+          }
+        )
+        return { success: true as const, data: result }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_DRY_RUN_FAILED',
+            msg: err instanceof Error ? err.message : 'Suggestion dry-run failed',
+          },
+        }
+      }
+    },
+    { auth: true, params: t.Object({ id: t.String({ minLength: 1 }) }) }
+  )
+  .post(
+    '/suggestion-sets/:id/apply',
+    async (elysiaCtx) => {
+      const { params, body, user, set } = elysiaCtx
+      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const workerEnv = env as unknown as Env
+      if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
+      const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
+      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+      try {
+        const result = await aiImportService.applySuggestionSet(
+          db,
+          kv,
+          params.id,
+          body.dryRunHash,
+          user.id,
+          tenantCtx?.tenant.id,
+          {
+            requestId: (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
+            pathname: requestPathname,
+            method: elysiaCtx.request.method,
+          }
+        )
+        return { success: true as const, data: result }
+      } catch (err) {
+        set.status = 400
+        return {
+          success: false as const,
+          err: {
+            code: 'AI_IMPORT_APPLY_FAILED',
+            msg: err instanceof Error ? err.message : 'Suggestion apply failed',
+          },
+        }
+      }
+    },
+    {
+      auth: true,
+      params: t.Object({ id: t.String({ minLength: 1 }) }),
+      body: t.Object({ dryRunHash: t.String({ minLength: 1 }) }),
     }
   )
   .post(

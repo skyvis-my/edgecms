@@ -3,6 +3,13 @@ import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import { encodeBlurhash } from './blurhash'
+import {
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  isAllowedAssetMimeType,
+  isDangerousAssetFile,
+  normalizeAllowedAssetMimeTypes,
+  resolveAssetMimeType,
+} from './file-policy'
 import { imageCodec } from './image-codec'
 import { imagePipeline } from './image-pipeline'
 import { buildOriginalKey, buildVariantKey } from './r2-keys'
@@ -31,6 +38,8 @@ export interface SemanticAssetSearchInput {
   mimeTypePrefix?: string
 }
 
+type DeferAssetVectorWork = (promise: Promise<unknown>) => void
+
 async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
   for (let i = 0; i < items.length; i += chunkSize) {
     const chunk = items.slice(i, i + chunkSize)
@@ -49,14 +58,36 @@ function estimateDecodedSize(base64: string): number {
   return Math.floor((normalized.length * 3) / 4) - padding
 }
 
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+export const DEFAULT_ASSET_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+export const DEFAULT_ASSET_UPLOAD_MAX_DIMENSION = 2048
+export { DEFAULT_ASSET_ALLOWED_MIME_TYPES, normalizeAllowedAssetMimeTypes }
 
-const PRD_MAX_DIMENSION_BY_VARIANT = new Map<string, number>([
+function buildUploadTooLargeMessage(maxUploadBytes: number) {
+  return `Asset upload exceeds maximum size of ${maxUploadBytes} bytes`
+}
+
+function buildUploadTypeBlockedMessage(mimeType: string) {
+  return `Asset upload type is not allowed: ${mimeType || 'unknown'}`
+}
+
+const DEFAULT_MAX_DIMENSION_BY_VARIANT = new Map<string, number>([
   ['thumbnail', 150],
   ['small', 480],
   ['medium', 1024],
-  ['large', 2048],
+  ['large', DEFAULT_ASSET_UPLOAD_MAX_DIMENSION],
 ])
+
+function scheduleAssetVectorWork(
+  promise: Promise<unknown>,
+  defer: DeferAssetVectorWork | undefined
+) {
+  if (defer) {
+    defer(promise)
+    return
+  }
+
+  void promise
+}
 
 export const assetsService = {
   async upload(
@@ -65,27 +96,40 @@ export const assetsService = {
     input: UploadAssetInput,
     tenantId?: string,
     workerEnv?: Env,
-    createdBy?: string
+    createdBy?: string,
+    defer?: DeferAssetVectorWork,
+    maxUploadBytes = DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+    maxUploadDimension = DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
+    allowedMimeTypes = [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
   ) {
     const tenantScope = tenantId ?? 'global'
     const now = new Date().toISOString()
     const assetId = crypto.randomUUID()
     const originalKey = buildOriginalKey(tenantScope, assetId, input.filename)
+    const mimeType = resolveAssetMimeType(input.filename, input.mimeType)
+    const normalizedAllowedMimeTypes = normalizeAllowedAssetMimeTypes(allowedMimeTypes)
 
-    if (estimateDecodedSize(input.contentBase64) > MAX_UPLOAD_BYTES) {
-      throw new Error('Asset upload exceeds maximum size of 10MB')
+    if (
+      isDangerousAssetFile(input.filename, mimeType) ||
+      !isAllowedAssetMimeType(mimeType, normalizedAllowedMimeTypes)
+    ) {
+      throw new Error(buildUploadTypeBlockedMessage(mimeType))
+    }
+
+    if (estimateDecodedSize(input.contentBase64) > maxUploadBytes) {
+      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
     }
 
     const originalBytes = bytesFromBase64(input.contentBase64)
-    if (originalBytes.byteLength > MAX_UPLOAD_BYTES) {
-      throw new Error('Asset upload exceeds maximum size of 10MB')
+    if (originalBytes.byteLength > maxUploadBytes) {
+      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
     }
 
     await r2.put(originalKey, originalBytes, {
-      httpMetadata: { contentType: input.mimeType },
+      httpMetadata: { contentType: mimeType },
     })
 
-    const isImage = input.mimeType.startsWith('image/')
+    const isImage = mimeType.startsWith('image/')
 
     const inferredWidth =
       input.width ??
@@ -103,10 +147,11 @@ export const assetsService = {
     const requestedVariants = imagePipeline.planVariants({
       tenantId: tenantScope,
       assetId,
-      mimeType: input.mimeType,
+      mimeType,
       bytes: originalBytes,
       width: inferredWidth,
       height: inferredHeight,
+      maxDimension: maxUploadDimension,
     })
 
     const providedVariantByKey = new Map(
@@ -137,7 +182,7 @@ export const assetsService = {
       id: assetId,
       tenantId: tenantScope,
       filename: input.filename,
-      mimeType: input.mimeType,
+      mimeType,
       size: originalBytes.byteLength,
       width: storedWidth,
       height: storedHeight,
@@ -179,7 +224,13 @@ export const assetsService = {
             throw new Error('Missing decoded image')
           }
           const maxDimension =
-            PRD_MAX_DIMENSION_BY_VARIANT.get(variant.variant) ?? Math.max(decoded.width, decoded.height)
+            variant.variant === 'large'
+              ? maxUploadDimension
+              : Math.min(
+                  DEFAULT_MAX_DIMENSION_BY_VARIANT.get(variant.variant) ??
+                    Math.max(decoded.width, decoded.height),
+                  maxUploadDimension
+                )
           const encoded = await imageCodec.encode(decoded, maxDimension, variant.format)
           variantBytes = encoded.bytes
           width = encoded.width
@@ -206,7 +257,7 @@ export const assetsService = {
     await runInChunks(variantRows, 10, (variant) =>
       r2.put(variant.objectKey, variant.bytes, {
         httpMetadata: {
-          contentType: variant.format === 'original' ? input.mimeType : `image/${variant.format}`,
+          contentType: variant.format === 'original' ? mimeType : `image/${variant.format}`,
         },
       })
     )
@@ -219,15 +270,16 @@ export const assetsService = {
     const createdAsset = await assetsRepository.findById(db, asset.id, tenantScope)
 
     if (createdAsset && workerEnv) {
-      try {
-        await indexAssetVector(workerEnv, createdAsset, tenantScope)
-      } catch (error) {
-        logger.warn('asset_vector_index_failed', {
-          assetId,
-          tenantId: tenantScope,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
+      scheduleAssetVectorWork(
+        indexAssetVector(workerEnv, createdAsset, tenantScope).catch((error) => {
+          logger.warn('asset_vector_index_failed', {
+            assetId,
+            tenantId: tenantScope,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }),
+        defer
+      )
     }
 
     return createdAsset
@@ -235,6 +287,13 @@ export const assetsService = {
 
   async list(db: Database, tenantId?: string) {
     return assetsRepository.findAll(db, tenantId)
+  },
+
+  async usage(db: Database, tenantId?: string) {
+    if (tenantId) {
+      return [await assetsRepository.summarizeUsage(db, tenantId)]
+    }
+    return assetsRepository.summarizeUsageByTenant(db)
   },
 
   async getById(db: Database, id: string, tenantId?: string) {
@@ -246,7 +305,8 @@ export const assetsService = {
     id: string,
     filename: string,
     tenantId?: string,
-    workerEnv?: Env
+    workerEnv?: Env,
+    defer?: DeferAssetVectorWork
   ) {
     const tenantScope = tenantId ?? 'global'
     const normalized = filename
@@ -262,15 +322,16 @@ export const assetsService = {
 
     const updatedAsset = await assetsRepository.updateFilename(db, id, normalized, tenantScope)
     if (updatedAsset && workerEnv) {
-      try {
-        await indexAssetVector(workerEnv, updatedAsset, tenantScope)
-      } catch (error) {
-        logger.warn('asset_vector_reindex_failed', {
-          id,
-          tenantId: tenantScope,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
+      scheduleAssetVectorWork(
+        indexAssetVector(workerEnv, updatedAsset, tenantScope).catch((error) => {
+          logger.warn('asset_vector_reindex_failed', {
+            id,
+            tenantId: tenantScope,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }),
+        defer
+      )
     }
 
     return updatedAsset
@@ -281,12 +342,20 @@ export const assetsService = {
     r2: R2Bucket,
     id: string,
     tenantId?: string,
-    workerEnv?: Env
+    workerEnv?: Env,
+    defer?: DeferAssetVectorWork
   ) {
-    return this.deleteMany(db, r2, [id], tenantId, workerEnv)
+    return this.deleteMany(db, r2, [id], tenantId, workerEnv, defer)
   },
 
-  async deleteMany(db: Database, _r2: R2Bucket, ids: string[], tenantId?: string, workerEnv?: Env) {
+  async deleteMany(
+    db: Database,
+    _r2: R2Bucket,
+    ids: string[],
+    tenantId?: string,
+    workerEnv?: Env,
+    defer?: DeferAssetVectorWork
+  ) {
     const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
     if (uniqueIds.length === 0) {
@@ -301,15 +370,16 @@ export const assetsService = {
     )
 
     if (deletedIds.length > 0 && workerEnv) {
-      try {
-        await removeAssetVectors(workerEnv, deletedIds, tenantScope)
-      } catch (error) {
-        logger.warn('asset_vector_delete_failed', {
-          tenantId: tenantScope,
-          count: deletedIds.length,
-          error: error instanceof Error ? error.message : String(error),
-        })
-      }
+      scheduleAssetVectorWork(
+        removeAssetVectors(workerEnv, deletedIds, tenantScope).catch((error) => {
+          logger.warn('asset_vector_delete_failed', {
+            tenantId: tenantScope,
+            count: deletedIds.length,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }),
+        defer
+      )
     }
 
     return { deletedIds }

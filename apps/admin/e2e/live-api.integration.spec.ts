@@ -1,4 +1,7 @@
 import { expect, test } from '@playwright/test'
+import { installSmokeGuards } from './smoke-guards'
+
+installSmokeGuards()
 
 test.skip(process.env.E2E_LIVE_API !== '1', 'Requires E2E_LIVE_API=1')
 

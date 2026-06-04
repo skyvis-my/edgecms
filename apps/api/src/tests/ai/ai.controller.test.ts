@@ -5,6 +5,7 @@ type AiCommandResponseBody = {
   success: boolean
   data?: { commands: Array<{ actor: { userId: string } }> }
   error?: { code: string }
+  err?: { code: string }
 }
 
 const mockDb = {} as D1Database
@@ -147,5 +148,20 @@ describe('aiController', () => {
     }
     expect(body.success).toBe(true)
     expect(body.data?.steps[0]?.status).toBe('completed')
+  })
+
+  it('keeps AI import review disabled by default for the launch release', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/ai/import-batches', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ intent: 'turn brochure into content' }),
+      })
+    )
+
+    expect(response.status).toBe(404)
+    const body = (await response.json()) as AiCommandResponseBody
+    expect(body.success).toBe(false)
+    expect(body.err?.code).toBe('AI_IMPORT_REVIEW_DISABLED')
   })
 })

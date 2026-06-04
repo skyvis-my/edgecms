@@ -23,9 +23,9 @@ binding = "ASSETS"
 # SPA fallback: serve index.html for any path not matching a static file
 # This enables client-side routing (TanStack Router)
 not_found_handling = "single-page-application"
-# Route /api/* requests to the Worker (ElysiaJS) first;
+# Route /api and /api/* requests to the Worker (ElysiaJS) first;
 # all other routes are served from static assets with SPA fallback
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api", "/api/*"]
 
 # D1 Database
 [[d1_databases]]
@@ -77,12 +77,12 @@ name = "edgecms-api-staging"
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-staging"
-database_id = "STAGING_DATABASE_ID"
+database_id = "3c5db4fe-5ec0-4af3-a341-337a6b990049"
 migrations_dir = "drizzle/migrations"
 
 [[env.staging.kv_namespaces]]
 binding = "CACHE"
-id = "STAGING_KV_NAMESPACE_ID"
+id = "040e298360724b47ba57e763412399af"
 
 [[env.staging.r2_buckets]]
 binding = "MEDIA"
@@ -112,12 +112,12 @@ name = "edgecms-api-production"
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-production"
-database_id = "PRODUCTION_DATABASE_ID"
+database_id = "6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a"
 migrations_dir = "drizzle/migrations"
 
 [[env.production.kv_namespaces]]
 binding = "CACHE"
-id = "PRODUCTION_KV_NAMESPACE_ID"
+id = "c97c38dcdfd14df89da8fa98473d2c68"
 
 [[env.production.r2_buckets]]
 binding = "MEDIA"

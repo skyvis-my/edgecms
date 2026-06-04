@@ -1,9 +1,11 @@
 import {
   ArrowUpDown,
   FolderPlus,
+  FolderUp,
   LayoutGrid,
   List,
   SlidersHorizontal,
+  Upload,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -42,10 +44,14 @@ type MediaToolbarProps = {
   selectedSummary: AssetSummary
   pendingMediaCount: number
   onStartCreatingFolder: () => void
+  onUploadFiles: () => void
+  onUploadFolder: () => void
   showQualitySettings: boolean
   onToggleQualitySettings: () => void
   quality: number
   onQualityChange: (value: number) => void
+  maxUploadBytes: number
+  maxUploadDimension: number
 }
 
 export function MediaToolbar({
@@ -72,10 +78,14 @@ export function MediaToolbar({
   selectedSummary,
   pendingMediaCount,
   onStartCreatingFolder,
+  onUploadFiles,
+  onUploadFolder,
   showQualitySettings,
   onToggleQualitySettings,
   quality,
   onQualityChange,
+  maxUploadBytes,
+  maxUploadDimension,
 }: MediaToolbarProps) {
   return (
     <>
@@ -234,17 +244,39 @@ export function MediaToolbar({
             </span>
           </span>
         </div>
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={onUploadFiles}
+            size='sm'
+            aria-label='Upload files'
+            title='Upload one or more files'
+          >
+            <Upload className='h-4 w-4' />
+            Upload
+          </Button>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={onUploadFolder}
+            size='sm'
+            aria-label='Folder upload'
+            title='Folder upload'
+          >
+            <FolderUp className='h-4 w-4' />
+            Folder upload
+          </Button>
           <Button
             type='button'
             variant='outline'
             onClick={onStartCreatingFolder}
             size='sm'
-            aria-label='Folder'
-            title='Folder'
+            aria-label='New folder'
+            title='New folder'
           >
             <FolderPlus className='h-4 w-4' />
-            Folder
+            New folder
           </Button>
           <Button
             type='button'
@@ -263,6 +295,9 @@ export function MediaToolbar({
         <div className='rounded-md border bg-muted/20 p-3'>
           <div className='mb-2 text-xs font-medium text-muted-foreground'>
             Upload quality: {quality}%
+          </div>
+          <div className='mb-2 text-xs text-muted-foreground'>
+            Upload cap: {formatBytes(maxUploadBytes)} / {maxUploadDimension}px
           </div>
           <Input
             type='range'

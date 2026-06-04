@@ -20,7 +20,7 @@ describe('getSidebarNavGroups', () => {
     expect(allTitles).toContain('Content Models')
     expect(allTitles).toContain('Publishing')
     expect(allTitles).toContain('Users')
-    expect(allTitles).toContain('Tenants')
+    expect(allTitles).not.toContain('Tenants')
     expect(allTitles).toContain('Settings')
     expect(allTitles).toContain('Plugins')
   })

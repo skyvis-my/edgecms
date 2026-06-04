@@ -156,10 +156,15 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
       }
 
       const db = createDb((env as unknown as Env).DB)
-      const result = await rbacService.updateRole(db, params.roleId, {
-        name: body.name,
-        description: body.description,
-      })
+      const result = await rbacService.updateRole(
+        db,
+        tenantCtx.tenant.id,
+        params.roleId,
+        {
+          name: body.name,
+          description: body.description,
+        }
+      )
 
       if (!result.success) {
         set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
@@ -193,7 +198,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
       }
 
       const db = createDb((env as unknown as Env).DB)
-      const result = await rbacService.deleteCustomRole(db, params.roleId)
+      const result = await rbacService.deleteCustomRole(db, tenantCtx.tenant.id, params.roleId)
 
       if (!result.success) {
         set.status = result.error.code === 'NOT_FOUND' ? 404 : 403

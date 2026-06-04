@@ -25,6 +25,7 @@ export interface Env {
   AI_GATEWAY_URL?: string
   AI_GATEWAY_ROUTE_ID?: string
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
+  ENABLE_AI_IMPORT_REVIEW?: string
   EDGE_PLUGINS_JSON?: string
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
@@ -57,6 +58,7 @@ export const envSchema = {
   AI_GATEWAY_URL: 'string',
   AI_GATEWAY_ROUTE_ID: 'string',
   AI_GATEWAY_GUARDRAILS_PROFILE_ID: 'string',
+  ENABLE_AI_IMPORT_REVIEW: 'string',
   EDGE_PLUGINS_JSON: 'string',
   EDGE_PLUGIN_HOOK_TIMEOUT_MS: 'string',
   WEBHOOK_ALLOWED_HOSTS: 'string',

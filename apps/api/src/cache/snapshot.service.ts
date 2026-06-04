@@ -197,9 +197,14 @@ export const snapshotService = {
     }
 
     // Try to find entry by ID first, then by slug
-    let entry = await entriesRepository.findById(db, entryIdOrSlug)
+    let entry = await entriesRepository.findById(db, entryIdOrSlug, tenantId)
     if (!entry || entry.collectionId !== collection.id) {
-      entry = await entriesRepository.findByCollectionAndSlug(db, collection.id, entryIdOrSlug)
+      entry = await entriesRepository.findByCollectionAndSlug(
+        db,
+        collection.id,
+        entryIdOrSlug,
+        tenantId
+      )
     }
 
     if (!entry) {

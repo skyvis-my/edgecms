@@ -21,7 +21,7 @@ const mockEnv = {
   SUPER_ADMIN_DEV_MODE: 'true' as string | undefined,
 }
 
-let mockUser = { id: 'u1', email: 'admin@example.com' }
+let mockUser: { id: string; email: string; role?: string } = { id: 'u1', email: 'admin@example.com' }
 
 const mockService = {
   findAll: vi.fn(),
@@ -69,6 +69,17 @@ describe('tenantsController (repo-backed)', () => {
     mockService.findAll.mockResolvedValueOnce(ok([{ id: 't1', slug: 'acme', name: 'Acme' }]))
 
     const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
+    expect(response.status).toBe(200)
+  })
+
+  it('allows superadmin role when SUPER_ADMIN_EMAILS does not include user', async () => {
+    mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+    mockEnv.SUPER_ADMIN_EMAILS = 'other@example.com'
+    mockUser = { id: 'u1', email: 'admin@example.com', role: 'superadmin' }
+    mockService.findAll.mockResolvedValueOnce(ok([{ id: 't1', slug: 'acme', name: 'Acme' }]))
+
+    const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
+
     expect(response.status).toBe(200)
   })
 

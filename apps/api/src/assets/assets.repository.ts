@@ -1,10 +1,15 @@
-import { and, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, isNull, like, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
 export type AssetRow = typeof assets.$inferSelect
 export type AssetVariantRow = typeof assetVariants.$inferSelect
 export type AssetWithVariants = AssetRow & { variants: AssetVariantRow[] }
+export type AssetUsageSummary = {
+  tenantId: string
+  assetCount: number
+  totalBytes: number
+}
 
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
@@ -38,6 +43,42 @@ export const assetsRepository = {
   async createVariants(db: Database, rows: (typeof assetVariants.$inferInsert)[]): Promise<void> {
     if (rows.length === 0) return
     await db.insert(assetVariants).values(rows)
+  },
+
+  async summarizeUsage(db: Database, tenantId?: string): Promise<AssetUsageSummary> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .select({
+        assetCount: count(assets.id),
+        totalBytes: sql<number>`coalesce(sum(${assets.size}), 0)`,
+      })
+      .from(assets)
+      .where(and(eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .all()
+    const row = rows[0]
+    return {
+      tenantId: tenantScope,
+      assetCount: Number(row?.assetCount ?? 0),
+      totalBytes: Number(row?.totalBytes ?? 0),
+    }
+  },
+
+  async summarizeUsageByTenant(db: Database): Promise<AssetUsageSummary[]> {
+    const rows = await db
+      .select({
+        tenantId: assets.tenantId,
+        assetCount: count(assets.id),
+        totalBytes: sql<number>`coalesce(sum(${assets.size}), 0)`,
+      })
+      .from(assets)
+      .where(isNull(assets.deletedAt))
+      .groupBy(assets.tenantId)
+      .all()
+    return rows.map((row) => ({
+      tenantId: row.tenantId,
+      assetCount: Number(row.assetCount),
+      totalBytes: Number(row.totalBytes ?? 0),
+    }))
   },
 
   async findAll(db: Database, tenantId?: string): Promise<AssetWithVariants[]> {

@@ -1,4 +1,5 @@
 import type { Database } from '@/database/db'
+import { normalizeAllowedAssetMimeTypes } from '@/assets/file-policy'
 import type { ServiceResult } from '@/shared/types/result'
 import { rbacService } from '@/auth/rbac.service'
 import {
@@ -20,6 +21,9 @@ export interface CreateTenantInput {
   localeCatalog?: string[]
   targetUrl?: string
   corsOrigin?: string
+  mediaUploadMaxBytes?: number
+  mediaUploadMaxDimension?: number
+  mediaAllowedMimeTypes?: string[]
 }
 
 /** Input for updating a tenant. */
@@ -30,6 +34,9 @@ export interface UpdateTenantInput {
   localeCatalog?: string[]
   targetUrl?: string
   corsOrigin?: string
+  mediaUploadMaxBytes?: number
+  mediaUploadMaxDimension?: number
+  mediaAllowedMimeTypes?: string[]
 }
 
 /** Input for provisioning tenant resources. */
@@ -48,6 +55,8 @@ export interface AddUserToTenantInput {
 const VALID_ROLES = ['owner', 'admin', 'member'] as const
 export type TenantRole = (typeof VALID_ROLES)[number]
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en']
+const DEFAULT_MEDIA_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
+const DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION = 2048
 
 /**
  * Validate a tenant slug.
@@ -92,6 +101,26 @@ function validateHttpUrl(value: string, field: 'targetUrl' | 'corsOrigin'): stri
   } catch {
     return `${field} must be a valid URL`
   }
+}
+
+function normalizeMediaUploadMaxBytes(value: number | undefined): number {
+  return value ?? DEFAULT_MEDIA_UPLOAD_MAX_BYTES
+}
+
+function normalizeMediaUploadMaxDimension(value: number | undefined): number {
+  return value ?? DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION
+}
+
+function validateAllowedMimeTypes(value: string[]): string | null {
+  if (value.length === 0) return 'mediaAllowedMimeTypes must include at least one safe MIME type'
+  return null
+}
+
+function validatePositiveInteger(value: number, field: string): string | null {
+  if (!Number.isInteger(value) || value < 1) {
+    return `${field} must be a positive integer`
+  }
+  return null
 }
 
 /**
@@ -186,6 +215,33 @@ export const tenantsService = {
     }
     const targetUrl = normalizeOptionalUrl(input.targetUrl)
     const corsOrigin = normalizeOptionalUrl(input.corsOrigin)
+    const mediaUploadMaxBytes = normalizeMediaUploadMaxBytes(input.mediaUploadMaxBytes)
+    const mediaUploadMaxDimension = normalizeMediaUploadMaxDimension(input.mediaUploadMaxDimension)
+    const mediaAllowedMimeTypes = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
+    const mediaUploadMaxBytesError = validatePositiveInteger(
+      mediaUploadMaxBytes,
+      'mediaUploadMaxBytes'
+    )
+    if (mediaUploadMaxBytesError) {
+      return { success: false, error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxBytesError } }
+    }
+    const mediaUploadMaxDimensionError = validatePositiveInteger(
+      mediaUploadMaxDimension,
+      'mediaUploadMaxDimension'
+    )
+    if (mediaUploadMaxDimensionError) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxDimensionError },
+      }
+    }
+    const mediaAllowedMimeTypesError = validateAllowedMimeTypes(mediaAllowedMimeTypes)
+    if (mediaAllowedMimeTypesError) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: mediaAllowedMimeTypesError },
+      }
+    }
     if (targetUrl) {
       const urlError = validateHttpUrl(targetUrl, 'targetUrl')
       if (urlError) {
@@ -210,6 +266,9 @@ export const tenantsService = {
       localeCatalog,
       targetUrl,
       corsOrigin,
+      mediaUploadMaxBytes,
+      mediaUploadMaxDimension,
+      mediaAllowedMimeTypes,
       createdAt: now,
       updatedAt: now,
     })
@@ -301,6 +360,41 @@ export const tenantsService = {
         }
       }
       input.corsOrigin = normalizedCorsOrigin ?? undefined
+    }
+    if (input.mediaUploadMaxBytes !== undefined) {
+      const mediaUploadMaxBytesError = validatePositiveInteger(
+        input.mediaUploadMaxBytes,
+        'mediaUploadMaxBytes'
+      )
+      if (mediaUploadMaxBytesError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxBytesError },
+        }
+      }
+    }
+    if (input.mediaUploadMaxDimension !== undefined) {
+      const mediaUploadMaxDimensionError = validatePositiveInteger(
+        input.mediaUploadMaxDimension,
+        'mediaUploadMaxDimension'
+      )
+      if (mediaUploadMaxDimensionError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxDimensionError },
+        }
+      }
+    }
+    if (input.mediaAllowedMimeTypes !== undefined) {
+      const mediaAllowedMimeTypes = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
+      const mediaAllowedMimeTypesError = validateAllowedMimeTypes(mediaAllowedMimeTypes)
+      if (mediaAllowedMimeTypesError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: mediaAllowedMimeTypesError },
+        }
+      }
+      input.mediaAllowedMimeTypes = mediaAllowedMimeTypes
     }
 
     const now = new Date().toISOString()

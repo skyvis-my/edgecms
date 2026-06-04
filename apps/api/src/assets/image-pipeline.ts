@@ -17,6 +17,7 @@ export interface ImagePipelineInput {
   bytes: Uint8Array
   width?: number
   height?: number
+  maxDimension?: number
 }
 
 export interface ImagePipeline {
@@ -29,6 +30,7 @@ const PRD_VARIANTS: Array<{ variant: VariantName; max: number }> = [
   { variant: 'medium', max: 1024 },
   { variant: 'large', max: 2048 },
 ]
+const DEFAULT_MAX_DIMENSION = 2048
 
 function scaleDimensions(
   width: number | undefined,
@@ -74,8 +76,11 @@ export const imagePipeline: ImagePipeline = {
       },
     ]
 
+    const maxDimension = input.maxDimension ?? DEFAULT_MAX_DIMENSION
+
     for (const variant of PRD_VARIANTS) {
-      const dimensions = scaleDimensions(input.width, input.height, variant.max)
+      const variantMax = variant.variant === 'large' ? maxDimension : Math.min(variant.max, maxDimension)
+      const dimensions = scaleDimensions(input.width, input.height, variantMax)
       variants.push({
         variant: variant.variant,
         format: 'avif',

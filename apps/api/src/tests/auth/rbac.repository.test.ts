@@ -26,6 +26,7 @@ describe('rbacRepository', () => {
       selectResults: [
         [role], // findRolesByTenant
         [role], // findRoleById
+        [role], // findRoleByTenantAndId
         [role], // findRoleByTenantAndName
         [permission], // findPermissionsByRole
       ],
@@ -42,6 +43,7 @@ describe('rbacRepository', () => {
       role,
     ])
     expect(await rbacRepository.findRoleById(db as unknown as Database, 'r1')).toEqual(role)
+    expect(await rbacRepository.findRoleByTenantAndId(db as unknown as Database, 't1', 'r1')).toEqual(role)
     expect(await rbacRepository.findRoleByTenantAndName(db as unknown as Database, 't1', 'admin')).toEqual(role)
     expect(await rbacRepository.findPermissionsByRole(db as unknown as Database, 'r1')).toEqual([
       permission,
@@ -49,28 +51,31 @@ describe('rbacRepository', () => {
     expect(await rbacRepository.createRole(db as unknown as Database, role)).toEqual(role)
     expect(await rbacRepository.createPermission(db as unknown as Database, permission)).toEqual(permission)
     expect(
-      await rbacRepository.updateRole(db as unknown as Database, 'r1', { name: 'updated-name' })
+      await rbacRepository.updateRole(db as unknown as Database, 't1', 'r1', { name: 'updated-name' })
     ).toEqual({
       ...role,
       name: 'updated-name',
     })
-    expect(await rbacRepository.deleteRole(db as unknown as Database, 'r1')).toBe(true)
+    expect(await rbacRepository.deleteRole(db as unknown as Database, 't1', 'r1')).toBe(true)
     expect(await rbacRepository.deletePermission(db as unknown as Database, 'p1')).toBe(true)
   })
 
   it('returns false/undefined for empty mutation results', async () => {
     const db = createDbMock({
-      selectResults: [[], [], []],
+      selectResults: [[], [], [], []],
       returningResults: [[], [], [], [], []],
     })
 
     expect(await rbacRepository.findRoleById(db as unknown as Database, 'missing')).toBeUndefined()
     expect(
+      await rbacRepository.findRoleByTenantAndId(db as unknown as Database, 't1', 'missing')
+    ).toBeUndefined()
+    expect(
       await rbacRepository.findRoleByTenantAndName(db as unknown as Database, 't1', 'missing')
     ).toBeUndefined()
-    expect(await rbacRepository.deleteRole(db as unknown as Database, 'missing')).toBe(false)
+    expect(await rbacRepository.deleteRole(db as unknown as Database, 't1', 'missing')).toBe(false)
     expect(await rbacRepository.deletePermission(db as unknown as Database, 'missing')).toBe(false)
-    expect(await rbacRepository.updateRole(db as unknown as Database, 'missing', {})).toBeUndefined()
+    expect(await rbacRepository.updateRole(db as unknown as Database, 't1', 'missing', {})).toBeUndefined()
   })
 
   it('findPermissionsByRole returns empty array when no permissions exist', async () => {

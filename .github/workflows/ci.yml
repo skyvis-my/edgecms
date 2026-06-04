@@ -123,4 +123,4 @@ jobs:
       - name: Run remote PRD smoke
         env:
           BASE_URL: ${{ inputs.e2e_smoke_base_url }}
-        run: bun run test:prd-smoke:remote
+        run: bun run smoke:e2e:remote

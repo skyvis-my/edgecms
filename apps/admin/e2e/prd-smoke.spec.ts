@@ -1,4 +1,7 @@
 import { expect, type Page, type Route, test } from '@playwright/test'
+import { installSmokeGuards } from './smoke-guards'
+
+installSmokeGuards()
 
 type Tenant = {
   id: string
@@ -46,11 +49,42 @@ type Asset = {
   variants: unknown[]
 }
 
+type Webhook = {
+  id: string
+  url: string
+  events: string[]
+  headers: Record<string, string>
+  secret: string
+  retryConfig: {
+    maxRetries: number
+    timeout: number
+  }
+  status: 'enabled' | 'disabled'
+  createdAt: string
+  updatedAt: string
+  lastDeliveryStatus?: string
+}
+
+type User = {
+  id: string
+  firstName: string
+  lastName: string
+  username: string
+  email: string
+  phoneNumber: string
+  status: 'active' | 'inactive' | 'invited' | 'suspended'
+  role: 'superadmin' | 'admin' | 'editor' | 'viewer'
+  createdAt: string
+  updatedAt: string
+}
+
 type MockState = {
   tenants: Tenant[]
   collections: Collection[]
   entries: Entry[]
   assets: Asset[]
+  webhooks: Webhook[]
+  users: User[]
   commandSeq: number
 }
 
@@ -59,6 +93,7 @@ const SESSION_CACHE = {
     id: 'user-admin',
     name: 'Admin User',
     email: 'admin@example.com',
+    role: 'admin',
   },
   session: {
     expiresAt: '2099-01-01T00:00:00.000Z',
@@ -118,6 +153,24 @@ const buildInitialState = (): MockState => {
         createdAt: now,
         updatedAt: now,
       },
+      {
+        id: 'col-settings',
+        name: 'Site Settings',
+        slug: 'site-settings',
+        singleton: true,
+        fields: [
+          {
+            name: 'siteName',
+            type: 'text',
+            required: true,
+            localizable: false,
+          },
+        ],
+        defaultLocale: 'en',
+        supportedLocales: ['en'],
+        createdAt: now,
+        updatedAt: now,
+      },
     ],
     entries: [
       {
@@ -151,6 +204,41 @@ const buildInitialState = (): MockState => {
         mimeType: 'image/jpeg',
         size: 1024,
         variants: [],
+      },
+      {
+        id: 'asset-2',
+        filename: 'docs/brand-guidelines.pdf',
+        mimeType: 'application/pdf',
+        size: 2048,
+        variants: [],
+      },
+    ],
+    webhooks: [
+      {
+        id: 'webhook-1',
+        url: 'https://example.com/edgecms-webhook',
+        events: ['entry.created', 'entry.published'],
+        headers: {},
+        secret: 'test-secret',
+        retryConfig: { maxRetries: 3, timeout: 5000 },
+        status: 'enabled',
+        createdAt: now,
+        updatedAt: now,
+        lastDeliveryStatus: 'delivered',
+      },
+    ],
+    users: [
+      {
+        id: 'user-editor',
+        firstName: 'Editor',
+        lastName: 'User',
+        username: 'editor_user',
+        email: 'editor@example.com',
+        phoneNumber: '+10000000000',
+        status: 'active',
+        role: 'editor',
+        createdAt: now,
+        updatedAt: now,
       },
     ],
     commandSeq: 0,
@@ -249,7 +337,7 @@ function applyCommand(state: MockState, rawEnvelope: unknown): Entry | null {
 }
 
 function routeMatches(pathname: string, suffix: string) {
-  return pathname === suffix || pathname.endsWith(`/tenants/acme${suffix}`)
+  return pathname === suffix || pathname === `/api${suffix}` || pathname.endsWith(`/tenants/acme${suffix}`)
 }
 
 async function setupMockApi(page: Page, state: MockState) {
@@ -258,6 +346,22 @@ async function setupMockApi(page: Page, state: MockState) {
     const method = request.method()
     const url = new URL(request.url())
     const { pathname, searchParams } = url
+
+    if (method === 'GET' && pathname === '/api/bootstrap/status') {
+      await fulfillJson(route, {
+        needsOnboarding: false,
+        userCount: 1,
+      })
+      return
+    }
+
+    if (
+      method === 'GET' &&
+      (pathname === '/api/auth/get-session' || pathname === '/api/auth/session')
+    ) {
+      await fulfillJson(route, SESSION_CACHE)
+      return
+    }
 
     if (pathname.startsWith('/api/auth/')) {
       await fulfillJson(route, {
@@ -282,6 +386,29 @@ async function setupMockApi(page: Page, state: MockState) {
 
     if (method === 'GET' && pathname === '/api/admin/tenants') {
       await fulfillJson(route, state.tenants)
+      return
+    }
+
+    if (method === 'GET' && /^\/api\/(?:tenants\/[^/]+\/)?admin\/tenants\/[^/]+$/.test(pathname)) {
+      const tenantSlug = pathname.split('/').pop() ?? ''
+      const tenant = state.tenants.find((candidate) => candidate.slug === tenantSlug)
+      await fulfillJson(
+        route,
+        tenant
+          ? {
+              ...tenant,
+              users: [
+                {
+                  id: 'tenant-user-editor',
+                  email: 'editor@example.com',
+                  name: 'Editor User',
+                  role: 'admin',
+                },
+              ],
+            }
+          : null,
+        tenant ? 200 : 404
+      )
       return
     }
 
@@ -381,6 +508,44 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
+    if (method === 'GET' && /\/api\/(?:tenants\/[^/]+\/)?public\/[^/]+\/[^/]+$/.test(pathname)) {
+      const [, collectionSlug, entrySlug] =
+        pathname.match(/\/public\/([^/]+)\/([^/]+)$/)?.map(decodeURIComponent) ?? []
+      const collection = state.collections.find((candidate) => candidate.slug === collectionSlug)
+      const entry = collection
+        ? state.entries.find(
+            (candidate) =>
+              candidate.collectionId === collection.id &&
+              candidate.slug === entrySlug &&
+              candidate.status === 'published'
+          )
+        : undefined
+
+      await fulfillJson(
+        route,
+        entry
+          ? {
+              id: entry.id,
+              slug: entry.slug,
+              collection: collection?.slug,
+              data: entry.data,
+            }
+          : { error: 'Not found' },
+        entry ? 200 : 404
+      )
+      return
+    }
+
+    if (method === 'GET' && routeMatches(pathname, '/admin/webhooks')) {
+      await fulfillJson(route, state.webhooks)
+      return
+    }
+
+    if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
+      await fulfillJson(route, state.users)
+      return
+    }
+
     if (method === 'POST' && routeMatches(pathname, '/admin/assets/delete')) {
       const body = request.postDataJSON() as { ids?: string[] }
       const ids = Array.isArray(body?.ids) ? body.ids : []
@@ -443,6 +608,14 @@ test('smoke: tenant switch updates route to tenant workspace', async ({ page }) 
   await expect(page).toHaveURL(/\/tenants\/acme\/collections/)
 })
 
+test('smoke: collection workspace shows list and singleton definitions', async ({ page }) => {
+  await page.goto('/tenants/acme/collections')
+
+  await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
+  await expect(page.getByText('Posts').first()).toBeVisible()
+  await expect(page.getByText('Site Settings').first()).toBeVisible()
+})
+
 test('smoke: entries CRUD flow (create + delete)', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
 
@@ -455,12 +628,19 @@ test('smoke: entries CRUD flow (create + delete)', async ({ page }) => {
   await page.getByRole('link', { name: 'Back to Entries' }).click()
 
   await expect(page).toHaveURL(/\/tenants\/acme\/collections\/posts\/entries/)
-  await expect(page.getByText('smoke-entry')).toBeVisible()
+  await expect(page.getByText('smoke-entry').first()).toBeVisible()
 
   await page.getByRole('button', { name: 'Delete' }).first().click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
 
   await expect(page.getByText('smoke-entry')).toHaveCount(0)
+})
+
+test('smoke: media manager lists root and nested assets', async ({ page }) => {
+  await page.goto('/tenants/acme/media')
+
+  await expect(page.getByText('cover-image.jpg').first()).toBeVisible()
+  await expect(page.getByText('docs').first()).toBeVisible()
 })
 
 test('smoke: offline queue replay processes pending media task', async ({ page }) => {
@@ -531,10 +711,78 @@ test('smoke: offline queue replay processes pending media task', async ({ page }
     .toBe(0)
 })
 
+test('smoke: admin surfaces render users and webhooks', async ({ page }) => {
+  await page.goto('/tenants/acme/users')
+
+  await expect(page.getByRole('heading', { name: 'User List' })).toBeVisible()
+  await expect(page.getByText('editor_user').first()).toBeVisible()
+  await expect(page.getByText('editor@example.com').first()).toBeVisible()
+
+  await page.goto('/tenants/acme/webhooks')
+
+  await expect(page.getByRole('heading', { name: 'Webhooks' })).toBeVisible()
+  await expect(page.getByText('https://example.com/edgecms-webhook').first()).toBeVisible()
+  await expect(page.getByText('entry.created').first()).toBeVisible()
+})
+
+test('smoke: routing edge cases keep tenant context and not-found page alive', async ({ page }) => {
+  const tenantScopedRequests: string[] = []
+  page.on('request', (request) => {
+    const url = request.url()
+    if (url.includes('/api/tenants/acme/admin/')) {
+      tenantScopedRequests.push(url)
+    }
+  })
+
+  await page.goto('/tenants/acme/collections')
+  await expect.poll(() => tenantScopedRequests.length).toBeGreaterThan(0)
+
+  await page.goto('/tenants/acme/nonexistent-page')
+  await expect(page.locator('body')).toBeVisible()
+})
+
 test('smoke: scheduled publish visibility shows scheduled entries', async ({ page }) => {
   await page.goto('/tenants/acme/publishing')
 
   await expect(page.getByRole('heading', { name: 'Publishing Schedule' })).toBeVisible()
   await expect(page.getByText('Launch Post')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Publish Now' })).toBeVisible()
+})
+
+test('smoke: first publish is readable through public API', async ({ page }) => {
+  await page.goto('/tenants/acme/publishing')
+
+  const publicEntry = await page.evaluate(async () => {
+    const publishResponse = await fetch('/api/tenants/acme/admin/commands', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        type: 'publishNow',
+        payload: { entryId: 'entry-2' },
+        actor: { source: 'admin' },
+        timestamp: new Date().toISOString(),
+      }),
+    })
+    if (!publishResponse.ok) {
+      return {
+        ok: false,
+        status: publishResponse.status,
+        body: await publishResponse.json(),
+      }
+    }
+
+    const response = await fetch('/api/tenants/acme/public/posts/launch-post')
+    return {
+      ok: response.ok,
+      status: response.status,
+      body: await response.json(),
+    }
+  })
+
+  expect(publicEntry.ok).toBe(true)
+  expect(publicEntry.status).toBe(200)
+  expect(publicEntry.body).toMatchObject({
+    slug: 'launch-post',
+    data: { title: 'Launch Post' },
+  })
 })

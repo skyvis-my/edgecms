@@ -61,13 +61,30 @@ type AppInstance = {
   handle: (request: Request) => Promise<Response>
 }
 
+type WorkerAppInstance = AppInstance & {
+  fetch: unknown
+  queue: unknown
+}
+
+let importCounter = 0
+
+function nextImportId(): string {
+  importCounter += 1
+  return `${Date.now()}-${importCounter}`
+}
+
+async function importMain(): Promise<WorkerAppInstance> {
+  const module = await import(`@/main?bypass=${nextImportId()}`)
+  return module.default as WorkerAppInstance
+}
+
 async function importApp(): Promise<AppInstance> {
-  const module = await import(`@/main?bypass=${Date.now()}`)
-  return module.default as AppInstance
+  const module = await import(`@/app?bypass=${nextImportId()}`)
+  return module.createApp() as AppInstance
 }
 
 async function importAppModule() {
-  return import(`@/app?bypass=${Date.now()}`)
+  return import(`@/app?bypass=${nextImportId()}`)
 }
 
 async function signedCsrfHeaders(): Promise<Record<string, string>> {
@@ -184,7 +201,10 @@ describe('Main API app (Elysia integration)', () => {
   })
 
   it('imports main app without route registration errors', async () => {
-    await expect(importApp()).resolves.toBeDefined()
+    const worker = await importMain()
+    expect(typeof worker.fetch).toBe('function')
+    expect(typeof worker.handle).toBe('function')
+    expect(typeof worker.queue).toBe('function')
   })
 
   it('applies plugin hook timeout from EDGE_PLUGIN_HOOK_TIMEOUT_MS', async () => {
@@ -272,6 +292,7 @@ describe('Main API app (Elysia integration)', () => {
         id: 'user-123',
         name: 'Test User',
         email: 'test@example.com',
+        role: 'admin',
       },
       session: {
         id: 'session-123',
@@ -287,7 +308,31 @@ describe('Main API app (Elysia integration)', () => {
       id: 'user-123',
       name: 'Test User',
       email: 'test@example.com',
+      role: 'admin',
     })
+  })
+
+  it('returns effective superadmin role from /api/me when email is configured', async () => {
+    const app = await importApp()
+    mockWorkerEnv.SUPER_ADMIN_EMAILS = 'test@example.com'
+    buildMockAuth({
+      user: {
+        id: 'user-123',
+        name: 'Test User',
+        email: 'test@example.com',
+        role: 'viewer',
+      },
+      session: {
+        id: 'session-123',
+      },
+    })
+
+    const response = await app.handle(new Request('http://localhost/api/me'))
+
+    expect(response.status).toBe(200)
+
+    const body = (await response.json()) as { role: string }
+    expect(body.role).toBe('superadmin')
   })
 
   it('forwards mounted auth route with /api/auth prefix preserved', async () => {
@@ -601,25 +646,17 @@ describe('Main API app (Elysia integration)', () => {
 
   it('rejects invalid HSTS max-age configuration', async () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '-1'
-    const app = await importApp()
-
-    const response = await app.handle(new Request('https://localhost/api/health'))
-
-    expect(response.status).toBe(500)
-    const body = (await response.json()) as { error?: { code?: string } }
-    expect(body.error?.code).toBe('INTERNAL_ERROR')
+    await expect(importApp()).rejects.toThrow(
+      'HSTS_MAX_AGE_SECONDS must be a non-negative integer'
+    )
   })
 
   it('rejects HSTS preload without includeSubDomains and long max-age', async () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '300'
     mockWorkerEnv.HSTS_PRELOAD = 'true'
-    const app = await importApp()
-
-    const response = await app.handle(new Request('https://localhost/api/health'))
-
-    expect(response.status).toBe(500)
-    const body = (await response.json()) as { error?: { code?: string } }
-    expect(body.error?.code).toBe('INTERNAL_ERROR')
+    await expect(importApp()).rejects.toThrow(
+      'HSTS_PRELOAD requires HSTS_INCLUDE_SUBDOMAINS=true and HSTS_MAX_AGE_SECONDS >= 31536000'
+    )
   })
 
   it('uses per-user rate-limit buckets for authenticated reads', async () => {
@@ -652,7 +689,7 @@ describe('Main API app (Elysia integration)', () => {
 
     let lastStatus = 200
     for (let i = 0; i < 121; i++) {
-      const response = await app.handle(new Request('http://localhost/api/health'))
+      const response = await app.handle(new Request('http://localhost/api/admin/entries'))
       lastStatus = response.status
     }
 
@@ -700,7 +737,7 @@ describe('Main API app (Elysia integration)', () => {
     const app = await importApp()
 
     const response = await app.handle(
-      new Request('http://localhost/api/health', {
+      new Request('http://localhost/api/admin/entries', {
         headers: { Authorization: 'Bearer malformed-token' },
       })
     )

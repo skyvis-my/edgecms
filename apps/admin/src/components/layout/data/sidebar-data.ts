@@ -75,16 +75,6 @@ const tenantNavGroups: SidebarData['navGroups'] = [
       },
     ],
   },
-  {
-    title: 'Administration',
-    items: [
-      {
-        title: 'Tenants',
-        url: '/admin/tenants',
-        icon: Building2,
-      },
-    ],
-  },
 ]
 
 const globalNavGroups: SidebarData['navGroups'] = [

@@ -22,7 +22,7 @@ import {
   getRateLimitPolicy,
 } from '@/auth/rate-limit.middleware'
 import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
-import type { ActorRole } from '@/auth/rbac'
+import type { ActorRole, TenantActorRole } from '@/auth/rbac'
 import { rbacService } from '@/auth/rbac.service'
 import { rbacController } from '@/auth/rbac.controller'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
@@ -120,6 +120,19 @@ setMetricSink(
   )
 )
 
+const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
+  ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
+  : undefined
+const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
+  typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
+  ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
+)
+const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
+  typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
+  []
+)
+const startupHstsHeader = buildHstsHeader(typedStartupEnv)
+
 function normalizeOrigin(origin: string): string {
   return origin.replace(/\/$/, '')
 }
@@ -153,28 +166,15 @@ export function classifyCorsSurface(pathname: string): CorsSurface {
   return 'none'
 }
 
-async function resolveAllowedCorsOrigin(request: Request): Promise<string | null> {
+async function resolveAllowedCorsOrigin(request: Request, pathname: string): Promise<string | null> {
   const origin = request.headers.get('origin')
   if (!origin) return null
   const normalizedOrigin = normalizeOrigin(origin)
-  const currentEnv = env as Partial<Env>
-  const currentBaseUrlOrigin = currentEnv.BASE_URL
-    ? normalizeConfiguredOrigin(currentEnv.BASE_URL)
-    : undefined
-  const adminCorsAllowedOrigins = parseCorsAllowedOrigins(
-    currentEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? currentEnv.CORS_ALLOWED_ORIGINS,
-    ['http://localhost:5173', ...(currentBaseUrlOrigin ? [currentBaseUrlOrigin] : [])]
-  )
-  const publicCorsAllowedOrigins = parseCorsAllowedOrigins(
-    currentEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
-    []
-  )
-  const pathname = new URL(request.url).pathname
   const corsSurface = classifyCorsSurface(pathname)
   if (corsSurface === 'none') return null
 
   if (corsSurface === 'admin') {
-    return adminCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
+    return startupAdminCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
   }
 
   const tenantSlug = extractTenantSlug(pathname)
@@ -191,7 +191,7 @@ async function resolveAllowedCorsOrigin(request: Request): Promise<string | null
     }
   }
 
-  return publicCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
+  return startupPublicCorsAllowedOrigins.has(normalizedOrigin) ? origin : null
 }
 
 function setCorsHeaders(headers: MutableHeaders, origin: string) {
@@ -305,8 +305,34 @@ function isApiRequestPath(pathname: string): boolean {
   return pathname === '/api' || pathname.startsWith('/api/')
 }
 
+function isHealthPath(pathname: string): boolean {
+  return pathname === '/api' || pathname === '/api/health'
+}
+
 function isAuthPath(pathname: string): boolean {
   return pathname === '/api/auth' || pathname.startsWith('/api/auth/')
+}
+
+function isBootstrapAuthPath(pathname: string): boolean {
+  return pathname === '/api/bootstrap/provision-tenant'
+}
+
+function isSessionAuthPath(pathname: string): boolean {
+  return pathname === '/api/me' || isBootstrapAuthPath(pathname)
+}
+
+function shouldResolveActorSession(pathname: string, method: string): boolean {
+  return (
+    isSessionAuthPath(pathname) ||
+    requiresAuthorizationCheck(pathname, method) ||
+    requiresCsrf(pathname, method)
+  )
+}
+
+function shouldRateLimitRequest(pathname: string): boolean {
+  if (!isApiRequestPath(pathname)) return false
+  if (isHealthPath(pathname) || pathname === '/api/docs') return false
+  return true
 }
 
 function isAssetsUploadPath(pathname: string): boolean {
@@ -336,10 +362,10 @@ export const createApp = () =>
     applyTenantPathAliases(
     new Elysia({ adapter: CloudflareAdapter, aot: false })
       .onRequest(({ request, set }) => {
-        const pathname = new URL(request.url).pathname
-        const hstsHeader = buildHstsHeader(env as Partial<Env>)
-        if (hstsHeader && new URL(request.url).protocol === 'https:') {
-          ;(set.headers as MutableHeaders)['Strict-Transport-Security'] = hstsHeader
+        const url = new URL(request.url)
+        const pathname = url.pathname
+        if (startupHstsHeader && url.protocol === 'https:') {
+          ;(set.headers as MutableHeaders)['Strict-Transport-Security'] = startupHstsHeader
         }
         if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
           const contentType = request.headers.get('content-type')
@@ -359,7 +385,8 @@ export const createApp = () =>
         }
       })
       .options('/*', async ({ request, set }) => {
-        const allowedOrigin = await resolveAllowedCorsOrigin(request)
+        const pathname = new URL(request.url).pathname
+        const allowedOrigin = await resolveAllowedCorsOrigin(request, pathname)
         if (allowedOrigin) {
           setCorsHeaders(set.headers as MutableHeaders, allowedOrigin)
         } else {
@@ -372,60 +399,68 @@ export const createApp = () =>
         })
       })
       .onBeforeHandle(async (ctx) => {
-        const allowedOrigin = await resolveAllowedCorsOrigin(ctx.request)
+        const pathname = new URL(ctx.request.url).pathname
+        const allowedOrigin = await resolveAllowedCorsOrigin(ctx.request, pathname)
         if (allowedOrigin) {
           setCorsHeaders(ctx.set.headers as MutableHeaders, allowedOrigin)
         }
 
-        const pathname = new URL(ctx.request.url).pathname
         const method = ctx.request.method
         const tenantSlug = extractTenantSlug(pathname)
         const typedEnv = env as Env
         const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
-        const jwtValidation = await validateRequestJwt(ctx.request, {
-          secret: typedEnv.JWT_HS256_SECRET,
-          issuer: typedEnv.JWT_ISSUER,
-          audience: typedEnv.JWT_AUDIENCE,
-          required: parseBooleanEnv(typedEnv.JWT_REQUIRED_FOR_ADMIN) && shouldCheckAuthorization,
-        })
-        if (!jwtValidation.valid) {
-          ctx.set.status = 401
-          return {
-            success: false as const,
-            error: { code: jwtValidation.code, message: jwtValidation.message },
+
+        if (shouldCheckAuthorization) {
+          const jwtValidation = await validateRequestJwt(ctx.request, {
+            secret: typedEnv.JWT_HS256_SECRET,
+            issuer: typedEnv.JWT_ISSUER,
+            audience: typedEnv.JWT_AUDIENCE,
+            required: parseBooleanEnv(typedEnv.JWT_REQUIRED_FOR_ADMIN),
+          })
+          if (!jwtValidation.valid) {
+            ctx.set.status = 401
+            return {
+              success: false as const,
+              error: { code: jwtValidation.code, message: jwtValidation.message },
+            }
           }
         }
+
         let actorId: string | undefined
         let actorRole: ActorRole | undefined
         let actorSessionRoleRaw: string | undefined
         let actorUserRoleRaw: string | undefined
         let actorEmail: string | undefined
-        try {
-          const actor = await resolveActorSessionDetails(ctx.request)
-          actorId = actor.actorId
-          actorRole = actor.actorRole
-          actorSessionRoleRaw = actor.actorSessionRoleRaw
-          actorUserRoleRaw = actor.actorUserRoleRaw
-          actorEmail = actor.actorEmail
-        } catch (err) {
-          logger.warn('actor_session_resolution_failed', { error: err instanceof Error ? err.message : String(err) })
+        if (shouldResolveActorSession(pathname, method)) {
+          try {
+            const actor = await resolveActorSessionDetails(ctx.request)
+            actorId = actor.actorId
+            actorRole = actor.actorRole
+            actorSessionRoleRaw = actor.actorSessionRoleRaw
+            actorUserRoleRaw = actor.actorUserRoleRaw
+            actorEmail = actor.actorEmail
+          } catch (err) {
+            logger.warn('actor_session_resolution_failed', { error: err instanceof Error ? err.message : String(err) })
+          }
         }
 
-        const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
-        const rateLimitPolicy = getRateLimitPolicy(pathname, method)
-        const rate = await consumeRateLimitDistributed(
-          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
-          {
-            kv: typedEnv.CACHE,
-            windowMs: rateLimitPolicy.windowMs,
-            limit: rateLimitPolicy.limit,
-          }
-        )
-        if (!rate.allowed) {
-          ctx.set.status = 429
-          return {
-            success: false as const,
-            error: { code: 'RATE_LIMITED', message: 'Too many requests' },
+        if (shouldRateLimitRequest(pathname)) {
+          const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
+          const rateLimitPolicy = getRateLimitPolicy(pathname, method)
+          const rate = await consumeRateLimitDistributed(
+            getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
+            {
+              kv: typedEnv.CACHE,
+              windowMs: rateLimitPolicy.windowMs,
+              limit: rateLimitPolicy.limit,
+            }
+          )
+          if (!rate.allowed) {
+            ctx.set.status = 429
+            return {
+              success: false as const,
+              error: { code: 'RATE_LIMITED', message: 'Too many requests' },
+            }
           }
         }
 
@@ -442,16 +477,20 @@ export const createApp = () =>
 
         if (shouldCheckAuthorization) {
           const superAdminEmails = parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
-          const tenantRole =
-            actorId && tenantSlug
-              ? await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
-              : undefined
+          let tenantId: string | undefined
+          let tenantRole: TenantActorRole | undefined
+          if (actorId && tenantSlug) {
+            const db = createDb(typedEnv.DB)
+            const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
+            tenantId = tenantResult.success ? tenantResult.data.id : undefined
+            tenantRole = await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
+          }
 
           // Fetch custom permissions from database if tenant role exists
           let customPermissions: import('@/auth/authorization').DbPermission[] | undefined
-          if (actorId && tenantSlug && tenantRole) {
+          if (tenantId && tenantRole) {
             const db = createDb(typedEnv.DB)
-            const permissionsResult = await rbacService.getEffectivePermissions(db, tenantSlug, tenantRole)
+            const permissionsResult = await rbacService.getEffectivePermissions(db, tenantId, tenantRole)
             if (permissionsResult.success) {
               customPermissions = permissionsResult.data
             }
@@ -585,11 +624,24 @@ export const createApp = () =>
       )
       .get(
         '/api/me',
-        ({ user }) => ({
-          id: user.id,
-          name: user.name,
-          email: user.email,
-        }),
+        ({ user }) => {
+          const typedEnv = env as Env
+          const rawRole = (user as { role?: unknown }).role
+          const role =
+            hasSuperAdminRole(rawRole) ||
+            isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+              ? 'superadmin'
+              : typeof rawRole === 'string'
+                ? rawRole
+                : 'viewer'
+
+          return {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role,
+          }
+        },
         { auth: true }
       )
       .onError(({ code, error, set }) => {
@@ -648,9 +700,8 @@ export const createApp = () =>
         headers['X-Frame-Options'] = 'DENY'
         headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
         headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
-        const hstsHeader = buildHstsHeader(env as Partial<Env>)
-        if (hstsHeader && new URL(ctx.request.url).protocol === 'https:') {
-          headers['Strict-Transport-Security'] = hstsHeader
+        if (startupHstsHeader && new URL(ctx.request.url).protocol === 'https:') {
+          headers['Strict-Transport-Security'] = startupHstsHeader
         }
         if (pathname.startsWith('/api/')) {
           headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
