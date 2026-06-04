@@ -83,7 +83,7 @@ describe('tenantsController (repo-backed)', () => {
     expect(response.status).toBe(200)
   })
 
-  it('GET /:slug returns tenant with users', async () => {
+  it('GET /:tenantSlug returns tenant with users', async () => {
     mockService.findByIdOrSlugWithUsers.mockResolvedValueOnce(
       ok({
         id: 't1',
@@ -104,7 +104,7 @@ describe('tenantsController (repo-backed)', () => {
     expect(body.data.users[0]?.name).toBe('Alice')
   })
 
-  it('GET /:slug returns NOT_FOUND envelope for unknown tenant', async () => {
+  it('GET /:tenantSlug returns NOT_FOUND envelope for unknown tenant', async () => {
     mockService.findByIdOrSlugWithUsers.mockResolvedValueOnce(fail('NOT_FOUND'))
 
     const response = await app.handle(new Request('http://localhost/api/admin/tenants/missing'))
@@ -159,7 +159,7 @@ describe('tenantsController (repo-backed)', () => {
     expect(create.status).toBe(201)
   })
 
-  it('PUT /:slug maps resolution and validation statuses', async () => {
+  it('PUT /:tenantSlug maps resolution and validation statuses', async () => {
     mockService.findByIdOrSlug
       .mockResolvedValueOnce(fail('NOT_FOUND'))
       .mockResolvedValueOnce(ok({ id: 't1' }))
@@ -196,7 +196,7 @@ describe('tenantsController (repo-backed)', () => {
     expect(missingAfterUpdate.status).toBe(404)
   })
 
-  it('DELETE /:slug returns success when resolved tenant is deleted', async () => {
+  it('DELETE /:tenantSlug returns success when resolved tenant is deleted', async () => {
     mockService.findByIdOrSlug.mockResolvedValueOnce(ok({ id: 't1' }))
     mockService.deleteById.mockResolvedValueOnce(ok({ id: 't1' }))
 
@@ -206,7 +206,7 @@ describe('tenantsController (repo-backed)', () => {
     expect(deleted.status).toBe(200)
   })
 
-  it('DELETE /:slug maps resolve and delete failures to 404', async () => {
+  it('DELETE /:tenantSlug maps resolve and delete failures to 404', async () => {
     mockService.findByIdOrSlug
       .mockResolvedValueOnce(fail('NOT_FOUND'))
       .mockResolvedValueOnce(ok({ id: 't1' }))

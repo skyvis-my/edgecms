@@ -97,6 +97,55 @@ describe('offline-media-queue', () => {
     expect(mockUpdate).toHaveBeenCalledWith(3, expect.objectContaining({ status: 'synced' }))
   })
 
+  it('does not upload duplicate queued payloads more than once during replay', async () => {
+    const payload = {
+      filename: 'ar-logo.png',
+      mimeType: 'image/png',
+      contentBase64: 'same-file',
+      variants: [],
+    }
+    mockToArray.mockResolvedValueOnce([
+      { id: 1, type: 'upload', payload },
+      { id: 2, type: 'upload', payload },
+      { id: 3, type: 'upload', payload },
+    ])
+    const upload = vi.fn().mockResolvedValue(undefined)
+
+    await processMediaQueue({
+      upload,
+      move: vi.fn().mockResolvedValue(undefined),
+      deleteAssets: vi.fn().mockResolvedValue(undefined),
+    })
+
+    expect(upload).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(1, expect.objectContaining({ status: 'synced' }))
+    expect(mockUpdate).toHaveBeenCalledWith(2, expect.objectContaining({ status: 'synced' }))
+    expect(mockUpdate).toHaveBeenCalledWith(3, expect.objectContaining({ status: 'synced' }))
+  })
+
+  it('marks permanent upload failures as failed so sync does not retry forever', async () => {
+    mockToArray.mockResolvedValueOnce([
+      { id: 1, type: 'upload', payload: { filename: 'x.jpg' } },
+    ])
+    const uploadError = Object.assign(new Error('Asset upload failed'), {
+      status: 500,
+      code: 'ASSET_UPLOAD_FAILED',
+    })
+
+    await expect(
+      processMediaQueue({
+        upload: vi.fn().mockRejectedValue(uploadError),
+        move: vi.fn().mockResolvedValue(undefined),
+        deleteAssets: vi.fn().mockResolvedValue(undefined),
+      })
+    ).rejects.toThrow('Asset upload failed')
+
+    expect(mockUpdate).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ status: 'failed', error: 'Asset upload failed' })
+    )
+  })
+
   it('enqueues delete tasks as pending', async () => {
     await enqueueMediaDelete({ ids: ['a1', 'a2'] })
     expect(mockAdd).toHaveBeenCalledWith(

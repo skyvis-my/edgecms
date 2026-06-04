@@ -80,7 +80,7 @@ describe('webhooksController', () => {
     expect(response.status).toBe(422)
   })
 
-  it('GET / and GET /:id return service envelopes', async () => {
+  it('GET / and GET /:webhookId return service envelopes', async () => {
     mockWebhooksService.findAll
       .mockResolvedValueOnce({
         success: true,
@@ -123,7 +123,7 @@ describe('webhooksController', () => {
     })
   })
 
-  it('PUT /:id maps NOT_FOUND to 404', async () => {
+  it('PUT /:webhookId maps NOT_FOUND to 404', async () => {
     mockWebhooksService.update.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
@@ -140,7 +140,7 @@ describe('webhooksController', () => {
     expect(response.status).toBe(404)
   })
 
-  it('PUT /:id maps non-NOT_FOUND errors to 400 and success to 200', async () => {
+  it('PUT /:webhookId maps non-NOT_FOUND errors to 400 and success to 200', async () => {
     mockWebhooksService.update
       .mockResolvedValueOnce({
         success: false,
@@ -167,7 +167,7 @@ describe('webhooksController', () => {
     expect(ok.status).toBe(200)
   })
 
-  it('DELETE /:id returns 404 on failure', async () => {
+  it('DELETE /:webhookId returns 404 on failure', async () => {
     mockWebhooksService.deleteById.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
@@ -180,7 +180,7 @@ describe('webhooksController', () => {
     expect(response.status).toBe(404)
   })
 
-  it('DELETE /:id returns success envelope on success', async () => {
+  it('DELETE /:webhookId returns success envelope on success', async () => {
     mockWebhooksService.deleteById.mockResolvedValueOnce({ success: true, data: { id: 'w1' } })
 
     const response = await app.handle(
@@ -190,7 +190,7 @@ describe('webhooksController', () => {
     expect(await response.json()).toEqual({ success: true, data: { id: 'w1' } })
   })
 
-  it('POST /:id/test maps NOT_FOUND to 404 and other failures to 500', async () => {
+  it('POST /:webhookId/test maps NOT_FOUND to 404 and other failures to 500', async () => {
     mockWebhooksService.testDelivery.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
@@ -212,7 +212,7 @@ describe('webhooksController', () => {
     expect(failure.status).toBe(500)
   })
 
-  it('POST /:id/test returns success envelope when delivery succeeds', async () => {
+  it('POST /:webhookId/test returns success envelope when delivery succeeds', async () => {
     mockWebhooksService.testDelivery.mockResolvedValueOnce({
       success: true,
       data: { statusCode: 200, success: true },
@@ -238,7 +238,7 @@ describe('webhooksController', () => {
     expect(body.data.headers).toContain('x-edgecms-signature')
   })
 
-  it('GET /:id/deliveries parses limit/offset and returns data', async () => {
+  it('GET /:webhookId/deliveries parses limit/offset and returns data', async () => {
     mockWebhooksService.getDeliveries.mockResolvedValue({ success: true, data: { deliveries: [] } })
 
     const response = await app.handle(

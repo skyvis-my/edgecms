@@ -769,7 +769,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/public/:collection mocked cacheable read full app',
+        name: 'GET /api/public/:collectionSlug mocked cacheable read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/public/articles'),
         assertResponse: (response, body) => {
@@ -779,7 +779,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/tenants/:tenantSlug/public/:collection mocked canonical tenant public read full app',
+        name: 'GET /api/tenants/:tenantSlug/public/:collectionSlug mocked canonical tenant public read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/tenants/acme/public/articles'),
         assertResponse: (response, body) => {
@@ -790,7 +790,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/tenants/:tenantSlug/public/:collection/:idOrSlug mocked canonical tenant public read full app',
+        name: 'GET /api/tenants/:tenantSlug/public/:collectionSlug/:entryIdOrSlug mocked canonical tenant public read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/tenants/acme/public/articles/entry-1'),
         assertResponse: (response, body) => {
@@ -801,7 +801,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/tenants/:tenantSlug/public/singleton/:collection mocked canonical tenant public read full app',
+        name: 'GET /api/tenants/:tenantSlug/public/singleton/:collectionSlug mocked canonical tenant public read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/tenants/acme/public/singleton/home'),
         assertResponse: (response, body) => {
@@ -829,7 +829,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/admin/entries/:id mocked admin read full app',
+        name: 'GET /api/admin/entries/:entryId mocked admin read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/entries/entry-1'),
       },
@@ -844,7 +844,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'POST /api/admin/entries/:id/duplicate mocked admin mutation full app',
+        name: 'POST /api/admin/entries/:entryId/duplicate mocked admin mutation full app',
         expectedStatus: 201,
         request: () =>
           new Request('http://localhost/api/admin/entries/entry-1/duplicate', {
@@ -854,7 +854,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'PUT /api/admin/entries/:id mocked admin update full app',
+        name: 'PUT /api/admin/entries/:entryId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/entries/entry-1', {
@@ -864,7 +864,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'DELETE /api/admin/entries/:id mocked admin delete full app',
+        name: 'DELETE /api/admin/entries/:entryId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/entries/entry-1', {
@@ -882,7 +882,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/admin/collections/:id mocked admin read full app',
+        name: 'GET /api/admin/collections/:collectionIdOrSlug mocked admin read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/collections/collection-1'),
       },
@@ -900,7 +900,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'PUT /api/admin/collections/:id mocked admin update full app',
+        name: 'PUT /api/admin/collections/:collectionId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/collections/collection-1', {
@@ -910,7 +910,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'DELETE /api/admin/collections/:id mocked admin delete full app',
+        name: 'DELETE /api/admin/collections/:collectionId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/collections/collection-1', {
@@ -956,7 +956,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'GET /api/admin/tenants/:slug mocked super-admin read full app',
+        name: 'GET /api/admin/tenants/:tenantSlug mocked super-admin read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/tenants/acme'),
       },
@@ -971,7 +971,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'PUT /api/admin/tenants/:slug mocked super-admin update full app',
+        name: 'PUT /api/admin/tenants/:tenantSlug mocked super-admin update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/tenants/acme', {
@@ -981,7 +981,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'DELETE /api/admin/tenants/:slug mocked super-admin delete full app',
+        name: 'DELETE /api/admin/tenants/:tenantSlug mocked super-admin delete full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/tenants/acme', {
@@ -990,7 +990,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'GET /api/admin/tenants/:slug/users mocked super-admin read full app',
+        name: 'GET /api/admin/tenants/:tenantSlug/users mocked super-admin read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/tenants/acme/users'),
         assertResponse: (_response, body) => {
@@ -999,7 +999,7 @@ describe('API in-process benchmark contract', () => {
         },
       },
       {
-        name: 'POST /api/admin/tenants/:slug/users mocked super-admin create full app',
+        name: 'POST /api/admin/tenants/:tenantSlug/users mocked super-admin create full app',
         expectedStatus: 201,
         request: () =>
           new Request('http://localhost/api/admin/tenants/acme/users', {
@@ -1009,7 +1009,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'PUT /api/admin/tenants/:slug/users/:userId mocked super-admin update full app',
+        name: 'PUT /api/admin/tenants/:tenantSlug/users/:userId mocked super-admin update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/tenants/acme/users/bench-user-1', {
@@ -1019,7 +1019,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'DELETE /api/admin/tenants/:slug/users/:userId mocked super-admin delete full app',
+        name: 'DELETE /api/admin/tenants/:tenantSlug/users/:userId mocked super-admin delete full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/tenants/acme/users/bench-user-1', {
@@ -1048,12 +1048,12 @@ describe('API in-process benchmark contract', () => {
         request: () => new Request('http://localhost/api/admin/assets'),
       },
       {
-        name: 'GET /api/admin/assets/:id mocked metadata read full app',
+        name: 'GET /api/admin/assets/:assetId mocked metadata read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/assets/asset-1'),
       },
       {
-        name: 'PUT /api/admin/assets/:id mocked metadata update full app',
+        name: 'PUT /api/admin/assets/:assetId mocked metadata update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/assets/asset-1', {
@@ -1119,23 +1119,23 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'GET /api/admin/entries/:id/versions mocked read full app',
+        name: 'GET /api/admin/entries/:entryId/versions mocked read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/entries/entry-1/versions'),
       },
       {
-        name: 'GET /api/admin/entries/:id/versions/:versionId mocked read full app',
+        name: 'GET /api/admin/entries/:entryId/versions/:versionId mocked read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/entries/entry-1/versions/version-1'),
       },
       {
-        name: 'GET /api/admin/entries/:id/versions/:versionId/diff/:targetVersionId mocked read full app',
+        name: 'GET /api/admin/entries/:entryId/versions/:versionId/diff/:targetVersionId mocked read full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/diff/version-2'),
       },
       {
-        name: 'POST /api/admin/entries/:id/versions/:versionId/rollback mocked mutation full app',
+        name: 'POST /api/admin/entries/:entryId/versions/:versionId/rollback mocked mutation full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/rollback', {
@@ -1185,12 +1185,12 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'GET /api/public/:collection/:idOrSlug mocked cacheable read full app',
+        name: 'GET /api/public/:collectionSlug/:entryIdOrSlug mocked cacheable read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/public/articles/entry-1'),
       },
       {
-        name: 'GET /api/public/singleton/:collection mocked cacheable read full app',
+        name: 'GET /api/public/singleton/:collectionSlug mocked cacheable read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/public/singleton/home'),
       },
@@ -1210,12 +1210,12 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'GET /api/admin/webhooks/:id mocked read full app',
+        name: 'GET /api/admin/webhooks/:webhookId mocked read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/webhooks/webhook-1'),
       },
       {
-        name: 'PUT /api/admin/webhooks/:id mocked update full app',
+        name: 'PUT /api/admin/webhooks/:webhookId mocked update full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/webhooks/webhook-1', {
@@ -1225,7 +1225,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'DELETE /api/admin/webhooks/:id mocked delete full app',
+        name: 'DELETE /api/admin/webhooks/:webhookId mocked delete full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/webhooks/webhook-1', {
@@ -1234,7 +1234,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'POST /api/admin/webhooks/:id/test mocked mutation full app',
+        name: 'POST /api/admin/webhooks/:webhookId/test mocked mutation full app',
         expectedStatus: 200,
         request: () =>
           new Request('http://localhost/api/admin/webhooks/webhook-1/test', {
@@ -1244,7 +1244,7 @@ describe('API in-process benchmark contract', () => {
           }),
       },
       {
-        name: 'GET /api/admin/webhooks/:id/deliveries mocked read full app',
+        name: 'GET /api/admin/webhooks/:webhookId/deliveries mocked read full app',
         expectedStatus: 200,
         request: () => new Request('http://localhost/api/admin/webhooks/webhook-1/deliveries'),
       },

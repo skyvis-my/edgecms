@@ -360,7 +360,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     }
   )
   .post(
-    '/suggestion-sets/:id/dry-run',
+    '/suggestion-sets/:suggestionSetId/dry-run',
     async (elysiaCtx) => {
       const { params, user, set } = elysiaCtx
       const requestPathname = new URL(elysiaCtx.request.url).pathname
@@ -372,7 +372,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         const result = await aiImportService.dryRunSuggestionSet(
           db,
           kv,
-          params.id,
+          params.suggestionSetId,
           user.id,
           tenantCtx?.tenant.id,
           {
@@ -393,10 +393,10 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         }
       }
     },
-    { auth: true, params: t.Object({ id: t.String({ minLength: 1 }) }) }
+    { auth: true, params: t.Object({ suggestionSetId: t.String({ minLength: 1 }) }) }
   )
   .post(
-    '/suggestion-sets/:id/apply',
+    '/suggestion-sets/:suggestionSetId/apply',
     async (elysiaCtx) => {
       const { params, body, user, set } = elysiaCtx
       const requestPathname = new URL(elysiaCtx.request.url).pathname
@@ -408,7 +408,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         const result = await aiImportService.applySuggestionSet(
           db,
           kv,
-          params.id,
+          params.suggestionSetId,
           body.dryRunHash,
           user.id,
           tenantCtx?.tenant.id,
@@ -432,7 +432,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     },
     {
       auth: true,
-      params: t.Object({ id: t.String({ minLength: 1 }) }),
+      params: t.Object({ suggestionSetId: t.String({ minLength: 1 }) }),
       body: t.Object({ dryRunHash: t.String({ minLength: 1 }) }),
     }
   )

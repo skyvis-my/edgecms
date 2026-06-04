@@ -79,7 +79,7 @@ describe('entriesController', () => {
     expect(mockedEntriesService.findAllWithLocaleAndPopulate).toHaveBeenCalled()
   })
 
-  it('GET /:id handles populate and service error envelope', async () => {
+  it('GET /:entryId handles populate and service error envelope', async () => {
     mockedEntriesService.findByIdWithLocaleAndPopulate.mockResolvedValueOnce({
       success: true,
       data: { id: 'e1' },

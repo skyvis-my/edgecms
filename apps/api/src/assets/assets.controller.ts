@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import {
   DEFAULT_ASSET_UPLOAD_MAX_BYTES,
@@ -18,6 +19,50 @@ function buildUploadTooLargeMessage(maxUploadBytes: number) {
 
 function isUploadTypeBlockedError(error: unknown): error is Error {
   return error instanceof Error && error.message.includes('Asset upload type is not allowed')
+}
+
+function normalizeErrorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function classifyUploadServiceError(error: unknown): {
+  status: number
+  code: string
+  message: string
+  details: { reason: string }
+} {
+  const reason = normalizeErrorMessage(error)
+  const lowerReason = reason.toLowerCase()
+
+  if (
+    lowerReason.includes('unsupported image format') ||
+    lowerReason.includes('invalid image') ||
+    lowerReason.includes('decode') ||
+    lowerReason.includes('corrupt')
+  ) {
+    return {
+      status: 422,
+      code: 'IMAGE_PROCESSING_FAILED',
+      message: 'Asset upload failed while processing the image',
+      details: { reason },
+    }
+  }
+
+  if (lowerReason.includes('r2') || lowerReason.includes('bucket') || lowerReason.includes('storage')) {
+    return {
+      status: 503,
+      code: 'ASSET_STORAGE_FAILED',
+      message: 'Asset upload failed while writing to media storage',
+      details: { reason },
+    }
+  }
+
+  return {
+    status: 500,
+    code: 'ASSET_UPLOAD_FAILED',
+    message: 'Asset upload failed',
+    details: { reason },
+  }
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -230,7 +275,25 @@ export const assetsController = new Elysia()
               }
             }
 
-            throw error
+            const uploadError = classifyUploadServiceError(error)
+            logger.error('asset_upload_failed', {
+              code: uploadError.code,
+              status: uploadError.status,
+              reason: uploadError.details.reason,
+              tenantId: tenantCtx?.tenant.id ?? 'global',
+              filename: uploadInput.filename,
+              mimeType: uploadInput.mimeType,
+              sizeBase64Length: uploadInput.contentBase64.length,
+            })
+            ctx.set.status = uploadError.status
+            return {
+              success: false as const,
+              error: {
+                code: uploadError.code,
+                message: uploadError.message,
+                details: uploadError.details,
+              },
+            }
           }
         },
         {
@@ -280,12 +343,12 @@ export const assetsController = new Elysia()
         { auth: true }
       )
       .get(
-        '/:id',
+        '/:assetId',
         async (ctx) => {
           const workerEnv = env as unknown as Env
           const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
           const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-          const asset = await assetsService.getById(db, ctx.params.id, tenantCtx?.tenant.id)
+          const asset = await assetsService.getById(db, ctx.params.assetId, tenantCtx?.tenant.id)
           if (!asset) {
             ctx.set.status = 404
             return {
@@ -298,14 +361,14 @@ export const assetsController = new Elysia()
         { auth: true }
       )
       .put(
-        '/:id',
+        '/:assetId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const updated = await assetsService.updateFilename(
         db,
-        ctx.params.id,
+        ctx.params.assetId,
         ctx.body.filename,
         tenantCtx?.tenant.id,
         workerEnv,
@@ -330,7 +393,7 @@ export const assetsController = new Elysia()
     }
   )
       .delete(
-        '/:id',
+        '/:assetId',
         async (ctx) => {
           const workerEnv = env as unknown as Env
           const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -339,7 +402,7 @@ export const assetsController = new Elysia()
           const result = await assetsService.softDelete(
             db,
             r2,
-            ctx.params.id,
+            ctx.params.assetId,
             tenantCtx?.tenant.id,
             workerEnv,
             getDeferredWorkScheduler(ctx)

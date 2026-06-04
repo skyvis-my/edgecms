@@ -35,6 +35,7 @@ export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/media/
 })
 
 function MediaPage() {
+  const { tenantSlug } = Route.useParams()
   const search = Route.useSearch()
   const navigate = Route.useNavigate()
   const currentPath = normalizeMediaManagerPath(search.path)
@@ -42,6 +43,7 @@ function MediaPage() {
   return (
     <MediaManager
       currentPath={currentPath}
+      tenantSlug={tenantSlug}
       onPathChange={(nextPath) => {
         const normalizedPath = normalizeMediaManagerPath(nextPath)
         if (normalizedPath === currentPath) return

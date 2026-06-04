@@ -35,18 +35,11 @@
     "@casl/ability": "^6.8.0",
     "@edgecms/schemas": "workspace:*",
     "@elysiajs/openapi": "1.4.14",
-    "@jsquash/avif": "^2.1.1",
-    "@jsquash/jpeg": "^1.6.0",
-    "@jsquash/png": "^3.1.1",
-    "@jsquash/resize": "^2.1.1",
-    "@jsquash/webp": "^1.5.0",
     "ai": "^6.0.103",
     "arktype": "^2.1.29",
     "better-auth": "^1.4.18",
-    "blurhash": "^2.0.5",
     "drizzle-orm": "^0.45.1",
     "elysia": "1.4.22",
-    "wasm-feature-detect": "^1.8.0",
     "zod": "^4.3.6"
   },
   "devDependencies": {

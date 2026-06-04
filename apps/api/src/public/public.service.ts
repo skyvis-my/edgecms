@@ -108,7 +108,15 @@ export const publicService = {
       return { success: false, error: { status: 404, message: resolved.error.message } }
     }
 
-    const object = await r2.get(resolved.data.key)
+    let object = await r2.get(resolved.data.key)
+    let contentType = resolved.data.contentType
+    if (!object) {
+      const original = await assetsService.resolvePublicVariant(db, assetId, variant, null, tenantId)
+      if (original.success && original.data.key !== resolved.data.key) {
+        object = await r2.get(original.data.key)
+        contentType = original.data.contentType
+      }
+    }
     if (!object) {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
     }
@@ -117,7 +125,7 @@ export const publicService = {
       headers: {
         'Cache-Control': 'public, max-age=31536000, immutable',
         'CDN-Cache-Control': 'public, max-age=31536000',
-        'Content-Type': resolved.data.contentType,
+        'Content-Type': contentType,
       },
     })
 

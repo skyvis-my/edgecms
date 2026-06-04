@@ -11,16 +11,16 @@ import { versioningService } from './versioning.service'
  * All routes are protected with `{ auth: true }` and return responses
  * in the standard API envelope format.
  *
- * Registered under `/api/admin/entries/:id/versions` in the main app.
+ * Registered under `/api/admin/entries/:entryId/versions` in the main app.
  */
 export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   .use(betterAuthPlugin)
 
   /**
-   * GET /:id/versions — List all versions for an entry (paginated).
+   * GET /:entryId/versions — List all versions for an entry (paginated).
    */
   .get(
-    '/:id/versions',
+    '/:entryId/versions',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -29,7 +29,7 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
       const page = query.page ? Number.parseInt(query.page, 10) : undefined
       const limit = query.limit ? Number.parseInt(query.limit, 10) : undefined
 
-      const result = await versioningService.listVersions(db, params.id, { page, limit })
+      const result = await versioningService.listVersions(db, params.entryId, { page, limit })
 
       if (!result.success) {
         return { success: false as const, error: result.error }
@@ -47,15 +47,19 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * GET /:id/versions/:versionId — Get a single version by ID.
+   * GET /:entryId/versions/:versionId — Get a single version by ID.
    */
   .get(
-    '/:id/versions/:versionId',
+    '/:entryId/versions/:versionId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await versioningService.getVersion(db, ctx.params.id, ctx.params.versionId)
+      const result = await versioningService.getVersion(
+        db,
+        ctx.params.entryId,
+        ctx.params.versionId
+      )
 
       if (!result.success) {
         return { success: false as const, error: result.error }
@@ -67,17 +71,17 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * GET /:id/versions/:versionId/diff/:targetVersionId — Compute diff between two versions.
+   * GET /:entryId/versions/:versionId/diff/:targetVersionId — Compute diff between two versions.
    */
   .get(
-    '/:id/versions/:versionId/diff/:targetVersionId',
+    '/:entryId/versions/:versionId/diff/:targetVersionId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const result = await versioningService.diffVersions(
         db,
-        ctx.params.id,
+        ctx.params.entryId,
         ctx.params.versionId,
         ctx.params.targetVersionId
       )
@@ -92,10 +96,10 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * POST /:id/versions/:versionId/rollback — Rollback entry to a specific version.
+   * POST /:entryId/versions/:versionId/rollback — Rollback entry to a specific version.
    */
   .post(
-    '/:id/versions/:versionId/rollback',
+    '/:entryId/versions/:versionId/rollback',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -104,7 +108,7 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
 
       const result = await versioningService.rollback(
         db,
-        ctx.params.id,
+        ctx.params.entryId,
         ctx.params.versionId,
         userId,
         tenantCtx?.tenant.slug ?? null

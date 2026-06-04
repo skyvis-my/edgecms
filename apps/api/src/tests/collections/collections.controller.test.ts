@@ -47,7 +47,7 @@ describe('collectionsController', () => {
     expect(await response.json()).toEqual({ success: true, data: [{ id: 'c1' }] })
   })
 
-  it('GET /:id returns error envelope on failure', async () => {
+  it('GET /:collectionIdOrSlug returns error envelope on failure', async () => {
     mockCollectionsService.findByIdOrSlug.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
@@ -112,7 +112,7 @@ describe('collectionsController', () => {
     expect(response.status).toBe(400)
   })
 
-  it('PUT /:id maps NOT_FOUND to 404', async () => {
+  it('PUT /:collectionId maps NOT_FOUND to 404', async () => {
     mockCollectionsService.update.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
@@ -129,7 +129,7 @@ describe('collectionsController', () => {
     expect(response.status).toBe(404)
   })
 
-  it('DELETE /:id returns 404 on failure', async () => {
+  it('DELETE /:collectionId returns 404 on failure', async () => {
     mockCollectionsService.deleteById.mockResolvedValue({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },

@@ -86,7 +86,7 @@ describe('publicController', () => {
     snapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
   })
 
-  it('GET /:collection returns cached list snapshot and sets cache headers', async () => {
+  it('GET /:collectionSlug returns cached list snapshot and sets cache headers', async () => {
     kvService.getSnapshot.mockResolvedValueOnce({ data: { entries: [] } })
 
     const response = await app.handle(new Request('http://localhost/api/public/posts?locale=en'))
@@ -100,7 +100,7 @@ describe('publicController', () => {
     expect(response.headers.get('cache-tag')).toContain('collection:posts')
   })
 
-  it('GET /:collection returns 404 when list snapshot cannot be generated', async () => {
+  it('GET /:collectionSlug returns 404 when list snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
 
@@ -111,7 +111,7 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Collection not found' })
   })
 
-  it('GET /:collection returns 404 when collection lookup fails after generation', async () => {
+  it('GET /:collectionSlug returns 404 when collection lookup fails after generation', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
     collectionsRepository.findBySlug.mockResolvedValueOnce(null)
@@ -121,7 +121,7 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Collection not found' })
   })
 
-  it('GET /:collection/:idOrSlug handles snapshot miss, depth clamp, and cache store', async () => {
+  it('GET /:collectionSlug/:entryIdOrSlug handles snapshot miss, depth clamp, and cache store', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
       data: { collection: { id: 'c1' } },
@@ -154,7 +154,7 @@ describe('publicController', () => {
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
   })
 
-  it('GET /:collection handles list snapshot miss by storing snapshot and tags', async () => {
+  it('GET /:collectionSlug handles list snapshot miss by storing snapshot and tags', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce({
       data: { entries: [] },
@@ -175,7 +175,7 @@ describe('publicController', () => {
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
   })
 
-  it('GET /:collection passes page and perPage to list snapshot generation', async () => {
+  it('GET /:collectionSlug passes page and perPage to list snapshot generation', async () => {
     kvService.getSnapshot.mockResolvedValue(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce({
       collection: { id: 'c1', name: 'Posts', slug: 'posts' },
@@ -202,7 +202,7 @@ describe('publicController', () => {
     expect(body.entries).toEqual([{ id: 'e3' }])
   })
 
-  it('GET /:collection passes raw filter query params through route schema', async () => {
+  it('GET /:collectionSlug passes raw filter query params through route schema', async () => {
     kvService.getSnapshot.mockResolvedValue(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce({
       collection: { id: 'c1', name: 'Posts', slug: 'posts' },
@@ -232,7 +232,7 @@ describe('publicController', () => {
     )
   })
 
-  it('GET /:collection/:idOrSlug returns 404 when entry snapshot generation fails', async () => {
+  it('GET /:collectionSlug/:entryIdOrSlug returns 404 when entry snapshot generation fails', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce(null)
 
@@ -241,7 +241,7 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Entry not found or not published' })
   })
 
-  it('GET /:collection/:idOrSlug returns 404 when collection lookup fails after entry generation', async () => {
+  it('GET /:collectionSlug/:entryIdOrSlug returns 404 when collection lookup fails after entry generation', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce(null)
 
@@ -250,7 +250,7 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Entry not found or not published' })
   })
 
-  it('GET /singleton/:collection validates singleton preconditions', async () => {
+  it('GET /singleton/:collectionSlug validates singleton preconditions', async () => {
     // Test 1: Missing collection
     kvService.getSnapshot.mockResolvedValue(null)
     publicRepository.findCollectionBySlug.mockResolvedValueOnce(null)
@@ -283,7 +283,7 @@ describe('publicController', () => {
     expect(noPublished.status).toBe(404)
   })
 
-  it('GET /singleton/:collection stores generated snapshot on miss', async () => {
+  it('GET /singleton/:collectionSlug stores generated snapshot on miss', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
     publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
@@ -321,7 +321,7 @@ describe('publicController', () => {
     expect(response.status).toBe(200)
   })
 
-  it('GET /singleton/:collection uses visibility query for prefetch without explicit status filter', async () => {
+  it('GET /singleton/:collectionSlug uses visibility query for prefetch without explicit status filter', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
     publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
@@ -340,7 +340,7 @@ describe('publicController', () => {
     expect(publicRepository.findFirstVisibleEntryForCollection).toHaveBeenCalledWith(mockDb, 'c1')
   })
 
-  it('GET /singleton/:collection returns 404 when entry snapshot cannot be generated', async () => {
+  it('GET /singleton/:collectionSlug returns 404 when entry snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     publicRepository.findCollectionBySlug.mockResolvedValue({ id: 'c1', slug: 'posts', singleton: true })
     publicRepository.findFirstVisibleEntryForCollection.mockResolvedValueOnce({
@@ -353,7 +353,7 @@ describe('publicController', () => {
     expect(await response.json()).toEqual({ error: 'Failed to generate snapshot' })
   })
 
-  it('GET /assets/:id/:variant.:format serves explicit format when present', async () => {
+  it('GET /assets/:assetId/:variant.:format serves explicit format when present', async () => {
     assetsService.getPublicVariant.mockResolvedValue({
       object: {
         body: new ReadableStream(),
@@ -373,7 +373,35 @@ describe('publicController', () => {
     expect(response.headers.get('content-type')).toBe('image/webp')
   })
 
-  it('GET /assets/:id/:variant negotiates and serves best Accept match', async () => {
+  it('GET /assets/:assetId/:variant.:format falls back to original when explicit variant is missing', async () => {
+    assetsService.getPublicVariant.mockResolvedValue(null)
+    assetsService.resolvePublicVariant.mockResolvedValue({
+      success: true,
+      data: { key: 'assets/a1/original/ar-logo.png', contentType: 'image/png' },
+    })
+    mockR2.get = vi.fn().mockResolvedValue({
+      body: new ReadableStream(),
+    } as unknown as R2ObjectBody)
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/assets/a1/medium.webp', {
+        headers: { accept: 'image/avif,image/webp' },
+      })
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('image/png')
+    expect(assetsService.resolvePublicVariant).toHaveBeenCalledWith(
+      mockDb,
+      'a1',
+      'medium',
+      'image/avif,image/webp',
+      undefined
+    )
+    expect(mockR2.get).toHaveBeenCalledWith('assets/a1/original/ar-logo.png')
+  })
+
+  it('GET /assets/:assetId/:variant negotiates and serves best Accept match', async () => {
     assetsService.resolvePublicVariant.mockResolvedValue({
       success: true,
       data: { key: 'variants/a1/md.avif', contentType: 'image/avif' },

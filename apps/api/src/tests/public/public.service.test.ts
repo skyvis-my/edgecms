@@ -129,12 +129,23 @@ describe('publicService', () => {
       }
     })
 
-    it('returns 404 when R2 object is missing', async () => {
+    it('falls back to original when optimized variant object is missing', async () => {
       mockAssetsService.resolvePublicVariant.mockResolvedValue({
         success: true,
         data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
       })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue(null)
+      mockAssetsService.resolvePublicVariant.mockResolvedValueOnce({
+        success: true,
+        data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
+      })
+      mockAssetsService.resolvePublicVariant.mockResolvedValueOnce({
+        success: true,
+        data: { key: 'assets/a1/original/logo.png', contentType: 'image/png' },
+      })
+      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValueOnce(null)
+      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValueOnce({
+        body: new ReadableStream(),
+      })
 
       const result = await publicService.getAssetVariant({
         db,
@@ -144,10 +155,21 @@ describe('publicService', () => {
         accept: null,
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Asset variant not found')
+      expect(result.success).toBe(true)
+      expect(mockAssetsService.resolvePublicVariant).toHaveBeenNthCalledWith(
+        2,
+        db,
+        'a1',
+        'md',
+        null,
+        undefined
+      )
+      expect((r2 as unknown as { get: ReturnType<typeof mock> }).get).toHaveBeenNthCalledWith(
+        2,
+        'assets/a1/original/logo.png'
+      )
+      if (result.success) {
+        expect(result.data.headers.get('Content-Type')).toBe('image/png')
       }
     })
 
@@ -326,6 +348,78 @@ describe('publicService', () => {
         'tenant-1'
       )
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
+    })
+
+    it('does not cross-return cached list snapshots between tenants with same slug, filter, and locale', async () => {
+      const snapshotsByKey = new Map<string, unknown>()
+      const params = {
+        db,
+        kv,
+        collectionSlug: 'posts',
+        locale: 'en',
+        page: 1,
+        perPage: 25,
+        filters: [{ field: 'status', operator: 'eq', value: 'published' }],
+      }
+
+      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, key: string) =>
+        Promise.resolve(snapshotsByKey.get(key) ?? null)
+      )
+      mockKvService.putSnapshot.mockImplementation(
+        (_: KVNamespace, key: string, snapshot: unknown) => {
+          snapshotsByKey.set(key, snapshot)
+          return Promise.resolve()
+        }
+      )
+      mockPublicRepository.findCollectionBySlug.mockImplementation(
+        (_: Database, collectionSlug: string, tenantId?: string) =>
+          Promise.resolve({ id: `${tenantId}-${collectionSlug}`, slug: collectionSlug })
+      )
+      mockSnapshotService.generateListSnapshot.mockImplementation(
+        (_: Database, collectionSlug: string, locale: string, tenantId?: string) =>
+          Promise.resolve({
+            tenantId,
+            locale,
+            entries: [{ id: `${tenantId}-entry`, slug: collectionSlug }],
+            total: 1,
+            generatedAt: '2026-06-04T00:00:00.000Z',
+          })
+      )
+      mockSnapshotService.generateCacheTags.mockImplementation((collectionId: string) => [
+        `collection:${collectionId}`,
+        'locale:en',
+      ])
+
+      const tenantAFirst = await publicService.getCollectionList({ ...params, tenantId: 'tenant-a' })
+      const tenantBFirst = await publicService.getCollectionList({ ...params, tenantId: 'tenant-b' })
+      const tenantASecond = await publicService.getCollectionList({ ...params, tenantId: 'tenant-a' })
+
+      expect(tenantAFirst.success).toBe(true)
+      expect(tenantBFirst.success).toBe(true)
+      expect(tenantASecond.success).toBe(true)
+      if (tenantAFirst.success && tenantBFirst.success && tenantASecond.success) {
+        expect(tenantAFirst.data.payload).toEqual({
+          tenantId: 'tenant-a',
+          locale: 'en',
+          entries: [{ id: 'tenant-a-entry', slug: 'posts' }],
+          total: 1,
+          generatedAt: '2026-06-04T00:00:00.000Z',
+        })
+        expect(tenantBFirst.data.payload).toEqual({
+          tenantId: 'tenant-b',
+          locale: 'en',
+          entries: [{ id: 'tenant-b-entry', slug: 'posts' }],
+          total: 1,
+          generatedAt: '2026-06-04T00:00:00.000Z',
+        })
+        expect(tenantASecond.data.payload).toEqual(tenantAFirst.data.payload)
+      }
+      expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledTimes(2)
+      const storedKeys = Array.from(snapshotsByKey.keys()).sort()
+      expect(storedKeys).toHaveLength(2)
+      expect(storedKeys[0]).toMatch(/^t:tenant-a:v1:snapshot:posts:en:list:1:25:.+/)
+      expect(storedKeys[1]).toMatch(/^t:tenant-b:v1:snapshot:posts:en:list:1:25:.+/)
+      expect(storedKeys[0]?.replace('tenant-a', 'tenant-b')).toBe(storedKeys[1])
     })
 
     it('keys list snapshots by filters and sort params', async () => {

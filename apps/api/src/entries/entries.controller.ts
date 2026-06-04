@@ -104,7 +104,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
    * GET /batch — Get multiple entries by ID in a single request.
    * Query params: ids (comma-separated entry IDs, max 50)
    *
-   * Must be registered before /:id to avoid route shadowing.
+   * Must be registered before /:entryId to avoid route shadowing.
    */
   .get(
     '/batch',
@@ -143,18 +143,18 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * POST /:id/duplicate — Duplicate an entry by ID.
+   * POST /:entryId/duplicate — Duplicate an entry by ID.
    * Creates a copy with draft status and a new slug ending in -copy.
    */
   .post(
-    '/:id/duplicate',
+    '/:entryId/duplicate',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const result = await entriesService.duplicate(
         db,
-        ctx.params.id,
+        ctx.params.entryId,
         ctx.user?.id,
         tenantCtx?.tenant.id
       )
@@ -169,17 +169,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * GET /:id — Get an entry by ID.
+   * GET /:entryId — Get an entry by ID.
    * Optional query params: populate (comma-separated field names), depth (1-3), locale
    */
   .get(
-    '/:id',
+    '/:entryId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const { params, query } = ctx
-      const result = await entriesService.findByIdWithLocaleAndPopulate(db, params.id, {
+      const result = await entriesService.findByIdWithLocaleAndPopulate(db, params.entryId, {
         locale: query.locale,
         populate: query.populate,
         depth: query.depth,
@@ -228,17 +228,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * PUT /:id — Update an entry by ID.
+   * PUT /:entryId — Update an entry by ID.
    */
   .put(
-    '/:id',
+    '/:entryId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
       const result = await entriesService.update(
         db,
-        ctx.params.id,
+        ctx.params.entryId,
         ctx.body,
         ctx.user?.id,
         undefined,
@@ -261,15 +261,15 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   )
 
   /**
-   * DELETE /:id — Delete an entry by ID.
+   * DELETE /:entryId — Delete an entry by ID.
    */
   .delete(
-    '/:id',
+    '/:entryId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await entriesService.deleteById(db, ctx.params.id, tenantCtx?.tenant.id)
+      const result = await entriesService.deleteById(db, ctx.params.entryId, tenantCtx?.tenant.id)
       if (!result.success) {
         ctx.set.status = 404
         return { success: false as const, error: result.error }

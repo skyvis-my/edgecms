@@ -6,6 +6,7 @@ const mockR2 = {
   get: vi.fn(),
   put: vi.fn(),
 } as unknown as R2Bucket
+const mockLoggerError = vi.fn()
 
 vi.mock('cloudflare:workers', () => ({
   env: { DB: mockDb, CACHE: {} as KVNamespace, MEDIA: mockR2 },
@@ -25,6 +26,13 @@ vi.mock('@/tenants/tenant-context', () => ({
   getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: mockR2 }),
   verifyTenantMembership: vi.fn(async () => 'owner'),
+}))
+vi.mock('@/observability/logger', () => ({
+  logger: {
+    error: (...args: unknown[]) => mockLoggerError(...args),
+    warn: vi.fn(),
+    info: vi.fn(),
+  },
 }))
 vi.mock('../../assets/assets.service', () => ({
   DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
@@ -193,6 +201,42 @@ describe('assetsController', () => {
     expect(body.error?.code).toBe('UNSUPPORTED_MEDIA_TYPE')
   })
 
+  it('POST /api/admin/assets/upload returns image processing details when codec fails', async () => {
+    mockService.upload.mockRejectedValueOnce(new Error('Unsupported image format'))
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/assets/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: 'broken.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: btoa('not-an-image'),
+        }),
+      })
+    )
+
+    expect(response.status).toBe(422)
+    const body = (await response.json()) as {
+      success: boolean
+      error?: { code?: string; message?: string; details?: { reason?: string } }
+    }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('IMAGE_PROCESSING_FAILED')
+    expect(body.error?.message).toBe('Asset upload failed while processing the image')
+    expect(body.error?.details?.reason).toBe('Unsupported image format')
+    expect(mockLoggerError).toHaveBeenCalledWith(
+      'asset_upload_failed',
+      expect.objectContaining({
+        code: 'IMAGE_PROCESSING_FAILED',
+        status: 422,
+        reason: 'Unsupported image format',
+        filename: 'broken.jpg',
+        mimeType: 'image/jpeg',
+      })
+    )
+  })
+
   it('GET /api/admin/assets/usage returns grouped tenant media usage', async () => {
     mockService.usage.mockResolvedValue([
       { tenantId: 'tenant_1', assetCount: 3, totalBytes: 1024 },
@@ -214,7 +258,7 @@ describe('assetsController', () => {
     ])
   })
 
-  it('GET /api/admin/assets and /api/admin/assets/:id return expected metadata', async () => {
+  it('GET /api/admin/assets and /api/admin/assets/:assetId return expected metadata', async () => {
     mockService.list.mockResolvedValue([{ id: 'a1' }])
     mockService.getById.mockResolvedValue({ id: 'a1', variants: [] })
 
@@ -227,7 +271,7 @@ describe('assetsController', () => {
     expect(detailBody.data.id).toBe('a1')
   })
 
-  it('PUT /api/admin/assets/:id updates filename for folder management', async () => {
+  it('PUT /api/admin/assets/:assetId updates filename for folder management', async () => {
     mockService.updateFilename.mockResolvedValue({
       id: 'a1',
       filename: 'campaign/spring/image.jpg',
@@ -266,7 +310,7 @@ describe('assetsController', () => {
     expect(body.data.deletedIds).toEqual(['a1', 'a2'])
   })
 
-  it('DELETE /api/admin/assets/:id soft deletes an asset', async () => {
+  it('DELETE /api/admin/assets/:assetId soft deletes an asset', async () => {
     mockService.softDelete.mockResolvedValue({ deletedIds: ['a1'] })
 
     const response = await app.handle(
@@ -281,7 +325,7 @@ describe('assetsController', () => {
     expect(body.data.deletedIds).toEqual(['a1'])
   })
 
-  it('DELETE /api/admin/assets/:id returns 404 when asset does not exist', async () => {
+  it('DELETE /api/admin/assets/:assetId returns 404 when asset does not exist', async () => {
     mockService.softDelete.mockResolvedValue({ deletedIds: [] })
 
     const response = await app.handle(

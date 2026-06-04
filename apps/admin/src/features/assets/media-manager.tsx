@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { db } from '@/features/sync/local-db'
+import { ApiClientError } from '@/lib/api-error'
 import { toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { ActivityLogPanel } from './activity-log-panel'
@@ -47,6 +48,7 @@ import type {
 import {
   type AssetSortBy,
   buildAssetDownloadPath,
+  buildAssetVariantPath,
   filterAssetsForManager,
   getMimeCategoryOptions,
   type SortDirection,
@@ -78,6 +80,15 @@ const PREVIEW_MIN_ZOOM = 1
 const PREVIEW_MAX_ZOOM = 4
 const PREVIEW_ZOOM_STEP = 0.25
 const HOVER_PREVIEW_DELAY_MS = 400
+
+function isPermanentUploadFailure(error: unknown) {
+  if (!(error instanceof ApiClientError)) return false
+  return Boolean(
+    error.status ||
+      error.code?.startsWith('ASSET_') ||
+      error.code === 'IMAGE_PROCESSING_FAILED'
+  )
+}
 const HOVER_PREVIEW_MIN_WIDTH = 480
 const HOVER_PREVIEW_MAX_WIDTH = 480
 const HOVER_PREVIEW_MAX_HEIGHT_RATIO = 0.85
@@ -101,6 +112,7 @@ function computeHoverPreviewDimensions(viewportWidth: number, viewportHeight: nu
 type MediaManagerProps = {
   currentPath?: string
   onPathChange?: (path: string) => void
+  tenantSlug?: string | null
 }
 
 type UploadFileSelection = {
@@ -134,6 +146,7 @@ function buildUploadSelections(files: File[], currentPath: string): UploadFileSe
 export function MediaManager({
   currentPath: controlledCurrentPath,
   onPathChange,
+  tenantSlug,
 }: MediaManagerProps) {
   const [searchTerm, setSearchTerm] = useState('')
   const [internalCurrentPath, setInternalCurrentPath] = useState(() =>
@@ -356,9 +369,9 @@ export function MediaManager({
       preferred.map((key) => asset.variants.find((v) => v.variant === key)).find(Boolean) ??
       asset.variants[0]
     if (!variant) return ''
-    return `/api/public/assets/${asset.id}/${variant.variant}.${variant.format}`
+    return buildAssetVariantPath(asset, variant, tenantSlug)
   }
-  const getAssetDownloadPath = (asset: Asset) => buildAssetDownloadPath(asset)
+  const getAssetDownloadPath = (asset: Asset) => buildAssetDownloadPath(asset, tenantSlug)
 
   const getAssetSizeLabel = (asset: Asset) => {
     const sizedVariant =
@@ -932,7 +945,11 @@ export function MediaManager({
         })
         await uploadMutation.mutateAsync(optimized)
         uploaded++
-      } catch {
+      } catch (error) {
+        if (isPermanentUploadFailure(error)) {
+          failed++
+          continue
+        }
         try {
           const optimized = await optimizeImageForUpload({
             file,

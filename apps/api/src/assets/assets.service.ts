@@ -2,7 +2,6 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
-import { encodeBlurhash } from './blurhash'
 import {
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
   isAllowedAssetMimeType,
@@ -10,8 +9,6 @@ import {
   normalizeAllowedAssetMimeTypes,
   resolveAssetMimeType,
 } from './file-policy'
-import { imageCodec } from './image-codec'
-import { imagePipeline } from './image-pipeline'
 import { buildOriginalKey, buildVariantKey } from './r2-keys'
 import { indexAssetVector, removeAssetVectors, searchAssetVectorIds } from './vector-search'
 
@@ -70,13 +67,6 @@ function buildUploadTypeBlockedMessage(mimeType: string) {
   return `Asset upload type is not allowed: ${mimeType || 'unknown'}`
 }
 
-const DEFAULT_MAX_DIMENSION_BY_VARIANT = new Map<string, number>([
-  ['thumbnail', 150],
-  ['small', 480],
-  ['medium', 1024],
-  ['large', DEFAULT_ASSET_UPLOAD_MAX_DIMENSION],
-])
-
 function scheduleAssetVectorWork(
   promise: Promise<unknown>,
   defer: DeferAssetVectorWork | undefined
@@ -99,7 +89,7 @@ export const assetsService = {
     createdBy?: string,
     defer?: DeferAssetVectorWork,
     maxUploadBytes = DEFAULT_ASSET_UPLOAD_MAX_BYTES,
-    maxUploadDimension = DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
+    _maxUploadDimension = DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
     allowedMimeTypes = [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
   ) {
     const tenantScope = tenantId ?? 'global'
@@ -144,39 +134,9 @@ export const assetsService = {
         undefined
       )
 
-    const requestedVariants = imagePipeline.planVariants({
-      tenantId: tenantScope,
-      assetId,
-      mimeType,
-      bytes: originalBytes,
-      width: inferredWidth,
-      height: inferredHeight,
-      maxDimension: maxUploadDimension,
-    })
-
-    const providedVariantByKey = new Map(
-      (input.variants ?? []).map((variant) => [`${variant.variant}:${variant.format}`, variant] as const)
-    )
-
-    const needsGeneratedVariants =
-      isImage &&
-      requestedVariants.some((variant) => {
-        if (variant.variant === 'original') return false
-        const provided = providedVariantByKey.get(`${variant.variant}:${variant.format}`)
-        return !provided?.contentBase64
-      })
-
-    const needsDecodeForMetadata =
-      isImage &&
-      (inferredWidth === undefined || inferredHeight === undefined || input.blurhash === undefined)
-
-    const decoded = needsGeneratedVariants || needsDecodeForMetadata ? await imageCodec.decode(originalBytes) : null
-
-    const storedWidth = inferredWidth ?? decoded?.width ?? null
-    const storedHeight = inferredHeight ?? decoded?.height ?? null
-    const storedBlurhash =
-      input.blurhash ??
-      (decoded ? encodeBlurhash(decoded.rgba, decoded.width, decoded.height) : null)
+    const storedWidth = inferredWidth ?? null
+    const storedHeight = inferredHeight ?? null
+    const storedBlurhash = input.blurhash ?? null
 
     const asset = await assetsRepository.createAsset(db, {
       id: assetId,
@@ -206,39 +166,12 @@ export const assetsService = {
       bytes: Uint8Array
     }> = []
 
-    for (const variant of requestedVariants) {
-      if (variant.variant === 'original') continue
-
-      const provided = providedVariantByKey.get(`${variant.variant}:${variant.format}`)
+    for (const variant of input.variants ?? []) {
+      if (!isImage || !variant.contentBase64) continue
       const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
-
-      let variantBytes: Uint8Array | undefined = provided?.contentBase64
-        ? bytesFromBase64(provided.contentBase64)
-        : undefined
-      let width = provided?.width ?? variant.width ?? null
-      let height = provided?.height ?? variant.height ?? null
-
-      if (!variantBytes) {
-        if (isImage && (variant.format === 'webp' || variant.format === 'avif')) {
-          if (!decoded) {
-            throw new Error('Missing decoded image')
-          }
-          const maxDimension =
-            variant.variant === 'large'
-              ? maxUploadDimension
-              : Math.min(
-                  DEFAULT_MAX_DIMENSION_BY_VARIANT.get(variant.variant) ??
-                    Math.max(decoded.width, decoded.height),
-                  maxUploadDimension
-                )
-          const encoded = await imageCodec.encode(decoded, maxDimension, variant.format)
-          variantBytes = encoded.bytes
-          width = encoded.width
-          height = encoded.height
-        } else {
-          variantBytes = originalBytes
-        }
-      }
+      const variantBytes = bytesFromBase64(variant.contentBase64)
+      const width = variant.width ?? null
+      const height = variant.height ?? null
 
       variantRows.push({
         id: crypto.randomUUID(),

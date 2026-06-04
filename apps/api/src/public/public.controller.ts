@@ -48,7 +48,7 @@ function setPublicCacheHeaders(
 }
 
 export const publicController = new Elysia({ prefix: '/api/public' })
-  .get('/assets/:id/:variant/:format', async (ctx) => {
+  .get('/assets/:assetId/:variant/:format', async (ctx) => {
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
@@ -56,15 +56,27 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     const result = await assetsService.getPublicVariant(
       db,
       r2,
-      ctx.params.id,
+      ctx.params.assetId,
       ctx.params.variant,
       ctx.params.format,
       tenantCtx?.tenant.id
     )
 
     if (!result) {
-      ctx.set.status = 404
-      return { error: 'Asset variant not found' }
+      const fallback = await publicService.getAssetVariant({
+        db,
+        r2,
+        assetId: ctx.params.assetId,
+        variantParam: ctx.params.variant,
+        accept: ctx.request.headers.get('accept'),
+        tenantId: tenantCtx?.tenant.id,
+      })
+      if (!fallback.success) {
+        ctx.set.status = fallback.error.status
+        return { error: fallback.error.message }
+      }
+
+      return fallback.data
     }
 
     return new Response(result.object.body, {
@@ -76,7 +88,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       },
     })
   })
-  .get('/assets/:id/:variant', async (ctx) => {
+  .get('/assets/:assetId/:variant', async (ctx) => {
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
@@ -84,7 +96,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     const result = await publicService.getAssetVariant({
       db,
       r2,
-      assetId: ctx.params.id,
+      assetId: ctx.params.assetId,
       variantParam: ctx.params.variant,
       accept: ctx.request.headers.get('accept'),
       tenantId: tenantCtx?.tenant.id,
@@ -98,7 +110,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     return result.data
   })
   .get(
-    '/:collection',
+    '/:collectionSlug',
     async (ctx) => {
       const { params, query, set } = ctx
       const page = parsePositiveInt(query.page as string | undefined, 1)
@@ -122,7 +134,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const result = await publicService.getCollectionList({
         db,
         kv,
-        collectionSlug: params.collection,
+        collectionSlug: params.collectionSlug,
         locale: (query.locale as string) || 'en',
         page,
         perPage,
@@ -135,7 +147,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
         const singletonFallback = await publicService.getSingletonEntry({
           db,
           kv,
-          collectionSlug: params.collection,
+          collectionSlug: params.collectionSlug,
           locale: (query.locale as string) || 'en',
           tenantId: tenantCtx?.tenant.id,
         })
@@ -178,7 +190,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     }
   )
   .get(
-    '/:collection/:idOrSlug',
+    '/:collectionSlug/:entryIdOrSlug',
     async (ctx) => {
       const { params, query, set } = ctx
       const depthParam = Number.parseInt((query.depth as string) || '1', 10)
@@ -191,8 +203,8 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const result = await publicService.getCollectionEntry({
         db,
         kv,
-        collectionSlug: params.collection,
-        idOrSlug: params.idOrSlug,
+        collectionSlug: params.collectionSlug,
+        idOrSlug: params.entryIdOrSlug,
         locale: (query.locale as string) || 'en',
         populateParam: (query.populate as string) || '',
         depth,
@@ -224,7 +236,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
     }
   )
   .get(
-    '/singleton/:collection',
+    '/singleton/:collectionSlug',
     async (ctx) => {
       const { params, query, set } = ctx
 
@@ -235,7 +247,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const result = await publicService.getSingletonEntry({
         db,
         kv,
-        collectionSlug: params.collection,
+        collectionSlug: params.collectionSlug,
         locale: (query.locale as string) || 'en',
         tenantId: tenantCtx?.tenant.id,
       })

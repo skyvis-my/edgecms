@@ -6,7 +6,7 @@ type RequestEntryPoints = {
 function rewriteAssetPath(pathname: string): string {
   const parts = pathname.split('/')
 
-  // /api/public/assets/:id/:variant.:format
+  // /api/public/assets/:assetId/:variant.:format
   if (parts.length === 6 && parts[1] === 'api' && parts[2] === 'public' && parts[3] === 'assets') {
     const last = parts[5] ?? ''
     const lastDot = last.lastIndexOf('.')
@@ -17,7 +17,7 @@ function rewriteAssetPath(pathname: string): string {
     }
   }
 
-  // /api/tenants/:tenantSlug/api/public/assets/:id/:variant.:format
+  // /api/tenants/:tenantSlug/api/public/assets/:assetId/:variant.:format
   if (
     parts.length === 9 &&
     parts[1] === 'api' &&
@@ -57,4 +57,3 @@ export function applyPublicAssetFormatAliases<T extends RequestEntryPoints>(app:
 
   return app
 }
-

@@ -4,8 +4,27 @@ import { splitAssetFilename } from './media-utils'
 export type AssetSortBy = 'uploadedAt' | 'filename' | 'size' | 'mimeType'
 export type SortDirection = 'asc' | 'desc'
 
-export function buildAssetDownloadPath(asset: Pick<Asset, 'id'>): string {
-  return `/api/public/assets/${encodeURIComponent(asset.id)}/original`
+function buildPublicAssetsBasePath(tenantSlug: string | null | undefined): string {
+  return tenantSlug
+    ? `/api/tenants/${encodeURIComponent(tenantSlug)}/api/public/assets`
+    : '/api/public/assets'
+}
+
+export function buildAssetDownloadPath(
+  asset: Pick<Asset, 'id'>,
+  tenantSlug?: string | null
+): string {
+  return `${buildPublicAssetsBasePath(tenantSlug)}/${encodeURIComponent(asset.id)}/original`
+}
+
+export function buildAssetVariantPath(
+  asset: Pick<Asset, 'id'>,
+  variant: Pick<Asset['variants'][number], 'variant' | 'format'>,
+  tenantSlug?: string | null
+): string {
+  return `${buildPublicAssetsBasePath(tenantSlug)}/${encodeURIComponent(asset.id)}/${encodeURIComponent(
+    variant.variant
+  )}.${encodeURIComponent(variant.format)}`
 }
 
 export function getMimeCategory(mimeType: string): string {

@@ -39,15 +39,19 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   )
 
   /**
-   * GET /:id — Get a collection by ID or slug.
+   * GET /:collectionIdOrSlug — Get a collection by ID or slug.
    */
   .get(
-    '/:id',
+    '/:collectionIdOrSlug',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.findByIdOrSlug(db, ctx.params.id, tenantCtx?.tenant.id)
+      const result = await collectionsService.findByIdOrSlug(
+        db,
+        ctx.params.collectionIdOrSlug,
+        tenantCtx?.tenant.id
+      )
       if (!result.success) {
         return { success: false as const, error: result.error }
       }
@@ -103,15 +107,20 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   )
 
   /**
-   * PUT /:id — Update a collection by ID.
+   * PUT /:collectionId — Update a collection by ID.
    */
   .put(
-    '/:id',
+    '/:collectionId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.update(db, ctx.params.id, ctx.body, tenantCtx?.tenant.id)
+      const result = await collectionsService.update(
+        db,
+        ctx.params.collectionId,
+        ctx.body,
+        tenantCtx?.tenant.id
+      )
       if (!result.success) {
         ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
         return { success: false as const, error: result.error }
@@ -149,15 +158,19 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   )
 
   /**
-   * DELETE /:id — Delete a collection by ID.
+   * DELETE /:collectionId — Delete a collection by ID.
    */
   .delete(
-    '/:id',
+    '/:collectionId',
     async (ctx) => {
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-      const result = await collectionsService.deleteById(db, ctx.params.id, tenantCtx?.tenant.id)
+      const result = await collectionsService.deleteById(
+        db,
+        ctx.params.collectionId,
+        tenantCtx?.tenant.id
+      )
       if (!result.success) {
         ctx.set.status = 404
         return { success: false as const, error: result.error }

@@ -6,8 +6,11 @@ import { createDb } from '@/database/db'
 import type { Env } from '@/env'
 import { tenantsService } from './tenants.service'
 
-async function resolveTenantId(db: ReturnType<typeof createDb>, slug: string): Promise<string | null> {
-  const tenant = await tenantsService.findByIdOrSlug(db, slug)
+async function resolveTenantId(
+  db: ReturnType<typeof createDb>,
+  tenantSlug: string
+): Promise<string | null> {
+  const tenant = await tenantsService.findByIdOrSlug(db, tenantSlug)
   if (!tenant.success) {
     return null
   }
@@ -91,12 +94,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * GET /:slug — Get a tenant by ID or slug with user details.
+   * GET /:tenantSlug — Get a tenant by ID or slug with user details.
    */
   .get(
-    '/:slug', async ({ params, set }) => {
+    '/:tenantSlug', async ({ params, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const result = await tenantsService.findByIdOrSlugWithUsers(db, params.slug)
+      const result = await tenantsService.findByIdOrSlugWithUsers(db, params.tenantSlug)
       if (!result.success) {
         set.status = 404
         return { success: false as const, error: result.error }
@@ -138,18 +141,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * PUT /:slug — Update a tenant by ID or slug.
+   * PUT /:tenantSlug — Update a tenant by ID or slug.
    */
   .put(
-    '/:slug',
+    '/:tenantSlug',
     async ({ params, body, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 
@@ -180,18 +183,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * DELETE /:slug — Delete a tenant by ID or slug.
+   * DELETE /:tenantSlug — Delete a tenant by ID or slug.
    */
   .delete(
-    '/:slug',
+    '/:tenantSlug',
     async ({ params, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 
@@ -206,18 +209,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * GET /:slug/users — Get all users in a tenant.
+   * GET /:tenantSlug/users — Get all users in a tenant.
    */
   .get(
-    '/:slug/users',
+    '/:tenantSlug/users',
     async ({ params, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 
@@ -231,18 +234,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * POST /:slug/users — Add a user to a tenant.
+   * POST /:tenantSlug/users — Add a user to a tenant.
    */
   .post(
-    '/:slug/users',
+    '/:tenantSlug/users',
     async ({ params, body, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 
@@ -265,18 +268,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * DELETE /:slug/users/:userId — Remove a user from a tenant.
+   * DELETE /:tenantSlug/users/:userId — Remove a user from a tenant.
    */
   .delete(
-    '/:slug/users/:userId',
+    '/:tenantSlug/users/:userId',
     async ({ params, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 
@@ -291,18 +294,18 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   )
 
   /**
-   * PUT /:slug/users/:userId — Update a user's role in a tenant.
+   * PUT /:tenantSlug/users/:userId — Update a user's role in a tenant.
    */
   .put(
-    '/:slug/users/:userId',
+    '/:tenantSlug/users/:userId',
     async ({ params, body, set }) => {
       const db = createDb((env as unknown as Env).DB)
-      const tenantId = await resolveTenantId(db, params.slug)
+      const tenantId = await resolveTenantId(db, params.tenantSlug)
       if (!tenantId) {
         set.status = 404
         return {
           success: false as const,
-          error: { code: 'NOT_FOUND', message: `Tenant '${params.slug}' not found` },
+          error: { code: 'NOT_FOUND', message: `Tenant '${params.tenantSlug}' not found` },
         }
       }
 

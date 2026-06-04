@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { Asset } from './api'
 import {
   buildAssetDownloadPath,
+  buildAssetVariantPath,
   filterAssetsForManager,
   getMimeCategoryOptions,
   sortAssetsForManager,
@@ -40,6 +41,19 @@ describe('media-manager-utils', () => {
     expect(buildAssetDownloadPath({ id: 'asset 1/hero' })).toBe(
       '/api/public/assets/asset%201%2Fhero/original'
     )
+  })
+
+  it('builds tenant-scoped public asset paths', () => {
+    expect(buildAssetDownloadPath({ id: 'asset 1/hero' }, 'nf-cheong')).toBe(
+      '/api/tenants/nf-cheong/api/public/assets/asset%201%2Fhero/original'
+    )
+    expect(
+      buildAssetVariantPath(
+        { id: 'asset 1/hero' },
+        { variant: 'medium', format: 'webp' },
+        'nf-cheong'
+      )
+    ).toBe('/api/tenants/nf-cheong/api/public/assets/asset%201%2Fhero/medium.webp')
   })
 
   it('builds stable mime category options', () => {

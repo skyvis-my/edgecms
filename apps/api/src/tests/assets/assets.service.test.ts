@@ -15,28 +15,6 @@ vi.mock('../../assets/assets.repository', () => ({
   },
 }))
 
-vi.mock('../../assets/image-codec', () => ({
-  imageCodec: {
-    decode: vi.fn(async () => ({
-      width: 4,
-      height: 3,
-      rgba: new Uint8ClampedArray(4 * 3 * 4),
-    })),
-    encode: vi.fn(async (decoded: { width: number; height: number }, maxDimension: number, format: string) => {
-      const longestEdge = Math.max(decoded.width, decoded.height)
-      const scale = longestEdge > maxDimension ? maxDimension / longestEdge : 1
-      const width = Math.max(1, Math.round(decoded.width * scale))
-      const height = Math.max(1, Math.round(decoded.height * scale))
-      const bytes =
-        format === 'webp'
-          ? Uint8Array.from([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80])
-          : Uint8Array.from([0, 0, 0, 24, 102, 116, 121, 112, 97, 118, 105, 102])
-
-      return { bytes, width, height }
-    }),
-  },
-}))
-
 import { assetsRepository } from '../../assets/assets.repository'
 
 const { assetsService } = await import(`../../assets/assets.service?bypass=${Date.now()}`)
@@ -81,10 +59,18 @@ describe('assetsService', () => {
       filename: 'photo.jpg',
       mimeType: 'image/jpeg',
       contentBase64: base64,
-      variants: [{ variant: 'thumbnail', format: 'webp', width: 120, height: 120 }],
+      variants: [
+        {
+          variant: 'thumbnail',
+          format: 'webp',
+          width: 120,
+          height: 120,
+          contentBase64: Buffer.from('RIFFxxxxWEBP').toString('base64'),
+        },
+      ],
     })
 
-    expect(r2.put).toHaveBeenCalledTimes(9)
+    expect(r2.put).toHaveBeenCalledTimes(2)
     const putCalls = (r2.put as unknown as ReturnType<typeof vi.fn>).mock.calls as Array<
       [string, Uint8Array, unknown]
     >
@@ -213,7 +199,7 @@ describe('assetsService', () => {
     ).rejects.toThrow('Asset upload type is not allowed: image/png')
   })
 
-  it('uses caller-provided resize cap for generated large variants', async () => {
+  it('does not generate image variants on the Worker when the client did not provide them', async () => {
     mockRepo.createAsset.mockResolvedValue({ id: 'a1' })
     mockRepo.findById.mockResolvedValue({ id: 'a1', variants: [{ id: 'v1' }] })
 
@@ -233,14 +219,7 @@ describe('assetsService', () => {
       2
     )
 
-    const rows = mockRepo.createVariants.mock.calls[0]?.[1] as Array<{
-      variant: string
-      width: number | null
-      height: number | null
-    }>
-    expect(rows.find((row) => row.variant === 'large')).toEqual(
-      expect.objectContaining({ width: 2, height: 2 })
-    )
+    expect(mockRepo.createVariants).toHaveBeenCalledWith(db, [])
   })
 
   it('upload uses tenant-prefixed object keys for tenant-scoped uploads', async () => {
