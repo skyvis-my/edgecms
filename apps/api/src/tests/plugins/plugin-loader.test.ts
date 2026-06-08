@@ -115,6 +115,8 @@ describe('loadPlugins', () => {
         hooks: ['beforeCommand'],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'loaded',
         sandbox: 'trusted_catalog',
         adminMenu: [],
@@ -125,6 +127,8 @@ describe('loadPlugins', () => {
         hooks: ['beforeCommand'],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'disabled',
         sandbox: 'trusted_catalog',
         adminMenu: [],
@@ -135,6 +139,8 @@ describe('loadPlugins', () => {
         hooks: [],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
         adminMenu: [],
@@ -162,6 +168,48 @@ describe('loadPlugins', () => {
     )
 
     expect(pluginRegistry.getHookTimeoutMs()).toBe(900)
+  })
+
+  it('honors KV disabled state while loading enabled manifests', async () => {
+    const beforeCommand = vi.fn()
+    const kv = {
+      get: vi.fn(async (key: string) =>
+        key === 'plugin:trusted-kv-disabled-plugin:enabled' ? 'false' : null
+      ),
+    } as unknown as KVNamespace
+
+    const registry = await loadPlugins(
+      [
+        {
+          name: 'trusted-kv-disabled-plugin',
+          enabled: true,
+        },
+      ],
+      pluginRegistry,
+      (name: string) =>
+        name === 'trusted-kv-disabled-plugin'
+          ? asTrustedDefinition({
+              hooks: {
+                beforeCommand,
+              },
+            })
+          : undefined,
+      { kv }
+    )
+
+    expect(getLoadedPlugins()[0]).toMatchObject({
+      name: 'trusted-kv-disabled-plugin',
+      enabled: false,
+      status: 'disabled',
+      hooks: ['beforeCommand'],
+    })
+
+    await registry.execute('beforeCommand', {
+      requestId: 'r1',
+      pathname: '/api/admin/commands',
+      method: 'POST',
+    })
+    expect(beforeCommand).not.toHaveBeenCalled()
   })
 
   it('exposes plugin AI tools and routes after loading trusted plugins', async () => {
@@ -205,6 +253,98 @@ describe('loadPlugins', () => {
     expect(await routeResponse.json()).toEqual({ ok: true })
   })
 
+  it('blocks trusted public plugin routes until the public namespace has tenant safety tests', async () => {
+    await loadPlugins(
+      [
+        {
+          name: 'public-route-plugin',
+          enabled: true,
+        },
+      ],
+      pluginRegistry,
+      (name: string) =>
+        name === 'public-route-plugin'
+          ? asTrustedDefinition({
+              hooks: {},
+              routes: {
+                submit: () =>
+                  new Elysia().post('/api/public/plugins/public-route-plugin/submit', () => ({
+                    ok: true,
+                  })) as any,
+                adminHealth: () =>
+                  new Elysia().get('/api/admin/plugins/public-route-plugin/health', () => ({
+                    ok: true,
+                  })) as any,
+              },
+            })
+          : undefined
+    )
+
+    const app = new Elysia().use(createLoadedPluginRoutesController())
+    const publicResponse = await app.handle(
+      new Request('http://localhost/api/public/plugins/public-route-plugin/submit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    )
+    const adminResponse = await app.handle(
+      new Request('http://localhost/api/admin/plugins/public-route-plugin/health')
+    )
+
+    expect(publicResponse.status).toBe(404)
+    expect(adminResponse.status).toBe(200)
+    expect(getLoadedPlugins()[0]).toMatchObject({
+      routes: ['adminHealth'],
+      adminRoutes: ['adminHealth'],
+      publicRoutes: [],
+      reason: 'Blocked unsandboxed plugin routes: submit',
+    })
+  })
+
+  it('blocks public plugin routes even when mounted under a tenant route group', async () => {
+    await loadPlugins(
+      [
+        {
+          name: 'tenant-public-plugin',
+          enabled: true,
+        },
+      ],
+      pluginRegistry,
+      (name: string) =>
+        name === 'tenant-public-plugin'
+          ? asTrustedDefinition({
+              hooks: {},
+              routes: {
+                tenantProbe: () =>
+                  new Elysia().get('/api/public/plugins/tenant-public-plugin/probe', (ctx) => ({
+                    tenantSlug: (ctx as { tenant?: { tenant: { slug: string } } }).tenant?.tenant.slug,
+                  })) as any,
+              },
+            })
+          : undefined
+    )
+
+    const app = new Elysia().group('/api/tenants/:tenantSlug', (tenantApp) =>
+      tenantApp
+        .derive(({ params }) => ({
+          tenant: { tenant: { slug: params.tenantSlug } },
+        }))
+        .use(createLoadedPluginRoutesController())
+    )
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/public/plugins/tenant-public-plugin/probe')
+    )
+
+    expect(response.status).toBe(404)
+    expect(getLoadedPlugins()[0]).toMatchObject({
+      routes: [],
+      adminRoutes: [],
+      publicRoutes: [],
+      reason: 'Blocked unsandboxed plugin routes: tenantProbe',
+    })
+  })
+
   it('blocks plugin routes that escape the plugin namespace sandbox', async () => {
     await loadPlugins(
       [{ name: 'route-escape-plugin', enabled: true }],
@@ -227,7 +367,34 @@ describe('loadPlugins', () => {
     const loaded = getLoadedPlugins()
     expect(loaded[0]?.status).toBe('loaded')
     expect(loaded[0]?.routes).toEqual([])
+    expect(loaded[0]?.adminRoutes).toEqual([])
+    expect(loaded[0]?.publicRoutes).toEqual([])
     expect(loaded[0]?.reason).toContain('Blocked unsandboxed plugin routes')
+  })
+
+  it('isolates throwing plugin route factories during load', async () => {
+    await loadPlugins(
+      [{ name: 'throwing-route-plugin', enabled: true }],
+      pluginRegistry,
+      (name: string) =>
+        name === 'throwing-route-plugin'
+          ? asTrustedDefinition({
+              hooks: {},
+              routes: {
+                broken: () => {
+                  throw new Error('route factory failed')
+                },
+              },
+            })
+          : undefined
+    )
+
+    const loaded = getLoadedPlugins()
+    expect(loaded[0]?.status).toBe('loaded')
+    expect(loaded[0]?.routes).toEqual([])
+    expect(loaded[0]?.adminRoutes).toEqual([])
+    expect(loaded[0]?.publicRoutes).toEqual([])
+    expect(loaded[0]?.reason).toContain('Blocked unsandboxed plugin routes: broken')
   })
 
   it('copies trusted catalog metadata and safe admin menu descriptors', async () => {
@@ -293,6 +460,8 @@ describe('loadPlugins', () => {
       hooks: [],
       aiTools: [],
       routes: [],
+      adminRoutes: [],
+      publicRoutes: [],
       status: 'blocked',
       sandbox: 'trusted_catalog',
       adminMenu: [],
@@ -352,5 +521,61 @@ describe('loadPlugins', () => {
     expect(() => tool?.toCommands(input)).toThrow()
 
     expect(input).toEqual({ id: 'entry-1', data: { title: 'Original' } })
+  })
+
+  it('loads preview revalidation with signed admin dry-run route and no public route', async () => {
+    await loadPlugins([{ name: 'preview-revalidation', enabled: true }], pluginRegistry)
+
+    const plugin = getLoadedPlugins()[0]
+    expect(plugin).toMatchObject({
+      name: 'preview-revalidation',
+      status: 'loaded',
+      routes: ['health', 'dryRun'],
+      adminRoutes: ['health', 'dryRun'],
+      publicRoutes: [],
+    })
+
+    const app = new Elysia().use(createLoadedPluginRoutesController())
+    const res = await app.handle(
+      new Request('http://localhost/api/admin/plugins/preview-revalidation/dry-run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          destination: 'https://frontend.example.com/api/revalidate',
+          secret: 'preview-secret',
+          path: '/blog/launch',
+          event: 'entry.published',
+        }),
+      })
+    )
+
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as {
+      success: true
+      data: {
+        destination: string
+        method: string
+        headers: Record<string, string>
+        payload: { event: string; path: string }
+        secret?: string
+      }
+    }
+    expect(body.data.destination).toBe('https://frontend.example.com/api/revalidate')
+    expect(body.data.method).toBe('POST')
+    expect(body.data.payload).toMatchObject({
+      event: 'entry.published',
+      path: '/blog/launch',
+    })
+    expect(body.data.headers['x-edgecms-signature']).toMatch(/^sha256=[a-f0-9]{64}$/)
+    expect(body.data.secret).toBeUndefined()
+
+    const publicRes = await app.handle(
+      new Request('http://localhost/api/public/plugins/preview-revalidation/dry-run', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    )
+    expect(publicRes.status).toBe(404)
   })
 })

@@ -87,6 +87,8 @@ describe('commandsController', () => {
       ['VALIDATION_ERROR', 400],
       ['INVALID_COMMAND_TYPE', 400],
       ['UNKNOWN_COMMAND', 400],
+      ['INVALID_TRANSITION', 400],
+      ['INVALID_STATUS_TRANSITION', 400],
       ['UNAUTHORIZED', 403],
     ] as const
 

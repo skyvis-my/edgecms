@@ -170,7 +170,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
               />
               {errors.slug && <p className='text-sm text-red-600' role='alert' aria-live='polite'>{errors.slug.message}</p>}
               <p className='text-xs text-muted-foreground'>
-                Used in API endpoints: /api/content/{watch('slug')}
+                Public API path: /api/tenants/{activeTenantSlug ?? 'tenant'}/api/public/{watch('slug') || 'collection-slug'}
               </p>
             </div>
           </div>

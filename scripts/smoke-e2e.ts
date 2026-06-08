@@ -209,6 +209,14 @@ const runSmoke = async (options: SmokeOptions) => {
 
   const runStaticPreflight = async () => {
     await runCommand('check merge markers', ['bun', 'run', 'check:merge-markers'])
+    await runCommand('api public route tests', [
+      'bun',
+      'run',
+      '--filter',
+      'edgecms-api',
+      'test',
+      'src/tests/public',
+    ])
     await runCommand('admin typecheck', ['bun', 'run', '--filter', 'edgecms-admin', 'typecheck'])
     await runCommand('admin build', ['bun', 'run', '--filter', 'edgecms-admin', 'build'])
   }

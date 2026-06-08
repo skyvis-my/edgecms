@@ -34,6 +34,8 @@ export interface WebhookQueueMessage {
   timeout: number
   /** Tenant scope for this webhook event. Always explicit: 'global' or tenant ID. */
   tenantId: string | 'global'
+  /** Validate/sign the message and record a delivery without performing outbound fetch. */
+  dryRun?: boolean
 }
 
 const SUBSCRIPTION_CACHE_TTL_MS = 30_000

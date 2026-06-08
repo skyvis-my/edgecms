@@ -18,6 +18,7 @@ import {
   buildPublishNowCommand,
   buildSchedulePublishCommand,
   buildScheduleUnpublishCommand,
+  buildUpdateEntryCommand,
   buildUnpublishNowCommand,
   type CommandEnvelope,
 } from '@/features/commands/command-builder'
@@ -221,12 +222,9 @@ export function PublishActions({
       },
       revertToDraft: {
         title: 'Revert to Draft',
-        description: 'Are you sure you want to revert this entry to draft status?',
-        action: () => {
-          // This would use an updateEntry command to set status back to draft
-          toast.info('Revert to draft functionality will be implemented')
-          setConfirmAction(null)
-        },
+        description: 'This will move the archived entry back to draft so editors can update it before publishing.',
+        action: () =>
+          handleAction('Revert to draft', buildUpdateEntryCommand(entryId, undefined, undefined, 'draft')),
       },
     }
 

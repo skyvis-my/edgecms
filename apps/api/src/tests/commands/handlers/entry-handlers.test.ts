@@ -95,6 +95,19 @@ describe('entry-handlers', () => {
       expect(result.success).toBe(false)
       expect(result.error?.code).toBe('NOT_FOUND')
     })
+
+    it('rejects direct publish lifecycle status during create', async () => {
+      const result = await handleCreateEntry(ctx, {
+        collectionId: 'c1',
+        status: 'published',
+        data: { title: 'Test' },
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+      expect(result.error?.message).toContain('publishNow')
+      expect(mockService.create).not.toHaveBeenCalled()
+    })
   })
 
   describe('handleUpdateEntry', () => {
@@ -184,6 +197,41 @@ describe('entry-handlers', () => {
         })
       )
     })
+
+    it('rejects direct publish lifecycle status changes during update', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'draft' } as unknown,
+      })
+
+      const result = await handleUpdateEntry(ctx, {
+        entryId: 'e1',
+        status: 'published',
+        data: { title: 'Updated' },
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+      expect(result.error?.message).toContain('publishNow')
+      expect(mockService.update).not.toHaveBeenCalled()
+    })
+
+    it('rejects direct unpublish lifecycle status changes during update', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' } as unknown,
+      })
+
+      const result = await handleUpdateEntry(ctx, {
+        entryId: 'e1',
+        status: 'draft',
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+      expect(result.error?.message).toContain('unpublishNow')
+      expect(mockService.update).not.toHaveBeenCalled()
+    })
   })
 
   describe('handleDeleteEntry', () => {
@@ -268,7 +316,7 @@ describe('entry-handlers', () => {
 
       const result = await handleBulkUpdate(ctx, {
         entryIds: ['e1', 'e2'],
-        updates: { status: 'published' },
+        updates: { data: { reviewed: true } },
       })
 
       expect(result.success).toBe(true)
@@ -301,7 +349,7 @@ describe('entry-handlers', () => {
 
       const result = await handleBulkUpdate(ctx, {
         entryIds: ['e1', 'e2'],
-        updates: { status: 'published' },
+        updates: { data: { reviewed: true } },
       })
 
       // Partial success
@@ -318,11 +366,45 @@ describe('entry-handlers', () => {
 
       const result = await handleBulkUpdate(ctx, {
         entryIds: ['e1', 'e2'],
-        updates: { status: 'published' },
+        updates: { data: { reviewed: true } },
       })
 
       expect(result.success).toBe(false)
       expect(result.error?.code).toBe('BULK_UPDATE_FAILED')
+    })
+
+    it('rejects bulk publish lifecycle status changes before updating entries', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'draft' } as unknown,
+      })
+
+      const result = await handleBulkUpdate(ctx, {
+        entryIds: ['e1'],
+        updates: { status: 'published' },
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+      expect(result.error?.message).toContain('publishNow')
+      expect(mockService.update).not.toHaveBeenCalled()
+    })
+
+    it('rejects bulk unpublish lifecycle status changes before updating entries', async () => {
+      mockService.findById.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', status: 'published' } as unknown,
+      })
+
+      const result = await handleBulkUpdate(ctx, {
+        entryIds: ['e1'],
+        updates: { status: 'draft' },
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+      expect(result.error?.message).toContain('unpublishNow')
+      expect(mockService.update).not.toHaveBeenCalled()
     })
   })
 

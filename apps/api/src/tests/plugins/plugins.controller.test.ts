@@ -38,6 +38,7 @@ describe('pluginsController', () => {
       getLoadedPlugins,
       getLoadedPluginAiTools: vi.fn().mockReturnValue([]),
       parsePluginConfig: vi.fn().mockReturnValue([]),
+      reloadConfiguredPlugins: vi.fn(),
       createLoadedPluginRoutesController: vi.fn(),
     }))
 
@@ -71,6 +72,8 @@ describe('pluginsController', () => {
         hooks: string[]
         aiTools: string[]
         routes: string[]
+        adminRoutes: string[]
+        publicRoutes: string[]
         status: 'loaded' | 'blocked' | 'disabled'
         sandbox: 'trusted_catalog'
         metadata?: {
@@ -92,6 +95,8 @@ describe('pluginsController', () => {
         hooks: ['beforeCommand', 'afterCommand', 'beforeAiCommand'],
         aiTools: ['pluginUpdateEntry'],
         routes: ['health'],
+        adminRoutes: ['health'],
+        publicRoutes: [],
         status: 'loaded',
         sandbox: 'trusted_catalog',
         metadata: {
@@ -115,6 +120,8 @@ describe('pluginsController', () => {
         hooks: [],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'disabled',
         sandbox: 'trusted_catalog',
         adminMenu: [],
@@ -125,12 +132,71 @@ describe('pluginsController', () => {
         hooks: [],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
         adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
       },
     ])
+  })
+
+  it('reloads plugin metadata from KV after admin toggle', async () => {
+    const store = new Map<string, string>()
+    const kv = {
+      get: vi.fn(async (key: string) => store.get(key) ?? null),
+      put: vi.fn(async (key: string, value: string) => {
+        store.set(key, value)
+      }),
+    } as unknown as KVNamespace
+    const apiEnv = (await import('cloudflare:workers')).env as {
+      CACHE: KVNamespace
+      EDGE_PLUGINS_JSON: string
+    }
+    apiEnv.CACHE = kv
+    apiEnv.EDGE_PLUGINS_JSON = JSON.stringify([{ name: 'audit-trace', enabled: true }])
+
+    const { pluginRegistry } = await import(
+      `../../plugins/plugin-registry?bypass=${Date.now()}`
+    )
+    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+
+    const { getLoadedPlugins, reloadConfiguredPlugins } = await import(
+      `../../plugins/plugin-loader?bypass=${Date.now()}`
+    )
+    mock.module('@/plugins/plugin-loader', () => ({
+      getLoadedPlugins,
+      reloadConfiguredPlugins,
+    }))
+
+    await reloadConfiguredPlugins(apiEnv.EDGE_PLUGINS_JSON, pluginRegistry, { kv })
+    expect(getLoadedPlugins()[0]?.status).toBe('loaded')
+
+    const { pluginsController } = await import(
+      `../../plugins/plugins.controller?bypass=${Date.now()}`
+    )
+    const app = new Elysia().use(pluginsController)
+
+    const patchResponse = await app.handle(
+      new Request('http://localhost/api/admin/plugins/audit-trace', {
+        method: 'PATCH',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      })
+    )
+
+    expect(patchResponse.status).toBe(200)
+    expect(kv.put).toHaveBeenCalledWith('plugin:audit-trace:enabled', 'false')
+
+    const getResponse = await app.handle(new Request('http://localhost/api/admin/plugins'))
+    const body = (await getResponse.json()) as {
+      data: Array<{ name: string; enabled: boolean; status: string }>
+    }
+    expect(body.data.find((plugin) => plugin.name === 'audit-trace')).toMatchObject({
+      enabled: false,
+      status: 'disabled',
+    })
   })
 
   it('loads seo-metadata plugin with fields and AI tools', async () => {

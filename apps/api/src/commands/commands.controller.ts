@@ -123,6 +123,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
           case 'INVALID_COMMAND_TYPE':
           case 'UNKNOWN_COMMAND':
           case 'INVALID_TRANSITION':
+          case 'INVALID_STATUS_TRANSITION':
             set.status = 400
             break
           case 'UNAUTHORIZED':

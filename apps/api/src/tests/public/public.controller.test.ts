@@ -100,6 +100,51 @@ describe('publicController', () => {
     expect(response.headers.get('cache-tag')).toContain('collection:posts')
   })
 
+  it('GET /:collectionSlug keys cached list snapshots by locale', async () => {
+    kvService.getSnapshot.mockResolvedValueOnce({ entries: [{ id: 'ms-entry' }] })
+
+    const response = await app.handle(new Request('http://localhost/api/public/posts?locale=ms'))
+
+    expect(response.status).toBe(200)
+    expect(kvService.getCurrentVersion).toHaveBeenCalledWith(mockKv, 'posts', 'ms', undefined)
+    expect(kvService.getVersionedKey).toHaveBeenCalledWith(
+      expect.stringContaining('snapshot:posts:ms:list'),
+      1,
+      undefined
+    )
+    expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:ms')
+  })
+
+  it('GET /:collectionSlug returns stable error shape and no-store for invalid filters', async () => {
+    const response = await app.handle(new Request('http://localhost/api/public/posts?filter[id]=e1'))
+
+    expect(response.status).toBe(400)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cdn-cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({
+      error: 'Invalid filter parameters',
+      details: [
+        'Field "id" is not filterable. Allowed top-level fields: slug, createdAt, updatedAt, status. Use data.fieldName for custom fields.',
+      ],
+    })
+    expect(kvService.getSnapshot).not.toHaveBeenCalled()
+  })
+
+  it('GET /:collectionSlug rejects draft status filters before public snapshot lookup', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/public/posts?filter[status]=draft')
+    )
+
+    expect(response.status).toBe(400)
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('cdn-cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({
+      error: 'Invalid filter parameters',
+      details: ['Public status filters only support published content.'],
+    })
+    expect(kvService.getSnapshot).not.toHaveBeenCalled()
+  })
+
   it('GET /:collectionSlug returns 404 when list snapshot cannot be generated', async () => {
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateListSnapshot.mockResolvedValueOnce(null)
@@ -152,6 +197,50 @@ describe('publicController', () => {
     )
     expect(kvService.putSnapshot).toHaveBeenCalled()
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
+  })
+
+  it('GET /:collectionSlug/:entryIdOrSlug passes tenant and locale into public cache proof', async () => {
+    const tenantApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 'tenant-a', slug: 'acme' },
+            resources: {},
+          },
+        }))
+        .use(publicController)
+    )
+    kvService.getSnapshot.mockResolvedValueOnce(null)
+    snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
+      data: { collection: { id: 'c1' } },
+      entry: { id: 'e1' },
+      locale: 'fr',
+      generatedAt: new Date().toISOString(),
+    })
+
+    const response = await tenantApp.handle(
+      new Request('http://localhost/api/public/posts/entry-1?locale=fr')
+    )
+
+    expect(response.status).toBe(200)
+    expect(kvService.getCurrentVersion).toHaveBeenCalledWith(mockKv, 'posts', 'fr', 'tenant-a')
+    expect(kvService.getVersionedKey).toHaveBeenCalledWith(
+      expect.stringContaining('snapshot:posts:fr:entry:entry-1:none:1'),
+      1,
+      'tenant-a'
+    )
+    expect(snapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
+      mockDb,
+      'posts',
+      'entry-1',
+      'fr',
+      'tenant-a',
+      {
+        populate: [],
+        depth: 1,
+      }
+    )
+    expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:fr,entry:entry-1')
   })
 
   it('GET /:collectionSlug handles list snapshot miss by storing snapshot and tags', async () => {

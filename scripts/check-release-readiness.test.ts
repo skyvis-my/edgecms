@@ -18,6 +18,7 @@ async function createFixture(options?: {
   adminVersion?: string
   apiPackageVersion?: string
   schemasVersion?: string
+  rootScripts?: Record<string, string>
 }) {
   const root = await mkdtemp(path.join(tmpdir(), 'edgecms-release-check-'))
   const version = '0.1.0'
@@ -25,7 +26,18 @@ async function createFixture(options?: {
   await writeFixtureFile(
     root,
     'package.json',
-    JSON.stringify({ name: 'edgecms', version }, null, 2)
+    JSON.stringify(
+      {
+        name: 'edgecms',
+        version,
+        scripts: options?.rootScripts ?? {
+          'perf:public-read:local': 'bun scripts/public-read-performance.ts --mode local',
+          'perf:public-read:remote': 'bun scripts/public-read-performance.ts --mode remote',
+        },
+      },
+      null,
+      2
+    )
   )
   await writeFixtureFile(
     root,
@@ -142,6 +154,8 @@ describe('check-release-readiness.sh', () => {
     expect(stdout).toContain('[PASS] wrangler.toml env.staging D1 migrations_dir: drizzle/migrations')
     expect(stdout).toContain('[PASS] wrangler.toml env.production D1 migrations_dir: drizzle/migrations')
     expect(stdout).toContain('[PASS] apps/api deploy:production targets env: production')
+    expect(stdout).toContain('[PASS] package.json wires local public read perf proof')
+    expect(stdout).toContain('[PASS] package.json wires deployed public read perf proof')
     expect(stdout).toContain('[PASS] .github/workflows/deploy-staging.yml gates deploy:staging with check:release')
     expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml gates deploy:production with check:release')
   })
@@ -263,5 +277,27 @@ describe('check-release-readiness.sh', () => {
     expect(exitCode).toBe(1)
     expect(stdout).toContain('[FAIL] .github/workflows/deploy-production.yml gates deploy:production with check:release')
     expect(stdout).toContain('check:release must run before bun run deploy:production')
+  })
+
+  it('fails when public read perf proof commands are not wired', async () => {
+    const fixtureRoot = await createFixture({
+      rootScripts: {
+        'perf:public-read:remote': 'bun scripts/public-read-performance.ts --mode remote',
+      },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] package.json wires local public read perf proof')
+    expect(stdout).toContain('missing script perf:public-read:local')
   })
 })

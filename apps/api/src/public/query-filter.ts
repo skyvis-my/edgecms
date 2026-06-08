@@ -92,6 +92,10 @@ export function parsePublicFilters(
       errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
       continue
     }
+    if (field === 'status' && !isPublishedStatusFilter(operatorStr, value)) {
+      errors.push('Public status filters only support published content.')
+      continue
+    }
 
     filters.push({ field, operator: operatorStr, value })
   }
@@ -219,4 +223,13 @@ function isAllowedFilterField(field: string): boolean {
 function isAllowedSortField(field: string): boolean {
   if (field.startsWith('data.')) return DATA_FIELD_REGEX.test(field)
   return SORTABLE_FIELDS.has(field)
+}
+
+function isPublishedStatusFilter(
+  operator: FilterOperator,
+  value: string | string[]
+): boolean {
+  if (operator === 'eq') return value === 'published'
+  if (operator === 'in') return Array.isArray(value) && value.length === 1 && value[0] === 'published'
+  return false
 }

@@ -97,6 +97,25 @@ check_deploy_workflow_gate() {
   fi
 }
 
+check_public_read_perf_script() {
+  local script_name="$1"
+  local expected_mode="$2"
+  local label="$3"
+  local script
+
+  script="$(json_script "$ROOT_PACKAGE_JSON" "$script_name")"
+  if [ -z "$script" ]; then
+    fail "$label" "missing script $script_name"
+    return
+  fi
+
+  if [[ "$script" == *"scripts/public-read-performance.ts"* && "$script" == *"--mode ${expected_mode}"* ]]; then
+    pass "$label"
+  else
+    fail "$label" "expected $script_name to run scripts/public-read-performance.ts --mode ${expected_mode}, got $script"
+  fi
+}
+
 ROOT_PACKAGE_JSON="$REPO_ROOT/package.json"
 CHANGELOG_FILE="$REPO_ROOT/CHANGELOG.md"
 API_VERSION_FILE="$REPO_ROOT/apps/api/src/version.ts"
@@ -113,6 +132,9 @@ fi
 
 ROOT_VERSION="$(json_version "$ROOT_PACKAGE_JSON")"
 pass "package.json version: $ROOT_VERSION"
+
+check_public_read_perf_script "perf:public-read:local" "local" "package.json wires local public read perf proof"
+check_public_read_perf_script "perf:public-read:remote" "remote" "package.json wires deployed public read perf proof"
 
 check_package_version "apps/admin/package.json" "$ROOT_VERSION"
 check_package_version "apps/api/package.json" "$ROOT_VERSION"

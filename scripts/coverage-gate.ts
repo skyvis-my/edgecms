@@ -152,8 +152,15 @@ export function formatCoverageSummary(label: string, summary: CoverageSummary) {
 
 function assertMinimums(label: string, summary: CoverageSummary, minimums: Record<MetricName, number>) {
   const failures = (Object.entries(minimums) as Array<[MetricName, number]>)
-    .filter(([metric, minimum]) => summary[metric].percent < minimum)
-    .map(([metric, minimum]) => `${label} ${metric} ${summary[metric].percent}% < ${minimum}%`)
+    .flatMap(([metric, minimum]) => {
+      if (minimum > 0 && summary[metric].found === 0) {
+        return [`${label} ${metric} has no coverage counters`]
+      }
+      if (summary[metric].percent < minimum) {
+        return [`${label} ${metric} ${summary[metric].percent}% < ${minimum}%`]
+      }
+      return []
+    })
 
   return failures
 }

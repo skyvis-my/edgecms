@@ -49,8 +49,7 @@ import { logger } from '@/observability/logger'
 import { getOrCreateRequestId, setRequestIdHeader, createTraceparentHeader } from '@/observability/tracing'
 import {
   createLoadedPluginRoutesController,
-  loadPlugins,
-  parsePluginConfig,
+  reloadConfiguredPlugins,
 } from '@/plugins/plugin-loader'
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import { pluginsController } from '@/plugins/plugins.controller'
@@ -718,7 +717,9 @@ const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(startupEnv.EDGE_P
 if (configuredPluginHookTimeoutMs !== undefined) {
   pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)
 }
-void loadPlugins(parsePluginConfig(startupEnv.EDGE_PLUGINS_JSON))
+await reloadConfiguredPlugins(startupEnv.EDGE_PLUGINS_JSON, pluginRegistry, {
+  kv: startupEnv.CACHE,
+})
 initializeWebhookProducerIfNeeded(startupEnv, eventBus)
 
 // Fire and forget — don't block worker startup

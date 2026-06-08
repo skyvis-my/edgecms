@@ -1,6 +1,32 @@
 import { entriesService } from '@/entries/entries.service'
 import type { CommandHandler } from '../engine'
 
+function isPublishLifecycleStatus(status: string | undefined): boolean {
+  return status === 'published' || status === 'scheduled'
+}
+
+function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
+  const command =
+    targetStatus === 'scheduled'
+      ? 'schedulePublish'
+      : targetStatus === 'published'
+        ? 'publishNow'
+        : beforeStatus === 'scheduled'
+          ? 'cancelSchedule'
+          : 'unpublishNow'
+  return {
+    code: 'INVALID_STATUS_TRANSITION',
+    message: `Use ${command} for ${targetStatus} lifecycle changes.`,
+  }
+}
+
+function isBlockedLifecycleStatusChange(targetStatus: string, beforeStatus: string): boolean {
+  return (
+    targetStatus !== beforeStatus &&
+    (isPublishLifecycleStatus(targetStatus) || isPublishLifecycleStatus(beforeStatus))
+  )
+}
+
 /**
  * Handle createEntry command.
  *
@@ -13,6 +39,10 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
     slug?: string
     status?: string
     data: Record<string, unknown>
+  }
+
+  if (status !== undefined && isPublishLifecycleStatus(status)) {
+    return { success: false, error: lifecycleCommandError(status) }
   }
 
   const result = await entriesService.create(
@@ -59,6 +89,17 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
   const before = beforeResult.success
     ? (beforeResult.data as unknown as Record<string, unknown>)
     : null
+
+  if (status !== undefined) {
+    if (!beforeResult.success) {
+      return { success: false, error: beforeResult.error }
+    }
+
+    const beforeStatus = String(beforeResult.data.status)
+    if (isBlockedLifecycleStatusChange(status, beforeStatus)) {
+      return { success: false, error: lifecycleCommandError(status, beforeStatus) }
+    }
+  }
 
   const result = await entriesService.update(
     ctx.db,
@@ -136,6 +177,23 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     changes?: Record<string, unknown>
   }> = []
   const errors: Array<{ entryId: string; error: { code: string; message: string } }> = []
+
+  if (updates.status !== undefined) {
+    for (const entryId of entryIds) {
+      const beforeResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
+      if (!beforeResult.success) {
+        return { success: false, error: beforeResult.error }
+      }
+
+      const beforeStatus = String(beforeResult.data.status)
+      if (isBlockedLifecycleStatusChange(updates.status, beforeStatus)) {
+        return {
+          success: false,
+          error: lifecycleCommandError(updates.status, beforeStatus),
+        }
+      }
+    }
+  }
 
   for (const entryId of entryIds) {
     const result = await entriesService.update(

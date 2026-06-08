@@ -25,12 +25,18 @@ type PluginConfigEntry = {
   enabled?: boolean
 }
 
+type PluginLoadOptions = {
+  kv?: KVNamespace
+}
+
 export type LoadedPluginMetadata = {
   name: string
   enabled: boolean
   hooks: HookName[]
   aiTools: string[]
   routes: string[]
+  adminRoutes: string[]
+  publicRoutes: string[]
   status: 'loaded' | 'blocked' | 'disabled'
   sandbox: 'trusted_catalog'
   metadata?: TrustedPluginMetadata
@@ -95,9 +101,12 @@ function getRoutePaths(routeApp: AnyElysia): string[] {
     .filter((path): path is string => typeof path === 'string')
 }
 
-function isSandboxedPluginRoute(pluginName: string, path: string): boolean {
-  if (path === `/api/admin/plugins/${pluginName}`) return true
-  return path.startsWith(`/api/admin/plugins/${pluginName}/`)
+type PluginRouteKind = 'admin' | 'public'
+
+function getSandboxedPluginRouteKind(pluginName: string, path: string): PluginRouteKind | undefined {
+  if (path === `/api/admin/plugins/${pluginName}`) return 'admin'
+  if (path.startsWith(`/api/admin/plugins/${pluginName}/`)) return 'admin'
+  return undefined
 }
 
 function isSafeAdminMenuPath(pluginName: string, path: string): boolean {
@@ -151,7 +160,8 @@ export async function loadPlugins(
   manifests: PluginManifest[],
   registry: typeof pluginRegistry = pluginRegistry,
   trustedPluginResolver: (name: string) => TrustedPluginDefinition | undefined =
-    getTrustedPluginDefinition
+    getTrustedPluginDefinition,
+  options: PluginLoadOptions = {}
 ) {
   const currentHookTimeoutMs = registry.getHookTimeoutMs()
   registry.clear()
@@ -163,7 +173,9 @@ export async function loadPlugins(
   const loadedToolNames = new Set<string>()
 
   for (const manifest of manifests) {
-    const enabled = manifest.enabled !== false
+    const enabled =
+      manifest.enabled !== false &&
+      (options.kv ? await registry.isPluginEnabled(options.kv, manifest.name) : true)
     const trustedPlugin = trustedPluginResolver(manifest.name)
 
     if (!enabled) {
@@ -177,6 +189,8 @@ export async function loadPlugins(
         hooks: trustedPlugin ? (Object.keys(trustedPlugin.hooks) as HookName[]) : [],
         aiTools: trustedPlugin?.aiTools?.map((tool) => tool.name) ?? [],
         routes: Object.keys(trustedPlugin?.routes ?? {}),
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'disabled',
         sandbox: 'trusted_catalog',
         metadata: trustedPlugin?.metadata ? { ...trustedPlugin.metadata } : undefined,
@@ -196,6 +210,8 @@ export async function loadPlugins(
         hooks: [],
         aiTools: [],
         routes: [],
+        adminRoutes: [],
+        publicRoutes: [],
         status: 'blocked',
         sandbox: 'trusted_catalog',
         adminMenu: [],
@@ -224,17 +240,27 @@ export async function loadPlugins(
       loadedPluginFields.push({ ...field })
     }
     const loadedRouteNames: string[] = []
+    const loadedAdminRouteNames: string[] = []
+    const loadedPublicRouteNames: string[] = []
     const blockedRouteNames: string[] = []
     const { adminMenu, blockedAdminMenuLabels } = getTrustedAdminMenu(
       manifest.name,
       trustedPlugin
     )
     for (const [routeName, routeFactory] of Object.entries(trustedPlugin.routes ?? {})) {
-      const probeApp = routeFactory() as AnyElysia
-      const routePaths = getRoutePaths(probeApp)
+      let routePaths: string[]
+      try {
+        const probeApp = routeFactory() as AnyElysia
+        routePaths = getRoutePaths(probeApp)
+      } catch {
+        blockedRouteNames.push(routeName)
+        continue
+      }
+      const routeKinds = routePaths.map((path) =>
+        getSandboxedPluginRouteKind(manifest.name, path)
+      )
       const isSandboxed =
-        routePaths.length > 0 &&
-        routePaths.every((path) => isSandboxedPluginRoute(manifest.name, path))
+        routeKinds.length > 0 && routeKinds.every((kind) => kind === 'admin')
 
       if (!isSandboxed) {
         blockedRouteNames.push(routeName)
@@ -242,6 +268,7 @@ export async function loadPlugins(
       }
 
       loadedRouteNames.push(routeName)
+      if (routeKinds.includes('admin')) loadedAdminRouteNames.push(routeName)
       loadedPluginRoutes.push({
         pluginName: manifest.name,
         routeName,
@@ -255,6 +282,8 @@ export async function loadPlugins(
       hooks: Object.keys(trustedPlugin.hooks) as HookName[],
       aiTools: trustedPlugin.aiTools?.map((tool) => tool.name) ?? [],
       routes: loadedRouteNames,
+      adminRoutes: loadedAdminRouteNames,
+      publicRoutes: loadedPublicRouteNames,
       status: 'loaded',
       sandbox: 'trusted_catalog',
       metadata: trustedPlugin.metadata ? { ...trustedPlugin.metadata } : undefined,
@@ -278,6 +307,14 @@ export async function loadPlugins(
   return registry
 }
 
+export async function reloadConfiguredPlugins(
+  rawConfig: string | undefined,
+  registry: typeof pluginRegistry = pluginRegistry,
+  options: PluginLoadOptions = {}
+) {
+  return loadPlugins(parsePluginConfig(rawConfig), registry, getTrustedPluginDefinition, options)
+}
+
 export function getLoadedPlugins(): LoadedPluginMetadata[] {
   return loadedPlugins.map((plugin) => ({
     name: plugin.name,
@@ -285,6 +322,8 @@ export function getLoadedPlugins(): LoadedPluginMetadata[] {
     hooks: [...plugin.hooks],
     aiTools: [...plugin.aiTools],
     routes: [...plugin.routes],
+    adminRoutes: [...plugin.adminRoutes],
+    publicRoutes: [...plugin.publicRoutes],
     status: plugin.status,
     sandbox: plugin.sandbox,
     metadata: plugin.metadata ? { ...plugin.metadata } : undefined,

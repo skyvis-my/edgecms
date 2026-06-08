@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import {
   formatCoverageSummary,
   parseCoverageOptions,
   parseLcov,
+  runCoverageGate,
 } from './coverage-gate'
 
 const SAMPLE_LCOV = [
@@ -72,5 +76,26 @@ describe('coverage-gate option parser', () => {
     expect(() =>
       parseCoverageOptions(['--target=api:coverage/api/lcov.info', '--min-lines=101'])
     ).toThrow('Invalid lines minimum: 101')
+  })
+
+  it('fails strict gates when a required metric has no counters', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coverage-gate-'))
+    const lcovPath = join(dir, 'lcov.info')
+
+    try {
+      writeFileSync(lcovPath, ['SF:src/example.ts', 'LF:1', 'LH:1', 'FNF:1', 'FNH:1'].join('\n'))
+
+      expect(
+        runCoverageGate([
+          '--target',
+          `api:${lcovPath}`,
+          '--min-lines=100',
+          '--min-functions=100',
+          '--min-branches=100',
+        ])
+      ).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -64,6 +64,14 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   try {
     const signingHeaders = await signPayload(message.webhookSecret, message.eventPayload)
 
+    if (message.dryRun) {
+      return {
+        success: true,
+        status: 204,
+        body: 'Dry-run delivery: signed payload validated without outbound fetch.',
+      }
+    }
+
     // Build headers
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',

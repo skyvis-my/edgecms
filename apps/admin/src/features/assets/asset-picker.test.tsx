@@ -1,13 +1,28 @@
 import '../../../test-utils/setup'
-import { AssetPicker } from './asset-picker'
-const { cleanup, fireEvent, render } = await import('@testing-library/react')
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react')
+
+const activeTenantStorageKey = 'edgecms:active-tenant'
+const tenantSwitchEvent = 'edgecms:tenant-switch'
+let activeTenantSlug: string | null = null
+
+vi.mock('@/lib/tenant-storage', () => ({
+  ACTIVE_TENANT_STORAGE_KEY: activeTenantStorageKey,
+  TENANT_SWITCH_EVENT: tenantSwitchEvent,
+  getCurrentTenantSlug: () => activeTenantSlug,
+  setCurrentTenantSlug: (slug: string | null) => {
+    activeTenantSlug = slug
+    window.dispatchEvent(new CustomEvent(tenantSwitchEvent, { detail: { slug } }))
+  },
+}))
 
 vi.mock('./api', () => ({
   useAssets: vi.fn(),
   useSemanticAssetSearch: vi.fn(),
 }))
 
-import { useAssets, useSemanticAssetSearch } from './api'
+const { AssetPicker } = await import('./asset-picker')
+const { setCurrentTenantSlug } = await import('@/lib/tenant-storage')
+const { useAssets, useSemanticAssetSearch } = await import('./api')
 
 const mockedUseAssets = useAssets
 const mockedUseSemanticAssetSearch = useSemanticAssetSearch
@@ -15,6 +30,7 @@ const mockedUseSemanticAssetSearch = useSemanticAssetSearch
 describe('AssetPicker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    setCurrentTenantSlug(null)
     mockedUseSemanticAssetSearch.mockReturnValue({
       data: [],
       isLoading: false,
@@ -24,11 +40,13 @@ describe('AssetPicker', () => {
 
   afterEach(() => {
     cleanup()
+    setCurrentTenantSlug(null)
     vi.clearAllMocks()
     vi.restoreAllMocks()
   })
 
   it('renders preview-first selected state with floating icon controls and no metadata labels', () => {
+    setCurrentTenantSlug('acme')
     mockedUseAssets.mockReturnValue({
       data: [
         {
@@ -47,7 +65,9 @@ describe('AssetPicker', () => {
       <AssetPicker value={{ assetId: 'asset-1', variant: 'medium' }} onChange={vi.fn()} />
     )
 
-    expect(view.getByRole('img', { name: 'Selected asset preview' })).toBeInTheDocument()
+    expect(view.getByRole('img', { name: 'Selected asset preview' }).getAttribute('src')).toBe(
+      '/api/tenants/acme/api/public/assets/asset-1/medium.webp'
+    )
     expect(view.getByRole('button', { name: 'Open asset browser' })).toBeInTheDocument()
     expect(view.getByRole('button', { name: 'Reselect current asset' })).toBeInTheDocument()
     expect(view.getByRole('button', { name: 'Clear selection' })).toBeInTheDocument()
@@ -57,6 +77,41 @@ describe('AssetPicker', () => {
     expect(view.queryByText(/root/i)).not.toBeInTheDocument()
     expect(view.queryByText(/image\/jpeg/i)).not.toBeInTheDocument()
     expect(view.queryByText(/hero.jpg/i)).not.toBeInTheDocument()
+  })
+
+  it('updates selected preview URLs when the active tenant changes', async () => {
+    setCurrentTenantSlug('acme')
+    mockedUseAssets.mockReturnValue({
+      data: [
+        {
+          id: 'asset-1',
+          filename: 'blog/covers/hero.jpg',
+          mimeType: 'image/jpeg',
+          size: 1024,
+          variants: [{ id: 'v-1', variant: 'medium', format: 'webp', width: 1024, height: 576 }],
+        },
+      ],
+      isLoading: false,
+      error: null,
+    } as never)
+
+    const view = render(
+      <AssetPicker value={{ assetId: 'asset-1', variant: 'medium' }} onChange={vi.fn()} />
+    )
+
+    expect(view.getByRole('img', { name: 'Selected asset preview' }).getAttribute('src')).toBe(
+      '/api/tenants/acme/api/public/assets/asset-1/medium.webp'
+    )
+
+    act(() => {
+      setCurrentTenantSlug('globex')
+    })
+
+    await waitFor(() => {
+      expect(view.getByRole('img', { name: 'Selected asset preview' }).getAttribute('src')).toBe(
+        '/api/tenants/globex/api/public/assets/asset-1/medium.webp'
+      )
+    })
   })
 
   it('supports multiple selection with preview navigation controls', () => {

@@ -1,5 +1,4 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { entryStatus } from '@edgecms/schemas/commands'
 import { useEffect, useMemo, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -16,7 +15,7 @@ import { RollbackDialog } from '@/features/versioning/components/rollback-dialog
 import { VersionDiff } from '@/features/versioning/components/version-diff'
 import { VersionHistory } from '@/features/versioning/components/version-history'
 import { slugify } from '@/lib/slugify'
-import type { Entry } from '../api/entries-api'
+import type { Entry, EntryStatus } from '../api/entries-api'
 import { useCreateEntry, useUpdateEntry } from '../api/entries-api'
 import { logger } from '@/lib/logger'
 import {
@@ -34,9 +33,13 @@ type EntryFormProps = {
   onSaved?: (slug: string) => void
 }
 
-const ENTRY_STATUSES = ['draft', 'published', 'scheduled', 'archived'] as const satisfies Array<
-  typeof entryStatus.infer
->
+const ENTRY_STATUSES = ['draft', 'published', 'scheduled', 'archived'] as const satisfies EntryStatus[]
+const ENTRY_STATUS_LABELS = {
+  draft: 'Draft',
+  published: 'Published',
+  scheduled: 'Scheduled',
+  archived: 'Archived',
+} satisfies Record<EntryStatus, string>
 
 export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) {
   const createMutation = useCreateEntry()
@@ -175,7 +178,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         await createMutation.mutateAsync({
           collectionId: collection.id,
           slug: formData.slug,
-          status: formData.status,
           data: formData.data,
         })
         toast.success('Entry created successfully')
@@ -184,7 +186,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           id: entry.id,
           input: {
             slug: formData.slug,
-            status: formData.status,
             data: formData.data,
           },
           optimisticVersion: entry.version,
@@ -261,21 +262,24 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
                         <Select
                           value={controllerField.value}
                           onValueChange={controllerField.onChange}
-                          disabled={isSubmitting}
+                          disabled
                         >
-                          <SelectTrigger id='entry-status'>
+                          <SelectTrigger id='entry-status' data-testid='entry-status-trigger'>
                             <SelectValue placeholder='Select status' />
                           </SelectTrigger>
                           <SelectContent>
                             {ENTRY_STATUSES.map((status) => (
                               <SelectItem key={status} value={status}>
-                                {`${status.charAt(0).toUpperCase()}${status.slice(1)}`}
+                                {ENTRY_STATUS_LABELS[status]}
                               </SelectItem>
                             ))}
                           </SelectContent>
                         </Select>
                       )}
                     />
+                    <p className='text-xs text-muted-foreground'>
+                      Use publishing actions to change lifecycle status.
+                    </p>
                   </div>
                 </div>
 

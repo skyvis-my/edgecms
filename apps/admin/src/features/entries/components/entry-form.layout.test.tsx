@@ -1,8 +1,10 @@
 import '../../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { EntryForm } from './entry-form'
-const { cleanup, fireEvent, render } = await import('@testing-library/react')
+const { cleanup, fireEvent, render, waitFor } = await import('@testing-library/react')
+
+const mockCreateEntryMutateAsync = vi.fn()
+const mockUpdateEntryMutateAsync = vi.fn()
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: vi.fn().mockReturnValue(vi.fn()),
@@ -13,8 +15,8 @@ vi.mock('@/features/tenants/api', () => ({
 }))
 
 vi.mock('../api/entries-api', () => ({
-  useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn() }),
-  useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn() }),
+  useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: mockCreateEntryMutateAsync }),
+  useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: mockUpdateEntryMutateAsync }),
 }))
 
 vi.mock('@/features/commands/use-execute-command', () => ({
@@ -51,6 +53,24 @@ vi.mock('./locale-switcher', () => ({
   ),
 }))
 
+vi.mock('@/components/ui/select', () => ({
+  Select: ({ children, disabled }: { children?: ReactNode; disabled?: boolean }) => (
+    <div data-testid='entry-status-select-root' data-disabled={String(Boolean(disabled))}>
+      {children}
+    </div>
+  ),
+  SelectContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SelectItem: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  SelectTrigger: ({ children, ...props }: { children?: ReactNode }) => (
+    <button type='button' {...props}>
+      {children}
+    </button>
+  ),
+  SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
+}))
+
+const { EntryForm } = await import(`./entry-form?bypass=${Date.now()}`)
+
 function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -66,6 +86,11 @@ describe('EntryForm layout', () => {
     cleanup()
     vi.clearAllMocks()
     vi.restoreAllMocks()
+  })
+
+  beforeEach(() => {
+    mockCreateEntryMutateAsync.mockResolvedValue({})
+    mockUpdateEntryMutateAsync.mockResolvedValue({})
   })
 
   it('renders a dedicated two-column content editor layout', () => {
@@ -129,5 +154,77 @@ describe('EntryForm layout', () => {
 
     fireEvent.change(view.getByTestId('field-title'), { target: { value: 'New Title Here' } })
     expect((view.getByLabelText('Slug') as HTMLInputElement).value).toBe('My Manual Slug')
+  })
+
+  it('keeps lifecycle status read-only in the content editor', () => {
+    const view = render(
+      <EntryForm
+        mode='edit'
+        entry={{
+          id: 'entry-1',
+          collectionId: 'collection-1',
+          slug: 'entry-1',
+          status: 'published',
+          version: 2,
+          data: { title: 'Sample title' },
+          createdAt: '2026-01-10T00:00:00.000Z',
+          updatedAt: '2026-01-11T00:00:00.000Z',
+        }}
+        collection={{
+          id: 'collection-1',
+          name: 'Articles',
+          slug: 'articles',
+          singleton: false,
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        }}
+      />,
+      { wrapper: createWrapper() }
+    )
+
+    expect(view.getByTestId('entry-status-select-root').getAttribute('data-disabled')).toBe('true')
+  })
+
+  it('does not send status changes when saving entry content', async () => {
+    const view = render(
+      <EntryForm
+        mode='edit'
+        entry={{
+          id: 'entry-1',
+          collectionId: 'collection-1',
+          slug: 'entry-1',
+          status: 'published',
+          version: 2,
+          data: { title: 'Sample title' },
+          createdAt: '2026-01-10T00:00:00.000Z',
+          updatedAt: '2026-01-11T00:00:00.000Z',
+        }}
+        collection={{
+          id: 'collection-1',
+          name: 'Articles',
+          slug: 'articles',
+          singleton: false,
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        }}
+      />,
+      { wrapper: createWrapper() }
+    )
+
+    fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Updated title' } })
+    fireEvent.click(view.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => {
+      expect(mockUpdateEntryMutateAsync).toHaveBeenCalledWith({
+        id: 'entry-1',
+        input: {
+          slug: 'entry-1',
+          data: { title: 'Updated title' },
+        },
+        optimisticVersion: 2,
+      })
+    })
   })
 })

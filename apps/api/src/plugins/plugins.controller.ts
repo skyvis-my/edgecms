@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
-import { getLoadedPlugins } from './plugin-loader'
+import { getLoadedPlugins, reloadConfiguredPlugins } from './plugin-loader'
 import { pluginRegistry } from './plugin-registry'
 
 export const pluginsController = new Elysia({ prefix: '/api/admin/plugins' })
@@ -20,9 +20,11 @@ export const pluginsController = new Elysia({ prefix: '/api/admin/plugins' })
     async ({ params, body }) => {
       const { pluginName } = params
       const { enabled } = body
-      const kv = (env as Env).CACHE
+      const apiEnv = env as Env
+      const kv = apiEnv.CACHE
 
       await pluginRegistry.setPluginEnabled(kv, pluginName, enabled)
+      await reloadConfiguredPlugins(apiEnv.EDGE_PLUGINS_JSON, pluginRegistry, { kv })
 
       return {
         success: true as const,

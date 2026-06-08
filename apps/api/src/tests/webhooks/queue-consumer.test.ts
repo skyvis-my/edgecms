@@ -25,14 +25,16 @@ describe('handleQueue', () => {
   let mockOrm: ReturnType<typeof createMockDrizzleDb>
 
   beforeEach(() => {
+    vi.clearAllMocks()
+    mockFetch.mockReset()
     mockEnv = createMockEnv()
     mockOrm = createMockDrizzleDb()
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
-    vi.clearAllMocks()
   })
 
   afterEach(() => {
     vi.clearAllMocks()
+    mockFetch.mockReset()
   })
 
   it('delivers webhook successfully and records delivery', async () => {
@@ -91,6 +93,57 @@ describe('handleQueue', () => {
     // Verify message was acknowledged
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
+  })
+
+  it('dry-run revalidation delivery records signed payload without outbound fetch', async () => {
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-revalidate-1',
+        event: 'entry.published',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: {
+          after: { id: 'entry-1', slug: 'hello-world' },
+          metadata: {
+            syncChannel: 'global',
+            revalidate: {
+              paths: ['/blog/hello-world'],
+              tags: ['collection:posts', 'entry:entry-1', 'locale:en'],
+            },
+          },
+        },
+      },
+      webhookUrl: 'https://example.com/revalidate',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+      dryRun: true,
+    }
+    const mockMessage = {
+      id: 'msg-dry-run',
+      timestamp: new Date(),
+      body: message,
+      attempts: 0,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockOrm.insertValues[0]).toMatchObject({
+      webhookId: 'webhook-1',
+      eventId: 'event-revalidate-1',
+      eventType: 'entry.published',
+      status: 'delivered',
+      attempts: 1,
+      responseStatus: 204,
+      responseBody: 'Dry-run delivery: signed payload validated without outbound fetch.',
+    })
+    expect(mockOrm.insertValues[0]?.payload).toMatchObject(message.eventPayload)
   })
 
   it('generates valid HMAC-SHA256 signature', async () => {
@@ -316,7 +369,7 @@ describe('handleQueue', () => {
 
   it('processes multiple messages in batch', async () => {
     // Mock successful HTTP response for both requests
-    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+    mockFetch.mockImplementation(() => Promise.resolve(new Response('OK', { status: 200 })))
 
     const message1: WebhookQueueMessage = {
       webhookId: 'webhook-1',
@@ -776,6 +829,7 @@ function createMockDrizzleDb(opts?: {
     retryTimeout?: number
   }>
 }) {
+  const insertValues: Record<string, unknown>[] = []
   const webhookRows = (opts?.webhookRows ?? [{ id: 'webhook-1', tenantId: 'global' }]).map((row) => ({
     id: row.id,
     tenantId: row.tenantId,
@@ -796,8 +850,12 @@ function createMockDrizzleDb(opts?: {
   return {
     select: vi.fn().mockReturnValue(selectChain),
     insert: vi.fn().mockImplementation(() => ({
-      values: vi.fn().mockResolvedValue(undefined),
+      values: vi.fn((value: Record<string, unknown>) => {
+        insertValues.push(value)
+        return Promise.resolve(undefined)
+      }),
     })),
+    insertValues,
   }
 }
 

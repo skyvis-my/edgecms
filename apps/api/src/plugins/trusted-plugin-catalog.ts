@@ -2,6 +2,9 @@ import type { Type } from 'arktype'
 import { type } from 'arktype'
 import { Elysia } from 'elysia'
 import { id } from '@/shared/schemas'
+import type { EventType } from '@/webhooks/event-bus'
+import { signPayload } from '@/webhooks/webhook-delivery.service'
+import { validateWebhookDestination } from '@/webhooks/webhook-destination-policy'
 import type { PluginHook } from './plugin-hooks'
 import type { HookName } from './plugin-registry'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
@@ -91,6 +94,46 @@ const pluginGenerateSeoMetadataTool: TrustedPluginAiTool = {
   ],
 }
 
+type PreviewRevalidationDryRunBody = {
+  destination?: unknown
+  secret?: unknown
+  path?: unknown
+  event?: unknown
+  tenantScope?: unknown
+  contentId?: unknown
+}
+
+function parsePreviewRevalidationDryRun(body: unknown) {
+  const input = (body ?? {}) as PreviewRevalidationDryRunBody
+  if (typeof input.destination !== 'string' || input.destination.trim().length === 0) {
+    return { error: 'Destination URL is required' }
+  }
+  if (typeof input.secret !== 'string' || input.secret.trim().length === 0) {
+    return { error: 'Signing secret is required' }
+  }
+  if (typeof input.path !== 'string' || !input.path.startsWith('/')) {
+    return { error: 'Path must start with /' }
+  }
+
+  const event =
+    typeof input.event === 'string' && input.event.length > 0
+      ? (input.event as EventType)
+      : ('entry.published' as EventType)
+
+  return {
+    value: {
+      destination: input.destination.trim(),
+      secret: input.secret,
+      payload: {
+        event,
+        path: input.path,
+        tenantScope: typeof input.tenantScope === 'string' ? input.tenantScope : undefined,
+        contentId: typeof input.contentId === 'string' ? input.contentId : undefined,
+      },
+    },
+  }
+}
+
 // Only plugins listed here are allowed to register runtime hooks.
 const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
   'audit-trace': {
@@ -163,6 +206,57 @@ const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
           success: true as const,
           data: { plugin: 'seo-metadata', status: 'healthy' as const },
         })) as AnyElysia,
+    },
+  },
+  'preview-revalidation': {
+    metadata: {
+      displayName: 'Preview Revalidation',
+      description: 'Dry-runs signed frontend cache revalidation for publish events.',
+      version: '1.0.0',
+      category: 'delivery',
+      permissions: ['webhooks:send'],
+    },
+    hooks: {
+      afterCommand: noopHook,
+    },
+    adminMenu: [
+      {
+        label: 'Preview Revalidation',
+        path: '/settings/plugins/preview-revalidation',
+        group: 'Delivery',
+      },
+    ],
+    routes: {
+      health: () =>
+        new Elysia().get('/api/admin/plugins/preview-revalidation/health', () => ({
+          success: true as const,
+          data: { plugin: 'preview-revalidation', status: 'healthy' as const },
+        })) as AnyElysia,
+      dryRun: () =>
+        new Elysia().post('/api/admin/plugins/preview-revalidation/dry-run', async ({ body, set }) => {
+          const parsed = parsePreviewRevalidationDryRun(body)
+          if ('error' in parsed) {
+            set.status = 400
+            return { success: false as const, error: parsed.error }
+          }
+
+          const destination = validateWebhookDestination(parsed.value.destination)
+          if (!destination.valid) {
+            set.status = 400
+            return { success: false as const, error: destination.error }
+          }
+
+          const headers = await signPayload(parsed.value.secret, parsed.value.payload)
+          return {
+            success: true as const,
+            data: {
+              destination: parsed.value.destination,
+              method: 'POST' as const,
+              headers,
+              payload: parsed.value.payload,
+            },
+          }
+        }) as AnyElysia,
     },
   },
 }

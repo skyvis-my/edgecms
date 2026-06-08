@@ -27,8 +27,15 @@ vi.mock('@/collections/collections.repository', () => ({
   },
 }))
 
+vi.mock('@/observability/logger', () => ({
+  logger: {
+    error: vi.fn(),
+  },
+}))
+
 import { entriesService } from '@/entries/entries.service'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { logger } from '@/observability/logger'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 import * as schedulerService from '@/scheduling/scheduler.service'
 
@@ -53,6 +60,9 @@ const mockCollectionsRepository = collectionsRepository as unknown as {
 
 const mockLifecycleService = lifecycleService as unknown as {
   validateTransition: ReturnType<typeof vi.fn>
+}
+const mockLogger = logger as unknown as {
+  error: ReturnType<typeof vi.fn>
 }
 
 describe('Scheduling Handlers', () => {
@@ -240,19 +250,15 @@ describe('Scheduling Handlers', () => {
       // Scheduler notification fails
       mockSchedulerService.notifySchedule.mockRejectedValue(new Error('DO unavailable'))
 
-      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-
       const result = await handleSchedulePublish(ctx, { entryId, publishAt })
 
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
+      expect(mockLogger.error).toHaveBeenCalledWith(
         'scheduler_notification_failed',
         expect.objectContaining({
           error: 'DO unavailable',
         })
       )
-
-      consoleSpy.mockRestore()
     })
   })
 

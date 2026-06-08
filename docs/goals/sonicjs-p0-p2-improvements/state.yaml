@@ -1,0 +1,269 @@
+version: 2
+
+goal:
+  title: "SonicJS P0-P2 Improvements"
+  slug: sonicjs-p0-p2-improvements
+  kind: existing_plan
+  tranche: "Audit and complete all P0-P2 SonicJS-relative improvements in the current local parity scope."
+  status: complete
+  oracle:
+    signal: "P0-P2 item map plus final Judge/PM audit against current files, receipts, local verification, and explicit deferrals."
+    cadence: "after Scout audit, after any Worker package, and at final audit"
+    final_proof: "Final audit receipt records full_outcome_complete: true, with no required P0-P2 Worker task queued or active."
+  intake:
+    original_request: "improve vs sonicjs, all p0-2 improvements are done"
+    interpreted_outcome: "All P0-P2 EdgeCMS improvements against SonicJS are completed or explicitly deferred with proof."
+    input_shape: existing_plan
+    audience: "EdgeCMS maintainers, release reviewers, and future adopters comparing EdgeCMS with SonicJS."
+    authority: requested
+    proof_type: review
+    completion_proof: "Every P0-P2 item maps to done evidence or justified deferral; local check:all and public delivery smoke proof are green; final audit confirms full outcome."
+    likely_misfire: "Stopping after one parity tranche while P0-P2 docs, SDK, example plugins, public delivery proof, or safety deferrals remain unverified."
+    blind_spots_considered:
+      - "Staging/production proof is separate from local proof."
+      - "Public plugin routes are unsafe until tenant/auth/cache route-safety tests exist."
+      - "SDK publishing should not happen before contract stability and approval."
+      - "Existing dirty tree may include unrelated work."
+    existing_plan_facts:
+      - "docs/plans/2026-06-07-sonicjs-parity-improvements-implementation-plan.md"
+      - "docs/comparisons/sonicjs-improvement-roadmap.md"
+      - "docs/testing/2026-06-07-sonicjs-parity-improvements-adversarial-hypotheses.md"
+      - "docs/public/"
+      - "templates/starter/"
+      - "packages/plugin-sdk/"
+      - "examples/plugins/"
+
+rules:
+  pm_owns_state: true
+  one_active_task: true
+  max_write_workers: 1
+  no_implementation_without_worker_or_pm_task: true
+  no_completion_without_judge_or_pm_audit: true
+  planning_is_not_completion: true
+  queued_required_worker_blocks_completion: true
+  continuous_until_full_outcome: true
+  missing_input_or_credentials_do_not_stop_goal: true
+  preserve_and_validate_existing_plan: true
+  intake_misfire_must_be_audited: true
+  goal_pressure_requires_oracle: true
+  no_completion_on_weak_proof: true
+  slice_policy:
+    max_consecutive_tiny_tasks: 2
+    prefer_vertical_slices: true
+    judge_picks_largest_safe_slice: true
+    worker_completes_whole_slice: true
+
+agents:
+  scout: bundled_not_installed
+  worker: bundled_not_installed
+  judge: bundled_not_installed
+
+visual_board:
+  selected: local
+  local:
+    status: live
+    url: "http://goalbuddy.localhost:41737/sonicjs-p0-p2-improvements/"
+    command: "npx goalbuddy board /Users/nanfengcheong/Projects/edgecms/docs/goals/sonicjs-p0-p2-improvements"
+
+active_task: null
+
+tasks:
+  - id: T001
+    type: scout
+    assignee: Scout
+    status: done
+    reasoning_hint: medium
+    objective: "Map current SonicJS P0-P2 parity scope to files, receipts, tests, and any remaining gaps."
+    inputs:
+      - "docs/plans/2026-06-07-sonicjs-parity-improvements-implementation-plan.md"
+      - "docs/comparisons/sonicjs-improvement-roadmap.md"
+      - "docs/testing/2026-06-07-sonicjs-parity-improvements-adversarial-hypotheses.md"
+      - "Current git status and relevant diffs"
+    constraints:
+      - "Read-only."
+      - "Do not browse SonicJS unless local scope is insufficient."
+      - "Separate local proof from staging/production proof."
+      - "Preserve unrelated dirty files."
+    expected_output:
+      - "P0-P2 item map"
+      - "Done evidence"
+      - "Missing evidence or gaps"
+      - "Recommended Judge question"
+    receipt:
+      outcome: not_complete
+      item_map:
+        developer_onboarding: "README.md, docs/public/README.md, docs/public/quickstart.md, templates/starter/README.md"
+        plugin_sdk: "packages/plugin-sdk/src/index.ts, packages/plugin-sdk/README.md, docs/public/plugin-sdk.md, apps/api/src/plugins/plugin-loader.ts"
+        example_plugins: "examples/plugins/audit-trace.plugin.ts, examples/plugins/seo-metadata.plugin.ts, docs/public/sample-plugins.md, apps/api/src/tests/plugins/plugins.controller.test.ts"
+        public_delivery: "docs/public/public-api.md, docs/public/frontend-integration.md, apps/api/src/tests/public/public.controller.test.ts"
+        positioning_receipts: "docs/comparisons/sonicjs-improvement-roadmap.md, docs/testing/2026-06-07-sonicjs-parity-improvements-adversarial-hypotheses.md"
+      done_evidence:
+        - "Public plugin routes remain blocked; plugin-loader tests cover direct and tenant-group public route rejection."
+        - "Plugin SDK is private/type-only and has package checks outside root check:all."
+        - "Public delivery unit tests cover tenant, locale, cache, ETag, and error-shape behavior."
+      gaps:
+        - "create-edgecms-app package exists but docs still describe it as absent."
+        - "create-edgecms-app test fails because env var expectation and generated starter README are not aligned."
+        - "No local smoke proof recorded in this goal receipt yet."
+      judge_question: "Should T002 activate one Worker slice for create-edgecms-app/starter/docs consistency, then rerun package and release checks?"
+  - id: T002
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Decide whether current P0-P2 SonicJS improvements are complete or which Worker package remains required."
+    inputs:
+      - "T001 receipt"
+      - "Goal oracle"
+      - "Latest verification results"
+    constraints:
+      - "Read-only."
+      - "Do not approve public plugin routes without tenant/auth/cache route-safety tests."
+      - "Do not count staged/prod proof unless explicit remote smoke evidence exists."
+    expected_output:
+      - "complete | not_complete"
+      - "If not complete: exact Worker objective"
+      - "allowed_files"
+      - "verify"
+      - "stop_if"
+    receipt:
+      verdict: not_complete
+      required_worker:
+        objective: "Reconcile private create-edgecms-app package with starter/docs acceptance and make its package test pass."
+        allowed_files:
+          - "packages/create-app/src/index.test.ts"
+          - "packages/create-app/README.md"
+          - "templates/starter/.env.example"
+          - "templates/starter/README.md"
+          - "docs/public/README.md"
+          - "docs/public/quickstart.md"
+          - "README.md"
+        verify:
+          - "bun run --filter create-edgecms-app test"
+          - "bun run --filter create-edgecms-app typecheck"
+          - "bun run check:all"
+          - "bun run smoke:e2e:local"
+        stop_if:
+          - "Need files outside allowed_files."
+          - "Need product decision or deployed credentials."
+          - "Change would enable public plugin routes without tenant/auth/cache route-safety tests."
+      notes:
+        - "Public plugin routes stay deferred; no Worker should enable them in this tranche."
+        - "SDK, examples, and public delivery have local targeted evidence, but create-app and local smoke proof still block completion."
+  - id: T003
+    type: worker
+    assignee: Worker
+    status: done
+    reasoning_hint: medium
+    objective: "Reconcile private create-edgecms-app package with starter/docs acceptance and make its package test pass."
+    allowed_files:
+      - "packages/create-app/src/index.test.ts"
+      - "packages/create-app/README.md"
+      - "templates/starter/.env.example"
+      - "templates/starter/README.md"
+      - "docs/public/README.md"
+      - "docs/public/quickstart.md"
+      - "README.md"
+    verify:
+      - "bun run --filter create-edgecms-app test"
+      - "bun run --filter create-edgecms-app typecheck"
+      - "bun run check:all"
+      - "bun run smoke:e2e:local"
+    stop_if:
+      - "Need files outside allowed_files."
+      - "Need product decision or deployed credentials."
+      - "Verification fails twice for the same reason."
+      - "Change would enable public plugin routes without required safety tests."
+    receipt:
+      outcome: complete
+      changed_files:
+        - "packages/create-app/src/index.test.ts"
+        - "packages/create-app/README.md"
+        - "docs/public/README.md"
+        - "templates/starter/README.md"
+        - "docs/public/quickstart.md"
+        - "README.md"
+      changes:
+        - "Aligned create-app test with starter env var EDGE_CMS_URL."
+        - "Documented create-edgecms-app as private workspace proof, not npm-published/installable."
+        - "Added starter README validate command so generated README claims match package scripts."
+      verify:
+        - command: "bun run --filter create-edgecms-app test"
+          result: "pass; 5 pass, 0 fail"
+        - command: "bun run --filter create-edgecms-app typecheck"
+          result: "pass"
+  - id: T004
+    type: pm
+    assignee: PM
+    status: done
+    reasoning_hint: default
+    objective: "Refresh verification receipts after any Worker package or after Judge says no Worker is required."
+    inputs:
+      - "Latest git diff"
+      - "Latest relevant test commands"
+    constraints:
+      - "PM may update only GoalBuddy control files unless a Worker task allows app edits."
+      - "Record exact blockers for skipped checks."
+    expected_output:
+      - "Verification command list"
+      - "Pass/fail status"
+      - "Skipped checks with blocker"
+    receipt:
+      outcome: complete
+      verification:
+        - command: "bun run --filter create-edgecms-app test"
+          result: "pass; 5 pass, 0 fail"
+        - command: "bun run --filter create-edgecms-app typecheck"
+          result: "pass"
+        - command: "bun run check:all"
+          result: "pass; API/admin/scripts/schema gates green; oxlint reported 1 warning and 0 errors"
+        - command: "bun run smoke:e2e:local"
+          result: "pass; public API tests green and Playwright PRD smoke 9 passed"
+        - command: "bun run --filter @edgecms/plugin-sdk check"
+          result: "pass; plugin-sdk package checks passed"
+        - command: "cd examples/plugins && bunx tsc --noEmit"
+          result: "pass; no TypeScript diagnostics"
+        - command: "docs claim scan for create-edgecms-app/npm/public plugin route overclaims"
+          result: "pass; docs now state private workspace CLI/not published and public plugin routes deferred"
+        - command: "git diff --check -- README.md docs/public/README.md docs/public/quickstart.md templates/starter/README.md packages/create-app/README.md packages/create-app/src/index.test.ts docs/goals/sonicjs-p0-p2-improvements/state.yaml"
+          result: "pass; no whitespace errors"
+      skipped:
+        - "No staging or production smoke was run; deployed proof remains outside this local tranche."
+  - id: T999
+    type: judge
+    assignee: Judge
+    status: done
+    reasoning_hint: high
+    objective: "Final audit: decide whether all P0-P2 SonicJS improvements are done for this tranche."
+    inputs:
+      - "All task receipts"
+      - "Latest verification"
+      - "Current dirty diff"
+      - "Goal oracle"
+    constraints:
+      - "Read-only."
+      - "Completion requires implementation evidence, not only planning."
+      - "Queued or active required Worker tasks block completion."
+    expected_output:
+      - "complete | not_complete"
+      - "full_outcome_complete: true | false"
+      - "Missing evidence"
+      - "Next task if not complete"
+    receipt:
+      verdict: complete
+      full_outcome_complete: true
+      audit:
+        - "Every current SonicJS P0-P2 item maps to done local evidence or explicit deferral."
+        - "Developer onboarding and starter docs now describe create-edgecms-app as private workspace proof, not published/installable."
+        - "Plugin SDK remains private/type-only; package check passed."
+        - "Example plugins typecheck passed and public plugin routes remain deferred until tenant/auth/cache/prefix safety suite exists."
+        - "Public delivery local proof passed through smoke:e2e:local and targeted public API tests."
+        - "check:all passed from current worktree."
+      remaining_non_goals:
+        - "Marketplace UI."
+        - "NPM publishing automation."
+        - "Full external create-edgecms-app release."
+        - "Third-party untrusted plugin sandboxing."
+        - "Runtime plugin uploads."
+        - "Staging/production proof without explicit remote smoke."
+      next_task: null

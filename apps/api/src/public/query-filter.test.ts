@@ -30,10 +30,18 @@ describe('parsePublicFilters', () => {
     ])
   })
 
-  it('parses filter[field]=value as equals', () => {
-    const result = parsePublicFilters({ 'filter[status]': 'active' })
+  it('parses published status filter as equals', () => {
+    const result = parsePublicFilters({ 'filter[status]': 'published' })
     expect(result.filters).toEqual([
-      { field: 'status', operator: 'eq', value: 'active' },
+      { field: 'status', operator: 'eq', value: 'published' },
+    ])
+  })
+
+  it('rejects public status filters that could expose drafts', () => {
+    const result = parsePublicFilters({ 'filter[status]': 'draft' })
+    expect(result.filters).toEqual([])
+    expect(result.errors).toEqual([
+      'Public status filters only support published content.',
     ])
   })
 
@@ -132,14 +140,13 @@ describe('buildDrizzleConditions', () => {
     expect(conditions).toHaveLength(1)
   })
 
-  it('parses not_in filter from query string', () => {
+  it('rejects not_in status filter from query string', () => {
     const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 2}`)
     const result = parsePublicFilters({
       'filter[status][not_in]': 'draft,archived',
     })
-    expect(result.filters).toEqual([
-      { field: 'status', operator: 'not_in', value: ['draft', 'archived'] },
-    ])
+    expect(result.filters).toEqual([])
+    expect(result.errors).toEqual(['Public status filters only support published content.'])
   })
 
   it('builds IS NOT NULL condition for exists=true', () => {

@@ -22,6 +22,8 @@ export type PluginStatus = {
   hooks: string[]
   aiTools: string[]
   routes: string[]
+  adminRoutes: string[]
+  publicRoutes: string[]
   status: 'loaded' | 'blocked' | 'disabled'
   sandbox: 'trusted_catalog'
   metadata?: PluginMetadata

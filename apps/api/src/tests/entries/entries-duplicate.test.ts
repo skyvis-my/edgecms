@@ -89,6 +89,34 @@ describe('entriesService.duplicate', () => {
     }
   })
 
+  it('does not copy publish or unpublish schedules', async () => {
+    const originalEntry: EntryRow = {
+      id: 'entry-scheduled',
+      collectionId: 'col-1',
+      slug: 'scheduled-entry',
+      status: 'scheduled',
+      data: { title: 'Scheduled Title' },
+      version: 4,
+      createdAt: '2024-01-01T00:00:00Z',
+      updatedAt: '2024-01-02T00:00:00Z',
+      publishAt: '2026-07-01T00:00:00.000Z',
+      unpublishAt: '2026-08-01T00:00:00.000Z',
+    }
+
+    entriesRepository.findById = async () => originalEntry
+    entriesRepository.findByCollectionAndSlug = async () => undefined
+    entriesRepository.create = async (_db, data) => data as EntryRow
+
+    const result = await entriesService.duplicate(mockDb, 'entry-scheduled', 'user-1', 'tenant-1')
+
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect(result.data.status).toBe('draft')
+      expect(result.data.publishAt).toBeUndefined()
+      expect(result.data.unpublishAt).toBeUndefined()
+    }
+  })
+
   it('preserves localized field data across all locales', async () => {
     const localizedData = {
       title: { en: 'Hello World', fr: 'Bonjour le monde', de: 'Hallo Welt' },

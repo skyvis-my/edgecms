@@ -13,8 +13,10 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { getCurrentTenantSlug, TENANT_SWITCH_EVENT } from '@/lib/tenant-storage'
 import { cn } from '@/lib/utils'
 import { type Asset, useAssets, useSemanticAssetSearch } from './api'
+import { buildAssetVariantPath } from './media-manager-utils'
 import { splitAssetFilename } from './media-utils'
 
 type AssetSelection = { assetId: string; variant?: string }
@@ -34,7 +36,7 @@ function resolveVariant(asset: Asset, variant?: string): string | undefined {
   return asset.variants[0]?.variant
 }
 
-function buildPreviewSrc(asset: Asset, variant?: string): string | null {
+function buildPreviewSrc(asset: Asset, variant?: string, tenantSlug?: string | null): string | null {
   const preferred =
     asset.variants.find((candidate) => candidate.variant === variant) ??
     ['medium', 'large', 'small', 'thumbnail']
@@ -43,11 +45,29 @@ function buildPreviewSrc(asset: Asset, variant?: string): string | null {
     asset.variants[0]
 
   if (!preferred) return null
-  return `/api/public/assets/${asset.id}/${preferred.variant}.${preferred.format}`
+  return buildAssetVariantPath(asset, preferred, tenantSlug)
 }
 
 function isImageAsset(asset: Asset): boolean {
   return asset.mimeType.startsWith('image/')
+}
+
+function useActiveTenantSlug(): string | null {
+  const [tenantSlug, setTenantSlug] = useState(() => getCurrentTenantSlug())
+
+  useEffect(() => {
+    const updateTenantSlug = () => setTenantSlug(getCurrentTenantSlug())
+
+    window.addEventListener(TENANT_SWITCH_EVENT, updateTenantSlug)
+    window.addEventListener('storage', updateTenantSlug)
+
+    return () => {
+      window.removeEventListener(TENANT_SWITCH_EVENT, updateTenantSlug)
+      window.removeEventListener('storage', updateTenantSlug)
+    }
+  }, [])
+
+  return tenantSlug
 }
 
 function normalizeSelection(value: AssetPickerValue): AssetSelection[] {
@@ -62,6 +82,7 @@ function normalizeSelection(value: AssetPickerValue): AssetSelection[] {
 
 export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetPickerProps) {
   const assetsQuery = useAssets()
+  const tenantSlug = useActiveTenantSlug()
   const [query, setQuery] = useState('')
   const [folderFilter, setFolderFilter] = useState('all')
   const [semanticSearchEnabled, setSemanticSearchEnabled] = useState(true)
@@ -168,7 +189,9 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
   const activeAsset = selectedAssets[activeIndex]?.asset ?? null
   const activeSelection = selectedAssets[activeIndex]?.selection ?? null
   const previewSrc =
-    activeAsset && activeSelection ? buildPreviewSrc(activeAsset, activeSelection.variant) : null
+    activeAsset && activeSelection
+      ? buildPreviewSrc(activeAsset, activeSelection.variant, tenantSlug)
+      : null
 
   const emitSelection = (next: AssetSelection[]) => {
     if (next.length === 0) {
@@ -556,7 +579,7 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
 
                     {sortedDisplayedAssets.map((asset) => {
                       const isSelected = selectedAssetIds.has(asset.id)
-                      const cardPreview = buildPreviewSrc(asset, resolveVariant(asset))
+                      const cardPreview = buildPreviewSrc(asset, resolveVariant(asset), tenantSlug)
                       const { folder, basename } = splitAssetFilename(asset.filename)
                       const folderSegments = folder.split('/').filter(Boolean)
                       return (

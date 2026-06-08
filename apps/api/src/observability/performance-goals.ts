@@ -15,6 +15,11 @@ export type PerformanceGoalStatus = {
   passed: boolean
 }
 
+export const PUBLIC_READ_PERFORMANCE_GOALS = {
+  localP95Ms: 50,
+  deployedP95Ms: 100,
+} as const
+
 export function computeCacheHitRatio(cacheHits: number, cacheMisses: number): number {
   const total = cacheHits + cacheMisses
   if (total <= 0) return 0
@@ -28,15 +33,15 @@ export function evaluatePerformanceGoals(
   return [
     {
       goal: 'Cached API latency',
-      target: '<= 50ms',
+      target: `<= ${PUBLIC_READ_PERFORMANCE_GOALS.localP95Ms}ms`,
       actual: snapshot.cachedApiP95Ms,
-      passed: snapshot.cachedApiP95Ms <= 50,
+      passed: snapshot.cachedApiP95Ms <= PUBLIC_READ_PERFORMANCE_GOALS.localP95Ms,
     },
     {
       goal: 'Global API latency',
-      target: '<= 100ms',
+      target: `<= ${PUBLIC_READ_PERFORMANCE_GOALS.deployedP95Ms}ms`,
       actual: snapshot.globalApiP95Ms,
-      passed: snapshot.globalApiP95Ms <= 100,
+      passed: snapshot.globalApiP95Ms <= PUBLIC_READ_PERFORMANCE_GOALS.deployedP95Ms,
     },
     {
       goal: 'Cache hit ratio',
