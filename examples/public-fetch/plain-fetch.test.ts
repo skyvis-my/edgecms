@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { buildPublicReadUrl } from './plain-fetch'
+import { buildPublicReadCacheTags, buildPublicReadUrl } from './plain-fetch'
 
 describe('public fetch example', () => {
   it('builds tenant-scoped collection URLs', () => {
@@ -34,5 +34,12 @@ describe('public fetch example', () => {
         entrySlug: 'hello-world',
       })
     ).toBe('https://cms.example.test/api/tenants/acme/api/public/posts/hello-world')
+  })
+
+  it('builds frontend cache tags from the requested locale', () => {
+    expect(buildPublicReadCacheTags({ collectionSlug: 'posts', locale: 'ms' })).toEqual([
+      'edgecms:collection:posts',
+      'edgecms:locale:ms',
+    ])
   })
 })

@@ -7,6 +7,12 @@ export type PublicFetchOptions = {
   fallbackLocale?: string
 }
 
+export function buildPublicReadCacheTags(options: Pick<PublicFetchOptions, 'collectionSlug' | 'locale'>): string[] {
+  const tags = [`edgecms:collection:${options.collectionSlug}`]
+  if (options.locale) tags.push(`edgecms:locale:${options.locale}`)
+  return tags
+}
+
 export function buildPublicReadUrl(options: PublicFetchOptions): string {
   const base = options.baseUrl.replace(/\/$/, '')
   const path = options.entrySlug

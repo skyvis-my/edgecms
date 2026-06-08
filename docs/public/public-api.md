@@ -197,7 +197,7 @@ Revalidation events should carry frontend-facing paths or cache tags in event me
 
 Dry-run webhook delivery validates tenant scope, destination policy, and HMAC signing, then records a delivery without outbound fetch.
 
-Shared schema proof can build collection, locale, and entry cache tags for revalidation payloads. This is local contract proof only; it does not prove deployed purge behavior.
+Shared schema proof can build collection, locale, and entry cache tags for revalidation payloads. Locale-scoped public read cache keys must include tenant slug, collection slug, requested locale, published status, and a filter hash. This is local contract proof only; it does not prove deployed purge behavior.
 
 ## Preview
 
@@ -255,6 +255,7 @@ Public delivery remains stricter than editorial workflow state. Only `published`
 Schedule windows must not unpublish at or before publish time. Version restore and diff operations must stay tenant-scoped and version-explicit.
 
 Autosave conflict handling is contract-level proof in `@edgecms/schemas`: clients send optimistic version numbers, and server-side handlers should reject saves when the client base version is older than the server draft version. Review transitions are also explicit: publishing is valid from reviewed or scheduled states, while published content can only move to archived through this helper boundary.
+The autosave decision helper records tenant slug, entry id, client draft version, server draft version, and `accepted` or `conflict` result. This keeps the conflict boundary testable without claiming a shipped timed autosave UI.
 
 ## Content Model Handoff
 
@@ -294,7 +295,7 @@ Current contract proof covers a policy shape with:
 
 Locale completeness can be represented as required fields plus missing fields per locale. Treat rows with any missing required field as incomplete. This is a contract/test boundary for future admin matrix UI; it is not yet a shipped locale completeness screen.
 
-Local schema proof also defines cache-key parts for tenant, collection, requested locale, published status, and filter hash. This proves the required dimensions for future cache isolation tests; it is not deployed cache proof.
+Local schema proof also resolves requested locale versus fallback locale, builds a locale completeness matrix from localized entry data, and defines cache-key parts for tenant, collection, requested locale, published status, and filter hash. This proves the required dimensions for future admin/public route tests; it is not deployed cache proof.
 
 ## Public Filter Allowlist
 
