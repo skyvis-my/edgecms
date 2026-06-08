@@ -51,6 +51,8 @@ Plugins are declared by manifest name. The loader resolves each manifest against
 
 Unknown plugins are marked `blocked`. Disabled plugins remain visible but do not register runtime behavior.
 
+Manifest proof is fail-closed: a plugin is trusted only when it resolves from the trusted catalog. Manifest config alone cannot grant routes, hooks, fields, AI tools, admin menu items, or public access.
+
 ## Hook Contract
 
 Supported hook names:
@@ -78,6 +80,9 @@ type PluginHookContext = {
 ```
 
 Hooks receive a frozen context. They must be fast and side-effect aware. The registry uses a short timeout so plugin hooks cannot dominate the request path.
+
+Timeout proof belongs in plugin registry tests. If a hook needs slow network or storage work, move it behind an async queue/background path instead of extending request-critical timeout.
+The shared release schema keeps the default hook budget at 250 ms or lower for local proof. Raising that budget needs a focused registry test and latency rationale.
 
 ## Trusted Definition
 
@@ -170,6 +175,14 @@ Public plugin routes are deferred. Do not register `/api/public/plugins/:pluginN
 
 Preview Revalidation proves outbound signing through an admin-only dry-run route. It reuses the existing webhook destination policy and HMAC signer, and never exposes a public plugin route.
 
+Sample plugins currently prove admin-only extension shapes:
+
+- `examples/plugins/audit-trace.plugin.ts`: lifecycle hook and health-route proof.
+- `examples/plugins/seo-metadata.plugin.ts`: SEO metadata field/tool proof.
+- `examples/plugins/preview-revalidation.plugin.ts`: admin-only revalidation dry-run proof.
+
+These examples are trusted-plugin examples only. They do not prove public plugin routes, marketplace installs, or untrusted plugin sandboxing.
+
 ## AI Tools
 
 AI tools convert plugin-specific input into command envelopes. Tool input is cloned and frozen before command generation.
@@ -233,3 +246,5 @@ Run focused SDK checks before considering the package publish-ready:
 /Users/nanfengcheong/.bun/bin/bun -e "await import('./packages/plugin-sdk/dist/index.js')"
 cd packages/plugin-sdk && npm pack --dry-run
 ```
+
+The local release gate remains private until manual approval. Passing these commands proves local package shape only; it is not npm publish, marketplace availability, public plugin-route support, or untrusted sandboxing proof.

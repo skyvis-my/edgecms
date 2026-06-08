@@ -54,6 +54,14 @@ if (typeof globalThis.window.matchMedia !== 'function') {
   })) as unknown as typeof globalThis.window.matchMedia
 }
 
+const htmlElementPrototype = globalThis.window.HTMLElement.prototype as HTMLElement & {
+  attachEvent?: () => void
+  detachEvent?: () => void
+}
+
+htmlElementPrototype.attachEvent ??= () => {}
+htmlElementPrototype.detachEvent ??= () => {}
+
 expect.extend(matchers)
 const { cleanup } = await import('@testing-library/react')
 

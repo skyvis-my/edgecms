@@ -1,5 +1,6 @@
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { cleanup, render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { CollectionCreate } from './collection-create'
 
@@ -8,6 +9,7 @@ vi.mock('@tanstack/react-router', () => {
     Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
       <a href={props.to}>{children}</a>
     ),
+    useParams: vi.fn().mockReturnValue({ tenantSlug: 'test-tenant' }),
     useNavigate: vi.fn().mockReturnValue(vi.fn()),
   }
 })
@@ -64,33 +66,39 @@ describe('CollectionCreate', () => {
     vi.clearAllMocks()
   })
 
-  it('renders heading and description', () => {
-    render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
+  afterEach(() => {
+    cleanup()
+    vi.clearAllMocks()
+    vi.restoreAllMocks()
+  })
 
-    expect(screen.getByText('Create Collection')).toBeInTheDocument()
-    expect(screen.getByText('Define a new content type for your CMS')).toBeInTheDocument()
+  it('renders heading and description', () => {
+    const view = render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
+
+    expect(view.getByText('Create Collection')).toBeInTheDocument()
+    expect(view.getByText('Define a new content type for your CMS')).toBeInTheDocument()
   })
 
   it('renders CollectionForm in create mode', () => {
-    render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
+    const view = render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
 
-    const form = screen.getByTestId('collection-form')
+    const form = view.getByTestId('collection-form')
     expect(form).toBeInTheDocument()
     expect(form).toHaveAttribute('data-mode', 'create')
     expect(form).toHaveAttribute('data-create-singleton', 'false')
   })
 
   it('renders back button to collections', () => {
-    render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
+    const view = render(<CollectionCreate kind='collection' />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Back to collections')).toBeInTheDocument()
+    expect(view.getByText('Back to collections')).toBeInTheDocument()
   })
 
   it('renders singleton create page content', () => {
-    render(<CollectionCreate kind='singleton' />, { wrapper: createWrapper() })
+    const view = render(<CollectionCreate kind='singleton' />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Create Singleton')).toBeInTheDocument()
-    expect(screen.getByText('Define a single-entry content type for your CMS')).toBeInTheDocument()
-    expect(screen.getByTestId('collection-form')).toHaveAttribute('data-create-singleton', 'true')
+    expect(view.getByText('Create Singleton')).toBeInTheDocument()
+    expect(view.getByText('Define a single-entry content type for your CMS')).toBeInTheDocument()
+    expect(view.getByTestId('collection-form')).toHaveAttribute('data-create-singleton', 'true')
   })
 })

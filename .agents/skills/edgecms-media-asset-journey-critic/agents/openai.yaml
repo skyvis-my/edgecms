@@ -1,0 +1,4 @@
+interface:
+  display_name: "EdgeCMS Media Asset Journey Critic"
+  short_description: "Critique media upload and asset UX gates."
+  default_prompt: "Use this skill to review EdgeCMS media upload, library, selection, and public asset journeys for release blockers, UX friction, and verification evidence."

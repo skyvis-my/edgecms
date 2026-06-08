@@ -11,6 +11,8 @@ EDGE_CMS_TENANT=smoke
 
 ## Plain Fetch
 
+Repo sample: `examples/public-fetch/plain-fetch.ts` contains a tested URL builder for tenant-scoped collection and entry reads.
+
 ```ts
 const tenantSlug = 'smoke'
 const collectionSlug = 'smoke-posts'
@@ -25,6 +27,52 @@ if (!res.ok) {
 
 const body = await res.json()
 ```
+
+For locale-aware frontends, keep the requested locale explicit and treat fallback as a visible caller decision:
+
+```ts
+const res = await fetch(
+  `${EDGE_CMS_URL}/api/tenants/${tenantSlug}/api/public/${collectionSlug}?locale=ms&fallbackLocale=en`,
+)
+```
+
+The repo sample keeps `locale` and `fallbackLocale` separate so cache tags, analytics, and missing-content handling can still identify the requested locale.
+
+### Pagination
+
+```ts
+const page = 1
+const perPage = 12
+const res = await fetch(
+  `${EDGE_CMS_URL}/api/tenants/${tenantSlug}/api/public/${collectionSlug}?locale=en&page=${page}&perPage=${perPage}`,
+)
+
+if (!res.ok) {
+  throw new Error(`EdgeCMS page request failed: ${res.status}`)
+}
+
+const pageBody = await res.json()
+```
+
+Keep pagination parsing tolerant until the public response envelope is versioned. Use the collection docs or smoke response as the source of truth for the current list shape.
+
+### Relations
+
+```ts
+const res = await fetch(
+  `${EDGE_CMS_URL}/api/tenants/${tenantSlug}/api/public/${collectionSlug}/hello-edgecms?locale=en&populate=author&depth=1`,
+)
+
+if (!res.ok) {
+  throw new Error(`EdgeCMS relation request failed: ${res.status}`)
+}
+
+const entryWithAuthor = await res.json()
+```
+
+Only request relation population for collections that have relation fields and test coverage. Frontend apps should tolerate missing related entries.
+
+Keep `depth` shallow and collection-specific. Treat missing relation targets as absent content, not as a retry loop, because related entries can be unpublished, tenant-filtered, or intentionally omitted by the public route.
 
 ## Next.js
 
@@ -57,6 +105,8 @@ const posts = await res.json()
 ## Preview Mode
 
 Preview mode should use a signed token or equivalent server-only secret. Do not expose admin credentials or preview secrets in browser bundles.
+
+Preview fetching should terminate in server code that can hold the secret. Browser bundles should keep using anonymous public routes for published content only.
 
 ## Revalidation
 
@@ -157,5 +207,7 @@ Run webhook dry-run before enabling a destination. Dry-run records signature and
 
 - Confirm frontend app reads only public routes.
 - Confirm tenant slug is explicit.
+- Confirm list pagination uses explicit `page` and `perPage`.
+- Confirm relation examples are used only for collections with relation fields.
 - Confirm preview secrets stay server-side.
 - Confirm publish triggers frontend refresh.

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 
 type SmokeSeed = {
   tenant: { name: string; slug: string }
@@ -6,10 +6,17 @@ type SmokeSeed = {
   entry: { title: string; slug: string; status: 'published'; collectionSlug: string }
   media: { filename: string; contentType: string; alt: string }
   trustedPluginStatus: { pluginId: string; status: 'loaded'; source: 'trusted-sample' }
+  webhook: { event: 'entry.published'; destination: string; dryRun: true }
 }
 
 const seedPath = 'fixtures/smoke-seed.json'
 const seed = JSON.parse(readFileSync(seedPath, 'utf8')) as SmokeSeed
+const outputDir = '.edgecms'
+const outputPath = `${outputDir}/smoke-seed-applied.json`
+
+if (process.argv.includes('--reset')) {
+  rmSync(outputDir, { recursive: true, force: true })
+}
 
 if (seed.tenant.slug !== 'smoke') {
   throw new Error('Smoke seed tenant slug must be "smoke".')
@@ -31,9 +38,13 @@ if (seed.trustedPluginStatus.status !== 'loaded') {
   throw new Error('Smoke seed trusted plugin must be loaded.')
 }
 
-mkdirSync('.edgecms', { recursive: true })
+if (seed.webhook.event !== 'entry.published' || !seed.webhook.dryRun) {
+  throw new Error('Smoke seed webhook must be an entry.published dry-run fixture.')
+}
+
+mkdirSync(outputDir, { recursive: true })
 writeFileSync(
-  '.edgecms/smoke-seed-applied.json',
+  outputPath,
   `${JSON.stringify(
     {
       applied: true,
@@ -42,10 +53,11 @@ writeFileSync(
       entrySlug: seed.entry.slug,
       mediaFilename: seed.media.filename,
       trustedPluginId: seed.trustedPluginStatus.pluginId,
+      webhookEvent: seed.webhook.event,
     },
     null,
     2,
   )}\n`,
 )
 
-console.log('Smoke seed applied.')
+console.log(process.argv.includes('--reset') ? 'Smoke seed reset and applied.' : 'Smoke seed applied.')

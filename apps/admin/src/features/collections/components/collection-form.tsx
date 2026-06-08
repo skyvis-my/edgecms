@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useNavigate } from '@tanstack/react-router'
+import { Copy } from 'lucide-react'
 import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { toast } from 'sonner'
@@ -19,6 +20,7 @@ import {
   useCreateCollection,
   useUpdateCollection,
 } from '../api/collections-api'
+import { generateCollectionConfigExport } from './collection-config-export'
 import { FieldEditor } from './field-editor'
 
 const collectionFormSchema = z.object({
@@ -72,6 +74,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
     label:
       CANONICAL_LOCALES.find((item) => item.value === locale)?.label ?? locale.toUpperCase(),
   }))
+  const supportedLocaleValues = localeOptions.map((locale) => locale.value)
 
   const form = useForm<CollectionFormValues>({
     resolver: zodResolver(collectionFormSchema),
@@ -95,6 +98,13 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
 
   // Auto-generate slug from name
   const name = watch('name')
+  const currentValues = watch()
+  const configExport = generateCollectionConfigExport({
+    ...currentValues,
+    defaultLocale:
+      supportedLocaleValues[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en',
+    supportedLocales: supportedLocaleValues.length ? supportedLocaleValues : ['en'],
+  })
   useEffect(() => {
     if (mode === 'create' && name) {
       setValue('slug', slugify(name))
@@ -102,12 +112,11 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
   }, [name, mode, setValue])
 
   const onSubmit = async (data: CollectionFormValues) => {
-    const supportedLocales = localeOptions.map((locale) => locale.value)
     const defaultLocale =
-      supportedLocales[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en'
+      supportedLocaleValues[0] ?? collection?.defaultLocale ?? activeTenant?.localeCatalog?.[0] ?? 'en'
     const localePayload = {
       defaultLocale,
-      supportedLocales: supportedLocales.length ? supportedLocales : ['en'],
+      supportedLocales: supportedLocaleValues.length ? supportedLocaleValues : ['en'],
     }
 
     try {
@@ -137,6 +146,21 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
     } catch (error) {
       // Error is handled by the mutation's error handler
       logger.error('Form submission error:', error)
+    }
+  }
+
+  const copyConfigExport = async () => {
+    if (!navigator.clipboard) {
+      toast.error('Clipboard is unavailable in this browser')
+      return
+    }
+
+    try {
+      await navigator.clipboard.writeText(configExport)
+      toast.success('Collection config copied')
+    } catch (error) {
+      logger.error('Failed to copy collection config export:', error)
+      toast.error('Failed to copy collection config')
     }
   }
 
@@ -203,6 +227,26 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
         </CardHeader>
         <CardContent>
           <FieldEditor control={control} setValue={setValue} />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
+            <div className='space-y-1.5'>
+              <CardTitle>Developer Export</CardTitle>
+              <CardDescription>Copy the current collection config as TypeScript</CardDescription>
+            </div>
+            <Button type='button' variant='outline' onClick={copyConfigExport} disabled={isSubmitting}>
+              <Copy className='mr-2 size-4' />
+              Copy Config
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <pre className='max-h-72 overflow-auto rounded-md border bg-muted/30 p-3 text-xs leading-relaxed text-muted-foreground'>
+            <code>{configExport}</code>
+          </pre>
         </CardContent>
       </Card>
 

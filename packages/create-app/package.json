@@ -6,7 +6,15 @@
   "bin": {
     "create-edgecms-app": "./src/index.ts"
   },
+  "files": [
+    "README.md",
+    "scripts/prepare-pack.ts",
+    "src/index.ts",
+    "templates/starter"
+  ],
   "scripts": {
+    "check:package": "bun scripts/check-package.ts",
+    "prepack": "bun scripts/prepare-pack.ts",
     "typecheck": "tsc --noEmit",
     "test": "bun test"
   },

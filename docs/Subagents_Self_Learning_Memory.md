@@ -49,6 +49,18 @@ This file stores durable lessons that critics and implementation agents must con
 * **Incident / Risk**: Edge caches can accidentally reuse data across tenants, auth scopes, locales, content states, or signed asset permissions if cache keys omit security-relevant dimensions.
 * **Lesson Learned**: Include tenant, auth scope, content state, locale, and permission dimensions in cache keys where relevant. Never trade tenant isolation or signature validation for cache hit rate.
 
+### Competitive Improvement Claim Hygiene
+
+* **Incident / Risk**: Competitor-parity work can copy SonicJS or Strapi claims into EdgeCMS docs before local behavior, package artifacts, or deployed proof exist.
+* **Lesson Learned**: Competitive loops must separate competitor facts, EdgeCMS local proof, deployed/public proof, and explicit deferrals. Publishable, installable, marketplace, public-route, Strapi-level ecosystem, and deployed-performance claims need direct evidence before docs can state them as available.
+* **Evidence**: `docs/goals/sonicjs-differentiator-loop/state.yaml`, `packages/create-app/package.json`, `docs/public/quickstart.md`.
+
+### Remote Performance Claim Boundary
+
+* **Incident / Risk**: Local Worker tests or docs-only checks can be mistaken for deployed cold-start or edge-latency proof.
+* **Lesson Learned**: Remote performance and cold-start claims require a receipt with deployed URL, path, date/time, command, and p95 result. Local perf commands prove only local behavior.
+* **Evidence**: `docs/public/quickstart.md`, `packages/schemas/src/plugin-release.ts`, `scripts/public-read-performance.test.ts`.
+
 ## Proposed Lesson Template
 
 ```markdown

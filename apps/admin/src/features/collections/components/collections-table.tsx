@@ -14,6 +14,9 @@ type CollectionsTableProps = {
   data: CollectionDefinition[]
 }
 
+export const COLLECTIONS_EMPTY_MESSAGE =
+  'No collections yet. Create a collection to start modeling content.'
+
 export function CollectionsTable({ data }: CollectionsTableProps) {
   const [rowSelection, setRowSelection] = useState<RowSelectionState>({})
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
@@ -25,7 +28,7 @@ export function CollectionsTable({ data }: CollectionsTableProps) {
     <DataTable
       data={data}
       columns={columns}
-      emptyMessage='No collections found.'
+      emptyMessage={COLLECTIONS_EMPTY_MESSAGE}
       enableRowSelection
       state={{ sorting, pagination, rowSelection, columnFilters, columnVisibility }}
       onPaginationChange={setPagination}

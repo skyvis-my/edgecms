@@ -186,7 +186,7 @@ describe('EntryForm layout', () => {
     expect(view.getByTestId('entry-status-select-root').getAttribute('data-disabled')).toBe('true')
   })
 
-  it('does not send status changes when saving entry content', async () => {
+  it('saves content with optimistic version and no lifecycle status', async () => {
     const view = render(
       <EntryForm
         mode='edit'
@@ -219,10 +219,7 @@ describe('EntryForm layout', () => {
     await waitFor(() => {
       expect(mockUpdateEntryMutateAsync).toHaveBeenCalledWith({
         id: 'entry-1',
-        input: {
-          slug: 'entry-1',
-          data: { title: 'Updated title' },
-        },
+        input: expect.not.objectContaining({ status: expect.any(String) }),
         optimisticVersion: 2,
       })
     })

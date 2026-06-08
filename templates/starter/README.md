@@ -57,6 +57,31 @@ bun run smoke
 bun run validate
 ```
 
+Run from a generated starter before claiming first-run proof:
+
+```bash
+bun install
+bun run seed:smoke
+bun run smoke
+bun run validate
+```
+
+Reset local starter smoke data with one command:
+
+```bash
+bun scripts/seed.ts --reset
+```
+
+`bun run smoke` verifies:
+
+- `.env.example` contains copy-safe local values for `EDGE_CMS_URL`, `EDGE_CMS_ADMIN_URL`, `EDGE_CMS_TENANT`, and `EDGE_CMS_COLLECTION`.
+- Smoke fixture tenant is `smoke`.
+- Smoke fixture collection is `smoke-posts`.
+- Smoke collection and entry references stay inside the `smoke` tenant fixture.
+- Smoke fixture entry is published and addressable at `/api/tenants/smoke/api/public/smoke-posts/hello-edgecms`.
+- Smoke media fixture references `fixtures/media/smoke-hero.txt`.
+- Trusted plugin status fixture is loaded.
+
 Start local dev services for manual acceptance:
 
 ```bash
@@ -82,7 +107,19 @@ Expected starter-level proof:
 - Admin starts on `http://localhost:5173`.
 - Smoke seed prints `Smoke seed applied.`
 - Starter smoke exits `0`.
+- Starter smoke prints `Public read proof path: http://localhost:8787/api/tenants/smoke/api/public/smoke-posts/hello-edgecms`.
 - Smoke fixture includes one tenant, collection, published entry, media fixture, and trusted plugin status.
+
+## Failure Guide
+
+| Failure | Fix |
+| --- | --- |
+| `Missing starter file` | Regenerate the starter or restore the listed template file. |
+| `Missing env example key` | Add the missing key to `.env.example` before changing smoke logic. |
+| `Unexpected EDGE_CMS_* starter value` | Keep `.env.example` copy/paste safe unless tests and docs are updated together. |
+| `Smoke seed fixture must include...` | Update `fixtures/smoke-seed.json` and keep tenant, collection, entry, media, and plugin status aligned. |
+| `Applied smoke seed must match...` | Run `bun scripts/seed.ts --reset` so `.edgecms/smoke-seed-applied.json` matches the fixture. |
+| Public read proof path is wrong | Keep `EDGE_CMS_TENANT`, `EDGE_CMS_COLLECTION`, and entry slug aligned with `fixtures/smoke-seed.json`. |
 
 ## Current Gap Register
 
@@ -100,3 +137,29 @@ Expected starter-level proof:
 ## Done Definition
 
 This directory remains private workspace proof until `docs/public/quickstart.md` passes as written on a clean checkout and release approval allows public package docs.
+
+## Cloudflare Deploy Checklist
+
+This starter does not perform deploy proof yet. Before claiming Cloudflare deployment support, collect receipts for:
+
+- Wrangler login and account selection.
+- D1 database and migration binding setup.
+- Worker env vars and secrets configured outside `.env.example`.
+- Admin/API build passing in the generated app.
+- Local smoke passing before deploy.
+- Remote public read smoke passing against the deployed Worker URL.
+
+Keep deployed proof separate from local starter proof.
+
+## D1 Migration Checklist
+
+This starter does not run D1 migrations. Before wiring a generated app to a real EdgeCMS API, collect receipts for:
+
+- Local D1 database created for the target Worker.
+- `wrangler d1 migrations apply DB --local` passes from the API workspace or documented project root command.
+- Remote D1 database ID and binding are configured in the Worker environment before remote migration.
+- `wrangler d1 migrations apply DB --remote` is run only against the intended Cloudflare account/env.
+- Smoke seed runs after local migrations and before public-read smoke.
+- Rollback expectation is documented in the release receipt; do not imply automatic rollback unless a tested rollback path exists.
+
+Keep migration proof separate from starter smoke proof.

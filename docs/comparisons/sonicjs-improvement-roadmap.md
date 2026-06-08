@@ -18,6 +18,7 @@ Work:
 - Keep `docs/public/quickstart.md` as the operator path from install to local CMS.
 - Keep `templates/starter` as the acceptance checklist for a future `create-edgecms-app` package.
 - Add a demo tenant seed that exercises collections, entries, assets, public reads, and plugin status.
+- Add admin collection config export so visual schema modeling can be copied into TypeScript starter/plugin code.
 
 Verification:
 
@@ -26,6 +27,7 @@ Verification:
 - `bun run dev:admin`
 - `bun run db:seed:smoke`
 - `bun run smoke:e2e:local`
+- `bun test apps/admin/src/features/collections/components/collection-config-export.test.ts`
 
 ## Priority 2: Plugin SDK
 
@@ -85,6 +87,78 @@ Verification:
 
 - Public route tests for tenant isolation and cache headers.
 - Smoke script that creates content, publishes it, and fetches it through the public API.
+
+API format decision:
+
+- EdgeCMS remains REST-first for public delivery.
+- Strapi's REST/GraphQL ecosystem is a comparison strength, not a copied architecture decision.
+- GraphQL remains deferred until generated schema, tenant isolation, cache behavior, auth, and client examples are designed and tested.
+- Do not claim Strapi-level API ecosystem parity until GraphQL or equivalent generated-client proof exists.
+
+## Priority 4.5: Migration And Editorial Workflow Parity
+
+Goal: make Strapi/SonicJS parity gaps explicit before implementation so docs do not imply completed features.
+
+Current comparison:
+
+- Strapi has mature migration and upgrade guides. EdgeCMS currently documents local Drizzle/D1 commands but does not have an adopter-facing migration playbook.
+- SonicJS advertises draft-review-published-archived workflow, scheduling, versioning, auto-save, live preview, and duplication. EdgeCMS has public draft hiding and publishing proof, but broader editorial workflow parity remains future work.
+
+Work:
+
+- Add an EdgeCMS migration playbook covering D1 local/remote migration commands, rollback expectations, seed data boundaries, and release receipts.
+- Add an editorial workflow plan for review states, archived state, scheduled unpublish, version restore, diff UI, auto-save, live preview, and duplication.
+- Keep public docs clear that unsupported workflow states are not shipped yet.
+
+Current proof added in the competitive loop:
+
+- Shared schema validation for duplicate, autosave draft, preview token, review assignment, schedule window, version restore, and version diff requests.
+- Public-read policy helper proving only `published` status is public-readable; archived/review/scheduled/draft remain non-public.
+- Schedule conflict helper proving unpublish-at must be after publish-at.
+- This is not full UI/API parity yet; it is the first safe contract layer before migrations and admin workflows.
+
+Next access/media proof layer:
+
+- Role/permission matrix and tenant-mutation helper tests document the current RBAC boundary before any generated RBAC UI claim.
+- Content API token docs explicitly keep frontend tokens unsupported/server-only instead of implying Strapi-style token management.
+- Media schema contracts cover alt text, captions, focal points, tenant upload policy, and public asset cache proof.
+- Image transforms remain deferred until transform behavior, cost, cache keys, and tenant isolation have tests.
+
+Public delivery proof layer:
+
+- Locale fallback and locale completeness are schema-level contracts until admin locale matrix UI ships.
+- Public filter allowlist is documented and tested so anonymous reads cannot probe arbitrary top-level columns or draft status.
+- Revalidation payload contracts require frontend-facing paths or cache tags.
+- Public-read performance remains split between local threshold proof and operator-provided deployed proof.
+- `examples/public-fetch/plain-fetch.ts` is the minimal frontend sample; it is a tested helper, not a framework starter.
+
+Plugin/release proof layer:
+
+- Remote perf receipts require deployed URL, path, date/time, command, and p95 before any remote or cold-start claim.
+- Trusted plugin manifest, hook-timeout, route-health, sample-plugin, SDK release gate, and admin panel state contracts are schema-tested.
+- Existing plugin loader/admin tests prove fail-closed blocked plugins, hook timeout behavior, admin-only preview revalidation, and loaded/disabled/blocked panel data.
+- Public plugin routes remain blocked by C072 until tenant/auth/cache route-prefix safety exists.
+
+Ops/security proof layer:
+
+- Smoke asset and trusted-plugin fixtures are schema-tested before expanding seed behavior.
+- Admin onboarding, collection empty-state, and publish checklist behavior is captured as readiness contracts before broader UI work.
+- Autosave conflict, audit redaction, rate-limit, security-header, and backup/export boundaries are documented in `docs/public/operations-security.md`.
+- Security/header/backup claims remain local contract or docs proof until route tests and operator receipts exist.
+
+Final loop proof layer:
+
+- Collection import preview is non-destructive contract proof only; applying imported config still needs a future migration/import design.
+- Data portability roadmap keeps JSON and TypeScript export/import-preview as target formats before destructive apply support.
+- Agent repo map documents code surfaces and proof commands for future loop workers.
+- Candidate validator fails under-100 ledgers unless `not_enough_evidence` is explicit.
+- Former blocked rows are converted to safety-gate improvements: public plugin route, npm publish, and deployed proof stay disabled until their required tests/receipts exist.
+
+Verification:
+
+- Migration docs link real scripts and Wrangler commands.
+- Editorial workflow changes require admin/API tests before any parity claim.
+- Public route tests continue proving drafts and archived/unpublished content do not leak.
 
 ## Priority 5: Public Documentation Shape
 

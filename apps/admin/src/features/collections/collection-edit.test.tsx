@@ -1,5 +1,6 @@
+import '../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { useCollection } from './api/collections-api'
 import { CollectionEdit } from './collection-edit'
@@ -75,11 +76,11 @@ describe('CollectionEdit', () => {
       error: null,
     } as never)
 
-    render(<CollectionEdit />, { wrapper: createWrapper() })
+    const view = render(<CollectionEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Edit Collection')).toBeInTheDocument()
-    expect(screen.getByText('Update your collection definition and fields')).toBeInTheDocument()
-    expect(screen.queryByTestId('collection-form')).not.toBeInTheDocument()
+    expect(view.getByText('Edit Collection')).toBeInTheDocument()
+    expect(view.getByText('Update your collection definition and fields')).toBeInTheDocument()
+    expect(view.queryByTestId('collection-form')).not.toBeInTheDocument()
   })
 
   it('renders form with existing data', () => {
@@ -101,10 +102,10 @@ describe('CollectionEdit', () => {
       error: null,
     } as never)
 
-    render(<CollectionEdit />, { wrapper: createWrapper() })
+    const view = render(<CollectionEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Edit Blog Posts')).toBeInTheDocument()
-    const form = screen.getByTestId('collection-form')
+    expect(view.getByText('Edit Blog Posts')).toBeInTheDocument()
+    const form = view.getByTestId('collection-form')
     expect(form).toHaveAttribute('data-mode', 'edit')
     expect(form).toHaveTextContent('Editing collection')
   })
@@ -116,9 +117,9 @@ describe('CollectionEdit', () => {
       error: new Error('Not found'),
     } as never)
 
-    render(<CollectionEdit />, { wrapper: createWrapper() })
+    const view = render(<CollectionEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Failed to load collection. Please try again.')).toBeInTheDocument()
+    expect(view.getByText('Failed to load collection. Please try again.')).toBeInTheDocument()
   })
 
   it('renders back button to collections', () => {
@@ -128,8 +129,8 @@ describe('CollectionEdit', () => {
       error: null,
     } as never)
 
-    render(<CollectionEdit />, { wrapper: createWrapper() })
+    const view = render(<CollectionEdit />, { wrapper: createWrapper() })
 
-    expect(screen.getByText('Back to collections')).toBeInTheDocument()
+    expect(view.getByText('Back to collections')).toBeInTheDocument()
   })
 })

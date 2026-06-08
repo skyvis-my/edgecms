@@ -1,6 +1,8 @@
+import '../../../test-utils/setup'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
+import { readFileSync } from 'node:fs'
 import type { ReactNode } from 'react'
 
 const edenGet = vi.fn()
@@ -75,6 +77,16 @@ describe('collections api hooks', () => {
     expect(result.current.data).toEqual([{ id: 'c1', name: 'Posts', slug: 'posts' }])
     expect(edenGet).toHaveBeenCalledWith('/admin/collections')
     expect(collectionsKeys.all).toEqual(['collections'])
+  })
+
+  it('keeps the collection empty state action-oriented', async () => {
+    const tableSource = readFileSync(
+      new URL('./components/collections-table.tsx', import.meta.url),
+      'utf8'
+    )
+
+    expect(tableSource).toContain('Create a collection')
+    expect(tableSource).toContain('modeling content')
   })
 
   it('creates collection and invalidates list query key', async () => {

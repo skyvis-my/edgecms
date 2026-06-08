@@ -129,4 +129,25 @@ describe('resolveActorFromSession', () => {
     expect(canMutateTenantRole('viewer')).toBe(false)
     expect(canMutateTenantRole(undefined)).toBe(false)
   })
+
+  it('requires editor-level role for tenant mutation proof', async () => {
+    const { canMutateTenantRole } = await import(`../../auth/rbac?case=${Date.now()}`)
+    type TenantRole = Parameters<typeof canMutateTenantRole>[0]
+
+    expect(
+      (['owner', 'admin', 'editor'] as TenantRole[]).every((role) => canMutateTenantRole(role))
+    ).toBe(true)
+    expect((['member', 'viewer'] as TenantRole[]).some((role) => canMutateTenantRole(role))).toBe(
+      false
+    )
+  })
+
+  it('classifies only write methods on admin routes as mutations', async () => {
+    const { isAdminMutationPath } = await import(`../../auth/rbac?case=${Date.now()}`)
+
+    expect(isAdminMutationPath('/api/admin/assets', 'POST')).toBe(true)
+    expect(isAdminMutationPath('/api/tenants/acme/admin/assets/a1', 'DELETE')).toBe(true)
+    expect(isAdminMutationPath('/api/admin/assets', 'GET')).toBe(false)
+    expect(isAdminMutationPath('/api/public/articles', 'POST')).toBe(false)
+  })
 })

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, readdirSync, statSync, copyFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -20,6 +20,13 @@ Options:
   --force            Overwrite files in an existing non-empty target directory.
   -h, --help         Show this help message.
 `
+
+const requiredStarterEnv = {
+  EDGE_CMS_URL: 'http://localhost:8787',
+  EDGE_CMS_ADMIN_URL: 'http://localhost:5173',
+  EDGE_CMS_TENANT: 'smoke',
+  EDGE_CMS_COLLECTION: 'smoke-posts',
+}
 
 export function parseArgs(args: string[]): CliOptions {
   const options: CliOptions = {
@@ -76,6 +83,11 @@ export function getTemplateDir(templateName: string): string {
   }
 
   const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
+  const bundledTemplateDir = resolve(packageDir, 'templates', templateName)
+  if (existsSync(bundledTemplateDir)) {
+    return bundledTemplateDir
+  }
+
   return resolve(packageDir, '..', '..', 'templates', templateName)
 }
 
@@ -107,6 +119,20 @@ export function copyTemplate(sourceDir: string, targetDir: string): void {
   }
 }
 
+export function validateStarterEnvExample(content: string): void {
+  for (const [key, expectedValue] of Object.entries(requiredStarterEnv)) {
+    const match = content.match(new RegExp(`^${key}=(.*)$`, 'm'))
+    if (!match) {
+      throw new Error(`Starter env preflight failed: missing ${key}.`)
+    }
+
+    const value = match[1]?.trim()
+    if (!value) {
+      throw new Error(`Starter env preflight failed: ${key} is empty. Expected ${expectedValue}.`)
+    }
+  }
+}
+
 export function runCreateApp(args: string[], cwd = process.cwd()): string {
   const options = parseArgs(args)
 
@@ -123,6 +149,7 @@ export function runCreateApp(args: string[], cwd = process.cwd()): string {
 
   assertCanWriteTarget(targetDir, options.force)
   copyTemplate(templateDir, targetDir)
+  validateStarterEnvExample(readFileSync(join(targetDir, '.env.example'), 'utf8'))
 
   return `Created EdgeCMS starter app in ${targetDir}
 

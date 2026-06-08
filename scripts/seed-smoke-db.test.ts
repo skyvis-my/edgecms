@@ -56,6 +56,16 @@ describe('seed-smoke-db SQL', () => {
     expect(sql).toContain("'smoke-posts'")
   })
 
+  it('keeps smoke seed idempotent with conflict-safe writes', () => {
+    const options = parseSeedOptions([], {})
+    const sql = buildSeedSql(options, 'hash:value', new Date('2026-06-04T00:00:00.000Z'))
+
+    expect(sql).toContain('ON CONFLICT("id") DO UPDATE SET')
+    expect(sql).toContain('ON CONFLICT("slug") DO UPDATE SET')
+    expect(sql).toContain('ON CONFLICT("tenantId", "userId") DO UPDATE SET')
+    expect(sql).toContain('ON CONFLICT("tenantId", "slug") DO UPDATE SET')
+  })
+
   it('escapes SQL string values', () => {
     const options = {
       ...parseSeedOptions([], {}),

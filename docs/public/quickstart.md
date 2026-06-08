@@ -79,6 +79,29 @@ bun run db:seed:smoke -- --tenant-slug demo --collection-slug posts
 
 Expected: output includes `Smoke seed applied.` and prints the tenant and collection slugs.
 
+The smoke seed is intended to be idempotent for local proof. Re-running it should keep the same tenant, owner membership, smoke collection, and credential identity instead of creating duplicate adoption fixtures.
+
+## Migration Status
+
+Local D1 migrations are managed through the API workspace:
+
+```bash
+bun run --filter edgecms-api db:migrate:local
+```
+
+Remote migration execution is an operator action and is not implied by this quickstart. Record the target environment, migration command, date/time, and rollback expectation in the release receipt before claiming remote migration proof.
+
+Cloudflare Worker runtime code cannot depend on ad hoc filesystem migration bundles at request time. Migrations must be generated, reviewed, and applied as deployment/release steps rather than discovered dynamically inside the Worker.
+
+Migration status proof is local unless the operator receipt includes:
+
+- Environment name and D1 database binding.
+- Migration directory or generated migration ids reviewed for that release.
+- Command used for local or remote migration status.
+- Rollback expectation and owner.
+
+This docs path does not run production migrations or prove rollback health.
+
 ## Run Smoke Checks
 
 Mocked admin smoke:
@@ -100,6 +123,15 @@ bun run smoke:e2e:local-live -- --live-persisted
 ```
 
 Expected: smoke publishes first content, reads it through the public API, and verifies media upload.
+
+Acceptance checklist for local proof:
+
+- `bun run db:seed:smoke` completed for tenant `smoke` and collection `smoke-posts`.
+- `bun run smoke:e2e:local-live -- --live-persisted` completed with public read and media upload checks.
+- Public read path used tenant-scoped routing: `/api/tenants/smoke/api/public/smoke-posts/<entry-slug>`.
+- Evidence stayed local unless a deployed Worker URL and operator receipt were recorded separately.
+
+Starter template proof uses `bun run seed:smoke`, `bun run smoke`, and `bun run validate` inside the generated starter. The starter smoke checks `.env.example` for `EDGE_CMS_URL`, `EDGE_CMS_ADMIN_URL`, `EDGE_CMS_TENANT`, and `EDGE_CMS_COLLECTION` before reporting the public read proof path.
 
 ## Public Delivery Model
 
@@ -127,6 +159,45 @@ Expected public read headers include `Cache-Control`, `CDN-Cache-Control`, and `
 
 Draft content is not readable from public routes. `filter[status]=published` is allowed for explicit public list checks; `filter[status]=draft` returns a validation error instead of querying draft snapshots.
 
+## Cloudflare Bindings
+
+Local and deployed Workers need these binding categories before deploy proof can be claimed:
+
+- D1 database binding for CMS state and migrations.
+- KV namespace binding for cache metadata.
+- R2 bucket binding for media assets.
+- Queue binding for webhook/background delivery.
+- Durable Object binding for scheduling/stateful coordination.
+- Static assets binding for the built admin SPA.
+
+`apps/api/wrangler.toml` is the source of truth for current binding names and env sections. This checklist is setup guidance only; it does not prove a remote deploy, migration, or live binding health.
+
+## Collection Config Export
+
+Use the collection create/edit form's Developer Export panel to copy the current schema as TypeScript. This is local admin proof only: it helps move visual content modeling into code, but it does not replace migrations, starter packaging, or deploy validation.
+
+Suggested local workflow:
+
+1. Create or edit a collection in admin.
+2. Use Developer Export and copy the TypeScript config.
+3. Paste it into starter/plugin code as a review artifact, not as an automatic migration.
+4. Run the relevant schema, API, and admin tests before applying any matching backend change.
+
+Current boundary: EdgeCMS does not yet import this export back into the database. Treat the export as a deterministic handoff from visual modeling to code review. Import preview proof must stay non-destructive: it can count additions, changes, and removals, but it cannot apply migrations or delete production data.
+
+## Admin First-Run Checklist
+
+Before counting admin onboarding proof, verify:
+
+- Tenant exists or is selected.
+- Collection exists.
+- Entry exists.
+- Entry is published through the publishing path.
+- Published entry is readable through the tenant-scoped public API.
+- Required media workflow is confirmed when content depends on media.
+
+This is local docs/UI proof only. It does not prove a deployed onboarding flow.
+
 ## Revalidation Setup
 
 Create frontend revalidation webhooks with HTTPS destinations only. For local testing, use a public HTTPS tunnel and set `WEBHOOK_ALLOWED_HOSTS` to the exact host or parent domain you expect.
@@ -148,6 +219,36 @@ bun run check:release
 ```
 
 `check:release` can fail when Cloudflare staging or production binding IDs are still placeholders. Treat that as an operator setup blocker, not a quickstart failure.
+
+## Performance Proof
+
+Use local performance proof before repeating edge-performance claims:
+
+```bash
+bun run perf:public-read:local -- --path /api/tenants/smoke/api/public/smoke-posts/<entry-slug>
+```
+
+Use remote performance proof only when an operator provides a deployed Worker URL and a known published public-read path:
+
+```bash
+EDGE_CMS_URL=https://<deployed-worker> bun run perf:public-read:remote -- --path /api/tenants/smoke/api/public/smoke-posts/<entry-slug>
+```
+
+Remote performance receipts must record the deployed URL, path, date/time, p95, and command used. Do not claim cold-start behavior from local perf output, package checks, or docs-only proof.
+
+Keep local and remote receipts separate. Local perf proves command wiring and local response behavior; it does not prove deployed latency, cold-start behavior, or global edge performance.
+
+Remote receipt template:
+
+```json
+{
+  "url": "https://<deployed-worker>",
+  "path": "/api/tenants/smoke/api/public/smoke-posts/<entry-slug>",
+  "measuredAt": "YYYY-MM-DDTHH:mm:ss.sssZ",
+  "p95Ms": 0,
+  "command": "EDGE_CMS_URL=https://<deployed-worker> bun run perf:public-read:remote -- --path /api/tenants/smoke/api/public/smoke-posts/<entry-slug>"
+}
+```
 
 ## Private Starter CLI
 

@@ -23,5 +23,10 @@
     "pluginId": "trusted-sample-status",
     "status": "loaded",
     "source": "trusted-sample"
+  },
+  "webhook": {
+    "event": "entry.published",
+    "destination": "https://frontend.example.test/api/revalidate",
+    "dryRun": true
   }
 }

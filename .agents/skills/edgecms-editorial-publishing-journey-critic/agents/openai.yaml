@@ -1,0 +1,4 @@
+interface:
+  display_name: "EdgeCMS Editorial Publishing Journey Critic"
+  short_description: "Critique authoring and publish UX gates."
+  default_prompt: "Use this skill to review EdgeCMS authoring, validation, and publish journeys for release blockers, UX friction, and verification evidence."

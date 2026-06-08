@@ -506,6 +506,7 @@ describe('publicController', () => {
     )
 
     expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toContain('max-age=31536000')
     expect(response.headers.get('cache-control')).toContain('immutable')
     expect(response.headers.get('cdn-cache-control')).toBe('public, max-age=31536000')
     expect(response.headers.get('content-type')).toContain('image/avif')
