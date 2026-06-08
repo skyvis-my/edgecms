@@ -36,7 +36,7 @@ const res = await fetch(
 )
 ```
 
-The repo sample keeps `locale` and `fallbackLocale` separate so cache tags, analytics, and missing-content handling can still identify the requested locale.
+The repo sample keeps `locale` and `fallbackLocale` separate so cache tags, analytics, and missing-content handling can still identify the requested locale. It also exposes `buildPublicReadCacheTags({ collectionSlug, locale })` for frontend caches that need tags derived from the requested locale.
 
 ### Pagination
 
