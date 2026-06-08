@@ -246,6 +246,7 @@ Remote receipt template:
   "path": "/api/tenants/smoke/api/public/smoke-posts/<entry-slug>",
   "measuredAt": "YYYY-MM-DDTHH:mm:ss.sssZ",
   "p95Ms": 0,
+  "proof": "deployed",
   "command": "EDGE_CMS_URL=https://<deployed-worker> bun run perf:public-read:remote -- --path /api/tenants/smoke/api/public/smoke-posts/<entry-slug>"
 }
 ```

@@ -52,6 +52,7 @@ Plugins are declared by manifest name. The loader resolves each manifest against
 Unknown plugins are marked `blocked`. Disabled plugins remain visible but do not register runtime behavior.
 
 Manifest proof is fail-closed: a plugin is trusted only when it resolves from the trusted catalog. Manifest config alone cannot grant routes, hooks, fields, AI tools, admin menu items, or public access.
+The shared release schema also records plugin permissions and hook timeout budget as local proof. A trusted manifest is considered safe only when it is enabled, sourced from the trusted catalog, includes explicit permissions, and keeps the hook timeout at or below the current local budget.
 
 ## Hook Contract
 

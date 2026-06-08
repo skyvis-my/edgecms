@@ -14,6 +14,14 @@ export const trustedPluginManifest = type({
   source: "'trusted_catalog'",
 })
 
+export const trustedPluginManifestSafety = type({
+  name: 'string > 0',
+  enabled: 'boolean',
+  source: "'trusted_catalog'",
+  permissions: type('string > 0').array(),
+  hookTimeoutMs: 'number >= 1',
+})
+
 export const pluginHookTimeoutPolicy = type({
   hook: "'beforeCommand' | 'afterCommand' | 'beforeAiCommand'",
   timeoutMs: 'number >= 1',
@@ -46,6 +54,13 @@ export function isRemotePerfReceiptComplete(receipt: typeof remotePerfReceipt.in
 
 export function isTrustedManifest(manifest: typeof trustedPluginManifest.infer): boolean {
   return manifest.source === 'trusted_catalog'
+}
+
+export function hasTrustedManifestSafetyProof(
+  manifest: typeof trustedPluginManifestSafety.infer,
+  budgetMs = 250
+): boolean {
+  return manifest.enabled && manifest.source === 'trusted_catalog' && manifest.permissions.length > 0 && manifest.hookTimeoutMs <= budgetMs
 }
 
 export function isHookTimeoutWithinBudget(

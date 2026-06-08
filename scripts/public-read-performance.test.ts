@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import {
   buildBenchmarkURL,
+  buildRemotePublicReadReceiptTemplate,
   evaluatePublicReadTimings,
   parsePublicReadPerformanceOptions,
   percentile,
@@ -52,6 +53,30 @@ describe('public read performance helpers', () => {
     expect(result.thresholdMs).toBe(100)
     expect(result.summary.p95Ms).toBe(180)
     expect(result.passed).toBe(false)
+  })
+
+  it('builds remote receipt template only from deployed proof', () => {
+    const result = evaluatePublicReadTimings({
+      mode: 'remote',
+      baseURL: 'https://cms.example.test',
+      path: '/api/tenants/acme/public/posts/launch',
+      durationsMs: [80, 120, 160, 180],
+    })
+
+    expect(
+      buildRemotePublicReadReceiptTemplate(
+        result,
+        'EDGE_CMS_URL=https://cms.example.test bun run perf:public-read:remote -- --path /api/tenants/acme/public/posts/launch',
+        '2026-06-09T00:00:00.000Z'
+      )
+    ).toEqual({
+      url: 'https://cms.example.test/api/tenants/acme/public/posts/launch',
+      command:
+        'EDGE_CMS_URL=https://cms.example.test bun run perf:public-read:remote -- --path /api/tenants/acme/public/posts/launch',
+      measuredAt: '2026-06-09T00:00:00.000Z',
+      p95Ms: 180,
+      proof: 'deployed',
+    })
   })
 
   it('parses local defaults and explicit remote args', () => {

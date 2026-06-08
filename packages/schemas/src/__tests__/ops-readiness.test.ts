@@ -8,10 +8,12 @@ import {
   hasRequiredChecklistItems,
   isChecklistComplete,
   isPublishChecklistReady,
+  isRateLimitPolicyDocumented,
   isSmokeFixturePublic,
   isTrustedPluginFixture,
   publishChecklist,
   rateLimitDocsPolicy,
+  redactAuditPayload,
   redactsSensitiveAuditFields,
   requiresOperatorBackupReceipt,
   securityHeaderPolicy,
@@ -91,6 +93,20 @@ describe('@edgecms/schemas ops readiness', () => {
     })
 
     expect(redactsSensitiveAuditFields(policy)).toBe(true)
+    expect(
+      redactAuditPayload(
+        {
+          action: 'asset.upload',
+          tenantSlug: 'acme',
+          token: 'secret-token',
+        },
+        policy
+      )
+    ).toEqual({
+      action: 'asset.upload',
+      tenantSlug: '[redacted]',
+      token: '[redacted]',
+    })
   })
 
   it('validates rate limit docs policy', () => {
@@ -101,6 +117,7 @@ describe('@edgecms/schemas ops readiness', () => {
     })
 
     expect(policy.limit).toBe(300)
+    expect(isRateLimitPolicyDocumented(policy)).toBe(true)
   })
 
   it('validates CSP/security header policy', () => {

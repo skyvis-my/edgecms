@@ -27,6 +27,14 @@ export type PublicReadPerformanceResult = {
   passed: boolean
 }
 
+export type RemotePublicReadReceiptTemplate = {
+  url: string
+  command: string
+  measuredAt: string
+  p95Ms: number
+  proof: 'deployed'
+}
+
 const localDefaultBaseURL = 'http://127.0.0.1:8787'
 
 function getArg(args: string[], name: string) {
@@ -136,6 +144,23 @@ export function evaluatePublicReadTimings(options: {
     thresholdMs,
     summary,
     passed: summary.p95Ms <= thresholdMs,
+  }
+}
+
+export function buildRemotePublicReadReceiptTemplate(
+  result: PublicReadPerformanceResult,
+  command: string,
+  measuredAt: string
+): RemotePublicReadReceiptTemplate {
+  if (result.proof !== 'deployed') {
+    throw new Error('Remote public-read receipt requires deployed proof')
+  }
+  return {
+    url: result.url,
+    command,
+    measuredAt,
+    p95Ms: result.summary.p95Ms,
+    proof: 'deployed',
   }
 }
 

@@ -225,6 +225,7 @@ Current permission proof is helper/schema-level and does not claim a full Strapi
 | `owner` | read published public content | mutate | mutate | mutate | tenant owner |
 
 Tenant context is required before admin mutations. Public content and public asset surfaces remain read-only even if a local helper is given a mutating role.
+Local schema proof also blocks cross-tenant admin mutations by comparing the actor tenant and target tenant before allowing a mutable admin surface.
 
 ## Media Metadata And Policy
 
@@ -235,6 +236,8 @@ Media parity work is contract-first before migration/UI changes. Current schema 
 - Tenant upload policy with max bytes and allowed MIME types.
 - Public asset cache proof requiring browser and CDN `max-age` headers plus immutable asset behavior.
 - Signed private asset access policy shape with tenant, asset, expiry, and signing-secret reference. This is a boundary contract only; EdgeCMS does not claim a public private-asset route in this tranche.
+
+The media metadata helper can combine alt text, caption, credit, and focal point into a tenant-scoped asset summary for admin review. The public asset cache helper can derive `Cache-Control` and `CDN-Cache-Control` headers from the local policy shape. Both helpers are contract proof only.
 
 Image transform parity remains a decision boundary. EdgeCMS serves generated/public variants where available and documents Cloudflare Images-style transforms as future work until transform behavior, cost, cache keys, and tenant isolation are tested.
 

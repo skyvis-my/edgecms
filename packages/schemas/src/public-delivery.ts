@@ -116,8 +116,29 @@ export function isAllowedPublicFilter(
   return allowlist.topLevelFields.includes(field) || new RegExp(allowlist.dataFieldPattern).test(field)
 }
 
+export function rejectsUnsupportedPublicFilter(
+  allowlist: typeof publicFilterAllowlist.infer,
+  field: string
+): boolean {
+  return !isAllowedPublicFilter(allowlist, field)
+}
+
 export function hasRevalidationTarget(payload: typeof revalidationPayloadContract.infer): boolean {
   return payload.paths.length > 0 || payload.tags.length > 0
+}
+
+export function buildRevalidationTargets(payload: typeof revalidationPayloadContract.infer): {
+  tenantSlug: string
+  collectionSlug: string
+  paths: string[]
+  tags: string[]
+} {
+  return {
+    tenantSlug: payload.tenantSlug,
+    collectionSlug: payload.collectionSlug,
+    paths: payload.paths,
+    tags: payload.tags,
+  }
 }
 
 export function buildPublicCacheTags(parts: typeof publicCacheTagParts.infer): string[] {

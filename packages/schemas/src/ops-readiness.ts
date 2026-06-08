@@ -88,6 +88,22 @@ export function redactsSensitiveAuditFields(policy: typeof auditLogPolicy.infer)
   )
 }
 
+export function redactAuditPayload(
+  payload: Record<string, unknown>,
+  policy: typeof auditLogPolicy.infer
+): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(payload).map(([key, value]) => [
+      key,
+      policy.redactedFields.includes(key) ? '[redacted]' : value,
+    ])
+  )
+}
+
+export function isRateLimitPolicyDocumented(policy: typeof rateLimitDocsPolicy.infer): boolean {
+  return policy.windowMs > 0 && policy.limit > 0
+}
+
 export function requiresOperatorBackupReceipt(plan: typeof backupExportPlan.infer): boolean {
   return plan.d1Export && plan.r2Lifecycle && plan.operatorReceiptRequired
 }

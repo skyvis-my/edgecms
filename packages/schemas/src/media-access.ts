@@ -58,18 +58,48 @@ export const versionRetentionPolicy = type({
 export type ContentApiTokenMode = typeof contentApiTokenMode.infer
 export type PermissionSurface = typeof permissionSurface.infer
 export type MediaUploadPolicy = typeof mediaUploadPolicy.infer
+export type RoleCapability = typeof roleCapabilityMatrix.infer
+export type MediaAltTextMetadata = typeof mediaAltTextMetadata.infer
+export type MediaFocalPointMetadata = typeof mediaFocalPointMetadata.infer
+export type PublicAssetCachePolicy = typeof publicAssetCachePolicy.infer
 
 export function canExposeContentApiTokenToBrowser(mode: ContentApiTokenMode): boolean {
   return mode !== 'server-only' && mode !== 'unsupported'
 }
 
-export function canMutateSurface(
-  capability: typeof roleCapabilityMatrix.infer,
-  tenantSlug: string | undefined
-): boolean {
+export function canMutateSurface(capability: RoleCapability, tenantSlug: string | undefined): boolean {
   if (!tenantSlug) return false
   if (capability.surface.startsWith('public:')) return false
   return capability.canMutate
+}
+
+export function canMutateTenantSurface(
+  capability: RoleCapability,
+  actorTenantSlug: string | undefined,
+  targetTenantSlug: string
+): boolean {
+  return actorTenantSlug === targetTenantSlug && canMutateSurface(capability, actorTenantSlug)
+}
+
+export function buildMediaMetadataSummary(
+  metadata: MediaAltTextMetadata,
+  focalPoint?: MediaFocalPointMetadata
+): {
+  tenantSlug: string
+  assetId: string
+  altText: string
+  caption?: string
+  credit?: string
+  focalPoint?: { x: number; y: number }
+} {
+  return {
+    tenantSlug: metadata.tenantSlug,
+    assetId: metadata.assetId,
+    altText: metadata.altText,
+    caption: metadata.caption,
+    credit: metadata.credit,
+    focalPoint: focalPoint ? { x: focalPoint.x, y: focalPoint.y } : undefined,
+  }
 }
 
 export function isAllowedMediaUpload(policy: MediaUploadPolicy, file: { size: number; mimeType: string }): boolean {
@@ -83,7 +113,14 @@ export function isAllowedMediaUpload(policy: MediaUploadPolicy, file: { size: nu
   )
 }
 
-export function hasPublicAssetCacheProof(policy: typeof publicAssetCachePolicy.infer): boolean {
+export function buildPublicAssetCacheHeaders(policy: PublicAssetCachePolicy): Record<string, string> {
+  return {
+    'Cache-Control': policy.cacheControl,
+    'CDN-Cache-Control': policy.cdnCacheControl,
+  }
+}
+
+export function hasPublicAssetCacheProof(policy: PublicAssetCachePolicy): boolean {
   return (
     policy.immutable &&
     policy.cacheControl.includes('max-age=') &&

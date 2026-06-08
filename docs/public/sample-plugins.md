@@ -94,7 +94,7 @@ Each sample plugin needs:
 
 - Trusted catalog entry.
 - Focused tests.
-- Admin panel status.
+- Admin panel status such as loaded, disabled, or blocked.
 - Docs for setup, behavior, and verification.
 - Example module or spec under `examples/plugins`.
 - Route descriptors typed with `PluginRouteDescriptor` when routes are documented.

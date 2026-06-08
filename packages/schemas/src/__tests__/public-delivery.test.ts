@@ -3,6 +3,7 @@ import {
   buildPublicCacheTags,
   buildLocaleCacheKey,
   buildLocaleCompletenessMatrix,
+  buildRevalidationTargets,
   hasRevalidationTarget,
   hasLocalizedRequiredFieldGaps,
   isAllowedPublicFilter,
@@ -17,6 +18,7 @@ import {
   publicReadPerfFixture,
   publicReadPerfThreshold,
   revalidationPayloadContract,
+  rejectsUnsupportedPublicFilter,
   resolvePublicReadLocale,
   shouldFallbackLocale,
 } from '../public-delivery'
@@ -113,6 +115,7 @@ describe('@edgecms/schemas public delivery', () => {
     expect(isAllowedPublicFilter(allowlist, 'slug')).toBe(true)
     expect(isAllowedPublicFilter(allowlist, 'data.category')).toBe(true)
     expect(isAllowedPublicFilter(allowlist, 'id')).toBe(false)
+    expect(rejectsUnsupportedPublicFilter(allowlist, 'id')).toBe(true)
   })
 
   it('validates revalidation payload contract', () => {
@@ -126,6 +129,12 @@ describe('@edgecms/schemas public delivery', () => {
 
     expect(hasRevalidationTarget(payload)).toBe(true)
     expect(payload).toMatchObject({ tenantSlug: 'acme', collectionSlug: 'posts' })
+    expect(buildRevalidationTargets(payload)).toEqual({
+      tenantSlug: 'acme',
+      collectionSlug: 'posts',
+      paths: ['/blog/hello-world'],
+      tags: ['collection:posts', 'entry:entry-1', 'locale:en'],
+    })
   })
 
   it('builds public cache tags for collection, locale, and entry revalidation', () => {

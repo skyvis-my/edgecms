@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  buildMediaMetadataSummary,
+  buildPublicAssetCacheHeaders,
   canExposeContentApiTokenToBrowser,
   canMutateSurface,
+  canMutateTenantSurface,
   hasPublicAssetCacheProof,
   isAllowedMediaUpload,
   mediaAltTextMetadata,
@@ -55,6 +58,19 @@ describe('@edgecms/schemas media access', () => {
     expect(canMutateSurface(capability, undefined)).toBe(false)
   })
 
+  it('blocks cross-tenant admin surface mutation', () => {
+    const capability = roleCapabilityMatrix({
+      role: 'admin',
+      surface: 'admin:assets',
+      canRead: true,
+      canMutate: true,
+      canManage: true,
+    })
+
+    expect(canMutateTenantSurface(capability, 'tenant-a', 'tenant-a')).toBe(true)
+    expect(canMutateTenantSurface(capability, 'tenant-a', 'tenant-b')).toBe(false)
+  })
+
   it('never treats public surfaces as mutable', () => {
     const capability = roleCapabilityMatrix({
       role: 'admin',
@@ -92,6 +108,28 @@ describe('@edgecms/schemas media access', () => {
       .toHaveProperty('issues')
   })
 
+  it('builds media metadata summary with focal point', () => {
+    const metadata = mediaAltTextMetadata({
+      tenantSlug: 'acme',
+      assetId: 'asset-1',
+      altText: 'Hero image showing product dashboard',
+      caption: 'Spring campaign',
+      credit: 'Photo by design team',
+    })
+    const focalPoint = mediaFocalPointMetadata({
+      tenantSlug: 'acme',
+      assetId: 'asset-1',
+      x: 0.4,
+      y: 0.6,
+    })
+
+    expect(buildMediaMetadataSummary(metadata, focalPoint)).toMatchObject({
+      tenantSlug: 'acme',
+      assetId: 'asset-1',
+      focalPoint: { x: 0.4, y: 0.6 },
+    })
+  })
+
   it('validates tenant media upload policy', () => {
     const result = mediaUploadPolicy({
       tenantSlug: 'acme',
@@ -113,6 +151,10 @@ describe('@edgecms/schemas media access', () => {
     })
 
     expect(hasPublicAssetCacheProof(result)).toBe(true)
+    expect(buildPublicAssetCacheHeaders(result)).toEqual({
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'CDN-Cache-Control': 'public, max-age=31536000',
+    })
   })
 
   it('validates signed private asset access boundary without exposing a public route', () => {

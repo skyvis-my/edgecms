@@ -51,14 +51,17 @@ Audit logs must not expose secrets. Redact at least:
 - `tenantSlug`
 
 Do not claim public-safe audit logs unless redaction tests cover the specific surface.
+Local schema proof includes a payload redaction helper that replaces configured sensitive fields with `[redacted]`; each runtime audit surface still needs its own focused test before being treated as public-safe.
 
 ## Rate Limits
 
 Current API rate limit proof lives in `apps/api/src/tests/auth/rate-limit.middleware.test.ts`. Public, admin, and auth limits must stay documented with window and limit values before being treated as stable.
+Local schema proof requires positive `windowMs` and `limit` values for each documented surface; this is policy proof only, not production configuration proof.
 
 ## Media Access
 
 Media access proof is local unless an operator supplies a deployed receipt. Current schema proof covers upload size and MIME policy, public immutable cache headers, and signed private asset policy shape. Do not claim production upload enforcement, Cloudflare Images parity, or a public private-asset route without focused API tests for that surface.
+Image transforms remain deferred until behavior, cost, cache keys, and tenant isolation have focused tests. Current docs must not imply Cloudflare Images-style transforms are shipped.
 
 ## Security Headers
 

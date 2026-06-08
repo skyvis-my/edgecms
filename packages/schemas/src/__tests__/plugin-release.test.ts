@@ -4,6 +4,7 @@ import {
   blocksColdStartClaimWithoutRemoteProof,
   blocksPluginPublishWithoutApproval,
   examplePluginContract,
+  hasTrustedManifestSafetyProof,
   isAdminPluginRoute,
   isHookTimeoutWithinBudget,
   isRemotePerfReceiptComplete,
@@ -14,6 +15,7 @@ import {
   pluginSdkReleaseGate,
   remotePerfReceipt,
   trustedPluginManifest,
+  trustedPluginManifestSafety,
 } from '../plugin-release'
 
 describe('@edgecms/schemas plugin release', () => {
@@ -41,6 +43,19 @@ describe('@edgecms/schemas plugin release', () => {
     })
 
     expect(isTrustedManifest(manifest)).toBe(true)
+  })
+
+  it('validates trusted manifest permissions and hook timeout safety', () => {
+    const manifest = trustedPluginManifestSafety({
+      name: 'audit-trace',
+      enabled: true,
+      source: 'trusted_catalog',
+      permissions: ['audit:read'],
+      hookTimeoutMs: 100,
+    })
+
+    expect(hasTrustedManifestSafetyProof(manifest)).toBe(true)
+    expect(hasTrustedManifestSafetyProof({ ...manifest, hookTimeoutMs: 500 })).toBe(false)
   })
 
   it('validates hook timeout policy', () => {
