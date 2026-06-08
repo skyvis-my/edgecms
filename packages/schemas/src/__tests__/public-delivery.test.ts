@@ -2,7 +2,9 @@ import { describe, expect, it } from 'bun:test'
 import {
   buildPublicCacheTags,
   buildLocaleCacheKey,
+  buildLocaleCompletenessMatrix,
   hasRevalidationTarget,
+  hasLocalizedRequiredFieldGaps,
   isAllowedPublicFilter,
   isLocaleComplete,
   localeCompletenessRow,
@@ -15,6 +17,7 @@ import {
   publicReadPerfFixture,
   publicReadPerfThreshold,
   revalidationPayloadContract,
+  resolvePublicReadLocale,
   shouldFallbackLocale,
 } from '../public-delivery'
 
@@ -28,6 +31,25 @@ describe('@edgecms/schemas public delivery', () => {
     })
 
     expect(shouldFallbackLocale(policy)).toBe(true)
+  })
+
+  it('resolves public read locale without hiding fallback decisions', () => {
+    const policy = localeFallbackPolicy({
+      tenantSlug: 'acme',
+      requestedLocale: 'ms',
+      fallbackLocale: 'en',
+      fallbackEnabled: true,
+    })
+    const disabled = localeFallbackPolicy({
+      tenantSlug: 'acme',
+      requestedLocale: 'ms',
+      fallbackLocale: 'en',
+      fallbackEnabled: false,
+    })
+
+    expect(resolvePublicReadLocale(policy, ['en'])).toBe('en')
+    expect(resolvePublicReadLocale(policy, ['ms', 'en'])).toBe('ms')
+    expect(resolvePublicReadLocale(disabled, ['en'])).toBeNull()
   })
 
   it('validates locale completeness matrix rows', () => {
@@ -53,6 +75,19 @@ describe('@edgecms/schemas public delivery', () => {
         body: 'Localized body',
       }),
     ).toEqual(['summary'])
+  })
+
+  it('builds locale completeness rows from localized entry data', () => {
+    const rows = buildLocaleCompletenessMatrix(['title', 'body'], {
+      en: { title: 'Hello', body: 'Body' },
+      ms: { title: 'Helo' },
+    })
+
+    expect(rows).toEqual([
+      { locale: 'en', requiredFields: ['title', 'body'], missingFields: [] },
+      { locale: 'ms', requiredFields: ['title', 'body'], missingFields: ['body'] },
+    ])
+    expect(hasLocalizedRequiredFieldGaps(rows)).toBe(true)
   })
 
   it('includes tenant, locale, status, and filter hash in public cache keys', () => {

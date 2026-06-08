@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   autosaveDraftConflict,
   autosaveDraftRequest,
+  buildAutosaveDraftDecision,
   canDiffVersions,
   canReadPublicStatus,
   canRestoreVersion,
@@ -12,6 +13,7 @@ import {
   previewTokenRequest,
   reviewAssignment,
   reviewTransition,
+  reviewWorkflowStates,
   scheduleWindow,
   versionDiffRequest,
   versionRestoreRequest,
@@ -59,6 +61,32 @@ describe('@edgecms/schemas editorial workflow', () => {
     expect(hasAutosaveConflict(current)).toBe(false)
   })
 
+  it('builds autosave accept and conflict decisions with tenant context', () => {
+    const accepted = buildAutosaveDraftDecision(
+      autosaveDraftRequest({
+        entryId: 'entry-1',
+        tenantSlug: 'tenant-a',
+        baseVersion: 4,
+        draftVersion: 5,
+        data: { title: 'Fresh draft' },
+      }),
+      4
+    )
+    const conflict = buildAutosaveDraftDecision(
+      autosaveDraftRequest({
+        entryId: 'entry-1',
+        tenantSlug: 'tenant-a',
+        baseVersion: 3,
+        draftVersion: 5,
+        data: { title: 'Stale draft' },
+      }),
+      4
+    )
+
+    expect(accepted).toMatchObject({ accepted: true, reason: 'accepted', tenantSlug: 'tenant-a' })
+    expect(conflict).toMatchObject({ accepted: false, reason: 'conflict', serverDraftVersion: 4 })
+  })
+
   it('requires signed server-only preview token metadata', () => {
     const result = previewTokenRequest({
       entryId: 'entry-1',
@@ -99,6 +127,10 @@ describe('@edgecms/schemas editorial workflow', () => {
 
     expect(canTransitionReviewStatus(publishFromReview)).toBe(true)
     expect(canTransitionReviewStatus(publishFromDraft)).toBe(false)
+  })
+
+  it('keeps the review workflow state set explicit', () => {
+    expect(reviewWorkflowStates).toEqual(['draft', 'review', 'scheduled', 'published', 'archived'])
   })
 
   it('keeps archived content out of public reads', () => {

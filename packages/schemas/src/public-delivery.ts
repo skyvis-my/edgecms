@@ -61,6 +61,17 @@ export function shouldFallbackLocale(policy: LocaleFallbackPolicy): boolean {
   return policy.fallbackEnabled && policy.requestedLocale !== policy.fallbackLocale
 }
 
+export function resolvePublicReadLocale(
+  policy: LocaleFallbackPolicy,
+  availableLocales: string[]
+): string | null {
+  if (availableLocales.includes(policy.requestedLocale)) return policy.requestedLocale
+  if (shouldFallbackLocale(policy) && availableLocales.includes(policy.fallbackLocale)) {
+    return policy.fallbackLocale
+  }
+  return null
+}
+
 export function isLocaleComplete(row: LocaleCompletenessRow): boolean {
   return row.missingFields.length === 0
 }
@@ -70,6 +81,21 @@ export function missingRequiredLocalizedFields(
   localizedData: Record<string, unknown>
 ): string[] {
   return requiredFields.filter((field) => localizedData[field] === undefined || localizedData[field] === null)
+}
+
+export function buildLocaleCompletenessMatrix(
+  requiredFields: string[],
+  localizedByLocale: Record<string, Record<string, unknown>>
+): LocaleCompletenessRow[] {
+  return Object.entries(localizedByLocale).map(([locale, localizedData]) => ({
+    locale,
+    requiredFields,
+    missingFields: missingRequiredLocalizedFields(requiredFields, localizedData),
+  }))
+}
+
+export function hasLocalizedRequiredFieldGaps(rows: LocaleCompletenessRow[]): boolean {
+  return rows.some((row) => !isLocaleComplete(row))
 }
 
 export function buildLocaleCacheKey(parts: LocaleCacheKeyParts): string {

@@ -68,8 +68,11 @@ export const versionDiffRequest = type({
 })
 
 export type EditorialStatus = typeof editorialStatus.infer
+export type AutosaveDraftRequest = typeof autosaveDraftRequest.infer
 export type ScheduleWindow = typeof scheduleWindow.infer
 export type ReviewTransition = typeof reviewTransition.infer
+
+export const reviewWorkflowStates = ['draft', 'review', 'scheduled', 'published', 'archived'] as const satisfies EditorialStatus[]
 
 export function canReadPublicStatus(status: EditorialStatus): boolean {
   return status === 'published'
@@ -77,6 +80,28 @@ export function canReadPublicStatus(status: EditorialStatus): boolean {
 
 export function hasAutosaveConflict(conflict: typeof autosaveDraftConflict.infer): boolean {
   return conflict.clientBaseVersion < conflict.serverDraftVersion
+}
+
+export function buildAutosaveDraftDecision(
+  request: AutosaveDraftRequest,
+  serverDraftVersion: number
+): {
+  accepted: boolean
+  reason: 'accepted' | 'conflict'
+  entryId: string
+  tenantSlug: string
+  draftVersion: number
+  serverDraftVersion: number
+} {
+  const accepted = request.baseVersion >= serverDraftVersion
+  return {
+    accepted,
+    reason: accepted ? 'accepted' : 'conflict',
+    entryId: request.entryId,
+    tenantSlug: request.tenantSlug,
+    draftVersion: request.draftVersion,
+    serverDraftVersion,
+  }
 }
 
 export function canTransitionReviewStatus(transition: ReviewTransition): boolean {
