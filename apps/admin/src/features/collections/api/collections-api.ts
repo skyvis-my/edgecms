@@ -25,6 +25,7 @@ export const collectionsKeys = {
 export type FieldType =
   | 'text'
   | 'richtext'
+  | 'markdown'
   | 'number'
   | 'boolean'
   | 'date'
@@ -32,6 +33,29 @@ export type FieldType =
   | 'relation'
   | 'json'
   | 'array'
+  | 'select'
+  | 'email'
+  | 'url'
+  | 'slug'
+  | 'color'
+
+export const FIELD_TYPES = [
+  'text',
+  'richtext',
+  'markdown',
+  'number',
+  'boolean',
+  'date',
+  'media',
+  'relation',
+  'json',
+  'array',
+  'select',
+  'email',
+  'url',
+  'slug',
+  'color',
+] as const satisfies readonly FieldType[]
 
 export type FieldComponentType = 'input' | 'textarea'
 export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'

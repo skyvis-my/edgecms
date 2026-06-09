@@ -108,6 +108,13 @@ Preview mode should use a signed token or equivalent server-only secret. Do not 
 
 Preview fetching should terminate in server code that can hold the secret. Browser bundles should keep using anonymous public routes for published content only.
 
+Recommended preview flow:
+
+1. Admin/editor requests preview through an authenticated server route.
+2. Server validates tenant, entry id, draft status, and signed token metadata.
+3. Server resolves draft content and renders or proxies it without exposing the preview secret to browser bundles.
+4. Public frontend code continues to call anonymous public routes for published content only.
+
 ## Revalidation
 
 Use webhook-driven revalidation after publish:

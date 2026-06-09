@@ -256,6 +256,14 @@ describe('Main API app (Elysia integration)', () => {
     expect(body.subsystems.webhooks.status).toBe('ok')
   })
 
+  it('serves the scoped OpenAPI docs route without admin auth', async () => {
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api/docs'))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+  })
+
   it('serves API root health endpoint with per-subsystem status', async () => {
     const app = await importApp()
     const response = await app.handle(new Request('http://localhost/api'))
@@ -632,6 +640,22 @@ describe('Main API app (Elysia integration)', () => {
 
     expect(response.headers.get('strict-transport-security')).toBe(
       'max-age=31536000; includeSubDomains; preload'
+    )
+  })
+
+  it('sets API security headers on local route responses', async () => {
+    const app = await importApp()
+
+    const response = await app.handle(new Request('http://localhost/api/health'))
+
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(response.headers.get('x-frame-options')).toBe('DENY')
+    expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin')
+    expect(response.headers.get('permissions-policy')).toBe(
+      'camera=(), microphone=(), geolocation=()'
+    )
+    expect(response.headers.get('content-security-policy')).toBe(
+      "default-src 'none'; frame-ancestors 'none'"
     )
   })
 

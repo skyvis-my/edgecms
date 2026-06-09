@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { publicEntryStatuses } from '@/shared/schemas/entry'
 import { collections, entries, entryVersions } from '@/database/schema'
 
 /** Row type inferred from the entries table. */
@@ -35,6 +36,14 @@ export interface PublicVisibilityFilters {
   now?: string
   extraConditions?: SQL[]
   orderByClause?: SQL
+}
+
+function buildPublicVisibilityConditions(now: string): SQL[] {
+  return [
+    inArray(entries.status, publicEntryStatuses),
+    or(isNull(entries.publishAt), lte(entries.publishAt, now))!,
+    or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now))!,
+  ]
 }
 
 function resolveTenantScope(tenantId?: string): string {
@@ -121,9 +130,7 @@ export const entriesRepository = {
 
     const baseConditions = [
       eq(entries.collectionId, collectionId),
-      inArray(entries.status, ['published', 'scheduled']),
-      or(isNull(entries.publishAt), lte(entries.publishAt, now)),
-      or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now)),
+      ...buildPublicVisibilityConditions(now),
     ]
 
     const where = and(...baseConditions, ...extraConditions)

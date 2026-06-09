@@ -204,7 +204,10 @@ describe('publicService', () => {
   describe('getCollectionList', () => {
     it('returns cached snapshot when KV hit occurs', async () => {
       const cachedData = { entries: [{ id: 'e1' }], total: 1 }
-      mockKvService.getSnapshot.mockResolvedValue(cachedData)
+      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
+        tracker?.recordHit('kv')
+        return Promise.resolve(cachedData)
+      })
       mockPublicRepository.findCollectionBySlug.mockResolvedValue({
         id: 'c1',
         slug: 'posts',
@@ -223,6 +226,8 @@ describe('publicService', () => {
       if (result.success) {
         expect(result.data.payload).toEqual(cachedData)
         expect(result.data.cache.cacheTag).toBe('collection:posts,locale:en')
+        expect(result.data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
+        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
       }
       // Should not generate a new snapshot
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
@@ -253,6 +258,18 @@ describe('publicService', () => {
       if (result.success) {
         expect(result.data.payload).toEqual(generatedSnapshot)
       }
+      expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledWith(
+        db,
+        'posts',
+        'en',
+        undefined,
+        { page: 1, perPage: 25 },
+        {
+          extraConditions: expect.arrayContaining([]),
+          orderByClause: undefined,
+        },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
+      )
       expect(mockKvService.putSnapshot).toHaveBeenCalled()
       expect(mockSnapshotService.storeCacheTags).toHaveBeenCalled()
     })
@@ -281,10 +298,9 @@ describe('publicService', () => {
       }
     })
 
-    it('returns 404 when collection lookup fails after generation', async () => {
+    it('returns 404 when collection is missing before generation', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue(null)
-      mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
 
       const result = await publicService.getCollectionList({
         db,
@@ -299,6 +315,7 @@ describe('publicService', () => {
       if (!result.success) {
         expect(result.error.status).toBe(404)
       }
+      expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
     })
 
     it('includes correct locale in cache tag', async () => {
@@ -457,7 +474,8 @@ describe('publicService', () => {
         {
           extraConditions: expect.arrayContaining([expect.any(Object)]),
           orderByClause: expect.any(Object),
-        }
+        },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
       )
     })
 
@@ -496,7 +514,10 @@ describe('publicService', () => {
   describe('getCollectionEntry', () => {
     it('returns cached entry snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1', title: 'Hello' } }
-      mockKvService.getSnapshot.mockResolvedValue(cachedData)
+      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
+        tracker?.recordHit('kv')
+        return Promise.resolve(cachedData)
+      })
       mockPublicRepository.findCollectionBySlug.mockResolvedValue({
         id: 'c1',
         slug: 'posts',
@@ -516,9 +537,54 @@ describe('publicService', () => {
       if (result.success) {
         expect(result.data.payload).toEqual(cachedData)
         expect(result.data.cache.cacheTag).toBe('collection:posts,locale:en,entry:e1')
+        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
       }
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
+    })
+
+    it('passes tenantId through to all downstream calls', async () => {
+      mockKvService.getSnapshot.mockResolvedValue(null)
+      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
+        id: 'c1',
+        slug: 'posts',
+      })
+      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
+        entry: { id: 'e1' },
+      })
+      mockSnapshotService.generateCacheTags.mockReturnValue([])
+
+      await publicService.getCollectionEntry({
+        db,
+        kv,
+        collectionSlug: 'posts',
+        idOrSlug: 'e1',
+        locale: 'en',
+        populateParam: '',
+        depth: 1,
+        tenantId: 'tenant-1',
+      })
+
+      expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(
+        kv,
+        'posts',
+        'en',
+        'tenant-1'
+      )
+      expect(mockPublicRepository.findCollectionBySlug).toHaveBeenCalledWith(
+        db,
+        'posts',
+        'tenant-1'
+      )
+      expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
+        db,
+        'posts',
+        'e1',
+        'en',
+        'tenant-1',
+        { populate: [], depth: 1 },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
+      )
     })
 
     it('generates and caches snapshot on KV miss', async () => {
@@ -602,7 +668,8 @@ describe('publicService', () => {
         'e1',
         'en',
         undefined,
-        { populate: ['author'], depth: 3 }
+        { populate: ['author'], depth: 3 },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
       )
     })
 
@@ -634,7 +701,8 @@ describe('publicService', () => {
         'e1',
         'en',
         undefined,
-        { populate: ['author', 'tags'], depth: 1 }
+        { populate: ['author', 'tags'], depth: 1 },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
       )
     })
 
@@ -665,16 +733,14 @@ describe('publicService', () => {
         'e1',
         'en',
         undefined,
-        { populate: ['*'], depth: 1 }
+        { populate: ['*'], depth: 1 },
+        expect.objectContaining({ id: 'c1', slug: 'posts' })
       )
     })
 
-    it('returns 404 when collection not found after generation', async () => {
+    it('returns 404 when collection is missing before generation', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue(null)
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
 
       const result = await publicService.getCollectionEntry({
         db,
@@ -691,6 +757,7 @@ describe('publicService', () => {
         expect(result.error.status).toBe(404)
         expect(result.error.message).toBe('Collection not found')
       }
+      expect(mockSnapshotService.generateEntrySnapshot).not.toHaveBeenCalled()
     })
   })
 
@@ -700,7 +767,10 @@ describe('publicService', () => {
   describe('getSingletonEntry', () => {
     it('returns cached singleton snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1' } }
-      mockKvService.getSnapshot.mockResolvedValue(cachedData)
+      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
+        tracker?.recordHit('kv')
+        return Promise.resolve(cachedData)
+      })
       mockPublicRepository.findCollectionBySlug.mockResolvedValue({
         id: 'c1',
         slug: 'settings',
@@ -718,6 +788,8 @@ describe('publicService', () => {
       if (result.success) {
         expect(result.data.payload).toEqual(cachedData)
         expect(result.data.cache.cacheTag).toBe('collection:settings,locale:en')
+        expect(result.data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
+        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
       }
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
@@ -885,7 +957,9 @@ describe('publicService', () => {
         'settings',
         'e1',
         'en',
-        'tenant-1'
+        'tenant-1',
+        undefined,
+        expect.objectContaining({ id: 'c1', slug: 'settings' })
       )
     })
   })

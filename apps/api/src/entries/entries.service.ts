@@ -3,11 +3,12 @@ import type { Database } from '@/database/db'
 import { relationsResolver } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
+import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
 import { slugify } from '@/shared/utils/slugify'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 
 /** Valid entry status values. */
-const VALID_STATUSES = ['draft', 'scheduled', 'published', 'archived'] as const
+const VALID_STATUSES = entryStatuses
 
 /** Input for creating an entry. */
 export interface CreateEntryInput {
@@ -345,10 +346,7 @@ export const entriesService = {
     }
 
     // Validate status filter if provided
-    if (
-      filters.status &&
-      !VALID_STATUSES.includes(filters.status as (typeof VALID_STATUSES)[number])
-    ) {
+    if (filters.status && !isEntryStatus(filters.status)) {
       return {
         success: false,
         error: {
@@ -612,7 +610,7 @@ export const entriesService = {
 
     // Validate status if provided
     const status = input.status ?? 'draft'
-    if (!VALID_STATUSES.includes(status as (typeof VALID_STATUSES)[number])) {
+    if (!isEntryStatus(status)) {
       return {
         success: false,
         error: {
@@ -711,7 +709,7 @@ export const entriesService = {
     }
 
     // Validate status if provided
-    if (input.status && !VALID_STATUSES.includes(input.status as (typeof VALID_STATUSES)[number])) {
+    if (input.status && !isEntryStatus(input.status)) {
       return {
         success: false,
         error: {

@@ -7,6 +7,22 @@ type ExportableCollection = Pick<
 >
 
 type CollectionExportInput = CollectionFormValues | ExportableCollection
+type CollectionExportPayload = {
+  name: string
+  slug: string
+  singleton: boolean
+  defaultLocale?: string
+  supportedLocales?: string[]
+  fields: CollectionExportInput['fields']
+}
+
+type CollectionImportPreview = {
+  collectionSlug: string
+  additions: number
+  changes: number
+  removals: number
+  destructiveApply: false
+}
 
 function normalizeIdentifier(value: string): string {
   const identifier = value
@@ -44,6 +60,14 @@ function stableJson(value: unknown, indent = 2): string {
 
 export function generateCollectionConfigExport(collection: CollectionExportInput): string {
   const exportName = `${normalizeIdentifier(collection.slug || collection.name)}Collection`
+  const withoutUndefined = buildCollectionConfigExportPayload(collection)
+
+  return `export const ${exportName} = ${stableJson(withoutUndefined, 2)} as const\n`
+}
+
+export function buildCollectionConfigExportPayload(
+  collection: CollectionExportInput
+): CollectionExportPayload {
   const payload = {
     name: collection.name,
     slug: collection.slug,
@@ -52,9 +76,39 @@ export function generateCollectionConfigExport(collection: CollectionExportInput
     supportedLocales: 'supportedLocales' in collection ? collection.supportedLocales : undefined,
     fields: collection.fields,
   }
-  const withoutUndefined = Object.fromEntries(
+  return Object.fromEntries(
     Object.entries(payload).filter(([, value]) => value !== undefined)
-  )
+  ) as CollectionExportPayload
+}
 
-  return `export const ${exportName} = ${stableJson(withoutUndefined, 2)} as const\n`
+export function previewCollectionConfigImport(
+  current: CollectionExportInput | null,
+  incoming: CollectionExportInput
+): CollectionImportPreview {
+  const currentFields = new Map((current?.fields ?? []).map((field) => [field.name, stableJson(field, 0)]))
+  const incomingFields = new Map(incoming.fields.map((field) => [field.name, stableJson(field, 0)]))
+
+  let additions = 0
+  let changes = 0
+  let removals = 0
+
+  for (const [name, value] of incomingFields) {
+    if (!currentFields.has(name)) {
+      additions += 1
+      continue
+    }
+    if (currentFields.get(name) !== value) changes += 1
+  }
+
+  for (const name of currentFields.keys()) {
+    if (!incomingFields.has(name)) removals += 1
+  }
+
+  return {
+    collectionSlug: incoming.slug,
+    additions,
+    changes,
+    removals,
+    destructiveApply: false,
+  }
 }

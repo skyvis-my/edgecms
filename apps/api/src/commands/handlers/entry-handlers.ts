@@ -1,9 +1,6 @@
 import { entriesService } from '@/entries/entries.service'
 import type { CommandHandler } from '../engine'
-
-function isPublishLifecycleStatus(status: string | undefined): boolean {
-  return status === 'published' || status === 'scheduled'
-}
+import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
 
 function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
   const command =
@@ -23,7 +20,7 @@ function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
 function isBlockedLifecycleStatusChange(targetStatus: string, beforeStatus: string): boolean {
   return (
     targetStatus !== beforeStatus &&
-    (isPublishLifecycleStatus(targetStatus) || isPublishLifecycleStatus(beforeStatus))
+    (isCommandLifecycleStatus(targetStatus) || isCommandLifecycleStatus(beforeStatus))
   )
 }
 
@@ -41,7 +38,7 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
     data: Record<string, unknown>
   }
 
-  if (status !== undefined && isPublishLifecycleStatus(status)) {
+  if (status !== undefined && isCommandLifecycleStatus(status)) {
     return { success: false, error: lifecycleCommandError(status) }
   }
 

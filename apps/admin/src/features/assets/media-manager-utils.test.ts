@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import type { Asset } from './api'
 import {
+  assetMatchesManagerQuery,
   buildAssetDownloadPath,
   buildAssetVariantPath,
   filterAssetsForManager,
@@ -29,6 +30,14 @@ const fixtureAssets: Asset[] = [
   {
     id: 'a3',
     filename: 'docs/brand-guidelines.pdf',
+    mimeType: 'application/pdf',
+    size: 3200,
+    createdAt: '2026-01-20T10:00:00Z',
+    variants: [],
+  },
+  {
+    id: 'a4',
+    filename: 'docs/guide/notes.pdf',
     mimeType: 'application/pdf',
     size: 3200,
     createdAt: '2026-01-20T10:00:00Z',
@@ -69,7 +78,26 @@ describe('media-manager-utils', () => {
     ])
     expect(
       filterAssetsForManager(fixtureAssets, 'application', 'all').map((asset) => asset.id)
-    ).toEqual(['a3'])
+    ).toEqual(['a3', 'a4'])
+  })
+
+  it('filters by query using case-insensitive matching and folder/mime fields', () => {
+    expect(filterAssetsForManager(fixtureAssets, 'SPRI', 'all').map((asset) => asset.id)).toEqual([
+      'a1',
+    ])
+    expect(
+      filterAssetsForManager(fixtureAssets, 'docs/guide', 'all').map((asset) => asset.id)
+    ).toEqual(['a4'])
+    expect(filterAssetsForManager(fixtureAssets, 'PDF', 'all').map((asset) => asset.id)).toEqual([
+      'a3',
+      'a4',
+    ])
+  })
+
+  it('shares keyword matching across manager and picker workspaces', () => {
+    expect(assetMatchesManagerQuery(fixtureAssets[0], 'spring')).toBeTrue()
+    expect(assetMatchesManagerQuery(fixtureAssets[0], 'docs')).toBeFalse()
+    expect(assetMatchesManagerQuery(fixtureAssets[3], 'docs/guide')).toBeTrue()
   })
 
   it('filters by mime category', () => {
@@ -81,18 +109,32 @@ describe('media-manager-utils', () => {
     ])
   })
 
+  it('ignores unknown mime categories when filtering', () => {
+    expect(filterAssetsForManager(fixtureAssets, '', 'audio').length).toBe(0)
+  })
+
   it('sorts by uploaded date descending and size ascending', () => {
     expect(
       sortAssetsForManager(fixtureAssets, 'uploadedAt', 'desc').map((asset) => asset.id)
-    ).toEqual(['a2', 'a1', 'a3'])
+    ).toEqual(['a2', 'a1', 'a4', 'a3'])
     expect(sortAssetsForManager(fixtureAssets, 'size', 'asc').map((asset) => asset.id)).toEqual([
       'a1',
       'a3',
+      'a4',
+      'a2',
+    ])
+  })
+
+  it('sorts with filename tie-breakers for stable deterministic order', () => {
+    expect(sortAssetsForManager(fixtureAssets, 'mimeType', 'asc').map((asset) => asset.id)).toEqual([
+      'a3',
+      'a4',
+      'a1',
       'a2',
     ])
   })
 
   it('summarizes asset count and bytes', () => {
-    expect(summarizeAssets(fixtureAssets)).toEqual({ count: 3, totalBytes: 9200 })
+    expect(summarizeAssets(fixtureAssets)).toEqual({ count: 4, totalBytes: 12400 })
   })
 })

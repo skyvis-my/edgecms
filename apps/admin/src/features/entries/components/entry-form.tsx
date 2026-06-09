@@ -21,6 +21,7 @@ import { logger } from '@/lib/logger'
 import {
   buildEntryFormSchema,
   buildInitialEntryData,
+  getAutosaveConflictWarning,
   getFieldErrorMessage,
 } from './entry-form-schema'
 import { FieldRenderer } from './field-renderer'
@@ -63,6 +64,13 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     selectedDiffPair?.v1 ?? '',
     selectedDiffPair?.v2 ?? ''
   )
+  const autosaveConflictWarning =
+    mode === 'edit' && entry?.serverDraftVersion
+      ? getAutosaveConflictWarning({
+          localVersion: entry.version,
+          remoteVersion: entry.serverDraftVersion,
+        })
+      : undefined
 
   // Check if collection has any localizable fields
   const hasLocalizableFields = useMemo(
@@ -210,6 +218,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           {isSubmitting ? 'Saving...' : 'Save'}
         </Button>
       </div>
+      {autosaveConflictWarning && (
+        <p className='rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900'>
+          {autosaveConflictWarning}
+        </p>
+      )}
 
       <div className='space-y-4'>
         <Tabs

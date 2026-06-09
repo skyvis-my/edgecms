@@ -60,10 +60,23 @@ describe('seed-smoke-db SQL', () => {
     const options = parseSeedOptions([], {})
     const sql = buildSeedSql(options, 'hash:value', new Date('2026-06-04T00:00:00.000Z'))
 
+    expect(sql.match(/ON CONFLICT/g)).toHaveLength(5)
     expect(sql).toContain('ON CONFLICT("id") DO UPDATE SET')
     expect(sql).toContain('ON CONFLICT("slug") DO UPDATE SET')
     expect(sql).toContain('ON CONFLICT("tenantId", "userId") DO UPDATE SET')
     expect(sql).toContain('ON CONFLICT("tenantId", "slug") DO UPDATE SET')
+    expect(sql).not.toContain('INSERT OR IGNORE')
+  })
+
+  it('uses stable smoke identities across repeated local seed builds', () => {
+    const options = parseSeedOptions([], {})
+    const firstRun = buildSeedSql(options, 'hash:value', new Date('2026-06-04T00:00:00.000Z'))
+    const secondRun = buildSeedSql(options, 'hash:value', new Date('2026-06-04T00:00:00.000Z'))
+
+    expect(secondRun).toBe(firstRun)
+    expect(firstRun).toContain("'smoke-user'")
+    expect(firstRun).toContain("'smoke-tenant'")
+    expect(firstRun).toContain("'smoke-collection-posts'")
   })
 
   it('escapes SQL string values', () => {

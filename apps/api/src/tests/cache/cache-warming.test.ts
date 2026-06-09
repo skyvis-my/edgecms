@@ -23,8 +23,23 @@ describe('warmPublicCache', () => {
 
     expect(mockGetCollections).toHaveBeenCalledTimes(1)
     expect(mockGetCollectionList).toHaveBeenCalledTimes(1)
+    expect(mockGetCollectionList).toHaveBeenCalledWith({
+      db: mockDb,
+      kv: mockKv,
+      collectionSlug: 'articles',
+      locale: 'en',
+      page: 1,
+      perPage: 20,
+    })
     expect(mockGetSingletonEntry).toHaveBeenCalledTimes(1)
+    expect(mockGetSingletonEntry).toHaveBeenCalledWith({
+      db: mockDb,
+      kv: mockKv,
+      collectionSlug: 'settings',
+      locale: 'en',
+    })
     expect(result.warmed).toBe(2)
+    expect(result.failed).toBe(0)
   })
 
   it('continues on individual collection failure', async () => {
@@ -51,6 +66,14 @@ describe('warmPublicCache', () => {
       getSingletonEntry: mockGetSingletonEntry,
     })
 
+    expect(mockGetCollectionList).toHaveBeenCalledWith({
+      db: mockDb,
+      kv: mockKv,
+      collectionSlug: 'pages',
+      locale: 'en',
+      page: 1,
+      perPage: 20,
+    })
     expect(result.warmed).toBe(1)
     expect(result.failed).toBe(1)
   })

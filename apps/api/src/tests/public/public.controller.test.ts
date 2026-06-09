@@ -193,7 +193,8 @@ describe('publicController', () => {
       {
         populate: ['author'],
         depth: 3,
-      }
+      },
+      expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
     expect(kvService.putSnapshot).toHaveBeenCalled()
     expect(snapshotService.storeCacheTags).toHaveBeenCalled()
@@ -238,7 +239,8 @@ describe('publicController', () => {
       {
         populate: [],
         depth: 1,
-      }
+      },
+      expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
     expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:fr,entry:entry-1')
   })
@@ -286,7 +288,8 @@ describe('publicController', () => {
       'en',
       undefined,
       { page: 2, perPage: 1 },
-      { extraConditions: [], orderByClause: undefined }
+      { extraConditions: [], orderByClause: undefined },
+      expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
     expect(body.entries).toEqual([{ id: 'e3' }])
   })
@@ -317,7 +320,8 @@ describe('publicController', () => {
       {
         extraConditions: expect.arrayContaining([expect.any(Object)]),
         orderByClause: expect.any(Object),
-      }
+      },
+      expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
   })
 

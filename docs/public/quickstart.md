@@ -2,6 +2,18 @@
 
 This guide takes a new developer from checkout to first published content read through the public API.
 
+## Admin First-Run Checklist
+
+Use this local checklist before claiming a working editorial path:
+
+1. Confirm active tenant and local D1 bindings.
+2. Create first collection or singleton model.
+3. Create entry content for that model.
+4. Publish entry content after checking SEO, locale, media, and schedule readiness.
+5. Read published content through the tenant public route.
+
+This checklist is local onboarding proof. It is not deployed smoke proof unless an operator records the deployed URL, tenant, command, date, and result.
+
 ## Prerequisites
 
 - Bun `1.3.x`
@@ -102,6 +114,17 @@ Migration status proof is local unless the operator receipt includes:
 
 This docs path does not run production migrations or prove rollback health.
 
+Worker migration bundling proof is also local. The Worker should serve requests from deployed code and bindings, not discover migration files from the runtime filesystem. Treat generated Drizzle files as release inputs reviewed before deployment, then record migration status in the release receipt after the operator runs the local or remote command.
+
+T014 local proof commands for this boundary:
+
+```bash
+bun run --filter edgecms-api db:migrate:local
+bun run check:docs
+```
+
+Those commands do not prove production migration completion.
+
 ## Run Smoke Checks
 
 Mocked admin smoke:
@@ -123,6 +146,18 @@ bun run smoke:e2e:local-live -- --live-persisted
 ```
 
 Expected: smoke publishes first content, reads it through the public API, and verifies media upload.
+
+## Release Proof Boundaries
+
+Local release proof for public docs is:
+
+```bash
+bun run check:docs
+bun test scripts/docs-quality.test.ts scripts/seed-smoke-db.test.ts scripts/goalbuddy-candidate-check.test.ts
+bun docs/goals/sonicjs-strapi-next-500-loop/check-significant-improvements.ts
+```
+
+External proof still needs operator receipts for deployed URL, remote migration status, remote backup/export, and production smoke results.
 
 Acceptance checklist for local proof:
 

@@ -17,11 +17,17 @@ import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
 import { logger } from '@/lib/logger'
 import {
   type CollectionDefinition,
+  FIELD_TYPES,
   useCreateCollection,
   useUpdateCollection,
 } from '../api/collections-api'
 import { generateCollectionConfigExport } from './collection-config-export'
 import { FieldEditor } from './field-editor'
+
+const collectionFieldTypes = [...FIELD_TYPES] as [
+  (typeof FIELD_TYPES)[number],
+  ...(typeof FIELD_TYPES)[number][],
+]
 
 const collectionFormSchema = z.object({
   name: z.string().min(1, 'Collection name is required'),
@@ -30,17 +36,7 @@ const collectionFormSchema = z.object({
   fields: z.array(
     z.object({
       name: z.string().min(1, 'Field name is required'),
-      type: z.enum([
-        'text',
-        'richtext',
-        'number',
-        'boolean',
-        'date',
-        'media',
-        'relation',
-        'json',
-        'array',
-      ]),
+      type: z.enum(collectionFieldTypes),
       required: z.boolean(),
       localizable: z.boolean(),
       options: z.record(z.string(), z.unknown()).optional(),

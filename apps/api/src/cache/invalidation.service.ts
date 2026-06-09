@@ -180,7 +180,7 @@ export async function invalidateByTags(
  *
  * Tag generation rules:
  * - `createEntry` / `updateEntry` / `deleteEntry` → `collection:{collectionId}`, `entry:{entryId}`
- * - `publishNow` / `unpublishNow` → `entry:{entryId}`, `collection:{collectionId}`
+ * - `publishNow` / `unpublishNow` / scheduled lifecycle commands → `entry:{entryId}`, `collection:{collectionId}`
  * - `linkRelation` / `unlinkRelation` → `entry:{sourceEntryId}`, `entry:{targetEntryId}`
  * - `bulkUpdate` → Tags for each affected entry
  * - `updateSingleton` → `collection:{collectionId}`
@@ -188,12 +188,14 @@ export async function invalidateByTags(
  *
  * @param commandType - Command type discriminant
  * @param payload - Command-specific payload
+ * @param tenantId - Optional tenant scope for entry lookups
  * @returns Array of cache tag strings
  */
 export async function extractCacheTagsFromCommand(
   db: Database,
   commandType: string,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  tenantId?: string
 ): Promise<string[]> {
   const tags = new Set<string>()
 
@@ -202,13 +204,13 @@ export async function extractCacheTagsFromCommand(
       return payload.collectionId
     }
     if (payload.entryId && typeof payload.entryId === 'string') {
-      const entry = await entriesRepository.findById(db, payload.entryId)
+      const entry = await entriesRepository.findById(db, payload.entryId, tenantId)
       return entry?.collectionId
     }
     if (Array.isArray(payload.entryIds) && payload.entryIds.length > 0) {
       const firstEntryId = payload.entryIds[0]
       if (typeof firstEntryId === 'string') {
-        const entry = await entriesRepository.findById(db, firstEntryId)
+        const entry = await entriesRepository.findById(db, firstEntryId, tenantId)
         return entry?.collectionId
       }
     }
@@ -230,7 +232,10 @@ export async function extractCacheTagsFromCommand(
     }
 
     case 'publishNow':
-    case 'unpublishNow': {
+    case 'unpublishNow':
+    case 'schedulePublish':
+    case 'scheduleUnpublish':
+    case 'cancelSchedule': {
       const collectionId = await resolveCollectionId()
       if (collectionId) {
         tags.add(`collection:${collectionId}`)

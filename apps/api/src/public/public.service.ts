@@ -157,6 +157,10 @@ export const publicService = {
     }
 
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+    if (!collection) {
+      return { success: false, error: { status: 404, message: 'Collection not found' } }
+    }
+
     if (!snapshot) {
       const extraConditions = buildDrizzleConditions(filters)
       const orderByClause = buildSortClause(sort ?? [])
@@ -167,14 +171,11 @@ export const publicService = {
         locale,
         tenantId,
         { page, perPage },
-        { extraConditions, orderByClause }
+        { extraConditions, orderByClause },
+        collection
       )
 
       if (!generatedSnapshot) {
-        return { success: false, error: { status: 404, message: 'Collection not found' } }
-      }
-
-      if (!collection) {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
 
@@ -187,7 +188,7 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)
 
     return {
       success: true,
@@ -228,6 +229,10 @@ export const publicService = {
     }
 
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+    if (!collection) {
+      return { success: false, error: { status: 404, message: 'Collection not found' } }
+    }
+
     if (!snapshot) {
       const generatedSnapshot = await snapshotService.generateEntrySnapshot(
         db,
@@ -238,7 +243,8 @@ export const publicService = {
         {
           populate: fieldNames,
           depth: normalizedDepth,
-        }
+        },
+        collection
       )
 
       if (!generatedSnapshot) {
@@ -246,10 +252,6 @@ export const publicService = {
           success: false,
           error: { status: 404, message: 'Entry not found or not published' },
         }
-      }
-
-      if (!collection) {
-        return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
 
       const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
@@ -265,7 +267,7 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)
 
     return {
       success: true,
@@ -301,11 +303,11 @@ export const publicService = {
     }
 
     const collection = await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
-    if (!snapshot) {
-      if (!collection) {
-        return { success: false, error: { status: 404, message: 'Collection not found' } }
-      }
+    if (!collection) {
+      return { success: false, error: { status: 404, message: 'Collection not found' } }
+    }
 
+    if (!snapshot) {
       if (!collection.singleton) {
         return { success: false, error: { status: 400, message: 'Collection is not a singleton' } }
       }
@@ -323,7 +325,9 @@ export const publicService = {
         collectionSlug,
         entry.id,
         locale,
-        tenantId
+        tenantId,
+        undefined,
+        collection
       )
       if (!generatedSnapshot) {
         return { success: false, error: { status: 404, message: 'Failed to generate snapshot' } }
@@ -338,7 +342,7 @@ export const publicService = {
       snapshot = generatedSnapshot
     }
 
-    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection?.id)
+    const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)
 
     return {
       success: true,

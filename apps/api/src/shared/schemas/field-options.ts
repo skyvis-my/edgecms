@@ -47,7 +47,32 @@ export const selectFieldOptions = type({
 
 export const referenceFieldOptions = type({
   '...': baseFieldOptions,
+  'relationType?': "'one-to-one' | 'one-to-many' | 'many-to-many'",
+  'targetCollectionId?': 'string',
+  'targetCollectionSlug?': 'string',
   'referencedCollections?': 'string[]',
+})
+
+export const markdownFieldOptions = type({
+  '...': baseFieldOptions,
+})
+
+export const emailFieldOptions = type({
+  '...': baseFieldOptions,
+})
+
+export const urlFieldOptions = type({
+  '...': baseFieldOptions,
+})
+
+export const slugFieldOptions = type({
+  '...': baseFieldOptions,
+  'generateFrom?': 'string',
+})
+
+export const colorFieldOptions = type({
+  '...': baseFieldOptions,
+  'format?': "'hex' | 'rgb' | 'rgba' | 'hsl'",
 })
 
 export const mediaFieldOptions = type({
@@ -56,8 +81,18 @@ export const mediaFieldOptions = type({
   'maxSizeBytes?': 'number.integer >= 1',
 })
 
+const allowedArrayItemTypesExpression =
+  "'text' | 'richtext' | 'markdown' | 'number' | 'boolean' | 'date' | 'media' | 'json' | 'select' | 'email' | 'url' | 'slug' | 'color'"
+
+const arrayItemFieldSchema = type({
+  name: 'string',
+  type: allowedArrayItemTypesExpression,
+  'required?': 'boolean',
+})
+
 export const arrayFieldOptions = type({
   '...': baseFieldOptions,
+  'itemFields?': arrayItemFieldSchema.array(),
   'minItems?': 'number.integer >= 0',
   'maxItems?': 'number.integer >= 1',
 })
@@ -65,6 +100,11 @@ export const arrayFieldOptions = type({
 export type TextFieldOptions = typeof textFieldOptions.infer
 export type NumberFieldOptions = typeof numberFieldOptions.infer
 export type SelectFieldOptions = typeof selectFieldOptions.infer
+export type MarkdownFieldOptions = typeof markdownFieldOptions.infer
+export type EmailFieldOptions = typeof emailFieldOptions.infer
+export type UrlFieldOptions = typeof urlFieldOptions.infer
+export type SlugFieldOptions = typeof slugFieldOptions.infer
+export type ColorFieldOptions = typeof colorFieldOptions.infer
 export type ReferenceFieldOptions = typeof referenceFieldOptions.infer
 export type MediaFieldOptions = typeof mediaFieldOptions.infer
 export type ArrayFieldOptions = typeof arrayFieldOptions.infer

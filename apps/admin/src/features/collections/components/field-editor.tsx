@@ -1,4 +1,5 @@
 import { ArrowDown, ArrowUp, Eye, Plus, Trash } from 'lucide-react'
+import { useEffect, useMemo } from 'react'
 import {
   type Control,
   Controller,
@@ -17,6 +18,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  FIELD_TYPES as COLLECTION_FIELD_TYPES,
+  type FieldType,
+} from '../api/collections-api'
 import type { CollectionFormValues } from './collection-form'
 
 type FieldEditorProps = {
@@ -24,29 +29,41 @@ type FieldEditorProps = {
   setValue: UseFormSetValue<CollectionFormValues>
 }
 
-const FIELD_TYPES = [
-  { value: 'text', label: 'Text' },
-  { value: 'richtext', label: 'Rich Text' },
-  { value: 'markdown', label: 'Markdown' },
-  { value: 'number', label: 'Number' },
-  { value: 'boolean', label: 'Boolean' },
-  { value: 'date', label: 'Date' },
-  { value: 'media', label: 'Media' },
-  { value: 'relation', label: 'Relation' },
-  { value: 'json', label: 'JSON' },
-  { value: 'array', label: 'Array' },
-  { value: 'select', label: 'Select' },
-  { value: 'email', label: 'Email' },
-  { value: 'url', label: 'URL' },
-  { value: 'slug', label: 'Slug' },
-  { value: 'color', label: 'Color' },
-]
+const FIELD_TYPE_LABELS = {
+  text: 'Text',
+  richtext: 'Rich Text',
+  markdown: 'Markdown',
+  number: 'Number',
+  boolean: 'Boolean',
+  date: 'Date',
+  media: 'Media',
+  relation: 'Relation',
+  json: 'JSON',
+  array: 'Array',
+  select: 'Select',
+  email: 'Email',
+  url: 'URL',
+  slug: 'Slug',
+  color: 'Color',
+} satisfies Record<FieldType, string>
+
+const FIELD_TYPE_OPTIONS = COLLECTION_FIELD_TYPES.map((value) => ({
+  value,
+  label: FIELD_TYPE_LABELS[value],
+}))
+
+const ARRAY_ITEM_FIELD_TYPES = FIELD_TYPE_OPTIONS.filter(
+  (item) => item.value !== 'relation' && item.value !== 'array'
+)
+
+const CONDITIONAL_ALWAYS_VALUE = '__always__'
 
 export function FieldEditor({ control, setValue }: FieldEditorProps) {
   const { fields, append, remove, move } = useFieldArray({
     control,
     name: 'fields',
   })
+  const watchedFields = useWatch({ control, name: 'fields' }) ?? []
 
   const handleAddField = () => {
     append({
@@ -93,7 +110,11 @@ export function FieldEditor({ control, setValue }: FieldEditorProps) {
             index={index}
             control={control}
             total={fields.length}
-            allFields={fields}
+            allFields={watchedFields.map((field, fieldIndex) => ({
+              id: fields[fieldIndex]?.id ?? `field-${fieldIndex}`,
+              name: field?.name,
+              type: field?.type,
+            }))}
             onMoveUp={handleMoveUp}
             onMoveDown={handleMoveDown}
             onRemove={remove}
@@ -158,6 +179,27 @@ function FieldEditorRow({
       control,
       name: `fields.${index}.options.itemFields`,
     }) as Array<{ name?: string; type?: string; required?: boolean }> | undefined) ?? []
+  const conditionalFieldOptions = useMemo(
+    () =>
+      allFields
+        .filter((_, i) => i !== index)
+        .filter((f) => f.name?.trim())
+        .map((field) => ({
+          id: field.id,
+          name: field.name as string,
+        })),
+    [allFields, index]
+  )
+
+  useEffect(() => {
+    if (
+      dependsOnValue &&
+      !conditionalFieldOptions.some((field) => field.name === dependsOnValue)
+    ) {
+      setValue(`fields.${index}.options.dependsOn`, undefined, { shouldDirty: true })
+      setValue(`fields.${index}.options.showWhen`, undefined, { shouldDirty: true })
+    }
+  }, [conditionalFieldOptions, dependsOnValue, index, setValue])
 
   const updateArrayItemField = (
     itemIndex: number,
@@ -284,14 +326,18 @@ function FieldEditorRow({
                         )
                         return
                       }
-                      setValue(`fields.${index}.options`, undefined, { shouldDirty: true })
+                      setValue(
+                        `fields.${index}.options`,
+                        nextType === 'media' ? {} : undefined,
+                        { shouldDirty: true }
+                      )
                     }}
                   >
                     <SelectTrigger id={`fields.${index}.type`}>
                       <SelectValue placeholder='Select type' />
                     </SelectTrigger>
                     <SelectContent>
-                      {FIELD_TYPES.map((type) => (
+                      {FIELD_TYPE_OPTIONS.map((type) => (
                         <SelectItem key={type.value} value={type.value}>
                           {type.label}
                         </SelectItem>
@@ -372,6 +418,55 @@ function FieldEditorRow({
             </div>
           )}
 
+          {selectedType === 'media' && (
+            <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
+              <div className='space-y-2'>
+                <Label htmlFor={`fields.${index}.options.accept`}>Accepted MIME Types</Label>
+                <Controller
+                  control={control}
+                  name={`fields.${index}.options.accept`}
+                  render={({ field }) => (
+                    <Input
+                      id={`fields.${index}.options.accept`}
+                      value={Array.isArray(field.value) ? field.value.join(', ') : ''}
+                      onChange={(event) => {
+                        const accept = event.target.value
+                          .split(',')
+                          .map((item) => item.trim())
+                          .filter(Boolean)
+                        field.onChange(accept.length > 0 ? accept : undefined)
+                      }}
+                      placeholder='image/*, application/pdf'
+                    />
+                  )}
+                />
+              </div>
+
+              <div className='space-y-2'>
+                <Label htmlFor={`fields.${index}.options.maxSizeBytes`}>
+                  Max Size (bytes)
+                </Label>
+                <Controller
+                  control={control}
+                  name={`fields.${index}.options.maxSizeBytes`}
+                  render={({ field }) => (
+                    <Input
+                      id={`fields.${index}.options.maxSizeBytes`}
+                      type='number'
+                      min={1}
+                      value={typeof field.value === 'number' ? field.value : ''}
+                      onChange={(event) => {
+                        const rawValue = event.target.value
+                        field.onChange(rawValue ? Number(rawValue) : undefined)
+                      }}
+                      placeholder='5242880'
+                    />
+                  )}
+                />
+              </div>
+            </div>
+          )}
+
           {selectedType === 'array' && (
             <div className='space-y-3 rounded-md border p-3'>
               <div>
@@ -412,9 +507,7 @@ function FieldEditorRow({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {FIELD_TYPES.filter(
-                          (item) => item.value !== 'relation' && item.value !== 'array'
-                        ).map((item) => (
+                        {ARRAY_ITEM_FIELD_TYPES.map((item) => (
                           <SelectItem key={`array-subfield-type-${item.value}`} value={item.value}>
                             {item.label}
                           </SelectItem>
@@ -549,25 +642,24 @@ function FieldEditorRow({
                 name={`fields.${index}.options.dependsOn`}
                 render={({ field }) => (
                   <Select
-                    value={(field.value as string | undefined) ?? ''}
+                    value={(field.value as string | undefined) ?? CONDITIONAL_ALWAYS_VALUE}
                     onValueChange={(value) => {
-                      field.onChange(value || undefined)
-                      if (!value) {
-                        // Clear showWhen when dependsOn is cleared
+                      if (value === CONDITIONAL_ALWAYS_VALUE) {
+                        field.onChange(undefined)
                         setValue(`fields.${index}.options.showWhen`, undefined, { shouldDirty: true })
+                        return
                       }
+                      field.onChange(value)
                     }}
                   >
                     <SelectTrigger id={`fields.${index}.options.dependsOn`}>
                       <SelectValue placeholder='Select field...' />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value=''>Always show</SelectItem>
-                      {allFields
-                        .filter((_, i) => i !== index) // Exclude current field
-                        .filter((f) => f.name?.trim()) // Only fields with names
+                      <SelectItem value={CONDITIONAL_ALWAYS_VALUE}>Always show</SelectItem>
+                      {conditionalFieldOptions
                         .map((f) => (
-                          <SelectItem key={f.id} value={f.name as string}>
+                          <SelectItem key={f.id} value={f.name}>
                             {f.name}
                           </SelectItem>
                         ))}

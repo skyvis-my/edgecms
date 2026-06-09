@@ -45,6 +45,29 @@ describe('@edgecms/schemas media access', () => {
     expect(result).toMatchObject({ role: 'editor', surface: 'admin:entries' })
   })
 
+  it('documents admin permission surfaces for content, media, plugins, and settings', () => {
+    const surfaces = [
+      'admin:collections',
+      'admin:entries',
+      'admin:assets',
+      'admin:plugins',
+      'admin:settings',
+    ] as const
+
+    const rows = surfaces.map((surface) =>
+      roleCapabilityMatrix({
+        role: surface === 'admin:settings' ? 'owner' : 'admin',
+        surface,
+        canRead: true,
+        canMutate: surface !== 'admin:settings',
+        canManage: surface === 'admin:plugins' || surface === 'admin:settings',
+      })
+    )
+
+    expect(rows.map((row) => row.surface)).toEqual(surfaces)
+    expect(rows.every((row) => canMutateSurface(row, 'acme') === row.canMutate)).toBe(true)
+  })
+
   it('requires tenant context before mutating admin surfaces', () => {
     const capability = roleCapabilityMatrix({
       role: 'editor',

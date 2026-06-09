@@ -23,7 +23,12 @@ import { ApiClientError } from '@/lib/api-error'
 import { toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { ActivityLogPanel } from './activity-log-panel'
-import { buildAssetAcceptValue, isFileAllowedForUpload, resolveFileMimeType } from './file-policy'
+import {
+  buildAssetAcceptValue,
+  isFileAllowedForUpload,
+  normalizeAllowedAssetMimeTypes,
+  resolveFileMimeType,
+} from './file-policy'
 import { HoverPreview } from './hover-preview'
 import { MediaContextMenu } from './media-context-menu'
 import { MediaPreviewModal } from './media-preview-modal'
@@ -268,7 +273,9 @@ export function MediaManager({
   const maxUploadBytes = uploadConfigQuery.data?.maxUploadBytes ?? DEFAULT_UPLOAD_MAX_BYTES
   const maxUploadDimension =
     uploadConfigQuery.data?.maxUploadDimension ?? DEFAULT_UPLOAD_MAX_DIMENSION
-  const allowedMimeTypes = uploadConfigQuery.data?.allowedMimeTypes ?? []
+  const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
+    uploadConfigQuery.data?.allowedMimeTypes ?? []
+  )
   const uploadAccept = buildAssetAcceptValue(allowedMimeTypes)
   const mimeCategoryOptions = useMemo(() => getMimeCategoryOptions(assets), [assets])
   const filteredAssets = useMemo(
@@ -1304,6 +1311,7 @@ export function MediaManager({
               onQualityChange={setQuality}
               maxUploadBytes={maxUploadBytes}
               maxUploadDimension={maxUploadDimension}
+              allowedMimeTypes={allowedMimeTypes}
             />
             <input
               ref={filesUploadInputRef}

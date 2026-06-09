@@ -146,6 +146,38 @@ describe('invalidation.service', () => {
       expect(tags).toContain('collection:c1')
     })
 
+    it.each(['schedulePublish', 'scheduleUnpublish', 'cancelSchedule'])(
+      'extracts tags for %s including collection tag via entry lookup',
+      async (commandType) => {
+        mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+        const tags = await extractCacheTagsFromCommand(db, commandType, { entryId: 'e1' })
+        expect(tags).toContain('entry:e1')
+        expect(tags).toContain('collection:c1')
+      }
+    )
+
+    it('uses tenant scope when resolving entry-only lifecycle tags', async () => {
+      mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+      const tags = await extractCacheTagsFromCommand(db, 'publishNow', { entryId: 'e1' }, 'tenant-1')
+      expect(mockEntriesRepository.findById).toHaveBeenCalledWith(db, 'e1', 'tenant-1')
+      expect(tags).toContain('entry:e1')
+      expect(tags).toContain('collection:c1')
+    })
+
+    it('uses tenant scope when resolving bulk update collection tags', async () => {
+      mockEntriesRepository.findById.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
+      const tags = await extractCacheTagsFromCommand(
+        db,
+        'bulkUpdate',
+        { entryIds: ['e1', 'e2'], updates: { status: 'published' } },
+        'tenant-1'
+      )
+      expect(mockEntriesRepository.findById).toHaveBeenCalledWith(db, 'e1', 'tenant-1')
+      expect(tags).toContain('entry:e1')
+      expect(tags).toContain('entry:e2')
+      expect(tags).toContain('collection:c1')
+    })
+
     it('extracts tags for linkRelation', async () => {
       const tags = await extractCacheTagsFromCommand(db, 'linkRelation', {
         sourceEntryId: 'e1',

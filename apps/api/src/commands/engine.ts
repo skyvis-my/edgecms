@@ -347,7 +347,8 @@ async function executeSingleCommand(
           const cacheTags = await extractCacheTagsFromCommand(
             ctx.db,
             envelope.type,
-            envelope.payload
+            envelope.payload,
+            tenantScope ?? undefined
           )
           if (cacheTags.length > 0) {
             const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)

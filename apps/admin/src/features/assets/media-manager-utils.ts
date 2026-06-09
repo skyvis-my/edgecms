@@ -38,12 +38,21 @@ export function getMimeCategoryOptions(assets: Asset[]): string[] {
   )
 }
 
+export function assetMatchesManagerQuery(asset: Asset, query: string): boolean {
+  const normalizedQuery = query.trim().toLowerCase()
+  if (!normalizedQuery) return true
+
+  const { folder, basename } = splitAssetFilename(asset.filename)
+  return [asset.filename, basename, folder, asset.mimeType]
+    .filter(Boolean)
+    .some((value) => value.toLowerCase().includes(normalizedQuery))
+}
+
 export function filterAssetsForManager(
   assets: Asset[],
   query: string,
   mimeCategoryFilter: string
 ): Asset[] {
-  const normalizedQuery = query.trim().toLowerCase()
   const normalizedMimeFilter = mimeCategoryFilter.trim().toLowerCase()
 
   return assets.filter((asset) => {
@@ -54,11 +63,7 @@ export function filterAssetsForManager(
       return false
     }
 
-    if (!normalizedQuery) return true
-    const { folder, basename } = splitAssetFilename(asset.filename)
-    return [asset.filename, basename, folder, asset.mimeType]
-      .filter(Boolean)
-      .some((value) => value.toLowerCase().includes(normalizedQuery))
+    return assetMatchesManagerQuery(asset, query)
   })
 }
 

@@ -18,7 +18,34 @@ import { id, slug, timestamp } from './common'
  * - published: live and publicly accessible via the delivery API
  * - archived:  removed from public view but retained for history
  */
+export const entryStatuses = ['draft', 'scheduled', 'published', 'archived'] as const
+
+/**
+ * Statuses that are considered public lifecycle states.
+ */
+export const publicEntryStatuses = ['published', 'scheduled'] as const
+
+/**
+ * Command-only lifecycle states: updates should go through publish/schedule commands.
+ */
+export const commandLifecycleEntryStatuses = ['scheduled', 'published'] as const
+
 export const entryStatus = type("'draft' | 'scheduled' | 'published' | 'archived'")
+
+/**
+ * Runtime type guard for entry status values.
+ */
+export function isEntryStatus(status: string): status is EntryStatus {
+  return (entryStatuses as readonly string[]).includes(status)
+}
+
+/**
+ * Runtime type guard for statuses that should not be set directly on entry update/create.
+ */
+export function isCommandLifecycleStatus(status: string): status is
+  (typeof commandLifecycleEntryStatuses)[number] {
+  return (commandLifecycleEntryStatuses as readonly string[]).includes(status)
+}
 
 export type EntryStatus = typeof entryStatus.infer
 

@@ -186,6 +186,37 @@ describe('EntryForm layout', () => {
     expect(view.getByTestId('entry-status-select-root').getAttribute('data-disabled')).toBe('true')
   })
 
+  it('shows an autosave conflict warning before saving over a newer draft', () => {
+    const view = render(
+      <EntryForm
+        mode='edit'
+        entry={{
+          id: 'entry-1',
+          collectionId: 'collection-1',
+          slug: 'entry-1',
+          status: 'draft',
+          version: 2,
+          serverDraftVersion: 3,
+          data: { title: 'Sample title' },
+          createdAt: '2026-01-10T00:00:00.000Z',
+          updatedAt: '2026-01-11T00:00:00.000Z',
+        }}
+        collection={{
+          id: 'collection-1',
+          name: 'Articles',
+          slug: 'articles',
+          singleton: false,
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        }}
+      />,
+      { wrapper: createWrapper() }
+    )
+
+    expect(view.getByText(/Review the latest version before saving/)).toBeTruthy()
+  })
+
   it('saves content with optimistic version and no lifecycle status', async () => {
     const view = render(
       <EntryForm

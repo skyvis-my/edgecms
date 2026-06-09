@@ -53,6 +53,14 @@ export interface EntrySnapshot {
   tenantId?: string
 }
 
+type CollectionSnapshotSeed = {
+  id: string
+  slug: string
+  name: string
+  fields: Array<{ name: string; localizable: boolean }>
+  defaultLocale: string
+}
+
 
 function isEntryVisibleAtRequestTime(
   entry: {
@@ -85,6 +93,20 @@ function isEntryVisibleAtRequestTime(
  * These snapshots are designed to be stored in KV for fast public API access.
  */
 export const snapshotService = {
+  async getCollectionContext(
+    db: Database,
+    collectionSlug: string,
+    tenantId: string | undefined,
+    preloadedCollection?: CollectionSnapshotSeed
+  ): Promise<CollectionSnapshotSeed | null> {
+    if (preloadedCollection) {
+      return preloadedCollection
+    }
+
+    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
+    return collection ?? null
+  },
+
   /**
    * Generate a list snapshot of all published entries in a collection.
    *
@@ -109,16 +131,23 @@ export const snapshotService = {
     queryOptions?: {
       extraConditions?: SQL[]
       orderByClause?: SQL
-    }
+    },
+    collection?: CollectionSnapshotSeed
   ): Promise<ListSnapshot | null> {
-    // Fetch the collection definition by slug
-    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
-    if (!collection) {
+    const collectionContext = await snapshotService.getCollectionContext(
+      db,
+      collectionSlug,
+      tenantId,
+      collection
+    )
+
+    const collectionData = collectionContext
+    if (!collectionData) {
       return null
     }
 
     const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
-      collectionId: collection.id,
+      collectionId: collectionData.id,
       page: Math.max(1, pagination?.page ?? 1),
       perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
       ...queryOptions,
@@ -133,9 +162,9 @@ export const snapshotService = {
         // Flatten localized fields to the target locale
         const flattenedData = flattenLocaleFields(
           populated.data,
-          collection.fields,
+          collectionData.fields,
           locale,
-          collection.defaultLocale
+          collectionData.defaultLocale
         )
 
         return {
@@ -151,9 +180,9 @@ export const snapshotService = {
 
     return {
       collection: {
-        id: collection.id,
-        name: collection.name,
-        slug: collection.slug,
+        id: collectionData.id,
+        name: collectionData.name,
+        slug: collectionData.slug,
       },
       locale,
       entries: processedEntries,
@@ -188,20 +217,25 @@ export const snapshotService = {
     queryPattern?: {
       populate?: string[]
       depth?: number
-    }
+    },
+    collection?: CollectionSnapshotSeed
   ): Promise<EntrySnapshot | null> {
-    // Fetch the collection by slug
-    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
-    if (!collection) {
+    const collectionData = await snapshotService.getCollectionContext(
+      db,
+      collectionSlug,
+      tenantId,
+      collection
+    )
+    if (!collectionData) {
       return null
     }
 
     // Try to find entry by ID first, then by slug
     let entry = await entriesRepository.findById(db, entryIdOrSlug, tenantId)
-    if (!entry || entry.collectionId !== collection.id) {
+    if (!entry || entry.collectionId !== collectionData.id) {
       entry = await entriesRepository.findByCollectionAndSlug(
         db,
-        collection.id,
+        collectionData.id,
         entryIdOrSlug,
         tenantId
       )
@@ -234,16 +268,16 @@ export const snapshotService = {
     // Flatten localized fields to the target locale
     const flattenedData = flattenLocaleFields(
       populated.data,
-      collection.fields,
+      collectionData.fields,
       locale,
-      collection.defaultLocale
+      collectionData.defaultLocale
     )
 
     return {
       collection: {
-        id: collection.id,
-        name: collection.name,
-        slug: collection.slug,
+        id: collectionData.id,
+        name: collectionData.name,
+        slug: collectionData.slug,
       },
       locale,
       entry: {

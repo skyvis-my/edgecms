@@ -377,7 +377,8 @@ describe('executeCommand', () => {
       expect(mockExtractTags).toHaveBeenCalledWith(
         ctx.db,
         'updateEntry',
-        expect.objectContaining({ entryId: 'e1' })
+        expect.objectContaining({ entryId: 'e1' }),
+        undefined
       )
       expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, [
         'collection:c1',
@@ -406,8 +407,40 @@ describe('executeCommand', () => {
       expect(mockExtractTags).toHaveBeenCalledWith(
         ctx.db,
         'bulkUpdate',
-        expect.objectContaining({ entryIds: ['e1', 'e2'] })
+        expect.objectContaining({ entryIds: ['e1', 'e2'] }),
+        undefined
       )
+    })
+
+    it('passes tenant sync channel to async tag extractor', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+      ctx.syncChannel = 'tenant-1'
+
+      mockUpdateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['collection:c1', 'entry:e1'])
+
+      await executeCommand(ctx, {
+        type: 'updateEntry',
+        payload: { entryId: 'e1', data: { title: 'Updated' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(mockExtractTags).toHaveBeenCalledWith(
+        ctx.db,
+        'updateEntry',
+        expect.objectContaining({ entryId: 'e1' }),
+        'tenant-1'
+      )
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, [
+        'collection:c1',
+        'entry:e1',
+      ])
     })
   })
 

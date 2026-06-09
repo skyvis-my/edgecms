@@ -56,6 +56,28 @@ describe('create-edgecms-app', () => {
     )
   })
 
+  it('keeps generated starter preflight and validation commands copy-paste safe', () => {
+    const cwd = makeTempDir()
+
+    runCreateApp(['demo'], cwd)
+
+    const targetDir = join(cwd, 'demo')
+    const envExample = readFileSync(join(targetDir, '.env.example'), 'utf8')
+    const packageJson = JSON.parse(readFileSync(join(targetDir, 'package.json'), 'utf8')) as {
+      scripts: Record<string, string>
+    }
+
+    expect(envExample).toContain('EDGE_CMS_URL=http://localhost:8787')
+    expect(envExample).toContain('EDGE_CMS_ADMIN_URL=http://localhost:5173')
+    expect(envExample).toContain('EDGE_CMS_TENANT=smoke')
+    expect(envExample).toContain('EDGE_CMS_COLLECTION=smoke-posts')
+    expect(packageJson.scripts.validate).toBe('bun run typecheck && bun run smoke')
+    expect(packageJson.scripts.typecheck).toContain('typecheck')
+    expect(readFileSync(join(targetDir, 'scripts', 'smoke.ts'), 'utf8')).toContain(
+      'Starter smoke passed.'
+    )
+  })
+
   it('resolves the source starter template before package bundling', () => {
     expect(readFileSync(join(getTemplateDir('starter'), 'package.json'), 'utf8')).toContain(
       '"name": "edgecms-starter"',

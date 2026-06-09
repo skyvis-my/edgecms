@@ -1,8 +1,13 @@
 import { z } from 'zod'
+import { FIELD_TYPES } from '@/features/collections/api/collections-api'
 import type {
   CollectionDefinition,
   FieldDefinition,
 } from '@/features/collections/api/collections-api'
+
+const ALLOWED_ARRAY_ITEM_TYPES = FIELD_TYPES.filter(
+  (type) => type !== 'relation' && type !== 'array'
+)
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
@@ -20,6 +25,17 @@ function isArrayField(field: FieldDefinition): boolean {
   return field.type === 'array'
 }
 
+function isSelectMultiple(field: FieldDefinition): boolean {
+  return field.options?.multiple === true
+}
+
+function isAllowedArrayItemType(value: unknown): value is FieldDefinition['type'] {
+  return (
+    typeof value === 'string' &&
+    (ALLOWED_ARRAY_ITEM_TYPES as readonly string[]).includes(value)
+  )
+}
+
 type ArrayItemField = {
   name: string
   type: FieldDefinition['type']
@@ -30,16 +46,6 @@ function getArrayItemFields(field: FieldDefinition): ArrayItemField[] {
   const raw = field.options?.itemFields
   if (!Array.isArray(raw)) return []
 
-  const allowedTypes: FieldDefinition['type'][] = [
-    'text',
-    'richtext',
-    'number',
-    'boolean',
-    'date',
-    'media',
-    'json',
-  ]
-
   return raw
     .map((item) => {
       if (!item || typeof item !== 'object') return null
@@ -47,7 +53,7 @@ function getArrayItemFields(field: FieldDefinition): ArrayItemField[] {
       const name = typeof candidate.name === 'string' ? candidate.name.trim() : ''
       const type = typeof candidate.type === 'string' ? candidate.type : 'text'
       const required = candidate.required === true
-      if (!name || !allowedTypes.includes(type as FieldDefinition['type'])) return null
+      if (!name || !isAllowedArrayItemType(type)) return null
       return { name, type: type as FieldDefinition['type'], required }
     })
     .filter((item): item is ArrayItemField => Boolean(item))
@@ -88,6 +94,18 @@ function isMeaningfulScalarValue(field: FieldDefinition, value: unknown): boolea
     return typeof assetId === 'string' && assetId.trim().length > 0
   }
 
+  if (field.type === 'select') {
+    const values = isSelectMultiple(field)
+      ? Array.isArray(value)
+        ? value
+        : []
+      : [value]
+    return (
+      values.length > 0 &&
+      values.every((item) => typeof item === 'string' && item.trim().length > 0)
+    )
+  }
+
   return typeof value === 'string' && value.trim().length > 0
 }
 
@@ -106,6 +124,16 @@ function buildScalarFieldSchema(field: FieldDefinition): z.ZodTypeAny {
   switch (field.type) {
     case 'text':
     case 'richtext':
+    case 'markdown':
+    case 'email':
+    case 'url':
+    case 'slug':
+    case 'color':
+      return z.string()
+    case 'select':
+      if (isSelectMultiple(field)) {
+        return z.array(z.string())
+      }
       return z.string()
     case 'media':
       return z.union([
@@ -227,6 +255,7 @@ function getDefaultScalarValue(field: FieldDefinition): unknown {
   if (field.type === 'relation') {
     return normalizeRelationType(field) === 'one-to-one' ? '' : []
   }
+  if (field.type === 'select' && isSelectMultiple(field)) return []
   if (field.type === 'json') return null
   return ''
 }
@@ -247,7 +276,11 @@ export function buildInitialEntryData(collection: CollectionDefinition): Record<
     }
 
     defaults[field.name] =
-      field.type === 'boolean' ? false : field.type === 'relation' ? baseValue : null
+      field.type === 'boolean'
+        ? false
+        : field.type === 'relation' || (field.type === 'select' && isSelectMultiple(field))
+          ? baseValue
+          : null
   }
 
   return defaults
@@ -275,4 +308,12 @@ export function getFieldErrorMessage(
   }
 
   return undefined
+}
+
+export function getAutosaveConflictWarning(args: {
+  localVersion: number
+  remoteVersion: number
+}): string | undefined {
+  if (args.remoteVersion <= args.localVersion) return undefined
+  return 'Newer draft changes exist. Review the latest version before saving to avoid overwriting editor work.'
 }

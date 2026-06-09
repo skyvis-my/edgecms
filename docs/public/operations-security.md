@@ -69,6 +69,8 @@ Security header proof should include Content Security Policy and frame protectio
 
 ## Backup And Export
 
+Local docs can describe the backup/export checklist, but they do not create backup artifacts. Treat local export notes as preparation for an operator-run D1/R2 receipt.
+
 Backup/export proof needs an operator receipt:
 
 - D1 export command and target environment.
@@ -77,6 +79,7 @@ Backup/export proof needs an operator receipt:
 - Restore or rollback expectation.
 
 Docs-only backup notes do not prove a production backup exists.
+No production backup claim is made by this runbook.
 
 ## Data Portability
 

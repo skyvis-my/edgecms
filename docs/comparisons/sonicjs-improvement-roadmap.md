@@ -93,6 +93,7 @@ API format decision:
 - EdgeCMS remains REST-first for public delivery.
 - Strapi's REST/GraphQL ecosystem is a comparison strength, not a copied architecture decision.
 - GraphQL remains deferred until generated schema, tenant isolation, cache behavior, auth, and client examples are designed and tested.
+- No GraphQL parity claim is made by the REST public delivery docs or by the `/api/docs` plugin route.
 - Do not claim Strapi-level API ecosystem parity until GraphQL or equivalent generated-client proof exists.
 
 ## Priority 4.5: Migration And Editorial Workflow Parity
@@ -149,7 +150,7 @@ Ops/security proof layer:
 Final loop proof layer:
 
 - Collection import preview is non-destructive contract proof only; applying imported config still needs a future migration/import design.
-- Data portability roadmap keeps JSON and TypeScript export/import-preview as target formats before destructive apply support.
+- Data portability roadmap keeps JSON and TypeScript export/import-preview as target formats before destructive apply support. Import apply still needs schema, migration, tenant-isolation, rollback tests, and operator receipts before any parity claim.
 - Agent repo map documents code surfaces and proof commands for future loop workers.
 - Candidate validator fails under-100 ledgers unless `not_enough_evidence` is explicit.
 - Former blocked rows are converted to safety-gate improvements: public plugin route, npm publish, and deployed proof stay disabled until their required tests/receipts exist.

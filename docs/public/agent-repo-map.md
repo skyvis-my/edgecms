@@ -13,6 +13,9 @@ Use this map when an agent needs to make a focused EdgeCMS change.
 - GoalBuddy loop receipts: `docs/goals/sonicjs-differentiator-loop`
 - Next-500 competitive loop: `docs/goals/sonicjs-strapi-next-500-loop`
 - Release and utility scripts: `scripts`
+- Smoke/starter seed proof: `scripts/seed-smoke-db.ts`, `scripts/seed-smoke-db.test.ts`, `templates/starter/scripts/seed.ts`
+- Docs claim proof: `scripts/docs-claim-scan.ts`, `scripts/docs-quality.test.ts`
+- Completion-gate proof: `scripts/goalbuddy-candidate-check.ts`, `scripts/goalbuddy-candidate-check.test.ts`
 
 ## Common Proof Commands
 
@@ -22,6 +25,7 @@ Use this map when an agent needs to make a focused EdgeCMS change.
 - Scripts: `bun test scripts/*.test.ts`
 - Docs claims/links: `bun run check:docs`
 - Candidate ledger: `bun scripts/goalbuddy-candidate-check.ts`
+- Candidate ledger with final-state gate: `bun scripts/goalbuddy-candidate-check.ts docs/goals/sonicjs-strapi-next-500-loop/significant-improvements.md docs/goals/sonicjs-strapi-next-500-loop/state.yaml`
 - Next-500 ledger: `bun docs/goals/sonicjs-strapi-next-500-loop/check-significant-improvements.ts`
 
 ## Boundaries

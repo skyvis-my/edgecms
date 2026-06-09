@@ -3,7 +3,7 @@ import { type } from 'arktype'
 export const contentApiTokenMode = type("'unsupported' | 'server-only'")
 
 export const permissionSurface = type(
-  "'admin:collections' | 'admin:entries' | 'admin:assets' | 'public:content' | 'public:assets'"
+  "'admin:collections' | 'admin:entries' | 'admin:assets' | 'admin:plugins' | 'admin:settings' | 'public:content' | 'public:assets'"
 )
 
 export const roleCapabilityMatrix = type({

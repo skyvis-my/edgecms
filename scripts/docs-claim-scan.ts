@@ -9,7 +9,18 @@ const CLAIM_PATTERNS = [
   /production\s+cache\s+purge\s+proof/i,
   /remote\s+performance\s+proof\s+complete/i,
   /full\s+OpenAPI\s+generation/i,
+  /GraphQL\s+parity\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /production\s+migration\s+proof\s+complete/i,
+  /production\s+backup\s+proof\s+complete/i,
+  /marketplace\s+(support|listing|plugin)\s+(is\s+)?(available|complete|shipped|supported)/i,
   /arbitrary\s+query\s+engine/i,
+  /autonomous\s+AI\s+execution\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /unreviewed\s+(AI\s+)?mutation\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /(anonymous|public)\s+draft\s+(preview\s+)?route\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /production\s+security[- ]header\s+(rollout|proof)\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /full\s+autosave\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /destructive\s+import\s+apply\s+(is\s+)?(available|complete|shipped|supported)/i,
+  /data[- ]portability\s+parity\s+(is\s+)?(available|complete|shipped|supported)/i,
 ]
 
 const NEGATED_CLAIM_PATTERNS = [
@@ -19,7 +30,18 @@ const NEGATED_CLAIM_PATTERNS = [
   /no\s+production\s+cache\s+purge\s+proof/i,
   /no\s+remote\s+performance\s+proof/i,
   /no\s+full\s+OpenAPI\s+generation/i,
+  /no\s+GraphQL\s+parity\s+claim/i,
+  /no\s+production\s+migration\s+(run|proof|claim)/i,
+  /no\s+production\s+backup\s+(run|proof|claim)/i,
+  /no\s+marketplace\s+(support|listing|plugin)\s+claim/i,
   /no\s+arbitrary\s+query\s+engine/i,
+  /no\s+autonomous\s+AI\s+execution\s+claim/i,
+  /no\s+unreviewed\s+(AI\s+)?mutation\s+claim/i,
+  /no\s+(anonymous|public)\s+draft\s+(preview\s+)?route\s+claim/i,
+  /no\s+production\s+security[- ]header\s+(rollout|proof|claim)/i,
+  /no\s+full\s+autosave\s+claim/i,
+  /no\s+destructive\s+import\s+apply\s+claim/i,
+  /no\s+data[- ]portability\s+parity\s+claim/i,
 ]
 
 export function listMarkdownFiles(root: string): string[] {

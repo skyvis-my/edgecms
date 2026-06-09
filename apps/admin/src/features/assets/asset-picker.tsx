@@ -16,7 +16,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { getCurrentTenantSlug, TENANT_SWITCH_EVENT } from '@/lib/tenant-storage'
 import { cn } from '@/lib/utils'
 import { type Asset, useAssets, useSemanticAssetSearch } from './api'
-import { buildAssetVariantPath } from './media-manager-utils'
+import { assetMatchesManagerQuery, buildAssetVariantPath } from './media-manager-utils'
 import { splitAssetFilename } from './media-utils'
 
 type AssetSelection = { assetId: string; variant?: string }
@@ -144,25 +144,25 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
   )
 
   const filteredAssets = useMemo(() => {
-    const term = query.trim().toLowerCase()
     return assets.filter((asset) => {
-      const { folder, basename } = splitAssetFilename(asset.filename)
+      const { folder } = splitAssetFilename(asset.filename)
       const inFolder = folderFilter === 'all' || folder === folderFilter
       if (!inFolder) return false
-      if (!term) return true
-      return [asset.filename, folder, basename, asset.mimeType].some((candidate) =>
-        candidate.toLowerCase().includes(term)
-      )
+      return assetMatchesManagerQuery(asset, query)
     })
   }, [assets, query, folderFilter])
 
   const semanticAssets = semanticQuery.data ?? []
+  const queryConstrainedSemanticAssets = useMemo(() => {
+    if (!query.trim()) return semanticAssets
+    return semanticAssets.filter((asset) => assetMatchesManagerQuery(asset, query))
+  }, [semanticAssets, query])
   const displayedAssets = useMemo(() => {
-    if (semanticSearchEnabled && semanticAssets.length > 0) {
-      return semanticAssets
+    if (semanticSearchEnabled && queryConstrainedSemanticAssets.length > 0) {
+      return queryConstrainedSemanticAssets
     }
     return filteredAssets
-  }, [semanticSearchEnabled, semanticAssets, filteredAssets])
+  }, [semanticSearchEnabled, queryConstrainedSemanticAssets, filteredAssets])
 
   const sortedDisplayedAssets = useMemo(() => {
     const next = [...displayedAssets]
@@ -206,6 +206,33 @@ export function AssetPicker({ value, onChange, disabled, smartKeywords }: AssetP
 
     onChange(next)
   }
+
+  useEffect(() => {
+    if (assetsQuery.isLoading || assetsQuery.error || normalizedSelection.length === 0) {
+      return
+    }
+
+    const canonicalSelection = selectedAssets.map((item) => item.selection)
+    const hasSelectionDrift =
+      canonicalSelection.length !== normalizedSelection.length ||
+      canonicalSelection.some((selection, index) => {
+        const current = normalizedSelection[index]
+        return (
+          !current ||
+          current.assetId !== selection.assetId ||
+          current.variant !== selection.variant
+        )
+      })
+
+    if (hasSelectionDrift) {
+      emitSelection(canonicalSelection)
+    }
+  }, [
+    assetsQuery.error,
+    assetsQuery.isLoading,
+    normalizedSelection,
+    selectedAssets,
+  ])
 
   const reselectCurrent = () => {
     if (!activeAsset) return

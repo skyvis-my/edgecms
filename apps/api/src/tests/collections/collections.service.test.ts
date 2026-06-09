@@ -185,6 +185,47 @@ describe('collectionsService', () => {
       )
     })
 
+    it('preserves content modeling field semantics when creating collections', async () => {
+      mockRepo.findSlugsByPrefix.mockResolvedValue([])
+      mockRepo.create.mockResolvedValue(makeRow({ id: 'mock-uuid', slug: 'landing-pages' }))
+      const fields = [
+        {
+          name: 'author',
+          type: 'relation',
+          required: true,
+          localizable: false,
+          options: { relationType: 'one-to-one', targetCollectionId: 'authors' },
+        },
+        {
+          name: 'hero',
+          type: 'media',
+          required: false,
+          localizable: false,
+          options: { accept: ['image/*'], maxSizeBytes: 5242880 },
+        },
+        {
+          name: 'blocks',
+          type: 'array',
+          required: false,
+          localizable: true,
+          options: { itemFields: [{ name: 'heading', type: 'text', required: true }] },
+        },
+      ]
+
+      const result = await collectionsService.create(db, {
+        name: 'Landing Pages',
+        fields,
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRepo.create).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          fields,
+        })
+      )
+    })
+
     it('auto-generates slug from name', async () => {
       mockRepo.findSlugsByPrefix.mockResolvedValue([])
       mockRepo.create.mockResolvedValue(makeRow({ slug: 'my-awesome-collection' }))

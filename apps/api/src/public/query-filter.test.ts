@@ -30,6 +30,22 @@ describe('parsePublicFilters', () => {
     ])
   })
 
+  it('returns combined sort and filter validation errors', () => {
+    const result = parsePublicFilters({
+      sort: 'unknown',
+      'filter[status][invalid_op]': 'draft',
+      'filter[title][eq]': 'x',
+    })
+
+    expect(result.filters).toEqual([])
+    expect(result.sort).toEqual([])
+    expect(result.errors).toEqual([
+      'Field "unknown" is not sortable. Allowed top-level fields: createdAt, updatedAt, slug. Use data.fieldName for custom fields.',
+      'Invalid operator "invalid_op" for field "status". Valid: eq, neq, gt, gte, lt, lte, contains, in, not_in, exists',
+      'Field "title" is not filterable. Allowed top-level fields: slug, createdAt, updatedAt, status. Use data.fieldName for custom fields.',
+    ])
+  })
+
   it('parses published status filter as equals', () => {
     const result = parsePublicFilters({ 'filter[status]': 'published' })
     expect(result.filters).toEqual([
@@ -72,6 +88,21 @@ describe('parsePublicFilters', () => {
     const result = parsePublicFilters(params)
     expect(result.filters.length).toBe(10)
     expect(result.errors).toEqual(['Too many filter conditions. Max: 10'])
+  })
+
+  it('returns sort errors even when filter limit is hit', () => {
+    const params: Record<string, string> = { sort: 'unknown' }
+    for (let i = 0; i < 12; i++) {
+      params[`filter[data.f${i}]`] = `v${i}`
+    }
+
+    const result = parsePublicFilters(params)
+
+    expect(result.filters.length).toBe(10)
+    expect(result.errors).toEqual([
+      'Field "unknown" is not sortable. Allowed top-level fields: createdAt, updatedAt, slug. Use data.fieldName for custom fields.',
+      'Too many filter conditions. Max: 10',
+    ])
   })
 
   it('rejects malformed custom field paths', () => {

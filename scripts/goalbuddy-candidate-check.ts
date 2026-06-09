@@ -39,6 +39,26 @@ export function validateCandidateTarget(markdown: string): string[] {
   return errors
 }
 
+export function validateGoalCompletionGate(markdown: string, state: string): string[] {
+  const result = countGoalBuddyCandidates(markdown)
+  const goalDone = /^goal:\n(?:  .*\n)*  status:\s*done\b/m.test(state)
+  const activeTaskCleared = /^active_task:\s*null\s*$/m.test(state)
+  const finalAuditComplete = /^final_audit:\n(?:  .*\n)*  full_outcome_complete:\s*true\b/m.test(state)
+  const errors: string[] = []
+
+  if (!result.complete && (goalDone || activeTaskCleared || finalAuditComplete)) {
+    errors.push('state completion gate set before candidate ledger complete')
+  }
+
+  if (result.complete && !(goalDone && activeTaskCleared && finalAuditComplete)) {
+    errors.push(
+      'complete ledger requires goal.status done, active_task null, and final full_outcome_complete true'
+    )
+  }
+
+  return errors
+}
+
 function getCandidateTarget(markdown: string): number {
   const match = markdown.match(/target_total:\s*(\d+)/)
   return match ? Number(match[1]) : DEFAULT_TARGET
@@ -48,7 +68,11 @@ if (import.meta.main) {
   const path =
     process.argv[2] ?? 'docs/goals/sonicjs-differentiator-loop/significant-improvements.md'
   const markdown = readFileSync(path, 'utf8')
-  const errors = validateCandidateTarget(markdown)
+  const statePath = process.argv[3]
+  const errors = [
+    ...validateCandidateTarget(markdown),
+    ...(statePath ? validateGoalCompletionGate(markdown, readFileSync(statePath, 'utf8')) : []),
+  ]
   if (errors.length > 0) {
     console.error(errors.join('\n'))
     process.exit(1)

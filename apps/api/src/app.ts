@@ -139,6 +139,16 @@ function normalizeOrigin(origin: string): string {
 type MutableHeaders = Record<string, string | number>
 type CorsSurface = 'admin' | 'public' | 'none'
 
+function applyApiSecurityHeaders(headers: MutableHeaders, pathname: string) {
+  headers['X-Content-Type-Options'] = 'nosniff'
+  headers['X-Frame-Options'] = 'DENY'
+  headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+  headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+  if (pathname.startsWith('/api/')) {
+    headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
+  }
+}
+
 export function classifyCorsSurface(pathname: string): CorsSurface {
   const normalizedPathname = normalizeTenantScopedPath(pathname)
   if (
@@ -363,8 +373,10 @@ export const createApp = () =>
       .onRequest(({ request, set }) => {
         const url = new URL(request.url)
         const pathname = url.pathname
+        const headers = set.headers as MutableHeaders
+        applyApiSecurityHeaders(headers, pathname)
         if (startupHstsHeader && url.protocol === 'https:') {
-          ;(set.headers as MutableHeaders)['Strict-Transport-Security'] = startupHstsHeader
+          headers['Strict-Transport-Security'] = startupHstsHeader
         }
         if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
           const contentType = request.headers.get('content-type')
@@ -695,15 +707,9 @@ export const createApp = () =>
         headers['X-API-Version'] = API_VERSION
 
         // Security headers
-        headers['X-Content-Type-Options'] = 'nosniff'
-        headers['X-Frame-Options'] = 'DENY'
-        headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-        headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
+        applyApiSecurityHeaders(headers, pathname)
         if (startupHstsHeader && new URL(ctx.request.url).protocol === 'https:') {
           headers['Strict-Transport-Security'] = startupHstsHeader
-        }
-        if (pathname.startsWith('/api/')) {
-          headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
         }
       })
     )

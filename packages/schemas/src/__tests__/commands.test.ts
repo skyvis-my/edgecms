@@ -37,4 +37,20 @@ describe('@edgecms/schemas commands', () => {
   it('rejects update entry payloads without an entry id', () => {
     expect(updateEntryPayload({ data: { title: 'Missing id' } })).toHaveProperty('issues')
   })
+
+  it('keeps dry-run command results auditable with reviewer-visible diff', () => {
+    const result = commandResultSchema({
+      commandId: 'cmd-1',
+      type: 'updateEntry',
+      status: 'dry_run',
+      diff: [{ path: 'data.seoTitle', before: 'Draft', after: 'Launch' }],
+      executedAt: '2026-06-08T00:00:00.000Z',
+    })
+
+    expect(result).toMatchObject({
+      commandId: 'cmd-1',
+      status: 'dry_run',
+      diff: [{ path: 'data.seoTitle' }],
+    })
+  })
 })

@@ -24,6 +24,7 @@ Use these docs when evaluating or adopting EdgeCMS outside the internal release 
 - Release proof: `bun run check:package` checks create-app and plugin SDK package gates; `bun run check:docs` runs docs claim/link checks.
 - Goal proof: `bun docs/goals/sonicjs-strapi-next-500-loop/check-significant-improvements.ts` verifies competitive-loop ledger shape and completion gates.
 - Candidate validator proof: `bun test scripts/goalbuddy-candidate-check.test.ts` covers explicit `target_total` ledgers.
+- Claim hygiene proof: `bun test scripts/docs-quality.test.ts` and `bun run check:docs` reject unsupported publish, deploy, marketplace, OpenAPI, GraphQL, migration, backup, cache, and remote-performance claims.
 - Plugin proof: trusted plugin SDK docs and package checks; public plugin routes remain deferred.
 - Ops/admin proof: `bun test scripts/seed-smoke-db.test.ts packages/schemas/src/__tests__/ops-readiness.test.ts apps/admin/src/features/collections/collections.test.tsx apps/admin/src/features/entries/entry-edit.test.tsx apps/admin/src/features/entries/components/entry-form.layout.test.tsx apps/admin/src/features/entries/components/entry-form-schema.test.ts`.
 - Data portability proof: current docs describe export and non-destructive import-preview boundaries only; no destructive import apply or parity claim.
@@ -31,3 +32,5 @@ Use these docs when evaluating or adopting EdgeCMS outside the internal release 
 Internal release receipts, audits, and execution notes stay under `docs/goals`, `docs/plans`, and `docs/reviews`.
 
 `packages/create-app` is a private workspace `create-edgecms-app` proof package. It is not published or installable outside this repo yet. Starter docs remain checklist material until the repo quickstart passes on a clean checkout.
+
+Missing external proof must stay explicit in release notes: deployed URL, remote migration receipt, production backup/export receipt, marketplace listing, npm publication, remote performance receipt, and public plugin route rollout are not proven by local docs checks.

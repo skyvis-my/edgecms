@@ -52,6 +52,7 @@ type MediaToolbarProps = {
   onQualityChange: (value: number) => void
   maxUploadBytes: number
   maxUploadDimension: number
+  allowedMimeTypes: string[]
 }
 
 export function MediaToolbar({
@@ -86,6 +87,7 @@ export function MediaToolbar({
   onQualityChange,
   maxUploadBytes,
   maxUploadDimension,
+  allowedMimeTypes,
 }: MediaToolbarProps) {
   return (
     <>
@@ -295,6 +297,9 @@ export function MediaToolbar({
         <div className='rounded-md border bg-muted/20 p-3'>
           <div className='mb-2 text-xs font-medium text-muted-foreground'>
             Upload quality: {quality}%
+          </div>
+          <div className='mb-2 text-xs text-muted-foreground'>
+            Allowed MIME types: {allowedMimeTypes.join(', ') || 'Not configured'}
           </div>
           <div className='mb-2 text-xs text-muted-foreground'>
             Upload cap: {formatBytes(maxUploadBytes)} / {maxUploadDimension}px

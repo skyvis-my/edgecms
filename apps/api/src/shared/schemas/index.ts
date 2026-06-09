@@ -74,9 +74,14 @@ export type { FieldType } from './field-types'
 export { FIELD_TYPES, fieldType } from './field-types'
 export type {
   ArrayFieldOptions,
+  ColorFieldOptions,
   MediaFieldOptions,
   NumberFieldOptions,
   ReferenceFieldOptions,
+  SlugFieldOptions,
+  EmailFieldOptions,
+  UrlFieldOptions,
+  MarkdownFieldOptions,
   SelectFieldOptions,
   ShowWhenCondition,
   TextFieldOptions,
@@ -84,9 +89,14 @@ export type {
 // Field options
 export {
   arrayFieldOptions,
+  colorFieldOptions,
   baseFieldOptions,
   mediaFieldOptions,
   numberFieldOptions,
+  slugFieldOptions,
+  emailFieldOptions,
+  urlFieldOptions,
+  markdownFieldOptions,
   referenceFieldOptions,
   selectFieldOptions,
   showWhenCondition,

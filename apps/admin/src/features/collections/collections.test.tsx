@@ -1,7 +1,7 @@
 import '../../../test-utils/setup'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { render, renderHook, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import type { ReactNode } from 'react'
 
@@ -45,6 +45,7 @@ vi.mock('@/features/sync/sync-store', () => ({
 
 vi.mock('@/lib/tenant-storage', () => ({
   getCurrentTenantSlug: () => 'test-tenant',
+  setCurrentTenantSlug: vi.fn(),
 }))
 
 function createWrapper() {
@@ -80,13 +81,18 @@ describe('collections api hooks', () => {
   })
 
   it('keeps the collection empty state action-oriented', async () => {
-    const tableSource = readFileSync(
-      new URL('./components/collections-table.tsx', import.meta.url),
-      'utf8'
-    )
+    const tableSource = readFileSync(new URL('./components/collections-table.tsx', import.meta.url), 'utf8')
 
     expect(tableSource).toContain('Create a collection')
     expect(tableSource).toContain('modeling content')
+  })
+
+  it('renders the collection empty state as a next modeling action', async () => {
+    const { CollectionsTable } = await import(`./components/collections-table?bypass=${Date.now()}`)
+
+    const { getByText } = render(<CollectionsTable data={[]} />)
+
+    expect(getByText('No collections yet. Create a collection to start modeling content.')).toBeTruthy()
   })
 
   it('creates collection and invalidates list query key', async () => {

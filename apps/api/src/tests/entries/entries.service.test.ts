@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
+import { entryStatuses } from '@/shared/schemas/entry'
 import { asMockedObj } from '../../../test-utils/typed-mock'
 import type { EntryRow } from '../../entries/entries.repository'
+
+type EntryStatus = (typeof entryStatuses)[number]
 
 const { entriesService } = await import(`../../entries/entries.service?bypass=${Date.now()}`)
 
@@ -86,10 +89,10 @@ describe('entriesService', () => {
       }
     })
 
-    it('accepts valid status filter', async () => {
+    it.each([...entryStatuses])('accepts valid status filter %s', async (status: EntryStatus) => {
       mockEntriesRepo.findAll.mockResolvedValue({ rows: [], total: 0 })
 
-      const result = await entriesService.findAll(db, { status: 'published' })
+      const result = await entriesService.findAll(db, { status })
       expect(result.success).toBe(true)
     })
 
@@ -348,6 +351,24 @@ describe('entriesService', () => {
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data).toEqual(created)
+      }
+    })
+
+    it.each([...entryStatuses])('accepts valid create status %s', async (status: EntryStatus) => {
+      const collection = makeCollectionRow({ id: 'c1' })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
+      mockEntriesRepo.create.mockResolvedValue(makeEntryRow({ id: 'mock-uuid-1234', status }))
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        status,
+        data: { title: 'Test' },
+      })
+
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.status).toBe(status)
       }
     })
 
@@ -710,6 +731,21 @@ describe('entriesService', () => {
       expect(result.success).toBe(false)
       if (!result.success) {
         expect(result.error.code).toBe('VALIDATION_ERROR')
+      }
+    })
+
+    it.each([...entryStatuses])('accepts valid update status %s', async (status: EntryStatus) => {
+      const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1 })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+      const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status })
+      mockEntriesRepo.update.mockResolvedValue(updated)
+
+      const result = await entriesService.update(db, 'e1', { status })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.status).toBe(status)
       }
     })
 

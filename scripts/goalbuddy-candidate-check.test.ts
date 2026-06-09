@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test'
-import { countGoalBuddyCandidates, validateCandidateTarget } from './goalbuddy-candidate-check'
+import {
+  countGoalBuddyCandidates,
+  validateCandidateTarget,
+  validateGoalCompletionGate,
+} from './goalbuddy-candidate-check'
 
 const row = (id: number, status: string) =>
   `| C${String(id).padStart(3, '0')} | both | ${status} | Title | Outcome | files | low | test | proof |\n`
@@ -42,5 +46,28 @@ describe('goalbuddy candidate check', () => {
 
   it('allows under-target ledgers when evidence is exhausted explicitly', () => {
     expect(validateCandidateTarget(`${row(1, 'met')}\nnot_enough_evidence`)).toEqual([])
+  })
+
+  it('rejects final state gates before every target row is met', () => {
+    const markdown = 'target_total: 2\n' + row(1, 'met') + row(2, 'proposed')
+    const state = [
+      'goal:',
+      '  status: done',
+      'active_task: null',
+      'final_audit:',
+      '  full_outcome_complete: true',
+    ].join('\n')
+
+    expect(validateGoalCompletionGate(markdown, state)).toEqual([
+      'state completion gate set before candidate ledger complete',
+    ])
+  })
+
+  it('requires final state gates when every target row is met', () => {
+    const markdown = 'target_total: 2\n' + row(1, 'met') + row(2, 'met')
+
+    expect(validateGoalCompletionGate(markdown, 'goal:\n  status: active')).toEqual([
+      'complete ledger requires goal.status done, active_task null, and final full_outcome_complete true',
+    ])
   })
 })

@@ -13,6 +13,15 @@ const seedPath = 'fixtures/smoke-seed.json'
 const seed = JSON.parse(readFileSync(seedPath, 'utf8')) as SmokeSeed
 const outputDir = '.edgecms'
 const outputPath = `${outputDir}/smoke-seed-applied.json`
+const appliedSeed = {
+  applied: true,
+  tenantSlug: seed.tenant.slug,
+  collectionSlug: seed.collection.slug,
+  entrySlug: seed.entry.slug,
+  mediaFilename: seed.media.filename,
+  trustedPluginId: seed.trustedPluginStatus.pluginId,
+  webhookEvent: seed.webhook.event,
+}
 
 if (process.argv.includes('--reset')) {
   rmSync(outputDir, { recursive: true, force: true })
@@ -45,19 +54,7 @@ if (seed.webhook.event !== 'entry.published' || !seed.webhook.dryRun) {
 mkdirSync(outputDir, { recursive: true })
 writeFileSync(
   outputPath,
-  `${JSON.stringify(
-    {
-      applied: true,
-      tenantSlug: seed.tenant.slug,
-      collectionSlug: seed.collection.slug,
-      entrySlug: seed.entry.slug,
-      mediaFilename: seed.media.filename,
-      trustedPluginId: seed.trustedPluginStatus.pluginId,
-      webhookEvent: seed.webhook.event,
-    },
-    null,
-    2,
-  )}\n`,
+  `${JSON.stringify(appliedSeed, null, 2)}\n`,
 )
 
 console.log(process.argv.includes('--reset') ? 'Smoke seed reset and applied.' : 'Smoke seed applied.')

@@ -23,6 +23,10 @@ describe('buildMediaManagerSearch', () => {
   it('removes path search param when navigating back to root', () => {
     expect(buildMediaManagerSearch('')).toEqual({ path: undefined })
   })
+
+  it('normalizes whitespace-only path as root', () => {
+    expect(buildMediaManagerSearch('   ')).toEqual({ path: undefined })
+  })
 })
 
 describe('buildMediaManagerPathNavigation', () => {
@@ -31,5 +35,15 @@ describe('buildMediaManagerPathNavigation', () => {
 
     expect(navigation.viewTransition).toBeFalse()
     expect(navigation.search({})).toEqual({ path: 'marketing/hero' })
+  })
+
+  it('preserves unrelated search fields while setting media path', () => {
+    const navigation = buildMediaManagerPathNavigation('marketing/hero')
+
+    expect(navigation.search({ page: 2, filter: 'latest' } as never)).toEqual({
+      page: 2,
+      filter: 'latest',
+      path: 'marketing/hero',
+    })
   })
 })

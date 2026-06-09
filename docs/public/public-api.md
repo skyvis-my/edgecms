@@ -40,6 +40,12 @@ The Worker normalizes canonical tenant routes to the internal grouped route:
 
 Use tenant-scoped routes for frontend adoption docs and smoke checks.
 
+## API Docs Boundary
+
+The API worker mounts the Elysia OpenAPI plugin at `/api/docs` and tracks that route as an admin-CORS special-class route in the local API route manifest. This is scoped route documentation proof only. It is not a claim that every public/admin response has a complete generated OpenAPI contract.
+
+Before expanding the OpenAPI claim, add focused API or manifest tests for the specific generated paths and response shapes being claimed. Keep frontend integration docs on the tenant-scoped REST routes above until a generated client or GraphQL-equivalent contract is designed, tested, and documented.
+
 ## Query Parameters
 
 Recommended public parameters:
@@ -217,12 +223,12 @@ Token boundary rules:
 
 Current permission proof is helper/schema-level and does not claim a full Strapi-style generated RBAC admin. Use this matrix as the documented policy boundary for docs and regression tests.
 
-| Role | Public content/assets | Admin collections | Admin entries | Admin assets | Manage settings |
-| --- | --- | --- | --- | --- | --- |
-| `viewer` | read published public content | read | read | read | no |
-| `editor` | read published public content | read | mutate | mutate | no |
-| `admin` | read published public content | mutate | mutate | mutate | limited tenant admin |
-| `owner` | read published public content | mutate | mutate | mutate | tenant owner |
+| Role | Public content/assets | Admin collections | Admin entries | Admin assets | Trusted plugin panels | Manage settings |
+| --- | --- | --- | --- | --- | --- | --- |
+| `viewer` | read published public content | read | read | read | read installed state | no |
+| `editor` | read published public content | read | mutate | mutate | read installed state | no |
+| `admin` | read published public content | mutate | mutate | mutate | manage trusted plugin state | limited tenant admin |
+| `owner` | read published public content | mutate | mutate | mutate | manage trusted plugin state | tenant owner |
 
 Tenant context is required before admin mutations. Public content and public asset surfaces remain read-only even if a local helper is given a mutating role.
 Local schema proof also blocks cross-tenant admin mutations by comparing the actor tenant and target tenant before allowing a mutable admin surface.
@@ -256,6 +262,8 @@ Current workflow proof is schema-level and route-policy proof, not a full migrat
 Public delivery remains stricter than editorial workflow state. Only `published` content is public-readable; `draft`, `review`, `scheduled`, and `archived` are not public-readable through anonymous public routes.
 
 Schedule windows must not unpublish at or before publish time. Version restore and diff operations must stay tenant-scoped and version-explicit.
+
+Release batch planning is documented as a scoped editorial boundary only. A release can be described as reviewed entries plus schedule windows and version-explicit restore/diff plans, but this tranche does not ship Strapi Releases parity, a release calendar, or bulk publish/unpublish orchestration.
 
 Autosave conflict handling is contract-level proof in `@edgecms/schemas`: clients send optimistic version numbers, and server-side handlers should reject saves when the client base version is older than the server draft version. Review transitions are also explicit: publishing is valid from reviewed or scheduled states, while published content can only move to archived through this helper boundary.
 The autosave decision helper records tenant slug, entry id, client draft version, server draft version, and `accepted` or `conflict` result. This keeps the conflict boundary testable without claiming a shipped timed autosave UI.

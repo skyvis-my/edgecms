@@ -39,6 +39,7 @@ export type Entry = {
   status: EntryStatus
   data: Record<string, unknown>
   version: number
+  serverDraftVersion?: number
   createdAt: string
   updatedAt: string
 }

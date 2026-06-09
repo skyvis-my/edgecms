@@ -1,5 +1,8 @@
 import '../../../test-utils/setup'
-const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react')
+const { act, cleanup, fireEvent, render, waitFor, within } = await import(
+  '@testing-library/react'
+)
+const userEvent = (await import('@testing-library/user-event')).default
 
 const activeTenantStorageKey = 'edgecms:active-tenant'
 const tenantSwitchEvent = 'edgecms:tenant-switch'
@@ -15,22 +18,22 @@ vi.mock('@/lib/tenant-storage', () => ({
   },
 }))
 
-vi.mock('./api', () => ({
-  useAssets: vi.fn(),
-  useSemanticAssetSearch: vi.fn(),
-}))
-
 const { AssetPicker } = await import('./asset-picker')
 const { setCurrentTenantSlug } = await import('@/lib/tenant-storage')
-const { useAssets, useSemanticAssetSearch } = await import('./api')
+const api = await import('./api')
 
-const mockedUseAssets = useAssets
-const mockedUseSemanticAssetSearch = useSemanticAssetSearch
+const mockedUseAssets = vi.spyOn(api, 'useAssets')
+const mockedUseSemanticAssetSearch = vi.spyOn(api, 'useSemanticAssetSearch')
 
 describe('AssetPicker', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     setCurrentTenantSlug(null)
+    mockedUseAssets.mockReturnValue({
+      data: [],
+      isLoading: false,
+      error: null,
+    } as never)
     mockedUseSemanticAssetSearch.mockReturnValue({
       data: [],
       isLoading: false,
@@ -42,7 +45,6 @@ describe('AssetPicker', () => {
     cleanup()
     setCurrentTenantSlug(null)
     vi.clearAllMocks()
-    vi.restoreAllMocks()
   })
 
   it('renders preview-first selected state with floating icon controls and no metadata labels', () => {
@@ -293,6 +295,9 @@ describe('AssetPicker', () => {
 
     const view = render(<AssetPicker value={null} onChange={vi.fn()} />)
     fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
+    const modal = view.getByRole('dialog')
+
+    fireEvent.click(within(modal).getByRole('button', { name: 'Disable semantic ranking' }))
 
     expect(view.getByRole('button', { name: 'Open directory blog' })).toBeInTheDocument()
     fireEvent.click(view.getByRole('button', { name: 'Open directory blog' }))
@@ -306,5 +311,135 @@ describe('AssetPicker', () => {
     const ordered = view.getAllByRole('button', { name: /Toggle asset selection/ })
     expect(ordered[0]?.getAttribute('aria-label')).toBe('Toggle asset selection asset-2')
     expect(ordered[1]?.getAttribute('aria-label')).toBe('Toggle asset selection asset-1')
+  })
+
+  it('normalizes duplicate or stale asset IDs into one live selected state', async () => {
+    mockedUseAssets.mockReturnValue({
+      data: [
+        {
+          id: 'asset-1',
+          filename: 'products/catalog/hero.jpg',
+          mimeType: 'image/jpeg',
+          size: 1024,
+          variants: [{ id: 'v-1', variant: 'medium', format: 'webp', width: 1024, height: 576 }],
+        },
+        {
+          id: 'asset-2',
+          filename: 'team/avatar.png',
+          mimeType: 'image/png',
+          size: 512,
+          variants: [{ id: 'v-2', variant: 'small', format: 'webp', width: 512, height: 512 }],
+        },
+      ],
+      isLoading: false,
+      error: null,
+    } as never)
+
+    const onChange = vi.fn()
+    const view = render(
+      <AssetPicker
+        value={[
+          { assetId: 'asset-1', variant: 'unknown' },
+          { assetId: 'asset-1', variant: 'small' },
+          { assetId: 'asset-missing', variant: 'small' },
+        ]}
+        onChange={onChange}
+      />
+    )
+
+    expect(view.getByText('1 selected')).toBeInTheDocument()
+    expect(
+      view
+        .getByRole('img', {
+          name: 'Selected asset preview',
+        })
+        .getAttribute('src')
+    ).toBe('/api/public/assets/asset-1/medium.webp')
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalledWith([{ assetId: 'asset-1', variant: 'medium' }])
+    })
+  })
+
+  it('supports clearing a single-value selection and returns scalar shape', () => {
+    mockedUseAssets.mockReturnValue({
+      data: [
+        {
+          id: 'asset-1',
+          filename: 'blog/covers/hero.jpg',
+          mimeType: 'image/jpeg',
+          size: 1024,
+          variants: [{ id: 'v-1', variant: 'medium', format: 'webp', width: 1024, height: 576 }],
+        },
+      ],
+      isLoading: false,
+      error: null,
+    } as never)
+
+    const onChange = vi.fn()
+    const view = render(<AssetPicker value={{ assetId: 'asset-1', variant: 'medium' }} onChange={onChange} />)
+
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
+    fireEvent.click(view.getAllByRole('button', { name: 'Toggle asset selection asset-1' })[0])
+
+    expect(onChange).toHaveBeenCalledWith(null)
+  })
+
+  it('supports keyword search in modal results', async () => {
+    const searchableAssets = [
+      {
+        id: 'asset-1',
+        filename: 'blog/covers/hero.jpg',
+        mimeType: 'image/jpeg',
+        size: 1024,
+        variants: [{ id: 'v-1', variant: 'medium', format: 'webp', width: 1024, height: 576 }],
+      },
+      {
+        id: 'asset-2',
+        filename: 'team/avatar.png',
+        mimeType: 'image/png',
+        size: 512,
+        variants: [{ id: 'v-2', variant: 'small', format: 'webp', width: 320, height: 320 }],
+      },
+    ]
+
+    const searchAsset = searchableAssets[1]!
+    mockedUseAssets.mockReturnValue({
+      data: searchableAssets,
+      isLoading: false,
+      error: null,
+    } as never)
+    mockedUseSemanticAssetSearch.mockImplementation((input) => ({
+      data: input?.query === 'avatar' ? [searchAsset] : searchableAssets,
+      isLoading: false,
+      error: null,
+    } as never))
+
+    const view = render(<AssetPicker value={null} onChange={vi.fn()} />)
+    fireEvent.click(view.getByRole('button', { name: 'Open asset browser' }))
+    const modal = view.getByRole('dialog')
+
+    const user = userEvent.setup()
+    const searchInput = view.getByPlaceholderText('Search assets')
+    await user.type(searchInput, 'avatar')
+
+    await waitFor(() => {
+      expect(mockedUseSemanticAssetSearch).toHaveBeenLastCalledWith(
+        expect.objectContaining({ query: 'avatar' }),
+        true
+      )
+      expect(within(modal).getByText('avatar.png')).toBeInTheDocument()
+      expect(
+        within(modal).getByRole('button', { name: 'Toggle asset selection asset-2' })
+      ).toBeInTheDocument()
+    })
+
+    await waitFor(() => {
+      expect(
+        within(modal).queryByText('hero.jpg')
+      ).not.toBeInTheDocument()
+      expect(
+        within(modal).queryAllByRole('button', { name: /Toggle asset selection/ })
+      ).toHaveLength(1)
+    })
   })
 })

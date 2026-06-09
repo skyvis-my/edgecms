@@ -1,11 +1,18 @@
 import { describe, it, expect } from 'bun:test'
 import { type } from 'arktype'
 import {
+  arrayFieldOptions,
+  colorFieldOptions,
+  emailFieldOptions,
+  markdownFieldOptions,
+  mediaFieldOptions,
+  referenceFieldOptions,
   textFieldOptions,
   numberFieldOptions,
   selectFieldOptions,
-  referenceFieldOptions,
   baseFieldOptions,
+  slugFieldOptions,
+  urlFieldOptions,
 } from './field-options'
 
 describe('field options schemas', () => {
@@ -44,6 +51,87 @@ describe('field options schemas', () => {
       referencedCollections: ['blog_posts', 'pages'],
     })
     expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates reference field relation metadata', () => {
+    const result = referenceFieldOptions({
+      relationType: 'one-to-many',
+      targetCollectionId: 'collection-id',
+      targetCollectionSlug: 'posts',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates markdown field options', () => {
+    const result = markdownFieldOptions({
+      placeholder: 'Markdown body',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates email field options', () => {
+    const result = emailFieldOptions({
+      helpText: 'Contact email',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates url field options', () => {
+    const result = urlFieldOptions({
+      placeholder: 'https://example.com',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates slug field options', () => {
+    const result = slugFieldOptions({
+      generateFrom: 'title',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates color field options', () => {
+    const result = colorFieldOptions({
+      format: 'hex',
+      default: '#123456',
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('validates media field options', () => {
+    const result = mediaFieldOptions({
+      accept: ['image/*', 'application/pdf'],
+      maxSizeBytes: 5242880,
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('rejects invalid media max size options', () => {
+    const result = mediaFieldOptions({
+      maxSizeBytes: 0,
+    })
+    expect(result instanceof type.errors).toBe(true)
+  })
+
+  it('accepts allowed array item field types', () => {
+    const result = arrayFieldOptions({
+      itemFields: [
+        { name: 'title', type: 'text', required: true },
+        { name: 'caption', type: 'markdown', required: false },
+        { name: 'flag', type: 'boolean' },
+      ],
+    })
+    expect(result instanceof type.errors).toBe(false)
+  })
+
+  it('rejects relation or nested array item types', () => {
+    const result = arrayFieldOptions({
+      itemFields: [
+        { name: 'child', type: 'relation' },
+        { name: 'nested', type: 'array' },
+      ],
+    })
+    expect(result instanceof type.errors).toBe(true)
   })
 })
 
