@@ -1,6 +1,6 @@
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { RichTextEditor } from './rich-text-editor'
+import { RichTextEditor, type JSONContent } from './rich-text-editor'
 import type { FieldTypeProps } from './types'
 
 export function TextField({
@@ -52,11 +52,19 @@ export function RichTextField({
   errorId,
   disabled,
 }: FieldTypeProps) {
+  const isJsonObject = typeof currentValue === 'object' && currentValue !== null
   return (
     <RichTextEditor
       id={fieldId}
-      value={(currentValue as string) || ''}
-      onChange={(html) => onChange(html)}
+      value={(currentValue as string | JSONContent) ?? ''}
+      outputFormat={isJsonObject ? 'json' : undefined}
+      onChange={(val, json) => {
+        if (isJsonObject) {
+          onChange(json ?? val)
+        } else {
+          onChange(val)
+        }
+      }}
       placeholder={`Enter ${name}`}
       disabled={disabled}
       aria-invalid={!!error}

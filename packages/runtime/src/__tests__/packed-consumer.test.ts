@@ -1,12 +1,24 @@
-import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { treaty } from '@elysiajs/eden'
 import type { App } from '../../dist/index.d.ts'
 
+const packageRoot = join(import.meta.dir, '..', '..')
 const tempDirs: string[] = []
+
+beforeAll(() => {
+  const distDts = join(packageRoot, 'dist', 'index.d.ts')
+  const distJs = join(packageRoot, 'dist', 'index.js')
+  if (!existsSync(distDts) || !existsSync(distJs)) {
+    spawnSync('bun', [join(packageRoot, 'scripts', 'build.mjs')], {
+      cwd: packageRoot,
+      stdio: 'inherit',
+    })
+  }
+})
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'edgecms-consumer-'))
@@ -98,7 +110,7 @@ describe('F08 — Packed consumer runtime qualification', () => {
             strict: true,
             skipLibCheck: true,
             noEmit: true,
-            typeRoots: [join(packageRoot, '..', '..', 'node_modules', '@types')],
+            typeRoots: [join(packageRoot, '..', '..', 'apps', 'api', 'node_modules')],
             types: ['@cloudflare/workers-types'],
             paths: {
               '@edgecms/runtime': [join(packageRoot, 'dist', 'index.d.ts')],

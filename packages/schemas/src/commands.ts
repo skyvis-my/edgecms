@@ -123,6 +123,7 @@ export const previewReceiptRecord = type({
   userId: id,
   'tenantId?': 'string | undefined',
   'explanation?': 'string | undefined',
+  'consumedAt?': 'string | undefined',
   createdAt: timestamp,
   expiresAt: timestamp,
 })

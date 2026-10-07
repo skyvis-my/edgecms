@@ -339,4 +339,70 @@ describe('EntryForm layout', () => {
       vi.useRealTimers()
     }
   })
+
+  it('updates optimistic version after autosave so manual save uses latest version', async () => {
+    vi.useFakeTimers()
+    try {
+      mockUpdateEntryMutateAsync.mockResolvedValueOnce({
+        id: 'entry-1',
+        version: 3,
+        slug: 'entry-1',
+        status: 'draft',
+        data: { title: 'Dirty draft' },
+      })
+
+      const view = render(
+        <EntryForm
+          mode='edit'
+          entry={{
+            id: 'entry-1',
+            collectionId: 'collection-1',
+            slug: 'entry-1',
+            status: 'draft',
+            version: 2,
+            data: { title: 'Initial title' },
+            createdAt: '2026-01-10T00:00:00.000Z',
+            updatedAt: '2026-01-11T00:00:00.000Z',
+          }}
+          collection={{
+            id: 'collection-1',
+            name: 'Articles',
+            slug: 'articles',
+            singleton: false,
+            defaultLocale: 'en',
+            supportedLocales: ['en'],
+            fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+          }}
+        />,
+        { wrapper: createWrapper() }
+      )
+
+      fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft' } })
+      vi.advanceTimersByTime(30_000)
+      await Promise.resolve()
+      await Promise.resolve()
+
+      expect(mockUpdateEntryMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'entry-1',
+          optimisticVersion: 2,
+        })
+      )
+
+      // Next, user manually saves after typing more
+      fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft 2' } })
+      fireEvent.click(view.getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => {
+        expect(mockUpdateEntryMutateAsync).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            id: 'entry-1',
+            optimisticVersion: 3,
+          })
+        )
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

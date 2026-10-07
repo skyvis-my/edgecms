@@ -90,5 +90,17 @@ describe('@edgecms/schemas commands', () => {
     })
     expect(minimalReceipt).not.toHaveProperty('issues')
     expect(minimalReceipt).toMatchObject({ receiptId: 'rcpt_2' })
+
+    const consumedReceipt = previewReceiptRecord({
+      receiptId: 'rcpt_3',
+      hash: 'sha256hash',
+      commands: [],
+      userId: 'u-1',
+      consumedAt: '2026-06-08T00:05:00.000Z',
+      createdAt: '2026-06-08T00:00:00.000Z',
+      expiresAt: '2026-06-08T00:15:00.000Z',
+    })
+    expect(consumedReceipt).not.toHaveProperty('issues')
+    expect(consumedReceipt).toMatchObject({ receiptId: 'rcpt_3', consumedAt: '2026-06-08T00:05:00.000Z' })
   })
 })

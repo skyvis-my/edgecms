@@ -4,6 +4,7 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import {
   createPreviewReceipt,
+  markPreviewReceiptConsumed,
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
 import type { CommandEnvelope, CommandType } from '@edgecms/schemas/commands'
@@ -291,6 +292,7 @@ export async function handleMcpToolCall(
           userId: ctx.actor.userId,
           tenantId: ctx.tenantScope,
           kv: ctx.kv,
+          commandsToVerify: args.command ? [args.command as CommandEnvelope] : undefined,
         })
 
         if (!verification.valid || !verification.receipt) {
@@ -305,59 +307,69 @@ export async function handleMcpToolCall(
           }
         }
 
-        const stagedCommand = verification.receipt.commands[0]
-        if (!stagedCommand) {
+        if (!verification.receipt.commands || verification.receipt.commands.length === 0) {
           return {
             content: [{ type: 'text', text: 'Preview receipt contains no staged commands' }],
             isError: true,
           }
         }
 
-        // Execute with previewReceipt attached
-        const executionEnvelope: CommandEnvelope = {
-          ...stagedCommand,
-          dryRun: false,
-          previewReceipt: previewReceiptId,
-          timestamp: new Date().toISOString(),
-        }
+        const results = []
+        for (const stagedCommand of verification.receipt.commands) {
+          // Execute with previewReceipt attached
+          const executionEnvelope: CommandEnvelope = {
+            ...stagedCommand,
+            dryRun: false,
+            previewReceipt: previewReceiptId,
+            timestamp: new Date().toISOString(),
+          }
 
-        const result = await executeCommand(ctx, executionEnvelope)
+          const result = await executeCommand(ctx, executionEnvelope)
+          results.push(result)
 
-        if (result.status === 'failed') {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: JSON.stringify(
-                  {
-                    status: 'failed',
-                    error: result.error,
-                    commandId: result.commandId,
-                  },
-                  null,
-                  2
-                ),
-              },
-            ],
-            isError: true,
+          if (result.status === 'failed') {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      status: 'failed',
+                      error: result.error,
+                      commandId: result.commandId,
+                      results,
+                    },
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            }
           }
         }
+
+        await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, ctx.tenantScope)
+
+        const finalData =
+          results.length === 1
+            ? {
+                status: 'success',
+                commandId: results[0]?.commandId,
+                type: results[0]?.type,
+                data: results[0]?.data,
+                executedAt: results[0]?.executedAt,
+              }
+            : {
+                status: 'success',
+                results,
+              }
 
         return {
           content: [
             {
               type: 'text',
-              text: JSON.stringify(
-                {
-                  status: 'success',
-                  commandId: result.commandId,
-                  type: result.type,
-                  data: result.data,
-                  executedAt: result.executedAt,
-                },
-                null,
-                2
-              ),
+              text: JSON.stringify(finalData, null, 2),
             },
           ],
         }

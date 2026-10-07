@@ -18,7 +18,7 @@ Date: 2026-09-11
 | **F05** | Qualify and pin starter dependencies | done | card-worker-f05 | C03 passing (13 pass, 0 fail), C04, C05 pass |
 | **F06** | Give each app its own plugin runtime | done | card-worker-f06 | PluginRuntime isolation tested (3 pass), C06 (34 pass) |
 | **F07** | Move bootstrap work behind the application boundary | done | card-worker-f07 | App runtime isolation tested (3 pass), C01, C06, C08 pass |
-| **F08** | Export a runtime a real consumer can use | queued | - | Depends on F07 |
+| **F08** | Export a runtime a real consumer can use | done | card-worker-f08 | @edgecms/runtime packaged, C05, C07, C08, packed-consumer tests pass |
 | **F09** | Replace the starter stubs with real Worker/admin wiring | queued | - | Depends on F05, F08 |
 | **F10** | Prove the consumer's first publish and restart | queued | - | Depends on F09 |
 | **F11** | Share the SDK and internal plugin contract | queued | - | Depends on F06 |
@@ -334,6 +334,60 @@ Rollback and residual risk:
   Low risk; all `createApp()` options default to backward-compatible singletons if not provided.
 Next eligible card or exact blocker:
   F08 (Export a runtime a real consumer can use) and F11 (Share the SDK and internal plugin contract).
+
+### F08 — Export a runtime a real consumer can use
+Card / child: F08 — Export a runtime a real consumer can use
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in packages/runtime/, package.json, apps/api/package.json, docs/adversarial-hypotheses/flash-F08-2026-10-07.md
+Goal and exact changed files:
+- Goal: Package actual runtime code and type declarations into an exportable package (`@edgecms/runtime` at `packages/runtime`), allowing a consumer to import supported runtime entry points (`createApp`, `bootstrapApp`, `type App`, `type Env`) without monorepo path aliases or source-folder fallbacks. Prove a real HTTP handler, canonical 415 rejection for unsupported content types, preserved Eden Treaty route contracts, and clean consumer project typechecking.
+- Exact changed files:
+  - `packages/runtime/package.json` (NEW)
+  - `packages/runtime/tsconfig.json` (NEW)
+  - `packages/runtime/README.md` (NEW)
+  - `packages/runtime/src/index.ts` (NEW)
+  - `packages/runtime/scripts/build.mjs` (NEW)
+  - `packages/runtime/scripts/check-package.mjs` (NEW)
+  - `packages/runtime/src/__tests__/packed-consumer.test.ts` (NEW)
+  - `apps/api/package.json` (added subpath exports for app, runtime/bootstrap, env, etc.)
+  - `package.json` (added test:runtime and included @edgecms/runtime in check:package and check:tests)
+  - `docs/adversarial-hypotheses/flash-F08-2026-10-07.md` (NEW)
+Prerequisites / frozen contract:
+  - Preserved existing Eden client types in `apps/api/src/contract.ts` and `edgecms-api`.
+  - Kept security, auth, tenant isolation, and command engine logic unified inside the existing services without duplication.
+  - Package remains private (`"private": true`) until formal publication approval.
+Initial failing behavior and command:
+  Command: `bun test packages/runtime/src/__tests__/packed-consumer.test.ts`
+  Failure: `@edgecms/runtime` did not exist; consumers had no packaged runtime artifact to import or compile against; imports required monorepo-internal source paths.
+Fix and observed behavior:
+  - In `packages/runtime/`:
+    - Created `@edgecms/runtime` package bundling `apps/api/src/app.ts` and `apps/api/src/runtime/bootstrap.ts` into standalone ESM artifacts via `Bun.build` with a `cloudflare:workers` environment shim.
+    - Emitted declaration files (`dist/index.d.ts`) re-exporting Elysia application and route types.
+    - Implemented `check-package.mjs` verifying required dist outputs, private package status, types pointing to `./dist/index.d.ts`, root exports, and absence of unresolved workspace aliases.
+    - Added `packages/runtime/src/__tests__/packed-consumer.test.ts` verifying that:
+      1. Valid requests (`GET /api/health`) return 200 with structured JSON.
+      2. Invalid requests (`POST /api/health` with `text/plain`) are rejected with 415 `UNSUPPORTED_MEDIA_TYPE`.
+      3. Eden Treaty client (`treaty<App>`) retains compile-time endpoint typing (`client.api.health.get`, `client.api.admin.collections.get`).
+      4. A consumer project created outside the monorepo in a temporary directory importing from `@edgecms/runtime` compiles cleanly with `tsc --noEmit`.
+Commands / exit statuses / test counts:
+  - `bun test packages/runtime/src/__tests__/packed-consumer.test.ts`: Exit status 0 (4 pass, 0 fail, 11 expects)
+  - `bun run check:package` (C05): Exit status 0 (create-edgecms-app, @edgecms/plugin-sdk, @edgecms/runtime all passed)
+  - `bun run check:types` (C07): Exit status 0 (edgecms-api and edgecms-admin clean)
+  - `bun test apps/api/src/tests/app.contract.test.ts apps/admin/src/lib/eden-contract.test.ts` (C08): Exit status 0 (3 pass, 0 fail, 3 expects)
+  - `bun run check:all`: Exit status 0 (all quality gates passed, 0 errors, 0 warnings in oxlint)
+Browser or runtime evidence:
+  Runtime: Bun 1.4.2 (darwin arm64). Packaged runtime artifact in `packages/runtime/dist/` executed real requests via `app.handle()`, returning HTTP 200 for `/api/health` and HTTP 415 for unsupported media types.
+Critic findings and disposition:
+  - Packaging critic: Ensured `cloudflare:workers` is shimmed defensively so the bundle functions both in Worker runtimes and local testing harnesses without crashing on missing native Worker bindings.
+  - Security critic: Standard security headers and content-type enforcement retained; no duplicated auth engines.
+Proof: local, packaged
+Not verified:
+  NPM registry publication (package marked private as specified).
+Rollback and residual risk:
+  Low risk; packages are additive and existing monorepo workspaces continue to function untouched.
+Next eligible card or exact blocker:
+  F09 (Replace the starter stubs with real Worker/admin wiring) and F11 (Share the SDK and internal plugin contract).
+
 
 
 

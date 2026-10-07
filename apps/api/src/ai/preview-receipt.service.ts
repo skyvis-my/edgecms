@@ -144,9 +144,48 @@ export async function createPreviewReceipt(
 
 export interface VerifyReceiptResult {
   valid: boolean
-  error?: 'RECEIPT_NOT_FOUND' | 'RECEIPT_EXPIRED' | 'ACTOR_MISMATCH' | 'TENANT_MISMATCH' | 'HASH_MISMATCH'
+  error?:
+    | 'RECEIPT_NOT_FOUND'
+    | 'RECEIPT_EXPIRED'
+    | 'RECEIPT_ALREADY_USED'
+    | 'ACTOR_MISMATCH'
+    | 'TENANT_MISMATCH'
+    | 'HASH_MISMATCH'
   message?: string
   receipt?: PreviewReceiptRecord
+}
+
+/**
+ * Marks a preview receipt as consumed to prevent replay attacks.
+ */
+export async function markPreviewReceiptConsumed(
+  receiptId: string,
+  kv?: KVNamespace,
+  tenantId?: string
+): Promise<boolean> {
+  const now = new Date().toISOString()
+  const memoryEntry = memoryReceiptStore.get(receiptId)
+  if (memoryEntry) {
+    memoryEntry.receipt.consumedAt = now
+  }
+
+  if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
+    try {
+      const kvKey = tenantId
+        ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
+        : `${RECEIPT_KEY_PREFIX}${receiptId}`
+      const raw = await kv.get(kvKey)
+      if (raw) {
+        const record = JSON.parse(raw) as PreviewReceiptRecord
+        record.consumedAt = now
+        await kv.put(kvKey, JSON.stringify(record), { expirationTtl: 300 })
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  return true
 }
 
 /**
@@ -184,7 +223,7 @@ export async function getPreviewReceipt(
 
 /**
  * Verifies that a preview receipt is valid, unexpired, matches the actor/tenant,
- * and possesses an uncorrupted cryptographic SHA-256 hash.
+ * has not already been executed (replay check), and possesses an uncorrupted cryptographic SHA-256 hash.
  */
 export async function verifyPreviewReceipt(options: {
   receiptId: string
@@ -210,6 +249,15 @@ export async function verifyPreviewReceipt(options: {
       valid: false,
       error: 'RECEIPT_EXPIRED',
       message: `Preview receipt '${receiptId}' has expired`,
+    }
+  }
+
+  // Replay protection check
+  if (receipt.consumedAt) {
+    return {
+      valid: false,
+      error: 'RECEIPT_ALREADY_USED',
+      message: `Preview receipt '${receiptId}' has already been executed (replay prevented)`,
     }
   }
 
@@ -245,12 +293,29 @@ export async function verifyPreviewReceipt(options: {
 
   // Optional: check caller-provided commands if passed
   if (commandsToVerify && commandsToVerify.length > 0) {
-    const callerHash = await computeCommandsHash(commandsToVerify)
-    if (callerHash !== receipt.hash) {
-      return {
-        valid: false,
-        error: 'HASH_MISMATCH',
-        message: 'Supplied commands do not match preview receipt hash (divergence detected)',
+    if (commandsToVerify.length === receipt.commands.length) {
+      const callerHash = await computeCommandsHash(commandsToVerify)
+      if (callerHash !== receipt.hash) {
+        return {
+          valid: false,
+          error: 'HASH_MISMATCH',
+          message: 'Supplied commands do not match preview receipt hash (divergence detected)',
+        }
+      }
+    } else {
+      // Subset verification (e.g. executing individual commands from a multi-command receipt)
+      const storedHashes = await Promise.all(
+        receipt.commands.map((cmd) => computeCommandsHash([cmd]))
+      )
+      for (const cmd of commandsToVerify) {
+        const cmdHash = await computeCommandsHash([cmd])
+        if (!storedHashes.includes(cmdHash)) {
+          return {
+            valid: false,
+            error: 'HASH_MISMATCH',
+            message: 'Supplied command is not contained in preview receipt (divergence detected)',
+          }
+        }
       }
     }
   }

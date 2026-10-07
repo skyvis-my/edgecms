@@ -519,5 +519,6 @@ describe('publicController', () => {
     expect(response.headers.get('cache-control')).toContain('immutable')
     expect(response.headers.get('cdn-cache-control')).toBe('public, max-age=31536000')
     expect(response.headers.get('content-type')).toContain('image/avif')
+    expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
 })

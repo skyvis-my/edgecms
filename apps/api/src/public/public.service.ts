@@ -129,6 +129,7 @@ export const publicService = {
         'Cache-Control': 'public, max-age=31536000, immutable',
         'CDN-Cache-Control': 'public, max-age=31536000',
         'Content-Type': contentType,
+        'x-edgecms-cache': 'hit',
       },
     })
 

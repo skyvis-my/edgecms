@@ -7,6 +7,7 @@ import {
   __resetPreviewReceiptStoreForTests,
   computeCommandsHash,
   createPreviewReceipt,
+  markPreviewReceiptConsumed,
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
 
@@ -356,5 +357,125 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
       userId: 'u1',
     })
     expect(verification.valid).toBe(true)
+  })
+
+  it('prevents replay attacks after receipt is marked consumed', async () => {
+    const receipt = await createPreviewReceipt({
+      commands: [
+        {
+          type: 'createEntry',
+          actor: { userId: 'u1', source: 'ai' },
+          payload: { collectionSlug: 'test', data: { title: 'Once' } },
+          timestamp: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      userId: 'u1',
+    })
+
+    const initialVerify = await verifyPreviewReceipt({
+      receiptId: receipt.receiptId,
+      userId: 'u1',
+    })
+    expect(initialVerify.valid).toBe(true)
+
+    // Mark consumed
+    await markPreviewReceiptConsumed(receipt.receiptId)
+
+    const replayVerify = await verifyPreviewReceipt({
+      receiptId: receipt.receiptId,
+      userId: 'u1',
+    })
+    expect(replayVerify.valid).toBe(false)
+    expect(replayVerify.error).toBe('RECEIPT_ALREADY_USED')
+    expect(replayVerify.message).toContain('already been executed')
+  })
+
+  it('supports verifying individual command envelopes from a multi-command receipt without divergence', async () => {
+    const cmd1: CommandEnvelope = {
+      type: 'createEntry',
+      actor: { userId: 'u1', source: 'ai' },
+      payload: { collectionSlug: 'categories', data: { name: 'Tech' } },
+      timestamp: '2026-01-01T00:00:00.000Z',
+    }
+    const cmd2: CommandEnvelope = {
+      type: 'createEntry',
+      actor: { userId: 'u1', source: 'ai' },
+      payload: { collectionSlug: 'articles', data: { title: 'AI News' } },
+      timestamp: '2026-01-01T00:00:00.000Z',
+    }
+
+    const receipt = await createPreviewReceipt({
+      commands: [cmd1, cmd2],
+      userId: 'u1',
+    })
+
+    // Verification of individual commands from the receipt succeeds
+    const verifyCmd1 = await verifyPreviewReceipt({
+      receiptId: receipt.receiptId,
+      userId: 'u1',
+      commandsToVerify: [cmd1],
+    })
+    expect(verifyCmd1.valid).toBe(true)
+
+    const verifyCmd2 = await verifyPreviewReceipt({
+      receiptId: receipt.receiptId,
+      userId: 'u1',
+      commandsToVerify: [cmd2],
+    })
+    expect(verifyCmd2.valid).toBe(true)
+
+    // Verification of a tampered command fails with HASH_MISMATCH
+    const tamperedCmd: CommandEnvelope = {
+      ...cmd1,
+      payload: { collectionSlug: 'categories', data: { name: 'TAMPERED' } },
+    }
+    const verifyTampered = await verifyPreviewReceipt({
+      receiptId: receipt.receiptId,
+      userId: 'u1',
+      commandsToVerify: [tamperedCmd],
+    })
+    expect(verifyTampered.valid).toBe(false)
+    expect(verifyTampered.error).toBe('HASH_MISMATCH')
+  })
+
+  it('marks receipt consumed during executeGeneratedCommands preventing replay', async () => {
+    const receipt = await createPreviewReceipt({
+      commands: [
+        {
+          type: 'createEntry',
+          actor: { userId: 'u-exec', source: 'ai' },
+          payload: { collectionSlug: 'posts', data: { title: 'First Run' } },
+          timestamp: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      userId: 'u-exec',
+    })
+
+    mockExecuteCommand.mockResolvedValueOnce({
+      commandId: 'cmd-1',
+      type: 'createEntry',
+      status: 'success',
+      executedAt: new Date().toISOString(),
+    })
+
+    const run1 = await executeGeneratedCommands({
+      previewReceipt: receipt.receiptId,
+      userId: 'u-exec',
+      env: mockEnv,
+      db: mockDb,
+      kv: mockKv,
+    })
+    expect(run1.status).toBe('success')
+
+    // Second execution should fail because receipt was consumed
+    expect(
+      executeGeneratedCommands({
+        previewReceipt: receipt.receiptId,
+        userId: 'u-exec',
+        env: mockEnv,
+        db: mockDb,
+        kv: mockKv,
+      })
+    ).rejects.toThrow('already been executed')
   })
 })

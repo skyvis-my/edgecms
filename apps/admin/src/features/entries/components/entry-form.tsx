@@ -1,5 +1,5 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
@@ -65,6 +65,14 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const [scheduledPublishAt, setScheduledPublishAt] = useState('')
   const [scheduledUnpublishAt, setScheduledUnpublishAt] = useState('')
   const [showScheduleControls, setShowScheduleControls] = useState(false)
+
+  // Track latest known version to avoid 409 conflicts between background autosave and manual save
+  const currentVersionRef = useRef(entry?.version ?? 1)
+  useEffect(() => {
+    if (entry?.version != null) {
+      currentVersionRef.current = Math.max(currentVersionRef.current, entry.version)
+    }
+  }, [entry?.version])
 
   // Track active locale for editing
   const [activeLocale, setActiveLocale] = useState(collection.defaultLocale)
@@ -210,14 +218,17 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         })
         toast.success('Entry created successfully')
       } else if (entry) {
-        await updateMutation.mutateAsync({
+        const updated = await updateMutation.mutateAsync({
           id: entry.id,
           input: {
             slug: formData.slug,
             data: formData.data,
           },
-          optimisticVersion: entry.version,
+          optimisticVersion: currentVersionRef.current,
         })
+        if (updated?.version) {
+          currentVersionRef.current = updated.version
+        }
         toast.success('Entry updated successfully')
       }
       if (onSaved) {
@@ -229,24 +240,51 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   }
 
+  const autosaveStateRef = useRef({
+    isDirty: formState.isDirty,
+    isSubmitting,
+    isAutosaving,
+    entry,
+    form,
+  })
+  useEffect(() => {
+    autosaveStateRef.current = {
+      isDirty: formState.isDirty,
+      isSubmitting,
+      isAutosaving,
+      entry,
+      form,
+    }
+  })
+
   // 30-second periodic background draft auto-save loop (C-06)
   useEffect(() => {
     if (mode !== 'edit' || !entry) return
     const interval = setInterval(async () => {
-      if (formState.isDirty && !isSubmitting && !isAutosaving) {
-        const values = form.getValues()
+      const {
+        isDirty,
+        isSubmitting: submitting,
+        isAutosaving: saving,
+        entry: curEntry,
+        form: curForm,
+      } = autosaveStateRef.current
+      if (isDirty && !submitting && !saving && curEntry) {
+        const values = curForm.getValues()
         try {
           setIsAutosaving(true)
-          await updateMutation.mutateAsync({
-            id: entry.id,
+          const updated = await updateMutation.mutateAsync({
+            id: curEntry.id,
             input: {
               slug: values.slug,
               data: values.data,
             },
-            optimisticVersion: entry.version,
+            optimisticVersion: currentVersionRef.current,
           })
+          if (updated?.version) {
+            currentVersionRef.current = updated.version
+          }
           setLastAutosavedAt(new Date())
-          form.reset(values)
+          curForm.reset(values)
         } catch (err) {
           logger.warn('Draft background autosave failed:', err)
         } finally {
@@ -256,7 +294,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }, 30_000)
 
     return () => clearInterval(interval)
-  }, [mode, entry, formState.isDirty, isSubmitting, isAutosaving, form, updateMutation])
+  }, [mode, entry?.id, updateMutation])
 
   const handlePublishNow = async () => {
     if (!entry) return
@@ -285,6 +323,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       toast.error('Please select a valid publish date and time')
       return
     }
+    if (date.getTime() <= Date.now()) {
+      toast.error('Scheduled publish date must be in the future')
+      return
+    }
     try {
       await schedulePublishMutation.mutateAsync({
         id: entry.id,
@@ -302,6 +344,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     const date = new Date(scheduledUnpublishAt)
     if (isNaN(date.getTime())) {
       toast.error('Please select a valid unpublish date and time')
+      return
+    }
+    if (date.getTime() <= Date.now()) {
+      toast.error('Scheduled unpublish date must be in the future')
       return
     }
     try {

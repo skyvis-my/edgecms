@@ -89,6 +89,7 @@ describe('commandsController', () => {
       ['UNKNOWN_COMMAND', 400],
       ['INVALID_TRANSITION', 400],
       ['INVALID_STATUS_TRANSITION', 400],
+      ['INVALID_PREVIEW_RECEIPT', 400],
       ['UNAUTHORIZED', 403],
     ] as const
 
@@ -103,6 +104,32 @@ describe('commandsController', () => {
       )
       expect(response.status).toBe(status)
     }
+  })
+
+  it('forwards previewReceipt in envelope to executeCommand', async () => {
+    mockExecuteCommand.mockResolvedValueOnce({
+      status: 'success',
+      type: 'updateEntry',
+      data: { id: 'e1' },
+    })
+
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/commands', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          ...baseBody,
+          previewReceipt: 'rcpt_test_123',
+        }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const calls = mockExecuteCommand.mock.calls
+    const lastCall = calls[calls.length - 1]
+    expect(lastCall).toBeDefined()
+    const [, envelope] = lastCall!
+    expect(envelope.previewReceipt).toBe('rcpt_test_123')
   })
 
   it('returns 500 for unknown error code and for missing error object', async () => {

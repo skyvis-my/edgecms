@@ -250,6 +250,22 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     const execData = JSON.parse(execFirstItem.text)
     expect(execData.status).toBe('success')
     expect(execData.commandId).toBe('cmd-exec-1')
+
+    // 3. Replay attempt should be rejected
+    const replayRes = await processMcpMessage(ctx, {
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: {
+        name: 'edgecms_execute_command',
+        arguments: {
+          previewReceipt: receiptId,
+        },
+      },
+    })
+    const replayResult = replayRes.result as { isError?: boolean; content: Array<{ text: string }> }
+    expect(replayResult.isError).toBe(true)
+    expect(replayResult.content[0]?.text).toContain('already been executed')
   })
 
   it('returns JSON-RPC error -32601 for unknown methods', async () => {

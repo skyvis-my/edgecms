@@ -73,6 +73,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         optimisticVersion: body.optimisticVersion,
         transactionId: body.transactionId,
         dryRun: body.dryRun,
+        previewReceipt: body.previewReceipt,
         timestamp: body.timestamp,
       }
 
@@ -125,6 +126,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
           case 'UNKNOWN_COMMAND':
           case 'INVALID_TRANSITION':
           case 'INVALID_STATUS_TRANSITION':
+          case 'INVALID_PREVIEW_RECEIPT':
             set.status = 400
             break
           case 'UNAUTHORIZED':
@@ -177,6 +179,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
         transactionId: t.Optional(t.String({ minLength: 1 })),
         dryRun: t.Optional(t.Boolean()),
+        previewReceipt: t.Optional(t.String({ minLength: 1 })),
         timestamp: t.String(),
       }),
     }

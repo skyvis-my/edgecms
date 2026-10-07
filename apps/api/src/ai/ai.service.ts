@@ -21,7 +21,11 @@ import {
   type WorkflowStep,
 } from './workflows/workflow-engine'
 import type { WorkflowId } from './workflows/workflow-registry'
-import { createPreviewReceipt, verifyPreviewReceipt } from './preview-receipt.service'
+import {
+  createPreviewReceipt,
+  markPreviewReceiptConsumed,
+  verifyPreviewReceipt,
+} from './preview-receipt.service'
 
 /**
  * AI Service for Command Generation
@@ -363,6 +367,8 @@ export async function executeGeneratedCommands(options: {
         }
       }
     }
+
+    await markPreviewReceiptConsumed(previewReceipt, kv, metadata?.tenantId)
 
     incrementMetric('ai_command_runs_total', { status: 'success' })
     return {

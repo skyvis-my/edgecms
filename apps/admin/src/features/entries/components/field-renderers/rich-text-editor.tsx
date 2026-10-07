@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect } from 'react'
 import { useEditor, EditorContent } from '@tiptap/react'
 import StarterKit from '@tiptap/starter-kit'
 import Image from '@tiptap/extension-image'
@@ -157,6 +157,22 @@ export function RichTextEditor({
       },
     },
   })
+
+  // Synchronize external value changes (e.g. async fetch from TanStack Query)
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    const nextParsed = parseInitialContent(value)
+    if (typeof nextParsed === 'string') {
+      if (editor.getHTML() !== nextParsed && (nextParsed !== '' || !editor.isEmpty)) {
+        editor.commands.setContent(nextParsed, { emitUpdate: false })
+      }
+    } else if (nextParsed && typeof nextParsed === 'object') {
+      const currentJson = editor.getJSON()
+      if (JSON.stringify(currentJson) !== JSON.stringify(nextParsed)) {
+        editor.commands.setContent(nextParsed, { emitUpdate: false })
+      }
+    }
+  }, [editor, value])
 
   const addLink = useCallback(() => {
     if (!editor) return

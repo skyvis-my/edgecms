@@ -110,4 +110,16 @@ describe('RichTextEditor', () => {
       )
     })
   })
+
+  it('updates editor content when value prop changes dynamically', async () => {
+    const { rerender } = render(<RichTextEditor value="<p>Initial text</p>" onChange={() => {}} />)
+    await waitFor(() => {
+      expect(screen.getByText('Initial text')).toBeInTheDocument()
+    })
+
+    rerender(<RichTextEditor value="<p>Updated text from server</p>" onChange={() => {}} />)
+    await waitFor(() => {
+      expect(screen.getByText('Updated text from server')).toBeInTheDocument()
+    })
+  })
 })
