@@ -5,56 +5,34 @@ import { id } from '@/shared/schemas'
 import type { EventType } from '@/webhooks/event-bus'
 import { signPayload } from '@/webhooks/webhook-delivery.service'
 import { validateWebhookDestination } from '@/webhooks/webhook-destination-policy'
-import type { PluginHook } from './plugin-hooks'
-import type { HookName } from './plugin-registry'
+import type {
+  PluginAdminMenuItem,
+  PluginAiTool,
+  PluginDefinition,
+  PluginFieldType,
+  PluginGeneratedCommand,
+  PluginHook,
+  PluginMetadata,
+  PluginRouteFactory,
+} from '@edgecms/plugin-sdk'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
-export type PluginAiGeneratedCommand = {
-  type: CommandEnvelope['type']
-  payload: Record<string, unknown>
-}
+export type PluginAiGeneratedCommand = PluginGeneratedCommand<CommandEnvelope['type']>
 
 export type AnyElysia = Elysia<any, any, any, any, any, any, any>
 
-export type TrustedPluginAiTool = {
-  name: string
-  description: string
-  parameters: Type
-  toCommands: (args: Record<string, unknown>) => PluginAiGeneratedCommand[]
-}
+export type TrustedPluginAiTool = PluginAiTool<PluginAiGeneratedCommand, Type>
 
-export type TrustedPluginRouteFactory = () => AnyElysia
+export type TrustedPluginRouteFactory = PluginRouteFactory<AnyElysia>
 
-export type TrustedPluginFieldType = {
-  type: string
-  label: string
-  validator: Type
-  defaultValue?: unknown
-}
+export type TrustedPluginFieldType = PluginFieldType<Type>
 
-export type TrustedPluginMetadata = {
-  displayName: string
-  description: string
-  version: string
-  author?: string
-  category?: string
-  permissions?: string[]
-}
+export type TrustedPluginMetadata = PluginMetadata
 
-export type TrustedPluginAdminMenuItem = {
-  label: string
-  path: string
-  group?: string
-}
+export type TrustedPluginAdminMenuItem = PluginAdminMenuItem
 
-export type TrustedPluginDefinition = {
-  metadata?: TrustedPluginMetadata
-  hooks: Partial<Record<HookName, PluginHook>>
-  aiTools?: TrustedPluginAiTool[]
-  routes?: Record<string, TrustedPluginRouteFactory>
-  fields?: TrustedPluginFieldType[]
-  adminMenu?: TrustedPluginAdminMenuItem[]
-}
+export type TrustedPluginDefinition = PluginDefinition<AnyElysia, PluginAiGeneratedCommand, Type>
+
 
 const noopHook: PluginHook = async () => {}
 const pluginUpdateEntryTool: TrustedPluginAiTool = {

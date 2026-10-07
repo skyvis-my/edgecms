@@ -97,6 +97,7 @@
         "@ai-sdk/google": "^3.0.130",
         "@ai-sdk/openai": "^3.0.124",
         "@casl/ability": "^6.8.1",
+        "@edgecms/plugin-sdk": "workspace:*",
         "@edgecms/schemas": "workspace:*",
         "@elysiajs/openapi": "1.4.14",
         "ai": "^6.0.301",

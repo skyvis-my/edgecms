@@ -145,6 +145,7 @@ describe('loadPlugins', () => {
         sandbox: 'trusted_catalog',
         adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
+        rejectionCode: 'UNTRUSTED_CATALOG',
       },
     ])
   })
@@ -466,6 +467,7 @@ describe('loadPlugins', () => {
       sandbox: 'trusted_catalog',
       adminMenu: [],
       reason: 'Plugin is not in trusted catalog and was not loaded',
+      rejectionCode: 'UNTRUSTED_CATALOG',
     })
   })
 

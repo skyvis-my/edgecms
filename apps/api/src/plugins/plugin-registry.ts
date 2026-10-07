@@ -1,7 +1,7 @@
-import type { PluginHook, PluginHookContext } from './plugin-hooks'
+import type { HookName, PluginHook, PluginHookContext } from '@edgecms/plugin-sdk'
 import { incrementMetric } from '@/observability/metrics'
 
-export type HookName = 'beforeCommand' | 'afterCommand' | 'beforeAiCommand'
+export type { HookName }
 const DEFAULT_HOOK_TIMEOUT_MS = 250
 
 export class PluginRegistry {

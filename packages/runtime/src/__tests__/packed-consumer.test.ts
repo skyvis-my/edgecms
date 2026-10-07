@@ -129,6 +129,7 @@ describe('F08 — Packed consumer runtime qualification', () => {
                 join(packageRoot, '..', '..', 'apps', 'api', 'src', 'observability/metrics.ts'),
               ],
               'edgecms-api': [join(packageRoot, '..', '..', 'apps', 'api', 'src', 'main.ts')],
+              '@edgecms/plugin-sdk': [join(packageRoot, '..', 'plugin-sdk', 'src', 'index.ts')],
               '@edgecms/schemas': [join(packageRoot, '..', 'schemas', 'src', 'index.ts')],
               '@edgecms/schemas/*': [join(packageRoot, '..', 'schemas', 'src', '*')],
               '@/*': [join(packageRoot, '..', '..', 'apps', 'api', 'src', '*')],

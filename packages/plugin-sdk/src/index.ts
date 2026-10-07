@@ -1,3 +1,5 @@
+export const PLUGIN_SDK_VERSION = '0.1.0' as const
+
 export type PluginCommandType = string
 
 export type PluginHookContext = {
@@ -122,9 +124,24 @@ export type TrustedPluginDefinition<
   TSchema = PluginSchemaLike,
 > = PluginDefinition<TApp, TCommand, TSchema>
 
+export type PluginAdmissionRejectionCode =
+  | 'DUPLICATE_OWNERSHIP'
+  | 'MISSING_DEPENDENCY'
+  | 'CYCLIC_DEPENDENCY'
+  | 'INCOMPATIBLE_CORE'
+  | 'INCOMPATIBLE_SDK'
+  | 'MISSING_REQUIRED_BINDING'
+  | 'UNAUTHORIZED_CONTRIBUTION'
+  | 'UNTRUSTED_CATALOG'
+
 export type PluginManifest = {
   name: string
   enabled?: boolean
+  version?: string
+  coreVersionRange?: string
+  sdkVersionRange?: string
+  dependencies?: string[]
+  requiredBindings?: Array<'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER'>
   hooks?: Partial<Record<PluginHookName, PluginHook>>
   metadata?: PluginMetadata
 }
@@ -146,6 +163,7 @@ export type LoadedPluginMetadata = {
   metadata?: PluginMetadata
   adminMenu: PluginAdminMenuItem[]
   reason?: string
+  rejectionCode?: PluginAdmissionRejectionCode
 }
 
 export type PluginAdminListResponse = {

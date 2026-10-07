@@ -23,6 +23,8 @@
       "edgecms-api/plugins/plugin-loader": ["../../apps/api/src/plugins/plugin-loader.ts"],
       "edgecms-api/plugins/plugin-registry": ["../../apps/api/src/plugins/plugin-registry.ts"],
       "edgecms-api/observability/metrics": ["../../apps/api/src/observability/metrics.ts"],
+      "@edgecms/plugin-sdk": ["../../packages/plugin-sdk/src/index.ts"],
+      "@edgecms/plugin-sdk/*": ["../../packages/plugin-sdk/src/*"],
       "@edgecms/schemas": ["../../packages/schemas/src/index.ts"],
       "@edgecms/schemas/*": ["../../packages/schemas/src/*"],
       "@/*": ["../../apps/api/src/*"]

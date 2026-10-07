@@ -90,6 +90,7 @@ describe('pluginsController', () => {
         }
         adminMenu: Array<{ label: string; path: string; group?: string }>
         reason?: string
+        rejectionCode?: string
       }>
     }
     expect(body.success).toBe(true)
@@ -143,6 +144,7 @@ describe('pluginsController', () => {
         sandbox: 'trusted_catalog',
         adminMenu: [],
         reason: 'Plugin is not in trusted catalog and was not loaded',
+        rejectionCode: 'UNTRUSTED_CATALOG',
       },
     ])
   })

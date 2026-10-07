@@ -1,6 +1,5 @@
 import { Elysia } from 'elysia'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
-import type { PluginHook } from './plugin-hooks'
 import {
   type HookName,
   type PluginRegistry,
@@ -13,13 +12,20 @@ import {
   type TrustedPluginAdminMenuItem,
   type TrustedPluginDefinition,
   type TrustedPluginFieldType,
-  type TrustedPluginMetadata,
   type TrustedPluginRouteFactory,
 } from './trusted-plugin-catalog'
-export type PluginManifest = {
-  name: string
-  enabled?: boolean
-  hooks?: Partial<Record<HookName, PluginHook>>
+
+import {
+  PLUGIN_SDK_VERSION,
+  type PluginAdmissionRejectionCode,
+  type PluginManifest,
+} from '@edgecms/plugin-sdk'
+import { API_VERSION } from '@/version'
+
+export { PLUGIN_SDK_VERSION }
+export type {
+  PluginAdmissionRejectionCode,
+  PluginManifest,
 }
 
 type PluginConfigEntry = {
@@ -31,20 +37,19 @@ type PluginLoadOptions = {
   kv?: KVNamespace
 }
 
-export type LoadedPluginMetadata = {
-  name: string
-  enabled: boolean
-  hooks: HookName[]
-  aiTools: string[]
-  routes: string[]
-  adminRoutes: string[]
-  publicRoutes: string[]
-  status: 'loaded' | 'blocked' | 'disabled'
-  sandbox: 'trusted_catalog'
-  metadata?: TrustedPluginMetadata
-  adminMenu: TrustedPluginAdminMenuItem[]
-  reason?: string
+import type {
+  LoadedPluginMetadata,
+  LoadedPluginSandbox,
+  LoadedPluginStatus,
+} from '@edgecms/plugin-sdk'
+
+export type {
+  LoadedPluginMetadata,
+  LoadedPluginSandbox,
+  LoadedPluginStatus,
 }
+
+
 
 function deepFreeze<T>(value: T): T {
   if (!value || typeof value !== 'object') return value
@@ -127,6 +132,132 @@ function getTrustedAdminMenu(
   return { adminMenu, blockedAdminMenuLabels }
 }
 
+function parseSemver(v: string): [number, number, number] | null {
+  const parts = v.trim().replace(/^[\^~>=<]+/, '').split('.').map(Number)
+  if (parts.length < 3 || parts.some(n => Number.isNaN(n))) return null
+  return [parts[0]!, parts[1]!, parts[2]!]
+}
+
+function isCompatibleVersion(actualVersion: string, expectedRange: string | undefined): boolean {
+  if (!expectedRange || expectedRange === '*' || expectedRange === 'latest') return true
+  const actual = parseSemver(actualVersion)
+  const expected = parseSemver(expectedRange)
+  if (!actual || !expected) return true
+  // Match major versions for semantic compatibility
+  return actual[0] === expected[0]
+}
+
+export type AdmissionFailure = {
+  rejectionCode: PluginAdmissionRejectionCode
+  reason: string
+}
+
+function hasCyclicDependency(
+  pluginName: string,
+  allManifests: PluginManifest[],
+  visited: Set<string> = new Set(),
+  stack: Set<string> = new Set()
+): boolean {
+  if (stack.has(pluginName)) return true
+  if (visited.has(pluginName)) return false
+
+  visited.add(pluginName)
+  stack.add(pluginName)
+
+  const manifest = allManifests.find((m) => m.name === pluginName)
+  if (manifest?.dependencies) {
+    for (const dep of manifest.dependencies) {
+      if (hasCyclicDependency(dep, allManifests, visited, stack)) {
+        return true
+      }
+    }
+  }
+
+  stack.delete(pluginName)
+  return false
+}
+
+export function validatePluginAdmission(
+  manifest: PluginManifest,
+  allManifests: PluginManifest[],
+  trustedPlugin: TrustedPluginDefinition | undefined,
+  activeBindings?: Record<string, unknown>,
+  claimedRouteNames?: Set<string>
+): AdmissionFailure | null {
+  if (!trustedPlugin) {
+    return {
+      rejectionCode: 'UNTRUSTED_CATALOG',
+      reason: 'Plugin is not in trusted catalog and was not loaded',
+    }
+  }
+
+  // 1. Duplicate Route Ownership
+  if (claimedRouteNames && trustedPlugin.routes) {
+    for (const routeName of Object.keys(trustedPlugin.routes)) {
+      if (claimedRouteNames.has(routeName)) {
+        return {
+          rejectionCode: 'DUPLICATE_OWNERSHIP',
+          reason: `Duplicate route ownership detected for '${routeName}'`,
+        }
+      }
+    }
+  }
+
+  // 2. Cyclic Dependencies
+  if (manifest.dependencies && manifest.dependencies.length > 0) {
+    if (hasCyclicDependency(manifest.name, allManifests)) {
+      return {
+        rejectionCode: 'CYCLIC_DEPENDENCY',
+        reason: `Cyclic dependency detected for plugin '${manifest.name}'`,
+      }
+    }
+  }
+
+  // 3. Incompatible Core
+  if (manifest.coreVersionRange && !isCompatibleVersion(API_VERSION, manifest.coreVersionRange)) {
+    return {
+      rejectionCode: 'INCOMPATIBLE_CORE',
+      reason: `Plugin requires EdgeCMS core ${manifest.coreVersionRange}, but current version is ${API_VERSION}`,
+    }
+  }
+
+  // 4. Incompatible SDK
+  if (manifest.sdkVersionRange && !isCompatibleVersion(PLUGIN_SDK_VERSION, manifest.sdkVersionRange)) {
+    return {
+      rejectionCode: 'INCOMPATIBLE_SDK',
+      reason: `Plugin requires Plugin SDK ${manifest.sdkVersionRange}, but current version is ${PLUGIN_SDK_VERSION}`,
+    }
+  }
+
+  // 5. Missing Dependencies
+  if (manifest.dependencies && manifest.dependencies.length > 0) {
+    const available = new Set(allManifests.filter((m) => m.enabled !== false).map((m) => m.name))
+    for (const dep of manifest.dependencies) {
+      if (!available.has(dep)) {
+        return {
+          rejectionCode: 'MISSING_DEPENDENCY',
+          reason: `Missing required plugin dependency: '${dep}'`,
+        }
+      }
+    }
+  }
+
+  // 6. Missing Required Cloudflare Bindings
+  if (manifest.requiredBindings && manifest.requiredBindings.length > 0 && activeBindings) {
+    for (const binding of manifest.requiredBindings) {
+      if (!activeBindings[binding]) {
+        return {
+          rejectionCode: 'MISSING_REQUIRED_BINDING',
+          reason: `Missing required environment binding: '${binding}'`,
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+
 export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
   if (!raw) return []
 
@@ -139,10 +270,26 @@ export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
         if (!entry || typeof entry !== 'object') return false
         return typeof (entry as { name?: unknown }).name === 'string'
       })
-      .map((entry) => ({
-        name: entry.name.trim(),
-        enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
-      }))
+      .map((entry) => {
+        const rawEntry = entry as Record<string, unknown>
+        const dependencies = Array.isArray(rawEntry.dependencies)
+          ? rawEntry.dependencies.filter((d): d is string => typeof d === 'string')
+          : undefined
+        const requiredBindings = Array.isArray(rawEntry.requiredBindings)
+          ? (rawEntry.requiredBindings.filter((b): b is 'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER' =>
+              typeof b === 'string') as Array<'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER'>)
+          : undefined
+
+        return {
+          name: entry.name.trim(),
+          enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+          version: typeof rawEntry.version === 'string' ? rawEntry.version : undefined,
+          dependencies,
+          requiredBindings,
+          coreVersionRange: typeof rawEntry.coreVersionRange === 'string' ? rawEntry.coreVersionRange : undefined,
+          sdkVersionRange: typeof rawEntry.sdkVersionRange === 'string' ? rawEntry.sdkVersionRange : undefined,
+        }
+      })
       .filter((entry) => entry.name.length > 0)
   } catch {
     return []
@@ -180,20 +327,30 @@ export class PluginRuntime {
   }
 
   getLoadedPlugins(): LoadedPluginMetadata[] {
-    return this.loadedPlugins.map((plugin) => ({
-      name: plugin.name,
-      enabled: plugin.enabled,
-      hooks: [...plugin.hooks],
-      aiTools: [...plugin.aiTools],
-      routes: [...plugin.routes],
-      adminRoutes: [...plugin.adminRoutes],
-      publicRoutes: [...plugin.publicRoutes],
-      status: plugin.status,
-      sandbox: plugin.sandbox,
-      metadata: plugin.metadata ? { ...plugin.metadata } : undefined,
-      adminMenu: plugin.adminMenu.map((item) => ({ ...item })),
-      reason: plugin.reason,
-    }))
+    return this.loadedPlugins.map((plugin) => {
+      const entry: LoadedPluginMetadata = {
+        name: plugin.name,
+        enabled: plugin.enabled,
+        hooks: [...plugin.hooks],
+        aiTools: [...plugin.aiTools],
+        routes: [...plugin.routes],
+        adminRoutes: [...plugin.adminRoutes],
+        publicRoutes: [...plugin.publicRoutes],
+        status: plugin.status,
+        sandbox: plugin.sandbox,
+        adminMenu: plugin.adminMenu.map((item) => ({ ...item })),
+      }
+      if (plugin.metadata !== undefined) {
+        entry.metadata = { ...plugin.metadata }
+      }
+      if (plugin.reason !== undefined) {
+        entry.reason = plugin.reason
+      }
+      if (plugin.rejectionCode !== undefined) {
+        entry.rejectionCode = plugin.rejectionCode
+      }
+      return entry
+    })
   }
 
   getLoadedPluginAiTools(): TrustedPluginAiTool[] {
@@ -232,6 +389,7 @@ export class PluginRuntime {
     this.loadedPluginFields = []
     this.loadedPluginRoutes = []
     const loadedToolNames = new Set<string>()
+    const claimedRouteNames = new Set<string>()
 
     for (const manifest of manifests) {
       const enabled = manifest.enabled !== false
@@ -262,7 +420,8 @@ export class PluginRuntime {
         continue
       }
 
-      if (!trustedPlugin) {
+      const admissionFailure = validatePluginAdmission(manifest, manifests, trustedPlugin, undefined, claimedRouteNames)
+      if (admissionFailure) {
         this.loadedPlugins.push({
           name: manifest.name,
           enabled: true,
@@ -274,10 +433,13 @@ export class PluginRuntime {
           status: 'blocked',
           sandbox: 'trusted_catalog',
           adminMenu: [],
-          reason: 'Plugin is not in trusted catalog and was not loaded',
+          reason: admissionFailure.reason,
+          rejectionCode: admissionFailure.rejectionCode,
         })
         continue
       }
+      if (!trustedPlugin) continue
+
 
       for (const [hookName, hook] of Object.entries(trustedPlugin.hooks)) {
         if (!hook) continue
@@ -328,6 +490,7 @@ export class PluginRuntime {
         }
 
         loadedRouteNames.push(routeName)
+        claimedRouteNames.add(routeName)
         if (routeKinds.includes('admin')) loadedAdminRouteNames.push(routeName)
         this.loadedPluginRoutes.push({
           pluginName: manifest.name,
@@ -383,6 +546,7 @@ export class PluginRuntime {
     this.loadedPluginFields = []
     this.loadedPluginRoutes = []
     const loadedToolNames = new Set<string>()
+    const claimedRouteNames = new Set<string>()
 
     for (const manifest of manifests) {
       const enabled =
@@ -415,7 +579,14 @@ export class PluginRuntime {
         continue
       }
 
-      if (!trustedPlugin) {
+      const admissionFailure = validatePluginAdmission(
+        manifest,
+        manifests,
+        trustedPlugin,
+        options.kv ? { CACHE: options.kv } : undefined,
+        claimedRouteNames
+      )
+      if (admissionFailure) {
         this.loadedPlugins.push({
           name: manifest.name,
           enabled: true,
@@ -427,10 +598,13 @@ export class PluginRuntime {
           status: 'blocked',
           sandbox: 'trusted_catalog',
           adminMenu: [],
-          reason: 'Plugin is not in trusted catalog and was not loaded',
+          reason: admissionFailure.reason,
+          rejectionCode: admissionFailure.rejectionCode,
         })
         continue
       }
+      if (!trustedPlugin) continue
+
 
       for (const [hookName, hook] of Object.entries(trustedPlugin.hooks)) {
         if (!hook) continue
@@ -480,6 +654,7 @@ export class PluginRuntime {
         }
 
         loadedRouteNames.push(routeName)
+        claimedRouteNames.add(routeName)
         if (routeKinds.includes('admin')) loadedAdminRouteNames.push(routeName)
         this.loadedPluginRoutes.push({
           pluginName: manifest.name,

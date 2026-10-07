@@ -1,4 +1,3 @@
-import { env } from 'cloudflare:workers'
 import { createDb } from '@/database/db'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { tenantsRepository } from '@/tenants/tenants.repository'
@@ -72,6 +71,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
   }
 
   cached = (async () => {
+    const { env } = await import('cloudflare:workers')
     const typedEnv = env as {
       DB: D1Database
       BETTER_AUTH_SECRET?: string

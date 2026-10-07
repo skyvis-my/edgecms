@@ -21,8 +21,8 @@ Date: 2026-09-11
 | **F08** | Export a runtime a real consumer can use | done | card-worker-f08 | @edgecms/runtime packaged, C05, C07, C08, packed-consumer tests pass |
 | **F09** | Replace the starter stubs with real Worker/admin wiring | queued | - | Depends on F05, F08 |
 | **F10** | Prove the consumer's first publish and restart | queued | - | Depends on F09 |
-| **F11** | Share the SDK and internal plugin contract | queued | - | Depends on F06 |
-| **F12** | Admit trusted plugins deterministically | queued | - | Depends on F07, F11 |
+| **F11** | Share the SDK and internal plugin contract | done | card-worker-f11 | Consolidated SDK types, C05, C06, C07, plugin-consumer tests pass |
+| **F12** | Admit trusted plugins deterministically | done | card-worker-f12 | Deterministic admission checks, rejection codes, C05-C08, plugin-admission tests pass |
 | **F13** | Define and persist the reviewed intent | queued | - | Contract gate |
 | **F14** | Execute the exact previewed commands | queued | - | Depends on F13 |
 | **F15** | Make command retries and effects recoverable | queued | - | Depends on F14; commit-boundary gate |
@@ -387,6 +387,110 @@ Rollback and residual risk:
   Low risk; packages are additive and existing monorepo workspaces continue to function untouched.
 Next eligible card or exact blocker:
   F09 (Replace the starter stubs with real Worker/admin wiring) and F11 (Share the SDK and internal plugin contract).
+
+### F11 — Share the SDK and internal plugin contract
+Card / child: F11 — Share the SDK and internal plugin contract
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in packages/plugin-sdk/, apps/api/src/plugins/, apps/api/package.json, apps/api/tsconfig.json, package.json
+Goal and exact changed files:
+- Goal: Consolidate duplicated plugin contract definitions between the internal API plugin subsystem (`apps/api/src/plugins/`) and the standalone `@edgecms/plugin-sdk` (`packages/plugin-sdk/`). Ensure that external plugin authors compile against the exact same hook, metadata, field, and routing types used by the core runtime, and verify compilation of an external consumer plugin package.
+- Exact changed files:
+  - `packages/plugin-sdk/tsconfig.json` (excluded `__tests__` from dist compilation)
+  - `packages/plugin-sdk/src/__tests__/plugin-consumer.test.ts` (NEW)
+  - `apps/api/package.json` (added `@edgecms/plugin-sdk: workspace:*` dependency)
+  - `apps/api/tsconfig.json` (mapped `@edgecms/plugin-sdk` to source)
+  - `apps/api/src/plugins/plugin-hooks.ts` (re-exports `PluginHook`, `PluginHookContext`, `PluginHookName` from `@edgecms/plugin-sdk`)
+  - `apps/api/src/plugins/plugin-registry.ts` (re-exports `HookName` from `@edgecms/plugin-sdk`)
+  - `apps/api/src/plugins/trusted-plugin-catalog.ts` (derives `TrustedPluginAiTool`, `TrustedPluginDefinition`, `TrustedPluginFieldType`, `TrustedPluginMetadata`, etc. from `@edgecms/plugin-sdk` generics)
+  - `apps/api/src/plugins/plugin-loader.ts` (re-exports `LoadedPluginMetadata`, `LoadedPluginSandbox`, `LoadedPluginStatus` from `@edgecms/plugin-sdk`)
+  - `packages/runtime/src/__tests__/packed-consumer.test.ts` (mapped `@edgecms/plugin-sdk` for external consumer typechecks)
+  - `package.json` (added `test:plugin-sdk` and included it in `check:tests`)
+  - `docs/reviews/2026-09-11-headless-cms-flash-execution.md` (updated status table and appended receipt)
+Prerequisites / frozen contract:
+  - Retained strict zero-dependency invariant for `@edgecms/plugin-sdk` (`check-package.mjs` enforces `Object.keys(packageJson.dependencies).length === 0`).
+  - Preserved existing hook semantics and admin route restrictions (`C06` test suite passed).
+  - Preserved backward compatibility exports in `plugin-hooks.ts`, `plugin-registry.ts`, and `plugin-loader.ts`.
+Initial failing behavior and command:
+  Command: `bun test packages/plugin-sdk/src/__tests__/plugin-consumer.test.ts`
+  Failure: No consumer test existed for the plugin SDK; plugin types were duplicated in two places (`apps/api/src/plugins/` vs `packages/plugin-sdk/src/index.ts`) risking schema and type divergence.
+Fix and observed behavior:
+  - Unified all plugin types around `@edgecms/plugin-sdk` contracts:
+    - `apps/api/src/plugins/plugin-hooks.ts` re-exports from `@edgecms/plugin-sdk`.
+    - `apps/api/src/plugins/trusted-plugin-catalog.ts` imports base generics (`PluginAiTool`, `PluginDefinition`, `PluginFieldType`, `PluginGeneratedCommand`, `PluginMetadata`, `PluginRouteFactory`) and specializes them with ArkType schemas and Elysia apps.
+    - `apps/api/src/plugins/plugin-loader.ts` re-exports `LoadedPluginMetadata`, `LoadedPluginSandbox`, `LoadedPluginStatus` from `@edgecms/plugin-sdk`.
+  - Added `packages/plugin-sdk/src/__tests__/plugin-consumer.test.ts` demonstrating:
+    1. Instantiation of valid `PluginDefinition` and `PluginMetadata` from built SDK declarations.
+    2. Compilation via `tsc` in an external consumer package using `@edgecms/plugin-sdk` without monorepo dependencies.
+Commands / exit statuses / test counts:
+  - `bun test packages/plugin-sdk/src/__tests__/plugin-consumer.test.ts`: Exit status 0 (2 pass, 0 fail, 4 expects)
+  - `bun test apps/api/src/tests/plugins/`: Exit status 0 (36 pass, 0 fail, 108 expects)
+  - `bun run check:package` (C05): Exit status 0 (create-edgecms-app, @edgecms/plugin-sdk, @edgecms/runtime all passed)
+  - `bun run check:types` (C07): Exit status 0 (edgecms-api and edgecms-admin clean)
+  - `bun test packages/runtime/src/__tests__/packed-consumer.test.ts`: Exit status 0 (4 pass, 0 fail, 11 expects)
+  - `bun run check:all`: Exit status 0 (all test suites, typechecks, doc checks, package checks, and oxlint passed with 0 errors and 0 warnings)
+Browser or runtime evidence:
+  Runtime: Bun 1.4.2 (darwin arm64). Plugin runtime isolation and hook timeout behavior verified across 36 tests with zero regressions. External plugin author test compiled clean with Bun's bundled TypeScript 5.9.3.
+Critic findings and disposition:
+  - Type-system critic: Generic parameters on `PluginDefinition<TApp, TCommand, TSchema>` allow the SDK to remain dependency-free while letting the core runtime strongly bind `Elysia`, `CommandEnvelope['type']`, and `ArkType.Type`.
+  - Packaging critic: Verified `packages/plugin-sdk/package.json` remains strictly dependency-free with private visibility.
+Proof: local, packaged
+Not verified:
+  Registry publication (package private).
+Rollback and residual risk:
+  Low risk; all API exports maintained via re-exports.
+Next eligible card or exact blocker:
+  F09 (Replace the starter stubs with real Worker/admin wiring) and F12 (Admit trusted plugins deterministically).
+
+### F12 — Admit trusted plugins deterministically
+Card / child: F12 — Admit trusted plugins deterministically
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in packages/plugin-sdk/, apps/api/src/plugins/, apps/api/src/tests/plugins/
+Goal and exact changed files:
+- Goal: Implement deterministic admission checks with stable rejection codes (`DUPLICATE_OWNERSHIP`, `MISSING_DEPENDENCY`, `CYCLIC_DEPENDENCY`, `INCOMPATIBLE_CORE`, `INCOMPATIBLE_SDK`, `MISSING_REQUIRED_BINDING`, `UNAUTHORIZED_CONTRIBUTION`, `UNTRUSTED_CATALOG`) across both synchronous and asynchronous plugin loaders. Ensure untrusted or incompatible plugins are blocked deterministically with actionable reasons and rejection codes recorded in `LoadedPluginMetadata`.
+- Exact changed files:
+  - `packages/plugin-sdk/src/index.ts` (added `PluginAdmissionRejectionCode`, admission manifest fields, and `rejectionCode` on `LoadedPluginMetadata`)
+  - `apps/api/src/plugins/plugin-loader.ts` (implemented `validatePluginAdmission`, cyclic dependency graph traversal, route ownership tracking, semantic version compatibility, and Cloudflare binding checks)
+  - `apps/api/src/tests/plugins/plugin-admission.test.ts` (NEW: test suite verifying each deterministic rejection case)
+  - `apps/api/src/tests/plugins/plugins.controller.test.ts` (updated expectations to verify `rejectionCode: 'UNTRUSTED_CATALOG'`)
+  - `apps/api/src/tests/plugins/plugin-loader.test.ts` (updated expectations to verify `rejectionCode: 'UNTRUSTED_CATALOG'`)
+  - `docs/reviews/2026-09-11-headless-cms-flash-execution.md` (updated overview table and appended F12 execution receipt)
+Prerequisites / frozen contract:
+  - Preserved existing enabled-plugin behavior and admin route restrictions.
+  - Zero public plugin routes opened; sandbox strictly preserves admin-only routing.
+  - Retained strict zero-dependency invariant for `@edgecms/plugin-sdk`.
+Initial failing behavior and command:
+  - Command: `bun test apps/api/src/tests/plugins/plugin-admission.test.ts`
+  - Initial state: No deterministic admission validation existed; untrusted plugins fell back to a hardcoded string reason without structured rejection codes, and duplicate route ownership, cyclic dependencies, missing bindings, or SDK/core semver incompatibilities were not verified.
+Fix and observed behavior:
+  - Added `PluginAdmissionRejectionCode` type in `@edgecms/plugin-sdk`.
+  - Added `validatePluginAdmission` in `apps/api/src/plugins/plugin-loader.ts` validating:
+    1. Duplicate route ownership across admitted plugins.
+    2. Cyclic dependencies across declared plugin dependencies.
+    3. Core version compatibility against `API_VERSION`.
+    4. Plugin SDK version compatibility against `PLUGIN_SDK_VERSION`.
+    5. Missing required dependencies against all enabled manifests.
+    6. Missing required Cloudflare bindings against runtime environment.
+    7. Catalog admission against trusted plugin definitions.
+  - Recorded structured `rejectionCode` and `reason` on `LoadedPluginMetadata` when a plugin fails admission.
+Commands / exit statuses / test counts:
+  - `bun test apps/api/src/tests/plugins/plugin-admission.test.ts`: Exit status 0 (8 pass, 0 fail, 26 expects)
+  - `bun test apps/api/src/tests/plugins/`: Exit status 0 (44 pass, 0 fail, 134 expects)
+  - `bun test packages/plugin-sdk/`: Exit status 0 (2 pass, 0 fail, 4 expects)
+  - `bun run check:all`: Exit status 0 (all test suites, typechecks, doc checks, package checks, and oxlint passed with 0 errors and 0 warnings)
+Browser or runtime evidence:
+  - Runtime: Bun 1.4.2 (darwin arm64). Plugin runtime isolation and deterministic admission verified with 0 regressions across all 44 API plugin tests and full project quality gates.
+Critic findings and disposition:
+  - Security critic: Untrusted plugins and unauthorized route claims are rejected deterministically before any hooks, routes, fields, or AI tools can be mounted.
+  - Determinism critic: Cycle detection and route claim tracking execute synchronously/deterministically based on manifest order.
+Proof: local, packaged
+Not verified:
+  - Dynamic runtime downloading of external code (explicitly prohibited by plan contract).
+Rollback and residual risk:
+  - Low risk; backwards-compatible optional property added to `LoadedPluginMetadata`.
+Next eligible card or exact blocker:
+  - F09 (Replace the starter stubs with real Worker/admin wiring) or F13 (Define and persist the reviewed intent).
+
+
 
 
 

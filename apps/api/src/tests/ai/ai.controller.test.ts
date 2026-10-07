@@ -37,7 +37,11 @@ const { aiController } = await import(`../../ai/ai.controller?bypass=${Date.now(
 describe('aiController', () => {
   const app = new Elysia().use(aiController)
 
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockExecuteGeneratedCommands.mockReset()
+    mockRunAiWorkflow.mockReset()
+  })
 
   it('returns generated commands in dryRun mode', async () => {
     mockExecuteGeneratedCommands.mockResolvedValue({
@@ -110,7 +114,7 @@ describe('aiController', () => {
   })
 
   it('maps generation exceptions to AI_GENERATION_FAILED (400)', async () => {
-    mockExecuteGeneratedCommands.mockRejectedValue(new Error('provider unavailable'))
+    mockExecuteGeneratedCommands.mockRejectedValueOnce(new Error('provider unavailable'))
 
     const response = await app.handle(
       new Request('http://localhost/api/admin/ai/command', {

@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import {
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+} from '../../assets/file-policy'
 
 const mockDb = {} as D1Database
 const mockR2 = {
@@ -37,8 +41,8 @@ vi.mock('@/observability/logger', () => ({
 vi.mock('../../assets/assets.service', () => ({
   DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
   DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
-  DEFAULT_ASSET_ALLOWED_MIME_TYPES: ['image/*', 'application/pdf'],
-  normalizeAllowedAssetMimeTypes: (input?: string[]) => input ?? ['image/*', 'application/pdf'],
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
   assetsService: {
     upload: vi.fn(),
     list: vi.fn(),
@@ -162,7 +166,7 @@ describe('assetsController', () => {
       undefined,
       5 * 1024 * 1024,
       2048,
-      ['image/*', 'application/pdf']
+      DEFAULT_ASSET_ALLOWED_MIME_TYPES
     )
   })
 
@@ -177,7 +181,7 @@ describe('assetsController', () => {
     expect(body.success).toBe(true)
     expect(body.data.maxUploadBytes).toBe(5 * 1024 * 1024)
     expect(body.data.maxUploadDimension).toBe(2048)
-    expect(body.data.allowedMimeTypes).toEqual(['image/*', 'application/pdf'])
+    expect(body.data.allowedMimeTypes).toEqual(DEFAULT_ASSET_ALLOWED_MIME_TYPES)
   })
 
   it('POST /api/admin/assets/upload returns 415 when file type is blocked', async () => {
