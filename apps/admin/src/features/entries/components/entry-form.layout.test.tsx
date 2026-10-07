@@ -17,6 +17,11 @@ vi.mock('@/features/tenants/api', () => ({
 vi.mock('../api/entries-api', () => ({
   useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: mockCreateEntryMutateAsync }),
   useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: mockUpdateEntryMutateAsync }),
+  usePublishEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
+  useUnpublishEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
+  useSchedulePublish: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
+  useScheduleUnpublish: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
+  useCancelSchedule: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
 }))
 
 vi.mock('@/features/commands/use-execute-command', () => ({
@@ -254,5 +259,84 @@ describe('EntryForm layout', () => {
         optimisticVersion: 2,
       })
     })
+  })
+
+  it('renders schedule button and opens scheduling panel with datetime pickers (C-07)', () => {
+    const view = render(
+      <EntryForm
+        mode='edit'
+        entry={{
+          id: 'entry-1',
+          collectionId: 'collection-1',
+          slug: 'entry-1',
+          status: 'draft',
+          version: 2,
+          data: { title: 'Sample title' },
+          createdAt: '2026-01-10T00:00:00.000Z',
+          updatedAt: '2026-01-11T00:00:00.000Z',
+        }}
+        collection={{
+          id: 'collection-1',
+          name: 'Articles',
+          slug: 'articles',
+          singleton: false,
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        }}
+      />,
+      { wrapper: createWrapper() }
+    )
+
+    const scheduleBtn = view.getByRole('button', { name: /Schedule/i })
+    expect(scheduleBtn).toBeInTheDocument()
+
+    fireEvent.click(scheduleBtn)
+    expect(view.getByTestId('scheduling-panel')).toBeInTheDocument()
+    expect(view.getByLabelText(/Publish Date & Time/i)).toBeInTheDocument()
+  })
+
+  it('triggers periodic draft auto-save when form is dirty (C-06)', async () => {
+    vi.useFakeTimers()
+    try {
+      const view = render(
+        <EntryForm
+          mode='edit'
+          entry={{
+            id: 'entry-1',
+            collectionId: 'collection-1',
+            slug: 'entry-1',
+            status: 'draft',
+            version: 2,
+            data: { title: 'Initial title' },
+            createdAt: '2026-01-10T00:00:00.000Z',
+            updatedAt: '2026-01-11T00:00:00.000Z',
+          }}
+          collection={{
+            id: 'collection-1',
+            name: 'Articles',
+            slug: 'articles',
+            singleton: false,
+            defaultLocale: 'en',
+            supportedLocales: ['en'],
+            fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+          }}
+        />,
+        { wrapper: createWrapper() }
+      )
+
+      fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft' } })
+
+      vi.advanceTimersByTime(30_000)
+
+      expect(mockUpdateEntryMutateAsync).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'entry-1',
+          optimisticVersion: 2,
+        })
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

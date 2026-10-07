@@ -1,5 +1,7 @@
 # EdgeCMS
 
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alphareds/edgecms)
+
 EdgeCMS is an edge-native CMS with a React admin dashboard and Elysia API, designed for Cloudflare Workers, D1, KV, R2, Queues, Durable Objects, and tenant-aware public delivery.
 
 Use EdgeCMS when you want a production CMS that runs close to users on Cloudflare instead of a Node-only starter. The local adoption path is intentionally small: install dependencies, start the API and admin, seed smoke data, publish one entry, and read it through tenant-scoped public delivery.

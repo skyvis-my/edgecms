@@ -8,6 +8,7 @@ import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-contex
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
+import { getRequestPathname } from '@/shared/utils/request-url'
 
 export function initializeWebhookProducerIfNeeded(
   workerEnv: Env,
@@ -31,7 +32,7 @@ export function initializeWebhookProducerIfNeeded(
  *
  * Registered under `/api/admin/commands` in the main app.
  */
-export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
+export const commandsController = new Elysia({ prefix: '/api/admin/commands', normalize: 'typebox' })
   .use(betterAuthPlugin)
 
   /**
@@ -55,7 +56,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands' })
     '/',
     async (elysiaCtx) => {
       const { body, user, set } = elysiaCtx
-      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const requestPathname = getRequestPathname(elysiaCtx.request)
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)

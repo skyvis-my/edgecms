@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'bun:test'
 import {
-  assertCanWriteTarget,
   copyTemplate,
   getTemplateDir,
   parseArgs,
@@ -232,26 +231,114 @@ EDGE_CMS_COLLECTION=smoke-posts
     })
   })
 
-  it('typechecks generated starter workspaces', () => {
+function sanitizeDiagnosticsOutput(text: string): string {
+  if (!text) return ''
+  let sanitized = text
+
+  // Redact URL credentials like https://user:pass@example.com
+  sanitized = sanitized.replace(/(https?:\/\/[^/:]+:)[^/@]+(@)/g, '$1[REDACTED]$2')
+
+  // Redact Bearer tokens
+  sanitized = sanitized.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED]')
+
+  // Redact potential env secrets matching sensitive env vars
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!val || typeof val !== 'string' || val.length < 6) continue
+    if (/(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)/i.test(key)) {
+      if (!['true', 'false', 'development', 'production', 'test'].includes(val.toLowerCase())) {
+        sanitized = sanitized.replaceAll(val, '[REDACTED]')
+      }
+    }
+  }
+
+  // Redact standard secret-like assignments (e.g. secret=..., token=...)
+  sanitized = sanitized.replace(
+    /(['"]?(?:api[_-]?key|secret|token|password|auth[_-]?token)['"]?\s*[:=]\s*['"]?)([^'"\s\n\r]{6,})(['"]?)/gi,
+    '$1[REDACTED]$3',
+  )
+
+  return sanitized.trim()
+}
+
+function formatProcessFailureMessage(params: {
+  phase: string
+  command: string
+  args: string[]
+  cwd: string
+  status: number | null
+  stdout?: string
+  stderr?: string
+  error?: Error
+}): string {
+  const sanitizedStdout = sanitizeDiagnosticsOutput(params.stdout ?? '')
+  const sanitizedStderr = sanitizeDiagnosticsOutput(params.stderr ?? '')
+  const lines = [
+    `Starter ${params.phase} failed.`,
+    `Command: ${params.command} ${params.args.join(' ')}`,
+    `Working Directory: ${params.cwd}`,
+    `Exit Status: ${params.status ?? 'null'}`,
+  ]
+  if (params.error) {
+    lines.push(`Spawn Error: ${params.error.message}`)
+  }
+  lines.push(`Stdout:\n${sanitizedStdout || '(empty)'}`)
+  lines.push(`Stderr:\n${sanitizedStderr || '(empty)'}`)
+  return lines.join('\n')
+}
+
+  it(
+    'typechecks generated starter workspaces',
+    () => {
     const cwd = makeTempDir()
     const targetDir = join(cwd, 'demo')
 
     runCreateApp(['demo'], cwd)
 
-    const installResult = spawnSync(process.execPath, ['install'], {
+    const installArgs = ['install']
+    const installResult = spawnSync(process.execPath, installArgs, {
       cwd: targetDir,
       encoding: 'utf8',
     })
 
-    expect(installResult.status).toBe(0)
+    expect(
+      installResult.status,
+      formatProcessFailureMessage({
+        phase: 'install',
+        command: process.execPath,
+        args: installArgs,
+        cwd: targetDir,
+        status: installResult.status,
+        stdout: installResult.stdout,
+        stderr: installResult.stderr,
+        error: installResult.error,
+      }),
+    ).toBe(0)
 
-    for (const project of ['apps/api/tsconfig.json', 'apps/admin/tsconfig.json']) {
-      const result = spawnSync(process.execPath, ['x', 'tsc', '-p', project], {
+    const typecheckTargets = [
+      { project: 'apps/api/tsconfig.json', label: 'apps/api TypeScript' },
+      { project: 'apps/admin/tsconfig.json', label: 'apps/admin TypeScript' },
+    ]
+
+    for (const { project, label } of typecheckTargets) {
+      const typecheckArgs = ['x', 'tsc', '-p', project]
+      const result = spawnSync(process.execPath, typecheckArgs, {
         cwd: targetDir,
         encoding: 'utf8',
       })
 
-      expect(result.status).toBe(0)
+      expect(
+        result.status,
+        formatProcessFailureMessage({
+          phase: label,
+          command: process.execPath,
+          args: typecheckArgs,
+          cwd: targetDir,
+          status: result.status,
+          stdout: result.stdout,
+          stderr: result.stderr,
+          error: result.error,
+        }),
+      ).toBe(0)
     }
-  })
+  }, 30_000)
 })

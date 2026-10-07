@@ -6,7 +6,13 @@
   "type": "module",
   "exports": {
     ".": "./src/main.ts",
-    "./contract": "./src/contract.ts"
+    "./contract": "./src/contract.ts",
+    "./app": "./src/app.ts",
+    "./env": "./src/env.ts",
+    "./runtime/bootstrap": "./src/runtime/bootstrap.ts",
+    "./plugins/plugin-loader": "./src/plugins/plugin-loader.ts",
+    "./plugins/plugin-registry": "./src/plugins/plugin-registry.ts",
+    "./observability/metrics": "./src/observability/metrics.ts"
   },
   "scripts": {
     "dev": "wrangler dev",
@@ -30,26 +36,26 @@
     "db:studio:local": "drizzle-kit studio --config=drizzle.local.config.ts"
   },
   "dependencies": {
-    "@ai-sdk/google": "^3.0.33",
-    "@ai-sdk/openai": "^3.0.36",
-    "@casl/ability": "^6.8.0",
+    "@ai-sdk/google": "^3.0.130",
+    "@ai-sdk/openai": "^3.0.124",
+    "@casl/ability": "^6.8.1",
     "@edgecms/schemas": "workspace:*",
     "@elysiajs/openapi": "1.4.14",
-    "ai": "^6.0.103",
-    "arktype": "^2.1.29",
-    "better-auth": "^1.4.18",
-    "drizzle-orm": "^0.45.1",
-    "elysia": "1.4.22",
-    "zod": "^4.3.6"
+    "ai": "^6.0.301",
+    "arktype": "^2.2.7",
+    "better-auth": "^1.7.7",
+    "drizzle-orm": "^0.45.3",
+    "elysia": "1.4.29",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260206.0",
-    "@libsql/client": "^0.17.0",
+    "@cloudflare/workers-types": "^4.20260702.1",
+    "@libsql/client": "^0.17.4",
     "@types/node": "25.1.0",
     "drizzle-kit": "1.0.0-beta.15-859cf75",
-    "oxlint": "^1.27.0",
+    "oxlint": "^1.87.0",
     "typescript": "5.9.3",
-    "wrangler": "^4.63.0"
+    "wrangler": "^4.148.0"
   },
   "trustedDependencies": [
     "oxlint"

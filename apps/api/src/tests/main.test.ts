@@ -1,6 +1,8 @@
 import { afterAll, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { createSignedCsrfToken } from '@/auth/csrf.middleware'
 import { __resetRateLimitState } from '@/auth/rate-limit.middleware'
+import { __resetCorsCacheForTests } from '@/tenants/cors-cache'
+import { __resetParsedOriginsCacheForTests } from '@/app'
 import type { Env } from '@/env'
 
 const mockCreateAuth = vi.fn()
@@ -176,6 +178,7 @@ describe('Main API app (Elysia integration)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     __resetRateLimitState()
+    __resetCorsCacheForTests()
     mockWorkerEnv.EDGE_PLUGINS_JSON = undefined
     mockWorkerEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS = undefined
     mockWorkerEnv.JWT_HS256_SECRET = undefined
@@ -576,6 +579,63 @@ describe('Main API app (Elysia integration)', () => {
     expect(response.headers.get('cache-control')).toContain('max-age=86400')
   })
 
+  it('matches tenant CORS origin with trailing slashes, subpaths, and comma-separated lists', async () => {
+    const app = await importApp()
+    mockFindTenantByIdOrSlug.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'tenant-1',
+        slug: 'acme',
+        name: 'Acme',
+        status: 'active',
+        localeCatalog: ['en'],
+        targetUrl: 'https://upstream.example.com',
+        corsOrigin: 'https://preview.acme.com/site/, https://PUBLIC.ACME.COM///',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    })
+
+    // First origin in comma-separated list with subpath
+    const previewRes = await app.handle(
+      new Request('http://localhost/api/tenants/acme/public/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://preview.acme.com',
+          'access-control-request-method': 'GET',
+        },
+      })
+    )
+    expect(previewRes.status).toBe(204)
+    expect(previewRes.headers.get('access-control-allow-origin')).toBe('https://preview.acme.com')
+
+    // Second origin with uppercase and multiple trailing slashes
+    const publicRes = await app.handle(
+      new Request('http://localhost/api/tenants/acme/public/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://public.acme.com',
+          'access-control-request-method': 'GET',
+        },
+      })
+    )
+    expect(publicRes.status).toBe(204)
+    expect(publicRes.headers.get('access-control-allow-origin')).toBe('https://public.acme.com')
+
+    // Unmatched origin rejected
+    const rejectedRes = await app.handle(
+      new Request('http://localhost/api/tenants/acme/public/entries', {
+        method: 'OPTIONS',
+        headers: {
+          origin: 'https://malicious.evil.com',
+          'access-control-request-method': 'GET',
+        },
+      })
+    )
+    expect(rejectedRes.status).toBe(204)
+    expect(rejectedRes.headers.get('access-control-allow-origin')).toBeNull()
+  })
+
   it('allows configured admin CORS origins for admin preflight', async () => {
     mockWorkerEnv.ADMIN_CORS_ALLOWED_ORIGINS = 'https://admin.edgecms.test'
     const app = await importApp()
@@ -810,5 +870,104 @@ describe('Main API app (Elysia integration)', () => {
     expect(response.status).toBe(401)
     const body = (await response.json()) as { error?: { code?: string } }
     expect(body.error?.code).toBe('JWT_REQUIRED')
+  })
+
+  it('serves liveness health probe fast-path via worker.fetch', async () => {
+    const worker = await importMain()
+    const fetchFn = worker.fetch as (req: Request) => Promise<Response>
+    const response = await fetchFn(new Request('http://localhost/api/health/live'))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/json')
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'")
+    const body = (await response.json()) as { status: string }
+    expect(body.status).toBe('ok')
+  })
+
+  it('serves liveness health probe HEAD requests via worker.fetch without body', async () => {
+    const worker = await importMain()
+    const fetchFn = worker.fetch as (req: Request) => Promise<Response>
+    const response = await fetchFn(new Request('http://localhost/api/health/live', { method: 'HEAD' }))
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/json')
+    const text = await response.text()
+    expect(text).toBe('')
+  })
+
+  it('serves liveness health probe with query params via worker.fetch', async () => {
+    const worker = await importMain()
+    const fetchFn = worker.fetch as (req: Request) => Promise<Response>
+    const response = await fetchFn(new Request('http://localhost/api/health/live?check=1'))
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { status: string }
+    expect(body.status).toBe('ok')
+  })
+
+  it('does not falsely intercept routes with /api/health/live in sub-paths or search query', async () => {
+    const worker = await importMain()
+    const fetchFn = worker.fetch as (req: Request) => Promise<Response>
+
+    // Nested path should not hit the liveness fast-path
+    const nestedRes = await fetchFn(new Request('http://localhost/api/tenants/t1/collections/api/health/live'))
+    expect(nestedRes.status).not.toBe(200)
+
+    // Search query containing /api/health/live? should not hit liveness fast-path
+    const searchRes = await fetchFn(new Request('http://localhost/api/bootstrap/status?q=/api/health/live?test'))
+    const body = (await searchRes.json()) as Record<string, unknown>
+    expect(body.status).not.toBe('ok')
+  })
+
+  it('serves liveness health route via app.handle', async () => {
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api/health/live'))
+
+    expect(response.status).toBe(200)
+    const body = (await response.json()) as { status: string }
+    expect(body.status).toBe('ok')
+  })
+
+  it('evicts oldest entries in parsedOriginsCache when reaching capacity (LRU)', async () => {
+    const { __resetParsedOriginsCacheForTests } = await importAppModule()
+    __resetParsedOriginsCacheForTests()
+    const app = await importApp()
+
+    // Query 500 distinct origins for tenant CORS OPTIONS preflight
+    for (let i = 0; i < 500; i++) {
+      mockFindTenantByIdOrSlug.mockResolvedValueOnce({
+        success: true,
+        data: { corsOrigin: `https://site-${i}.com` },
+      })
+      await app.handle(
+        new Request(`http://localhost/api/tenants/t-${i}/api/public/collections`, {
+          method: 'OPTIONS',
+          headers: { origin: `https://site-${i}.com` },
+        })
+      )
+    }
+
+    // Access site-0 again to promote to MRU (already in corsCache)
+    const res0 = await app.handle(
+      new Request('http://localhost/api/tenants/t-0/api/public/collections', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://site-0.com' },
+      })
+    )
+    expect(res0.headers.get('access-control-allow-origin')).toBe('https://site-0.com')
+
+    // Add entry 501, which should evict site-1 (oldest unaccessed)
+    mockFindTenantByIdOrSlug.mockResolvedValueOnce({
+      success: true,
+      data: { corsOrigin: 'https://site-500.com' },
+    })
+    const res500 = await app.handle(
+      new Request('http://localhost/api/tenants/t-500/api/public/collections', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://site-500.com' },
+      })
+    )
+    expect(res500.headers.get('access-control-allow-origin')).toBe('https://site-500.com')
   })
 })

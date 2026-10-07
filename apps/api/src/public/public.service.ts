@@ -41,6 +41,9 @@ function buildCachedPublicResult(
   cacheTag: string,
   tracker: CacheMetadataTracker
 ): PublicResult<{ payload: unknown; cache: PublicCacheMeta }> {
+  if (tracker.getStatus() === 'MISS') {
+    tracker.recordHit('kv')
+  }
   return {
     success: true,
     data: {

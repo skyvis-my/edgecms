@@ -252,13 +252,26 @@ const runSmoke = async (options: SmokeOptions) => {
   }
 
   const runLivePersistedSmoke = async (baseURL: string) => {
+    const localDefaults: Record<string, string> = {
+      E2E_ADMIN_EMAIL: defaultSmokeAdminEmail,
+      E2E_ADMIN_PASSWORD: 'SmokePassw0rd!',
+      E2E_TENANT_SLUG: 'smoke',
+      E2E_COLLECTION_SLUG: 'smoke-posts',
+    }
+    const effectiveEnv: Record<string, string> = {}
     const requiredEnv = [
       'E2E_ADMIN_EMAIL',
       'E2E_ADMIN_PASSWORD',
       'E2E_TENANT_SLUG',
       'E2E_COLLECTION_SLUG',
     ]
-    const missingEnv = requiredEnv.filter((key) => !process.env[key])
+    for (const key of requiredEnv) {
+      const val = process.env[key] ?? (options.mode === 'local-live' ? localDefaults[key] : undefined)
+      if (val) {
+        effectiveEnv[key] = val
+      }
+    }
+    const missingEnv = requiredEnv.filter((key) => !effectiveEnv[key])
     if (missingEnv.length > 0) {
       throw new Error(`Live persisted smoke requires seed env: ${missingEnv.join(', ')}`)
     }
@@ -272,6 +285,7 @@ const runSmoke = async (options: SmokeOptions) => {
           env: {
             BASE_URL: baseURL,
             E2E_LIVE_PERSISTED: '1',
+            ...effectiveEnv,
           },
         }
       )
@@ -311,6 +325,9 @@ const runSmoke = async (options: SmokeOptions) => {
     }
 
     if (options.mode === 'local-live') {
+      if (options.livePersisted) {
+        await runCommand('seed local d1 smoke db', ['bun', 'run', 'scripts/seed-smoke-db.ts'])
+      }
       apiServer = startServer(
         'start local api',
         [

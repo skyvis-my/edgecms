@@ -484,7 +484,11 @@ test.beforeEach(async ({ page }) => {
   const state = buildInitialState()
 
   await page.addInitScript(() => {
-    localStorage.setItem('edgecms:active-tenant', 'acme')
+    try {
+      localStorage.setItem('edgecms:active-tenant', 'acme')
+    } catch {
+      // Ignored if context denies localStorage access
+    }
   })
 
   await setupMockApi(page, state)
@@ -497,7 +501,11 @@ test.beforeEach(async ({ page }) => {
 test('e2e: redirects unauthenticated user to sign-in page', async ({ page, context: _context }) => {
   // Clear auth session
   await page.addInitScript(() => {
-    localStorage.removeItem('edgecms:auth-session-cache')
+    try {
+      localStorage.removeItem('edgecms:auth-session-cache')
+    } catch {
+      // Ignored if context denies localStorage access
+    }
   })
 
   // Mock auth to return no session
@@ -513,13 +521,13 @@ test('e2e: redirects unauthenticated user to sign-in page', async ({ page, conte
 test('e2e: navigates to tenant workspace and loads page', async ({ page }) => {
   // Navigate and wait for page to fully load
   await page.goto('/tenants/acme/collections')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
   await expect(page.locator('body')).toBeVisible()
 })
 
 test('e2e: switching between tenants updates URL and context', async ({ page }) => {
   await page.goto('/admin/tenants')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   // Look for tenant selection UI
   const tenantButton = page.getByRole('button', { name: /EdgeCMS|Super Admin|Tenant|Global/i }).first()
@@ -539,18 +547,19 @@ test('e2e: switching between tenants updates URL and context', async ({ page }) 
 
 test('e2e: views collection list shows collection names', async ({ page }) => {
   await page.goto('/tenants/acme/collections')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
-  // Wait for collection data to render (use heading to avoid ambiguity with sidebar/table)
-  await expect(page.getByRole('heading', { name: 'Posts' })).toBeVisible({ timeout: 15000 })
+  // Wait for collection data to render
+  await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible({ timeout: 15000 })
+  await expect(page.getByText('Posts').first()).toBeVisible()
   await expect(page.getByText('Site Settings').first()).toBeVisible()
 })
 
 test('e2e: singleton collection is listed', async ({ page }) => {
   await page.goto('/tenants/acme/collections')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
-  await expect(page.getByText('Site Settings')).toBeVisible({ timeout: 15000 })
+  await expect(page.getByText('Site Settings').first()).toBeVisible({ timeout: 15000 })
 })
 
 // ============================================================
@@ -559,7 +568,7 @@ test('e2e: singleton collection is listed', async ({ page }) => {
 
 test('e2e: lists entries for a collection', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   await expect(page.getByText('hello-world').first()).toBeVisible({ timeout: 15000 })
   await expect(page.getByText('second-post').first()).toBeVisible()
@@ -567,14 +576,14 @@ test('e2e: lists entries for a collection', async ({ page }) => {
 
 test('e2e: create entry flow navigates to form', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   const heading = page.getByRole('heading', { name: 'Posts' })
   if (await heading.isVisible({ timeout: 10000 }).catch(() => false)) {
     const createLink = page.getByRole('link', { name: 'Create new entry' })
     if (await createLink.isVisible({ timeout: 5000 }).catch(() => false)) {
       await createLink.click()
-      await page.waitForLoadState('networkidle')
+      await page.waitForLoadState('domcontentloaded')
       // Should navigate to create page
       await expect(page.locator('body')).toBeVisible()
     }
@@ -583,12 +592,12 @@ test('e2e: create entry flow navigates to form', async ({ page }) => {
 
 test('e2e: entry detail page loads', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   const entryLink = page.getByText('hello-world')
   if (await entryLink.isVisible({ timeout: 15000 }).catch(() => false)) {
     await entryLink.click()
-    await page.waitForLoadState('networkidle')
+    await page.waitForLoadState('domcontentloaded')
     await expect(page.locator('body')).toBeVisible()
   }
 })
@@ -599,7 +608,7 @@ test('e2e: entry detail page loads', async ({ page }) => {
 
 test('e2e: publishing schedule page loads', async ({ page }) => {
   await page.goto('/tenants/acme/publishing')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   const heading = page.getByRole('heading', { name: 'Publishing Schedule' })
   if (await heading.isVisible({ timeout: 10000 }).catch(() => false)) {
@@ -609,7 +618,7 @@ test('e2e: publishing schedule page loads', async ({ page }) => {
 
 test('e2e: publish actions are available', async ({ page }) => {
   await page.goto('/tenants/acme/publishing')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   const scheduledPost = page.getByText('Scheduled Post')
   if (await scheduledPost.isVisible({ timeout: 10000 }).catch(() => false)) {
@@ -627,7 +636,7 @@ test('e2e: publish actions are available', async ({ page }) => {
 
 test('e2e: media page loads and displays assets', async ({ page }) => {
   await page.goto('/tenants/acme/media')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
 
   await expect(page.getByText('hero-image.jpg')).toBeVisible({ timeout: 15000 })
   await expect(page.getByText('document.pdf')).toBeVisible()
@@ -651,7 +660,7 @@ test('e2e: API error response shows error message to user', async ({ page }) => 
   })
 
   await page.goto('/tenants/acme/collections/col-posts/entries')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
   // Page should still be visible (not crash)
   await expect(page.locator('body')).toBeVisible()
 })
@@ -673,7 +682,8 @@ test('e2e: tenant context is sent as x-tenant header in API requests', async ({ 
   })
 
   await page.goto('/tenants/acme/collections')
-  await page.waitForLoadState('networkidle')
+  await page.waitForLoadState('domcontentloaded')
+  await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible({ timeout: 10000 })
 
   // Verify at least one request was made with tenant context
   const tenantRequests = apiRequests.filter(

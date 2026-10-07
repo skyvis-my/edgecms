@@ -1,7 +1,9 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
 import type { Env } from '@/env'
+import { getRequestUrl } from '@/shared/utils/request-url'
 import { createAuth } from './auth'
+import { getSessionForRequest } from './session-cache'
 
 /**
  * Elysia plugin that integrates better-auth with the CMS Worker.
@@ -29,7 +31,8 @@ import { createAuth } from './auth'
 export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
   .mount('/api/auth', (request) => {
     const typedEnv = env as unknown as Env
-    const baseURL = new URL(request.url).origin
+    const url = getRequestUrl(request)
+    const baseURL = url.origin
     const auth = createAuth(typedEnv.DB, {
       secret: typedEnv.BETTER_AUTH_SECRET,
       baseURL,
@@ -46,7 +49,6 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
     // better-auth handler expects the full URL path starting from basePath.
     // When Elysia mounts at /api/auth, it strips that prefix from the request,
     // so we need to reconstruct the full URL for better-auth.
-    const url = new URL(request.url)
     const pathname = url.pathname.startsWith('/api/auth')
       ? url.pathname
       : `/api/auth${url.pathname}`
@@ -58,7 +60,7 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
     auth: {
       async resolve({ status, request }) {
         const typedEnv = env as unknown as Env
-        const baseURL = new URL(request.url).origin
+        const baseURL = getRequestUrl(request).origin
         const auth = createAuth(typedEnv.DB, {
           secret: typedEnv.BETTER_AUTH_SECRET,
           baseURL,
@@ -73,9 +75,7 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
           },
         })
 
-        const result = await auth.api.getSession({
-          headers: request.headers,
-        })
+        const result = await getSessionForRequest(auth, request)
 
         if (!result) return status(401)
 

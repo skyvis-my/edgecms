@@ -589,8 +589,12 @@ test.beforeEach(async ({ page }) => {
   const state = buildInitialState()
 
   await page.addInitScript((session) => {
-    localStorage.setItem('edgecms:auth-session-cache', JSON.stringify(session))
-    localStorage.setItem('edgecms:active-tenant', 'acme')
+    try {
+      localStorage.setItem('edgecms:auth-session-cache', JSON.stringify(session))
+      localStorage.setItem('edgecms:active-tenant', 'acme')
+    } catch {
+      // Ignored if context denies localStorage access (e.g. offline document)
+    }
   }, SESSION_CACHE)
 
   await setupMockApi(page, state)
@@ -646,7 +650,7 @@ test('smoke: media manager lists root and nested assets', async ({ page }) => {
 test('smoke: offline queue replay processes pending media task', async ({ page }) => {
   await page.goto('/tenants/acme/media')
   await expect(page).toHaveURL(/\/tenants\/acme\/media/)
-  await page.waitForLoadState('domcontentloaded')
+  await expect(page.getByText('cover-image.jpg').first()).toBeVisible()
   await page.context().setOffline(true)
   let indexedDbUnavailable = false
 

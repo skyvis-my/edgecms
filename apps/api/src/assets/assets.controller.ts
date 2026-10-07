@@ -66,11 +66,7 @@ function classifyUploadServiceError(error: unknown): {
 }
 
 function bytesToBase64(bytes: Uint8Array): string {
-  let binary = ''
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte)
-  }
-  return btoa(binary)
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64')
 }
 
 function parseOptionalNumber(value: string | null | undefined): number | undefined {

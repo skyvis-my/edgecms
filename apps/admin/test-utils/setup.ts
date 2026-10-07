@@ -1,5 +1,4 @@
 import { afterEach, expect } from 'bun:test'
-import * as matchers from '@testing-library/jest-dom/matchers'
 import 'fake-indexeddb/auto'
 import { JSDOM } from 'jsdom'
 
@@ -17,6 +16,7 @@ if (typeof document === 'undefined') {
   globalThis.HTMLButtonElement = dom.window.HTMLButtonElement
   globalThis.HTMLTextAreaElement = dom.window.HTMLTextAreaElement
   globalThis.HTMLSelectElement = dom.window.HTMLSelectElement
+  globalThis.HTMLFormElement = dom.window.HTMLFormElement
 
   globalThis.Element = dom.window.Element
   globalThis.DocumentFragment = dom.window.DocumentFragment
@@ -62,6 +62,7 @@ const htmlElementPrototype = globalThis.window.HTMLElement.prototype as HTMLElem
 htmlElementPrototype.attachEvent ??= () => {}
 htmlElementPrototype.detachEvent ??= () => {}
 
+const matchers = await import('@testing-library/jest-dom/matchers')
 expect.extend(matchers)
 const { cleanup } = await import('@testing-library/react')
 

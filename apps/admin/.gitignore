@@ -26,4 +26,6 @@ dist-ssr
 *.sw?
 
 # Playwright
-.playwright/test-results/
+.playwright/
+test-results/
+

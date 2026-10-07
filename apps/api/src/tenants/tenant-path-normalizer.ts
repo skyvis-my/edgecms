@@ -1,6 +1,12 @@
+import { cacheRequestUrl, getRequestUrl } from '@/shared/utils/request-url'
+
 const TENANT_CANONICAL_PATH_PATTERN = /^\/api\/tenants\/([^/]+)\/(admin|public)(\/.*)?$/
 
 export function normalizeTenantScopedPath(pathname: string): string {
+  if (!pathname.startsWith('/api/tenants/')) {
+    return pathname
+  }
+
   const match = TENANT_CANONICAL_PATH_PATTERN.exec(pathname)
   if (!match) {
     return pathname
@@ -11,15 +17,21 @@ export function normalizeTenantScopedPath(pathname: string): string {
 }
 
 export function rewriteTenantScopedRequest(request: Request): Request {
-  const url = new URL(request.url)
+  if (!request.url.includes('/api/tenants/')) {
+    return request
+  }
+  const url = getRequestUrl(request)
   const normalizedPath = normalizeTenantScopedPath(url.pathname)
 
   if (normalizedPath === url.pathname) {
     return request
   }
 
-  url.pathname = normalizedPath
-  return new Request(url.toString(), request)
+  const rewrittenHref = `${url.origin}${normalizedPath}${url.search}`
+  const rewrittenUrl = new URL(rewrittenHref)
+  const rewrittenRequest = new Request(rewrittenHref, request)
+  cacheRequestUrl(rewrittenRequest, rewrittenUrl)
+  return rewrittenRequest
 }
 
 type RequestEntryPoints = {

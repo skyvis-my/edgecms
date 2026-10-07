@@ -137,8 +137,6 @@
       [data-slot="tooltip-content"],
       [data-slot="command"],
       [data-slot="calendar"],
-      [data-slot="sidebar-container"],
-      [data-slot="table-container"],
       [data-slot="tabs-content"],
       [data-slot="alert"]
     ) {
@@ -248,8 +246,6 @@
   }
 
   :where(
-      [data-slot="table-row"],
-      [data-slot="sidebar-menu-item"],
       [data-slot="command-item"],
       [data-slot="dropdown-menu-item"],
       [data-slot="select-item"]
@@ -259,8 +255,6 @@
   }
 
   :where(
-      [data-slot="table-row"],
-      [data-slot="sidebar-menu-item"],
       [data-slot="command-item"],
       [data-slot="dropdown-menu-item"],
       [data-slot="select-item"]
@@ -269,8 +263,6 @@
   }
 
   :where(
-      [data-slot="table-row"],
-      [data-slot="sidebar-menu-item"],
       [data-slot="command-item"],
       [data-slot="dropdown-menu-item"],
       [data-slot="select-item"]
@@ -279,8 +271,6 @@
   }
 
   :where(
-      [data-slot="table-row"],
-      [data-slot="sidebar-menu-item"],
       [data-slot="command-item"],
       [data-slot="dropdown-menu-item"],
       [data-slot="select-item"]
@@ -289,8 +279,6 @@
   }
 
   :where(
-      [data-slot="table-row"],
-      [data-slot="sidebar-menu-item"],
       [data-slot="command-item"],
       [data-slot="dropdown-menu-item"],
       [data-slot="select-item"]
@@ -360,26 +348,22 @@
 @keyframes edgeLuxurySurfaceIn {
   from {
     opacity: 0;
-    transform: translateY(12px) scale(0.985);
-    filter: blur(8px);
+    transform: translateY(8px) scale(0.99);
   }
   to {
     opacity: 1;
     transform: translateY(0) scale(1);
-    filter: blur(0);
   }
 }
 
 @keyframes edgeLuxuryListItemIn {
   from {
     opacity: 0;
-    transform: translateY(8px);
-    filter: blur(4px);
+    transform: translateY(4px);
   }
   to {
     opacity: 1;
     transform: translateY(0);
-    filter: blur(0);
   }
 }
 
@@ -392,13 +376,11 @@
 @keyframes edgeHistoryItemIn {
   from {
     opacity: 0;
-    transform: translate3d(-10px, 8px, 0) scale(0.995);
-    filter: blur(3px);
+    transform: translate3d(-6px, 4px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
-    filter: blur(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 

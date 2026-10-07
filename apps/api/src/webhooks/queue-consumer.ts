@@ -249,7 +249,7 @@ export async function handleQueue(
           })
 
           // Retry the message using Cloudflare Queue's native retry mechanism
-          msg.retry()
+          msg.retry({ delaySeconds })
         } else {
           // Max retries exhausted — mark as 'failed'
           await orm.insert(webhookDeliveries).values({

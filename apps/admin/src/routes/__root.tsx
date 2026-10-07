@@ -11,12 +11,17 @@ export const Route = createRootRouteWithContext<{
   queryClient: QueryClient
 }>()({
   component: () => {
+    const showDevtools =
+      import.meta.env.MODE === 'development' &&
+      import.meta.env.VITE_DISABLE_DEVTOOLS !== 'true' &&
+      (typeof window === 'undefined' || !window.navigator?.webdriver)
+
     return (
       <>
         <NavigationProgress />
         <Outlet />
         <Toaster duration={5000} />
-        {import.meta.env.MODE === 'development' && (
+        {showDevtools && (
           <>
             <ReactQueryDevtools buttonPosition='bottom-left' />
             <TanStackRouterDevtools position='bottom-right' />

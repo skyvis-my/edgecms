@@ -15,8 +15,17 @@ import { RollbackDialog } from '@/features/versioning/components/rollback-dialog
 import { VersionDiff } from '@/features/versioning/components/version-diff'
 import { VersionHistory } from '@/features/versioning/components/version-history'
 import { slugify } from '@/lib/slugify'
+import { Calendar, Clock } from 'lucide-react'
 import type { Entry, EntryStatus } from '../api/entries-api'
-import { useCreateEntry, useUpdateEntry } from '../api/entries-api'
+import {
+  useCancelSchedule,
+  useCreateEntry,
+  usePublishEntry,
+  useSchedulePublish,
+  useScheduleUnpublish,
+  useUnpublishEntry,
+  useUpdateEntry,
+} from '../api/entries-api'
 import { logger } from '@/lib/logger'
 import {
   buildEntryFormSchema,
@@ -45,6 +54,17 @@ const ENTRY_STATUS_LABELS = {
 export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) {
   const createMutation = useCreateEntry()
   const updateMutation = useUpdateEntry()
+  const publishMutation = usePublishEntry()
+  const unpublishMutation = useUnpublishEntry()
+  const schedulePublishMutation = useSchedulePublish()
+  const scheduleUnpublishMutation = useScheduleUnpublish()
+  const cancelScheduleMutation = useCancelSchedule()
+
+  const [lastAutosavedAt, setLastAutosavedAt] = useState<Date | null>(null)
+  const [isAutosaving, setIsAutosaving] = useState(false)
+  const [scheduledPublishAt, setScheduledPublishAt] = useState('')
+  const [scheduledUnpublishAt, setScheduledUnpublishAt] = useState('')
+  const [showScheduleControls, setShowScheduleControls] = useState(false)
 
   // Track active locale for editing
   const [activeLocale, setActiveLocale] = useState(collection.defaultLocale)
@@ -209,15 +229,245 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   }
 
+  // 30-second periodic background draft auto-save loop (C-06)
+  useEffect(() => {
+    if (mode !== 'edit' || !entry) return
+    const interval = setInterval(async () => {
+      if (formState.isDirty && !isSubmitting && !isAutosaving) {
+        const values = form.getValues()
+        try {
+          setIsAutosaving(true)
+          await updateMutation.mutateAsync({
+            id: entry.id,
+            input: {
+              slug: values.slug,
+              data: values.data,
+            },
+            optimisticVersion: entry.version,
+          })
+          setLastAutosavedAt(new Date())
+          form.reset(values)
+        } catch (err) {
+          logger.warn('Draft background autosave failed:', err)
+        } finally {
+          setIsAutosaving(false)
+        }
+      }
+    }, 30_000)
+
+    return () => clearInterval(interval)
+  }, [mode, entry, formState.isDirty, isSubmitting, isAutosaving, form, updateMutation])
+
+  const handlePublishNow = async () => {
+    if (!entry) return
+    try {
+      await publishMutation.mutateAsync(entry.id)
+      toast.success('Entry published successfully')
+    } catch {
+      toast.error('Failed to publish entry')
+    }
+  }
+
+  const handleUnpublishNow = async () => {
+    if (!entry) return
+    try {
+      await unpublishMutation.mutateAsync(entry.id)
+      toast.success('Entry unpublished (moved to draft)')
+    } catch {
+      toast.error('Failed to unpublish entry')
+    }
+  }
+
+  const handleSchedulePublish = async () => {
+    if (!entry || !scheduledPublishAt) return
+    const date = new Date(scheduledPublishAt)
+    if (isNaN(date.getTime())) {
+      toast.error('Please select a valid publish date and time')
+      return
+    }
+    try {
+      await schedulePublishMutation.mutateAsync({
+        id: entry.id,
+        publishAt: date.toISOString(),
+      })
+      toast.success('Publish scheduled successfully')
+      setShowScheduleControls(false)
+    } catch {
+      toast.error('Failed to schedule publish')
+    }
+  }
+
+  const handleScheduleUnpublish = async () => {
+    if (!entry || !scheduledUnpublishAt) return
+    const date = new Date(scheduledUnpublishAt)
+    if (isNaN(date.getTime())) {
+      toast.error('Please select a valid unpublish date and time')
+      return
+    }
+    try {
+      await scheduleUnpublishMutation.mutateAsync({
+        id: entry.id,
+        unpublishAt: date.toISOString(),
+      })
+      toast.success('Unpublish scheduled successfully')
+      setShowScheduleControls(false)
+    } catch {
+      toast.error('Failed to schedule unpublish')
+    }
+  }
+
+  const handleCancelSchedule = async () => {
+    if (!entry) return
+    try {
+      await cancelScheduleMutation.mutateAsync(entry.id)
+      toast.success('Schedule cancelled')
+    } catch {
+      toast.error('Failed to cancel schedule')
+    }
+  }
+
   return (
     <form onSubmit={handleSubmit(onSubmit)} className='space-y-6' data-mode={mode}>
       <div className='flex items-center gap-3'>
         <p className='text-sm font-medium'>{watch('slug') || entry?.slug || 'New entry'}</p>
         {mode === 'edit' && entry && <p className='text-xs text-muted-foreground'>v{entry.version}</p>}
-        <Button type='submit' disabled={isSubmitting} size='sm' className='ml-auto h-8 px-3'>
-          {isSubmitting ? 'Saving...' : 'Save'}
-        </Button>
+
+        {/* Auto-save indicator (C-06) */}
+        {isAutosaving && (
+          <span data-testid='autosave-status' className='text-xs text-muted-foreground animate-pulse'>
+            Autosaving draft...
+          </span>
+        )}
+        {!isAutosaving && lastAutosavedAt && (
+          <span data-testid='autosave-status' className='text-xs text-muted-foreground'>
+            Draft autosaved {lastAutosavedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+          </span>
+        )}
+
+        {/* Publishing & Scheduling controls for edit mode (C-07) */}
+        {mode === 'edit' && entry ? (
+          <div className='ml-auto flex items-center gap-2'>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              className='h-8 px-2.5 text-xs'
+              onClick={() => setShowScheduleControls((prev) => !prev)}
+            >
+              <Calendar className='mr-1.5 size-3.5' />
+              Schedule
+            </Button>
+            {entry.status === 'published' ? (
+              <Button
+                type='button'
+                variant='outline'
+                size='sm'
+                className='h-8 px-3'
+                disabled={unpublishMutation.isPending}
+                onClick={handleUnpublishNow}
+              >
+                {unpublishMutation.isPending ? 'Unpublishing...' : 'Unpublish'}
+              </Button>
+            ) : (
+              <Button
+                type='button'
+                variant='secondary'
+                size='sm'
+                className='h-8 px-3'
+                disabled={publishMutation.isPending}
+                onClick={handlePublishNow}
+              >
+                {publishMutation.isPending ? 'Publishing...' : 'Publish'}
+              </Button>
+            )}
+            <Button type='submit' disabled={isSubmitting} size='sm' className='h-8 px-3'>
+              {isSubmitting ? 'Saving...' : 'Save'}
+            </Button>
+          </div>
+        ) : (
+          <Button type='submit' disabled={isSubmitting} size='sm' className='ml-auto h-8 px-3'>
+            {isSubmitting ? 'Saving...' : 'Save'}
+          </Button>
+        )}
       </div>
+
+      {/* Scheduled Publishing Panel (C-07) */}
+      {showScheduleControls && mode === 'edit' && entry && (
+        <Card data-testid='scheduling-panel' className='border-primary/20 bg-muted/40'>
+          <CardContent className='space-y-4 p-4'>
+            <div className='flex items-center justify-between'>
+              <h4 className='text-sm font-semibold flex items-center gap-2'>
+                <Clock className='size-4 text-primary' />
+                Scheduled Publishing & Unpublishing
+              </h4>
+              {entry.status === 'scheduled' && (
+                <Button
+                  type='button'
+                  variant='destructive'
+                  size='sm'
+                  className='h-7 text-xs'
+                  disabled={cancelScheduleMutation.isPending}
+                  onClick={handleCancelSchedule}
+                >
+                  Cancel Active Schedule
+                </Button>
+              )}
+            </div>
+
+            <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <Label htmlFor='schedule-publish-at' className='text-xs'>
+                  Publish Date & Time
+                </Label>
+                <div className='flex gap-2'>
+                  <Input
+                    id='schedule-publish-at'
+                    type='datetime-local'
+                    value={scheduledPublishAt}
+                    onChange={(e) => setScheduledPublishAt(e.target.value)}
+                    className='h-8 text-xs'
+                  />
+                  <Button
+                    type='button'
+                    size='sm'
+                    className='h-8 text-xs'
+                    disabled={!scheduledPublishAt || schedulePublishMutation.isPending}
+                    onClick={handleSchedulePublish}
+                  >
+                    Schedule
+                  </Button>
+                </div>
+              </div>
+
+              {entry.status === 'published' && (
+                <div className='space-y-1.5'>
+                  <Label htmlFor='schedule-unpublish-at' className='text-xs'>
+                    Unpublish Date & Time
+                  </Label>
+                  <div className='flex gap-2'>
+                    <Input
+                      id='schedule-unpublish-at'
+                      type='datetime-local'
+                      value={scheduledUnpublishAt}
+                      onChange={(e) => setScheduledUnpublishAt(e.target.value)}
+                      className='h-8 text-xs'
+                    />
+                    <Button
+                      type='button'
+                      size='sm'
+                      className='h-8 text-xs'
+                      disabled={!scheduledUnpublishAt || scheduleUnpublishMutation.isPending}
+                      onClick={handleScheduleUnpublish}
+                    >
+                      Schedule
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      )}
       {autosaveConflictWarning && (
         <p className='rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900'>
           {autosaveConflictWarning}

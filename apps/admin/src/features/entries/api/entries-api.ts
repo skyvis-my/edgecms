@@ -1,7 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  buildCancelScheduleCommand,
   buildCreateEntryCommand,
   buildDeleteEntryCommand,
+  buildPublishNowCommand,
+  buildSchedulePublishCommand,
+  buildScheduleUnpublishCommand,
+  buildUnpublishNowCommand,
   buildUpdateEntryCommand,
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
@@ -272,6 +277,106 @@ export function useDuplicateEntry() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+    },
+  })
+}
+
+/**
+ * Hook to publish an entry now via the command system
+ */
+export function usePublishEntry() {
+  const queryClient = useQueryClient()
+  const executeCommand = useExecuteCommand()
+
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const command = buildPublishNowCommand(id)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry
+    },
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+    },
+  })
+}
+
+/**
+ * Hook to unpublish an entry now via the command system
+ */
+export function useUnpublishEntry() {
+  const queryClient = useQueryClient()
+  const executeCommand = useExecuteCommand()
+
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const command = buildUnpublishNowCommand(id)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry
+    },
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+    },
+  })
+}
+
+/**
+ * Hook to schedule publishing for an entry
+ */
+export function useSchedulePublish() {
+  const queryClient = useQueryClient()
+  const executeCommand = useExecuteCommand()
+
+  return useMutation({
+    mutationFn: async ({ id, publishAt }: { id: string; publishAt: string }) => {
+      const command = buildSchedulePublishCommand(id, publishAt)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
+    },
+  })
+}
+
+/**
+ * Hook to schedule unpublishing for an entry
+ */
+export function useScheduleUnpublish() {
+  const queryClient = useQueryClient()
+  const executeCommand = useExecuteCommand()
+
+  return useMutation({
+    mutationFn: async ({ id, unpublishAt }: { id: string; unpublishAt: string }) => {
+      const command = buildScheduleUnpublishCommand(id, unpublishAt)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry
+    },
+    onSuccess: (_data, variables) => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
+    },
+  })
+}
+
+/**
+ * Hook to cancel scheduled publish/unpublish
+ */
+export function useCancelSchedule() {
+  const queryClient = useQueryClient()
+  const executeCommand = useExecuteCommand()
+
+  return useMutation({
+    mutationFn: async (id: string) => {
+      const command = buildCancelScheduleCommand(id)
+      const result = await executeCommand.mutateAsync(command)
+      return result.data as Entry
+    },
+    onSuccess: (_data, id) => {
+      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
     },
   })
 }

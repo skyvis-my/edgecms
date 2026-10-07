@@ -4,6 +4,7 @@ import { assetsService } from '@/assets/assets.service'
 import type { Env } from '@/env'
 import { parsePublicFilters } from '@/public/query-filter'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService } from './public.service'
 
 type CacheHeaders = Record<string, string | number>
@@ -21,6 +22,7 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
 function setPublicMissCache(headers: CacheHeaders) {
   headers['Cache-Control'] = 'no-store'
   headers['CDN-Cache-Control'] = 'no-store'
+  headers['x-edgecms-cache'] = 'miss'
 }
 
 function setPublicCacheHeaders(
@@ -40,6 +42,9 @@ function setPublicCacheHeaders(
     `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
   headers.Vary = 'Accept-Encoding'
   headers['Cache-Tag'] = cacheTag
+  headers['x-edgecms-cache'] =
+    debugHeaders?.['x-edgecms-cache'] ??
+    (debugHeaders?.['X-Cache-Status'] ? debugHeaders['X-Cache-Status'].toLowerCase() : 'miss')
   if (debugHeaders) {
     for (const [key, value] of Object.entries(debugHeaders)) {
       headers[key] = value
@@ -47,7 +52,7 @@ function setPublicCacheHeaders(
   }
 }
 
-export const publicController = new Elysia({ prefix: '/api/public' })
+export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
   .get('/assets/:assetId/:variant/:format', async (ctx) => {
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -73,6 +78,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       })
       if (!fallback.success) {
         ctx.set.status = fallback.error.status
+        setPublicMissCache(ctx.set.headers)
         return { error: fallback.error.message }
       }
 
@@ -85,6 +91,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
           result.object.httpMetadata?.contentType ?? `image/${ctx.params.format}`,
         'Cache-Control': 'public, max-age=31536000, immutable',
         'CDN-Cache-Control': 'public, max-age=31536000',
+        'x-edgecms-cache': 'hit',
       },
     })
   })
@@ -104,6 +111,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
 
     if (!result.success) {
       ctx.set.status = result.error.status
+      setPublicMissCache(ctx.set.headers)
       return { error: result.error.message }
     }
 
@@ -120,7 +128,7 @@ export const publicController = new Elysia({ prefix: '/api/public' })
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const rawQuery = Object.fromEntries(new URL(ctx.request.url).searchParams.entries()) as Record<
+      const rawQuery = Object.fromEntries(getRequestUrl(ctx.request).searchParams.entries()) as Record<
         string,
         string | undefined
       >

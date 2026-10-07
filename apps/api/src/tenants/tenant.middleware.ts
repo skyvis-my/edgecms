@@ -1,9 +1,12 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
+import { createAuth } from '@/auth/auth'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { getSessionForRequest } from '@/auth/session-cache'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
+import { getRequestUrl } from '@/shared/utils/request-url'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
@@ -66,12 +69,20 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
       // Verify tenant membership for authenticated users
       // Public routes (unauthenticated) skip this check
       const typedEnv = env as unknown as Env
-      const { createAuth } = await import('@/auth/auth')
       const auth = createAuth(typedEnv.DB, {
         secret: typedEnv.BETTER_AUTH_SECRET,
-        baseURL: new URL(request.url).origin,
+        baseURL: getRequestUrl(request).origin,
+        entra: {
+          clientId: typedEnv.ENTRA_CLIENT_ID,
+          clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+          tenantId: typedEnv.ENTRA_TENANT_ID,
+        },
+        google: {
+          clientId: typedEnv.GOOGLE_CLIENT_ID,
+          clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
+        },
       })
-      const session = await auth.api.getSession({ headers: request.headers })
+      const session = await getSessionForRequest(auth, request)
 
       if (session?.user) {
         const sessionUserRole = (session.user as { role?: unknown }).role

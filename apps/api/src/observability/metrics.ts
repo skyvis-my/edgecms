@@ -1,5 +1,4 @@
 const counters = new Map<string, number>()
-type MetricSink = (name: string, labels: Record<string, string>, value: number) => void
 
 function normalizeLabelKey(labels: Record<string, string>): string {
   const serialized = Object.entries(labels)
@@ -82,7 +81,54 @@ export function createCompositeMetricSink(...sinks: Array<MetricSink | undefined
   }
 }
 
-let metricSink: MetricSink | undefined
+export type MetricSink = (name: string, labels: Record<string, string>, value: number) => void
+
+export class MetricsRegistry {
+  private counters = new Map<string, number>()
+  private metricSink: MetricSink | undefined
+
+  constructor(sink?: MetricSink) {
+    this.metricSink = sink
+  }
+
+  setSink(sink: MetricSink | undefined): void {
+    this.metricSink = sink
+  }
+
+  getSink(): MetricSink | undefined {
+    return this.metricSink
+  }
+
+  increment(name: string, labels: Record<string, string> = {}): void {
+    const key = normalizeKey(name, labels)
+    const value = (this.counters.get(key) ?? 0) + 1
+    this.counters.set(key, value)
+    try {
+      this.metricSink?.(name, labels, value)
+    } catch {
+      // Never let telemetry failures affect runtime behavior.
+    }
+  }
+
+  get(name: string, labels: Record<string, string> = {}): number {
+    return this.counters.get(normalizeKey(name, labels)) ?? 0
+  }
+
+  snapshot(): Map<string, number> {
+    return new Map(this.counters)
+  }
+
+  clear(): void {
+    this.counters.clear()
+    this.metricSink = undefined
+  }
+}
+
+export function createMetricsRegistry(sink?: MetricSink): MetricsRegistry {
+  return new MetricsRegistry(sink)
+}
+
+export const defaultMetricsRegistry = createMetricsRegistry()
 
 function normalizeKey(name: string, labels: Record<string, string>): string {
   const labelKey = normalizeLabelKey(labels)
@@ -93,11 +139,7 @@ export function incrementMetric(name: string, labels: Record<string, string> = {
   const key = normalizeKey(name, labels)
   const value = (counters.get(key) ?? 0) + 1
   counters.set(key, value)
-  try {
-    metricSink?.(name, labels, value)
-  } catch {
-    // Never let telemetry failures affect runtime behavior.
-  }
+  defaultMetricsRegistry.increment(name, labels)
 }
 
 export function getMetric(name: string, labels: Record<string, string> = {}): number {
@@ -107,12 +149,12 @@ export function getMetric(name: string, labels: Record<string, string> = {}): nu
 export function setMetricSink(
   sink: MetricSink | undefined
 ) {
-  metricSink = sink
+  defaultMetricsRegistry.setSink(sink)
 }
 
 export function resetMetrics() {
   counters.clear()
-  metricSink = undefined
+  defaultMetricsRegistry.clear()
 }
 
 export const metrics = {

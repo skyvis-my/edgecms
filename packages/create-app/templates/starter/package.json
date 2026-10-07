@@ -16,7 +16,8 @@
     "validate": "bun run typecheck && bun run smoke"
   },
   "devDependencies": {
-    "@types/bun": "latest",
-    "typescript": "^5.9.3"
+    "@types/bun": "1.4.2",
+    "@types/node": "25.1.0",
+    "typescript": "5.9.3"
   }
 }

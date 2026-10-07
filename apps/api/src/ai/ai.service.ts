@@ -21,6 +21,7 @@ import {
   type WorkflowStep,
 } from './workflows/workflow-engine'
 import type { WorkflowId } from './workflows/workflow-registry'
+import { createPreviewReceipt, verifyPreviewReceipt } from './preview-receipt.service'
 
 /**
  * AI Service for Command Generation
@@ -67,6 +68,7 @@ export interface ExecuteGeneratedCommandsResult {
   explanation: string
   results?: CommandResult[]
   status: 'dry_run' | 'success' | 'failed'
+  previewReceipt?: string
 }
 
 export interface RunWorkflowOptions {
@@ -293,7 +295,8 @@ export async function generateCommands(
 }
 
 export async function executeGeneratedCommands(options: {
-  prompt: string
+  prompt?: string
+  previewReceipt?: string
   context?: {
     collectionSlug?: string
     entryId?: string
@@ -306,7 +309,75 @@ export async function executeGeneratedCommands(options: {
   metadata?: GenerateCommandsOptions['metadata']
   hookContext?: GenerateCommandsOptions['hookContext']
 }): Promise<ExecuteGeneratedCommandsResult> {
-  const { prompt, context, dryRun, userId, env, db, kv, metadata, hookContext } = options
+  const { prompt, previewReceipt, context, dryRun, userId, env, db, kv, metadata, hookContext } = options
+
+  // When previewReceipt is provided for execution, verify the immutable receipt
+  // and execute the exact reviewed commands without re-prompting the LLM.
+  if (previewReceipt) {
+    const verification = await verifyPreviewReceipt({
+      receiptId: previewReceipt,
+      userId,
+      tenantId: metadata?.tenantId,
+      kv,
+    })
+
+    if (!verification.valid || !verification.receipt) {
+      throw new Error(
+        `Preview receipt verification failed: ${verification.message ?? 'Invalid receipt'}`
+      )
+    }
+
+    const receiptCommands = verification.receipt.commands
+    const explanation =
+      verification.receipt.explanation ?? 'Executed reviewed preview receipt.'
+
+    if (dryRun) {
+      incrementMetric('ai_command_runs_total', { status: 'dry_run' })
+      return { commands: receiptCommands, explanation, status: 'dry_run', previewReceipt }
+    }
+
+    const executionContext: CommandContext = {
+      db,
+      actor: { userId, source: 'ai' },
+      kv,
+      tenantScope: metadata?.tenantId,
+      requestMeta: {
+        requestId: hookContext?.requestId,
+        pathname: hookContext?.pathname,
+        method: hookContext?.method,
+      },
+    }
+
+    const results: CommandResult[] = []
+    for (const envelope of receiptCommands) {
+      const result = await executeCommand(executionContext, envelope)
+      results.push(result)
+      if (result.status === 'failed') {
+        incrementMetric('ai_command_runs_total', { status: 'failed' })
+        return {
+          commands: receiptCommands,
+          explanation,
+          results,
+          status: 'failed',
+          previewReceipt,
+        }
+      }
+    }
+
+    incrementMetric('ai_command_runs_total', { status: 'success' })
+    return {
+      commands: receiptCommands,
+      explanation,
+      results,
+      status: 'success',
+      previewReceipt,
+    }
+  }
+
+  if (!prompt) {
+    throw new Error('Either prompt or previewReceipt must be provided')
+  }
+
   const { commands, explanation } = await generateCommands({
     prompt,
     context,
@@ -327,9 +398,24 @@ export async function executeGeneratedCommands(options: {
     },
   }))
 
+  const receipt = await createPreviewReceipt({
+    commands: enrichedCommands,
+    userId,
+    tenantId: metadata?.tenantId,
+    explanation,
+    kv,
+  })
+
+  const stagedCommands = receipt.commands
+
   if (dryRun) {
     incrementMetric('ai_command_runs_total', { status: 'dry_run' })
-    return { commands: enrichedCommands, explanation, status: 'dry_run' }
+    return {
+      commands: stagedCommands,
+      explanation,
+      status: 'dry_run',
+      previewReceipt: receipt.receiptId,
+    }
   }
 
   const executionContext: CommandContext = {
@@ -345,17 +431,29 @@ export async function executeGeneratedCommands(options: {
   }
 
   const results: CommandResult[] = []
-  for (const envelope of enrichedCommands) {
+  for (const envelope of stagedCommands) {
     const result = await executeCommand(executionContext, envelope)
     results.push(result)
     if (result.status === 'failed') {
       incrementMetric('ai_command_runs_total', { status: 'failed' })
-      return { commands: enrichedCommands, explanation, results, status: 'failed' }
+      return {
+        commands: stagedCommands,
+        explanation,
+        results,
+        status: 'failed',
+        previewReceipt: receipt.receiptId,
+      }
     }
   }
 
   incrementMetric('ai_command_runs_total', { status: 'success' })
-  return { commands: enrichedCommands, explanation, results, status: 'success' }
+  return {
+    commands: stagedCommands,
+    explanation,
+    results,
+    status: 'success',
+    previewReceipt: receipt.receiptId,
+  }
 }
 
 export async function runAiWorkflow(options: RunWorkflowOptions): Promise<RunWorkflowResult> {

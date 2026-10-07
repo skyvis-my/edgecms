@@ -77,6 +77,7 @@ describe('KV Service Tenant Isolation', () => {
   let mockKV: KVNamespace
 
   beforeEach(() => {
+    kvService.__resetInMemorySnapshotCacheForTests()
     mockKV = createMockKV()
   })
 

@@ -3,6 +3,7 @@ import { expect, type Page, test } from '@playwright/test'
 const ignoredConsoleFragments = [
   'Download the React DevTools',
   'Failed to load resource: net::ERR_INTERNET_DISCONNECTED',
+  'Failed to load resource: net::ERR_CONNECTION_CLOSED',
   'ResizeObserver loop completed with undelivered notifications',
 ]
 

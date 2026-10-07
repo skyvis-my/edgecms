@@ -13,6 +13,7 @@ import {
   type TenantWithUserCount,
   tenantsRepository,
 } from './tenants.repository'
+import { invalidateCorsCache } from './cors-cache'
 
 /** Input for creating a tenant. */
 export interface CreateTenantInput {
@@ -93,9 +94,13 @@ function normalizeOptionalUrl(value: string | undefined): string | null {
 
 function validateHttpUrl(value: string, field: 'targetUrl' | 'corsOrigin'): string | null {
   try {
-    const parsed = new URL(value)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return `${field} must use http or https`
+    const urls = field === 'corsOrigin' ? value.split(',').map((u) => u.trim()).filter(Boolean) : [value]
+    if (urls.length === 0) return `${field} must not be empty`
+    for (const url of urls) {
+      const parsed = new URL(url)
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return `${field} must use http or https`
+      }
     }
     return null
   } catch {
@@ -410,17 +415,26 @@ export const tenantsService = {
       }
     }
 
+    invalidateCorsCache(updated.slug)
+    if (existing.slug !== updated.slug) {
+      invalidateCorsCache(existing.slug)
+    }
+
     return { success: true, data: updated }
   },
 
   /** Delete a tenant by ID. */
   async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+    const existing = await tenantsRepository.findById(db, id)
     const deleted = await tenantsRepository.deleteById(db, id)
     if (!deleted) {
       return {
         success: false,
         error: { code: 'NOT_FOUND', message: `Tenant '${id}' not found` },
       }
+    }
+    if (existing?.slug) {
+      invalidateCorsCache(existing.slug)
     }
     return { success: true, data: { id } }
   },

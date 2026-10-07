@@ -64,4 +64,50 @@ describe('RichTextEditor', () => {
     const boldButton = screen.getByTitle('Bold')
     expect(boldButton).toBeDisabled()
   })
+
+  it('displays initial TipTap JSON AST block content object', async () => {
+    const ast = {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Rendered from JSON AST' }],
+        },
+      ],
+    }
+    render(<RichTextEditor value={ast} onChange={() => {}} />)
+    await waitFor(() => {
+      expect(screen.getByText('Rendered from JSON AST')).toBeInTheDocument()
+    })
+  })
+
+  it('displays initial stringified JSON AST content', async () => {
+    const jsonStr = JSON.stringify({
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Rendered from stringified JSON AST' }],
+        },
+      ],
+    })
+    render(<RichTextEditor value={jsonStr} onChange={() => {}} />)
+    await waitFor(() => {
+      expect(screen.getByText('Rendered from stringified JSON AST')).toBeInTheDocument()
+    })
+  })
+
+  it('fires onChange with both HTML string and JSON AST', async () => {
+    const handleChange = vi.fn()
+    render(<RichTextEditor value="" onChange={handleChange} />)
+    const editor = document.querySelector('[contenteditable]') as HTMLElement
+    editor.innerHTML = '<p>Structured paragraph</p>'
+    fireEvent.input(editor)
+    await waitFor(() => {
+      expect(handleChange).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ type: 'doc' }),
+      )
+    })
+  })
 })

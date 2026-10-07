@@ -14,6 +14,7 @@ import {
 import { type SyncEvent, subscribeSyncEvents } from '@/sync/sync-events'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { tenantsRepository } from '@/tenants/tenants.repository'
+import { getRequestUrl } from '@/shared/utils/request-url'
 
 const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
@@ -197,7 +198,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       let syncChannel = tenantCtx?.tenant.id ?? 'global'
 
       if (!tenantCtx) {
-        const tenantSlug = new URL(ctx.request.url).searchParams.get('tenantSlug') ?? undefined
+        const tenantSlug = getRequestUrl(ctx.request).searchParams.get('tenantSlug') ?? undefined
         const scope = await resolveGlobalSyncSelector({
           tenantSlug,
           user: ctx.user as SyncUserLike,

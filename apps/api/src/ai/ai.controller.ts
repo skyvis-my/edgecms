@@ -5,6 +5,7 @@ import type { Env } from '@/env'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
 import { aiImportService } from './imports.service'
+import { getRequestPathname } from '@/shared/utils/request-url'
 
 function isAiImportReviewEnabled(workerEnv: Env) {
   return workerEnv.ENABLE_AI_IMPORT_REVIEW === 'true'
@@ -62,14 +63,26 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     '/command',
     async (elysiaCtx) => {
       const { body, user, set } = elysiaCtx
-      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const requestPathname = getRequestPathname(elysiaCtx.request)
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
+      if (!body.prompt && !body.previewReceipt) {
+        set.status = 400
+        return {
+          success: false as const,
+          error: {
+            code: 'INVALID_INPUT',
+            message: 'Either prompt or previewReceipt is required',
+          },
+        }
+      }
+
       try {
         const result = await executeGeneratedCommands({
           prompt: body.prompt,
+          previewReceipt: body.previewReceipt,
           dryRun: body.dryRun,
           userId: user.id,
           db,
@@ -96,6 +109,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
             data: {
               commands: result.commands,
               explanation: result.explanation,
+              previewReceipt: result.previewReceipt,
             },
           }
         }
@@ -112,6 +126,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
               commands: result.commands,
               explanation: result.explanation,
               results: result.results ?? [],
+              previewReceipt: result.previewReceipt,
             },
           }
         }
@@ -122,6 +137,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
             commands: result.commands,
             explanation: result.explanation,
             results: result.results ?? [],
+            previewReceipt: result.previewReceipt,
           },
         }
       } catch (err) {
@@ -140,7 +156,8 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     {
       auth: true,
       body: t.Object({
-        prompt: t.String({ minLength: 1 }),
+        prompt: t.Optional(t.String({ minLength: 1 })),
+        previewReceipt: t.Optional(t.String()),
         context: t.Optional(
           t.Object({
             collectionSlug: t.Optional(t.String()),
@@ -363,7 +380,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     '/suggestion-sets/:suggestionSetId/dry-run',
     async (elysiaCtx) => {
       const { params, user, set } = elysiaCtx
-      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const requestPathname = getRequestPathname(elysiaCtx.request)
       const workerEnv = env as unknown as Env
       if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
@@ -399,7 +416,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     '/suggestion-sets/:suggestionSetId/apply',
     async (elysiaCtx) => {
       const { params, body, user, set } = elysiaCtx
-      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const requestPathname = getRequestPathname(elysiaCtx.request)
       const workerEnv = env as unknown as Env
       if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
@@ -440,7 +457,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     '/workflow',
     async (elysiaCtx) => {
       const { body, set } = elysiaCtx
-      const requestPathname = new URL(elysiaCtx.request.url).pathname
+      const requestPathname = getRequestPathname(elysiaCtx.request)
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
       const { db } = resolveTenantBindings(tenantCtx, workerEnv)

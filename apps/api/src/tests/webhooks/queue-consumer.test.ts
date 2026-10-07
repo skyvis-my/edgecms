@@ -865,6 +865,12 @@ function createMessageBatch(
   return {
     messages,
     queue: 'edgecms-webhook-queue',
+    metadata: {
+      metrics: {
+        backlogCount: 0,
+        backlogBytes: 0,
+      },
+    },
     retryAll: vi.fn(),
     ackAll: vi.fn(),
   }

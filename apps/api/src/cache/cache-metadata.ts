@@ -1,7 +1,8 @@
 export type CacheSource = 'memory' | 'kv' | 'origin'
+export type CacheStatus = 'HIT' | 'MISS' | 'STALE'
 
 export class CacheMetadataTracker {
-  private status: 'HIT' | 'MISS' = 'MISS'
+  private status: CacheStatus = 'MISS'
   private source: CacheSource = 'origin'
   private readonly startMs = Date.now()
 
@@ -10,11 +11,30 @@ export class CacheMetadataTracker {
     this.source = source
   }
 
+  recordStale(source: 'memory' | 'kv' = 'kv'): void {
+    this.status = 'STALE'
+    this.source = source
+  }
+
+  recordMiss(): void {
+    this.status = 'MISS'
+    this.source = 'origin'
+  }
+
+  getStatus(): CacheStatus {
+    return this.status
+  }
+
+  getSource(): CacheSource {
+    return this.source
+  }
+
   toHeaders(): Record<string, string> {
     return {
       'X-Cache-Status': this.status,
       'X-Cache-Source': this.source,
       'X-Response-Time': `${Date.now() - this.startMs}ms`,
+      'x-edgecms-cache': this.status.toLowerCase(),
     }
   }
 }

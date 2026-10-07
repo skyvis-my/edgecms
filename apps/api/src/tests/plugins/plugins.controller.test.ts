@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { afterAll, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 
 vi.mock('cloudflare:workers', () => ({
@@ -19,21 +19,26 @@ describe('pluginsController', () => {
   })
 
   it('returns loaded plugin manifests for admin UI', async () => {
-    // Get fresh plugin-registry instance (not mocked by ai.service.test.ts etc.)
-    const { pluginRegistry } = await import(
+    const pluginRegistryModule = await import(
       `../../plugins/plugin-registry?bypass=${Date.now()}`
     )
+    const { pluginRegistry } = pluginRegistryModule
 
     // Re-mock plugin-registry so plugin-loader picks up the fresh instance
-    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+    mock.module('@/plugins/plugin-registry', () => ({
+      ...pluginRegistryModule,
+      pluginRegistry,
+    }))
 
     // Use cache-busted import to get fresh plugin-loader instance
-    const { loadPlugins, getLoadedPlugins } = await import(
+    const pluginLoaderModule = await import(
       `../../plugins/plugin-loader?bypass=${Date.now()}`
     )
+    const { loadPlugins, getLoadedPlugins } = pluginLoaderModule
 
     // Re-mock plugin-loader so the controller reads from the same instance
     mock.module('@/plugins/plugin-loader', () => ({
+      ...pluginLoaderModule,
       loadPlugins,
       getLoadedPlugins,
       getLoadedPluginAiTools: vi.fn().mockReturnValue([]),
@@ -157,15 +162,21 @@ describe('pluginsController', () => {
     apiEnv.CACHE = kv
     apiEnv.EDGE_PLUGINS_JSON = JSON.stringify([{ name: 'audit-trace', enabled: true }])
 
-    const { pluginRegistry } = await import(
+    const pluginRegistryModule = await import(
       `../../plugins/plugin-registry?bypass=${Date.now()}`
     )
-    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+    const { pluginRegistry } = pluginRegistryModule
+    mock.module('@/plugins/plugin-registry', () => ({
+      ...pluginRegistryModule,
+      pluginRegistry,
+    }))
 
-    const { getLoadedPlugins, reloadConfiguredPlugins } = await import(
+    const pluginLoaderModule = await import(
       `../../plugins/plugin-loader?bypass=${Date.now()}`
     )
+    const { getLoadedPlugins, reloadConfiguredPlugins } = pluginLoaderModule
     mock.module('@/plugins/plugin-loader', () => ({
+      ...pluginLoaderModule,
       getLoadedPlugins,
       reloadConfiguredPlugins,
     }))
@@ -200,11 +211,15 @@ describe('pluginsController', () => {
   })
 
   it('loads seo-metadata plugin with fields and AI tools', async () => {
-    const { pluginRegistry } = await import(
+    const pluginRegistryModule = await import(
       `../../plugins/plugin-registry?bypass=${Date.now()}`
     )
+    const { pluginRegistry } = pluginRegistryModule
 
-    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
+    mock.module('@/plugins/plugin-registry', () => ({
+      ...pluginRegistryModule,
+      pluginRegistry,
+    }))
 
     const { loadPlugins, getLoadedPlugins, getLoadedPluginFields } = await import(
       `../../plugins/plugin-loader?bypass=${Date.now()}`
@@ -252,5 +267,12 @@ describe('pluginsController', () => {
     expect(definition?.aiTools?.[0].name).toBe('pluginGenerateSeoMetadata')
     expect(definition?.fields).toHaveLength(1)
     expect(definition?.fields?.[0].type).toBe('seo-preview')
+  })
+
+  afterAll(async () => {
+    const actualLoader = await import('../../plugins/plugin-loader' as string)
+    mock.module('@/plugins/plugin-loader', () => actualLoader)
+    const actualRegistry = await import('../../plugins/plugin-registry' as string)
+    mock.module('@/plugins/plugin-registry', () => actualRegistry)
   })
 })

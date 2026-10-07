@@ -30,6 +30,40 @@ import * as schema from '@/database/schema'
  * })
  * ```
  */
+const authCache = new WeakMap<object, Map<string, any>>()
+const activeAuthMaps = new Set<Map<string, any>>()
+
+function buildOptionsKey(options?: {
+  secret?: string
+  baseURL?: string
+  entra?: {
+    clientId?: string
+    clientSecret?: string
+    tenantId?: string
+  }
+  google?: {
+    clientId?: string
+    clientSecret?: string
+  }
+}): string {
+  return [
+    options?.secret ?? '',
+    options?.baseURL ?? '',
+    options?.entra?.clientId ?? '',
+    options?.entra?.clientSecret ?? '',
+    options?.entra?.tenantId ?? '',
+    options?.google?.clientId ?? '',
+    options?.google?.clientSecret ?? '',
+  ].join('::')
+}
+
+export function __resetAuthCacheForTests(): void {
+  for (const map of activeAuthMaps) {
+    map.clear()
+  }
+  activeAuthMaps.clear()
+}
+
 export function createAuth(
   d1: D1Database,
   options?: {
@@ -51,6 +85,14 @@ export function createAuth(
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
   }
 
+  const cacheKey = buildOptionsKey(options)
+  if (typeof d1 === 'object' && d1 !== null) {
+    const existing = authCache.get(d1)?.get(cacheKey)
+    if (existing) {
+      return existing
+    }
+  }
+
   const db = drizzle(d1, { schema })
   const trustedOrigins = Array.from(
     new Set(
@@ -68,7 +110,7 @@ export function createAuth(
     )
   )
 
-  return betterAuth({
+  const instance = betterAuth({
     basePath: '/api/auth',
     secret,
     baseURL: options?.baseURL,
@@ -128,7 +170,21 @@ export function createAuth(
         : {}),
     },
   })
+
+  if (typeof d1 === 'object' && d1 !== null) {
+    let d1Map = authCache.get(d1)
+    if (!d1Map) {
+      d1Map = new Map()
+      authCache.set(d1, d1Map)
+      activeAuthMaps.add(d1Map)
+    }
+    d1Map.set(cacheKey, instance)
+  }
+
+  return instance
 }
+
+export { getSessionForRequest } from './session-cache'
 
 /** The type of the auth instance returned by `createAuth`. */
 export type Auth = ReturnType<typeof createAuth>

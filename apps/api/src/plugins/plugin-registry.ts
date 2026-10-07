@@ -4,7 +4,7 @@ import { incrementMetric } from '@/observability/metrics'
 export type HookName = 'beforeCommand' | 'afterCommand' | 'beforeAiCommand'
 const DEFAULT_HOOK_TIMEOUT_MS = 250
 
-class PluginRegistry {
+export class PluginRegistry {
   private hooks = new Map<HookName, PluginHook[]>()
   private hookTimeoutMs = DEFAULT_HOOK_TIMEOUT_MS
 
@@ -78,4 +78,14 @@ class PluginRegistry {
   }
 }
 
-export const pluginRegistry = new PluginRegistry()
+export function createPluginRegistry(initialTimeoutMs?: number): PluginRegistry {
+  const registry = new PluginRegistry()
+  if (typeof initialTimeoutMs === 'number') {
+    registry.setHookTimeoutMs(initialTimeoutMs)
+  }
+  return registry
+}
+
+export const pluginRegistry = createPluginRegistry()
+;(pluginRegistry as any).createRegistry = createPluginRegistry
+

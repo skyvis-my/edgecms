@@ -1,6 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { requiresAuthorizationCheck } from '@/auth/authorization'
 import { createSignedCsrfToken, requiresCsrf } from '@/auth/csrf.middleware'
+import {
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+} from '@/assets/file-policy'
 import type { Env } from '@/env'
 import { normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
 import {
@@ -494,6 +498,10 @@ function installBenchmarkModuleMocks(): void {
 
   mock.module('@/assets/assets.service', () => ({
     assetsService: mockAssetsService,
+    DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
+    DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
+    DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+    normalizeAllowedAssetMimeTypes,
   }))
 
   mock.module('@/relations/relations.service', () => ({

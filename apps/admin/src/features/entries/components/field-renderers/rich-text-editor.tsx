@@ -19,14 +19,48 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
+export type JSONContent = {
+  type?: string
+  attrs?: Record<string, unknown>
+  content?: JSONContent[]
+  marks?: Array<{
+    type: string
+    attrs?: Record<string, unknown>
+    [key: string]: unknown
+  }>
+  text?: string
+  [key: string]: unknown
+}
+
 type RichTextEditorProps = {
-  value: string
-  onChange: (html: string) => void
+  value: string | JSONContent | Record<string, unknown> | null | undefined
+  onChange: (value: string | JSONContent, json?: JSONContent) => void
   disabled?: boolean
   placeholder?: string
   id?: string
+  outputFormat?: 'html' | 'json' | 'both'
   'aria-invalid'?: boolean
   'aria-describedby'?: string
+}
+
+function parseInitialContent(val: unknown): string | JSONContent {
+  if (!val) return ''
+  if (typeof val === 'object') return val as JSONContent
+  if (typeof val === 'string') {
+    const trimmed = val.trim()
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (parsed && typeof parsed === 'object' && parsed.type === 'doc') {
+          return parsed as JSONContent
+        }
+      } catch {
+        // Fall back to treating as html
+      }
+    }
+    return val
+  }
+  return ''
 }
 
 function ToolbarButton({
@@ -66,14 +100,28 @@ export function RichTextEditor({
   disabled = false,
   placeholder,
   id,
+  outputFormat,
   ...ariaProps
 }: RichTextEditorProps) {
   const handleUpdate = useCallback(
-    ({ editor }: { editor: { getHTML: () => string; isEmpty: boolean } }) => {
+    ({
+      editor,
+    }: {
+      editor: {
+        getHTML: () => string
+        getJSON: () => JSONContent
+        isEmpty: boolean
+      }
+    }) => {
       const html = editor.isEmpty ? '' : editor.getHTML()
-      onChange(html)
+      const json = editor.isEmpty ? null : editor.getJSON()
+      if (outputFormat === 'json') {
+        onChange(json ?? {}, json ?? undefined)
+      } else {
+        onChange(html, json ?? undefined)
+      }
     },
-    [onChange],
+    [onChange, outputFormat],
   )
 
   const editor = useEditor({
@@ -92,7 +140,7 @@ export function RichTextEditor({
         placeholder: placeholder || 'Start writing...',
       }),
     ],
-    content: value || '',
+    content: parseInitialContent(value),
     editable: !disabled,
     onUpdate: handleUpdate,
     editorProps: {

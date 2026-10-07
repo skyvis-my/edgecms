@@ -37,6 +37,17 @@ export function buildHistoryLabel(path: string): string {
   return lastSegment.replace(/[-_]/g, ' ').replace(/\b\w/g, (match) => match.toUpperCase())
 }
 
+function getSafeStorage(): Storage | undefined {
+  try {
+    if (typeof window !== 'undefined' && 'localStorage' in window && window.localStorage) {
+      return window.localStorage
+    }
+  } catch {
+    // Storage access restricted or denied
+  }
+  return undefined
+}
+
 export function extractTenantSlugFromHistoryPath(path: string): string | null {
   const [pathname] = path.split('?')
   return getTenantSlugFromPathname(pathname)
@@ -44,14 +55,12 @@ export function extractTenantSlugFromHistoryPath(path: string): string | null {
 
 export function readTenantHistory(
   storageKey: string,
-  storage: Pick<Storage, 'getItem'> | undefined = typeof localStorage !== 'undefined'
-    ? localStorage
-    : undefined
+  storage: Pick<Storage, 'getItem'> | undefined = getSafeStorage()
 ): TenantHistoryItem[] {
   if (!storage) return []
-  const raw = storage.getItem(storageKey)
-  if (!raw) return []
   try {
+    const raw = storage.getItem(storageKey)
+    if (!raw) return []
     const parsed = JSON.parse(raw) as TenantHistoryItem[]
     if (!Array.isArray(parsed)) return []
     return parsed
@@ -75,9 +84,7 @@ export function readTenantHistory(
 export function recordTenantHistory(
   storageKey: string,
   path: string,
-  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined'
-    ? localStorage
-    : undefined,
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = getSafeStorage(),
   tenantSlug: string | null = null
 ): TenantHistoryItem[] {
   if (!storage) return []
@@ -92,21 +99,27 @@ export function recordTenantHistory(
   const existing = readTenantHistory(storageKey, storage)
   const deduped = existing.filter((item) => item.path !== normalizedPath)
   const nextHistory = [nextItem, ...deduped].slice(0, MAX_HISTORY_ITEMS)
-  storage.setItem(storageKey, JSON.stringify(nextHistory))
+  try {
+    storage.setItem(storageKey, JSON.stringify(nextHistory))
+  } catch {
+    // ignore storage write errors
+  }
   return nextHistory
 }
 
 export function removeTenantHistoryItem(
   storageKey: string,
   path: string,
-  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = typeof localStorage !== 'undefined'
-    ? localStorage
-    : undefined
+  storage: Pick<Storage, 'getItem' | 'setItem'> | undefined = getSafeStorage()
 ): TenantHistoryItem[] {
   if (!storage) return []
   const existing = readTenantHistory(storageKey, storage)
   const nextHistory = existing.filter((item) => item.path !== path)
-  storage.setItem(storageKey, JSON.stringify(nextHistory))
+  try {
+    storage.setItem(storageKey, JSON.stringify(nextHistory))
+  } catch {
+    // ignore storage write errors
+  }
   return nextHistory
 }
 

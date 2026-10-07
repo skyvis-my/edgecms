@@ -85,6 +85,7 @@ const PREVIEW_MIN_ZOOM = 1
 const PREVIEW_MAX_ZOOM = 4
 const PREVIEW_ZOOM_STEP = 0.25
 const HOVER_PREVIEW_DELAY_MS = 400
+const EMPTY_ASSETS: Asset[] = []
 
 function isPermanentUploadFailure(error: unknown) {
   if (!(error instanceof ApiClientError)) return false
@@ -269,7 +270,7 @@ export function MediaManager({
     [pathSegments]
   )
 
-  const assets = assetsQuery.data ?? []
+  const assets = assetsQuery.data ?? EMPTY_ASSETS
   const maxUploadBytes = uploadConfigQuery.data?.maxUploadBytes ?? DEFAULT_UPLOAD_MAX_BYTES
   const maxUploadDimension =
     uploadConfigQuery.data?.maxUploadDimension ?? DEFAULT_UPLOAD_MAX_DIMENSION
@@ -419,7 +420,11 @@ export function MediaManager({
   const persistFolders = useCallback((folders: string[]) => {
     setCustomFolders(folders)
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem('edgecms:media-manager:folders', JSON.stringify(folders))
+      try {
+        window.localStorage.setItem('edgecms:media-manager:folders', JSON.stringify(folders))
+      } catch {
+        // storage disabled or quota exceeded
+      }
     }
   }, [])
 
@@ -847,7 +852,11 @@ export function MediaManager({
   }, [previewAssetId])
 
   useEffect(() => {
-    setSelectedAssetIds((prev) => prev.filter((id) => assets.some((asset) => asset.id === id)))
+    setSelectedAssetIds((prev) => {
+      if (prev.length === 0) return prev
+      const next = prev.filter((id) => assets.some((asset) => asset.id === id))
+      return next.length === prev.length ? prev : next
+    })
   }, [assets])
 
   const replayQueuedMedia = useCallback(
@@ -899,11 +908,14 @@ export function MediaManager({
     ]
   )
 
+  const replayQueuedMediaRef = useRef(replayQueuedMedia)
+  replayQueuedMediaRef.current = replayQueuedMedia
+
   useEffect(() => {
     setIsOnline(typeof navigator === 'undefined' ? true : navigator.onLine)
     const onOnline = () => {
       setIsOnline(true)
-      void replayQueuedMedia(true)
+      void replayQueuedMediaRef.current(true)
     }
     const onOffline = () => {
       setIsOnline(false)
@@ -914,11 +926,11 @@ export function MediaManager({
       window.removeEventListener('online', onOnline)
       window.removeEventListener('offline', onOffline)
     }
-  }, [replayQueuedMedia])
+  }, [])
 
   useEffect(() => {
-    void replayQueuedMedia(true)
-  }, [replayQueuedMedia])
+    void replayQueuedMediaRef.current(true)
+  }, [])
 
   const queueAwareUpload = async (files: File[]) => {
     const selections = buildUploadSelections(files, currentPath)

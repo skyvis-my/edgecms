@@ -1,9 +1,12 @@
+import { cacheRequestUrl, getRequestUrl } from '@/shared/utils/request-url'
+
 type RequestEntryPoints = {
   fetch: (request: Request, ...args: unknown[]) => unknown
   handle: (request: Request) => Promise<Response>
 }
 
 function rewriteAssetPath(pathname: string): string {
+  if (!pathname.includes('/assets/')) return pathname
   const parts = pathname.split('/')
 
   // /api/public/assets/:assetId/:variant.:format
@@ -14,6 +17,23 @@ function rewriteAssetPath(pathname: string): string {
       const variant = last.slice(0, lastDot)
       const format = last.slice(lastDot + 1)
       return `/api/public/assets/${parts[4] ?? ''}/${variant}/${format}`
+    }
+  }
+
+  // /api/tenants/:tenantSlug/public/assets/:assetId/:variant.:format
+  if (
+    parts.length === 8 &&
+    parts[1] === 'api' &&
+    parts[2] === 'tenants' &&
+    parts[4] === 'public' &&
+    parts[5] === 'assets'
+  ) {
+    const last = parts[7] ?? ''
+    const lastDot = last.lastIndexOf('.')
+    if (lastDot > 0 && lastDot < last.length - 1) {
+      const variant = last.slice(0, lastDot)
+      const format = last.slice(lastDot + 1)
+      return `/api/tenants/${parts[3] ?? ''}/public/assets/${parts[6] ?? ''}/${variant}/${format}`
     }
   }
 
@@ -39,11 +59,15 @@ function rewriteAssetPath(pathname: string): string {
 }
 
 export function rewritePublicAssetFormatRequest(request: Request): Request {
-  const url = new URL(request.url)
+  if (!request.url.includes('/assets/')) return request
+  const url = getRequestUrl(request)
   const rewritten = rewriteAssetPath(url.pathname)
   if (rewritten === url.pathname) return request
-  url.pathname = rewritten
-  return new Request(url.toString(), request)
+  const rewrittenHref = `${url.origin}${rewritten}${url.search}`
+  const rewrittenUrl = new URL(rewrittenHref)
+  const rewrittenRequest = new Request(rewrittenHref, request)
+  cacheRequestUrl(rewrittenRequest, rewrittenUrl)
+  return rewrittenRequest
 }
 
 export function applyPublicAssetFormatAliases<T extends RequestEntryPoints>(app: T): T {

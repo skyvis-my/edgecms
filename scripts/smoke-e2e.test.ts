@@ -36,6 +36,15 @@ describe('smoke-e2e runner options', () => {
     })
   })
 
+  it('parses local-live mode with live persisted flag', () => {
+    expect(parseSmokeOptions(['--mode', 'local-live', '--live-persisted'], {})).toEqual({
+      mode: 'local-live',
+      full: false,
+      livePersisted: true,
+      baseURL: undefined,
+    })
+  })
+
   it('uses BASE_URL env for custom remote smoke', () => {
     expect(parseSmokeOptions(['--mode', 'remote'], { BASE_URL: 'https://preview.example.test' })).toEqual({
       mode: 'remote',

@@ -1,6 +1,10 @@
+import { env } from 'cloudflare:workers'
 import { createDb } from '@/database/db'
+import { getRequestUrl } from '@/shared/utils/request-url'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { usersRepository } from '@/users/users.repository'
+import { createAuth } from './auth'
+import { getSessionForRequest } from './session-cache'
 
 export type ActorRole = 'viewer' | 'editor' | 'admin'
 export type TenantActorRole = 'viewer' | 'member' | 'editor' | 'admin' | 'owner'
@@ -59,42 +63,66 @@ async function resolveFallbackRole(
   return undefined
 }
 
-export async function resolveActorSessionDetails(request: Request): Promise<ActorSessionDetails> {
-  const { env } = await import('cloudflare:workers')
-  const { createAuth } = await import('./auth')
-  const typedEnv = env as {
-    DB: D1Database
-    BETTER_AUTH_SECRET?: string
-  }
-  const auth = createAuth(typedEnv.DB, {
-    secret: typedEnv.BETTER_AUTH_SECRET,
-    baseURL: new URL(request.url).origin,
-  })
-  const session = await auth.api.getSession({ headers: request.headers })
-  if (!session?.user) return {}
-  const actorUserRoleRaw =
-    typeof (session.user as { role?: unknown }).role === 'string'
-      ? (session.user as { role?: string }).role
-      : undefined
-  const actorSessionRoleRaw =
-    typeof (session.session as { role?: unknown } | undefined)?.role === 'string'
-      ? (session.session as { role?: string }).role
-      : undefined
-  const roleFromSession = asActorRole(actorUserRoleRaw)
-  const actorRole =
-    roleFromSession ??
-    (await resolveFallbackRole(typedEnv.DB, {
-      id: session.user.id,
-      email: session.user.email,
-    }))
+const actorSessionCache = new WeakMap<Request, Promise<ActorSessionDetails>>()
 
-  return {
-    actorId: session.user.id,
-    actorRole,
-    actorEmail: session.user.email,
-    actorUserRoleRaw,
-    actorSessionRoleRaw,
+export async function resolveActorSessionDetails(request: Request): Promise<ActorSessionDetails> {
+  let cached = actorSessionCache.get(request)
+  if (cached) {
+    return cached
   }
+
+  cached = (async () => {
+    const typedEnv = env as {
+      DB: D1Database
+      BETTER_AUTH_SECRET?: string
+      ENTRA_CLIENT_ID?: string
+      ENTRA_CLIENT_SECRET?: string
+      ENTRA_TENANT_ID?: string
+      GOOGLE_CLIENT_ID?: string
+      GOOGLE_CLIENT_SECRET?: string
+    }
+    const auth = createAuth(typedEnv.DB, {
+      secret: typedEnv.BETTER_AUTH_SECRET,
+      baseURL: getRequestUrl(request).origin,
+      entra: {
+        clientId: typedEnv.ENTRA_CLIENT_ID,
+        clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+        tenantId: typedEnv.ENTRA_TENANT_ID,
+      },
+      google: {
+        clientId: typedEnv.GOOGLE_CLIENT_ID,
+        clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
+      },
+    })
+    const session = await getSessionForRequest(auth, request)
+    if (!session?.user) return {}
+    const actorUserRoleRaw =
+      typeof (session.user as { role?: unknown }).role === 'string'
+        ? (session.user as { role?: string }).role
+        : undefined
+    const actorSessionRoleRaw =
+      typeof (session.session as { role?: unknown } | undefined)?.role === 'string'
+        ? (session.session as { role?: string }).role
+        : undefined
+    const roleFromSession = asActorRole(actorUserRoleRaw)
+    const actorRole =
+      roleFromSession ??
+      (await resolveFallbackRole(typedEnv.DB, {
+        id: session.user.id,
+        email: session.user.email,
+      }))
+
+    return {
+      actorId: session.user.id,
+      actorRole,
+      actorEmail: session.user.email,
+      actorUserRoleRaw,
+      actorSessionRoleRaw,
+    }
+  })()
+
+  actorSessionCache.set(request, cached)
+  return cached
 }
 
 export async function resolveActorFromSession(request: Request): Promise<{

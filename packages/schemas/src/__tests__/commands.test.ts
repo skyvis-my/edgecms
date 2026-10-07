@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'bun:test'
-import { commandEnvelopeSchema, commandResultSchema, updateEntryPayload } from '../commands'
+import {
+  commandEnvelopeSchema,
+  commandResultSchema,
+  previewReceiptRecord,
+  updateEntryPayload,
+} from '../commands'
 
 describe('@edgecms/schemas commands', () => {
   it('exports ArkType command schemas', () => {
@@ -52,5 +57,38 @@ describe('@edgecms/schemas commands', () => {
       status: 'dry_run',
       diff: [{ path: 'data.seoTitle' }],
     })
+  })
+
+  it('validates preview receipts with and without optional tenantId/explanation', () => {
+    const fullReceipt = previewReceiptRecord({
+      receiptId: 'rcpt_1',
+      hash: 'sha256hash',
+      commands: [
+        {
+          type: 'updateEntry',
+          payload: { entryId: 'e-1', data: { title: 'Test' } },
+          actor: { userId: 'u-1', source: 'ai' },
+          timestamp: '2026-06-08T00:00:00.000Z',
+        },
+      ],
+      userId: 'u-1',
+      tenantId: 't-1',
+      explanation: 'AI preview update',
+      createdAt: '2026-06-08T00:00:00.000Z',
+      expiresAt: '2026-06-08T00:15:00.000Z',
+    })
+    expect(fullReceipt).not.toHaveProperty('issues')
+    expect(fullReceipt).toMatchObject({ receiptId: 'rcpt_1', tenantId: 't-1' })
+
+    const minimalReceipt = previewReceiptRecord({
+      receiptId: 'rcpt_2',
+      hash: 'sha256hash',
+      commands: [],
+      userId: 'u-1',
+      createdAt: '2026-06-08T00:00:00.000Z',
+      expiresAt: '2026-06-08T00:15:00.000Z',
+    })
+    expect(minimalReceipt).not.toHaveProperty('issues')
+    expect(minimalReceipt).toMatchObject({ receiptId: 'rcpt_2' })
   })
 })

@@ -29,30 +29,31 @@ import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/a
 import { ensureUserHasOnboardingTenant } from '@/bootstrap/onboarding-tenant'
 import { collectionsController } from '@/collections/collections.controller'
 import { collectionsRepository } from '@/collections/collections.repository'
-import {
-  commandsController,
-  initializeWebhookProducerIfNeeded,
-} from '@/commands/commands.controller'
+import { commandsController } from '@/commands/commands.controller'
 import { createDb } from '@/database/db'
 import { entriesController } from '@/entries/entries.controller'
 import type { Env } from '@/env'
 import { buildHealthStatus } from '@/health'
 import {
-  createCompositeMetricSink,
-  createConsoleMetricSink,
-  createKvMetricSink,
+  createMetricsRegistry,
   createRequestMetrics,
-  incrementMetric,
-  setMetricSink,
+  defaultMetricsRegistry,
+  type MetricSink,
+  type MetricsRegistry,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { getOrCreateRequestId, setRequestIdHeader, createTraceparentHeader } from '@/observability/tracing'
+import { getRequestUrl, getRequestPathname } from '@/shared/utils/request-url'
 import {
   createLoadedPluginRoutesController,
+  getPluginRuntimeForRegistry,
+  type PluginRuntime,
   reloadConfiguredPlugins,
 } from '@/plugins/plugin-loader'
-import { pluginRegistry } from '@/plugins/plugin-registry'
-import { pluginsController } from '@/plugins/plugins.controller'
+import { type PluginRegistry, pluginRegistry } from '@/plugins/plugin-registry'
+import { parsePluginHookTimeoutMs } from '@/runtime/bootstrap'
+import { createPluginsController, pluginsController } from '@/plugins/plugins.controller'
+import { mcpController } from '@/mcp/mcp.controller'
 import { publicController } from '@/public/public.controller'
 import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
@@ -68,7 +69,6 @@ import { usersRepository } from '@/users/users.repository'
 import { usersController } from '@/users/users.controller'
 import { API_VERSION } from '@/version'
 import { versioningController } from '@/versioning/versioning.controller'
-import { eventBus } from '@/webhooks/event-bus'
 import { webhooksController } from '@/webhooks/webhooks.controller'
 
 function isLocalHttpOrigin(url: URL): boolean {
@@ -111,13 +111,7 @@ const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 const CORS_MAX_AGE_SECONDS = '86400'
 const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
 
-const typedStartupEnv = env as Partial<Env>
-setMetricSink(
-  createCompositeMetricSink(
-    createConsoleMetricSink(),
-    typedStartupEnv.CACHE ? createKvMetricSink(typedStartupEnv.CACHE) : undefined
-  )
-)
+const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
 const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
   ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
@@ -133,7 +127,45 @@ const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
 const startupHstsHeader = buildHstsHeader(typedStartupEnv)
 
 function normalizeOrigin(origin: string): string {
-  return origin.replace(/\/$/, '')
+  const trimmed = origin.trim()
+  try {
+    return new URL(trimmed).origin
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
+}
+
+const MAX_PARSED_ORIGINS_CACHE_SIZE = 500
+const parsedOriginsCache = new Map<string, Set<string>>()
+
+export function __resetParsedOriginsCacheForTests(): void {
+  parsedOriginsCache.clear()
+}
+
+function getParsedOrigins(configured: string): Set<string> {
+  let cached = parsedOriginsCache.get(configured)
+  if (cached) {
+    parsedOriginsCache.delete(configured)
+    parsedOriginsCache.set(configured, cached)
+    return cached
+  }
+
+  const set = new Set<string>()
+  const origins = configured.split(',').map((o) => o.trim()).filter(Boolean)
+  for (const item of origins) {
+    set.add(normalizeOrigin(item))
+  }
+  if (parsedOriginsCache.size >= MAX_PARSED_ORIGINS_CACHE_SIZE) {
+    const oldestKey = parsedOriginsCache.keys().next().value
+    if (oldestKey) parsedOriginsCache.delete(oldestKey)
+  }
+  parsedOriginsCache.set(configured, set)
+  return set
+}
+
+function matchesConfiguredCorsOrigin(configured: string, candidateOrigin: string): boolean {
+  const normalizedCandidate = normalizeOrigin(candidateOrigin)
+  return getParsedOrigins(configured).has(normalizedCandidate)
 }
 
 type MutableHeaders = Record<string, string | number>
@@ -149,6 +181,9 @@ function applyApiSecurityHeaders(headers: MutableHeaders, pathname: string) {
   }
 }
 
+const TENANT_ADMIN_CORS_REGEX = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
+const TENANT_PUBLIC_CORS_REGEX = /^\/api\/tenants\/[^/]+\/api\/public(?:\/|$)/
+
 export function classifyCorsSurface(pathname: string): CorsSurface {
   const normalizedPathname = normalizeTenantScopedPath(pathname)
   if (
@@ -161,14 +196,14 @@ export function classifyCorsSurface(pathname: string): CorsSurface {
     normalizedPathname.startsWith('/api/auth/') ||
     normalizedPathname === '/api/admin' ||
     normalizedPathname.startsWith('/api/admin/') ||
-    /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/.test(normalizedPathname)
+    TENANT_ADMIN_CORS_REGEX.test(normalizedPathname)
   ) {
     return 'admin'
   }
   if (
     normalizedPathname === '/api/public' ||
     normalizedPathname.startsWith('/api/public/') ||
-    /^\/api\/tenants\/[^/]+\/api\/public(?:\/|$)/.test(normalizedPathname)
+    TENANT_PUBLIC_CORS_REGEX.test(normalizedPathname)
   ) {
     return 'public'
   }
@@ -196,7 +231,7 @@ async function resolveAllowedCorsOrigin(request: Request, pathname: string): Pro
     })
 
     if (corsOrigin) {
-      return normalizeOrigin(corsOrigin) === normalizedOrigin ? origin : null
+      return matchesConfiguredCorsOrigin(corsOrigin, origin) ? origin : null
     }
   }
 
@@ -214,14 +249,11 @@ function setCorsHeaders(headers: MutableHeaders, origin: string) {
 }
 
 function toResponseHeaders(headers: MutableHeaders): Record<string, string> {
-  return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, String(value)]))
-}
-
-function parsePluginHookTimeoutMs(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined
-  const parsed = Number(raw)
-  if (!Number.isFinite(parsed)) return undefined
-  return parsed
+  const result: Record<string, string> = {}
+  for (const key in headers) {
+    result[key] = String(headers[key])
+  }
+  return result
 }
 
 function buildHstsHeader(config: Partial<Env>): string | undefined {
@@ -315,7 +347,7 @@ function isApiRequestPath(pathname: string): boolean {
 }
 
 function isHealthPath(pathname: string): boolean {
-  return pathname === '/api' || pathname === '/api/health'
+  return pathname === '/api' || pathname === '/api/health' || pathname === '/api/health/live'
 }
 
 function isAuthPath(pathname: string): boolean {
@@ -366,12 +398,30 @@ function unsupportedContentTypeMessage(pathname: string): string {
   return 'Unsupported content type. Use application/json.'
 }
 
-export const createApp = () =>
-  applyPublicAssetFormatAliases(
-    applyTenantPathAliases(
-    new Elysia({ adapter: CloudflareAdapter, aot: false })
+export type CreateAppOptions = {
+  pluginRegistry?: PluginRegistry
+  pluginRuntime?: PluginRuntime
+  metricSink?: MetricSink
+  metricsRegistry?: MetricsRegistry
+}
+
+export const createApp = (options: CreateAppOptions = {}) => {
+  const metricsRegistry =
+    options.metricsRegistry ??
+    (options.metricSink ? createMetricsRegistry(options.metricSink) : defaultMetricsRegistry)
+  const pluginRt =
+    options.pluginRuntime ??
+    (options.pluginRegistry ? getPluginRuntimeForRegistry(options.pluginRegistry) : undefined)
+  const scopedPluginsController = pluginRt ? createPluginsController(pluginRt) : pluginsController
+  const scopedPluginRoutesController = pluginRt
+    ? pluginRt.createLoadedPluginRoutesController()
+    : createLoadedPluginRoutesController()
+
+  return applyTenantPathAliases(
+    applyPublicAssetFormatAliases(
+      new Elysia({ adapter: CloudflareAdapter, aot: false, normalize: 'typebox' })
       .onRequest(({ request, set }) => {
-        const url = new URL(request.url)
+        const url = getRequestUrl(request)
         const pathname = url.pathname
         const headers = set.headers as MutableHeaders
         applyApiSecurityHeaders(headers, pathname)
@@ -389,14 +439,56 @@ export const createApp = () =>
           }
         }
       })
-      .derive(({ request }) => {
+      .derive({ as: 'global' }, ({ request }) => {
+        const url = getRequestUrl(request)
         return { 
           requestId: getOrCreateRequestId(request),
           requestMetrics: createRequestMetrics(),
+          metrics: metricsRegistry,
+          parsedUrl: url,
+          pathname: url.pathname,
+        }
+      })
+      .onAfterHandle({ as: 'global' }, (ctx) => {
+        const pathname = (ctx as { pathname?: string }).pathname ?? getRequestPathname(ctx.request)
+        const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
+        
+        // Flush per-request metrics in batch
+        ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
+          metricsRegistry.increment(name, labels)
+        })
+        
+        metricsRegistry.increment('http_requests_total', {
+          method: ctx.request.method,
+          path: pathname,
+          status: String(ctx.set.status ?? 200),
+        })
+        setRequestIdHeader(ctx.set, requestId)
+
+        // Set W3C traceparent header for distributed tracing
+        const traceparent = createTraceparentHeader(requestId)
+        const headers = ctx.set.headers as MutableHeaders
+        headers['traceparent'] = traceparent
+
+        logger.info('request_completed', {
+          method: ctx.request.method,
+          path: pathname,
+          status: String(ctx.set.status ?? 200),
+          requestId,
+        })
+
+        // API version header
+        headers['X-API-Version'] = API_VERSION
+
+        // Security headers
+        applyApiSecurityHeaders(headers, pathname)
+        const url = (ctx as { parsedUrl?: URL }).parsedUrl ?? getRequestUrl(ctx.request)
+        if (startupHstsHeader && url.protocol === 'https:') {
+          headers['Strict-Transport-Security'] = startupHstsHeader
         }
       })
       .options('/*', async ({ request, set }) => {
-        const pathname = new URL(request.url).pathname
+        const pathname = getRequestPathname(request)
         const allowedOrigin = await resolveAllowedCorsOrigin(request, pathname)
         if (allowedOrigin) {
           setCorsHeaders(set.headers as MutableHeaders, allowedOrigin)
@@ -410,7 +502,7 @@ export const createApp = () =>
         })
       })
       .onBeforeHandle(async (ctx) => {
-        const pathname = new URL(ctx.request.url).pathname
+        const pathname = (ctx as { pathname?: string }).pathname ?? getRequestPathname(ctx.request)
         const allowedOrigin = await resolveAllowedCorsOrigin(ctx.request, pathname)
         if (allowedOrigin) {
           setCorsHeaders(ctx.set.headers as MutableHeaders, allowedOrigin)
@@ -547,7 +639,7 @@ export const createApp = () =>
       .get('/api/csrf', async ({ request, set }) => {
         const token = await createSignedCsrfToken((env as Env).BETTER_AUTH_SECRET!)
         ;(set.headers as MutableHeaders)['Set-Cookie'] = formatCsrfCookieHeader(token, {
-          secure: new URL(request.url).protocol === 'https:',
+          secure: getRequestUrl(request).protocol === 'https:',
         })
         return { success: true as const, data: { csrfToken: token } }
       })
@@ -562,8 +654,8 @@ export const createApp = () =>
       .use(collectionsController)
       .use(commandsController)
       .use(entriesController)
-      .use(pluginsController)
-      .use(createLoadedPluginRoutesController())
+      .use(scopedPluginsController)
+      .use(scopedPluginRoutesController)
       .use(relationsController)
       .use(syncController)
       .use(usersController)
@@ -571,6 +663,7 @@ export const createApp = () =>
       .use(cacheStatsController)
       .use(systemController)
       .use(webhooksController)
+      .use(mcpController)
 
       // Tenant-scoped routes — apply tenant middleware to resolve tenant context
       .group('/api/tenants/:tenantSlug', (app) =>
@@ -578,11 +671,12 @@ export const createApp = () =>
           .use(tenantMiddleware)
           // Tenant-scoped admin routes
           .use(aiController)
+          .use(mcpController)
           .use(collectionsController)
           .use(commandsController)
           .use(entriesController)
-          .use(pluginsController)
-          .use(createLoadedPluginRoutesController())
+          .use(scopedPluginsController)
+          .use(scopedPluginRoutesController)
           .use(relationsController)
           .use(syncController)
           .use(usersController)
@@ -598,6 +692,7 @@ export const createApp = () =>
 
       .get('/api', async () => buildHealthStatus())
       .get('/api/health', async () => buildHealthStatus())
+      .get('/api/health/live', () => ({ status: 'ok' as const }))
       .get('/api/bootstrap/status', async () => {
         const typedEnv = env as Env
         try {
@@ -676,70 +771,53 @@ export const createApp = () =>
 
         return createErrorEnvelope(mapStatusToErrorCode(status), message)
       })
-      .onAfterHandle((ctx) => {
-        const pathname = new URL(ctx.request.url).pathname
-        
-        // Flush per-request metrics in batch
-        ctx.requestMetrics.flush((name: string, labels: Record<string, string>, _value: number) => {
-          incrementMetric(name, labels)
-        })
-        
-        incrementMetric('http_requests_total', {
-          method: ctx.request.method,
-          path: pathname,
-          status: String(ctx.set.status ?? 200),
-        })
-        setRequestIdHeader(ctx.set, ctx.requestId)
-
-        // Set W3C traceparent header for distributed tracing
-        const traceparent = createTraceparentHeader(ctx.requestId)
-        const headers = ctx.set.headers as MutableHeaders
-        headers['traceparent'] = traceparent
-
-        logger.info('request_completed', {
-          method: ctx.request.method,
-          path: pathname,
-          status: String(ctx.set.status ?? 200),
-          requestId: ctx.requestId,
-        })
-
-        // API version header
-        headers['X-API-Version'] = API_VERSION
-
-        // Security headers
-        applyApiSecurityHeaders(headers, pathname)
-        if (startupHstsHeader && new URL(ctx.request.url).protocol === 'https:') {
-          headers['Strict-Transport-Security'] = startupHstsHeader
-        }
-      })
     )
   )
-
-const startupEnv = env as Env
-if (!startupEnv.BETTER_AUTH_SECRET || startupEnv.BETTER_AUTH_SECRET.trim().length < 32) {
-  throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
 }
+
+const startupEnv = (env ?? {}) as Partial<Env>
 const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(startupEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS)
 if (configuredPluginHookTimeoutMs !== undefined) {
   pluginRegistry.setHookTimeoutMs(configuredPluginHookTimeoutMs)
 }
-await reloadConfiguredPlugins(startupEnv.EDGE_PLUGINS_JSON, pluginRegistry, {
-  kv: startupEnv.CACHE,
-})
-initializeWebhookProducerIfNeeded(startupEnv, eventBus)
-
-// Fire and forget — don't block worker startup
-const hasWarmableBindings =
-  !!startupEnv.CACHE &&
-  typeof startupEnv.CACHE.get === 'function' &&
-  typeof startupEnv.CACHE.put === 'function' &&
-  !!startupEnv.DB &&
-  typeof startupEnv.DB.prepare === 'function'
-
-if (hasWarmableBindings) {
-  void warmPublicCache({
-    db: createDb(startupEnv.DB),
+if (startupEnv.EDGE_PLUGINS_JSON) {
+  await reloadConfiguredPlugins(startupEnv.EDGE_PLUGINS_JSON, pluginRegistry, {
     kv: startupEnv.CACHE,
+  })
+}
+
+let hasWarmedCache = false
+
+export function resetPublicCacheWarmingState(): void {
+  hasWarmedCache = false
+}
+
+export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: ExecutionContext): void {
+  if (hasWarmedCache) return
+  hasWarmedCache = true
+
+  const targetEnv = (workerEnv ?? env) as Env
+  const hasWarmableBindings =
+    !!targetEnv.CACHE &&
+    typeof targetEnv.CACHE.get === 'function' &&
+    typeof targetEnv.CACHE.put === 'function' &&
+    !!targetEnv.DB &&
+    typeof targetEnv.DB.prepare === 'function'
+
+  if (!hasWarmableBindings) {
+    if (targetEnv.CACHE && targetEnv.DB) {
+      logger.warn('public_cache_warming_skipped_missing_bindings', {
+        hasDbPrepare: typeof (targetEnv.DB as unknown as { prepare?: unknown }).prepare === 'function',
+        hasKvGet: typeof (targetEnv.CACHE as unknown as { get?: unknown }).get === 'function',
+        hasKvPut: typeof (targetEnv.CACHE as unknown as { put?: unknown }).put === 'function',
+      })
+    }
+    return
+  }
+
+  const promise = warmPublicCache({
+    db: createDb(targetEnv.DB),
+    kv: targetEnv.CACHE,
     getCollections: async (db) => {
       const rows = await collectionsRepository.findAll(db)
       return rows.map((c) => ({
@@ -751,13 +829,15 @@ if (hasWarmableBindings) {
     },
     getCollectionList: (p) => publicService.getCollectionList(p),
     getSingletonEntry: (p) => publicService.getSingletonEntry(p),
+  }).catch((err) => {
+    logger.warn('public_cache_warming_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
   })
-} else if (startupEnv.CACHE && startupEnv.DB) {
-  logger.warn('public_cache_warming_skipped_missing_bindings', {
-    hasDbPrepare: typeof (startupEnv.DB as unknown as { prepare?: unknown }).prepare === 'function',
-    hasKvGet: typeof (startupEnv.CACHE as unknown as { get?: unknown }).get === 'function',
-    hasKvPut: typeof (startupEnv.CACHE as unknown as { put?: unknown }).put === 'function',
-  })
+
+  if (executionCtx && typeof executionCtx.waitUntil === 'function') {
+    executionCtx.waitUntil(promise)
+  }
 }
 
 export type App = ReturnType<typeof createApp>

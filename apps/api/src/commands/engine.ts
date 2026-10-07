@@ -10,6 +10,7 @@ import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import { commandsRepository } from './commands.repository'
 import { computeDiff } from './diff.service'
+import { createPreviewReceipt, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
 import {
   handleBulkUpdate,
   handleCreateEntry,
@@ -278,14 +279,57 @@ async function executeSingleCommand(
     return finalize(errorResult)
   }
 
+  // Verify preview receipt if supplied for execution
+  if (envelope.previewReceipt && !envelope.dryRun) {
+    const verification = await verifyPreviewReceipt({
+      receiptId: envelope.previewReceipt,
+      userId: envelope.actor.userId,
+      tenantId: tenantScope ?? undefined,
+      kv: ctx.kv,
+      commandsToVerify: [envelope],
+    })
+    if (!verification.valid) {
+      const errorResult: CommandResult = {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'INVALID_PREVIEW_RECEIPT',
+          message: verification.message ?? 'Preview receipt verification failed',
+        },
+        executedAt: new Date().toISOString(),
+      }
+      await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
+        error: errorResult.error,
+      })
+      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+      return finalize(errorResult)
+    }
+  }
+
   // Dry-run pathway: compute diff without executing mutations
   if (envelope.dryRun) {
     try {
       const diff = await computeDiff(ctx, envelope.type, envelope.payload)
 
+      // Generate immutable preview receipt for dry-run commands
+      let previewReceiptId: string | undefined
+      try {
+        const receipt = await createPreviewReceipt({
+          commands: [envelope],
+          userId: envelope.actor.userId,
+          tenantId: tenantScope ?? undefined,
+          kv: ctx.kv,
+        })
+        previewReceiptId = receipt.receiptId
+      } catch {
+        // Non-blocking for diff calculation
+      }
+
       // Record the dry-run command
       await recordCommand(ctx.db, commandId, envelope, 'dry_run', tenantScope, {
         diff: diff as unknown as Record<string, unknown>,
+        previewReceipt: previewReceiptId,
       })
       incrementMetric('command_runs_total', { type: envelope.type, status: 'dry_run' })
 
@@ -294,6 +338,7 @@ async function executeSingleCommand(
         type: envelope.type,
         status: 'dry_run',
         diff: diff as unknown as Record<string, unknown>[],
+        previewReceipt: previewReceiptId,
         executedAt: new Date().toISOString(),
       })
     } catch (err) {

@@ -98,6 +98,7 @@ describe('publicController', () => {
     expect(response.headers.get('cdn-cache-control')).toContain('stale-while-revalidate=')
     expect(response.headers.get('cdn-cache-control')).toContain('stale-if-error=')
     expect(response.headers.get('cache-tag')).toContain('collection:posts')
+    expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
 
   it('GET /:collectionSlug keys cached list snapshots by locale', async () => {
@@ -113,6 +114,7 @@ describe('publicController', () => {
       undefined
     )
     expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:ms')
+    expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
 
   it('GET /:collectionSlug returns stable error shape and no-store for invalid filters', async () => {
@@ -121,6 +123,7 @@ describe('publicController', () => {
     expect(response.status).toBe(400)
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(response.headers.get('cdn-cache-control')).toBe('no-store')
+    expect(response.headers.get('x-edgecms-cache')).toBe('miss')
     expect(await response.json()).toEqual({
       error: 'Invalid filter parameters',
       details: [
@@ -138,6 +141,7 @@ describe('publicController', () => {
     expect(response.status).toBe(400)
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(response.headers.get('cdn-cache-control')).toBe('no-store')
+    expect(response.headers.get('x-edgecms-cache')).toBe('miss')
     expect(await response.json()).toEqual({
       error: 'Invalid filter parameters',
       details: ['Public status filters only support published content.'],
@@ -464,6 +468,7 @@ describe('publicController', () => {
     expect(response.headers.get('cache-control')).toContain('immutable')
     expect(response.headers.get('cdn-cache-control')).toContain('max-age=31536000')
     expect(response.headers.get('content-type')).toBe('image/webp')
+    expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
 
   it('GET /assets/:assetId/:variant.:format falls back to original when explicit variant is missing', async () => {

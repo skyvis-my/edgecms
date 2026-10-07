@@ -98,4 +98,82 @@ describe('createAuth', () => {
       })
     ).toThrow('BETTER_AUTH_SECRET must be configured')
   })
+
+  it('deduplicates createAuth calls for the same D1 database and options', async () => {
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    __resetAuthCacheForTests()
+    const d1 = {} as D1Database
+    const opts = {
+      baseURL: 'http://localhost:8787',
+      secret: 'test-secret-at-least-32-characters',
+    }
+
+    const auth1 = createAuth(d1, opts)
+    const auth2 = createAuth(d1, opts)
+
+    expect(auth1).toBe(auth2)
+    expect(betterAuthMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('separates cache entries when OAuth provider configs differ', async () => {
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    __resetAuthCacheForTests()
+    const d1 = {} as D1Database
+
+    const authWithoutOAuth = createAuth(d1, {
+      baseURL: 'http://localhost:8787',
+      secret: 'test-secret-at-least-32-characters',
+    })
+
+    const authWithOAuth = createAuth(d1, {
+      baseURL: 'http://localhost:8787',
+      secret: 'test-secret-at-least-32-characters',
+      google: { clientId: 'g-client', clientSecret: 'g-secret' },
+    })
+
+    expect(authWithoutOAuth).not.toBe(authWithOAuth)
+    expect(betterAuthMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('enables session cookieCache for fast-path session lookups', async () => {
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    __resetAuthCacheForTests()
+    const d1 = {} as D1Database
+
+    createAuth(d1, {
+      baseURL: 'http://localhost:8787',
+      secret: 'test-secret-at-least-32-characters',
+    })
+
+    const firstCall = (betterAuthMock.mock.calls as unknown[][])[0]
+    const config = (firstCall?.[0] ?? {}) as {
+      session?: {
+        cookieCache?: {
+          enabled?: boolean
+          maxAge?: number
+        }
+      }
+    }
+
+    expect(config.session?.cookieCache?.enabled).toBe(true)
+    expect(config.session?.cookieCache?.maxAge).toBe(300)
+  })
+
+  it('clears active auth cache on __resetAuthCacheForTests()', async () => {
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    __resetAuthCacheForTests()
+    const d1 = {} as D1Database
+    const opts = {
+      baseURL: 'http://localhost:8787',
+      secret: 'test-secret-at-least-32-characters',
+    }
+
+    createAuth(d1, opts)
+    expect(betterAuthMock).toHaveBeenCalledTimes(1)
+
+    __resetAuthCacheForTests()
+
+    createAuth(d1, opts)
+    expect(betterAuthMock).toHaveBeenCalledTimes(2)
+  })
 })

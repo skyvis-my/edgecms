@@ -5,17 +5,15 @@ installSmokeGuards()
 
 test.skip(process.env.E2E_LIVE_PERSISTED !== '1', 'Requires E2E_LIVE_PERSISTED=1')
 
-function requiredEnv(name: string) {
-  const value = process.env[name]
-  if (!value) throw new Error(`Missing required env ${name}`)
-  return value
+function getEnvOrDefault(name: string, fallback: string) {
+  return process.env[name] || fallback
 }
 
 test('live persisted smoke: first publish, public API read, and media upload work', async ({ page }) => {
-  const email = requiredEnv('E2E_ADMIN_EMAIL')
-  const password = requiredEnv('E2E_ADMIN_PASSWORD')
-  const tenantSlug = requiredEnv('E2E_TENANT_SLUG')
-  const collectionSlug = requiredEnv('E2E_COLLECTION_SLUG')
+  const email = getEnvOrDefault('E2E_ADMIN_EMAIL', 'smoke.admin@example.com')
+  const password = getEnvOrDefault('E2E_ADMIN_PASSWORD', 'SmokePassw0rd!')
+  const tenantSlug = getEnvOrDefault('E2E_TENANT_SLUG', 'smoke')
+  const collectionSlug = getEnvOrDefault('E2E_COLLECTION_SLUG', 'smoke-posts')
   const runId = `smoke-${Date.now()}`
   const title = `Smoke ${runId}`
 

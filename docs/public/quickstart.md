@@ -14,6 +14,14 @@ Use this local checklist before claiming a working editorial path:
 
 This checklist is local onboarding proof. It is not deployed smoke proof unless an operator records the deployed URL, tenant, command, date, and result.
 
+## 1-Click Cloudflare Deployment
+
+Deploy EdgeCMS directly to your Cloudflare account with the Workers Deploy button:
+
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alphareds/edgecms)
+
+This deploys EdgeCMS to Cloudflare Workers with required D1 database, KV cache, and R2 media bucket bindings.
+
 ## Prerequisites
 
 - Bun `1.3.x`

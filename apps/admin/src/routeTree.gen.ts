@@ -10,53 +10,53 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
-import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
-import { Route as errors503RouteImport } from './routes/(errors)/503'
-import { Route as errors500RouteImport } from './routes/(errors)/500'
-import { Route as errors404RouteImport } from './routes/(errors)/404'
-import { Route as errors403RouteImport } from './routes/(errors)/403'
-import { Route as errors401RouteImport } from './routes/(errors)/401'
-import { Route as authSignUpRouteImport } from './routes/(auth)/sign-up'
-import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
-import { Route as authOtpRouteImport } from './routes/(auth)/otp'
 import { Route as authForgotPasswordRouteImport } from './routes/(auth)/forgot-password'
-import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
+import { Route as authOtpRouteImport } from './routes/(auth)/otp'
+import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
+import { Route as authSignUpRouteImport } from './routes/(auth)/sign-up'
+import { Route as errors401RouteImport } from './routes/(errors)/401'
+import { Route as errors403RouteImport } from './routes/(errors)/403'
+import { Route as errors404RouteImport } from './routes/(errors)/404'
+import { Route as errors500RouteImport } from './routes/(errors)/500'
+import { Route as errors503RouteImport } from './routes/(errors)/503'
+import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAdminRouteRouteImport } from './routes/_authenticated/admin/route'
-import { Route as AuthenticatedWebhooksIndexRouteImport } from './routes/_authenticated/webhooks/index'
-import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
-import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
-import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
-import { Route as AuthenticatedWebhooksNewRouteImport } from './routes/_authenticated/webhooks/new'
-import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
-import { Route as AuthenticatedTenantsTenantSlugRouteImport } from './routes/_authenticated/tenants/$tenantSlug'
-import { Route as AuthenticatedSettingsNotificationsRouteImport } from './routes/_authenticated/settings/notifications'
-import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_authenticated/settings/display'
-import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
-import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account'
+import { Route as AuthenticatedSettingsRouteRouteImport } from './routes/_authenticated/settings/route'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
-import { Route as AuthenticatedAdminUsersIndexRouteImport } from './routes/_authenticated/admin/users/index'
+import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
+import { Route as AuthenticatedSettingsAccountRouteImport } from './routes/_authenticated/settings/account'
+import { Route as AuthenticatedSettingsAppearanceRouteImport } from './routes/_authenticated/settings/appearance'
+import { Route as AuthenticatedSettingsDisplayRouteImport } from './routes/_authenticated/settings/display'
+import { Route as AuthenticatedSettingsNotificationsRouteImport } from './routes/_authenticated/settings/notifications'
+import { Route as AuthenticatedSyncIndexRouteImport } from './routes/_authenticated/sync/index'
+import { Route as AuthenticatedTenantsTenantSlugRouteImport } from './routes/_authenticated/tenants/$tenantSlug'
+import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
+import { Route as AuthenticatedWebhooksIndexRouteImport } from './routes/_authenticated/webhooks/index'
+import { Route as AuthenticatedWebhooksWebhookIdRouteImport } from './routes/_authenticated/webhooks/$webhookId'
+import { Route as AuthenticatedWebhooksNewRouteImport } from './routes/_authenticated/webhooks/new'
 import { Route as AuthenticatedAdminTenantsIndexRouteImport } from './routes/_authenticated/admin/tenants/index'
-import { Route as AuthenticatedTenantsTenantSlugSplatRouteImport } from './routes/_authenticated/tenants/$tenantSlug/$'
-import { Route as AuthenticatedAdminTenantsNewRouteImport } from './routes/_authenticated/admin/tenants/new'
 import { Route as AuthenticatedAdminTenantsTenantSlugRouteImport } from './routes/_authenticated/admin/tenants/$tenantSlug'
+import { Route as AuthenticatedAdminTenantsNewRouteImport } from './routes/_authenticated/admin/tenants/new'
+import { Route as AuthenticatedAdminUsersIndexRouteImport } from './routes/_authenticated/admin/users/index'
+import { Route as AuthenticatedTenantsTenantSlugSplatRouteImport } from './routes/_authenticated/tenants/$tenantSlug/$'
 import { Route as AuthenticatedTenantsTenantSlugSettingsRouteRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/route'
-import { Route as AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/index'
-import { Route as AuthenticatedTenantsTenantSlugUsersIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/users/index'
-import { Route as AuthenticatedTenantsTenantSlugSyncIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/sync/index'
-import { Route as AuthenticatedTenantsTenantSlugSettingsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/index'
-import { Route as AuthenticatedTenantsTenantSlugPublishingIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/publishing/index'
-import { Route as AuthenticatedTenantsTenantSlugPluginsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/plugins/index'
-import { Route as AuthenticatedTenantsTenantSlugMediaIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/media/index'
-import { Route as AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/index'
-import { Route as AuthenticatedTenantsTenantSlugWebhooksNewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/new'
-import { Route as AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
-import { Route as AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/notifications'
-import { Route as AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/display'
-import { Route as AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/appearance'
-import { Route as AuthenticatedTenantsTenantSlugSettingsAccountRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/account'
-import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create-singleton'
-import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create'
 import { Route as AuthenticatedTenantsTenantSlugAiImportReviewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/ai/import-review'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/index'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create'
+import { Route as AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/create-singleton'
+import { Route as AuthenticatedTenantsTenantSlugMediaIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/media/index'
+import { Route as AuthenticatedTenantsTenantSlugPluginsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/plugins/index'
+import { Route as AuthenticatedTenantsTenantSlugPublishingIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/publishing/index'
+import { Route as AuthenticatedTenantsTenantSlugSettingsIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/index'
+import { Route as AuthenticatedTenantsTenantSlugSettingsAccountRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/account'
+import { Route as AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/appearance'
+import { Route as AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/display'
+import { Route as AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport } from './routes/_authenticated/tenants/$tenantSlug/settings/notifications'
+import { Route as AuthenticatedTenantsTenantSlugSyncIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/sync/index'
+import { Route as AuthenticatedTenantsTenantSlugUsersIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/users/index'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/index'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
+import { Route as AuthenticatedTenantsTenantSlugWebhooksNewRouteImport } from './routes/_authenticated/tenants/$tenantSlug/webhooks/new'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/index'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesIndexRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/index'
 import { Route as AuthenticatedTenantsTenantSlugCollectionsCollectionIdEntriesCreateRouteImport } from './routes/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/create'
@@ -66,44 +66,9 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
-const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const errors503Route = errors503RouteImport.update({
-  id: '/(errors)/503',
-  path: '/503',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const errors500Route = errors500RouteImport.update({
-  id: '/(errors)/500',
-  path: '/500',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const errors404Route = errors404RouteImport.update({
-  id: '/(errors)/404',
-  path: '/404',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const errors403Route = errors403RouteImport.update({
-  id: '/(errors)/403',
-  path: '/403',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const errors401Route = errors401RouteImport.update({
-  id: '/(errors)/401',
-  path: '/401',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const authSignUpRoute = authSignUpRouteImport.update({
-  id: '/(auth)/sign-up',
-  path: '/sign-up',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const authSignInRoute = authSignInRouteImport.update({
-  id: '/(auth)/sign-in',
-  path: '/sign-in',
+const authForgotPasswordRoute = authForgotPasswordRouteImport.update({
+  id: '/(auth)/forgot-password',
+  path: '/forgot-password',
   getParentRoute: () => rootRouteImport,
 } as any)
 const authOtpRoute = authOtpRouteImport.update({
@@ -111,10 +76,50 @@ const authOtpRoute = authOtpRouteImport.update({
   path: '/otp',
   getParentRoute: () => rootRouteImport,
 } as any)
-const authForgotPasswordRoute = authForgotPasswordRouteImport.update({
-  id: '/(auth)/forgot-password',
-  path: '/forgot-password',
+const authSignInRoute = authSignInRouteImport.update({
+  id: '/(auth)/sign-in',
+  path: '/sign-in',
   getParentRoute: () => rootRouteImport,
+} as any)
+const authSignUpRoute = authSignUpRouteImport.update({
+  id: '/(auth)/sign-up',
+  path: '/sign-up',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const errors401Route = errors401RouteImport.update({
+  id: '/(errors)/401',
+  path: '/401',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const errors403Route = errors403RouteImport.update({
+  id: '/(errors)/403',
+  path: '/403',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const errors404Route = errors404RouteImport.update({
+  id: '/(errors)/404',
+  path: '/404',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const errors500Route = errors500RouteImport.update({
+  id: '/(errors)/500',
+  path: '/500',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const errors503Route = errors503RouteImport.update({
+  id: '/(errors)/503',
+  path: '/503',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedAdminRouteRoute = AuthenticatedAdminRouteRouteImport.update({
+  id: '/admin',
+  path: '/admin',
+  getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedSettingsRouteRoute =
   AuthenticatedSettingsRouteRouteImport.update({
@@ -122,67 +127,16 @@ const AuthenticatedSettingsRouteRoute =
     path: '/settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedAdminRouteRoute = AuthenticatedAdminRouteRouteImport.update({
-  id: '/admin',
-  path: '/admin',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedWebhooksIndexRoute =
-  AuthenticatedWebhooksIndexRouteImport.update({
-    id: '/webhooks/',
-    path: '/webhooks/',
+const AuthenticatedErrorsErrorRoute =
+  AuthenticatedErrorsErrorRouteImport.update({
+    id: '/errors/$error',
+    path: '/errors/$error',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedUsersIndexRoute = AuthenticatedUsersIndexRouteImport.update({
-  id: '/users/',
-  path: '/users/',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedSyncIndexRoute = AuthenticatedSyncIndexRouteImport.update({
-  id: '/sync/',
-  path: '/sync/',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedSettingsIndexRoute =
   AuthenticatedSettingsIndexRouteImport.update({
     id: '/',
     path: '/',
-    getParentRoute: () => AuthenticatedSettingsRouteRoute,
-  } as any)
-const AuthenticatedWebhooksNewRoute =
-  AuthenticatedWebhooksNewRouteImport.update({
-    id: '/webhooks/new',
-    path: '/webhooks/new',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedWebhooksWebhookIdRoute =
-  AuthenticatedWebhooksWebhookIdRouteImport.update({
-    id: '/webhooks/$webhookId',
-    path: '/webhooks/$webhookId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugRoute =
-  AuthenticatedTenantsTenantSlugRouteImport.update({
-    id: '/tenants/$tenantSlug',
-    path: '/tenants/$tenantSlug',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedSettingsNotificationsRoute =
-  AuthenticatedSettingsNotificationsRouteImport.update({
-    id: '/notifications',
-    path: '/notifications',
-    getParentRoute: () => AuthenticatedSettingsRouteRoute,
-  } as any)
-const AuthenticatedSettingsDisplayRoute =
-  AuthenticatedSettingsDisplayRouteImport.update({
-    id: '/display',
-    path: '/display',
-    getParentRoute: () => AuthenticatedSettingsRouteRoute,
-  } as any)
-const AuthenticatedSettingsAppearanceRoute =
-  AuthenticatedSettingsAppearanceRouteImport.update({
-    id: '/appearance',
-    path: '/appearance',
     getParentRoute: () => AuthenticatedSettingsRouteRoute,
   } as any)
 const AuthenticatedSettingsAccountRoute =
@@ -191,34 +145,62 @@ const AuthenticatedSettingsAccountRoute =
     path: '/account',
     getParentRoute: () => AuthenticatedSettingsRouteRoute,
   } as any)
-const AuthenticatedErrorsErrorRoute =
-  AuthenticatedErrorsErrorRouteImport.update({
-    id: '/errors/$error',
-    path: '/errors/$error',
+const AuthenticatedSettingsAppearanceRoute =
+  AuthenticatedSettingsAppearanceRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
+    getParentRoute: () => AuthenticatedSettingsRouteRoute,
+  } as any)
+const AuthenticatedSettingsDisplayRoute =
+  AuthenticatedSettingsDisplayRouteImport.update({
+    id: '/display',
+    path: '/display',
+    getParentRoute: () => AuthenticatedSettingsRouteRoute,
+  } as any)
+const AuthenticatedSettingsNotificationsRoute =
+  AuthenticatedSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AuthenticatedSettingsRouteRoute,
+  } as any)
+const AuthenticatedSyncIndexRoute = AuthenticatedSyncIndexRouteImport.update({
+  id: '/sync/',
+  path: '/sync/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedTenantsTenantSlugRoute =
+  AuthenticatedTenantsTenantSlugRouteImport.update({
+    id: '/tenants/$tenantSlug',
+    path: '/tenants/$tenantSlug',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedAdminUsersIndexRoute =
-  AuthenticatedAdminUsersIndexRouteImport.update({
-    id: '/users/',
-    path: '/users/',
-    getParentRoute: () => AuthenticatedAdminRouteRoute,
+const AuthenticatedUsersIndexRoute = AuthenticatedUsersIndexRouteImport.update({
+  id: '/users/',
+  path: '/users/',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedWebhooksIndexRoute =
+  AuthenticatedWebhooksIndexRouteImport.update({
+    id: '/webhooks/',
+    path: '/webhooks/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedWebhooksWebhookIdRoute =
+  AuthenticatedWebhooksWebhookIdRouteImport.update({
+    id: '/webhooks/$webhookId',
+    path: '/webhooks/$webhookId',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedWebhooksNewRoute =
+  AuthenticatedWebhooksNewRouteImport.update({
+    id: '/webhooks/new',
+    path: '/webhooks/new',
+    getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedAdminTenantsIndexRoute =
   AuthenticatedAdminTenantsIndexRouteImport.update({
     id: '/tenants/',
     path: '/tenants/',
-    getParentRoute: () => AuthenticatedAdminRouteRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugSplatRoute =
-  AuthenticatedTenantsTenantSlugSplatRouteImport.update({
-    id: '/$',
-    path: '/$',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedAdminTenantsNewRoute =
-  AuthenticatedAdminTenantsNewRouteImport.update({
-    id: '/tenants/new',
-    path: '/tenants/new',
     getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
 const AuthenticatedAdminTenantsTenantSlugRoute =
@@ -227,52 +209,34 @@ const AuthenticatedAdminTenantsTenantSlugRoute =
     path: '/tenants/$tenantSlug',
     getParentRoute: () => AuthenticatedAdminRouteRoute,
   } as any)
+const AuthenticatedAdminTenantsNewRoute =
+  AuthenticatedAdminTenantsNewRouteImport.update({
+    id: '/tenants/new',
+    path: '/tenants/new',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
+const AuthenticatedAdminUsersIndexRoute =
+  AuthenticatedAdminUsersIndexRouteImport.update({
+    id: '/users/',
+    path: '/users/',
+    getParentRoute: () => AuthenticatedAdminRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSplatRoute =
+  AuthenticatedTenantsTenantSlugSplatRouteImport.update({
+    id: '/$',
+    path: '/$',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
 const AuthenticatedTenantsTenantSlugSettingsRouteRoute =
   AuthenticatedTenantsTenantSlugSettingsRouteRouteImport.update({
     id: '/settings',
     path: '/settings',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugWebhooksIndexRoute =
-  AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport.update({
-    id: '/webhooks/',
-    path: '/webhooks/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugUsersIndexRoute =
-  AuthenticatedTenantsTenantSlugUsersIndexRouteImport.update({
-    id: '/users/',
-    path: '/users/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugSyncIndexRoute =
-  AuthenticatedTenantsTenantSlugSyncIndexRouteImport.update({
-    id: '/sync/',
-    path: '/sync/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugSettingsIndexRoute =
-  AuthenticatedTenantsTenantSlugSettingsIndexRouteImport.update({
-    id: '/',
-    path: '/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugPublishingIndexRoute =
-  AuthenticatedTenantsTenantSlugPublishingIndexRouteImport.update({
-    id: '/publishing/',
-    path: '/publishing/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugPluginsIndexRoute =
-  AuthenticatedTenantsTenantSlugPluginsIndexRouteImport.update({
-    id: '/plugins/',
-    path: '/plugins/',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
-  } as any)
-const AuthenticatedTenantsTenantSlugMediaIndexRoute =
-  AuthenticatedTenantsTenantSlugMediaIndexRouteImport.update({
-    id: '/media/',
-    path: '/media/',
+const AuthenticatedTenantsTenantSlugAiImportReviewRoute =
+  AuthenticatedTenantsTenantSlugAiImportReviewRouteImport.update({
+    id: '/ai/import-review',
+    path: '/ai/import-review',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
 const AuthenticatedTenantsTenantSlugCollectionsIndexRoute =
@@ -281,34 +245,40 @@ const AuthenticatedTenantsTenantSlugCollectionsIndexRoute =
     path: '/collections/',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugWebhooksNewRoute =
-  AuthenticatedTenantsTenantSlugWebhooksNewRouteImport.update({
-    id: '/webhooks/new',
-    path: '/webhooks/new',
+const AuthenticatedTenantsTenantSlugCollectionsCreateRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport.update({
+    id: '/collections/create',
+    path: '/collections/create',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute =
-  AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport.update({
-    id: '/webhooks/$webhookId',
-    path: '/webhooks/$webhookId',
+const AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute =
+  AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport.update({
+    id: '/collections/create-singleton',
+    path: '/collections/create-singleton',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugSettingsNotificationsRoute =
-  AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport.update({
-    id: '/notifications',
-    path: '/notifications',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+const AuthenticatedTenantsTenantSlugMediaIndexRoute =
+  AuthenticatedTenantsTenantSlugMediaIndexRouteImport.update({
+    id: '/media/',
+    path: '/media/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugSettingsDisplayRoute =
-  AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport.update({
-    id: '/display',
-    path: '/display',
-    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+const AuthenticatedTenantsTenantSlugPluginsIndexRoute =
+  AuthenticatedTenantsTenantSlugPluginsIndexRouteImport.update({
+    id: '/plugins/',
+    path: '/plugins/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugSettingsAppearanceRoute =
-  AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport.update({
-    id: '/appearance',
-    path: '/appearance',
+const AuthenticatedTenantsTenantSlugPublishingIndexRoute =
+  AuthenticatedTenantsTenantSlugPublishingIndexRouteImport.update({
+    id: '/publishing/',
+    path: '/publishing/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsIndexRoute =
+  AuthenticatedTenantsTenantSlugSettingsIndexRouteImport.update({
+    id: '/',
+    path: '/',
     getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
   } as any)
 const AuthenticatedTenantsTenantSlugSettingsAccountRoute =
@@ -317,22 +287,52 @@ const AuthenticatedTenantsTenantSlugSettingsAccountRoute =
     path: '/account',
     getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRoute =
-  AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport.update({
-    id: '/collections/create-singleton',
-    path: '/collections/create-singleton',
+const AuthenticatedTenantsTenantSlugSettingsAppearanceRoute =
+  AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport.update({
+    id: '/appearance',
+    path: '/appearance',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsDisplayRoute =
+  AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport.update({
+    id: '/display',
+    path: '/display',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSettingsNotificationsRoute =
+  AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport.update({
+    id: '/notifications',
+    path: '/notifications',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugSettingsRouteRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugSyncIndexRoute =
+  AuthenticatedTenantsTenantSlugSyncIndexRouteImport.update({
+    id: '/sync/',
+    path: '/sync/',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugCollectionsCreateRoute =
-  AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport.update({
-    id: '/collections/create',
-    path: '/collections/create',
+const AuthenticatedTenantsTenantSlugUsersIndexRoute =
+  AuthenticatedTenantsTenantSlugUsersIndexRouteImport.update({
+    id: '/users/',
+    path: '/users/',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
-const AuthenticatedTenantsTenantSlugAiImportReviewRoute =
-  AuthenticatedTenantsTenantSlugAiImportReviewRouteImport.update({
-    id: '/ai/import-review',
-    path: '/ai/import-review',
+const AuthenticatedTenantsTenantSlugWebhooksIndexRoute =
+  AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport.update({
+    id: '/webhooks/',
+    path: '/webhooks/',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugWebhooksWebhookIdRoute =
+  AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport.update({
+    id: '/webhooks/$webhookId',
+    path: '/webhooks/$webhookId',
+    getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
+  } as any)
+const AuthenticatedTenantsTenantSlugWebhooksNewRoute =
+  AuthenticatedTenantsTenantSlugWebhooksNewRouteImport.update({
+    id: '/webhooks/new',
+    path: '/webhooks/new',
     getParentRoute: () => AuthenticatedTenantsTenantSlugRoute,
   } as any)
 const AuthenticatedTenantsTenantSlugCollectionsCollectionIdIndexRoute =
@@ -708,60 +708,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_authenticated/': {
-      id: '/_authenticated/'
-      path: '/'
-      fullPath: '/'
-      preLoaderRoute: typeof AuthenticatedIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/(errors)/503': {
-      id: '/(errors)/503'
-      path: '/503'
-      fullPath: '/503'
-      preLoaderRoute: typeof errors503RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(errors)/500': {
-      id: '/(errors)/500'
-      path: '/500'
-      fullPath: '/500'
-      preLoaderRoute: typeof errors500RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(errors)/404': {
-      id: '/(errors)/404'
-      path: '/404'
-      fullPath: '/404'
-      preLoaderRoute: typeof errors404RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(errors)/403': {
-      id: '/(errors)/403'
-      path: '/403'
-      fullPath: '/403'
-      preLoaderRoute: typeof errors403RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(errors)/401': {
-      id: '/(errors)/401'
-      path: '/401'
-      fullPath: '/401'
-      preLoaderRoute: typeof errors401RouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(auth)/sign-up': {
-      id: '/(auth)/sign-up'
-      path: '/sign-up'
-      fullPath: '/sign-up'
-      preLoaderRoute: typeof authSignUpRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(auth)/sign-in': {
-      id: '/(auth)/sign-in'
-      path: '/sign-in'
-      fullPath: '/sign-in'
-      preLoaderRoute: typeof authSignInRouteImport
+    '/(auth)/forgot-password': {
+      id: '/(auth)/forgot-password'
+      path: '/forgot-password'
+      fullPath: '/forgot-password'
+      preLoaderRoute: typeof authForgotPasswordRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/(auth)/otp': {
@@ -771,18 +722,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof authOtpRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/(auth)/forgot-password': {
-      id: '/(auth)/forgot-password'
-      path: '/forgot-password'
-      fullPath: '/forgot-password'
-      preLoaderRoute: typeof authForgotPasswordRouteImport
+    '/(auth)/sign-in': {
+      id: '/(auth)/sign-in'
+      path: '/sign-in'
+      fullPath: '/sign-in'
+      preLoaderRoute: typeof authSignInRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/_authenticated/settings': {
-      id: '/_authenticated/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof AuthenticatedSettingsRouteRouteImport
+    '/(auth)/sign-up': {
+      id: '/(auth)/sign-up'
+      path: '/sign-up'
+      fullPath: '/sign-up'
+      preLoaderRoute: typeof authSignUpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(errors)/401': {
+      id: '/(errors)/401'
+      path: '/401'
+      fullPath: '/401'
+      preLoaderRoute: typeof errors401RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(errors)/403': {
+      id: '/(errors)/403'
+      path: '/403'
+      fullPath: '/403'
+      preLoaderRoute: typeof errors403RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(errors)/404': {
+      id: '/(errors)/404'
+      path: '/404'
+      fullPath: '/404'
+      preLoaderRoute: typeof errors404RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(errors)/500': {
+      id: '/(errors)/500'
+      path: '/500'
+      fullPath: '/500'
+      preLoaderRoute: typeof errors500RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/(errors)/503': {
+      id: '/(errors)/503'
+      path: '/503'
+      fullPath: '/503'
+      preLoaderRoute: typeof errors503RouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_authenticated/': {
+      id: '/_authenticated/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof AuthenticatedIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/admin': {
@@ -792,25 +785,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/webhooks/': {
-      id: '/_authenticated/webhooks/'
-      path: '/webhooks'
-      fullPath: '/webhooks/'
-      preLoaderRoute: typeof AuthenticatedWebhooksIndexRouteImport
+    '/_authenticated/settings': {
+      id: '/_authenticated/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AuthenticatedSettingsRouteRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/users/': {
-      id: '/_authenticated/users/'
-      path: '/users'
-      fullPath: '/users/'
-      preLoaderRoute: typeof AuthenticatedUsersIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/sync/': {
-      id: '/_authenticated/sync/'
-      path: '/sync'
-      fullPath: '/sync/'
-      preLoaderRoute: typeof AuthenticatedSyncIndexRouteImport
+    '/_authenticated/errors/$error': {
+      id: '/_authenticated/errors/$error'
+      path: '/errors/$error'
+      fullPath: '/errors/$error'
+      preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/settings/': {
@@ -820,39 +806,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
-    '/_authenticated/webhooks/new': {
-      id: '/_authenticated/webhooks/new'
-      path: '/webhooks/new'
-      fullPath: '/webhooks/new'
-      preLoaderRoute: typeof AuthenticatedWebhooksNewRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/webhooks/$webhookId': {
-      id: '/_authenticated/webhooks/$webhookId'
-      path: '/webhooks/$webhookId'
-      fullPath: '/webhooks/$webhookId'
-      preLoaderRoute: typeof AuthenticatedWebhooksWebhookIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/tenants/$tenantSlug': {
-      id: '/_authenticated/tenants/$tenantSlug'
-      path: '/tenants/$tenantSlug'
-      fullPath: '/tenants/$tenantSlug'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/settings/notifications': {
-      id: '/_authenticated/settings/notifications'
-      path: '/notifications'
-      fullPath: '/settings/notifications'
-      preLoaderRoute: typeof AuthenticatedSettingsNotificationsRouteImport
-      parentRoute: typeof AuthenticatedSettingsRouteRoute
-    }
-    '/_authenticated/settings/display': {
-      id: '/_authenticated/settings/display'
-      path: '/display'
-      fullPath: '/settings/display'
-      preLoaderRoute: typeof AuthenticatedSettingsDisplayRouteImport
+    '/_authenticated/settings/account': {
+      id: '/_authenticated/settings/account'
+      path: '/account'
+      fullPath: '/settings/account'
+      preLoaderRoute: typeof AuthenticatedSettingsAccountRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
     '/_authenticated/settings/appearance': {
@@ -862,46 +820,67 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsAppearanceRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
-    '/_authenticated/settings/account': {
-      id: '/_authenticated/settings/account'
-      path: '/account'
-      fullPath: '/settings/account'
-      preLoaderRoute: typeof AuthenticatedSettingsAccountRouteImport
+    '/_authenticated/settings/display': {
+      id: '/_authenticated/settings/display'
+      path: '/display'
+      fullPath: '/settings/display'
+      preLoaderRoute: typeof AuthenticatedSettingsDisplayRouteImport
       parentRoute: typeof AuthenticatedSettingsRouteRoute
     }
-    '/_authenticated/errors/$error': {
-      id: '/_authenticated/errors/$error'
-      path: '/errors/$error'
-      fullPath: '/errors/$error'
-      preLoaderRoute: typeof AuthenticatedErrorsErrorRouteImport
+    '/_authenticated/settings/notifications': {
+      id: '/_authenticated/settings/notifications'
+      path: '/notifications'
+      fullPath: '/settings/notifications'
+      preLoaderRoute: typeof AuthenticatedSettingsNotificationsRouteImport
+      parentRoute: typeof AuthenticatedSettingsRouteRoute
+    }
+    '/_authenticated/sync/': {
+      id: '/_authenticated/sync/'
+      path: '/sync'
+      fullPath: '/sync/'
+      preLoaderRoute: typeof AuthenticatedSyncIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/admin/users/': {
-      id: '/_authenticated/admin/users/'
+    '/_authenticated/tenants/$tenantSlug': {
+      id: '/_authenticated/tenants/$tenantSlug'
+      path: '/tenants/$tenantSlug'
+      fullPath: '/tenants/$tenantSlug'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/users/': {
+      id: '/_authenticated/users/'
       path: '/users'
-      fullPath: '/admin/users/'
-      preLoaderRoute: typeof AuthenticatedAdminUsersIndexRouteImport
-      parentRoute: typeof AuthenticatedAdminRouteRoute
+      fullPath: '/users/'
+      preLoaderRoute: typeof AuthenticatedUsersIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/webhooks/': {
+      id: '/_authenticated/webhooks/'
+      path: '/webhooks'
+      fullPath: '/webhooks/'
+      preLoaderRoute: typeof AuthenticatedWebhooksIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/webhooks/$webhookId': {
+      id: '/_authenticated/webhooks/$webhookId'
+      path: '/webhooks/$webhookId'
+      fullPath: '/webhooks/$webhookId'
+      preLoaderRoute: typeof AuthenticatedWebhooksWebhookIdRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/webhooks/new': {
+      id: '/_authenticated/webhooks/new'
+      path: '/webhooks/new'
+      fullPath: '/webhooks/new'
+      preLoaderRoute: typeof AuthenticatedWebhooksNewRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/admin/tenants/': {
       id: '/_authenticated/admin/tenants/'
       path: '/tenants'
       fullPath: '/admin/tenants/'
       preLoaderRoute: typeof AuthenticatedAdminTenantsIndexRouteImport
-      parentRoute: typeof AuthenticatedAdminRouteRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/$': {
-      id: '/_authenticated/tenants/$tenantSlug/$'
-      path: '/$'
-      fullPath: '/tenants/$tenantSlug/$'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSplatRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/admin/tenants/new': {
-      id: '/_authenticated/admin/tenants/new'
-      path: '/tenants/new'
-      fullPath: '/admin/tenants/new'
-      preLoaderRoute: typeof AuthenticatedAdminTenantsNewRouteImport
       parentRoute: typeof AuthenticatedAdminRouteRoute
     }
     '/_authenticated/admin/tenants/$tenantSlug': {
@@ -911,6 +890,27 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAdminTenantsTenantSlugRouteImport
       parentRoute: typeof AuthenticatedAdminRouteRoute
     }
+    '/_authenticated/admin/tenants/new': {
+      id: '/_authenticated/admin/tenants/new'
+      path: '/tenants/new'
+      fullPath: '/admin/tenants/new'
+      preLoaderRoute: typeof AuthenticatedAdminTenantsNewRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
+    '/_authenticated/admin/users/': {
+      id: '/_authenticated/admin/users/'
+      path: '/users'
+      fullPath: '/admin/users/'
+      preLoaderRoute: typeof AuthenticatedAdminUsersIndexRouteImport
+      parentRoute: typeof AuthenticatedAdminRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/$': {
+      id: '/_authenticated/tenants/$tenantSlug/$'
+      path: '/$'
+      fullPath: '/tenants/$tenantSlug/$'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSplatRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
     '/_authenticated/tenants/$tenantSlug/settings': {
       id: '/_authenticated/tenants/$tenantSlug/settings'
       path: '/settings'
@@ -918,53 +918,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/webhooks/': {
-      id: '/_authenticated/tenants/$tenantSlug/webhooks/'
-      path: '/webhooks'
-      fullPath: '/tenants/$tenantSlug/webhooks/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/users/': {
-      id: '/_authenticated/tenants/$tenantSlug/users/'
-      path: '/users'
-      fullPath: '/tenants/$tenantSlug/users/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugUsersIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/sync/': {
-      id: '/_authenticated/tenants/$tenantSlug/sync/'
-      path: '/sync'
-      fullPath: '/tenants/$tenantSlug/sync/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSyncIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/settings/': {
-      id: '/_authenticated/tenants/$tenantSlug/settings/'
-      path: '/'
-      fullPath: '/tenants/$tenantSlug/settings/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/publishing/': {
-      id: '/_authenticated/tenants/$tenantSlug/publishing/'
-      path: '/publishing'
-      fullPath: '/tenants/$tenantSlug/publishing/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/plugins/': {
-      id: '/_authenticated/tenants/$tenantSlug/plugins/'
-      path: '/plugins'
-      fullPath: '/tenants/$tenantSlug/plugins/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPluginsIndexRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
-    }
-    '/_authenticated/tenants/$tenantSlug/media/': {
-      id: '/_authenticated/tenants/$tenantSlug/media/'
-      path: '/media'
-      fullPath: '/tenants/$tenantSlug/media/'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugMediaIndexRouteImport
+    '/_authenticated/tenants/$tenantSlug/ai/import-review': {
+      id: '/_authenticated/tenants/$tenantSlug/ai/import-review'
+      path: '/ai/import-review'
+      fullPath: '/tenants/$tenantSlug/ai/import-review'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugAiImportReviewRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
     '/_authenticated/tenants/$tenantSlug/collections/': {
@@ -974,39 +932,46 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsIndexRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/webhooks/new': {
-      id: '/_authenticated/tenants/$tenantSlug/webhooks/new'
-      path: '/webhooks/new'
-      fullPath: '/tenants/$tenantSlug/webhooks/new'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksNewRouteImport
+    '/_authenticated/tenants/$tenantSlug/collections/create': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/create'
+      path: '/collections/create'
+      fullPath: '/tenants/$tenantSlug/collections/create'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId': {
-      id: '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
-      path: '/webhooks/$webhookId'
-      fullPath: '/tenants/$tenantSlug/webhooks/$webhookId'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport
+    '/_authenticated/tenants/$tenantSlug/collections/create-singleton': {
+      id: '/_authenticated/tenants/$tenantSlug/collections/create-singleton'
+      path: '/collections/create-singleton'
+      fullPath: '/tenants/$tenantSlug/collections/create-singleton'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/settings/notifications': {
-      id: '/_authenticated/tenants/$tenantSlug/settings/notifications'
-      path: '/notifications'
-      fullPath: '/tenants/$tenantSlug/settings/notifications'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    '/_authenticated/tenants/$tenantSlug/media/': {
+      id: '/_authenticated/tenants/$tenantSlug/media/'
+      path: '/media'
+      fullPath: '/tenants/$tenantSlug/media/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugMediaIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/settings/display': {
-      id: '/_authenticated/tenants/$tenantSlug/settings/display'
-      path: '/display'
-      fullPath: '/tenants/$tenantSlug/settings/display'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport
-      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    '/_authenticated/tenants/$tenantSlug/plugins/': {
+      id: '/_authenticated/tenants/$tenantSlug/plugins/'
+      path: '/plugins'
+      fullPath: '/tenants/$tenantSlug/plugins/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPluginsIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/settings/appearance': {
-      id: '/_authenticated/tenants/$tenantSlug/settings/appearance'
-      path: '/appearance'
-      fullPath: '/tenants/$tenantSlug/settings/appearance'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport
+    '/_authenticated/tenants/$tenantSlug/publishing/': {
+      id: '/_authenticated/tenants/$tenantSlug/publishing/'
+      path: '/publishing'
+      fullPath: '/tenants/$tenantSlug/publishing/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugPublishingIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/'
+      path: '/'
+      fullPath: '/tenants/$tenantSlug/settings/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsIndexRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
     }
     '/_authenticated/tenants/$tenantSlug/settings/account': {
@@ -1016,25 +981,60 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsAccountRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
     }
-    '/_authenticated/tenants/$tenantSlug/collections/create-singleton': {
-      id: '/_authenticated/tenants/$tenantSlug/collections/create-singleton'
-      path: '/collections/create-singleton'
-      fullPath: '/tenants/$tenantSlug/collections/create-singleton'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateSingletonRouteImport
+    '/_authenticated/tenants/$tenantSlug/settings/appearance': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/appearance'
+      path: '/appearance'
+      fullPath: '/tenants/$tenantSlug/settings/appearance'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsAppearanceRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/display': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/display'
+      path: '/display'
+      fullPath: '/tenants/$tenantSlug/settings/display'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsDisplayRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/settings/notifications': {
+      id: '/_authenticated/tenants/$tenantSlug/settings/notifications'
+      path: '/notifications'
+      fullPath: '/tenants/$tenantSlug/settings/notifications'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSettingsNotificationsRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugSettingsRouteRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/sync/': {
+      id: '/_authenticated/tenants/$tenantSlug/sync/'
+      path: '/sync'
+      fullPath: '/tenants/$tenantSlug/sync/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugSyncIndexRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/collections/create': {
-      id: '/_authenticated/tenants/$tenantSlug/collections/create'
-      path: '/collections/create'
-      fullPath: '/tenants/$tenantSlug/collections/create'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugCollectionsCreateRouteImport
+    '/_authenticated/tenants/$tenantSlug/users/': {
+      id: '/_authenticated/tenants/$tenantSlug/users/'
+      path: '/users'
+      fullPath: '/tenants/$tenantSlug/users/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugUsersIndexRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
-    '/_authenticated/tenants/$tenantSlug/ai/import-review': {
-      id: '/_authenticated/tenants/$tenantSlug/ai/import-review'
-      path: '/ai/import-review'
-      fullPath: '/tenants/$tenantSlug/ai/import-review'
-      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugAiImportReviewRouteImport
+    '/_authenticated/tenants/$tenantSlug/webhooks/': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/'
+      path: '/webhooks'
+      fullPath: '/tenants/$tenantSlug/webhooks/'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksIndexRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/$webhookId'
+      path: '/webhooks/$webhookId'
+      fullPath: '/tenants/$tenantSlug/webhooks/$webhookId'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksWebhookIdRouteImport
+      parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
+    }
+    '/_authenticated/tenants/$tenantSlug/webhooks/new': {
+      id: '/_authenticated/tenants/$tenantSlug/webhooks/new'
+      path: '/webhooks/new'
+      fullPath: '/tenants/$tenantSlug/webhooks/new'
+      preLoaderRoute: typeof AuthenticatedTenantsTenantSlugWebhooksNewRouteImport
       parentRoute: typeof AuthenticatedTenantsTenantSlugRoute
     }
     '/_authenticated/tenants/$tenantSlug/collections/$collectionId/': {

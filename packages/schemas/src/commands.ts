@@ -102,6 +102,7 @@ export const commandEnvelope = type({
   'optimisticVersion?': 'number.integer >= 1',
   'transactionId?': id,
   'dryRun?': 'boolean',
+  'previewReceipt?': 'string',
   timestamp,
 })
 
@@ -115,6 +116,19 @@ export const transactionPayload = type({
 
 export type TransactionPayload = typeof transactionPayload.infer
 
+export const previewReceiptRecord = type({
+  receiptId: id,
+  hash: 'string',
+  commands: commandEnvelope.array(),
+  userId: id,
+  'tenantId?': 'string | undefined',
+  'explanation?': 'string | undefined',
+  createdAt: timestamp,
+  expiresAt: timestamp,
+})
+
+export type PreviewReceiptRecord = typeof previewReceiptRecord.infer
+
 export const commandResult = type({
   commandId: id,
   type: commandType,
@@ -125,6 +139,7 @@ export const commandResult = type({
     message: 'string',
   }),
   'diff?': 'Record<string, unknown>[]',
+  'previewReceipt?': 'string',
   executedAt: timestamp,
 })
 

@@ -45,7 +45,8 @@ async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Pr
 }
 
 function bytesFromBase64(base64: string): Uint8Array {
-  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))
+  const buf = Buffer.from(base64, 'base64')
+  return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
 }
 
 function estimateDecodedSize(base64: string): number {

@@ -25,7 +25,10 @@
     "test:admin": "bun run --filter edgecms-admin test",
     "test:scripts": "bun test scripts/*.test.ts",
     "test:schemas": "bun test packages/schemas/src/__tests__/commands.test.ts",
+    "test:create-app": "bun test packages/create-app/src/index.test.ts",
     "test:e2e:admin": "bun run --filter edgecms-admin test:e2e",
+    "test:e2e:admin:live": "bun run --filter edgecms-admin test:e2e:live",
+    "test:e2e:admin:live-persisted": "bun run --filter edgecms-admin test:e2e:live-persisted",
     "test:e2e:admin:remote": "bun run --filter edgecms-admin test:e2e",
     "test:integration:frontend": "bun run test:e2e:admin",
     "test:integration:frontend:live": "bun run --filter edgecms-admin test:e2e:integration-live",
@@ -34,6 +37,7 @@
     "test:integration:full:live": "bun run test:integration:backend && bun run test:integration:frontend:live",
     "test:prd-smoke": "bun run --filter edgecms-admin test:e2e:prd-smoke",
     "test:prd-smoke:remote": "bun run --filter edgecms-admin test:e2e:prd-smoke",
+    "test:e2e:visual": "bun run --filter edgecms-admin test:e2e:visual",
     "coverage:api": "bun run --filter edgecms-api test:coverage --coverage-reporter=lcov --coverage-dir=../../coverage/api",
     "coverage:admin": "bun run --filter edgecms-admin test:coverage --coverage-reporter=lcov --coverage-dir=../../coverage/admin",
     "coverage:all": "bun run coverage:api && bun run coverage:admin",
@@ -51,21 +55,23 @@
     "db:studio:local": "bun run --filter edgecms-api db:studio:local",
     "check:merge-markers": "bash scripts/check-merge-markers.sh",
     "check:types": "bun run --filter edgecms-api typecheck && bun run --filter edgecms-admin typecheck",
-    "check:tests": "bun run test:api && bun run test:admin && bun run test:scripts && bun run test:schemas",
+    "check:tests": "bun run test:api && bun run test:admin && bun run test:scripts && bun run test:schemas && bun run test:create-app",
     "check:lint": "bun run lint",
     "check:release": "bash scripts/check-release-readiness.sh",
-    "check:package": "bun run --filter create-edgecms-app check:package && bun run --filter @edgecms/plugin-sdk check",
+    "check:package": "bun run --filter create-edgecms-app check:package && bun run --filter @edgecms/plugin-sdk check && bun run --filter @edgecms/runtime check",
     "check:docs": "bun scripts/docs-claim-scan.ts docs/public && bun scripts/docs-link-check.ts docs/public",
     "check:all": "bun run check:merge-markers && bun run check:types && bun run check:tests && bun run check:package && bun run check:docs && bun run check:lint",
     "check:all:full": "bun run check:all && bun run test:prd-smoke",
     "clean": "bun run --filter '*' clean && rm -rf node_modules"
   },
   "devDependencies": {
-    "oxlint": "^1.27.0",
+    "oxlint": "^1.87.0",
     "@types/bun": "latest"
   },
   "overrides": {
-    "drizzle-kit": "1.0.0-beta.15-859cf75"
+    "drizzle-kit": "1.0.0-beta.15-859cf75",
+    "sharp": "0.35.5",
+    "postcss-selector-parser": "7.1.6"
   },
   "trustedDependencies": [
     "oxlint"

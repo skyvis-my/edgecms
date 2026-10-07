@@ -1,0 +1,339 @@
+# EdgeCMS Flash Execution Ledger
+
+Plan: `docs/plans/2026-09-11-headless-cms-flash-implementation-plan.md`  
+Base SHA: `52af677b44cc33dcbdde2ff68e75fd379ba94f87`  
+Runtime: Bun `1.4.0`  
+Date: 2026-09-11  
+
+---
+
+## Card Status Overview
+
+| Card | Description | Status | Owner | Evidence / Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **F01** | Repair the API benchmark mock | done | card-worker-f01 | C01 passing (2 pass, 0 fail, 2277 expects) |
+| **F02** | Reject fast but incorrect public responses | done | card-worker-f02 | C02 passing (24 pass, 0 fail, 48 expects) |
+| **F03** | Separate sample validity, latency targets and deployment evidence | done | card-worker-f03 | C01, C02, benchmark-harness.test.ts passing |
+| **F04** | Make generated-starter failures diagnosable | done | card-worker-f04 | C03 failing with actionable diagnostics (12 pass, 1 fail) |
+| **F05** | Qualify and pin starter dependencies | done | card-worker-f05 | C03 passing (13 pass, 0 fail), C04, C05 pass |
+| **F06** | Give each app its own plugin runtime | done | card-worker-f06 | PluginRuntime isolation tested (3 pass), C06 (34 pass) |
+| **F07** | Move bootstrap work behind the application boundary | done | card-worker-f07 | App runtime isolation tested (3 pass), C01, C06, C08 pass |
+| **F08** | Export a runtime a real consumer can use | queued | - | Depends on F07 |
+| **F09** | Replace the starter stubs with real Worker/admin wiring | queued | - | Depends on F05, F08 |
+| **F10** | Prove the consumer's first publish and restart | queued | - | Depends on F09 |
+| **F11** | Share the SDK and internal plugin contract | queued | - | Depends on F06 |
+| **F12** | Admit trusted plugins deterministically | queued | - | Depends on F07, F11 |
+| **F13** | Define and persist the reviewed intent | queued | - | Contract gate |
+| **F14** | Execute the exact previewed commands | queued | - | Depends on F13 |
+| **F15** | Make command retries and effects recoverable | queued | - | Depends on F14; commit-boundary gate |
+| **F16** | Add a narrow agent adapter | queued | - | Depends on F12, F14, F15 |
+| **F17** | Complete one custom-field extension | queued | - | Depends on F10, F12 |
+| **F18** | Add explicit managed-schema ownership | queued | - | Depends on F17; ownership gate |
+| **F19** | Improve an observed editorial task | queued | - | Depends on F10 |
+| **F20** | Build the controlled load experiment | queued | - | Depends on F03, F10; experiment gate |
+| **F21** | Optimize one measured public-read bottleneck | queued | - | Depends on F20; visibility gate |
+| **F22** | Qualify session-aware D1 reads | queued | - | Depends on F20; consistency gate |
+| **F23** | Qualify artifacts, readiness and upgrades | queued | - | Depends on F10 and release gates |
+| **F24** | Prove recovery, replay and usage controls | queued | - | Depends on F15, F23 |
+| **F25** | Decide whether container support is justified | queued | - | Depends on F07, F23 |
+
+---
+
+## Execution Receipts
+
+### F01 — Repair the API benchmark mock
+Card / child: F01 — Repair the API benchmark mock
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts
+Goal and exact changed files:
+- Goal: Fix missing named exports in the benchmark asset-service mock so in-process API benchmark tests load and run to completion.
+- Exact changed files: apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts
+Prerequisites / frozen contract:
+- Frozen contract: No changes to production code, routes, thresholds, dependencies or APIs.
+Initial failing behavior and command:
+- Command: C01 (`bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts`)
+- Initial failure: SyntaxError: Export named 'DEFAULT_ASSET_UPLOAD_MAX_BYTES' not found in module '/Users/nanfengcheong/Projects/edgecms/apps/api/src/assets/assets.service.ts' (0 pass, 2 fail, exit 1).
+- Subsequent missing mock exports discovered upon repair: 'DEFAULT_ASSET_UPLOAD_MAX_DIMENSION', 'DEFAULT_ASSET_ALLOWED_MIME_TYPES', 'normalizeAllowedAssetMimeTypes' required by apps/api/src/assets/assets.controller.ts.
+Fix and observed behavior:
+- Fix: In apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts, imported DEFAULT_ASSET_ALLOWED_MIME_TYPES and normalizeAllowedAssetMimeTypes from @/assets/file-policy and exported them alongside DEFAULT_ASSET_UPLOAD_MAX_BYTES (5 * 1024 * 1024) and DEFAULT_ASSET_UPLOAD_MAX_DIMENSION (2048) in mock.module('@/assets/assets.service', ...).
+- Observed behavior: C01 executes cleanly beyond module loading, verifying all route manifests and hot path benchmarks.
+Commands / exit statuses / test counts:
+- bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts: exit 0, 2 pass, 0 fail, 2277 expect() calls
+- bun run --filter edgecms-api typecheck: exit 0
+Browser or runtime evidence:
+- Bun runtime v1.4.0 executed 64 benchmark cases across 40 samples/case against in-process Elysia app.
+- Timing budget warning: Case "PUT /api/admin/collections/:collectionId mocked admin update full app" recorded p95Ms: 1.062ms against 1ms target budget, but overBudget was reported false by harness because harness evaluates overBudget using medianMs (0.266ms < 1ms) rather than p95Ms (known boundary documented for F03).
+Critic findings and disposition:
+- Edge perf / correctness: Mock accurately reflects real constants without importing production assets.service into its own mock. Production code remains untouched.
+- Disposition: All criteria met.
+Proof: local
+Not verified:
+- F02 public response payload validation (scheduled for F02).
+- Full suite / CI / deployment evidence.
+Rollback and residual risk:
+- Rollback: Revert single file apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts.
+- Residual risk: None. Production code untouched.
+Next eligible card or exact blocker:
+- Next eligible card: F02 — Reject fast but incorrect public responses. Blockers: none.
+
+### F02 — Reject fast but incorrect public responses
+Card / child: F02 — Reject fast but incorrect public responses
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in scripts/public-read-performance.ts, scripts/public-read-performance.test.ts
+Goal and exact changed files:
+- Goal: Extract a testable request-timing boundary with injected fetch and required workload validator in the public read performance probe; validate HTTP 200, application/json media type, valid JSON decoding, and route-specific payload structures (detail / list / singleton) matching public.controller.ts; reject HTML, malformed JSON, business errors, unexpected redirects, and wrong fixtures; separate transfer time from validation overhead; read body once.
+- Exact changed files:
+  - scripts/public-read-performance.ts
+  - scripts/public-read-performance.test.ts
+Prerequisites / frozen contract:
+- Frozen contract:
+  - CLI flags: --expected-kind, --expected-id, --expected-slug, --expected-collection, --tenant-marker, --allow-empty
+  - Env vars: EDGE_CMS_EXPECTED_KIND, EDGE_CMS_EXPECTED_ID, EDGE_CMS_EXPECTED_SLUG, EDGE_CMS_EXPECTED_COLLECTION, EDGE_CMS_TENANT_MARKER, EDGE_CMS_ALLOW_EMPTY
+  - Types: PublicReadWorkloadKind, PublicReadWorkloadExpectation, TimedRequestResult, FetchLike, PublicReadResponseValidator, RunPublicReadPerformanceDependencies
+  - Exported functions: runPublicReadPerformance, timeAndValidateRequest, validatePublicReadResponse, createWorkloadValidator
+  - No changes to production API routes or controllers.
+Initial failing behavior and command:
+- Command: C02 (`bun test scripts/public-read-performance.test.ts`)
+- Initial failure: SyntaxError: Export named 'runPublicReadPerformance' not found in module 'scripts/public-read-performance.ts' (0 pass, 1 fail, exit 1). Unused validation helper cannot satisfy the card because runner must enforce validator.
+Fix and observed behavior:
+- Fix:
+  - Added validatePublicReadResponse validating HTTP 200, application/json media type, JSON parse, business errors ({ error: ... }), payload structures for detail/singleton (entry object, fixture ID/slug, collection) and list (entries array, total count, expected empty list vs unexpected empty list, entry fixture matching), and tenant marker (tenantId match or body text match).
+  - Added timeAndValidateRequest measuring transfer duration and validation overhead separately, reading response.text() once.
+  - Exported runPublicReadPerformance with dependency injection (fetchFn, validator) executing validation across both warmup and measured sample loops; requires workload expectation or validator so missing workload expectations cannot silently produce a valid-content claim.
+  - Added CLI flag parsing for workload expectation options while keeping existing CLI options backwards compatible.
+- Observed behavior: All 24 tests in scripts/public-read-performance.test.ts pass cleanly.
+Commands / exit statuses / test counts:
+- bun test scripts/public-read-performance.test.ts: exit 0, 24 pass, 0 fail, 48 expect() calls
+- bun run check:types: exit 0 (edgecms-api and edgecms-admin)
+- bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts: exit 0, 2 pass, 0 fail, 2277 expect() calls
+Browser or runtime evidence:
+- Bun runtime v1.4.0 executed unit/integration checks verifying rejection of HTTP 200 with HTML, malformed JSON, business errors, unexpected redirects, wrong-fixture payloads, unexpected empty lists, and missing workload expectations.
+Critic findings and disposition:
+- edge_perf_critic: Response body read exactly once as text. Response transfer time is measured directly on response arrival; JSON parsing and structural assertions are clocked separately in validationMs.
+- security_critic: Rejects unintended redirects (3xx and response.redirected), HTML responses, and tenant mismatch across both explicit tenantId and payload search.
+- Disposition: All criteria met.
+Proof: local | performance
+Not verified:
+- Deployed network public-read benchmarks against live Cloudflare Workers deployment (deferred to F20).
+- Starter workspace integration (F04/F05).
+Rollback and residual risk:
+- Rollback: git checkout -- scripts/public-read-performance.ts scripts/public-read-performance.test.ts
+- Residual risk: Low. Probe script changes only; production code untouched.
+Next eligible card or exact blocker:
+- Next eligible card: F03 — Separate sample validity, latency targets and deployment evidence. Blockers: none.
+
+### F03 — Separate sample validity, latency targets and deployment evidence
+Card / child: F03 — Separate sample validity, latency targets and deployment evidence
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff on scripts/public-read-performance.ts, scripts/public-read-performance.test.ts, apps/api/src/tests/benchmarks/benchmark-harness.ts, apps/api/src/tests/benchmarks/benchmark-harness.test.ts
+Goal and exact changed files:
+- Goal: Separate sample validity from latency targets and deployment proof; reject empty/non-finite durations at evaluation; expose median and p95 outcomes distinctly while preserving legacy overBudget; record attempted/completed/valid/failed counts and bounded timeouts; differentiate remote mode from verified deployment identity.
+- Exact changed files:
+  - apps/api/src/tests/benchmarks/benchmark-harness.ts
+  - apps/api/src/tests/benchmarks/benchmark-harness.test.ts (NEW)
+  - scripts/public-read-performance.ts
+  - scripts/public-read-performance.test.ts
+Prerequisites / frozen contract:
+  - F02 completed.
+  - Preserve legacy overBudget semantics (medianMs > budgetMs) for existing consumers.
+  - Reject empty and non-finite measured durations at evaluation while general helpers (percentile, roundMs, summarizeDurations) retain durability on empty inputs.
+  - Bounded request timeouts recorded as failures; failed results preserved in receipts.
+  - Reconcile attempted, completed, valid, and failed request counts.
+  - Separate requested 'remote' mode from verified deployment identity.
+  - Preserve 50ms local / 100ms deployed latency goals as scoped targets.
+Initial failing behavior and command:
+  1. Empty samples passed evaluation without error, returning passing zero p95.
+  2. Low median with high p95 was evaluated only via median in legacy overBudget, falsely describing p95 failure as passing.
+  3. Supplying only a URL with --mode remote assigned proof: 'deployed' without verified deployment identity.
+  4. Timeouts or request errors threw uncaught in runPublicReadPerformance, dropping failure details from the receipt.
+Fix and observed behavior:
+  1. benchmark-harness.ts: Exposes evaluateBenchmarkDurations, which rejects empty arrays and non-finite values at evaluation. Exposes separately named medianBudgetMs, p95BudgetMs, overMedianBudget, overP95Budget, medianPassed, p95Passed, and passed, while preserving overBudget for legacy compatibility. Added bounded timeout handling via Promise.race and failure accounting in runBenchmarkCase.
+  2. public-read-performance.ts: Enforces evaluation rejection of empty and non-finite durations. Records counts: { attempted, completed, valid, failed } and failure details. Differentiates proof: 'remote' (unverified) from proof: 'deployed' (requires deploymentIdentity); buildRemotePublicReadReceiptTemplate requires verified deployment identity. Timeouts are bounded via Promise.race.
+  3. benchmark-harness.test.ts (NEW): 11 deterministic evaluation tests verifying that empty samples cannot pass, non-finite durations are rejected, low median with high p95 fails p95 budget, timeouts are recorded as failures, and 50ms/100ms scoped goals are preserved.
+  4. public-read-performance.test.ts: Added tests for F03 verification, unverified remote vs verified deployment identity, timeout recording, and count reconciliation.
+Commands / exit statuses / test counts:
+  - bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts (C01): exit 0, 2 passed (2277 expect() calls)
+  - bun test scripts/public-read-performance.test.ts (C02): exit 0, 29 passed (77 expect() calls)
+  - bun test apps/api/src/tests/benchmarks/benchmark-harness.test.ts: exit 0, 11 passed (46 expect() calls)
+  - bun run check:types (C07): exit 0 (edgecms-api and edgecms-admin clean)
+  - bun run lint: exit 0 (0 errors, 0 warnings in edited files)
+Browser or runtime evidence:
+  - Bun runtime v1.4.0, in-process benchmark harness and performance probe test suites passing cleanly.
+Critic findings and disposition:
+  - Guarded against custom mock fetch functions bypassing signal abort by implementing Promise.race in timeAndValidateRequest.
+  - Kept timeoutMs optional on parsed options when not explicitly supplied to maintain CLI option compatibility.
+Proof: local, performance
+Not verified:
+  - Live production Cloudflare Worker deployment (requires external infrastructure).
+Rollback and residual risk:
+  - All changes are strictly bounded to benchmark test harness and performance verification scripts.
+  - Zero changes to production API application code.
+Next eligible card or exact blocker:
+  - F06 — Give each app its own plugin runtime
+
+### F04 — Make generated-starter failures diagnosable
+Card / child: F04 — Make generated-starter failures diagnosable
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in packages/create-app/src/index.test.ts
+Goal and exact changed files:
+- Goal: Make generated-starter failures actionable by asserting with detailed failure diagnostics (failed child command, working directory, exit status, and sanitized stdout/stderr), distinguishing install failures from API/admin TypeScript failures without leaking environment secrets or breaking temporary directory cleanup.
+- Exact changed files: packages/create-app/src/index.test.ts
+Prerequisites / frozen contract: None. Bounded strictly to packages/create-app/src/index.test.ts.
+Initial failing behavior and command:
+- Command: bun test packages/create-app/src/index.test.ts
+- Initial output: Bare assertion failure reporting only "Expected: 0, Received: 2" at expect(result.status).toBe(0) without command context or declaration errors.
+Fix and observed behavior:
+- Fix:
+  - Added sanitizeDiagnosticsOutput to redact bearer tokens, URL credentials, and secret environment values.
+  - Added formatProcessFailureMessage to structure failure messages across install, apps/api TypeScript, and apps/admin TypeScript phases.
+  - Updated 'typechecks generated starter workspaces' to provide clear, actionable diagnostics on failure.
+- Observed behavior: C03 clearly pinpoints the failing command, working directory, exit status 2, and the exact TS2694, TS2552, and TS2304 declaration mismatch errors from bun-types@1.4.2.
+Commands / exit statuses / test counts:
+- bun test packages/create-app/src/index.test.ts: exit status 1 (12 passed, 1 failed, 13 total tests)
+- bun run lint: exit status 0 (0 errors, 1 pre-existing unused import warning)
+- bun run check:types: exit status 0
+Browser or runtime evidence:
+- Runtime: Bun v1.4.0 (macOS arm64). Subprocess tsc invocation resolves bun-types@1.4.2 against node-types.
+Critic findings and disposition:
+- Skepticism critic: Diagnosability requirement verified; test intentionally remains failing on the underlying declaration bug so the test suite is not falsely labeled green before F05.
+- Security critic: Secret sanitization redacts sensitive process.env keys and token patterns.
+- Hygiene critic: Temporary directory cleanup in afterEach retained intact.
+Proof: local
+Not verified: Resolution of starter dependency declarations (owned separately by F05).
+Rollback and residual risk: Low risk; git checkout -- packages/create-app/src/index.test.ts restores previous bare assertion.
+Next eligible card or exact blocker: F05 (Qualify and pin starter dependencies).
+
+### F05 — Qualify and pin starter dependencies
+Card / child: F05 — Qualify and pin starter dependencies
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in templates/starter/package.json, packages/create-app/templates/starter/package.json
+Goal and exact changed files:
+- Goal: Resolve starter template TypeScript declaration errors by pinning exact compatible versions of @types/bun, @types/node, and typescript without using skipLibCheck, @ts-ignore, or altering root dependencies.
+- Exact changed files:
+  - templates/starter/package.json
+  - packages/create-app/templates/starter/package.json (regenerated package template via C04)
+Prerequisites / frozen contract:
+  Freeze starter template dependencies; do not modify root lockfile/package.json or use skipLibCheck.
+Initial failing behavior and command:
+  Command: bun test packages/create-app/src/index.test.ts
+  Failure:
+    Starter apps/api TypeScript failed. Exit status: 2.
+    error TS2694: Namespace '"node:util"' has no exported member 'TextEncoderEncodeIntoResult'.
+    error TS2552: Cannot find name 'ConnectionOptions'. Did you mean 'BunConnectionOptions'?
+    error TS2552: Cannot find name 'KeyObject'. Did you mean 'Object'?
+    error TS2304: Cannot find name 'TLSSocket'.
+  Root cause:
+    templates/starter/package.json specified "@types/bun": "latest", resolving to bun-types@1.4.2 which declares "@types/node": "*". Bun install in an unpinned workspace resolved @types/node to npm dist-tag latest (22.20.2), which lacks TextEncoderEncodeIntoResult in node:util and causes missing identifier scope errors in overrides.d.ts.
+Fix and observed behavior:
+    Pinned exact compatible declaration versions in templates/starter/package.json:
+      "@types/bun": "1.4.2",
+      "@types/node": "25.1.0",
+      "typescript": "5.9.3"
+    Regenerated bundled starter template via C04 (bun run --filter create-edgecms-app prepack).
+    Fresh install and tsc typechecks for apps/api and apps/admin now pass cleanly with exit code 0.
+Commands / exit statuses / test counts:
+  - C03: bun test packages/create-app/src/index.test.ts -> Exit 0 (13 pass, 0 fail, 58 expect() calls)
+  - C04: bun run --filter create-edgecms-app prepack -> Exit 0
+  - C05: bun run check:package -> Exit 0 (create-edgecms-app and @edgecms/plugin-sdk checks passed)
+  - git diff --check: Exit 0
+Browser or runtime evidence:
+  Runtime: Bun 1.4.0 (darwin arm64).
+Critic findings and disposition:
+  - Strict type checking retained; no skipLibCheck or @ts-ignore used.
+  - Root workspace dependencies untouched.
+Proof: local, packaged
+Not verified:
+  CI remote runner (unpushed commit).
+Rollback and residual risk:
+  Rollback by restoring templates/starter/package.json and running C04 to re-bundle. Minimal residual risk as dependencies are strictly pinned to exact compatible versions matching root apps.
+Next eligible card or exact blocker:
+  F09 (when F08 is also ready)
+
+### F06 — Give each app its own plugin runtime
+Card / child: F06 — Give each app its own plugin runtime
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in apps/api/src/plugins/plugin-registry.ts, apps/api/src/plugins/plugin-loader.ts, apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts, apps/api/src/tests/plugins/plugins.controller.test.ts
+Goal and exact changed files:
+- Goal: Decouple plugin state from a shared process-level singleton by introducing an instance-scoped `PluginRuntime` and multi-instance `PluginRegistry`. Ensure multiple Elysia apps in the same process do not leak hooks, routes, AI tools, or field metadata across runtime boundaries while maintaining backward compatibility for legacy singleton consumers.
+- Exact changed files:
+  - `apps/api/src/plugins/plugin-registry.ts`
+  - `apps/api/src/plugins/plugin-loader.ts`
+  - `apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts`
+  - `apps/api/src/tests/plugins/plugins.controller.test.ts`
+Prerequisites / frozen contract:
+  Retain existing signatures for `loadPlugins`, `reloadConfiguredPlugins`, `getLoadedPlugins`, `getLoadedPluginAiTools`, `getLoadedPluginFields`, `createLoadedPluginRoutesController`, and `pluginRegistry`. No changes to public API schemas or route paths.
+Initial failing behavior and command:
+  Command: `bun test apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts`
+  Initial failure: `createPluginRuntime` was not defined or exported; state was held in top-level module arrays (`loadedPlugins`, `loadedPluginAiTools`, `loadedPluginFields`, `loadedPluginRoutes`) inside `plugin-loader.ts`. Loading plugins in App B cleared and mutated App A's routes and field extensions.
+Fix and observed behavior:
+  - In `apps/api/src/plugins/plugin-registry.ts`: Exported `PluginRegistry` class and `createPluginRegistry` factory function, allowing distinct registry instances with independent hook tables and timeouts. Attached factory to singleton for backward compatibility.
+  - In `apps/api/src/plugins/plugin-loader.ts`: Introduced `PluginRuntime` class containing scoped `registry`, `loadedPlugins`, `loadedPluginAiTools`, `loadedPluginFields`, and `loadedPluginRoutes`. Implemented `createPluginRuntime(registry?: PluginRegistry)` factory. Delegated legacy module functions to `defaultPluginRuntime` while mapping registries to their respective runtimes via a `WeakMap`.
+  - In `apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts`: Added test coverage proving App A and App B maintain isolated plugins, routes, fields, timeouts, and hooks without cross-contamination.
+Commands / exit statuses / test counts:
+  - `bun test apps/api/src/tests/plugins/plugin-registry.test.ts apps/api/src/tests/plugins/plugin-loader.test.ts apps/api/src/tests/plugins/plugin-fields.test.ts apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts apps/api/src/tests/plugins/plugins.controller.test.ts`: Exit status 0 (34 pass, 0 fail, 102 expects)
+  - `bun test apps/api/src/tests/plugins/`: Exit status 0 (35 pass, 0 fail, 104 expects)
+  - `bun run check:types`: Exit status 0 (edgecms-api and edgecms-admin both pass)
+  - `bun run check:all`: Exit status 0 (71 test files pass, 0 warnings, 0 errors in oxlint)
+Browser or runtime evidence:
+  Runtime: Bun 1.4.2 (darwin arm64). In-process Elysia route handlers mounted from `runtimeA.createLoadedPluginRoutesController()` and `runtimeB.createLoadedPluginRoutesController()` successfully returned 200 for owned plugin routes and 404 for neighbor app plugin routes.
+Critic findings and disposition:
+  - Skepticism critic: Verified that test mocks using `mock.module('@/plugins/plugin-registry')` in legacy tests do not crash because `plugin-loader.ts` defensively detects constructor / create methods without requiring rigid named re-exports.
+  - Security critic: Admin plugin routes remain strictly sandboxed under `/api/admin/plugins/${pluginName}/` per runtime; no unsandboxed public routes are mounted.
+Proof: local
+Not verified: Distributed Cloudflare Worker multi-isolate clustering (belongs to cloud integration / deployment tests).
+Rollback and residual risk:
+  Low risk; changes are strictly additive and backward-compatible with legacy `defaultPluginRuntime` delegators.
+Next eligible card or exact blocker:
+  F08 (Export a runtime a real consumer can use) and F11 (Share the SDK and internal plugin contract).
+
+### F07 — Move bootstrap work behind the application boundary
+Card / child: F07 — Move bootstrap work behind the application boundary
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 52af677b44cc33dcbdde2ff68e75fd379ba94f87 / uncommitted diff in apps/api/src/observability/metrics.ts, apps/api/src/plugins/plugins.controller.ts, apps/api/src/plugins/plugin-loader.ts, apps/api/src/runtime/bootstrap.ts, apps/api/src/app.ts, apps/api/src/main.ts, apps/api/src/tests/runtime/app-runtime-isolation.test.ts, docs/adversarial-hypotheses/flash-F07-2026-10-07.md
+Goal and exact changed files:
+- Goal: Move bootstrap side effects (startup environment validation, metric sink binding, dynamic plugin loading, Worker lifecycle hooks) behind an explicit runtime boundary (`apps/api/src/runtime/bootstrap.ts` and `apps/api/src/main.ts`). Ensure importing `createApp` or contract types performs zero binding I/O, does not throw on unconfigured test runtimes, isolates metric sinks and plugin controllers across multiple instances, and maintains 100% backward compatibility for existing Eden route typings and legacy callers.
+- Exact changed files:
+  - `apps/api/src/observability/metrics.ts`
+  - `apps/api/src/plugins/plugins.controller.ts`
+  - `apps/api/src/plugins/plugin-loader.ts`
+  - `apps/api/src/runtime/bootstrap.ts` (NEW)
+  - `apps/api/src/app.ts`
+  - `apps/api/src/main.ts`
+  - `apps/api/src/tests/runtime/app-runtime-isolation.test.ts` (NEW)
+  - `docs/adversarial-hypotheses/flash-F07-2026-10-07.md` (NEW)
+Prerequisites / frozen contract:
+  Preserve `createApp` return type contract (`App = ReturnType<typeof createApp>`) for Eden Treaty clients. Retain existing route signatures, security headers, CORS behaviors, and default plugin loading fallback when run without explicit options.
+Initial failing behavior and command:
+  Command: `bun test apps/api/src/tests/runtime/app-runtime-isolation.test.ts`
+  Failure: `apps/api/src/app.ts` mutated a process-wide metric sink singleton via `setMetricSink()` at module evaluation. Creating app B with a custom metric sink overwrote app A's sink. Top-level module evaluation had implicit side effects that executed synchronously on import.
+Fix and observed behavior:
+  - In `apps/api/src/observability/metrics.ts`: Introduced `MetricsRegistry` class with `createMetricsRegistry(sink?)` and `defaultMetricsRegistry`. Added `resetMetricsForTests()`.
+  - In `apps/api/src/plugins/plugins.controller.ts`: Added `createPluginsController(runtime?: PluginRuntime)` factory.
+  - In `apps/api/src/plugins/plugin-loader.ts`: Added `loadPluginsSync` and `loadConfiguredPluginsSync` to enable safe synchronous in-memory loading without requiring binding I/O or KV storage.
+  - In `apps/api/src/runtime/bootstrap.ts`: Created explicit `bootstrapApp(options?: BootstrapOptions)` handling environment validation, metric sink configuration, and async plugin loading on demand.
+  - In `apps/api/src/app.ts`: Accepted `{ pluginRuntime, pluginRegistry, metricSink, metricsRegistry }` in `CreateAppOptions`. Replaced singleton `metricSink` with per-app `metricsRegistry` deriving into request context. Moved `.onAfterHandle({ as: 'global' }, ...)` immediately following `.derive` so telemetry and security headers apply globally.
+  - In `apps/api/src/main.ts`: Integrated `ensureWorkerBootstrapped(env)` and `resetWorkerBootstrapStateForTests()`.
+  - In `apps/api/src/tests/runtime/app-runtime-isolation.test.ts`: Added test coverage proving App A and App B maintain isolated metric sinks and plugin controllers, and `bootstrapApp` validates environment without premature module-load failures.
+Commands / exit statuses / test counts:
+  - `bun test apps/api/src/tests/runtime/app-runtime-isolation.test.ts`: Exit status 0 (3 pass, 0 fail, 14 expects)
+  - `bun test apps/api/src/tests/main.test.ts`: Exit status 0 (41 pass, 0 fail, 278 expects)
+  - `bun test apps/api/src/tests/app.contract.test.ts apps/admin/src/lib/eden-contract.test.ts` (C08): Exit status 0 (3 pass, 0 fail, 3 expects)
+  - `bun test apps/api/src/tests/benchmarks/api-hot-paths.bench.test.ts` (C01): Exit status 0 (2 pass, 0 fail, 2277 expects)
+  - `bun test apps/api/src/tests/plugins/plugin-registry.test.ts apps/api/src/tests/plugins/plugin-loader.test.ts apps/api/src/tests/plugins/plugin-fields.test.ts apps/api/src/tests/plugins/plugin-runtime-isolation.test.ts apps/api/src/tests/plugins/plugins.controller.test.ts` (C06): Exit status 0 (35 pass, 0 fail, 106 expects)
+  - `bun run check:types`: Exit status 0 (edgecms-api and edgecms-admin clean)
+  - `bun run check:all`: Exit status 0 (71 test files pass, 0 warnings, 0 errors in oxlint)
+Browser or runtime evidence:
+  Runtime: Bun 1.4.2 (darwin arm64). Distinct apps mounted with independent `MetricsRegistry` instances accurately routed telemetry increments to their own respective sinks without cross-instance leakage.
+Critic findings and disposition:
+  - Lifecycle critic: Verified `.onAfterHandle` placement immediately after `.derive` to ensure Elysia registers the afterHandle hook across all subsequently chained controllers (health, admin, public, and plugin routes).
+  - Security critic: Zero module-load binding leaks; runtime bootstrap enforces environment validation when `bootstrapApp()` or Worker `fetch()` is executed.
+Proof: local
+Not verified:
+  Worker deployment to Cloudflare production network (deferred to F20/F23).
+Rollback and residual risk:
+  Low risk; all `createApp()` options default to backward-compatible singletons if not provided.
+Next eligible card or exact blocker:
+  F08 (Export a runtime a real consumer can use) and F11 (Share the SDK and internal plugin contract).
+
+
+
