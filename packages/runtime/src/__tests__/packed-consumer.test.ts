@@ -98,6 +98,8 @@ describe('F08 — Packed consumer runtime qualification', () => {
             strict: true,
             skipLibCheck: true,
             noEmit: true,
+            typeRoots: [join(packageRoot, '..', '..', 'node_modules', '@types')],
+            types: ['@cloudflare/workers-types'],
             paths: {
               '@edgecms/runtime': [join(packageRoot, 'dist', 'index.d.ts')],
               'edgecms-api/app': [join(packageRoot, '..', '..', 'apps', 'api', 'src', 'app.ts')],
