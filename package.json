@@ -26,6 +26,7 @@
     "test:scripts": "bun test scripts/*.test.ts",
     "test:schemas": "bun test packages/schemas/src/__tests__/commands.test.ts",
     "test:create-app": "bun test packages/create-app/src/index.test.ts",
+    "test:runtime": "bun test packages/runtime/src/__tests__/packed-consumer.test.ts",
     "test:e2e:admin": "bun run --filter edgecms-admin test:e2e",
     "test:e2e:admin:live": "bun run --filter edgecms-admin test:e2e:live",
     "test:e2e:admin:live-persisted": "bun run --filter edgecms-admin test:e2e:live-persisted",
@@ -55,7 +56,7 @@
     "db:studio:local": "bun run --filter edgecms-api db:studio:local",
     "check:merge-markers": "bash scripts/check-merge-markers.sh",
     "check:types": "bun run --filter edgecms-api typecheck && bun run --filter edgecms-admin typecheck",
-    "check:tests": "bun run test:api && bun run test:admin && bun run test:scripts && bun run test:schemas && bun run test:create-app",
+    "check:tests": "bun run test:api && bun run test:admin && bun run test:scripts && bun run test:schemas && bun run test:create-app && bun run test:runtime",
     "check:lint": "bun run lint",
     "check:release": "bash scripts/check-release-readiness.sh",
     "check:package": "bun run --filter create-edgecms-app check:package && bun run --filter @edgecms/plugin-sdk check && bun run --filter @edgecms/runtime check",
@@ -76,8 +77,8 @@
   "trustedDependencies": [
     "oxlint"
   ],
-  "packageManager": "bun@1.3.2",
+  "packageManager": "bun@1.4.2",
   "engines": {
-    "bun": "^1.3.2"
+    "bun": "^1.4.2"
   }
 }
