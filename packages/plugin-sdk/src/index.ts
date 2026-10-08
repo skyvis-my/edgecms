@@ -124,6 +124,13 @@ export type TrustedPluginDefinition<
   TSchema = PluginSchemaLike,
 > = PluginDefinition<TApp, TCommand, TSchema>
 
+export type PluginCapability =
+  | 'content:read'
+  | 'content:write'
+  | 'media:read'
+  | 'media:write'
+  | 'network:fetch'
+
 export type PluginAdmissionRejectionCode =
   | 'DUPLICATE_OWNERSHIP'
   | 'MISSING_DEPENDENCY'
@@ -133,6 +140,7 @@ export type PluginAdmissionRejectionCode =
   | 'MISSING_REQUIRED_BINDING'
   | 'UNAUTHORIZED_CONTRIBUTION'
   | 'UNTRUSTED_CATALOG'
+  | 'UNAUTHORIZED_CAPABILITY'
 
 export type PluginManifest = {
   name: string
@@ -142,13 +150,14 @@ export type PluginManifest = {
   sdkVersionRange?: string
   dependencies?: string[]
   requiredBindings?: Array<'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER'>
+  capabilities?: PluginCapability[]
   hooks?: Partial<Record<PluginHookName, PluginHook>>
   metadata?: PluginMetadata
 }
 
 export type LoadedPluginStatus = 'loaded' | 'blocked' | 'disabled'
 
-export type LoadedPluginSandbox = 'trusted_catalog'
+export type LoadedPluginSandbox = 'trusted_catalog' | 'worker_isolate' | 'untrusted_isolate'
 
 export type LoadedPluginMetadata = {
   name: string

@@ -6,6 +6,7 @@ import { parsePublicFilters } from '@/public/query-filter'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
+import { handleX402Gate } from './x402.middleware'
 
 type CacheHeaders = Record<string, string | number>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
@@ -177,6 +178,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
+      const x402Res = await handleX402Gate(ctx as any, {
+        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+        collectionSlug: params.collectionSlug,
+        kv,
+      })
+      if (x402Res) return x402Res
+
       const rawQuery = Object.fromEntries(getRequestUrl(ctx.request).searchParams.entries()) as Record<
         string,
         string | undefined
@@ -257,6 +265,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
+      const x402Res = await handleX402Gate(ctx as any, {
+        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+        collectionSlug: params.collectionSlug,
+        kv,
+      })
+      if (x402Res) return x402Res
+
       const result = await publicService.getCollectionEntry({
         db,
         kv,
@@ -300,6 +315,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const workerEnv = env as unknown as Env
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+
+      const x402Res = await handleX402Gate(ctx as any, {
+        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+        collectionSlug: params.collectionSlug,
+        kv,
+      })
+      if (x402Res) return x402Res
 
       const result = await publicService.getSingletonEntry({
         db,

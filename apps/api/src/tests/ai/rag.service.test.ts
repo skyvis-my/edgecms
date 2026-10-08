@@ -129,10 +129,10 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       const indexed = await ragService.indexPublishedEntry(mockDb, mockEnv, 'entry-published', 'tenant-1')
       expect(indexed).toBe(true)
       expect(mockUpsert).toHaveBeenCalledTimes(1)
-      const upsertArgs = mockUpsert.mock.calls[0][0]
-      expect(upsertArgs[0].id).toBe('content:tenant-1:entry-published')
-      expect(upsertArgs[0].metadata.title).toBe('Building Edge CMS')
-      expect(upsertArgs[0].metadata.collectionSlug).toBe('articles')
+      const upsertArgs = mockUpsert.mock.calls[0]![0]
+      expect(upsertArgs[0]!.id).toBe('content:tenant-1:entry-published')
+      expect(upsertArgs[0]!.metadata.title).toBe('Building Edge CMS')
+      expect(upsertArgs[0]!.metadata.collectionSlug).toBe('articles')
     })
   })
 
@@ -184,7 +184,7 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     })
 
     it('falls back to database cosine similarity ranking when Vectorize is absent', async () => {
-      ;(entriesRepository.findAll as any).mockResolvedValueOnce({
+      ;(entriesRepository.findAll as any).mockResolvedValue({
         rows: [
           {
             id: 'post-alpha',

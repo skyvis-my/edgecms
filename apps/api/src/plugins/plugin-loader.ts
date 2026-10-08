@@ -18,14 +18,32 @@ import {
 import {
   PLUGIN_SDK_VERSION,
   type PluginAdmissionRejectionCode,
+  type PluginCapability,
   type PluginManifest,
 } from '@edgecms/plugin-sdk'
 import { API_VERSION } from '@/version'
+import {
+  VALID_PLUGIN_CAPABILITIES,
+  validatePluginCapabilities,
+  UntrustedPluginSandboxAdapter,
+  PluginCapabilityError,
+  type SandboxedPluginExecutionScope,
+  type UntrustedPluginSandboxOptions,
+} from './worker-loader'
 
-export { PLUGIN_SDK_VERSION }
+export {
+  PLUGIN_SDK_VERSION,
+  VALID_PLUGIN_CAPABILITIES,
+  validatePluginCapabilities,
+  UntrustedPluginSandboxAdapter,
+  PluginCapabilityError,
+}
 export type {
   PluginAdmissionRejectionCode,
+  PluginCapability,
   PluginManifest,
+  SandboxedPluginExecutionScope,
+  UntrustedPluginSandboxOptions,
 }
 
 type PluginConfigEntry = {
@@ -254,6 +272,17 @@ export function validatePluginAdmission(
     }
   }
 
+  // 7. Unauthorized / Invalid Capabilities
+  if (manifest.capabilities && manifest.capabilities.length > 0) {
+    const { valid, invalidCapabilities } = validatePluginCapabilities(manifest.capabilities)
+    if (!valid) {
+      return {
+        rejectionCode: 'UNAUTHORIZED_CAPABILITY',
+        reason: `Plugin '${manifest.name}' requested unauthorized capabilities: ${invalidCapabilities.join(', ')}`,
+      }
+    }
+  }
+
   return null
 }
 
@@ -279,6 +308,9 @@ export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
           ? (rawEntry.requiredBindings.filter((b): b is 'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER' =>
               typeof b === 'string') as Array<'DB' | 'CACHE' | 'MEDIA' | 'WEBHOOK_QUEUE' | 'PUBLISH_SCHEDULER'>)
           : undefined
+        const capabilities = Array.isArray(rawEntry.capabilities)
+          ? (rawEntry.capabilities.filter((c): c is PluginCapability => typeof c === 'string'))
+          : undefined
 
         return {
           name: entry.name.trim(),
@@ -286,6 +318,7 @@ export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
           version: typeof rawEntry.version === 'string' ? rawEntry.version : undefined,
           dependencies,
           requiredBindings,
+          capabilities,
           coreVersionRange: typeof rawEntry.coreVersionRange === 'string' ? rawEntry.coreVersionRange : undefined,
           sdkVersionRange: typeof rawEntry.sdkVersionRange === 'string' ? rawEntry.sdkVersionRange : undefined,
         }

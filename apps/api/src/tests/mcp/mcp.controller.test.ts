@@ -1,10 +1,28 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Env } from '@/env'
 
+import { Elysia } from 'elysia'
+
 const mockProcessMcpMessage = vi.fn()
 mock.module('@/mcp/mcp-server', () => ({
   processMcpMessage: mockProcessMcpMessage,
   MCP_TOOLS: [],
+}))
+
+mock.module('@/auth/auth.middleware', () => ({
+  betterAuthPlugin: new Elysia({ name: 'better-auth', aot: false })
+    .derive(() => ({ user: undefined }))
+    .macro({
+      auth: {
+        resolve() {
+          return { user: undefined }
+        },
+      },
+    }),
+}))
+
+mock.module('@/auth/session-cache', () => ({
+  getSessionForRequest: vi.fn(async () => null),
 }))
 
 const mockWorkerEnv: Partial<Env> = {

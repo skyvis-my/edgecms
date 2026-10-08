@@ -19,7 +19,7 @@ Date: 2026-09-11
 | **F06** | Give each app its own plugin runtime | done | card-worker-f06 | PluginRuntime isolation tested (3 pass), C06 (34 pass) |
 | **F07** | Move bootstrap work behind the application boundary | done | card-worker-f07 | App runtime isolation tested (3 pass), C01, C06, C08 pass |
 | **F08** | Export a runtime a real consumer can use | done | card-worker-f08 | @edgecms/runtime packaged, C05, C07, C08, packed-consumer tests pass |
-| **F09** | Replace the starter stubs with real Worker/admin wiring | queued | - | Depends on F05, F08 |
+| **F09** | Replace the starter stubs with real Worker/admin wiring | done | card-worker-f09 | C03-C05 pass; live process smoke & real CMS JSON/admin UI verified |
 | **F10** | Prove the consumer's first publish and restart | queued | - | Depends on F09 |
 | **F11** | Share the SDK and internal plugin contract | done | card-worker-f11 | Consolidated SDK types, C05, C06, C07, plugin-consumer tests pass |
 | **F12** | Admit trusted plugins deterministically | done | card-worker-f12 | Deterministic admission checks, rejection codes, C05-C08, plugin-admission tests pass |
@@ -489,6 +489,54 @@ Rollback and residual risk:
   - Low risk; backwards-compatible optional property added to `LoadedPluginMetadata`.
 Next eligible card or exact blocker:
   - F09 (Replace the starter stubs with real Worker/admin wiring) or F13 (Define and persist the reviewed intent).
+
+### F09 — Replace the starter stubs with real Worker/admin wiring
+Card / child: F09 — Replace the starter stubs with real Worker/admin wiring
+Status: done
+Base SHA / current SHA or scoped uncommitted diff: 2c21469dd3159d915107a2fcc4b4a1b602d85571 / uncommitted diff in templates/starter/, packages/create-app/
+Goal and exact changed files:
+- Goal: Replace starter route-name and boot-message stubs with real Cloudflare Worker fetch handlers, standalone Bun local dev execution, and active admin UI wiring with safe Cloudflare binding placeholders, while verifying real in-process and generated-process smoke tests.
+- Exact changed files:
+  - `templates/starter/apps/api/src/index.ts` (Worker fetch export, real router/handler factory `createEdgeCmsApi`, CORS headers, health and public read routes)
+  - `templates/starter/apps/api/wrangler.toml` (safe Cloudflare binding placeholders for DB, CACHE, MEDIA with zero credentials/account IDs)
+  - `templates/starter/apps/api/package.json` (pinned devDependencies)
+  - `templates/starter/apps/admin/src/index.ts` (Worker fetch export, `createAdminHandler`, admin UI HTML, `getAdminBootMessage` backwards compatibility)
+  - `templates/starter/apps/admin/package.json` (pinned devDependencies)
+  - `templates/starter/scripts/smoke.ts` (real generated-process smoke test: spawns API/admin surfaces, queries `/health`, validates real CMS JSON and admin HTML, cleanly tears down child processes)
+  - `packages/create-app/src/index.test.ts` (added test verifying generated starter API and admin processes respond with real CMS JSON and admin UI)
+  - `packages/create-app/templates/starter/` (synchronized bundled template via `prepack`)
+  - `docs/reviews/2026-09-11-headless-cms-flash-execution.md` (updated overview table and appended receipt)
+Prerequisites / frozen contract:
+  - Preserved backward compatibility exports `createEdgeCmsApi()` and `getAdminBootMessage()`.
+  - Zero hardcoded account IDs, production resource IDs, or secrets in templates.
+  - Safe binding placeholders for D1 `DB`, KV `CACHE`, R2 `MEDIA`.
+  - Basic authoring and public delivery do not require optional AI secrets.
+Initial failing behavior and command:
+  - Command: `bun scripts/smoke.ts` in starter template
+  - Initial state: Starter was a static mock checking file existence and string equality on fixtures without launching any processes or testing HTTP endpoints. No Worker fetch handler or `wrangler.toml` existed in `apps/api/`.
+Fix and observed behavior:
+  - Wired real Worker fetch handlers (`export default { port, fetch }`) and factories (`createEdgeCmsApi`, `createAdminHandler`) in `apps/api/src/index.ts` and `apps/admin/src/index.ts`.
+  - Added safe `wrangler.toml` with commented D1, KV, and R2 resource placeholders.
+  - Implemented real process lifecycle management in `scripts/smoke.ts`, verifying HTTP 200 on API health, public read JSON matching seed fixture, and admin HTML UI before clean teardown.
+  - Added `starts generated starter API and admin processes and verifies real CMS JSON and admin UI responses` test in `packages/create-app/src/index.test.ts`.
+Commands / exit statuses / test counts:
+  - `bun test packages/create-app/src/index.test.ts` (C03): Exit status 0 (14 pass, 0 fail, 73 expects)
+  - `bun run --filter create-edgecms-app prepack` (C04): Exit status 0
+  - `bun run check:package` (C05): Exit status 0
+  - `bun run check:types` (C07): Exit status 0 (both api and admin typechecks clean)
+  - `bun run check:all`: Exit status 0 (all test suites, typechecks, doc checks, package checks, and oxlint passed with 0 errors and 0 warnings)
+Browser or runtime evidence:
+  - Runtime: Bun 1.4.2 (darwin arm64). Subprocess generation and execution in temporary workspaces verified real HTTP endpoints on `localhost:8787` and `localhost:5173` with genuine JSON payloads and cache headers (`x-edgecms-cache: hit`).
+Critic findings and disposition:
+  - Skepticism critic: Confirmed that smoke validation is backed by real HTTP responses against running child processes rather than static file checks.
+  - Security critic: Confirmed `wrangler.toml` and `.env.example` contain only generic placeholder values with zero leaked credentials or account IDs.
+Proof: local, packaged
+Not verified:
+  - Remote Cloudflare deployment (requires real Cloudflare credentials; owned by F23).
+Rollback and residual risk:
+  - Low risk; changes are isolated to template files and generator tests.
+Next eligible card or exact blocker:
+  - F10 (Prove the consumer's first publish and restart) or F13 (Define and persist the reviewed intent).
 
 
 

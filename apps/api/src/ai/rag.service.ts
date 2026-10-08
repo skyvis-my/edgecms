@@ -236,8 +236,9 @@ export const ragService = {
         perPage: Math.max(limit * 3, 20),
       })
 
+      const rows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
       const scored: RagSearchResult[] = []
-      for (const entry of entriesResult.rows) {
+      for (const entry of rows) {
         const entryData = (entry.data ?? {}) as Record<string, unknown>
         const title = String(entryData.title || entryData.name || entry.slug || entry.id)
         const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()

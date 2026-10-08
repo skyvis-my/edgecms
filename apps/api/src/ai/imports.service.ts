@@ -8,6 +8,21 @@ import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
+import {
+  stageWordPressImportCommands,
+  parseWordPressWxr,
+  gutenbergToTipTap,
+  type WordPressPostItem,
+  type StageWordPressResult,
+} from './wordpress-wxr-parser'
+
+export {
+  stageWordPressImportCommands,
+  parseWordPressWxr,
+  gutenbergToTipTap,
+  type WordPressPostItem,
+  type StageWordPressResult,
+}
 
 const TEXT_LIMIT = 100_000
 const FILE_LIMIT = 5_000_000
@@ -517,5 +532,27 @@ export const aiImportService = {
       })
     }
     return { commands, commandResults: results, status: failed ? 'partial_failure' : 'applied' }
+  },
+
+  async stageWordPressImport(
+    db: Database,
+    collectionSlug: string,
+    wxrXml: string,
+    options?: {
+      postType?: string
+      defaultStatus?: 'draft' | 'published'
+      userId?: string
+      tenantId?: string
+    }
+  ): Promise<StageWordPressResult> {
+    const collection = await collectionsRepository.findBySlug(db, collectionSlug, options?.tenantId)
+    if (!collection) {
+      throw new Error(`Target collection '${collectionSlug}' was not found`)
+    }
+    return stageWordPressImportCommands(wxrXml, collection.id, {
+      postType: options?.postType,
+      defaultStatus: options?.defaultStatus,
+      actorUserId: options?.userId,
+    })
   },
 }
