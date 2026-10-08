@@ -72,16 +72,17 @@ max_retries = 5
 
 [env.staging]
 name = "edgecms-api-staging"
+account_id = "ce90920ba9d910fcad13943cf0c062fb"
 
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-staging"
-database_id = "STAGING_DATABASE_ID"
+database_id = "0c56034e-97bf-4695-9244-16ab9bb6c5bd"
 migrations_dir = "drizzle/migrations"
 
 [[env.staging.kv_namespaces]]
 binding = "CACHE"
-id = "STAGING_KV_NAMESPACE_ID"
+id = "931c4b113a354550b165bd3cf30c863c"
 
 [[env.staging.r2_buckets]]
 binding = "MEDIA"
@@ -112,16 +113,17 @@ max_retries = 5
 
 [env.production]
 name = "edgecms-api-production"
+account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
 
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-production"
-database_id = "PRODUCTION_DATABASE_ID"
+database_id = "6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a"
 migrations_dir = "drizzle/migrations"
 
 [[env.production.kv_namespaces]]
 binding = "CACHE"
-id = "PRODUCTION_KV_NAMESPACE_ID"
+id = "c97c38dcdfd14df89da8fa98473d2c68"
 
 [[env.production.r2_buckets]]
 binding = "MEDIA"
