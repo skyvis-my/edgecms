@@ -917,5 +917,85 @@ describe('executeCommand', () => {
 
       findByIdSpy.mockRestore()
     })
+
+    it('returns IDEMPOTENCY_CONFLICT when key is reused with a different payload', async () => {
+      const { commandsRepository } = await import('../../commands/commands.repository')
+      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
+        id: 'idem_key-abc',
+        commandType: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Original' } },
+        actor: { userId: 'user1', source: 'admin' },
+        result: { id: 'e1' },
+        status: 'success',
+        tenantScope: null,
+        executedAt: '2026-06-08T00:00:00.000Z',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Different Payload' } },
+        actor: { userId: 'user1', source: 'admin' },
+        idempotencyKey: 'key-abc',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('supports durable idempotency retries for transaction commands', async () => {
+      const { commandsRepository } = await import('../../commands/commands.repository')
+      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
+        id: 'idem_tx-123',
+        commandType: 'transaction',
+        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
+        actor: { userId: 'user1', source: 'admin' },
+        result: { subResults: [{ status: 'success' }], totalCommands: 1 },
+        status: 'success',
+        tenantScope: null,
+        executedAt: '2026-06-08T00:00:00.000Z',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
+        actor: { userId: 'user1', source: 'admin' },
+        idempotencyKey: 'tx-123',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(result.commandId).toBe('idem_tx-123')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('verifies and rejects transactions with invalid preview receipts', async () => {
+      const receiptModule = await import('@/ai/preview-receipt.service')
+      const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
+        valid: false,
+        error: 'RECEIPT_ALREADY_USED',
+        message: 'Preview receipt already executed',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'transaction',
+        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
+        actor: { userId: 'user1', source: 'admin' },
+        previewReceipt: 'rcpt-invalid',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('INVALID_PREVIEW_RECEIPT')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      verifyReceiptSpy.mockRestore()
+    })
   })
 })
+

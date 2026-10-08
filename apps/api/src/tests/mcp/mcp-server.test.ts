@@ -15,6 +15,7 @@ vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
     findAll: vi.fn(),
     findBySlug: vi.fn(),
+    findById: vi.fn(),
   },
 }))
 
@@ -315,6 +316,67 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     expect(parsed[0].entryId).toBe('entry-blog-1')
     expect(parsed[0].title).toBe('Edge Computing Guide')
     expect(parsed[0].score).toBeGreaterThan(0)
+  })
+
+  it('executes multi-command preview receipt as a transaction in edgecms_execute_command', async () => {
+    const { createPreviewReceipt } = await import('@/ai/preview-receipt.service')
+    const receipt = await createPreviewReceipt({
+      commands: [
+        {
+          type: 'createEntry',
+          payload: { title: 'First Post' },
+          actor: { userId: 'agent-claude', source: 'ai' },
+          timestamp: new Date().toISOString(),
+        },
+        {
+          type: 'createEntry',
+          payload: { title: 'Second Post' },
+          actor: { userId: 'agent-claude', source: 'ai' },
+          timestamp: new Date().toISOString(),
+        },
+      ],
+      userId: 'agent-claude',
+      tenantId: 'tenant-smoke',
+      kv: ctx.kv,
+    })
+
+    mockExecuteCommand.mockResolvedValueOnce({
+      commandId: 'tx-mcp-1',
+      type: 'transaction',
+      status: 'success',
+      data: {
+        subResults: [
+          { commandId: 'c1', status: 'success' },
+          { commandId: 'c2', status: 'success' },
+        ],
+      },
+      executedAt: new Date().toISOString(),
+    })
+
+    const response = await processMcpMessage(ctx, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: {
+        name: 'edgecms_execute_command',
+        arguments: {
+          previewReceipt: receipt.receiptId,
+        },
+      },
+    })
+
+    const result = response.result as { isError?: boolean; content: Array<{ text: string }> }
+    expect(result.isError).toBeFalsy()
+    expect(mockExecuteCommand).toHaveBeenCalledWith(
+      ctx,
+      expect.objectContaining({
+        type: 'transaction',
+        previewReceipt: receipt.receiptId,
+      })
+    )
+    const parsed = JSON.parse(result.content[0]!.text)
+    expect(parsed.status).toBe('success')
+    expect(parsed.results).toHaveLength(2)
   })
 
   it('returns JSON-RPC error -32601 for unknown methods', async () => {

@@ -147,19 +147,53 @@ export class UntrustedPluginSandboxAdapter {
   }
 
   private isSsrfTarget(hostname: string): boolean {
-    const lower = hostname.toLowerCase()
+    const raw = hostname.toLowerCase().trim()
+    const lower = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw
+
+    // Hostname checks
     if (
       lower === 'localhost' ||
-      lower === '127.0.0.1' ||
-      lower === '0.0.0.0' ||
-      lower === '::1' ||
-      lower === '[::1]' ||
-      lower === '169.254.169.254' || // Cloud metadata IP
+      lower.endsWith('.localhost') ||
       lower.endsWith('.internal') ||
-      lower.endsWith('.local')
+      lower.endsWith('.local') ||
+      lower.endsWith('.lan')
     ) {
       return true
     }
+
+    // Decimal or hex integer representation check (e.g. 2130706433 or 0x7f000001)
+    if (/^\d+$/.test(lower) || /^0x[0-9a-f]+$/i.test(lower)) {
+      return true
+    }
+
+    // IPv4 loopback, unspecified, and private networks
+    if (
+      lower.startsWith('127.') || // Loopback (127.0.0.0/8)
+      lower.startsWith('0.') ||   // Unspecified (0.0.0.0/8)
+      lower.startsWith('10.') ||  // RFC 1918 Class A (10.0.0.0/8)
+      lower.startsWith('192.168.') || // RFC 1918 Class C (192.168.0.0/16)
+      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(lower) || // RFC 1918 Class B (172.16.0.0/12)
+      lower.startsWith('169.254.') // Link-local / Cloud metadata (169.254.0.0/16)
+    ) {
+      return true
+    }
+
+    // IPv6 loopback, link-local, and unique-local
+    if (
+      lower === '::1' ||
+      lower === '::' ||
+      lower.startsWith('fe80:') || // Link-local
+      lower.startsWith('fc00:') || // Unique local
+      lower.startsWith('fd00:') || // Unique local
+      lower.startsWith('::ffff:127.') || // IPv4-mapped loopback
+      lower.startsWith('::ffff:10.') ||
+      lower.startsWith('::ffff:192.168.') ||
+      lower.startsWith('::ffff:169.254.') ||
+      /^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./.test(lower)
+    ) {
+      return true
+    }
+
     return false
   }
 

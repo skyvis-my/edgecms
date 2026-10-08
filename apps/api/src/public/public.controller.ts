@@ -132,6 +132,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       tenantId: tenantCtx?.tenant.id,
       transform,
       requestUrl: ctx.request.url,
+      isRaw: ctx.request.headers.get('x-edgecms-raw-image') === '1',
     })
 
     if (!result.success) {
@@ -157,6 +158,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       tenantId: tenantCtx?.tenant.id,
       transform,
       requestUrl: ctx.request.url,
+      isRaw: ctx.request.headers.get('x-edgecms-raw-image') === '1',
     })
 
     if (!result.success) {
@@ -178,7 +180,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const x402Res = await handleX402Gate(ctx as any, {
+      const x402Res = await handleX402Gate(ctx, {
         secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
         collectionSlug: params.collectionSlug,
         kv,
@@ -265,7 +267,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const x402Res = await handleX402Gate(ctx as any, {
+      const x402Res = await handleX402Gate(ctx, {
         secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
         collectionSlug: params.collectionSlug,
         kv,
@@ -316,7 +318,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
 
-      const x402Res = await handleX402Gate(ctx as any, {
+      const x402Res = await handleX402Gate(ctx, {
         secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
         collectionSlug: params.collectionSlug,
         kv,

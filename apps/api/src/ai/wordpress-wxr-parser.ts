@@ -80,6 +80,10 @@ function cleanSlug(text: string): string {
 export function parseInlineContent(html: string): TipTapNode[] {
   if (!html) return []
 
+  // Strip XML/HTML comments so Gutenberg markers never leak into user-visible text
+  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '')
+  if (!cleanHtml) return []
+
   const nodes: TipTapNode[] = []
   // Tokenize tags and text
   const tagRegex = /(<\/?([a-zA-Z0-9]+)(?:\s+[^>]*)?>)/g
@@ -87,8 +91,8 @@ export function parseInlineContent(html: string): TipTapNode[] {
   const activeMarks: TipTapMark[] = []
 
   let match: RegExpExecArray | null
-  while ((match = tagRegex.exec(html)) !== null) {
-    const textBefore = html.slice(lastIndex, match.index)
+  while ((match = tagRegex.exec(cleanHtml)) !== null) {
+    const textBefore = cleanHtml.slice(lastIndex, match.index)
     if (textBefore) {
       const decoded = decodeXmlEntities(textBefore)
       if (decoded) {
@@ -149,7 +153,7 @@ export function parseInlineContent(html: string): TipTapNode[] {
     lastIndex = tagRegex.lastIndex
   }
 
-  const trailingText = html.slice(lastIndex)
+  const trailingText = cleanHtml.slice(lastIndex)
   if (trailingText) {
     const decoded = decodeXmlEntities(trailingText)
     if (decoded) {
@@ -171,7 +175,7 @@ function parseGutenbergBlock(
   blockName: string,
   attrsJson: string | undefined,
   innerHtml: string
-): TipTapNode | null {
+): TipTapNode | TipTapNode[] | null {
   let attrs: Record<string, unknown> = {}
   if (attrsJson) {
     try {
@@ -184,6 +188,25 @@ function parseGutenbergBlock(
   const trimmedHtml = innerHtml.trim()
 
   switch (blockName) {
+    case 'core/group':
+    case 'group':
+    case 'core/columns':
+    case 'columns':
+    case 'core/column':
+    case 'column':
+    case 'core/cover':
+    case 'cover': {
+      if (/<!--\s*wp:/i.test(trimmedHtml)) {
+        return gutenbergToTipTap(trimmedHtml).content
+      }
+      const classic = parseClassicHtml(trimmedHtml)
+      if (classic.length > 0) return classic
+      const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
+      if (!stripped) return null
+      const content = parseInlineContent(trimmedHtml)
+      return content.length > 0 ? { type: 'paragraph', content } : null
+    }
+
     case 'core/paragraph':
     case 'paragraph': {
       const pMatch = /<p(?:\s+[^>]*)?>([\s\S]*?)<\/p>/i.exec(trimmedHtml)
@@ -296,8 +319,12 @@ function parseGutenbergBlock(
     }
 
     default: {
-      // Fallback: parse inner HTML as paragraph if has meaningful text
-      const stripped = trimmedHtml.replace(/<[^>]+>/g, ' ').trim()
+      if (/<!--\s*wp:/i.test(trimmedHtml)) {
+        return gutenbergToTipTap(trimmedHtml).content
+      }
+      const classic = parseClassicHtml(trimmedHtml)
+      if (classic.length > 0) return classic
+      const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
       if (!stripped) return null
       const content = parseInlineContent(trimmedHtml)
       return {
@@ -414,7 +441,11 @@ export function gutenbergToTipTap(contentHtml: string): TipTapDoc {
 
     const node = parseGutenbergBlock(blockName, attrsJson, innerContent)
     if (node) {
-      nodes.push(node)
+      if (Array.isArray(node)) {
+        nodes.push(...node)
+      } else {
+        nodes.push(node)
+      }
     }
   }
 

@@ -354,7 +354,13 @@ export async function executeGeneratedCommands(options: {
 
     const results: CommandResult[] = []
     for (const envelope of receiptCommands) {
-      const result = await executeCommand(executionContext, envelope)
+      // In multi-command execution, strip previewReceipt on individual commands
+      // so executeCommand does not consume the batch receipt prematurely on command 1.
+      const envelopeToRun =
+        receiptCommands.length > 1
+          ? { ...envelope, previewReceipt: undefined }
+          : envelope
+      const result = await executeCommand(executionContext, envelopeToRun)
       results.push(result)
       if (result.status === 'failed') {
         incrementMetric('ai_command_runs_total', { status: 'failed' })

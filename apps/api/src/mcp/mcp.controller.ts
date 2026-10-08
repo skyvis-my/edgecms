@@ -30,8 +30,7 @@ async function resolveMcpAuth(
     const cleanKey = apiKey.trim()
     const valid =
       (workerEnv.EDGECMS_API_KEY && cleanKey === workerEnv.EDGECMS_API_KEY) ||
-      (workerEnv.MCP_API_KEY && cleanKey === workerEnv.MCP_API_KEY) ||
-      (workerEnv.BETTER_AUTH_SECRET && cleanKey === workerEnv.BETTER_AUTH_SECRET)
+      (workerEnv.MCP_API_KEY && cleanKey === workerEnv.MCP_API_KEY)
 
     if (valid) {
       return { authenticated: true, actorId: `mcp-key-${cleanKey.slice(0, 8)}` }

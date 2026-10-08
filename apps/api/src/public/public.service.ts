@@ -105,8 +105,9 @@ export const publicService = {
     tenantId?: string
     transform?: ImageTransformOptions
     requestUrl?: string
+    isRaw?: boolean
   }): Promise<PublicResult<Response>> {
-    const { db, r2, assetId, variantParam, accept, tenantId, transform, requestUrl } = params
+    const { db, r2, assetId, variantParam, accept, tenantId, transform, requestUrl, isRaw } = params
     const variant = resolveVariantParam(variantParam)
 
     const hasTransform = Boolean(
@@ -114,10 +115,23 @@ export const publicService = {
         (transform.width || transform.height || transform.fit || transform.format)
     )
 
-    // When deployed on Cloudflare Workers, route through Cloudflare edge image transforms
-    if (hasTransform && requestUrl) {
+    // When deployed on Cloudflare Workers, route through Cloudflare edge image transforms.
+    // Use isRaw guard and strip transform search params to avoid infinite subrequest recursion.
+    if (hasTransform && requestUrl && !isRaw) {
       try {
-        const edgeRes = await fetch(requestUrl, {
+        const rawUrl = new URL(requestUrl)
+        rawUrl.searchParams.delete('w')
+        rawUrl.searchParams.delete('width')
+        rawUrl.searchParams.delete('h')
+        rawUrl.searchParams.delete('height')
+        rawUrl.searchParams.delete('fit')
+        rawUrl.searchParams.delete('format')
+        rawUrl.searchParams.delete('f')
+
+        const edgeRes = await fetch(rawUrl.toString(), {
+          headers: {
+            'x-edgecms-raw-image': '1',
+          },
           cf: {
             image: {
               width: transform?.width,

@@ -230,13 +230,32 @@ export const ragService = {
 
     // 2. Resilient fallback: Query published entries from database and rank by embedding similarity
     try {
+      let filterCollectionId: string | undefined
+      if (collectionSlug) {
+        try {
+          if (typeof collectionsRepository?.findBySlug === 'function') {
+            const targetCol = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
+            if (!targetCol) return []
+            filterCollectionId = targetCol.id
+          }
+        } catch {
+          // Fall through
+        }
+      }
+
       const entriesResult = await entriesRepository.findAll(db, {
         tenantId,
+        collectionId: filterCollectionId,
         status: 'published',
         perPage: Math.max(limit * 3, 20),
       })
 
       const rows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
+      const slugMap = new Map<string, string>()
+      if (collectionSlug && filterCollectionId) {
+        slugMap.set(filterCollectionId, collectionSlug)
+      }
+
       const scored: RagSearchResult[] = []
       for (const entry of rows) {
         const entryData = (entry.data ?? {}) as Record<string, unknown>
@@ -244,12 +263,26 @@ export const ragService = {
         const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
         if (!fullText) continue
 
+        let entryColSlug = slugMap.get(entry.collectionId)
+        if (!entryColSlug) {
+          try {
+            if (typeof collectionsRepository?.findById === 'function') {
+              const col = await collectionsRepository.findById(db, entry.collectionId, tenantId)
+              entryColSlug = col?.slug
+            }
+          } catch {
+            // Ignore collection lookup failure
+          }
+          entryColSlug = entryColSlug || entry.collectionId || ''
+          if (entryColSlug) slugMap.set(entry.collectionId, entryColSlug)
+        }
+
         const entryVector = createDeterministicEmbedding(fullText)
         const score = cosineSimilarity(queryVector, entryVector)
 
         scored.push({
           entryId: entry.id,
-          collectionSlug: collectionSlug ?? '',
+          collectionSlug: entryColSlug ?? '',
           title,
           snippet: fullText.slice(0, 200),
           score: Number(score.toFixed(4)),

@@ -64,6 +64,14 @@ describe('HTTP 402 / x402 Agent Micropayments Protocol Adapter (C-16)', () => {
       expect(verification.reason).toBe('malformed_token')
     })
 
+    it('rejects token when presented against a different resource (resource mismatch)', async () => {
+      const token = await createSettlementToken(TEST_SECRET, 'chal-123', '/api/public/data')
+      const verification = await verifyL402Token(TEST_SECRET, token, '/api/public/expensive-secret')
+      expect(verification.valid).toBe(false)
+      expect(verification.settled).toBe(false)
+      expect(verification.reason).toBe('resource_mismatch')
+    })
+
     it('resolves settlement token from KV cache', async () => {
       const mockKv = {
         get: async (key: string) => {

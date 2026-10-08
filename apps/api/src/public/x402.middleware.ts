@@ -1,5 +1,3 @@
-import type { Context } from 'elysia'
-
 export type X402Options = {
   price?: number
   currency?: string
@@ -180,6 +178,11 @@ export async function verifyL402Token(
       return { valid: false, settled: false, reason: 'token_expired' }
     }
 
+    // Check resource binding
+    if (data.res && expectedResource && data.res !== expectedResource) {
+      return { valid: false, settled: false, reason: 'resource_mismatch' }
+    }
+
     return {
       valid: true,
       settled: true,
@@ -187,6 +190,17 @@ export async function verifyL402Token(
     }
   } catch {
     return { valid: false, settled: false, reason: 'payload_parse_error' }
+  }
+}
+
+/**
+ * Minimal request context required for the x402 gate middleware.
+ */
+export type X402Context = {
+  request: Request
+  set: {
+    status?: number | string
+    headers: Record<string, string | number | undefined>
   }
 }
 
@@ -219,7 +233,7 @@ export function isMonetizedRequest(request: Request, collectionSlug?: string): b
  * Returns null if allowed (or settled), or returns a 402 Response object if payment is required.
  */
 export async function handleX402Gate(
-  ctx: Context,
+  ctx: X402Context,
   options: {
     secret: string
     collectionSlug?: string

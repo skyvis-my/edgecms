@@ -8,7 +8,7 @@ import {
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
 import { ragService } from '@/ai/rag.service'
-import type { CommandEnvelope, CommandType } from '@edgecms/schemas/commands'
+import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
 export interface McpJsonRpcRequest {
   jsonrpc: '2.0'
@@ -330,9 +330,9 @@ export async function handleMcpToolCall(
           }
         }
 
-        const results = []
-        for (const stagedCommand of verification.receipt.commands) {
-          // Execute with previewReceipt attached
+        const results: CommandResult[] = []
+        if (verification.receipt.commands.length === 1) {
+          const stagedCommand = verification.receipt.commands[0]!
           const executionEnvelope: CommandEnvelope = {
             ...stagedCommand,
             dryRun: false,
@@ -363,6 +363,49 @@ export async function handleMcpToolCall(
               isError: true,
             }
           }
+        } else {
+          // Multi-command receipts are executed as a single transaction envelope
+          const txEnvelope: CommandEnvelope = {
+            type: 'transaction',
+            payload: {
+              commands: verification.receipt.commands.map((cmd) => ({
+                ...cmd,
+                dryRun: false,
+                previewReceipt: undefined,
+              })),
+            },
+            dryRun: false,
+            previewReceipt: previewReceiptId,
+            actor: {
+              userId: ctx.actor.userId,
+              source: 'ai',
+            },
+            timestamp: new Date().toISOString(),
+          }
+
+          const txResult = await executeCommand(ctx, txEnvelope)
+          if (txResult.status === 'failed') {
+            return {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(
+                    {
+                      status: 'failed',
+                      error: txResult.error,
+                      commandId: txResult.commandId,
+                      results: [txResult],
+                    },
+                    null,
+                    2
+                  ),
+                },
+              ],
+              isError: true,
+            }
+          }
+          const subResults = (txResult.data?.subResults as CommandResult[] | undefined) ?? [txResult]
+          results.push(...subResults)
         }
 
         await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, ctx.tenantScope)

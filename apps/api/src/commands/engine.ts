@@ -278,6 +278,19 @@ async function executeSingleCommand(
           })
         }
 
+        if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+          return finalize({
+            commandId,
+            type: envelope.type,
+            status: 'failed',
+            error: {
+              code: 'IDEMPOTENCY_CONFLICT',
+              message: `Idempotency key '${idempotencyKey}' was already used with a different payload`,
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+
         if (existing.status === 'success') {
           return finalize({
             commandId,
@@ -564,7 +577,9 @@ async function handleTransaction(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  const transactionId = crypto.randomUUID()
+  const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
+  const transactionId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
+  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
   const pluginHookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', pluginHookContext)
 
@@ -575,6 +590,68 @@ async function handleTransaction(
       commandId: result.commandId,
     })
     return result
+  }
+
+  // Idempotency check for transactions
+  if (idempotencyKey) {
+    try {
+      const existing = await commandsRepository.findById(ctx.db, transactionId)
+      if (existing) {
+        if (existing.commandType !== envelope.type) {
+          return finalize({
+            commandId: transactionId,
+            type: envelope.type,
+            status: 'failed',
+            error: {
+              code: 'IDEMPOTENCY_CONFLICT',
+              message: `Idempotency key '${idempotencyKey}' was already used for command type '${existing.commandType}'`,
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+
+        if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+          return finalize({
+            commandId: transactionId,
+            type: envelope.type,
+            status: 'failed',
+            error: {
+              code: 'IDEMPOTENCY_CONFLICT',
+              message: `Idempotency key '${idempotencyKey}' was already used with a different payload`,
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+
+        if (existing.status === 'success') {
+          return finalize({
+            commandId: transactionId,
+            type: envelope.type,
+            status: 'success',
+            data: (existing.result as Record<string, unknown> | null) ?? undefined,
+            executedAt: existing.executedAt,
+          })
+        }
+
+        if (existing.status === 'failed') {
+          const storedError = (existing.result as Record<string, unknown> | null)?.error as
+            | { code: string; message: string }
+            | undefined
+          return finalize({
+            commandId: transactionId,
+            type: envelope.type,
+            status: 'failed',
+            error: storedError ?? {
+              code: 'TRANSACTION_FAILED',
+              message: 'Prior transaction execution failed',
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+      }
+    } catch {
+      // In case db findById is not supported or fails, proceed to normal execution
+    }
   }
 
   const payload = envelope.payload as { commands?: CommandEnvelope[] }
@@ -619,14 +696,44 @@ async function handleTransaction(
     }
   }
 
+  // Verify preview receipt if supplied for transaction
+  if (envelope.previewReceipt && !envelope.dryRun) {
+    const verification = await verifyPreviewReceipt({
+      receiptId: envelope.previewReceipt,
+      userId: envelope.actor.userId,
+      tenantId: tenantScope ?? undefined,
+      kv: ctx.kv,
+      commandsToVerify: payload.commands,
+    })
+    if (!verification.valid) {
+      const errorResult: CommandResult = {
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'INVALID_PREVIEW_RECEIPT',
+          message: verification.message ?? 'Preview receipt verification failed',
+        },
+        executedAt: new Date().toISOString(),
+      }
+      await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, {
+        error: errorResult.error,
+      })
+      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+      return finalize(errorResult)
+    }
+  }
+
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
   for (const subEnvelope of payload.commands) {
-    // Attach the transaction ID to each sub-command
+    // Attach the transaction ID to each sub-command and clear previewReceipt
+    // so individual commands do not prematurely consume the transaction receipt
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       transactionId,
+      previewReceipt: undefined,
     }
 
     const result = await executeSingleCommand(ctx, enrichedEnvelope)
@@ -641,7 +748,6 @@ async function handleTransaction(
   const status = allSucceeded ? 'success' : 'failed'
 
   // Record the transaction itself as a processed command
-  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
   await recordCommand(
     ctx.db,
     transactionId,

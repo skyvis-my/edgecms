@@ -165,6 +165,24 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       await expect(onlineScope.safeFetch('http://127.0.0.1:8787/secret')).rejects.toThrow(
         /Access to private or local network address/
       )
+      await expect(onlineScope.safeFetch('http://127.0.0.2/secret')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      await expect(onlineScope.safeFetch('http://192.168.1.1/admin')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      await expect(onlineScope.safeFetch('http://10.0.0.1/internal')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      await expect(onlineScope.safeFetch('http://172.16.0.1/docker')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      await expect(onlineScope.safeFetch('http://[::1]/secret')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      await expect(onlineScope.safeFetch('http://[fe80::1]/link-local')).rejects.toThrow(
+        /Access to private or local network address/
+      )
       await expect(onlineScope.safeFetch('http://169.254.169.254/latest/meta-data')).rejects.toThrow(
         /Access to private or local network address/
       )

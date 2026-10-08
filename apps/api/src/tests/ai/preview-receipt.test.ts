@@ -478,4 +478,42 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
       })
     ).rejects.toThrow('already been executed')
   })
+
+  it('executes all commands in a multi-command receipt without premature consumption', async () => {
+    const receipt = await createPreviewReceipt({
+      commands: [
+        {
+          type: 'createEntry',
+          actor: { userId: 'u-multi', source: 'ai' },
+          payload: { collectionSlug: 'posts', data: { title: 'First' } },
+          timestamp: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          type: 'createEntry',
+          actor: { userId: 'u-multi', source: 'ai' },
+          payload: { collectionSlug: 'posts', data: { title: 'Second' } },
+          timestamp: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+      userId: 'u-multi',
+    })
+
+    mockExecuteCommand.mockResolvedValue({
+      commandId: 'cmd-multi',
+      type: 'createEntry',
+      status: 'success',
+      executedAt: new Date().toISOString(),
+    })
+
+    const run = await executeGeneratedCommands({
+      previewReceipt: receipt.receiptId,
+      userId: 'u-multi',
+      env: mockEnv,
+      db: mockDb,
+      kv: mockKv,
+    })
+
+    expect(run.status).toBe('success')
+    expect(mockExecuteCommand).toHaveBeenCalledTimes(2)
+  })
 })

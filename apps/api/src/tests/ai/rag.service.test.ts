@@ -19,6 +19,7 @@ vi.mock('@/entries/entries.repository', () => ({
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
     findById: vi.fn(),
+    findBySlug: vi.fn(),
   },
 }))
 
@@ -218,6 +219,37 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(results[0]?.score).toBeGreaterThanOrEqual(results[1]?.score ?? 0)
       expect(results.some((r) => r.entryId === 'post-alpha')).toBe(true)
       expect(results.some((r) => r.entryId === 'post-beta')).toBe(true)
+    })
+
+    it('filters database search by collectionSlug and resolves collectionSlug on results', async () => {
+      ;(collectionsRepository.findBySlug as any).mockResolvedValue({
+        id: 'col-tech',
+        slug: 'tech',
+      })
+      ;(entriesRepository.findAll as any).mockResolvedValue({
+        rows: [
+          {
+            id: 'post-1',
+            collectionId: 'col-tech',
+            status: 'published',
+            data: { title: 'Edge Cloud', body: 'Edge computing is fast.' },
+          },
+        ],
+      })
+
+      const results = await ragService.searchRag({
+        db: mockDb,
+        env: undefined,
+        query: 'edge computing',
+        collectionSlug: 'tech',
+      })
+
+      expect(results).toHaveLength(1)
+      expect(results[0]?.collectionSlug).toBe('tech')
+      expect(entriesRepository.findAll).toHaveBeenCalledWith(
+        mockDb,
+        expect.objectContaining({ collectionId: 'col-tech' })
+      )
     })
   })
 })

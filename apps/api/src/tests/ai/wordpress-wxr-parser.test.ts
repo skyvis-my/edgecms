@@ -135,6 +135,63 @@ describe('WordPress WXR XML & Gutenberg-to-TipTap Block Migration (C-13)', () =>
       expect(doc.content[2]?.type).toBe('blockquote')
       expect(doc.content[3]?.type).toBe('codeBlock')
     })
+
+    it('converts nested Gutenberg container blocks without comment leakage', () => {
+      const nested = `
+<!-- wp:group {"layout":{"type":"constrained"}} -->
+<div class="wp-block-group">
+<!-- wp:heading {"level":3} -->
+<h3 class="wp-block-heading">Inner Group Heading</h3>
+<!-- /wp:heading -->
+
+<!-- wp:paragraph -->
+<p>Inner paragraph text.</p>
+<!-- /wp:paragraph -->
+</div>
+<!-- /wp:group -->
+`
+      const doc = gutenbergToTipTap(nested)
+      expect(doc.content).toHaveLength(2)
+      expect(doc.content[0]?.type).toBe('heading')
+      expect(doc.content[0]?.attrs?.level).toBe(3)
+      expect(doc.content[0]?.content?.[0]?.text).toBe('Inner Group Heading')
+      expect(doc.content[1]?.type).toBe('paragraph')
+      expect(doc.content[1]?.content?.[0]?.text).toBe('Inner paragraph text.')
+
+      const allText = JSON.stringify(doc)
+      expect(allText).not.toContain('<!-- wp:')
+      expect(allText).not.toContain('<!-- /wp:')
+    })
+
+    it('converts multi-column Gutenberg layouts with nested inner blocks', () => {
+      const columns = `
+<!-- wp:columns -->
+<div class="wp-block-columns">
+<!-- wp:column -->
+<div class="wp-block-column">
+<!-- wp:paragraph -->
+<p>Column 1 content</p>
+<!-- /wp:paragraph -->
+</div>
+<!-- /wp:column -->
+
+<!-- wp:column -->
+<div class="wp-block-column">
+<!-- wp:paragraph -->
+<p>Column 2 content</p>
+<!-- /wp:paragraph -->
+</div>
+<!-- /wp:column -->
+</div>
+<!-- /wp:columns -->
+`
+      const doc = gutenbergToTipTap(columns)
+      expect(doc.content).toHaveLength(2)
+      expect(doc.content[0]?.type).toBe('paragraph')
+      expect(doc.content[0]?.content?.[0]?.text).toBe('Column 1 content')
+      expect(doc.content[1]?.type).toBe('paragraph')
+      expect(doc.content[1]?.content?.[0]?.text).toBe('Column 2 content')
+    })
   })
 
   describe('parseWordPressWxr', () => {
