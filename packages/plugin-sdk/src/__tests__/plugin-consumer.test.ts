@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { afterEach, beforeAll, describe, expect, it } from 'bun:test'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -10,6 +10,17 @@ import {
 } from '../../dist/index.js'
 
 const tempDirs: string[] = []
+const sdkPackageRoot = join(import.meta.dir, '..', '..')
+
+beforeAll(() => {
+  const distDts = join(sdkPackageRoot, 'dist', 'index.d.ts')
+  if (!existsSync(distDts)) {
+    spawnSync('node', [join(sdkPackageRoot, 'scripts', 'build.mjs')], {
+      cwd: sdkPackageRoot,
+      stdio: 'inherit',
+    })
+  }
+})
 
 function makeTempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'edgecms-plugin-consumer-'))
@@ -129,6 +140,14 @@ export const customAuditPlugin: PluginDefinition = {
 }
 `,
     )
+
+    const distDts = join(sdkPackageRoot, 'dist', 'index.d.ts')
+    if (!existsSync(distDts)) {
+      spawnSync('node', [join(sdkPackageRoot, 'scripts', 'build.mjs')], {
+        cwd: sdkPackageRoot,
+        stdio: 'inherit',
+      })
+    }
 
     const result = spawnSync('bunx', ['tsc', '-p', join(consumerDir, 'tsconfig.json')], {
       cwd: consumerDir,

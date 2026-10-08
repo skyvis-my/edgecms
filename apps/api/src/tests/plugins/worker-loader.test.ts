@@ -97,7 +97,7 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       const testCmd: CommandEnvelope = {
         type: 'createEntry',
         payload: { title: 'New Article' },
-        actor: { userId: 'plugin-bot', source: 'plugin' },
+        actor: { userId: 'plugin-bot', source: 'ai' },
         timestamp: new Date().toISOString(),
       }
 
