@@ -18,7 +18,7 @@ This checklist is local onboarding proof. It is not deployed smoke proof unless 
 
 Deploy EdgeCMS directly to your Cloudflare account with the Workers Deploy button:
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alphareds/edgecms)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/skyvis-my/edgecms)
 
 This deploys EdgeCMS to Cloudflare Workers with required D1 database, KV cache, and R2 media bucket bindings.
 

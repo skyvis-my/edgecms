@@ -4,7 +4,7 @@
   "private": true,
   "description": "Type-safe authoring contracts for trusted EdgeCMS plugins.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "types": "./dist/index.d.ts",
   "files": [
     "dist",

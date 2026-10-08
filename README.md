@@ -1,6 +1,6 @@
 # EdgeCMS
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/alphareds/edgecms)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/skyvis-my/edgecms)
 
 EdgeCMS is an edge-native CMS with a React admin dashboard and Elysia API, designed for Cloudflare Workers, D1, KV, R2, Queues, Durable Objects, and tenant-aware public delivery.
 
@@ -107,3 +107,7 @@ Configure these for Phase 1 features (set via `wrangler secret put` / deploy env
 ## Package Manager
 
 This project uses [Bun](https://bun.sh) workspaces.
+
+## License
+
+[MIT](LICENSE)
