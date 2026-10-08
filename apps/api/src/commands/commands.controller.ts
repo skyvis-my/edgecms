@@ -62,6 +62,11 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
       const syncChannel = tenantCtx?.tenant.id ?? 'global'
 
+      const idempotencyKey =
+        (elysiaCtx.headers as Record<string, string | undefined>)['idempotency-key'] ||
+        elysiaCtx.request.headers.get('idempotency-key') ||
+        (body as { idempotencyKey?: string }).idempotencyKey
+
       // Build command envelope — override actor.userId with authenticated user for security
       const envelope: CommandEnvelope = {
         type: body.type as CommandEnvelope['type'],
@@ -74,6 +79,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         transactionId: body.transactionId,
         dryRun: body.dryRun,
         previewReceipt: body.previewReceipt,
+        idempotencyKey: idempotencyKey || undefined,
         timestamp: body.timestamp,
       }
 
@@ -85,6 +91,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         kv,
         env: workerEnv,
         syncChannel,
+        idempotencyKey: idempotencyKey || undefined,
         requestMeta: {
           requestId:
             (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
@@ -180,6 +187,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         transactionId: t.Optional(t.String({ minLength: 1 })),
         dryRun: t.Optional(t.Boolean()),
         previewReceipt: t.Optional(t.String({ minLength: 1 })),
+        idempotencyKey: t.Optional(t.String({ minLength: 1 })),
         timestamp: t.String(),
       }),
     }

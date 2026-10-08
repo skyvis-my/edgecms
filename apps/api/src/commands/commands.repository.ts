@@ -1,3 +1,4 @@
+import { eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
@@ -10,6 +11,15 @@ type AuditEntry = {
 }
 
 export const commandsRepository = {
+  async findById(db: Database, commandId: string) {
+    const rows = await db
+      .select()
+      .from(processedCommands)
+      .where(eq(processedCommands.id, commandId))
+      .limit(1)
+    return rows[0] ?? null
+  },
+
   async insertProcessedCommand(params: {
     db: Database
     commandId: string

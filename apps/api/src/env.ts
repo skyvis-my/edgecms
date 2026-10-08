@@ -30,6 +30,8 @@ export interface Env {
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
+  EDGECMS_API_KEY?: string
+  MCP_API_KEY?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
   WEBHOOK_ALLOWED_HOSTS?: string
@@ -73,4 +75,6 @@ export const envSchema = {
   HSTS_PRELOAD: 'string',
   CF_API_TOKEN: 'string',
   CLOUDFLARE_ACCOUNT_ID: 'string',
+  EDGECMS_API_KEY: 'string',
+  MCP_API_KEY: 'string',
 } as const

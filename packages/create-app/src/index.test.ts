@@ -205,6 +205,52 @@ EDGE_CMS_COLLECTION=smoke-posts
     )
   })
 
+  it('starts generated starter API and admin processes and verifies real CMS JSON and admin UI responses', async () => {
+    const cwd = makeTempDir()
+    const targetDir = join(cwd, 'demo')
+
+    runCreateApp(['demo'], cwd)
+
+    const seedResult = spawnSync(process.execPath, ['scripts/seed.ts', '--reset'], {
+      cwd: targetDir,
+      encoding: 'utf8',
+    })
+    expect(seedResult.status).toBe(0)
+
+    const apiModule = await import(join(targetDir, 'apps', 'api', 'src', 'index.ts'))
+    expect(typeof apiModule.createEdgeCmsApi).toBe('function')
+    expect(typeof apiModule.default?.fetch).toBe('function')
+
+    const api = apiModule.createEdgeCmsApi()
+    const healthRes = await api.fetch(new Request('http://localhost:8787/health'))
+    expect(healthRes.status).toBe(200)
+    const healthJson = (await healthRes.json()) as { status: string; name: string }
+    expect(healthJson.status).toBe('ok')
+    expect(healthJson.name).toBe('edgecms-starter-api')
+
+    const publicRes = await api.fetch(
+      new Request('http://localhost:8787/api/tenants/smoke/api/public/smoke-posts/hello-edgecms'),
+    )
+    expect(publicRes.status).toBe(200)
+    const publicJson = (await publicRes.json()) as {
+      success: boolean
+      data: { slug: string; title: string }
+    }
+    expect(publicJson.success).toBe(true)
+    expect(publicJson.data.slug).toBe('hello-edgecms')
+    expect(publicJson.data.title).toBe('Hello EdgeCMS')
+
+    const adminModule = await import(join(targetDir, 'apps', 'admin', 'src', 'index.ts'))
+    expect(typeof adminModule.getAdminBootMessage).toBe('function')
+    expect(typeof adminModule.default?.fetch).toBe('function')
+
+    const adminRes = await adminModule.default.fetch(new Request('http://localhost:5173/'))
+    expect(adminRes.status).toBe(200)
+    const adminHtml = await adminRes.text()
+    expect(adminHtml).toContain('EdgeCMS Starter Admin')
+    expect(adminHtml).toContain('Running')
+  })
+
   it('resets generated starter smoke seed artifact in one command', () => {
     const cwd = makeTempDir()
     const targetDir = join(cwd, 'demo')

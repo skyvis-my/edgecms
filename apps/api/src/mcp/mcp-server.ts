@@ -7,6 +7,7 @@ import {
   markPreviewReceiptConsumed,
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
+import { ragService } from '@/ai/rag.service'
 import type { CommandEnvelope, CommandType } from '@edgecms/schemas/commands'
 
 export interface McpJsonRpcRequest {
@@ -140,6 +141,21 @@ export const MCP_TOOLS: McpToolDefinition[] = [
           type: 'object',
           description: 'Optional command verification envelope matching the preview receipt',
         },
+      },
+    },
+  },
+  {
+    name: 'edgecms_search_rag',
+    description:
+      'Search content semantically using Vectorize RAG across published entries. Supports natural language queries.',
+    inputSchema: {
+      type: 'object',
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'The natural language search query' },
+        collectionSlug: { type: 'string', description: 'Optional collection slug filter' },
+        limit: { type: 'number', description: 'Maximum number of results to return (default 5, max 20)' },
+        tenantId: { type: 'string', description: 'Optional tenant ID override' },
       },
     },
   },
@@ -372,6 +388,32 @@ export async function handleMcpToolCall(
               text: JSON.stringify(finalData, null, 2),
             },
           ],
+        }
+      }
+
+      case 'edgecms_search_rag': {
+        const query = args.query as string
+        if (!query || typeof query !== 'string') {
+          return {
+            content: [{ type: 'text', text: 'Error: query is required for edgecms_search_rag' }],
+            isError: true,
+          }
+        }
+        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const collectionSlug = args.collectionSlug as string | undefined
+        const limit = Math.min(20, Math.max(1, Number(args.limit) || 5))
+
+        const results = await ragService.searchRag({
+          db: ctx.db,
+          env: ctx.env,
+          query,
+          tenantId,
+          collectionSlug,
+          limit,
+        })
+
+        return {
+          content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
         }
       }
 

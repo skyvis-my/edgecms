@@ -216,6 +216,8 @@ describe('env schema', () => {
       'HSTS_PRELOAD',
       'CF_API_TOKEN',
       'CLOUDFLARE_ACCOUNT_ID',
+      'EDGECMS_API_KEY',
+      'MCP_API_KEY',
     ]
 
     for (const key of expectedKeys) {

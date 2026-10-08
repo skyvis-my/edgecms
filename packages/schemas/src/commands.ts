@@ -103,6 +103,7 @@ export const commandEnvelope = type({
   'transactionId?': id,
   'dryRun?': 'boolean',
   'previewReceipt?': 'string',
+  'idempotencyKey?': 'string',
   timestamp,
 })
 

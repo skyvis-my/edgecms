@@ -805,4 +805,117 @@ describe('executeCommand', () => {
       expect(mockPublishSyncEvent).not.toHaveBeenCalled()
     })
   })
+
+  describe('preview receipt consumption (C-10)', () => {
+    it('consumes preview receipt directly inside executeCommand upon mutation success', async () => {
+      const receiptModule = await import('@/ai/preview-receipt.service')
+      const markConsumedSpy = vi.spyOn(receiptModule, 'markPreviewReceiptConsumed').mockResolvedValue(true)
+      const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
+        valid: true,
+      })
+
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', title: 'Mutated' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Mutated' } },
+        actor: { userId: 'user1', source: 'admin' },
+        previewReceipt: 'rcpt-valid-1',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(verifyReceiptSpy).toHaveBeenCalled()
+      expect(markConsumedSpy).toHaveBeenCalledWith('rcpt-valid-1', ctx.kv, undefined)
+
+      markConsumedSpy.mockRestore()
+      verifyReceiptSpy.mockRestore()
+    })
+
+    it('rejects execution when preview receipt verification fails', async () => {
+      const receiptModule = await import('@/ai/preview-receipt.service')
+      const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
+        valid: false,
+        error: 'RECEIPT_ALREADY_USED',
+        message: 'Preview receipt already executed',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Replay' } },
+        actor: { userId: 'user1', source: 'admin' },
+        previewReceipt: 'rcpt-consumed-1',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('INVALID_PREVIEW_RECEIPT')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      verifyReceiptSpy.mockRestore()
+    })
+  })
+
+  describe('durable command idempotency (C-10)', () => {
+    it('returns prior committed success result without re-executing mutations', async () => {
+      const { commandsRepository } = await import('../../commands/commands.repository')
+      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
+        id: 'idem_key-abc',
+        commandType: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'First' } },
+        actor: { userId: 'user1', source: 'admin' },
+        result: { id: 'e1', title: 'First' },
+        status: 'success',
+        tenantScope: null,
+        executedAt: '2026-06-08T00:00:00.000Z',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'First' } },
+        actor: { userId: 'user1', source: 'admin' },
+        idempotencyKey: 'key-abc',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('success')
+      expect(result.commandId).toBe('idem_key-abc')
+      expect(result.data).toEqual({ id: 'e1', title: 'First' })
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('returns IDEMPOTENCY_CONFLICT when key is reused with a different command type', async () => {
+      const { commandsRepository } = await import('../../commands/commands.repository')
+      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
+        id: 'idem_key-abc',
+        commandType: 'deleteEntry',
+        payload: {},
+        actor: { userId: 'user1', source: 'admin' },
+        result: {},
+        status: 'success',
+        tenantScope: null,
+        executedAt: '2026-06-08T00:00:00.000Z',
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Mismatch' } },
+        actor: { userId: 'user1', source: 'admin' },
+        idempotencyKey: 'key-abc',
+        timestamp: new Date().toISOString(),
+      })
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+  })
 })

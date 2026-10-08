@@ -2,20 +2,14 @@ export function getAdminBootMessage(apiUrl = 'http://localhost:8787') {
   return `EdgeCMS starter admin ready for ${apiUrl}`
 }
 
-if (import.meta.main) {
-  const apiUrl = process.env.EDGE_CMS_URL || 'http://localhost:8787'
-  console.log(getAdminBootMessage(apiUrl))
-  const port = Number(process.env.ADMIN_PORT || process.env.PORT || 5173)
+export function createAdminHandler(apiUrl = process.env.EDGE_CMS_URL || 'http://localhost:8787') {
+  return function handle(req: Request): Response {
+    const url = new URL(req.url)
+    if (url.pathname === '/health') {
+      return Response.json({ status: 'ok', role: 'admin', apiUrl })
+    }
 
-  const server = Bun.serve({
-    port,
-    fetch(req: Request) {
-      const url = new URL(req.url)
-      if (url.pathname === '/health') {
-        return Response.json({ status: 'ok', role: 'admin', apiUrl })
-      }
-
-      const html = `<!DOCTYPE html>
+    const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -48,11 +42,24 @@ if (import.meta.main) {
 </body>
 </html>`
 
-      return new Response(html, {
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      })
-    },
-  })
+    return new Response(html, {
+      headers: { 'Content-Type': 'text/html; charset=utf-8' },
+    })
+  }
+}
 
-  console.log(`EdgeCMS starter admin running on http://localhost:${server.port}`)
+const apiUrl = process.env.EDGE_CMS_URL || 'http://localhost:8787'
+const port = Number(process.env.ADMIN_PORT || process.env.PORT || 5173)
+const handler = createAdminHandler(apiUrl)
+
+export default {
+  port,
+  fetch(req: Request): Response {
+    return handler(req)
+  },
+}
+
+if (import.meta.main) {
+  console.log(getAdminBootMessage(apiUrl))
+  console.log(`EdgeCMS starter admin running on http://localhost:${port}`)
 }

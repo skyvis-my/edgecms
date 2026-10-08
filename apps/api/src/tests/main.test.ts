@@ -192,6 +192,7 @@ describe('Main API app (Elysia integration)', () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = undefined
     mockWorkerEnv.HSTS_INCLUDE_SUBDOMAINS = undefined
     mockWorkerEnv.HSTS_PRELOAD = undefined
+    mockWorkerEnv.SUPER_ADMIN_EMAILS = undefined
     buildMockAuth(null)
     mockFindTenantByIdOrSlug.mockResolvedValue({
       success: false,

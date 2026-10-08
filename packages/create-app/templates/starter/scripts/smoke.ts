@@ -1,4 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { spawn, type ChildProcess } from 'node:child_process'
+import { resolve } from 'node:path'
 
 const requiredFiles = [
   '.env.example',
@@ -44,7 +46,7 @@ for (const [key, expectedValue] of Object.entries(requiredEnv)) {
 const seedFixture = JSON.parse(readFileSync('fixtures/smoke-seed.json', 'utf8')) as {
   tenant?: { slug?: string }
   collection?: { slug?: string }
-  entry?: { slug?: string; status?: string }
+  entry?: { title?: string; slug?: string; status?: string }
   media?: { filename?: string }
   trustedPluginStatus?: { pluginId?: string; status?: string }
   webhook?: { event?: string; destination?: string; dryRun?: boolean }
@@ -107,5 +109,122 @@ if (
 
 const publicReadPath = `/api/tenants/${requiredEnv.EDGE_CMS_TENANT}/api/public/${requiredEnv.EDGE_CMS_COLLECTION}/${seedFixture.entry.slug}`
 
-console.log('Starter smoke passed.')
-console.log(`Public read proof path: ${requiredEnv.EDGE_CMS_URL}${publicReadPath}`)
+// --- Generated-process smoke verification ---
+async function waitForEndpoint(url: string, timeoutMs = 8000): Promise<boolean> {
+  const start = Date.now()
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return true
+    } catch {
+      // Retry until ready
+    }
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  return false
+}
+
+const childrenToCleanup: ChildProcess[] = []
+
+async function cleanupChildren() {
+  for (const child of childrenToCleanup) {
+    if (child && !child.killed) {
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // Ignored
+      }
+    }
+  }
+}
+
+try {
+  const apiUrl = process.env.EDGE_CMS_URL || requiredEnv.EDGE_CMS_URL
+  const adminUrl = process.env.EDGE_CMS_ADMIN_URL || requiredEnv.EDGE_CMS_ADMIN_URL
+  const apiPort = new URL(apiUrl).port || '8787'
+  const adminPort = new URL(adminUrl).port || '5173'
+
+  // Probe if API is already running; if not, spawn it
+  let apiRunning = false
+  try {
+    const probe = await fetch(`${apiUrl}/health`)
+    if (probe.ok) apiRunning = true
+  } catch {
+    apiRunning = false
+  }
+
+  if (!apiRunning) {
+    const apiProc = spawn(process.execPath, [resolve('apps/api/src/index.ts')], {
+      env: { ...process.env, PORT: apiPort, EDGE_CMS_PORT: apiPort },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    childrenToCleanup.push(apiProc)
+  }
+
+  // Probe if Admin is already running; if not, spawn it
+  let adminRunning = false
+  try {
+    const probe = await fetch(`${adminUrl}/health`)
+    if (probe.ok) adminRunning = true
+  } catch {
+    adminRunning = false
+  }
+
+  if (!adminRunning) {
+    const adminProc = spawn(process.execPath, [resolve('apps/admin/src/index.ts')], {
+      env: { ...process.env, PORT: adminPort, ADMIN_PORT: adminPort, EDGE_CMS_URL: apiUrl },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    childrenToCleanup.push(adminProc)
+  }
+
+  const apiReady = await waitForEndpoint(`${apiUrl}/health`, 8000)
+  if (!apiReady) {
+    throw new Error(`Starter API failed to become ready at ${apiUrl}/health within 8 seconds.`)
+  }
+
+  const adminReady = await waitForEndpoint(`${adminUrl}/health`, 8000)
+  if (!adminReady) {
+    throw new Error(`Starter Admin failed to become ready at ${adminUrl}/health within 8 seconds.`)
+  }
+
+  // 1. Verify API Health response
+  const apiHealthRes = await fetch(`${apiUrl}/health`)
+  if (!apiHealthRes.ok) {
+    throw new Error(`Starter API health responded with HTTP ${apiHealthRes.status}`)
+  }
+  const apiHealthJson = (await apiHealthRes.json()) as { status?: string; name?: string }
+  if (apiHealthJson.status !== 'ok') {
+    throw new Error(`Unexpected API health status: ${JSON.stringify(apiHealthJson)}`)
+  }
+
+  // 2. Verify API Public Read CMS JSON
+  const publicRes = await fetch(`${apiUrl}${publicReadPath}`)
+  if (!publicRes.ok) {
+    throw new Error(`Starter API public read returned HTTP ${publicRes.status} for ${publicReadPath}`)
+  }
+  const publicJson = (await publicRes.json()) as {
+    success?: boolean
+    data?: { slug?: string; title?: string }
+  }
+  if (!publicJson.success || publicJson.data?.slug !== seedFixture.entry.slug) {
+    throw new Error(
+      `Unexpected public read CMS response: received ${JSON.stringify(publicJson)}, expected entry ${seedFixture.entry.slug}`,
+    )
+  }
+
+  // 3. Verify Admin UI HTML
+  const adminRes = await fetch(adminUrl)
+  if (!adminRes.ok) {
+    throw new Error(`Starter Admin root returned HTTP ${adminRes.status}`)
+  }
+  const adminHtml = await adminRes.text()
+  if (!adminHtml.includes('EdgeCMS Starter Admin')) {
+    throw new Error('Starter Admin UI did not render EdgeCMS Starter Admin title.')
+  }
+
+  console.log('Starter smoke passed.')
+  console.log(`Public read proof path: ${apiUrl}${publicReadPath}`)
+} finally {
+  await cleanupChildren()
+}

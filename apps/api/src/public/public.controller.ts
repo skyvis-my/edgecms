@@ -5,12 +5,30 @@ import type { Env } from '@/env'
 import { parsePublicFilters } from '@/public/query-filter'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { getRequestUrl } from '@/shared/utils/request-url'
-import { publicService } from './public.service'
+import { publicService, type ImageTransformOptions } from './public.service'
 
 type CacheHeaders = Record<string, string | number>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
 const PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS = 3600
 const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
+
+function parseImageTransformQuery(query: Record<string, string | undefined>): ImageTransformOptions {
+  const w = query.w || query.width
+  const h = query.h || query.height
+  const fit = query.fit as ImageTransformOptions['fit']
+  const format = (query.format || query.f) as ImageTransformOptions['format']
+
+  const width = w ? Number.parseInt(w, 10) : undefined
+  const height = h ? Number.parseInt(h, 10) : undefined
+
+  return {
+    width: width && !Number.isNaN(width) && width > 0 && width <= 4096 ? width : undefined,
+    height: height && !Number.isNaN(height) && height > 0 && height <= 4096 ? height : undefined,
+    fit: fit && ['scale-down', 'contain', 'cover', 'crop', 'pad'].includes(fit) ? fit : undefined,
+    format:
+      format && ['auto', 'webp', 'avif', 'jpeg', 'png', 'json'].includes(format) ? format : undefined,
+  }
+}
 
 function parsePositiveInt(value: string | undefined, fallback: number): number {
   if (!value) return fallback
@@ -68,6 +86,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     )
 
     if (!result) {
+      const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
       const fallback = await publicService.getAssetVariant({
         db,
         r2,
@@ -75,6 +94,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         variantParam: ctx.params.variant,
         accept: ctx.request.headers.get('accept'),
         tenantId: tenantCtx?.tenant.id,
+        transform,
+        requestUrl: ctx.request.url,
       })
       if (!fallback.success) {
         ctx.set.status = fallback.error.status
@@ -99,6 +120,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+    const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
 
     const result = await publicService.getAssetVariant({
       db,
@@ -107,6 +129,33 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       variantParam: ctx.params.variant,
       accept: ctx.request.headers.get('accept'),
       tenantId: tenantCtx?.tenant.id,
+      transform,
+      requestUrl: ctx.request.url,
+    })
+
+    if (!result.success) {
+      ctx.set.status = result.error.status
+      setPublicMissCache(ctx.set.headers)
+      return { error: result.error.message }
+    }
+
+    return result.data
+  })
+  .get('/assets/:assetId', async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+    const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
+
+    const result = await publicService.getAssetVariant({
+      db,
+      r2,
+      assetId: ctx.params.assetId,
+      variantParam: 'original',
+      accept: ctx.request.headers.get('accept'),
+      tenantId: tenantCtx?.tenant.id,
+      transform,
+      requestUrl: ctx.request.url,
     })
 
     if (!result.success) {

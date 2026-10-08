@@ -1,4 +1,5 @@
 import { entriesService } from '@/entries/entries.service'
+import { ragService } from '@/ai/rag.service'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import type { CommandHandler } from '../engine'
 
@@ -40,6 +41,9 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   if (!result.success) {
     return { success: false, error: result.error }
   }
+
+  // Non-blocking content RAG embedding indexing
+  void ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope)
 
   return {
     success: true,

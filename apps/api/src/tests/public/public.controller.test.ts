@@ -521,4 +521,30 @@ describe('publicController', () => {
     expect(response.headers.get('content-type')).toContain('image/avif')
     expect(response.headers.get('x-edgecms-cache')).toBe('hit')
   })
+
+  it('GET /assets/:assetId serves original asset and passes image transform query params', async () => {
+    assetsService.resolvePublicVariant.mockResolvedValue({
+      success: true,
+      data: { key: 'original/photo.jpg', contentType: 'image/jpeg' },
+    })
+    mockR2.get = vi.fn().mockResolvedValue({
+      body: new ReadableStream(),
+    } as unknown as R2ObjectBody)
+
+    const response = await app.handle(
+      new Request('http://localhost/api/public/assets/photo-1?w=800&h=600&fit=cover&format=webp')
+    )
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toContain('max-age=31536000')
+    expect(response.headers.get('content-type')).toContain('image/webp')
+    expect(response.headers.get('x-image-transform')).toBe('fallback')
+    const transformParams = JSON.parse(response.headers.get('x-image-transform-params') ?? '{}')
+    expect(transformParams).toMatchObject({
+      width: 800,
+      height: 600,
+      fit: 'cover',
+      format: 'webp',
+    })
+  })
 })

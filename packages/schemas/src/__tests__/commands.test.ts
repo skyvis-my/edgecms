@@ -103,4 +103,18 @@ describe('@edgecms/schemas commands', () => {
     expect(consumedReceipt).not.toHaveProperty('issues')
     expect(consumedReceipt).toMatchObject({ receiptId: 'rcpt_3', consumedAt: '2026-06-08T00:05:00.000Z' })
   })
+
+  it('validates command envelopes with idempotencyKey', () => {
+    const envelope = commandEnvelopeSchema({
+      type: 'createEntry',
+      payload: { collectionId: 'articles', data: { title: 'Idempotent' } },
+      actor: { userId: 'user-1', source: 'admin' },
+      idempotencyKey: 'idem-key-12345',
+      timestamp: '2026-06-08T00:00:00.000Z',
+    })
+    expect(envelope).not.toHaveProperty('issues')
+    expect(envelope).toMatchObject({
+      idempotencyKey: 'idem-key-12345',
+    })
+  })
 })

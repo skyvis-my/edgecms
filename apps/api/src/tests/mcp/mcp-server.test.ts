@@ -3,6 +3,7 @@ import type { Database } from '@/database/db'
 import type { CommandContext } from '@/commands/engine'
 import { processMcpMessage, MCP_TOOLS } from '@/mcp/mcp-server'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { entriesRepository } from '@/entries/entries.repository'
 import { __resetPreviewReceiptStoreForTests } from '@/ai/preview-receipt.service'
 
 const mockExecuteCommand = vi.fn()
@@ -72,7 +73,7 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     })
 
     const tools = (response.result as { tools: typeof MCP_TOOLS }).tools
-    expect(tools).toHaveLength(6)
+    expect(tools).toHaveLength(7)
 
     const toolNames = tools.map((t) => t.name)
     expect(toolNames).toContain('edgecms_list_collections')
@@ -81,6 +82,7 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     expect(toolNames).toContain('edgecms_get_entry')
     expect(toolNames).toContain('edgecms_preview_command')
     expect(toolNames).toContain('edgecms_execute_command')
+    expect(toolNames).toContain('edgecms_search_rag')
   })
 
   it('executes edgecms_list_collections and sanitizes schema fields', async () => {
@@ -266,6 +268,53 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     const replayResult = replayRes.result as { isError?: boolean; content: Array<{ text: string }> }
     expect(replayResult.isError).toBe(true)
     expect(replayResult.content[0]?.text).toContain('already been executed')
+  })
+
+  it('executes edgecms_search_rag for semantic content retrieval', async () => {
+    ;(entriesRepository.findAll as any).mockResolvedValueOnce({
+      rows: [
+        {
+          id: 'entry-blog-1',
+          collectionId: 'blog',
+          tenantId: 'tenant-smoke',
+          status: 'published',
+          slug: 'edge-computing-guide',
+          data: {
+            title: 'Edge Computing Guide',
+            body: 'Cloudflare Workers and EdgeCMS provide ultra-low latency compute.',
+          },
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+          version: 1,
+        },
+      ],
+      total: 1,
+      page: 1,
+      perPage: 10,
+    } as any)
+
+    const response = await processMcpMessage(ctx, {
+      jsonrpc: '2.0',
+      id: 9,
+      method: 'tools/call',
+      params: {
+        name: 'edgecms_search_rag',
+        arguments: {
+          query: 'edge computing latency',
+          limit: 3,
+        },
+      },
+    })
+
+    const result = response.result as { isError?: boolean; content: Array<{ text: string }> }
+    expect(result.isError).toBeFalsy()
+    expect(result.content[0]?.text).toBeDefined()
+    const parsed = JSON.parse(result.content[0]!.text)
+    expect(Array.isArray(parsed)).toBe(true)
+    expect(parsed.length).toBeGreaterThan(0)
+    expect(parsed[0].entryId).toBe('entry-blog-1')
+    expect(parsed[0].title).toBe('Edge Computing Guide')
+    expect(parsed[0].score).toBeGreaterThan(0)
   })
 
   it('returns JSON-RPC error -32601 for unknown methods', async () => {

@@ -88,6 +88,13 @@ function normalizePopulateQuery(populateParam: string): { cacheToken: string; fi
   return { cacheToken: fieldNames.join(','), fieldNames }
 }
 
+export type ImageTransformOptions = {
+  width?: number
+  height?: number
+  fit?: 'scale-down' | 'contain' | 'cover' | 'crop' | 'pad'
+  format?: 'auto' | 'webp' | 'avif' | 'jpeg' | 'png' | 'json'
+}
+
 export const publicService = {
   async getAssetVariant(params: {
     db: Database
@@ -96,9 +103,46 @@ export const publicService = {
     variantParam: string
     accept: string | null
     tenantId?: string
+    transform?: ImageTransformOptions
+    requestUrl?: string
   }): Promise<PublicResult<Response>> {
-    const { db, r2, assetId, variantParam, accept, tenantId } = params
+    const { db, r2, assetId, variantParam, accept, tenantId, transform, requestUrl } = params
     const variant = resolveVariantParam(variantParam)
+
+    const hasTransform = Boolean(
+      transform &&
+        (transform.width || transform.height || transform.fit || transform.format)
+    )
+
+    // When deployed on Cloudflare Workers, route through Cloudflare edge image transforms
+    if (hasTransform && requestUrl) {
+      try {
+        const edgeRes = await fetch(requestUrl, {
+          cf: {
+            image: {
+              width: transform?.width,
+              height: transform?.height,
+              fit: transform?.fit,
+              format: transform?.format || 'auto',
+            },
+          } as unknown as RequestInitCfProperties,
+        })
+        if (edgeRes.ok) {
+          const edgeHeaders = new Headers(edgeRes.headers)
+          edgeHeaders.set('x-edgecms-cache', 'hit')
+          edgeHeaders.set('x-image-transform', 'cf-edge')
+          return {
+            success: true,
+            data: new Response(edgeRes.body, {
+              status: edgeRes.status,
+              headers: edgeHeaders,
+            }),
+          }
+        }
+      } catch {
+        // Fall back to raw R2 object bytes in local miniflare or test environments
+      }
+    }
 
     const resolved = await assetsService.resolvePublicVariant(
       db,
@@ -124,14 +168,21 @@ export const publicService = {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
     }
 
-    const response = new Response(object.body, {
-      headers: {
-        'Cache-Control': 'public, max-age=31536000, immutable',
-        'CDN-Cache-Control': 'public, max-age=31536000',
-        'Content-Type': contentType,
-        'x-edgecms-cache': 'hit',
-      },
-    })
+    const headers: Record<string, string> = {
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'CDN-Cache-Control': 'public, max-age=31536000',
+      'Content-Type':
+        transform?.format && transform.format !== 'auto'
+          ? `image/${transform.format}`
+          : contentType,
+      'x-edgecms-cache': 'hit',
+      'x-image-transform': hasTransform ? 'fallback' : 'none',
+    }
+    if (hasTransform) {
+      headers['x-image-transform-params'] = JSON.stringify(transform)
+    }
+
+    const response = new Response(object.body, { headers })
 
     return { success: true, data: response }
   },

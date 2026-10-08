@@ -22,7 +22,11 @@ const distDir = join(packageRoot, 'dist')
 const noEmit = process.argv.includes('--noEmit')
 
 function cleanupStrayDeclarations() {
-  for (const dir of [apiSrc, join(repoRoot, 'packages', 'schemas', 'src')]) {
+  for (const dir of [
+    apiSrc,
+    join(repoRoot, 'packages', 'schemas', 'src'),
+    join(repoRoot, 'packages', 'plugin-sdk', 'src'),
+  ]) {
     if (!existsSync(dir)) continue
     const files = readdirSync(dir, { recursive: true })
     for (const file of files) {

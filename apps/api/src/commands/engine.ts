@@ -10,7 +10,7 @@ import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import { commandsRepository } from './commands.repository'
 import { computeDiff } from './diff.service'
-import { createPreviewReceipt, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
+import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
 import {
   handleBulkUpdate,
   handleCreateEntry,
@@ -43,6 +43,7 @@ export type CommandContext = {
   kv?: KVNamespace
   env?: Env
   syncChannel?: string
+  idempotencyKey?: string
   requestMeta?: {
     requestId?: string
     pathname?: string
@@ -243,7 +244,8 @@ async function executeSingleCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  const commandId = crypto.randomUUID()
+  const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
+  const commandId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
   const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
   const pluginHookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', pluginHookContext)
@@ -255,6 +257,56 @@ async function executeSingleCommand(
       commandId: result.commandId,
     })
     return result
+  }
+
+  // Idempotency check: if an idempotency key was supplied and this command was already processed,
+  // return the cached outcome directly without re-executing mutations.
+  if (idempotencyKey) {
+    try {
+      const existing = await commandsRepository.findById(ctx.db, commandId)
+      if (existing) {
+        if (existing.commandType !== envelope.type) {
+          return finalize({
+            commandId,
+            type: envelope.type,
+            status: 'failed',
+            error: {
+              code: 'IDEMPOTENCY_CONFLICT',
+              message: `Idempotency key '${idempotencyKey}' was already used for command type '${existing.commandType}'`,
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+
+        if (existing.status === 'success') {
+          return finalize({
+            commandId,
+            type: envelope.type,
+            status: 'success',
+            data: (existing.result as Record<string, unknown> | null) ?? undefined,
+            executedAt: existing.executedAt,
+          })
+        }
+
+        if (existing.status === 'failed') {
+          const storedError = (existing.result as Record<string, unknown> | null)?.error as
+            | { code: string; message: string }
+            | undefined
+          return finalize({
+            commandId,
+            type: envelope.type,
+            status: 'failed',
+            error: storedError ?? {
+              code: 'COMMAND_FAILED',
+              message: 'Prior command execution failed',
+            },
+            executedAt: existing.executedAt,
+          })
+        }
+      }
+    } catch {
+      // In case db findById is not supported or fails, proceed to normal execution
+    }
   }
 
   const handler = handlers[envelope.type]
@@ -368,6 +420,22 @@ async function executeSingleCommand(
         handlerResult.data,
         handlerResult.auditEntries
       )
+
+      // Post-execution: Consume preview receipt upon mutation success
+      if (envelope.previewReceipt) {
+        try {
+          await markPreviewReceiptConsumed(
+            envelope.previewReceipt,
+            ctx.kv,
+            tenantScope ?? undefined
+          )
+        } catch (receiptErr) {
+          logger.warn('preview_receipt_consumption_failed', {
+            receiptId: envelope.previewReceipt,
+            error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
+          })
+        }
+      }
 
       // Post-execution: Record change log entries for sync
       if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
@@ -587,6 +655,22 @@ async function handleTransaction(
       failedCommands: subResults.filter((r) => r.status === 'failed').length,
     }
   )
+
+  // Consume transaction preview receipt upon overall success
+  if (allSucceeded && envelope.previewReceipt) {
+    try {
+      await markPreviewReceiptConsumed(
+        envelope.previewReceipt,
+        ctx.kv,
+        tenantScope ?? undefined
+      )
+    } catch (receiptErr) {
+      logger.warn('preview_receipt_consumption_failed', {
+        receiptId: envelope.previewReceipt,
+        error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
+      })
+    }
+  }
 
   return finalize({
     commandId: transactionId,
