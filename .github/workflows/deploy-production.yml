@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  DEPLOY_URL: https://edgecms-api-production.alphareds.workers.dev
+  DEPLOY_URL: ${{ vars.PRODUCTION_URL }}
 
 jobs:
   ci:
@@ -25,9 +25,10 @@ jobs:
     name: Deploy to Production
     runs-on: ubuntu-latest
     needs: ci
+    if: ${{ vars.PRODUCTION_URL != '' }}
     environment:
       name: production
-      url: https://edgecms-api-production.alphareds.workers.dev
+      url: ${{ vars.PRODUCTION_URL }}
     steps:
       - uses: actions/checkout@v4
 

@@ -2,7 +2,6 @@ name = "edgecms-api"
 main = "src/main.ts"
 compatibility_date = "2025-06-02"
 compatibility_flags = ["nodejs_compat"]
-account_id = "4d2ebaa1400c22bbc9d6ac132a982ace"
 
 # Optional AI Gateway policy controls
 # Set these via `wrangler secret put` or environment variables at deploy time.
@@ -31,13 +30,13 @@ run_worker_first = ["/api", "/api/*"]
 [[d1_databases]]
 binding = "DB"
 database_name = "edgecms-db"
-database_id = "c428802d-3272-4cb0-a1f4-4b0a41cdae05"
+database_id = "LOCAL_DATABASE_ID"
 migrations_dir = "drizzle/migrations"
 
 # KV Namespace
 [[kv_namespaces]]
 binding = "CACHE"
-id = "18e8d489286649ef9594510295ca55d4"
+id = "LOCAL_KV_NAMESPACE_ID"
 
 # R2 Bucket
 [[r2_buckets]]
@@ -73,17 +72,16 @@ max_retries = 5
 
 [env.staging]
 name = "edgecms-api-staging"
-account_id = "ce90920ba9d910fcad13943cf0c062fb"
 
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-staging"
-database_id = "0c56034e-97bf-4695-9244-16ab9bb6c5bd"
+database_id = "STAGING_DATABASE_ID"
 migrations_dir = "drizzle/migrations"
 
 [[env.staging.kv_namespaces]]
 binding = "CACHE"
-id = "931c4b113a354550b165bd3cf30c863c"
+id = "STAGING_KV_NAMESPACE_ID"
 
 [[env.staging.r2_buckets]]
 binding = "MEDIA"
@@ -118,12 +116,12 @@ name = "edgecms-api-production"
 [[env.production.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-production"
-database_id = "6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a"
+database_id = "PRODUCTION_DATABASE_ID"
 migrations_dir = "drizzle/migrations"
 
 [[env.production.kv_namespaces]]
 binding = "CACHE"
-id = "c97c38dcdfd14df89da8fa98473d2c68"
+id = "PRODUCTION_KV_NAMESPACE_ID"
 
 [[env.production.r2_buckets]]
 binding = "MEDIA"

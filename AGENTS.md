@@ -99,7 +99,6 @@ Commands must be run from `apps/api` or via filter:
 *   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
 *   **Imports:** Admin app forbids direct `axios` usage; use the typed API client (`@/lib/api-client`).
 *   **Best Practices:** See `docs/best-practices.md` for project-wide patterns and `docs/elysia-typescript-backend-api-best-practices.md` for ElysiaJS + TypeScript backend API standards.
-*   **Worker Optimization:** See `docs/Cloudflare_Worker_Optimization_Playbook.md` before changing Worker hot paths, bindings, background jobs, or edge caching.
 
 ## Agentic Workflow
 
@@ -113,17 +112,11 @@ Before coding, define:
 *   **Risks:** Tenant isolation, auth, data loss, edge runtime, cost, latency, UX, and release risks.
 *   **Verification:** Narrowest useful commands and any manual/browser checks.
 
-For high-stakes changes, run the EdgeCMS skepticism gate in `docs/Agentic_Skepticism_Playbook.md` before finalizing. High-stakes changes include auth, tenant boundaries, AI command execution, content publishing, asset storage, migrations, Cloudflare Worker behavior, billing/cost-sensitive paths, public admin workflows, and release/deployment changes.
-
-For Cloudflare Worker optimization, use `docs/Cloudflare_Worker_Optimization_Playbook.md` plus the `edge_perf_critic`, `security_critic`, `data_critic`, and `release_critic` checks from the skepticism playbook.
-
-Critic findings are release gates, not brainstorming notes. Findings must come before feature ideas, cite concrete files/routes/functions, and include evidence. Any unresolved High severity finding blocks completion unless the user explicitly accepts the risk.
-
-Before editing high-stakes code, consult `docs/Subagents_Self_Learning_Memory.md`. If a new regression class or architectural lesson is discovered, add a proposed lesson in the critique/report so it can be promoted into that memory file.
+High-stakes changes include auth, tenant boundaries, AI command execution, content publishing, asset storage, migrations, Cloudflare Worker behavior, cost-sensitive paths, public admin workflows, and release/deployment changes. Review findings on these are release gates, not brainstorming notes. Findings must come before feature ideas, cite concrete files/routes/functions, and include evidence. Any unresolved High severity finding blocks completion unless the user explicitly accepts the risk.
 
 For risky fixes, use adversarial hypothesis-driven TDD:
 
-1. Save concrete breakage hypotheses in `docs/adversarial-hypotheses/<surface>-<YYYY-MM-DD>.md`.
+1. Write down concrete breakage hypotheses in the PR description.
 2. Convert the highest-value hypothesis into one failing public-behavior test.
 3. Make it pass with the smallest scoped change.
 4. Repeat only when the next hypothesis still justifies the blast radius.

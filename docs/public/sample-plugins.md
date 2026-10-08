@@ -45,7 +45,7 @@ Tests:
 
 ## Form Capture
 
-Purpose: provide a practical SonicJS-style extension without turning forms into core CMS scope.
+Purpose: provide a practical extension without turning forms into core CMS scope.
 
 Status: deferred. EdgeCMS does not load public plugin routes in this tranche. Form Capture must wait for a reviewed public plugin namespace with tenant isolation, auth policy, cache behavior, and route-prefix tests.
 

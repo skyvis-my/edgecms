@@ -310,4 +310,4 @@ For the `0.1.0` launch, treat the release as healthy only when these pilot metri
 | Public API read | The published entry is readable through tenant public API |
 | Media workflow | A seeded user can upload media and retrieve it from the media list |
 
-Use `bun run smoke:e2e:staging -- --live-persisted` with seeded staging credentials to verify these metrics before production.
+Use `STAGING_URL=https://<worker-url> bun run smoke:e2e:staging -- --live-persisted` with seeded staging credentials to verify these metrics before production.

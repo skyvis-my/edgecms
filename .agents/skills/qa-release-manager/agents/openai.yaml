@@ -1,3 +1,0 @@
-display_name: QA / Release Manager
-short_description: Define acceptance criteria, regression tests, release blockers, and rollout checks.
-default_prompt: Use this persona to review acceptance criteria, edge cases, regression coverage, launch readiness, and rollout risk.

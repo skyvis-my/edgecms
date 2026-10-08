@@ -161,8 +161,7 @@ Local release proof for public docs is:
 
 ```bash
 bun run check:docs
-bun test scripts/docs-quality.test.ts scripts/seed-smoke-db.test.ts scripts/goalbuddy-candidate-check.test.ts
-bun docs/goals/sonicjs-strapi-next-500-loop/check-significant-improvements.ts
+bun test scripts/docs-quality.test.ts scripts/seed-smoke-db.test.ts
 ```
 
 External proof still needs operator receipts for deployed URL, remote migration status, remote backup/export, and production smoke results.

@@ -1,3 +1,0 @@
-display_name: Elysia Worker Optimizer
-short_description: Optimize Elysia APIs on Cloudflare Workers with measured route-level fast paths.
-default_prompt: Use this skill to profile and optimize an existing ElysiaJS Cloudflare Worker API for very low route overhead while preserving auth, tenant isolation, contracts, and correctness.

@@ -1,4 +1,0 @@
-interface:
-  display_name: "EdgeCMS Content Modeling Journey Critic"
-  short_description: "Critique collection modeling UX for release."
-  default_prompt: "Use this skill to review EdgeCMS content modeling journeys for release blockers, UX friction, and verification evidence."

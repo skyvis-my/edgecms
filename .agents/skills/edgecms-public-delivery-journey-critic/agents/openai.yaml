@@ -1,4 +1,0 @@
-interface:
-  display_name: "EdgeCMS Public Delivery Journey Critic"
-  short_description: "Critique public API delivery UX gates."
-  default_prompt: "Use this skill to review EdgeCMS public content delivery, integration handoff, API errors, and content consumption journeys for release blockers and verification evidence."

@@ -42,3 +42,8 @@ tmp/
 apps/api/.wrangler
 .worktrees/
 .edgecms/
+
+# Local Wrangler state and agent tooling
+.wrangler/
+.agents/
+.claude/settings.local.json

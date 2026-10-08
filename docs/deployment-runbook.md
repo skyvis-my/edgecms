@@ -147,8 +147,8 @@ Deployment workflows live in `.github/workflows/`:
 
 | Workflow | Trigger | Target | Gates |
 |---|---|---|---|
-| `deploy-staging.yml` | Push to `main` or manual dispatch | `https://edgecms-api-staging.alphareds.workers.dev` | CI, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
-| `deploy-production.yml` | Manual dispatch or `v*` tag | `https://edgecms-api-production.alphareds.workers.dev` | CI, production environment approval, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
+| `deploy-staging.yml` | Push to `main` (when `STAGING_URL` is set) or manual dispatch | `vars.STAGING_URL` | CI, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
+| `deploy-production.yml` | Manual dispatch or `v*` tag | `vars.PRODUCTION_URL` | CI, production environment approval, release readiness, build, D1 migrations, deploy, health smoke, PRD smoke |
 
 Configure these GitHub environment or repository secrets before using the workflows:
 
@@ -156,6 +156,8 @@ Configure these GitHub environment or repository secrets before using the workfl
 |---|---|
 | `CLOUDFLARE_API_TOKEN` | Authenticates Wrangler in GitHub Actions |
 | `CLOUDFLARE_ACCOUNT_ID` | Selects the Cloudflare account for Wrangler |
+
+Set repository variables `STAGING_URL` and `PRODUCTION_URL` to your deployed Worker URLs, and replace the `STAGING_*` / `PRODUCTION_*` placeholder IDs in `apps/api/wrangler.toml` with your own D1 and KV IDs. `bun run check:release` fails until those placeholders are replaced.
 
 Runtime Worker secrets such as `BETTER_AUTH_SECRET`, `JWT_HS256_SECRET`, `SUPER_ADMIN_EMAILS`, `CORS_ALLOWED_ORIGINS`, and `BASE_URL` still belong in Cloudflare via `wrangler secret put --env <env>`. GitHub Actions does not write those runtime secrets during deploy.
 
@@ -170,9 +172,9 @@ Use the root smoke runner instead of remembering individual Playwright commands:
 | Seed local smoke tenant/user/collection | `bun run db:seed:smoke` |
 | Local persisted smoke | `E2E_ADMIN_EMAIL=smoke.admin@example.com E2E_ADMIN_PASSWORD=<seed-password> E2E_TENANT_SLUG=smoke E2E_COLLECTION_SLUG=smoke-posts bun run smoke:e2e:local-live -- --live-persisted` |
 | Custom deployed URL | `BASE_URL=https://<worker-url> bun run smoke:e2e:remote` |
-| Staging deployment | `bun run smoke:e2e:staging` |
-| Production deployment | `bun run smoke:e2e:production` |
-| Optional live persisted staging check | `E2E_ADMIN_EMAIL=<email> E2E_ADMIN_PASSWORD=<password> E2E_TENANT_SLUG=<slug> E2E_COLLECTION_SLUG=<collection> bun run smoke:e2e:staging -- --live-persisted` |
+| Staging deployment | `STAGING_URL=https://<worker-url> bun run smoke:e2e:staging` |
+| Production deployment | `PRODUCTION_URL=https://<worker-url> bun run smoke:e2e:production` |
+| Optional live persisted staging check | `E2E_ADMIN_EMAIL=<email> E2E_ADMIN_PASSWORD=<password> E2E_TENANT_SLUG=<slug> E2E_COLLECTION_SLUG=<collection> STAGING_URL=https://<worker-url> bun run smoke:e2e:staging -- --live-persisted` |
 | Broader local UI smoke | `bun run smoke:e2e:full` |
 
 The runner performs merge-marker, admin typecheck, admin build, Playwright Chromium, and mode-specific health checks before the smoke specs. It exits non-zero on failed specs, browser page errors, console errors, visible 500/503 error pages, or a failed `/api/health` check, then prints a compact JSON summary.

@@ -80,7 +80,6 @@ bun run lint
 - Plugin SDK: `docs/public/plugin-sdk.md`
 - Sample plugins: `docs/public/sample-plugins.md`
 - Starter template checklist: `templates/starter/README.md`
-- SonicJS comparison roadmap: `docs/comparisons/sonicjs-improvement-roadmap.md`
 
 ## Starter Status
 
