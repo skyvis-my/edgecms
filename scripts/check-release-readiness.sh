@@ -82,8 +82,8 @@ check_deploy_workflow_gate() {
     return
   fi
 
-  gate_line="$(rg -n "bun run check:release" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
-  deploy_line="$(rg -n "bun run ${deploy_script}" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
+  gate_line="$(grep -n "bun run check:release" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
+  deploy_line="$(grep -n "bun run ${deploy_script}" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
 
   if [ -z "$deploy_line" ]; then
     fail "$relative_path runs $deploy_script" "missing deploy command: bun run $deploy_script"
@@ -152,13 +152,13 @@ else
 fi
 
 if [ -f "$CHANGELOG_FILE" ]; then
-  if rg -q --fixed-strings "## [Unreleased]" "$CHANGELOG_FILE"; then
+  if grep -q -F "## [Unreleased]" "$CHANGELOG_FILE"; then
     pass "CHANGELOG.md keeps an [Unreleased] section"
   else
     fail "CHANGELOG.md keeps an [Unreleased] section" "missing heading: ## [Unreleased]"
   fi
 
-  if rg -q --fixed-strings "## [$ROOT_VERSION]" "$CHANGELOG_FILE"; then
+  if grep -q -F "## [$ROOT_VERSION]" "$CHANGELOG_FILE"; then
     pass "CHANGELOG.md contains release entry for $ROOT_VERSION"
   else
     fail "CHANGELOG.md contains release entry for $ROOT_VERSION" "missing heading: ## [$ROOT_VERSION]"
@@ -168,14 +168,14 @@ else
 fi
 
 if [ -f "$WRANGLER_FILE" ]; then
-  PLACEHOLDER_MATCHES="$(rg -n "STAGING_DATABASE_ID|STAGING_KV_NAMESPACE_ID|PRODUCTION_DATABASE_ID|PRODUCTION_KV_NAMESPACE_ID" "$WRANGLER_FILE" || true)"
+  PLACEHOLDER_MATCHES="$(grep -n -E "STAGING_DATABASE_ID|STAGING_KV_NAMESPACE_ID|PRODUCTION_DATABASE_ID|PRODUCTION_KV_NAMESPACE_ID" "$WRANGLER_FILE" || true)"
   if [ -z "$PLACEHOLDER_MATCHES" ]; then
     pass "wrangler.toml Cloudflare binding placeholders removed"
   else
     fail "wrangler.toml Cloudflare binding placeholders removed" "$PLACEHOLDER_MATCHES"
   fi
 
-  if rg -q "^\[env\.${PRODUCTION_ENV}\]$" "$WRANGLER_FILE"; then
+  if grep -q -E "^\[env\.${PRODUCTION_ENV}\]" "$WRANGLER_FILE"; then
     pass "wrangler.toml defines production environment: $PRODUCTION_ENV"
   else
     fail "wrangler.toml defines production environment: $PRODUCTION_ENV" "missing [env.${PRODUCTION_ENV}]"
