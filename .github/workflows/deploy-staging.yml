@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DEPLOY_URL: https://edgecms-api-staging.alphareds.workers.dev
+  DEPLOY_URL: https://edgecms-api-staging.cheongnanfeng.workers.dev
 
 jobs:
   ci:
@@ -34,7 +34,7 @@ jobs:
     needs: ci
     environment:
       name: staging
-      url: https://edgecms-api-staging.alphareds.workers.dev
+      url: https://edgecms-api-staging.cheongnanfeng.workers.dev
     steps:
       - uses: actions/checkout@v4
 

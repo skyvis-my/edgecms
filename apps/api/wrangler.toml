@@ -73,16 +73,17 @@ max_retries = 5
 
 [env.staging]
 name = "edgecms-api-staging"
+account_id = "ce90920ba9d910fcad13943cf0c062fb"
 
 [[env.staging.d1_databases]]
 binding = "DB"
 database_name = "edgecms-db-staging"
-database_id = "3c5db4fe-5ec0-4af3-a341-337a6b990049"
+database_id = "0c56034e-97bf-4695-9244-16ab9bb6c5bd"
 migrations_dir = "drizzle/migrations"
 
 [[env.staging.kv_namespaces]]
 binding = "CACHE"
-id = "040e298360724b47ba57e763412399af"
+id = "931c4b113a354550b165bd3cf30c863c"
 
 [[env.staging.r2_buckets]]
 binding = "MEDIA"
@@ -95,6 +96,11 @@ index_name = "edgecms-assets-vectors-staging"
 [[env.staging.durable_objects.bindings]]
 name = "PUBLISH_SCHEDULER"
 class_name = "PublishScheduler"
+
+# New Cloudflare accounts only allow SQLite-backed Durable Objects
+[[env.staging.migrations]]
+tag = "v1"
+new_sqlite_classes = ["PublishScheduler"]
 
 [[env.staging.queues.producers]]
 queue = "edgecms-webhook-queue-staging"
