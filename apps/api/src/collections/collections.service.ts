@@ -4,6 +4,7 @@ import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
+import { clearGraphQLSchemaCache } from '@/graphql/graphql-schema.builder'
 import { schemaSnapshotsRepository } from './schema-snapshots.repository'
 
 /**
@@ -248,6 +249,7 @@ export const collectionsService = {
       fields: input.fields,
     })
     await writeSchemaSnapshot(db, tenantId ?? null)
+    clearGraphQLSchemaCache(tenantId)
 
     return { success: true, data: row }
   },
@@ -331,6 +333,7 @@ export const collectionsService = {
       ...input,
     })
     await writeSchemaSnapshot(db, tenantId ?? null)
+    clearGraphQLSchemaCache(tenantId)
 
     return { success: true, data: updated }
   },
@@ -353,6 +356,7 @@ export const collectionsService = {
 
     await writeCollectionChangeLog(db, id, 'delete', tenantId ?? null, null)
     await writeSchemaSnapshot(db, tenantId ?? null)
+    clearGraphQLSchemaCache(tenantId)
 
     return { success: true, data: { id } }
   },

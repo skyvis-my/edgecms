@@ -1,4 +1,5 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
@@ -49,6 +50,7 @@ export type CommandContext = {
     pathname?: string
     method?: string
   }
+  invalidatedCacheTags?: string[]
 }
 
 /**
@@ -467,28 +469,40 @@ async function executeSingleCommand(
         }
       }
 
-      // Post-execution: Invalidate affected cache snapshots (if KV is available)
-      if (ctx.kv) {
-        try {
-          const cacheTags = await extractCacheTagsFromCommand(
-            ctx.db,
-            envelope.type,
-            envelope.payload,
-            tenantScope ?? undefined
-          )
-          if (cacheTags.length > 0) {
+      // Post-execution: Invalidate affected cache snapshots and edge caches
+      let cacheTags: string[] = []
+      try {
+        cacheTags = await extractCacheTagsFromCommand(
+          ctx.db,
+          envelope.type,
+          envelope.payload,
+          tenantScope ?? undefined
+        )
+      } catch (err) {
+        logger.error('cache_tag_extraction_failed', { error: err instanceof Error ? err.message : String(err) })
+      }
+
+      if (cacheTags.length > 0) {
+        ctx.invalidatedCacheTags = cacheTags
+
+        // Invalidate KV snapshots if KV namespace is available
+        if (ctx.kv) {
+          try {
             const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
             if (invalidatedKeys.length > 0) {
               logger.info('cache_invalidation_completed', { invalidatedKeys: invalidatedKeys.length, tags: cacheTags.join(', ') })
             }
+          } catch (err) {
+            // Cache invalidation failures should not block command success
+            logger.error('cache_invalidation_failed', { error: err instanceof Error ? err.message : String(err) })
           }
-        } catch (err) {
-          // Cache invalidation failures should not block command success
-          logger.error('cache_invalidation_failed', { error: err instanceof Error ? err.message : String(err) })
         }
+
+        // Cloudflare CDN Cache-Tag purge (non-blocking)
+        void cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags)
       }
 
-      // Post-execution: Emit webhook event (non-blocking)
+      // Post-execution: Emit webhook event (non-blocking) with revalidation metadata
       try {
         const eventType = mapCommandToEvent(envelope.type)
         if (eventType) {
@@ -496,20 +510,98 @@ async function executeSingleCommand(
           // - tenant command events must carry tenant id in metadata.syncChannel
           // - global events must carry metadata.syncChannel = 'global'
           const normalizedSyncChannel = ctx.syncChannel?.trim() || 'global'
+
+          // Compute paths to revalidate
+          const entryData = (handlerResult.data ?? handlerResult.before ?? {}) as Record<string, unknown>
+          const entrySlug = typeof entryData.slug === 'string' ? entryData.slug : undefined
+          const entryId =
+            typeof entryData.id === 'string'
+              ? entryData.id
+              : typeof envelope.payload.entryId === 'string'
+                ? envelope.payload.entryId
+                : undefined
+          const collectionSlug = typeof entryData.collectionSlug === 'string' ? entryData.collectionSlug : undefined
+
+          const revalidatePaths: string[] = []
+          if (collectionSlug && entrySlug) {
+            revalidatePaths.push(`/${collectionSlug}/${entrySlug}`)
+            revalidatePaths.push(`/${collectionSlug}`)
+          } else if (entrySlug) {
+            revalidatePaths.push(`/${entrySlug}`)
+          }
+
+          const payloadRevalidate = envelope.payload.revalidate as
+            | boolean
+            | { paths?: string[]; tags?: string[] }
+            | undefined
+
+          const hasExplicitRevalidate = Boolean(payloadRevalidate)
+          const hasSlugPaths = revalidatePaths.length > 0
+
+          let revalidateInfo:
+            | {
+                paths: string[]
+                tags: string[]
+                entryId?: string
+                collectionSlug?: string
+              }
+            | undefined
+
+          if (hasExplicitRevalidate || hasSlugPaths) {
+            const customPaths =
+              typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.paths)
+                ? payloadRevalidate.paths
+                : revalidatePaths
+            const customTags =
+              typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.tags)
+                ? payloadRevalidate.tags
+                : cacheTags
+
+            revalidateInfo = {
+              paths: customPaths,
+              tags: customTags,
+              ...(entryId ? { entryId } : {}),
+              ...(collectionSlug ? { collectionSlug } : {}),
+            }
+          }
+
           const eventMetadata: {
             commandId: string
             actor: typeof envelope.actor
             syncChannel: string
+            revalidate?: {
+              paths: string[]
+              tags: string[]
+              entryId?: string
+              collectionSlug?: string
+            }
           } = {
             commandId,
             actor: envelope.actor,
             syncChannel: normalizedSyncChannel,
+            ...(revalidateInfo ? { revalidate: revalidateInfo } : {}),
           }
+
           await eventBus.emit(eventType, {
             before: handlerResult.before ?? null,
             after: handlerResult.data,
             metadata: eventMetadata,
           })
+
+          // Dispatch direct frontend revalidation webhook if configured
+          if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
+            void cdnPurgeService.dispatchFrontendRevalidation(
+              ctx.env.FRONTEND_REVALIDATE_URL,
+              {
+                event: eventType,
+                tags: cacheTags,
+                paths: revalidatePaths,
+                entryId,
+                collectionSlug,
+              },
+              ctx.env.FRONTEND_REVALIDATE_SECRET
+            )
+          }
         }
       } catch (err) {
         // Event emission failures should not block command success

@@ -105,6 +105,14 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
 
       // Map result status to HTTP status code
       if (result.status === 'success') {
+        // Set CDN Cache-Tag purge headers if cache invalidation was triggered
+        if (ctx.invalidatedCacheTags && ctx.invalidatedCacheTags.length > 0) {
+          const purgeHeaderValue = ctx.invalidatedCacheTags.join(',')
+          set.headers['Cache-Tag-Purge'] = purgeHeaderValue
+          set.headers['X-Cache-Tag-Purge'] = purgeHeaderValue
+          set.headers['CF-Cache-Purge'] = purgeHeaderValue
+        }
+
         // Special case: createEntry returns 201 Created
         if (result.type === 'createEntry') {
           set.status = 201

@@ -30,6 +30,9 @@ export interface Env {
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
+  CLOUDFLARE_ZONE_ID?: string
+  FRONTEND_REVALIDATE_URL?: string
+  FRONTEND_REVALIDATE_SECRET?: string
   EDGECMS_API_KEY?: string
   MCP_API_KEY?: string
   SUPER_ADMIN_EMAILS?: string

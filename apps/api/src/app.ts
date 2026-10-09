@@ -54,6 +54,7 @@ import { type PluginRegistry, pluginRegistry } from '@/plugins/plugin-registry'
 import { parsePluginHookTimeoutMs } from '@/runtime/bootstrap'
 import { createPluginsController, pluginsController } from '@/plugins/plugins.controller'
 import { mcpController } from '@/mcp/mcp.controller'
+import { graphqlController } from '@/graphql/graphql.controller'
 import { publicController } from '@/public/public.controller'
 import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
@@ -171,13 +172,27 @@ function matchesConfiguredCorsOrigin(configured: string, candidateOrigin: string
 type MutableHeaders = Record<string, string | number>
 type CorsSurface = 'admin' | 'public' | 'none'
 
+function isGraphQLEndpoint(pathname: string): boolean {
+  return (
+    pathname === '/api/graphql' ||
+    pathname.startsWith('/api/graphql/') ||
+    /^\/api\/tenants\/[^/]+\/api\/graphql(?:\/|$)/.test(pathname) ||
+    /^\/api\/tenants\/[^/]+\/graphql(?:\/|$)/.test(pathname)
+  )
+}
+
 function applyApiSecurityHeaders(headers: MutableHeaders, pathname: string) {
   headers['X-Content-Type-Options'] = 'nosniff'
   headers['X-Frame-Options'] = 'DENY'
   headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
   headers['Permissions-Policy'] = 'camera=(), microphone=(), geolocation=()'
   if (pathname.startsWith('/api/')) {
-    headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
+    if (isGraphQLEndpoint(pathname)) {
+      headers['Content-Security-Policy'] =
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://unpkg.com; script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com; frame-ancestors 'none'"
+    } else {
+      headers['Content-Security-Policy'] = "default-src 'none'; frame-ancestors 'none'"
+    }
   }
 }
 
@@ -203,7 +218,10 @@ export function classifyCorsSurface(pathname: string): CorsSurface {
   if (
     normalizedPathname === '/api/public' ||
     normalizedPathname.startsWith('/api/public/') ||
-    TENANT_PUBLIC_CORS_REGEX.test(normalizedPathname)
+    normalizedPathname === '/api/graphql' ||
+    normalizedPathname.startsWith('/api/graphql/') ||
+    TENANT_PUBLIC_CORS_REGEX.test(normalizedPathname) ||
+    /^\/api\/tenants\/[^/]+\/api\/graphql(?:\/|$)/.test(normalizedPathname)
   ) {
     return 'public'
   }
@@ -649,6 +667,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
 
       // Global routes (backward compatibility for single-tenant deployments)
       .use(publicController)
+      .use(graphqlController)
       .use(assetsController)
       .use(aiController)
       .use(collectionsController)
@@ -688,6 +707,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
           .use(assetsController)
           // Tenant-scoped public routes
           .use(publicController)
+          .use(graphqlController)
       )
 
       .get('/api', async () => buildHealthStatus())

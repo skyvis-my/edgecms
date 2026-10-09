@@ -1,6 +1,6 @@
 import { cacheRequestUrl, getRequestUrl } from '@/shared/utils/request-url'
 
-const TENANT_CANONICAL_PATH_PATTERN = /^\/api\/tenants\/([^/]+)\/(admin|public)(\/.*)?$/
+const TENANT_CANONICAL_PATH_PATTERN = /^\/api\/tenants\/([^/]+)\/(admin|public|graphql)(\/.*)?$/
 
 export function normalizeTenantScopedPath(pathname: string): string {
   if (!pathname.startsWith('/api/tenants/')) {
