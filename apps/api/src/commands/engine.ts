@@ -594,8 +594,8 @@ async function executeSingleCommand(
               ctx.env.FRONTEND_REVALIDATE_URL,
               {
                 event: eventType,
-                tags: cacheTags,
-                paths: revalidatePaths,
+                tags: revalidateInfo.tags,
+                paths: revalidateInfo.paths,
                 entryId,
                 collectionSlug,
               },

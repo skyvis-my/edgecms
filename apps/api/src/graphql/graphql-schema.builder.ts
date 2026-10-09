@@ -61,7 +61,11 @@ export function toGraphQLTypeName(slug: string): string {
   const cleaned = slug.replace(/[^a-zA-Z0-9_]/g, '_')
   const parts = cleaned.split('_').filter(Boolean)
   if (parts.length === 0) return 'ContentItem'
-  return parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('')
+  let result = parts.map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('')
+  if (/^[0-9]/.test(result)) {
+    result = `Col_${result}`
+  }
+  return result
 }
 
 /**
@@ -73,7 +77,11 @@ export function toGraphQLFieldName(name: string): string {
   if (parts.length === 0) return 'item'
   const first = parts[0]!.charAt(0).toLowerCase() + parts[0]!.slice(1)
   const rest = parts.slice(1).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join('')
-  return first + rest
+  let result = first + rest
+  if (/^[0-9]/.test(result)) {
+    result = `f_${result}`
+  }
+  return result
 }
 
 function mapFieldTypeToGraphQL(type: string) {

@@ -92,7 +92,13 @@ query GetEdgeCMSInfo {
         headers: headers,
         body: JSON.stringify(graphQLParams),
       }).then(function (response) {
-        return response.json();
+        return response.text().then(function (text) {
+          try {
+            return JSON.parse(text);
+          } catch (e) {
+            return { errors: [{ message: text || response.statusText }] };
+          }
+        });
       });
     }
 

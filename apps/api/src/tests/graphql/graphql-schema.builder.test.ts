@@ -37,8 +37,10 @@ describe('GraphQL Schema Builder', () => {
   it('sanitizes type names and field names to valid GraphQL identifiers', () => {
     expect(toGraphQLTypeName('blog-posts')).toBe('BlogPosts')
     expect(toGraphQLTypeName('site_settings')).toBe('SiteSettings')
+    expect(toGraphQLTypeName('2024-posts')).toBe('Col_2024Posts')
     expect(toGraphQLFieldName('blog-posts')).toBe('blogPosts')
     expect(toGraphQLFieldName('site_settings')).toBe('siteSettings')
+    expect(toGraphQLFieldName('3d_models')).toBe('f_3dModels')
   })
 
   it('builds dynamic schema from collections definitions and executes query', async () => {
@@ -234,5 +236,26 @@ describe('GraphQL Schema Builder', () => {
     expect(fields).toContain('post')
     expect(fields).toContain('posts')
     expect(fields.some((f) => f.startsWith('posts_') || f.startsWith('post_'))).toBe(true)
+  })
+
+  it('builds valid schema when collection slug or field names begin with a digit', async () => {
+    mockCollectionsRepository.findAll.mockResolvedValue([
+      {
+        id: 'col-2024',
+        name: '2024 Archive',
+        slug: '2024-archive',
+        singleton: false,
+        fields: [{ name: '3dAssetUrl', type: 'text', required: false, localizable: false }],
+        supportedLocales: ['en'],
+        defaultLocale: 'en',
+      },
+    ])
+
+    const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-numeric')
+    expect(schema).toBeDefined()
+    const queryType = schema.getQueryType()
+    expect(queryType).toBeDefined()
+    const fields = Object.keys(queryType!.getFields())
+    expect(fields).toContain('f_2024Archives')
   })
 })
