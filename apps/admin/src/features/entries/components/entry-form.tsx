@@ -1,8 +1,9 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -15,7 +16,22 @@ import { RollbackDialog } from '@/features/versioning/components/rollback-dialog
 import { VersionDiff } from '@/features/versioning/components/version-diff'
 import { VersionHistory } from '@/features/versioning/components/version-history'
 import { slugify } from '@/lib/slugify'
-import { Calendar, Clock } from 'lucide-react'
+import { useTenantStore } from '@/stores/tenant-store'
+import {
+  EDGECMS_PREVIEW_READY_TYPE,
+  sendDraftPreviewUpdate,
+  renderContentToHtml,
+} from '@edgecms/client'
+import {
+  Calendar,
+  Clock,
+  Eye,
+  EyeOff,
+  Monitor,
+  RefreshCw,
+  Smartphone,
+  Tablet,
+} from 'lucide-react'
 import type { Entry, EntryStatus } from '../api/entries-api'
 import {
   useCancelSchedule,
@@ -128,8 +144,108 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         },
   })
 
-  const { control, handleSubmit, watch, setValue, formState } = form
+  const { control, handleSubmit, watch, setValue, getValues, formState } = form
   const { errors, isSubmitting } = formState
+
+  // Live Draft Preview & Real-Time PostMessage Streaming State
+  const tenantSlug = useTenantStore((s) => s.tenantSlug) || 'default'
+  const [showLivePreview, setShowLivePreview] = useState(false)
+  const [previewTargetUrl, setPreviewTargetUrl] = useState('http://localhost:3000/preview')
+  const [previewToken, setPreviewToken] = useState<string | null>(null)
+  const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop')
+  const [previewView, setPreviewView] = useState<'iframe' | 'inspector'>('iframe')
+  const [iframeReady, setIframeReady] = useState(false)
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const watchedFormValues = useWatch({ control })
+
+  const fetchPreviewToken = useCallback(async () => {
+    if (!tenantSlug) return
+    try {
+      const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tenantSlug,
+          entrySlug: getValues('slug') || entry?.slug || 'draft-entry',
+          entryId: entry?.id,
+          collectionSlug: collection.slug,
+          previewUrl: previewTargetUrl,
+          ttlSeconds: 3600,
+        }),
+      })
+      if (res.ok) {
+        const data = (await res.json()) as { token: string }
+        setPreviewToken(data.token)
+      }
+    } catch (err) {
+      logger.warn('Failed to fetch preview token', err)
+    }
+  }, [tenantSlug, getValues, entry?.slug, entry?.id, collection.slug, previewTargetUrl])
+
+  const toggleLivePreview = () => {
+    setShowLivePreview((prev) => {
+      const next = !prev
+      if (next && !previewToken) {
+        void fetchPreviewToken()
+      }
+      return next
+    })
+  }
+
+  const computedPreviewUrl = useMemo(() => {
+    if (!previewTargetUrl) return ''
+    try {
+      const url = new URL(
+        previewTargetUrl,
+        typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
+      )
+      if (previewToken) url.searchParams.set('previewToken', previewToken)
+      if (tenantSlug) url.searchParams.set('tenant', tenantSlug)
+      const currentSlugVal = (watchedFormValues as { slug?: string } | undefined)?.slug || entry?.slug
+      if (currentSlugVal) url.searchParams.set('slug', currentSlugVal)
+      return url.toString()
+    } catch {
+      return previewTargetUrl
+    }
+  }, [previewTargetUrl, previewToken, tenantSlug, watchedFormValues, entry?.slug])
+
+  const streamDraftUpdate = useCallback(() => {
+    if (!iframeRef.current?.contentWindow) return
+
+    const currentValues = getValues()
+    const payload = {
+      slug: currentValues.slug,
+      status: currentValues.status,
+      data: currentValues.data,
+      locale: activeLocale,
+      collectionSlug: collection.slug,
+      updatedAt: new Date().toISOString(),
+    }
+
+    sendDraftPreviewUpdate(iframeRef.current.contentWindow, payload, {
+      token: previewToken ?? undefined,
+      targetOrigin: '*',
+    })
+  }, [getValues, activeLocale, collection.slug, previewToken])
+
+  // Stream draft JSON AST immediately whenever form inputs or TipTap rich text change
+  useEffect(() => {
+    if (showLivePreview) {
+      streamDraftUpdate()
+    }
+  }, [watchedFormValues, showLivePreview, streamDraftUpdate])
+
+  // Bi-directional postMessage listener for iframe handshake
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (event.data?.type === EDGECMS_PREVIEW_READY_TYPE) {
+        setIframeReady(true)
+        streamDraftUpdate()
+      }
+    }
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [streamDraftUpdate])
 
   const collectionFields = useMemo(() => collection.fields, [collection.fields])
   const data = useWatch({ control, name: 'data' })
@@ -395,6 +511,17 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           <div className='ml-auto flex items-center gap-2'>
             <Button
               type='button'
+              variant={showLivePreview ? 'secondary' : 'outline'}
+              size='sm'
+              className='h-8 px-2.5 text-xs'
+              onClick={toggleLivePreview}
+              data-testid='live-preview-toggle'
+            >
+              <Eye className='mr-1.5 size-3.5' />
+              {showLivePreview ? 'Hide Preview' : 'Live Preview'}
+            </Button>
+            <Button
+              type='button'
               variant='outline'
               size='sm'
               className='h-8 px-2.5 text-xs'
@@ -431,9 +558,22 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
             </Button>
           </div>
         ) : (
-          <Button type='submit' disabled={isSubmitting} size='sm' className='ml-auto h-8 px-3'>
-            {isSubmitting ? 'Saving...' : 'Save'}
-          </Button>
+          <div className='ml-auto flex items-center gap-2'>
+            <Button
+              type='button'
+              variant={showLivePreview ? 'secondary' : 'outline'}
+              size='sm'
+              className='h-8 px-2.5 text-xs'
+              onClick={toggleLivePreview}
+              data-testid='live-preview-toggle'
+            >
+              <Eye className='mr-1.5 size-3.5' />
+              {showLivePreview ? 'Hide Preview' : 'Live Preview'}
+            </Button>
+            <Button type='submit' disabled={isSubmitting} size='sm' className='h-8 px-3'>
+              {isSubmitting ? 'Saving...' : 'Save'}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -520,162 +660,372 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         </p>
       )}
 
-      <div className='space-y-4'>
-        <Tabs
-          value={activeTab}
-          onValueChange={(value) => setActiveTab(value as typeof activeTab)}
-          className='gap-3'
-        >
-          <TabsList className='w-fit'>
-            <TabsTrigger value='content'>Content</TabsTrigger>
-            {mode === 'edit' && entry && <TabsTrigger value='history'>History</TabsTrigger>}
-            {mode === 'edit' && entry && selectedDiffPair && <TabsTrigger value='diff'>Diff</TabsTrigger>}
-          </TabsList>
+      <div className={showLivePreview ? 'grid grid-cols-1 xl:grid-cols-2 gap-6 items-start' : 'space-y-4'}>
+        <div className='space-y-4'>
+          <Tabs
+            value={activeTab}
+            onValueChange={(value) => setActiveTab(value as typeof activeTab)}
+            className='gap-3'
+          >
+            <TabsList className='w-fit'>
+              <TabsTrigger value='content'>Content</TabsTrigger>
+              {mode === 'edit' && entry && <TabsTrigger value='history'>History</TabsTrigger>}
+              {mode === 'edit' && entry && selectedDiffPair && <TabsTrigger value='diff'>Diff</TabsTrigger>}
+            </TabsList>
 
-          <TabsContent value='content' className='space-y-4'>
-            <Card>
-              <CardContent className='space-y-6 p-5 sm:p-6'>
-                {hasLocalizableFields && (
-                  <LocaleSwitcher
-                    locales={collection.supportedLocales}
-                    defaultLocale={collection.defaultLocale}
-                    activeLocale={activeLocale}
-                    onLocaleChange={setActiveLocale}
-                    missingLocales={missingLocales}
-                  />
-                )}
-
-                <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
-                  <div className='space-y-2'>
-                    <Label htmlFor='entry-slug'>Slug</Label>
-                    <Controller
-                      name='slug'
-                      control={control}
-                      render={({ field: controllerField }) => (
-                        <Input
-                          id='entry-slug'
-                          value={controllerField.value}
-                          onChange={controllerField.onChange}
-                          placeholder='entry-slug'
-                          disabled={isSubmitting}
-                        />
-                      )}
+            <TabsContent value='content' className='space-y-4'>
+              <Card>
+                <CardContent className='space-y-6 p-5 sm:p-6'>
+                  {hasLocalizableFields && (
+                    <LocaleSwitcher
+                      locales={collection.supportedLocales}
+                      defaultLocale={collection.defaultLocale}
+                      activeLocale={activeLocale}
+                      onLocaleChange={setActiveLocale}
+                      missingLocales={missingLocales}
                     />
+                  )}
+
+                  <div className='grid grid-cols-1 gap-4 md:grid-cols-2'>
+                    <div className='space-y-2'>
+                      <Label htmlFor='entry-slug'>Slug</Label>
+                      <Controller
+                        name='slug'
+                        control={control}
+                        render={({ field: controllerField }) => (
+                          <Input
+                            id='entry-slug'
+                            value={controllerField.value}
+                            onChange={controllerField.onChange}
+                            placeholder='entry-slug'
+                            disabled={isSubmitting}
+                          />
+                        )}
+                      />
+                    </div>
+                    <div className='space-y-2'>
+                      <Label htmlFor='entry-status'>Status</Label>
+                      <Controller
+                        name='status'
+                        control={control}
+                        render={({ field: controllerField }) => (
+                          <Select
+                            value={controllerField.value}
+                            onValueChange={controllerField.onChange}
+                            disabled
+                          >
+                            <SelectTrigger id='entry-status' data-testid='entry-status-trigger'>
+                              <SelectValue placeholder='Select status' />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ENTRY_STATUSES.map((status) => (
+                                <SelectItem key={status} value={status}>
+                                  {ENTRY_STATUS_LABELS[status]}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                      <p className='text-xs text-muted-foreground'>
+                        Use publishing actions to change lifecycle status.
+                      </p>
+                    </div>
                   </div>
-                  <div className='space-y-2'>
-                    <Label htmlFor='entry-status'>Status</Label>
-                    <Controller
-                      name='status'
-                      control={control}
-                      render={({ field: controllerField }) => (
-                        <Select
-                          value={controllerField.value}
-                          onValueChange={controllerField.onChange}
-                          disabled
-                        >
-                          <SelectTrigger id='entry-status' data-testid='entry-status-trigger'>
-                            <SelectValue placeholder='Select status' />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ENTRY_STATUSES.map((status) => (
-                              <SelectItem key={status} value={status}>
-                                {ENTRY_STATUS_LABELS[status]}
-                              </SelectItem>
-                            ))}
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <p className='text-xs text-muted-foreground'>
-                      Use publishing actions to change lifecycle status.
+
+                  <div data-testid='entry-content-layout' className='grid grid-cols-1 gap-6 lg:grid-cols-2'>
+                    {collectionFields.map((field) => {
+                      const width = (field.options?.width as string | undefined) ?? 'half'
+                      const widthClass = width === 'full' ? 'md:col-span-2' : 'md:col-span-1'
+
+                      return (
+                        <div key={field.name} className={widthClass}>
+                          <Controller
+                            name={`data.${field.name}` as const}
+                            control={control}
+                            render={({ field: controllerField }) => (
+                              <FieldRenderer
+                                field={field}
+                                value={controllerField.value}
+                                onChange={controllerField.onChange}
+                                error={getFieldErrorMessage(errors.data, field.name, activeLocale)}
+                                disabled={isSubmitting}
+                                entryId={entry?.id}
+                                collectionId={collection.id}
+                                activeLocale={activeLocale}
+                              />
+                            )}
+                          />
+                        </div>
+                      )
+                    })}
+                  </div>
+
+                  {collection.fields.length === 0 && (
+                    <p className='text-muted-foreground text-center py-8'>
+                      No fields defined for this collection.
                     </p>
-                  </div>
-                </div>
-
-                <div data-testid='entry-content-layout' className='grid grid-cols-1 gap-6 lg:grid-cols-2'>
-                  {collectionFields.map((field) => {
-                    const width = (field.options?.width as string | undefined) ?? 'half'
-                    const widthClass = width === 'full' ? 'md:col-span-2' : 'md:col-span-1'
-
-                    return (
-                      <div key={field.name} className={widthClass}>
-                        <Controller
-                          name={`data.${field.name}` as const}
-                          control={control}
-                          render={({ field: controllerField }) => (
-                            <FieldRenderer
-                              field={field}
-                              value={controllerField.value}
-                              onChange={controllerField.onChange}
-                              error={getFieldErrorMessage(errors.data, field.name, activeLocale)}
-                              disabled={isSubmitting}
-                              entryId={entry?.id}
-                              collectionId={collection.id}
-                              activeLocale={activeLocale}
-                            />
-                          )}
-                        />
-                      </div>
-                    )
-                  })}
-                </div>
-
-                {collection.fields.length === 0 && (
-                  <p className='text-muted-foreground text-center py-8'>
-                    No fields defined for this collection.
-                  </p>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          {mode === 'edit' && entry && (
-            <TabsContent value='history'>
-              <Card>
-                <CardContent className='p-0'>
-                  <VersionHistory
-                    entryId={entry.id}
-                    currentVersion={entry.version}
-                    isOpen={true}
-                    onToggle={() => {}}
-                    onDiffRequest={(v1, v2) => {
-                      setSelectedDiffPair({ v1, v2 })
-                      setActiveTab('diff')
-                    }}
-                  />
-                </CardContent>
-              </Card>
-            </TabsContent>
-          )}
-
-          {mode === 'edit' && entry && selectedDiffPair && (
-            <TabsContent value='diff'>
-              <Card>
-                <CardContent className='space-y-4 p-5 sm:p-6'>
-                  <h3 className='text-sm font-medium text-muted-foreground'>Version Diff</h3>
-                  {isLoadingVersionDiff ? (
-                    <p className='text-sm text-muted-foreground'>Loading diff...</p>
-                  ) : (
-                    <VersionDiff
-                      diffs={versionDiffs ?? []}
-                      olderVersion={selectedVersionOne?.version ?? 0}
-                      newerVersion={selectedVersionTwo?.version ?? 0}
-                      onRollback={() => {
-                        if (!selectedVersionOne) return
-                        setRollbackVersion({
-                          id: selectedVersionOne.id,
-                          version: selectedVersionOne.version,
-                          timestamp: selectedVersionOne.createdAt,
-                        })
-                      }}
-                      rollbackDisabled={!selectedVersionOne}
-                    />
                   )}
                 </CardContent>
               </Card>
             </TabsContent>
-          )}
-        </Tabs>
+
+            {mode === 'edit' && entry && (
+              <TabsContent value='history'>
+                <Card>
+                  <CardContent className='p-0'>
+                    <VersionHistory
+                      entryId={entry.id}
+                      currentVersion={entry.version}
+                      isOpen={true}
+                      onToggle={() => {}}
+                      onDiffRequest={(v1, v2) => {
+                        setSelectedDiffPair({ v1, v2 })
+                        setActiveTab('diff')
+                      }}
+                    />
+                  </CardContent>
+                </Card>
+              </TabsContent>
+            )}
+
+            {mode === 'edit' && entry && selectedDiffPair && (
+              <TabsContent value='diff'>
+                <Card>
+                  <CardContent className='space-y-4 p-5 sm:p-6'>
+                    <h3 className='text-sm font-medium text-muted-foreground'>Version Diff</h3>
+                    {isLoadingVersionDiff ? (
+                      <p className='text-sm text-muted-foreground'>Loading diff...</p>
+                    ) : (
+                      <VersionDiff
+                        diffs={versionDiffs ?? []}
+                        olderVersion={selectedVersionOne?.version ?? 0}
+                        newerVersion={selectedVersionTwo?.version ?? 0}
+                        onRollback={() => {
+                          if (!selectedVersionOne) return
+                          setRollbackVersion({
+                            id: selectedVersionOne.id,
+                            version: selectedVersionOne.version,
+                            timestamp: selectedVersionOne.createdAt,
+                          })
+                        }}
+                        rollbackDisabled={!selectedVersionOne}
+                      />
+                    )}
+                  </CardContent>
+                </Card>
+              </TabsContent>
+            )}
+          </Tabs>
+        </div>
+
+        {showLivePreview && (
+          <div data-testid='live-preview-pane' className='sticky top-4 space-y-3'>
+            <Card className='overflow-hidden border shadow-sm'>
+              <div className='flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 p-3'>
+                <div className='flex items-center gap-2'>
+                  <span className='relative flex h-2 w-2'>
+                    <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75'></span>
+                    <span className='relative inline-flex h-2 w-2 rounded-full bg-emerald-500'></span>
+                  </span>
+                  <span className='text-xs font-semibold'>Live Split-Pane Preview</span>
+                  <Badge variant='outline' className='text-[10px] py-0 px-1.5 h-4 text-emerald-600 border-emerald-200 bg-emerald-50'>
+                    {iframeReady ? 'Streaming Real-Time' : 'Bridge Active'}
+                  </Badge>
+                </div>
+
+                <div className='flex items-center gap-1.5'>
+                  {/* Mode switcher: Iframe vs Inspector */}
+                  <div className='flex items-center rounded-md border bg-background p-0.5 text-xs'>
+                    <button
+                      type='button'
+                      onClick={() => setPreviewView('iframe')}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                        previewView === 'iframe' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Iframe
+                    </button>
+                    <button
+                      type='button'
+                      onClick={() => setPreviewView('inspector')}
+                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                        previewView === 'inspector' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+                      }`}
+                    >
+                      Inspector
+                    </button>
+                  </div>
+
+                  {/* Device switcher */}
+                  {previewView === 'iframe' && (
+                    <div className='flex items-center rounded-md border bg-background p-0.5'>
+                      <Button
+                        type='button'
+                        variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'}
+                        size='icon'
+                        className='size-6 rounded-sm'
+                        onClick={() => setPreviewDevice('desktop')}
+                        title='Desktop View'
+                      >
+                        <Monitor className='size-3.5' />
+                      </Button>
+                      <Button
+                        type='button'
+                        variant={previewDevice === 'tablet' ? 'secondary' : 'ghost'}
+                        size='icon'
+                        className='size-6 rounded-sm'
+                        onClick={() => setPreviewDevice('tablet')}
+                        title='Tablet View (768px)'
+                      >
+                        <Tablet className='size-3.5' />
+                      </Button>
+                      <Button
+                        type='button'
+                        variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'}
+                        size='icon'
+                        className='size-6 rounded-sm'
+                        onClick={() => setPreviewDevice('mobile')}
+                        title='Mobile View (375px)'
+                      >
+                        <Smartphone className='size-3.5' />
+                      </Button>
+                    </div>
+                  )}
+
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon'
+                    className='size-7'
+                    onClick={() => {
+                      if (iframeRef.current) {
+                        iframeRef.current.src = computedPreviewUrl
+                      }
+                    }}
+                    title='Reload Preview Iframe'
+                  >
+                    <RefreshCw className='size-3.5' />
+                  </Button>
+
+                  <Button
+                    type='button'
+                    variant='ghost'
+                    size='icon'
+                    className='size-7'
+                    onClick={() => setShowLivePreview(false)}
+                    title='Close Preview'
+                  >
+                    <EyeOff className='size-3.5' />
+                  </Button>
+                </div>
+              </div>
+
+              {/* Target URL bar */}
+              <div className='flex items-center gap-2 border-b bg-muted/20 px-3 py-2'>
+                <Label htmlFor='preview-target-url' className='text-[11px] text-muted-foreground whitespace-nowrap'>
+                  Target URL:
+                </Label>
+                <Input
+                  id='preview-target-url'
+                  value={previewTargetUrl}
+                  onChange={(e) => setPreviewTargetUrl(e.target.value)}
+                  className='h-7 text-xs bg-background'
+                  placeholder='http://localhost:3000/preview'
+                />
+                {previewToken ? (
+                  <Badge variant='outline' className='text-[10px] font-mono shrink-0 text-emerald-600 bg-emerald-50' title={previewToken}>
+                    Token Signed
+                  </Badge>
+                ) : (
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='h-7 text-[11px] shrink-0'
+                    onClick={fetchPreviewToken}
+                  >
+                    Get Token
+                  </Button>
+                )}
+              </div>
+
+              {/* Preview Content */}
+              {previewView === 'iframe' ? (
+                <div className='p-3 bg-muted/10 flex justify-center min-h-[620px]'>
+                  <div
+                    className={`transition-all duration-200 border rounded-lg shadow-inner overflow-hidden bg-white ${
+                      previewDevice === 'mobile'
+                        ? 'w-[375px]'
+                        : previewDevice === 'tablet'
+                          ? 'w-[768px]'
+                          : 'w-full'
+                    }`}
+                  >
+                    <iframe
+                      ref={iframeRef}
+                      src={computedPreviewUrl}
+                      className='w-full h-[620px] border-0'
+                      title='Live Split-Pane Draft Preview'
+                      data-testid='live-preview-iframe'
+                      onLoad={() => {
+                        setIframeReady(true)
+                        streamDraftUpdate()
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className='p-4 space-y-4 max-h-[620px] overflow-y-auto bg-background'>
+                  <div className='border-b pb-3 space-y-1'>
+                    <div className='flex items-center justify-between'>
+                      <h3 className='text-sm font-semibold truncate'>
+                        {watch('slug') || entry?.slug || 'Untitled Entry'}
+                      </h3>
+                      <Badge variant='secondary' className='text-xs'>
+                        {watch('status')}
+                      </Badge>
+                    </div>
+                    <p className='text-xs text-muted-foreground'>
+                      Locale: {activeLocale} • Collection: {collection.name} ({collection.slug})
+                    </p>
+                  </div>
+
+                  <div className='space-y-3'>
+                    <h4 className='text-xs font-semibold text-muted-foreground uppercase tracking-wider'>
+                      Live Draft Data
+                    </h4>
+                    {collectionFields.map((field) => {
+                      const val = (watch('data') as Record<string, unknown> | undefined)?.[field.name]
+                      if (val === undefined || val === null || val === '') return null
+
+                      return (
+                        <div key={field.name} className='border rounded-md p-3 space-y-1.5 bg-muted/10'>
+                          <div className='flex items-center justify-between'>
+                            <span className='text-xs font-medium'>{field.name}</span>
+                            <Badge variant='outline' className='text-[10px]'>{field.type}</Badge>
+                          </div>
+                          {field.type === 'richtext' ? (
+                            <div
+                              className='prose prose-sm max-w-none text-xs'
+                              dangerouslySetInnerHTML={{ __html: renderContentToHtml(val) }}
+                            />
+                          ) : typeof val === 'object' ? (
+                            <pre className='text-[11px] bg-muted/40 p-2 rounded overflow-x-auto'>
+                              {JSON.stringify(val, null, 2)}
+                            </pre>
+                          ) : (
+                            <p className='text-xs'>{String(val)}</p>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </Card>
+          </div>
+        )}
       </div>
 
       {mode === 'edit' && entry && (

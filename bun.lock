@@ -13,6 +13,8 @@
       "name": "edgecms-admin",
       "version": "0.1.0",
       "dependencies": {
+        "@edgecms/client": "workspace:*",
+        "@edgecms/schemas": "workspace:*",
         "@elysiajs/eden": "1.4.6",
         "@floating-ui/dom": "^1.8.0",
         "@hookform/resolvers": "^5.9.1",
@@ -116,6 +118,23 @@
         "typescript": "5.9.3",
         "wrangler": "^4.148.0",
       },
+    },
+    "packages/client": {
+      "name": "@edgecms/client",
+      "version": "0.1.0",
+      "devDependencies": {
+        "@types/react": "^19.0.0",
+        "@types/react-dom": "^19.0.0",
+        "react": "^19.0.0",
+        "react-dom": "^19.0.0",
+        "typescript": "5.9.3",
+      },
+      "peerDependencies": {
+        "react": ">=18.0.0",
+      },
+      "optionalPeers": [
+        "react",
+      ],
     },
     "packages/create-app": {
       "name": "create-edgecms-app",
@@ -281,6 +300,8 @@
     "@date-fns/tz": ["@date-fns/tz@1.5.0", "", {}, "sha512-lwYN/vDPeNRULcepoE/LO2Pgx+7/RV+S9ARfbc9lr2DtGkOD7pAiruHvbR1RX3Qyf6ja47EWJDMsNK5vK08DJg=="],
 
     "@drizzle-team/brocli": ["@drizzle-team/brocli@0.11.0", "", {}, "sha512-hD3pekGiPg0WPCCGAZmusBBJsDqGUR66Y452YgQsZOnkdQ7ViEPKuyP4huUGEZQefp8g34RRodXYmJ2TbCH+tg=="],
+
+    "@edgecms/client": ["@edgecms/client@workspace:packages/client"],
 
     "@edgecms/plugin-sdk": ["@edgecms/plugin-sdk@workspace:packages/plugin-sdk"],
 

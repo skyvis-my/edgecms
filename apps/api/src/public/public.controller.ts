@@ -6,6 +6,7 @@ import { parsePublicFilters } from '@/public/query-filter'
 import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
+import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
 type CacheHeaders = Record<string, string | number>
@@ -352,6 +353,84 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     {
       query: t.Object({
         locale: t.Optional(t.String()),
+      }),
+    }
+  )
+  .post(
+    '/preview-token',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const tenantSlug =
+        tenantCtx?.tenant.slug ||
+        (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+        ctx.body?.tenantSlug
+
+      if (!tenantSlug) {
+        ctx.set.status = 400
+        return { error: 'Tenant context or tenantSlug is required' }
+      }
+
+      const secret =
+        workerEnv?.PREVIEW_SECRET ||
+        workerEnv?.BETTER_AUTH_SECRET ||
+        workerEnv?.EDGECMS_API_KEY ||
+        'edgecms_preview_secret'
+
+      const result = await generatePreviewToken({
+        tenantSlug,
+        entrySlug: ctx.body.entrySlug,
+        entryId: ctx.body.entryId,
+        collectionSlug: ctx.body.collectionSlug,
+        previewUrl: ctx.body.previewUrl,
+        ttlSeconds: ctx.body.ttlSeconds,
+        secret,
+      })
+
+      return result
+    },
+    {
+      body: t.Object({
+        tenantSlug: t.Optional(t.String()),
+        entrySlug: t.Optional(t.String()),
+        entryId: t.Optional(t.String()),
+        collectionSlug: t.Optional(t.String()),
+        previewUrl: t.Optional(t.String()),
+        ttlSeconds: t.Optional(t.Number()),
+      }),
+    }
+  )
+  .post(
+    '/preview-token/verify',
+    async (ctx) => {
+      const workerEnv = env as unknown as Env
+      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      const expectedTenantSlug =
+        tenantCtx?.tenant.slug ||
+        (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+        ctx.body?.tenantSlug
+
+      const secret =
+        workerEnv?.PREVIEW_SECRET ||
+        workerEnv?.BETTER_AUTH_SECRET ||
+        workerEnv?.EDGECMS_API_KEY ||
+        'edgecms_preview_secret'
+
+      const result = await verifyPreviewToken(ctx.body.token, secret, {
+        expectedTenantSlug: expectedTenantSlug || undefined,
+      })
+
+      if (!result.valid) {
+        ctx.set.status = 401
+        return { valid: false, error: result.error }
+      }
+
+      return { valid: true, payload: result.payload }
+    },
+    {
+      body: t.Object({
+        token: t.String(),
+        tenantSlug: t.Optional(t.String()),
       }),
     }
   )

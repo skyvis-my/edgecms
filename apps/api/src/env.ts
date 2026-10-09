@@ -34,6 +34,7 @@ export interface Env {
   MCP_API_KEY?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
+  PREVIEW_SECRET?: string
   WEBHOOK_ALLOWED_HOSTS?: string
   CORS_ALLOWED_ORIGINS?: string
   ADMIN_CORS_ALLOWED_ORIGINS?: string

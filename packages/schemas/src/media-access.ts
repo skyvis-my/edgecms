@@ -25,8 +25,8 @@ export const mediaAltTextMetadata = type({
 export const mediaFocalPointMetadata = type({
   tenantSlug: 'string > 0',
   assetId: 'string > 0',
-  x: 'number >= 0 <= 1',
-  y: 'number >= 0 <= 1',
+  x: '0 <= number <= 1',
+  y: '0 <= number <= 1',
 })
 
 export const mediaUploadPolicy = type({
