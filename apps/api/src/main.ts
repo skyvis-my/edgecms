@@ -1,23 +1,13 @@
 import { createApp, warmPublicCacheInBackground } from './app'
-import { bootstrapApp } from './runtime/bootstrap'
+import { ensureWorkerBootstrapped } from './runtime/bootstrap'
 import { handleQueue } from '@/webhooks/queue-consumer'
 import type { WebhookQueueMessage } from '@/webhooks/queue-producer'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import type { Env } from './env'
 
+export { ensureWorkerBootstrapped, resetWorkerBootstrapStateForTests } from './runtime/bootstrap'
+
 const app = createApp()
-
-let bootstrapped = false
-
-export async function ensureWorkerBootstrapped(workerEnv?: Env): Promise<void> {
-  if (bootstrapped) return
-  bootstrapped = true
-  await bootstrapApp({ env: workerEnv })
-}
-
-export function resetWorkerBootstrapStateForTests(): void {
-  bootstrapped = false
-}
 
 const LIVE_HEALTH_HEADERS: Record<string, string> = {
   'content-type': 'application/json; charset=utf-8',

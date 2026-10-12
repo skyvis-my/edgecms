@@ -79,7 +79,7 @@ function isLocalHttpOrigin(url: URL): boolean {
   )
 }
 
-function normalizeConfiguredOrigin(origin: string): string {
+export function normalizeConfiguredOrigin(origin: string): string {
   const trimmed = origin.trim().replace(/\/$/, '')
   if (trimmed === '*' || trimmed === 'null') {
     throw new Error(`Invalid CORS origin '${origin}'`)
@@ -97,7 +97,7 @@ function normalizeConfiguredOrigin(origin: string): string {
   return parsed.origin
 }
 
-function parseCorsAllowedOrigins(raw: string | undefined, defaults: string[] = []): Set<string> {
+export function parseCorsAllowedOrigins(raw: string | undefined, defaults: string[] = []): Set<string> {
   if (!raw) return new Set(defaults)
   const parsed = raw
     .split(',')
@@ -143,7 +143,7 @@ export function __resetParsedOriginsCacheForTests(): void {
   parsedOriginsCache.clear()
 }
 
-function getParsedOrigins(configured: string): Set<string> {
+export function getParsedOrigins(configured: string): Set<string> {
   let cached = parsedOriginsCache.get(configured)
   if (cached) {
     parsedOriginsCache.delete(configured)
@@ -164,7 +164,7 @@ function getParsedOrigins(configured: string): Set<string> {
   return set
 }
 
-function matchesConfiguredCorsOrigin(configured: string, candidateOrigin: string): boolean {
+export function matchesConfiguredCorsOrigin(configured: string, candidateOrigin: string): boolean {
   const normalizedCandidate = normalizeOrigin(candidateOrigin)
   return getParsedOrigins(configured).has(normalizedCandidate)
 }
@@ -274,7 +274,7 @@ function toResponseHeaders(headers: MutableHeaders): Record<string, string> {
   return result
 }
 
-function buildHstsHeader(config: Partial<Env>): string | undefined {
+export function buildHstsHeader(config: Partial<Env>): string | undefined {
   const rawMaxAge = config.HSTS_MAX_AGE_SECONDS
   if (!rawMaxAge) return undefined
   const maxAge = Number.parseInt(rawMaxAge, 10)
@@ -297,7 +297,7 @@ function buildHstsHeader(config: Partial<Env>): string | undefined {
     .join('; ')
 }
 
-function parseBooleanEnv(raw: string | undefined): boolean {
+export function parseBooleanEnv(raw: string | undefined): boolean {
   if (!raw) return false
   const normalized = raw.trim().toLowerCase()
   return normalized === '1' || normalized === 'true' || normalized === 'yes' || normalized === 'on'
@@ -314,13 +314,13 @@ function createErrorEnvelope(code: string, message: string, details?: unknown) {
   }
 }
 
-function toHttpErrorStatus(status: unknown): number {
+export function toHttpErrorStatus(status: unknown): number {
   if (typeof status !== 'number' || !Number.isInteger(status)) return 500
   if (status < 400 || status > 599) return 500
   return status
 }
 
-function mapStatusToErrorCode(status: number): string {
+export function mapStatusToErrorCode(status: number): string {
   switch (status) {
     case 400:
       return 'BAD_REQUEST'
@@ -861,3 +861,27 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
 }
 
 export type App = ReturnType<typeof createApp>
+
+// Re-export runtime bootstrap and lifecycle helpers for standalone consumers
+export {
+  bootstrapApp,
+  parsePluginHookTimeoutMs,
+  ensureWorkerBootstrapped,
+  resetWorkerBootstrapStateForTests,
+  type BootstrapOptions,
+  type BootstrapResult,
+} from '@/runtime/bootstrap'
+export {
+  createPluginRuntime,
+  type PluginRuntime,
+} from '@/plugins/plugin-loader'
+export {
+  createPluginRegistry,
+  type PluginRegistry,
+} from '@/plugins/plugin-registry'
+export {
+  createMetricsRegistry,
+  type MetricSink,
+  type MetricsRegistry,
+} from '@/observability/metrics'
+export type { Env } from '@/env'

@@ -41,7 +41,7 @@ Rationale:
 Status: Proposed; implementation and deployment qualification are pending.
 
 - [ADR: Modular, composable EdgeCMS with qualified deployment profiles](adr/2026-09-11-modular-composable-edgecms.md)
-- [Headless CMS benchmark and source evidence](comparisons/2026-09-11-headless-cms-benchmark.md)
-- [Gap implementation plan and verification gates](plans/2026-09-11-headless-cms-gap-implementation-plan.md)
+- Headless CMS benchmark and source evidence (internal reference)
+- Gap implementation plan and verification gates (internal reference)
 
 The proposal retains the decisions above. It defines consumer application packaging, isolated application composition, trusted extension contracts, reviewed agent execution, measured performance, admin journeys and separately qualified hosting profiles. It does not claim those planned capabilities are implemented.

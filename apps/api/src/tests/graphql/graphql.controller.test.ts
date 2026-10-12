@@ -27,7 +27,7 @@ const { graphqlController } = await import(
   `../../graphql/graphql.controller?bypass=${Date.now()}`
 )
 const { clearGraphQLSchemaCache } = await import(
-  `../../graphql/graphql-schema.builder?bypass=${Date.now()}`
+  '../../graphql/graphql-schema.builder'
 )
 
 describe('GraphQL Controller & GraphiQL Playground', () => {

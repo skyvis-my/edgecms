@@ -5,6 +5,7 @@ export type SeedOptions = {
   env?: 'local' | 'staging' | 'production'
   remote: boolean
   allowProduction: boolean
+  skipMigrations?: boolean
   email: string
   password: string
   tenantSlug: string
@@ -36,10 +37,13 @@ export function parseSeedOptions(
     throw new Error(`Unsupported seed env: ${targetEnv}`)
   }
 
+  const skipMigrations = args.includes('--skip-migrations') || args.includes('--no-migrate')
+
   return {
     env: targetEnv,
     remote: args.includes('--remote') || targetEnv !== 'local',
     allowProduction: args.includes('--allow-production'),
+    ...(skipMigrations ? { skipMigrations: true } : {}),
     email: getArg(args, '--email') ?? env.E2E_ADMIN_EMAIL ?? 'smoke.admin@example.com',
     password: getArg(args, '--password') ?? env.E2E_ADMIN_PASSWORD ?? 'SmokePassw0rd!',
     tenantSlug: getArg(args, '--tenant-slug') ?? env.E2E_TENANT_SLUG ?? 'smoke',
@@ -119,9 +123,29 @@ ON CONFLICT("tenantId", "slug") DO UPDATE SET
 `.trim()
 }
 
+export async function applyLocalMigrations(runner?: () => Promise<number>, cwd = apiDir) {
+  if (runner) {
+    const exitCode = await runner()
+    if (exitCode !== 0) throw new Error(`wrangler d1 migrations apply failed with exit code ${exitCode}`)
+    return
+  }
+  const cmd = ['bunx', 'wrangler', 'd1', 'migrations', 'apply', 'DB', '--local']
+  const proc = Bun.spawn(cmd, {
+    cwd,
+    stdout: 'inherit',
+    stderr: 'inherit',
+  })
+  const exitCode = await proc.exited
+  if (exitCode !== 0) throw new Error(`wrangler d1 migrations apply failed with exit code ${exitCode}`)
+}
+
 async function runWranglerSeed(options: SeedOptions, sql: string) {
   if (options.env === 'production' && !options.allowProduction) {
     throw new Error('Production smoke seed requires --allow-production')
+  }
+
+  if (options.env === 'local' && !options.remote && !options.skipMigrations) {
+    await applyLocalMigrations()
   }
 
   const dir = await Bun.$`mktemp -d`.text()

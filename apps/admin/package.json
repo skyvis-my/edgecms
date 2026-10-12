@@ -16,6 +16,7 @@
     "test": "bun test --isolate src",
     "test:coverage": "bun test --isolate --coverage src",
     "test:watch": "bun test --isolate --watch src",
+    "playwright": "playwright",
     "test:e2e": "playwright test",
     "test:e2e:live": "E2E_LIVE_API=1 E2E_LIVE_PERSISTED=1 playwright test",
     "test:e2e:integration-live": "E2E_LIVE_API=1 playwright test e2e/live-api.integration.spec.ts",

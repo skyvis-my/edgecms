@@ -254,7 +254,8 @@ export const aiImportService = {
 
     const file = input.file
     if (file.size > FILE_LIMIT) throw new Error('File is too large')
-    const contentType = file.type || 'application/octet-stream'
+    const rawContentType = file.type || 'application/octet-stream'
+    const contentType = rawContentType.split(';')[0]?.trim().toLowerCase() || 'application/octet-stream'
     if (!TEXT_CONTENT_TYPES.has(contentType) && !contentType.startsWith('image/')) {
       throw new Error('File type is not supported')
     }

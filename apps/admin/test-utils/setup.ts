@@ -62,6 +62,7 @@ const htmlElementPrototype = globalThis.window.HTMLElement.prototype as HTMLElem
 
 htmlElementPrototype.attachEvent ??= () => {}
 htmlElementPrototype.detachEvent ??= () => {}
+htmlElementPrototype.scrollIntoView ??= () => {}
 
 const matchers = await import('@testing-library/jest-dom/matchers')
 expect.extend(matchers)

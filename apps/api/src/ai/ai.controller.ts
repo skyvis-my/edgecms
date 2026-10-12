@@ -226,8 +226,15 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       try {
         const contentType = request.headers.get('content-type') ?? ''
         if (contentType.includes('multipart/form-data')) {
-          const form = await request.formData()
-          const file = form.get('file')
+          let file: unknown = (elysiaCtx.body as { file?: unknown } | undefined)?.file
+          if (!(file instanceof File)) {
+            try {
+              const form = await request.formData()
+              file = form.get('file')
+            } catch {
+              // Body may already be parsed
+            }
+          }
           if (!(file instanceof File)) throw new Error('File is required')
           const source = await aiImportService.addSource(
             db,
@@ -240,16 +247,25 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
           return { success: true as const, data: { source } }
         }
 
-        const payload = (await request.json()) as
+        let payload = elysiaCtx.body as
           | { kind?: 'text'; text?: string }
           | { kind?: 'asset'; existingAssetId?: string }
+          | undefined
+        if (!payload || typeof payload !== 'object') {
+          try {
+            payload = (await request.json()) as typeof payload
+          } catch {
+            // Body may already be parsed
+          }
+        }
+        const safePayload = payload ?? {}
         const source =
-          payload.kind === 'asset'
+          safePayload.kind === 'asset'
             ? await aiImportService.addSource(
                 db,
                 workerEnv,
                 params.batchId,
-                { kind: 'asset', existingAssetId: payload.existingAssetId ?? '' },
+                { kind: 'asset', existingAssetId: safePayload.existingAssetId ?? '' },
                 tenantCtx?.tenant.id
               )
             : await aiImportService.addSource(
@@ -258,7 +274,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
                 params.batchId,
                 {
                   kind: 'text',
-                  text: 'text' in payload && typeof payload.text === 'string' ? payload.text : '',
+                  text: 'text' in safePayload && typeof safePayload.text === 'string' ? safePayload.text : '',
                 },
                 tenantCtx?.tenant.id
               )

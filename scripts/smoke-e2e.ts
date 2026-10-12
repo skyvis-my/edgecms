@@ -112,7 +112,10 @@ const runSmoke = async (options: SmokeOptions) => {
     }
 
     await runCommand('ensure playwright chromium', [
-      'bunx',
+      'bun',
+      'run',
+      '--filter',
+      'edgecms-admin',
       'playwright',
       'install',
       ...(process.env.CI ? ['--with-deps'] : []),

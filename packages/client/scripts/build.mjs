@@ -21,6 +21,7 @@ if (!noEmit) {
       format: 'esm',
       external: ['react', 'react-dom', 'react/*'],
       splitting: false,
+      minify: true,
     })
 
     if (!bundleResult.success) {
@@ -45,6 +46,7 @@ if (!noEmit) {
         'browser',
         '--format',
         'esm',
+        '--minify',
         '--external',
         'react',
         '--external',
