@@ -7,7 +7,7 @@ import type { Env } from './env'
 
 export { ensureWorkerBootstrapped, resetWorkerBootstrapStateForTests } from './runtime/bootstrap'
 
-const app = createApp()
+export const app = createApp()
 
 const LIVE_HEALTH_HEADERS: Record<string, string> = {
   'content-type': 'application/json; charset=utf-8',
@@ -21,12 +21,13 @@ const LIVE_HEALTH_HEADERS: Record<string, string> = {
 
 const appFetch = app.fetch as (request: Request, ...args: unknown[]) => Promise<Response>
 
-const worker = Object.assign(app, {
-  async queue(batch: MessageBatch<WebhookQueueMessage>, env: Env, _ctx: ExecutionContext) {
-    await ensureWorkerBootstrapped(env)
-    return handleQueue(batch, env)
-  },
-  async fetch(request: Request, ...args: [any?, any?]) {
+const worker = Object.create(app)
+worker.queue = async (batch: MessageBatch<WebhookQueueMessage>, env: Env, _ctx: ExecutionContext) => {
+  await ensureWorkerBootstrapped(env)
+  return handleQueue(batch, env)
+}
+Object.defineProperty(worker, 'fetch', {
+  value: async (request: Request, ...args: [any?, any?]) => {
     const url = request.url
     if (
       (request.method === 'GET' || request.method === 'HEAD') &&
@@ -44,6 +45,8 @@ const worker = Object.assign(app, {
     warmPublicCacheInBackground(env, executionCtx)
     return appFetch(request, ...args)
   },
+  writable: true,
+  configurable: true,
 })
 
 export default worker

@@ -17,12 +17,13 @@
   },
   "scripts": {
     "dev": "wrangler dev",
-    "build": "tsc --noEmit",
+    "build:worker": "bun scripts/build-worker.ts",
+    "build": "tsc --noEmit && bun run build:worker",
     "test": "bun test --isolate",
     "test:coverage": "bun test --isolate --coverage",
-    "deploy": "wrangler deploy",
-    "deploy:staging": "wrangler deploy --env staging",
-    "deploy:production": "wrangler deploy --env production",
+    "deploy": "bun run build:worker && wrangler deploy",
+    "deploy:staging": "bun run build:worker && wrangler deploy --env staging",
+    "deploy:production": "bun run build:worker && wrangler deploy --env production",
     "typecheck": "tsc --noEmit",
     "clean": "rm -rf node_modules .wrangler",
     "lint": "oxlint .",
@@ -47,7 +48,8 @@
     "better-auth": "^1.7.7",
     "drizzle-orm": "^0.45.3",
     "elysia": "^2.0.0-beta.30",
-    "graphql": "^17.0.2"
+    "graphql": "^17.0.2",
+    "typebox": "^1.3.36"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260702.1",

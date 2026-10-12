@@ -59,7 +59,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     body: t.Object({
       url: t.String({ minLength: 1 }),
       events: t.Array(t.String()),
-      headers: t.Optional(t.Record(t.String(), t.String())),
+      headers: t.Optional(t.Record(t.String(), t.String(), { properties: {} })),
       enabled: t.Optional(t.Boolean()),
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
@@ -120,7 +120,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     body: t.Object({
       url: t.Optional(t.String({ minLength: 1 })),
       events: t.Optional(t.Array(t.String())),
-      headers: t.Optional(t.Record(t.String(), t.String())),
+      headers: t.Optional(t.Record(t.String(), t.String(), { properties: {} })),
       enabled: t.Optional(t.Boolean()),
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),

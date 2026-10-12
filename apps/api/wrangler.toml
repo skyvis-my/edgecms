@@ -1,7 +1,10 @@
 name = "edgecms-api"
-main = "src/main.ts"
+main = "dist/worker.js"
 compatibility_date = "2025-06-02"
 compatibility_flags = ["nodejs_compat"]
+
+[build]
+command = "bun scripts/build-worker.ts"
 
 # Optional AI Gateway policy controls
 # Set these via `wrangler secret put` or environment variables at deploy time.

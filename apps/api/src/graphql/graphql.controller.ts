@@ -101,7 +101,7 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
   .post('/', {
     body: t.Object({
       query: t.String(),
-      variables: t.Optional(t.Record(t.String(), t.Unknown())),
+      variables: t.Optional(t.Record(t.String(), t.Unknown(), { properties: {} })),
       operationName: t.Optional(t.String()),
     }),
   }, async (ctx) => {

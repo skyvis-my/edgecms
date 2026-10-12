@@ -6,7 +6,7 @@ import { warmPublicCache } from '@/cache/cache-warming'
 import { assetsController } from '@/assets/assets.controller'
 import { cacheStatsController } from '@/cache/cache-stats.controller'
 import { systemController } from '@/system/system.controller'
-import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { betterAuthPlugin, handleBetterAuth } from '@/auth/auth.middleware'
 import { authorizeApiRequest, requiresAuthorizationCheck } from '@/auth/authorization'
 import {
   createSignedCsrfToken,
@@ -651,6 +651,8 @@ export const createApp = (options: CreateAppOptions = {}) => {
         })
       )
       .use(betterAuthPlugin)
+      .all('/api/auth', ({ request }) => handleBetterAuth(request))
+      .all('/api/auth/*', ({ request }) => handleBetterAuth(request))
       .get('/api/csrf', async ({ request, set }) => {
         const token = await createSignedCsrfToken((env as Env).BETTER_AUTH_SECRET!)
         ;(set.headers as MutableHeaders)['Set-Cookie'] = formatCsrfCookieHeader(token, {
@@ -760,6 +762,11 @@ export const createApp = (options: CreateAppOptions = {}) => {
         }
       })
       .onError(({ code, error, set }) => {
+        logger.error('request_failed', {
+          code,
+          status: set.status,
+          error: error instanceof Error ? error.stack ?? error.message : String(error),
+        })
         if (code === 'VALIDATION') {
           set.status = 422
           return createErrorEnvelope('VALIDATION_ERROR', 'Request validation failed')

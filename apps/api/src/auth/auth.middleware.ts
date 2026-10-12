@@ -28,34 +28,32 @@ import { getSessionForRequest } from './session-cache'
  *   })
  * ```
  */
-export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
-  .mount('/api/auth', (request) => {
-    const typedEnv = env as unknown as Env
-    const url = getRequestUrl(request)
-    const baseURL = url.origin
-    const auth = createAuth(typedEnv.DB, {
-      secret: typedEnv.BETTER_AUTH_SECRET,
-      baseURL,
-      entra: {
-        clientId: typedEnv.ENTRA_CLIENT_ID,
-        clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
-        tenantId: typedEnv.ENTRA_TENANT_ID,
-      },
-      google: {
-        clientId: typedEnv.GOOGLE_CLIENT_ID,
-        clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
-      },
-    })
-    // better-auth handler expects the full URL path starting from basePath.
-    // When Elysia mounts at /api/auth, it strips that prefix from the request,
-    // so we need to reconstruct the full URL for better-auth.
-    const pathname = url.pathname.startsWith('/api/auth')
-      ? url.pathname
-      : `/api/auth${url.pathname}`
-    const fullUrl = new URL(`${pathname}${url.search}`, url.origin)
-    const fullRequest = new Request(fullUrl.toString(), request)
-    return auth.handler(fullRequest)
+export const handleBetterAuth = (request: Request) => {
+  const typedEnv = env as unknown as Env
+  const url = getRequestUrl(request)
+  const baseURL = url.origin
+  const auth = createAuth(typedEnv.DB, {
+    secret: typedEnv.BETTER_AUTH_SECRET,
+    baseURL,
+    entra: {
+      clientId: typedEnv.ENTRA_CLIENT_ID,
+      clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+      tenantId: typedEnv.ENTRA_TENANT_ID,
+    },
+    google: {
+      clientId: typedEnv.GOOGLE_CLIENT_ID,
+      clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
+    },
   })
+  const pathname = url.pathname.startsWith('/api/auth')
+    ? url.pathname
+    : `/api/auth${url.pathname}`
+  const fullUrl = new URL(`${pathname}${url.search}`, url.origin)
+  const fullRequest = new Request(fullUrl.toString(), request)
+  return auth.handler(fullRequest)
+}
+
+export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
   .macro({
     auth: {
       async derive({ status, request }) {
