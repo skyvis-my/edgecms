@@ -10,7 +10,7 @@
  *   - cloudflare:workers   → Worker runtime
  *   - node:*               → nodejs_compat compatibility flag
  */
-import { existsSync, rmSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs'
+import { existsSync, rmSync, mkdirSync, writeFileSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
@@ -126,7 +126,12 @@ export * from './app.js'
 `,
   )
 
-  console.log(`Built: ${relative(repoRoot, distDir)}/index.js, app.js, bootstrap.js`)
+  // Write the index.d.ts declarations from src/index.ts
+  const srcDeclarations = readFileSync(join(packageRoot, 'src', 'index.ts'), 'utf8')
+  writeFileSync(join(distDir, 'index.d.ts'), srcDeclarations)
+
+  console.log(`Built: ${relative(repoRoot, distDir)}/index.js, app.js, bootstrap.js, index.d.ts`)
+  process.exit(0)
 }
 
 // --- Step 2: Emit type declarations ---
