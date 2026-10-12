@@ -9,7 +9,7 @@ import { publicService, type ImageTransformOptions } from './public.service'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
-type CacheHeaders = Record<string, string | number>
+type CacheHeaders = Record<string, string | number | string[] | undefined>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
 const PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS = 3600
 const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
@@ -170,267 +170,247 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     return result.data
   })
-  .get(
-    '/:collectionSlug',
-    async (ctx) => {
-      const { params, query, set } = ctx
-      const page = parsePositiveInt(query.page as string | undefined, 1)
-      const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
-
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-
-      const x402Res = await handleX402Gate(ctx, {
-        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
-        collectionSlug: params.collectionSlug,
-        kv,
-      })
-      if (x402Res) return x402Res
-
-      const rawQuery = Object.fromEntries(getRequestUrl(ctx.request).searchParams.entries()) as Record<
-        string,
-        string | undefined
-      >
-      const { filters, sort, errors } = parsePublicFilters(rawQuery)
-      if (errors.length > 0) {
-        set.status = 400
-        setPublicMissCache(set.headers)
-        return { error: 'Invalid filter parameters', details: errors }
-      }
-
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: params.collectionSlug,
-        locale: (query.locale as string) || 'en',
-        page,
-        perPage,
-        tenantId: tenantCtx?.tenant.id,
-        filters,
-        sort,
-      })
-
-      if (!result.success && result.error.status === 404) {
-        const singletonFallback = await publicService.getSingletonEntry({
-          db,
-          kv,
-          collectionSlug: params.collectionSlug,
-          locale: (query.locale as string) || 'en',
-          tenantId: tenantCtx?.tenant.id,
-        })
-
-        if (singletonFallback.success) {
-          setPublicCacheHeaders(
-            set.headers,
-            singletonFallback.data.cache.cacheTag,
-            singletonFallback.data.cache.browserTTL,
-            singletonFallback.data.cache.cdnTTL,
-            singletonFallback.data.cache.debugHeaders
-          )
-          return singletonFallback.data.payload
-        }
-      }
-
-      if (!result.success) {
-        set.status = result.error.status
-        setPublicMissCache(set.headers)
-        return { error: result.error.message }
-      }
-
-      setPublicCacheHeaders(
-        set.headers,
-        result.data.cache.cacheTag,
-        result.data.cache.browserTTL,
-        result.data.cache.cdnTTL,
-        result.data.cache.debugHeaders
-      )
-
-      return result.data.payload
-    },
-    {
-      query: t.Object({
-        locale: t.Optional(t.String()),
-        page: t.Optional(t.String()),
-        perPage: t.Optional(t.String()),
-        sort: t.Optional(t.String()),
-      }),
+  .get('/:collectionSlug', {
+    query: t.Object({
+      locale: t.Optional(t.String()),
+      page: t.Optional(t.String()),
+      perPage: t.Optional(t.String()),
+      sort: t.Optional(t.String()),
+    }),
+  }, async (ctx) => {
+    const { params, query, set } = ctx
+    const page = parsePositiveInt(query.page as string | undefined, 1)
+    const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
+  
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+  
+    const x402Res = await handleX402Gate(ctx, {
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      collectionSlug: params.collectionSlug,
+      kv,
+    })
+    if (x402Res) return x402Res
+  
+    const rawQuery = Object.fromEntries(getRequestUrl(ctx.request).searchParams.entries()) as Record<
+      string,
+      string | undefined
+    >
+    const { filters, sort, errors } = parsePublicFilters(rawQuery)
+    if (errors.length > 0) {
+      set.status = 400
+      setPublicMissCache(set.headers)
+      return { error: 'Invalid filter parameters', details: errors }
     }
-  )
-  .get(
-    '/:collectionSlug/:entryIdOrSlug',
-    async (ctx) => {
-      const { params, query, set } = ctx
-      const depthParam = Number.parseInt((query.depth as string) || '1', 10)
-      const depth = Math.min(Math.max(depthParam, 1), 3)
-
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-
-      const x402Res = await handleX402Gate(ctx, {
-        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
-        collectionSlug: params.collectionSlug,
-        kv,
-      })
-      if (x402Res) return x402Res
-
-      const result = await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: params.collectionSlug,
-        idOrSlug: params.entryIdOrSlug,
-        locale: (query.locale as string) || 'en',
-        populateParam: (query.populate as string) || '',
-        depth,
-        tenantId: tenantCtx?.tenant.id,
-      })
-
-      if (!result.success) {
-        set.status = result.error.status
-        setPublicMissCache(set.headers)
-        return { error: result.error.message }
-      }
-
-      setPublicCacheHeaders(
-        set.headers,
-        result.data.cache.cacheTag,
-        result.data.cache.browserTTL,
-        result.data.cache.cdnTTL,
-        result.data.cache.debugHeaders
-      )
-
-      return result.data.payload
-    },
-    {
-      query: t.Object({
-        locale: t.Optional(t.String()),
-        populate: t.Optional(t.String()),
-        depth: t.Optional(t.String()),
-      }),
-    }
-  )
-  .get(
-    '/singleton/:collectionSlug',
-    async (ctx) => {
-      const { params, query, set } = ctx
-
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
-
-      const x402Res = await handleX402Gate(ctx, {
-        secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
-        collectionSlug: params.collectionSlug,
-        kv,
-      })
-      if (x402Res) return x402Res
-
-      const result = await publicService.getSingletonEntry({
+  
+    const result = await publicService.getCollectionList({
+      db,
+      kv,
+      collectionSlug: params.collectionSlug,
+      locale: (query.locale as string) || 'en',
+      page,
+      perPage,
+      tenantId: tenantCtx?.tenant.id,
+      filters,
+      sort,
+    })
+  
+    if (!result.success && result.error.status === 404) {
+      const singletonFallback = await publicService.getSingletonEntry({
         db,
         kv,
         collectionSlug: params.collectionSlug,
         locale: (query.locale as string) || 'en',
         tenantId: tenantCtx?.tenant.id,
       })
-
-      if (!result.success) {
-        set.status = result.error.status
-        setPublicMissCache(set.headers)
-        return { error: result.error.message }
+  
+      if (singletonFallback.success) {
+        setPublicCacheHeaders(
+          set.headers,
+          singletonFallback.data.cache.cacheTag,
+          singletonFallback.data.cache.browserTTL,
+          singletonFallback.data.cache.cdnTTL,
+          singletonFallback.data.cache.debugHeaders
+        )
+        return singletonFallback.data.payload
       }
-
-      setPublicCacheHeaders(
-        set.headers,
-        result.data.cache.cacheTag,
-        result.data.cache.browserTTL,
-        result.data.cache.cdnTTL,
-        result.data.cache.debugHeaders
-      )
-
-      return result.data.payload
-    },
-    {
-      query: t.Object({
-        locale: t.Optional(t.String()),
-      }),
     }
-  )
-  .post(
-    '/preview-token',
-    async (ctx) => {
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const tenantSlug =
-        tenantCtx?.tenant.slug ||
-        (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-        ctx.body?.tenantSlug
-
-      if (!tenantSlug) {
-        ctx.set.status = 400
-        return { error: 'Tenant context or tenantSlug is required' }
-      }
-
-      const secret =
-        workerEnv?.PREVIEW_SECRET ||
-        workerEnv?.BETTER_AUTH_SECRET ||
-        workerEnv?.EDGECMS_API_KEY ||
-        'edgecms_preview_secret'
-
-      const result = await generatePreviewToken({
-        tenantSlug,
-        entrySlug: ctx.body.entrySlug,
-        entryId: ctx.body.entryId,
-        collectionSlug: ctx.body.collectionSlug,
-        previewUrl: ctx.body.previewUrl,
-        ttlSeconds: ctx.body.ttlSeconds,
-        secret,
-      })
-
-      return result
-    },
-    {
-      body: t.Object({
-        tenantSlug: t.Optional(t.String()),
-        entrySlug: t.Optional(t.String()),
-        entryId: t.Optional(t.String()),
-        collectionSlug: t.Optional(t.String()),
-        previewUrl: t.Optional(t.String()),
-        ttlSeconds: t.Optional(t.Number()),
-      }),
+  
+    if (!result.success) {
+      set.status = result.error.status
+      setPublicMissCache(set.headers)
+      return { error: result.error.message }
     }
-  )
-  .post(
-    '/preview-token/verify',
-    async (ctx) => {
-      const workerEnv = env as unknown as Env
-      const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-      const expectedTenantSlug =
-        tenantCtx?.tenant.slug ||
-        (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-        ctx.body?.tenantSlug
-
-      const secret =
-        workerEnv?.PREVIEW_SECRET ||
-        workerEnv?.BETTER_AUTH_SECRET ||
-        workerEnv?.EDGECMS_API_KEY ||
-        'edgecms_preview_secret'
-
-      const result = await verifyPreviewToken(ctx.body.token, secret, {
-        expectedTenantSlug: expectedTenantSlug || undefined,
-      })
-
-      if (!result.valid) {
-        ctx.set.status = 401
-        return { valid: false, error: result.error }
-      }
-
-      return { valid: true, payload: result.payload }
-    },
-    {
-      body: t.Object({
-        token: t.String(),
-        tenantSlug: t.Optional(t.String()),
-      }),
+  
+    setPublicCacheHeaders(
+      set.headers,
+      result.data.cache.cacheTag,
+      result.data.cache.browserTTL,
+      result.data.cache.cdnTTL,
+      result.data.cache.debugHeaders
+    )
+  
+    return result.data.payload
+  })
+  .get('/:collectionSlug/:entryIdOrSlug', {
+    query: t.Object({
+      locale: t.Optional(t.String()),
+      populate: t.Optional(t.String()),
+      depth: t.Optional(t.String()),
+    }),
+  }, async (ctx) => {
+    const { params, query, set } = ctx
+    const depthParam = Number.parseInt((query.depth as string) || '1', 10)
+    const depth = Math.min(Math.max(depthParam, 1), 3)
+  
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+  
+    const x402Res = await handleX402Gate(ctx, {
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      collectionSlug: params.collectionSlug,
+      kv,
+    })
+    if (x402Res) return x402Res
+  
+    const result = await publicService.getCollectionEntry({
+      db,
+      kv,
+      collectionSlug: params.collectionSlug,
+      idOrSlug: params.entryIdOrSlug,
+      locale: (query.locale as string) || 'en',
+      populateParam: (query.populate as string) || '',
+      depth,
+      tenantId: tenantCtx?.tenant.id,
+    })
+  
+    if (!result.success) {
+      set.status = result.error.status
+      setPublicMissCache(set.headers)
+      return { error: result.error.message }
     }
-  )
+  
+    setPublicCacheHeaders(
+      set.headers,
+      result.data.cache.cacheTag,
+      result.data.cache.browserTTL,
+      result.data.cache.cdnTTL,
+      result.data.cache.debugHeaders
+    )
+  
+    return result.data.payload
+  })
+  .get('/singleton/:collectionSlug', {
+    query: t.Object({
+      locale: t.Optional(t.String()),
+    }),
+  }, async (ctx) => {
+    const { params, query, set } = ctx
+  
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+  
+    const x402Res = await handleX402Gate(ctx, {
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      collectionSlug: params.collectionSlug,
+      kv,
+    })
+    if (x402Res) return x402Res
+  
+    const result = await publicService.getSingletonEntry({
+      db,
+      kv,
+      collectionSlug: params.collectionSlug,
+      locale: (query.locale as string) || 'en',
+      tenantId: tenantCtx?.tenant.id,
+    })
+  
+    if (!result.success) {
+      set.status = result.error.status
+      setPublicMissCache(set.headers)
+      return { error: result.error.message }
+    }
+  
+    setPublicCacheHeaders(
+      set.headers,
+      result.data.cache.cacheTag,
+      result.data.cache.browserTTL,
+      result.data.cache.cdnTTL,
+      result.data.cache.debugHeaders
+    )
+  
+    return result.data.payload
+  })
+  .post('/preview-token', {
+    body: t.Object({
+      tenantSlug: t.Optional(t.String()),
+      entrySlug: t.Optional(t.String()),
+      entryId: t.Optional(t.String()),
+      collectionSlug: t.Optional(t.String()),
+      previewUrl: t.Optional(t.String()),
+      ttlSeconds: t.Optional(t.Number()),
+    }),
+  }, async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const tenantSlug =
+      tenantCtx?.tenant.slug ||
+      (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+      ctx.body?.tenantSlug
+  
+    if (!tenantSlug) {
+      ctx.set.status = 400
+      return { error: 'Tenant context or tenantSlug is required' }
+    }
+  
+    const secret =
+      workerEnv?.PREVIEW_SECRET ||
+      workerEnv?.BETTER_AUTH_SECRET ||
+      workerEnv?.EDGECMS_API_KEY ||
+      'edgecms_preview_secret'
+  
+    const result = await generatePreviewToken({
+      tenantSlug,
+      entrySlug: ctx.body.entrySlug,
+      entryId: ctx.body.entryId,
+      collectionSlug: ctx.body.collectionSlug,
+      previewUrl: ctx.body.previewUrl,
+      ttlSeconds: ctx.body.ttlSeconds,
+      secret,
+    })
+  
+    return result
+  })
+  .post('/preview-token/verify', {
+    body: t.Object({
+      token: t.String(),
+      tenantSlug: t.Optional(t.String()),
+    }),
+  }, async (ctx) => {
+    const workerEnv = env as unknown as Env
+    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const expectedTenantSlug =
+      tenantCtx?.tenant.slug ||
+      (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+      ctx.body?.tenantSlug
+  
+    const secret =
+      workerEnv?.PREVIEW_SECRET ||
+      workerEnv?.BETTER_AUTH_SECRET ||
+      workerEnv?.EDGECMS_API_KEY ||
+      'edgecms_preview_secret'
+  
+    const result = await verifyPreviewToken(ctx.body.token, secret, {
+      expectedTenantSlug: expectedTenantSlug || undefined,
+    })
+  
+    if (!result.valid) {
+      ctx.set.status = 401
+      return { valid: false, error: result.error }
+    }
+  
+    return { valid: true, payload: result.payload }
+  })

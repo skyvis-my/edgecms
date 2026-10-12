@@ -43,10 +43,18 @@ export function applyTenantPathAliases<T extends RequestEntryPoints>(app: T): T 
   const originalHandle = app.handle.bind(app)
   const originalFetch = app.fetch.bind(app)
 
-  app.handle = ((request: Request) =>
-    originalHandle(rewriteTenantScopedRequest(request))) as T['handle']
-  app.fetch = ((request: Request, ...args: unknown[]) =>
-    originalFetch(rewriteTenantScopedRequest(request), ...args)) as T['fetch']
+  Object.defineProperty(app, 'handle', {
+    value: ((request: Request) =>
+      originalHandle(rewriteTenantScopedRequest(request))) as T['handle'],
+    writable: true,
+    configurable: true,
+  })
+  Object.defineProperty(app, 'fetch', {
+    value: ((request: Request, ...args: unknown[]) =>
+      originalFetch(rewriteTenantScopedRequest(request), ...args)) as T['fetch'],
+    writable: true,
+    configurable: true,
+  })
 
   return app
 }

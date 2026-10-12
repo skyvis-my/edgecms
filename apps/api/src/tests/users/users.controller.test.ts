@@ -13,7 +13,7 @@ mock.module('@/database/db', () => ({ createDb: vi.fn(() => ({ select: vi.fn() }
 mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
-      resolve() {
+      derive() {
         return { user: { id: 'user-1', email: 'user@example.com', name: 'User' } }
       },
     },

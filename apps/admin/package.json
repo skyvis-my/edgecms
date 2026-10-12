@@ -27,7 +27,9 @@
     "knip": "knip --include dependencies,unlisted,binaries --no-config-hints"
   },
   "dependencies": {
-    "@elysiajs/eden": "1.4.6",
+    "@edgecms/client": "workspace:*",
+    "@edgecms/schemas": "workspace:*",
+    "@elysia/eden": "^2.0.0-beta.6",
     "@floating-ui/dom": "^1.8.0",
     "@hookform/resolvers": "^5.9.1",
     "@jsquash/avif": "^2.1.1",
@@ -67,8 +69,6 @@
     "date-fns": "^4.4.0",
     "dexie": "^4.4.6",
     "dexie-react-hooks": "^4.4.0",
-    "@edgecms/client": "workspace:*",
-    "@edgecms/schemas": "workspace:*",
     "edgecms-api": "workspace:*",
     "input-otp": "^1.5.0",
     "lucide-react": "^0.561.0",

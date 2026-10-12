@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers'
-import { Elysia } from 'elysia'
+import { Elysia, status } from 'elysia'
 import { createAuth } from '@/auth/auth'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { getSessionForRequest } from '@/auth/session-cache'
@@ -35,90 +35,59 @@ import { tenantsRepository } from './tenants.repository'
  * (Task 6.3) is ready.
  */
 export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
-  .use(betterAuthPlugin)
-  .derive(
-    { as: 'scoped' },
-    async ({ params, set, request }): Promise<{ tenant?: TenantContext }> => {
-      // Extract tenant slug from path params
-      const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
+  .use(betterAuthPlugin).derive('plugin', async ({ params, request }): Promise<{ tenant?: TenantContext }> => {
+  // Extract tenant slug from path params
+  const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
 
-      // If no tenantSlug in params, this is not a tenant-scoped route
-      // Return empty context (will be ignored by non-tenant routes)
-      if (!tenantSlug) {
-        return {}
-      }
+  // If no tenantSlug in params, this is not a tenant-scoped route
+  // Return empty context (will be ignored by non-tenant routes)
+  if (!tenantSlug) {
+    return {}
+  }
 
-      // Get global database binding
-      const db = createDb((env as unknown as Env).DB)
+  // Get global database binding
+  const db = createDb((env as unknown as Env).DB)
 
-      // Lookup tenant by slug
-      const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
+  // Lookup tenant by slug
+  const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
 
-      // Tenant not found
-      if (!tenant) {
-        set.status = 404
-        throw new Error(`Tenant '${tenantSlug}' not found`)
-      }
+  // Tenant not found
+  if (!tenant) {
+    throw status(404, `Tenant '${tenantSlug}' not found`)
+  }
 
-      // Check tenant status
-      if (tenant.status !== 'active') {
-        set.status = 403
-        throw new Error(`Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
-      }
+  // Check tenant status
+  if (tenant.status !== 'active') {
+    throw status(403, `Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
+  }
 
-      // Verify tenant membership for authenticated users
-      // Public routes (unauthenticated) skip this check
-      const typedEnv = env as unknown as Env
-      const auth = createAuth(typedEnv.DB, {
-        secret: typedEnv.BETTER_AUTH_SECRET,
-        baseURL: getRequestUrl(request).origin,
-        entra: {
-          clientId: typedEnv.ENTRA_CLIENT_ID,
-          clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
-          tenantId: typedEnv.ENTRA_TENANT_ID,
-        },
-        google: {
-          clientId: typedEnv.GOOGLE_CLIENT_ID,
-          clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
-        },
-      })
-      const session = await getSessionForRequest(auth, request)
+  // Verify tenant membership for authenticated users
+  // Public routes (unauthenticated) skip this check
+  const typedEnv = env as unknown as Env
+  const auth = createAuth(typedEnv.DB, {
+    secret: typedEnv.BETTER_AUTH_SECRET,
+    baseURL: getRequestUrl(request).origin,
+    entra: {
+      clientId: typedEnv.ENTRA_CLIENT_ID,
+      clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
+      tenantId: typedEnv.ENTRA_TENANT_ID,
+    },
+    google: {
+      clientId: typedEnv.GOOGLE_CLIENT_ID,
+      clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
+    },
+  })
+  const session = await getSessionForRequest(auth, request)
 
-      if (session?.user) {
-        const sessionUserRole = (session.user as { role?: unknown }).role
-        const sessionPayloadRole = (session.session as { role?: unknown } | undefined)?.role
-        const isSuperAdminByRole =
-          hasSuperAdminRole(sessionUserRole) || hasSuperAdminRole(sessionPayloadRole)
-        if (
-          isSuperAdminByRole ||
-          isSuperAdminEmail(session.user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
-        ) {
-          return {
-            tenant: {
-              tenant: {
-                id: tenant.id,
-                slug: tenant.slug,
-                name: tenant.name,
-                status: tenant.status,
-                mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-                mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-                mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-              },
-              resources: {
-                mode: 'shared',
-              },
-            },
-          }
-        }
-
-        const role = await verifyTenantMembership(db, session.user.id, tenant.id)
-        if (!role) {
-          set.status = 403
-          throw new Error(`User is not a member of tenant '${tenantSlug}'`)
-        }
-      }
-
-      // Attach tenant context to request
+  if (session?.user) {
+    const sessionUserRole = (session.user as { role?: unknown }).role
+    const sessionPayloadRole = (session.session as { role?: unknown } | undefined)?.role
+    const isSuperAdminByRole =
+      hasSuperAdminRole(sessionUserRole) || hasSuperAdminRole(sessionPayloadRole)
+    if (
+      isSuperAdminByRole ||
+      isSuperAdminEmail(session.user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+    ) {
       return {
         tenant: {
           tenant: {
@@ -136,4 +105,28 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
         },
       }
     }
-  )
+
+    const role = await verifyTenantMembership(db, session.user.id, tenant.id)
+    if (!role) {
+      throw status(403, `User is not a member of tenant '${tenantSlug}'`)
+    }
+  }
+
+  // Attach tenant context to request
+  return {
+    tenant: {
+      tenant: {
+        id: tenant.id,
+        slug: tenant.slug,
+        name: tenant.name,
+        status: tenant.status,
+        mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+        mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+        mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
+      },
+      resources: {
+        mode: 'shared',
+      },
+    },
+  }
+})

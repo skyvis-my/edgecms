@@ -20,7 +20,7 @@ vi.mock('@/database/db', () => ({
 vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
-      resolve() {
+      derive() {
         return { user: { id: 'u1' } }
       },
     },

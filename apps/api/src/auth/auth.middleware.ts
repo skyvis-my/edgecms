@@ -28,7 +28,7 @@ import { getSessionForRequest } from './session-cache'
  *   })
  * ```
  */
-export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
+export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
   .mount('/api/auth', (request) => {
     const typedEnv = env as unknown as Env
     const url = getRequestUrl(request)
@@ -58,7 +58,7 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth', aot: false })
   })
   .macro({
     auth: {
-      async resolve({ status, request }) {
+      async derive({ status, request }) {
         const typedEnv = env as unknown as Env
         const baseURL = getRequestUrl(request).origin
         const auth = createAuth(typedEnv.DB, {

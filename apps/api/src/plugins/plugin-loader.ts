@@ -108,6 +108,12 @@ function sanitizeToolCommands(raw: unknown): Array<{
 }
 
 function getRoutePaths(routeApp: AnyElysia): string[] {
+  const routes = (routeApp as unknown as { routes?: Array<{ path?: unknown }> }).routes
+  if (Array.isArray(routes)) {
+    return routes
+      .map((route) => route.path)
+      .filter((path): path is string => typeof path === 'string')
+  }
   const history =
     (routeApp as unknown as {
       router?: { history?: Array<{ path?: unknown }> }

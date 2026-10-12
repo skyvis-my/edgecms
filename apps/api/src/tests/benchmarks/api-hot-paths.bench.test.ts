@@ -542,8 +542,8 @@ function installBenchmarkModuleMocks(): void {
     },
   }))
 
-  mock.module('@/plugins/plugin-registry', () => ({
-    pluginRegistry: {
+  mock.module('@/plugins/plugin-registry', () => {
+    const mockReg = {
       register: vi.fn(),
       execute: vi.fn(async () => undefined),
       isPluginEnabled: vi.fn(async () => true),
@@ -551,8 +551,12 @@ function installBenchmarkModuleMocks(): void {
       setHookTimeoutMs: vi.fn(),
       getHookTimeoutMs: vi.fn(() => 250),
       clear: vi.fn(),
-    },
-  }))
+    }
+    return {
+      createPluginRegistry: vi.fn(() => mockReg),
+      pluginRegistry: mockReg,
+    }
+  })
 
   mock.module('@/sync/sync.service', () => mockSyncService)
 
@@ -563,6 +567,7 @@ function installBenchmarkModuleMocks(): void {
 
 type AppInstance = {
   handle: (request: Request) => Promise<Response>
+  routes?: Array<{ method: string; path: string }>
   router?: {
     history?: Array<{ method: string; path: string }>
   }
@@ -583,7 +588,8 @@ async function importCreateApp(): Promise<() => AppInstance> {
 }
 
 function routeSignatures(app: AppInstance): string[] {
-  return (app.router?.history ?? []).map((route) => `${route.method} ${route.path}`)
+  const routes = app.routes ?? app.router?.history ?? []
+  return routes.map((route) => `${route.method} ${route.path}`)
 }
 
 function sampleManifestPath(path: string): string {

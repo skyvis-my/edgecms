@@ -200,7 +200,7 @@ export type X402Context = {
   request: Request
   set: {
     status?: number | string
-    headers: Record<string, string | number | undefined>
+    headers: Record<string, string | number | string[] | undefined>
   }
 }
 

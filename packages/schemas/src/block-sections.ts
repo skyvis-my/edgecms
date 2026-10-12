@@ -1,4 +1,4 @@
-import { type } from 'arktype'
+import { Type, createSchema } from './typebox'
 
 export const supportedSectionBlockTypes = [
   'hero',
@@ -9,109 +9,151 @@ export const supportedSectionBlockTypes = [
   'faq',
 ] as const
 
-export const sectionBlockType = type(
-  "'hero' | 'features' | 'textBlock' | 'imageGallery' | 'callToAction' | 'faq'"
+export const sectionBlockType = createSchema(
+  Type.Union([
+    Type.Literal('hero'),
+    Type.Literal('features'),
+    Type.Literal('textBlock'),
+    Type.Literal('imageGallery'),
+    Type.Literal('callToAction'),
+    Type.Literal('faq'),
+  ])
 )
 
 export type SectionBlockType = typeof sectionBlockType.infer
 
 // 1. Hero Section Block
-export const heroSectionBlock = type({
-  id: 'string > 0',
-  type: "'hero'",
-  heading: 'string > 0',
-  'subheading?': 'string',
-  'ctaText?': 'string',
-  'ctaUrl?': 'string',
-  'backgroundImageUrl?': 'string',
-  'alignment?': "'left' | 'center' | 'right'",
-})
+export const heroSectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('hero'),
+    heading: Type.String({ minLength: 1 }),
+    subheading: Type.Optional(Type.String()),
+    ctaText: Type.Optional(Type.String()),
+    ctaUrl: Type.Optional(Type.String()),
+    backgroundImageUrl: Type.Optional(Type.String()),
+    alignment: Type.Optional(
+      Type.Union([Type.Literal('left'), Type.Literal('center'), Type.Literal('right')])
+    ),
+  })
+)
 export type HeroSectionBlock = typeof heroSectionBlock.infer
 
 // 2. Features Section Block
-export const featureItem = type({
-  title: 'string > 0',
-  description: 'string',
-  'icon?': 'string',
-  'link?': 'string',
-})
+export const featureItem = createSchema(
+  Type.Object({
+    title: Type.String({ minLength: 1 }),
+    description: Type.String(),
+    icon: Type.Optional(Type.String()),
+    link: Type.Optional(Type.String()),
+  })
+)
 export type FeatureItem = typeof featureItem.infer
 
-export const featuresSectionBlock = type({
-  id: 'string > 0',
-  type: "'features'",
-  'title?': 'string',
-  'subtitle?': 'string',
-  items: featureItem.array(),
-  'columns?': 'number >= 1',
-})
+export const featuresSectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('features'),
+    title: Type.Optional(Type.String()),
+    subtitle: Type.Optional(Type.String()),
+    items: Type.Array(featureItem),
+    columns: Type.Optional(Type.Integer({ minimum: 1 })),
+  })
+)
 export type FeaturesSectionBlock = typeof featuresSectionBlock.infer
 
 // 3. TextBlock Section Block
-export const textBlockSectionBlock = type({
-  id: 'string > 0',
-  type: "'textBlock'",
-  'title?': 'string',
-  content: 'string',
-  'layout?': "'full' | 'narrow' | 'two-column'",
-})
+export const textBlockSectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('textBlock'),
+    title: Type.Optional(Type.String()),
+    content: Type.String(),
+    layout: Type.Optional(
+      Type.Union([Type.Literal('full'), Type.Literal('narrow'), Type.Literal('two-column')])
+    ),
+  })
+)
 export type TextBlockSectionBlock = typeof textBlockSectionBlock.infer
 
 // 4. ImageGallery Section Block
-export const galleryImageItem = type({
-  url: 'string > 0',
-  'caption?': 'string',
-  'alt?': 'string',
-})
+export const galleryImageItem = createSchema(
+  Type.Object({
+    url: Type.String({ minLength: 1 }),
+    caption: Type.Optional(Type.String()),
+    alt: Type.Optional(Type.String()),
+  })
+)
 export type GalleryImageItem = typeof galleryImageItem.infer
 
-export const imageGallerySectionBlock = type({
-  id: 'string > 0',
-  type: "'imageGallery'",
-  'title?': 'string',
-  images: galleryImageItem.array(),
-  'layout?': "'grid' | 'carousel' | 'masonry'",
-})
+export const imageGallerySectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('imageGallery'),
+    title: Type.Optional(Type.String()),
+    images: Type.Array(galleryImageItem),
+    layout: Type.Optional(
+      Type.Union([Type.Literal('grid'), Type.Literal('carousel'), Type.Literal('masonry')])
+    ),
+  })
+)
 export type ImageGallerySectionBlock = typeof imageGallerySectionBlock.infer
 
 // 5. CallToAction Section Block
-export const callToActionSectionBlock = type({
-  id: 'string > 0',
-  type: "'callToAction'",
-  heading: 'string > 0',
-  'description?': 'string',
-  buttonText: 'string > 0',
-  buttonUrl: 'string > 0',
-  'style?': "'primary' | 'secondary' | 'outline' | 'dark'",
-})
+export const callToActionSectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('callToAction'),
+    heading: Type.String({ minLength: 1 }),
+    description: Type.Optional(Type.String()),
+    buttonText: Type.String({ minLength: 1 }),
+    buttonUrl: Type.String({ minLength: 1 }),
+    style: Type.Optional(
+      Type.Union([
+        Type.Literal('primary'),
+        Type.Literal('secondary'),
+        Type.Literal('outline'),
+        Type.Literal('dark'),
+      ])
+    ),
+  })
+)
 export type CallToActionSectionBlock = typeof callToActionSectionBlock.infer
 
 // 6. FAQ Section Block
-export const faqItem = type({
-  question: 'string > 0',
-  answer: 'string > 0',
-})
+export const faqItem = createSchema(
+  Type.Object({
+    question: Type.String({ minLength: 1 }),
+    answer: Type.String({ minLength: 1 }),
+  })
+)
 export type FaqItem = typeof faqItem.infer
 
-export const faqSectionBlock = type({
-  id: 'string > 0',
-  type: "'faq'",
-  'title?': 'string',
-  items: faqItem.array(),
-})
+export const faqSectionBlock = createSchema(
+  Type.Object({
+    id: Type.String({ minLength: 1 }),
+    type: Type.Literal('faq'),
+    title: Type.Optional(Type.String()),
+    items: Type.Array(faqItem),
+  })
+)
 export type FaqSectionBlock = typeof faqSectionBlock.infer
 
 // Polymorphic section block union
-export const sectionBlock = heroSectionBlock
-  .or(featuresSectionBlock)
-  .or(textBlockSectionBlock)
-  .or(imageGallerySectionBlock)
-  .or(callToActionSectionBlock)
-  .or(faqSectionBlock)
+export const sectionBlock = createSchema(
+  Type.Union([
+    heroSectionBlock,
+    featuresSectionBlock,
+    textBlockSectionBlock,
+    imageGallerySectionBlock,
+    callToActionSectionBlock,
+    faqSectionBlock,
+  ])
+)
 
 export type SectionBlock = typeof sectionBlock.infer
 
-export const sectionBlocksList = sectionBlock.array()
+export const sectionBlocksList = createSchema(Type.Array(sectionBlock))
 export type SectionBlocksList = typeof sectionBlocksList.infer
 
 /**
@@ -188,7 +230,7 @@ export function createDefaultSectionBlock(
 }
 
 /**
- * Validates a single section block using ArkType.
+ * Validates a single section block using TypeBox.
  */
 export function validateSectionBlock(data: unknown): {
   success: boolean
@@ -196,14 +238,14 @@ export function validateSectionBlock(data: unknown): {
   error?: string
 } {
   const result = sectionBlock(data)
-  if (result instanceof type.errors) {
-    return { success: false, error: result.summary }
+  if ('issues' in result) {
+    return { success: false, error: result.issues.map((i: any) => i.message).join('; ') }
   }
   return { success: true, data: result as SectionBlock }
 }
 
 /**
- * Validates a list of section blocks using ArkType.
+ * Validates a list of section blocks using TypeBox.
  */
 export function validateSectionBlocks(data: unknown): {
   success: boolean
@@ -211,8 +253,8 @@ export function validateSectionBlocks(data: unknown): {
   error?: string
 } {
   const result = sectionBlocksList(data)
-  if (result instanceof type.errors) {
-    return { success: false, error: result.summary }
+  if ('issues' in result) {
+    return { success: false, error: result.issues.map((i: any) => i.message).join('; ') }
   }
   return { success: true, data: result as SectionBlock[] }
 }

@@ -1,7 +1,6 @@
 import { env } from 'cloudflare:workers'
-import { openapi } from '@elysiajs/openapi'
+import { openapi } from '@elysia/openapi'
 import { Elysia } from 'elysia'
-import { CloudflareAdapter } from 'elysia/adapter/cloudflare-worker'
 import { aiController } from '@/ai/ai.controller'
 import { warmPublicCache } from '@/cache/cache-warming'
 import { assetsController } from '@/assets/assets.controller'
@@ -437,7 +436,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
 
   return applyTenantPathAliases(
     applyPublicAssetFormatAliases(
-      new Elysia({ adapter: CloudflareAdapter, aot: false, normalize: 'typebox' })
+      new Elysia()
       .onRequest(({ request, set }) => {
         const url = getRequestUrl(request)
         const pathname = url.pathname
@@ -456,18 +455,16 @@ export const createApp = (options: CreateAppOptions = {}) => {
             )
           }
         }
-      })
-      .derive({ as: 'global' }, ({ request }) => {
+      }).derive('global', ({ request }) => {
         const url = getRequestUrl(request)
         return { 
-          requestId: getOrCreateRequestId(request),
-          requestMetrics: createRequestMetrics(),
-          metrics: metricsRegistry,
-          parsedUrl: url,
-          pathname: url.pathname,
-        }
-      })
-      .onAfterHandle({ as: 'global' }, (ctx) => {
+            requestId: getOrCreateRequestId(request),
+            requestMetrics: createRequestMetrics(),
+            metrics: metricsRegistry,
+            parsedUrl: url,
+            pathname: url.pathname,
+          }
+      }).onAfterHandle('global', (ctx) => {
         const pathname = (ctx as { pathname?: string }).pathname ?? getRequestPathname(ctx.request)
         const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
         
@@ -482,22 +479,22 @@ export const createApp = (options: CreateAppOptions = {}) => {
           status: String(ctx.set.status ?? 200),
         })
         setRequestIdHeader(ctx.set, requestId)
-
+      
         // Set W3C traceparent header for distributed tracing
         const traceparent = createTraceparentHeader(requestId)
         const headers = ctx.set.headers as MutableHeaders
         headers['traceparent'] = traceparent
-
+      
         logger.info('request_completed', {
           method: ctx.request.method,
           path: pathname,
           status: String(ctx.set.status ?? 200),
           requestId,
         })
-
+      
         // API version header
         headers['X-API-Version'] = API_VERSION
-
+      
         // Security headers
         applyApiSecurityHeaders(headers, pathname)
         const url = (ctx as { parsedUrl?: URL }).parsedUrl ?? getRequestUrl(ctx.request)
@@ -730,46 +727,38 @@ export const createApp = (options: CreateAppOptions = {}) => {
           }
         }
       })
-      .post(
-        '/api/bootstrap/provision-tenant',
-        async ({ user, set }) => {
-          const db = createDb((env as Env).DB)
-          const result = await ensureUserHasOnboardingTenant(db, {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-          })
-          if (!result.success) {
-            set.status = result.error.code === 'CONFLICT' ? 409 : 400
-            return { success: false as const, error: result.error }
-          }
-          set.status = 201
-          return { success: true as const, data: result.data }
-        },
-        { auth: true }
-      )
-      .get(
-        '/api/me',
-        ({ user }) => {
-          const typedEnv = env as Env
-          const rawRole = (user as { role?: unknown }).role
-          const role =
-            hasSuperAdminRole(rawRole) ||
-            isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
-              ? 'superadmin'
-              : typeof rawRole === 'string'
-                ? rawRole
-                : 'viewer'
-
-          return {
-            id: user.id,
-            name: user.name,
-            email: user.email,
-            role,
-          }
-        },
-        { auth: true }
-      )
+      .post('/api/bootstrap/provision-tenant', { auth: true }, async ({ user, set }) => {
+        const db = createDb((env as Env).DB)
+        const result = await ensureUserHasOnboardingTenant(db, {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+        })
+        if (!result.success) {
+          set.status = result.error.code === 'CONFLICT' ? 409 : 400
+          return { success: false as const, error: result.error }
+        }
+        set.status = 201
+        return { success: true as const, data: result.data }
+      })
+      .get('/api/me', { auth: true }, ({ user }) => {
+        const typedEnv = env as Env
+        const rawRole = (user as { role?: unknown }).role
+        const role =
+          hasSuperAdminRole(rawRole) ||
+          isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+            ? 'superadmin'
+            : typeof rawRole === 'string'
+              ? rawRole
+              : 'viewer'
+      
+        return {
+          id: user.id,
+          name: user.name,
+          email: user.email,
+          role,
+        }
+      })
       .onError(({ code, error, set }) => {
         if (code === 'VALIDATION') {
           set.status = 422
