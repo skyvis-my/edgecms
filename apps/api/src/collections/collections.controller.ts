@@ -1,8 +1,6 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/env'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { collectionsService } from './collections.service'
 
 /**
@@ -19,14 +17,12 @@ import { collectionsService } from './collections.service'
  */
 export const collectionsController = new Elysia({ prefix: '/api/admin/collections' })
   .use(betterAuthPlugin)
+  .use(withTenantBindings)
 
   /**
    * GET / — List all collections.
    */
-  .get('/', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .get('/', { auth: true }, async ({ db, tenantCtx }) => {
     const result = await collectionsService.findAll(db, tenantCtx?.tenant.id)
     if (!result.success) {
       return { success: false as const, error: result.error }
@@ -37,13 +33,10 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   /**
    * GET /:collectionIdOrSlug — Get a collection by ID or slug.
    */
-  .get('/:collectionIdOrSlug', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .get('/:collectionIdOrSlug', { auth: true }, async ({ db, params, tenantCtx }) => {
     const result = await collectionsService.findByIdOrSlug(
       db,
-      ctx.params.collectionIdOrSlug,
+      params.collectionIdOrSlug,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
@@ -81,16 +74,13 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       defaultSort: t.Optional(t.String()),
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const result = await collectionsService.create(db, ctx.body, tenantCtx?.tenant.id)
+  }, async ({ db, body, set, tenantCtx }) => {
+    const result = await collectionsService.create(db, body, tenantCtx?.tenant.id)
     if (!result.success) {
-      ctx.set.status = 400
+      set.status = 400
       return { success: false as const, error: result.error }
     }
-    ctx.set.status = 201
+    set.status = 201
     return { success: true as const, data: result.data }
   })
 
@@ -123,19 +113,22 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       searchFields: t.Optional(t.Array(t.String())),
       defaultSort: t.Optional(t.String()),
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
+      bypassManagedLock: t.Optional(t.Boolean()),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  }, async ({ db, params, body, set, tenantCtx }) => {
     const result = await collectionsService.update(
       db,
-      ctx.params.collectionId,
-      ctx.body,
+      params.collectionId,
+      body,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+      set.status =
+        result.error.code === 'NOT_FOUND'
+          ? 404
+          : result.error.code === 'MANAGED_SCHEMA_IMMUTABLE'
+            ? 409
+            : 400
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }
@@ -144,17 +137,14 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   /**
    * DELETE /:collectionId — Delete a collection by ID.
    */
-  .delete('/:collectionId', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await collectionsService.deleteById(
       db,
-      ctx.params.collectionId,
+      params.collectionId,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = 404
+      set.status = 404
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }

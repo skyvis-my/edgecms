@@ -126,17 +126,17 @@ ON CONFLICT("tenantId", "slug") DO UPDATE SET
 export async function applyLocalMigrations(runner?: () => Promise<number>, cwd = apiDir) {
   if (runner) {
     const exitCode = await runner()
-    if (exitCode !== 0) throw new Error(`wrangler d1 migrations apply failed with exit code ${exitCode}`)
+    if (exitCode !== 0) throw new Error(`cf d1 migrations apply failed with exit code ${exitCode}`)
     return
   }
-  const cmd = ['bunx', 'wrangler', 'd1', 'migrations', 'apply', 'DB', '--local']
+  const cmd = ['node', 'scripts/cf.mjs', 'd1', 'migrations', 'apply', '0c56034e-97bf-4695-9244-16ab9bb6c5bd', '--local', '--dir', 'drizzle/migrations']
   const proc = Bun.spawn(cmd, {
     cwd,
     stdout: 'inherit',
     stderr: 'inherit',
   })
   const exitCode = await proc.exited
-  if (exitCode !== 0) throw new Error(`wrangler d1 migrations apply failed with exit code ${exitCode}`)
+  if (exitCode !== 0) throw new Error(`cf d1 migrations apply failed with exit code ${exitCode}`)
 }
 
 async function runWranglerSeed(options: SeedOptions, sql: string) {
@@ -156,25 +156,50 @@ async function runWranglerSeed(options: SeedOptions, sql: string) {
     await mkdir(tempDir, { recursive: true })
     await Bun.write(file, sql)
 
-    const cmd = [
-      'bunx',
-      'wrangler',
-      'd1',
-      'execute',
-      'DB',
-      ...(options.env !== 'local' ? ['--env', options.env] : []),
-      options.remote ? '--remote' : '--local',
-      '--file',
-      file,
-    ]
+    if (options.remote) {
+      const databaseId =
+        options.env === 'production'
+          ? '6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a'
+          : '0c56034e-97bf-4695-9244-16ab9bb6c5bd'
+      const accountId =
+        options.env === 'production'
+          ? '4d2ebaa1400c22bbc9d6ac132a982ace'
+          : 'ce90920ba9d910fcad13943cf0c062fb'
 
-    const proc = Bun.spawn(cmd, {
-      cwd: apiDir,
-      stdout: 'inherit',
-      stderr: 'inherit',
-    })
-    const exitCode = await proc.exited
-    if (exitCode !== 0) throw new Error(`wrangler d1 execute failed with exit code ${exitCode}`)
+      const proc = Bun.spawn(
+        ['node', 'scripts/cf.mjs', 'd1', 'query', databaseId, '--sql', sql],
+        {
+          cwd: apiDir,
+          env: {
+            ...process.env,
+            CLOUDFLARE_ACCOUNT_ID: accountId,
+          },
+          stdout: 'inherit',
+          stderr: 'inherit',
+        }
+      )
+      const exitCode = await proc.exited
+      if (exitCode !== 0) throw new Error(`cf d1 query failed with exit code ${exitCode}`)
+    } else {
+      const cmd = [
+        'bunx',
+        'wrangler',
+        'd1',
+        'execute',
+        'DB',
+        '--local',
+        '--file',
+        file,
+      ]
+
+      const proc = Bun.spawn(cmd, {
+        cwd: apiDir,
+        stdout: 'inherit',
+        stderr: 'inherit',
+      })
+      const exitCode = await proc.exited
+      if (exitCode !== 0) throw new Error(`d1 execute failed with exit code ${exitCode}`)
+    }
   } finally {
     await rm(tempDir, { recursive: true, force: true })
   }

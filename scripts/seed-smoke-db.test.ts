@@ -103,6 +103,6 @@ describe('applyLocalMigrations', () => {
 
   it('rejects with error when runner exits with non-zero code', async () => {
     const { applyLocalMigrations } = await import('./seed-smoke-db')
-    await expect(applyLocalMigrations(async () => 1)).rejects.toThrow('wrangler d1 migrations apply failed')
+    await expect(applyLocalMigrations(async () => 1)).rejects.toThrow('cf d1 migrations apply failed')
   })
 })

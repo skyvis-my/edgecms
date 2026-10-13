@@ -27,3 +27,4 @@ export {
 export * from './plugin-release'
 export * from './public-delivery'
 export * from './block-sections'
+export * from './managed-schema'

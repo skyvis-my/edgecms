@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -20,18 +19,13 @@ import { useTenantStore } from '@/stores/tenant-store'
 import {
   EDGECMS_PREVIEW_READY_TYPE,
   sendDraftPreviewUpdate,
-  renderContentToHtml,
 } from '@edgecms/client'
 import {
   Calendar,
-  Clock,
   Eye,
-  EyeOff,
-  Monitor,
-  RefreshCw,
-  Smartphone,
-  Tablet,
 } from 'lucide-react'
+import { EntrySchedulingPanel } from './entry-scheduling-panel'
+import { EntryPreviewPanel } from './entry-preview-panel'
 import type { Entry, EntryStatus } from '../api/entries-api'
 import {
   useCancelSchedule,
@@ -579,80 +573,19 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
       {/* Scheduled Publishing Panel (C-07) */}
       {showScheduleControls && mode === 'edit' && entry && (
-        <Card data-testid='scheduling-panel' className='border-primary/20 bg-muted/40'>
-          <CardContent className='space-y-4 p-4'>
-            <div className='flex items-center justify-between'>
-              <h4 className='text-sm font-semibold flex items-center gap-2'>
-                <Clock className='size-4 text-primary' />
-                Scheduled Publishing & Unpublishing
-              </h4>
-              {entry.status === 'scheduled' && (
-                <Button
-                  type='button'
-                  variant='destructive'
-                  size='sm'
-                  className='h-7 text-xs'
-                  disabled={cancelScheduleMutation.isPending}
-                  onClick={handleCancelSchedule}
-                >
-                  Cancel Active Schedule
-                </Button>
-              )}
-            </div>
-
-            <div className='grid grid-cols-1 gap-4 sm:grid-cols-2'>
-              <div className='space-y-1.5'>
-                <Label htmlFor='schedule-publish-at' className='text-xs'>
-                  Publish Date & Time
-                </Label>
-                <div className='flex gap-2'>
-                  <Input
-                    id='schedule-publish-at'
-                    type='datetime-local'
-                    value={scheduledPublishAt}
-                    onChange={(e) => setScheduledPublishAt(e.target.value)}
-                    className='h-8 text-xs'
-                  />
-                  <Button
-                    type='button'
-                    size='sm'
-                    className='h-8 text-xs'
-                    disabled={!scheduledPublishAt || schedulePublishMutation.isPending}
-                    onClick={handleSchedulePublish}
-                  >
-                    Schedule
-                  </Button>
-                </div>
-              </div>
-
-              {entry.status === 'published' && (
-                <div className='space-y-1.5'>
-                  <Label htmlFor='schedule-unpublish-at' className='text-xs'>
-                    Unpublish Date & Time
-                  </Label>
-                  <div className='flex gap-2'>
-                    <Input
-                      id='schedule-unpublish-at'
-                      type='datetime-local'
-                      value={scheduledUnpublishAt}
-                      onChange={(e) => setScheduledUnpublishAt(e.target.value)}
-                      className='h-8 text-xs'
-                    />
-                    <Button
-                      type='button'
-                      size='sm'
-                      className='h-8 text-xs'
-                      disabled={!scheduledUnpublishAt || scheduleUnpublishMutation.isPending}
-                      onClick={handleScheduleUnpublish}
-                    >
-                      Schedule
-                    </Button>
-                  </div>
-                </div>
-              )}
-            </div>
-          </CardContent>
-        </Card>
+        <EntrySchedulingPanel
+          entry={entry}
+          scheduledPublishAt={scheduledPublishAt}
+          setScheduledPublishAt={setScheduledPublishAt}
+          scheduledUnpublishAt={scheduledUnpublishAt}
+          setScheduledUnpublishAt={setScheduledUnpublishAt}
+          onSchedulePublish={handleSchedulePublish}
+          onScheduleUnpublish={handleScheduleUnpublish}
+          onCancelSchedule={handleCancelSchedule}
+          isPublishPending={schedulePublishMutation.isPending}
+          isUnpublishPending={scheduleUnpublishMutation.isPending}
+          isCancelPending={cancelScheduleMutation.isPending}
+        />
       )}
       {autosaveConflictWarning && (
         <p className='rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900'>
@@ -821,209 +754,29 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
         {showLivePreview && (
           <div data-testid='live-preview-pane' className='sticky top-4 space-y-3'>
-            <Card className='overflow-hidden border shadow-sm'>
-              <div className='flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 p-3'>
-                <div className='flex items-center gap-2'>
-                  <span className='relative flex h-2 w-2'>
-                    <span className='absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75'></span>
-                    <span className='relative inline-flex h-2 w-2 rounded-full bg-emerald-500'></span>
-                  </span>
-                  <span className='text-xs font-semibold'>Live Split-Pane Preview</span>
-                  <Badge variant='outline' className='text-[10px] py-0 px-1.5 h-4 text-emerald-600 border-emerald-200 bg-emerald-50'>
-                    {iframeReady ? 'Streaming Real-Time' : 'Bridge Active'}
-                  </Badge>
-                </div>
-
-                <div className='flex items-center gap-1.5'>
-                  {/* Mode switcher: Iframe vs Inspector */}
-                  <div className='flex items-center rounded-md border bg-background p-0.5 text-xs'>
-                    <button
-                      type='button'
-                      onClick={() => setPreviewView('iframe')}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                        previewView === 'iframe' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      Iframe
-                    </button>
-                    <button
-                      type='button'
-                      onClick={() => setPreviewView('inspector')}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                        previewView === 'inspector' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
-                      }`}
-                    >
-                      Inspector
-                    </button>
-                  </div>
-
-                  {/* Device switcher */}
-                  {previewView === 'iframe' && (
-                    <div className='flex items-center rounded-md border bg-background p-0.5'>
-                      <Button
-                        type='button'
-                        variant={previewDevice === 'desktop' ? 'secondary' : 'ghost'}
-                        size='icon'
-                        className='size-6 rounded-sm'
-                        onClick={() => setPreviewDevice('desktop')}
-                        title='Desktop View'
-                      >
-                        <Monitor className='size-3.5' />
-                      </Button>
-                      <Button
-                        type='button'
-                        variant={previewDevice === 'tablet' ? 'secondary' : 'ghost'}
-                        size='icon'
-                        className='size-6 rounded-sm'
-                        onClick={() => setPreviewDevice('tablet')}
-                        title='Tablet View (768px)'
-                      >
-                        <Tablet className='size-3.5' />
-                      </Button>
-                      <Button
-                        type='button'
-                        variant={previewDevice === 'mobile' ? 'secondary' : 'ghost'}
-                        size='icon'
-                        className='size-6 rounded-sm'
-                        onClick={() => setPreviewDevice('mobile')}
-                        title='Mobile View (375px)'
-                      >
-                        <Smartphone className='size-3.5' />
-                      </Button>
-                    </div>
-                  )}
-
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    onClick={() => {
-                      if (iframeRef.current) {
-                        iframeRef.current.src = computedPreviewUrl
-                      }
-                    }}
-                    title='Reload Preview Iframe'
-                  >
-                    <RefreshCw className='size-3.5' />
-                  </Button>
-
-                  <Button
-                    type='button'
-                    variant='ghost'
-                    size='icon'
-                    className='size-7'
-                    onClick={() => setShowLivePreview(false)}
-                    title='Close Preview'
-                  >
-                    <EyeOff className='size-3.5' />
-                  </Button>
-                </div>
-              </div>
-
-              {/* Target URL bar */}
-              <div className='flex items-center gap-2 border-b bg-muted/20 px-3 py-2'>
-                <Label htmlFor='preview-target-url' className='text-[11px] text-muted-foreground whitespace-nowrap'>
-                  Target URL:
-                </Label>
-                <Input
-                  id='preview-target-url'
-                  value={previewTargetUrl}
-                  onChange={(e) => setPreviewTargetUrl(e.target.value)}
-                  className='h-7 text-xs bg-background'
-                  placeholder='http://localhost:3000/preview'
-                />
-                {previewToken ? (
-                  <Badge variant='outline' className='text-[10px] font-mono shrink-0 text-emerald-600 bg-emerald-50' title={previewToken}>
-                    Token Signed
-                  </Badge>
-                ) : (
-                  <Button
-                    type='button'
-                    variant='outline'
-                    size='sm'
-                    className='h-7 text-[11px] shrink-0'
-                    onClick={fetchPreviewToken}
-                  >
-                    Get Token
-                  </Button>
-                )}
-              </div>
-
-              {/* Preview Content */}
-              {previewView === 'iframe' ? (
-                <div className='p-3 bg-muted/10 flex justify-center min-h-[620px]'>
-                  <div
-                    className={`transition-all duration-200 border rounded-lg shadow-inner overflow-hidden bg-white ${
-                      previewDevice === 'mobile'
-                        ? 'w-[375px]'
-                        : previewDevice === 'tablet'
-                          ? 'w-[768px]'
-                          : 'w-full'
-                    }`}
-                  >
-                    <iframe
-                      ref={iframeRef}
-                      src={computedPreviewUrl}
-                      className='w-full h-[620px] border-0'
-                      title='Live Split-Pane Draft Preview'
-                      data-testid='live-preview-iframe'
-                      onLoad={() => {
-                        setIframeReady(true)
-                        streamDraftUpdate()
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : (
-                <div className='p-4 space-y-4 max-h-[620px] overflow-y-auto bg-background'>
-                  <div className='border-b pb-3 space-y-1'>
-                    <div className='flex items-center justify-between'>
-                      <h3 className='text-sm font-semibold truncate'>
-                        {watch('slug') || entry?.slug || 'Untitled Entry'}
-                      </h3>
-                      <Badge variant='secondary' className='text-xs'>
-                        {watch('status')}
-                      </Badge>
-                    </div>
-                    <p className='text-xs text-muted-foreground'>
-                      Locale: {activeLocale} • Collection: {collection.name} ({collection.slug})
-                    </p>
-                  </div>
-
-                  <div className='space-y-3'>
-                    <h4 className='text-xs font-semibold text-muted-foreground uppercase tracking-wider'>
-                      Live Draft Data
-                    </h4>
-                    {collectionFields.map((field) => {
-                      const val = (watch('data') as Record<string, unknown> | undefined)?.[field.name]
-                      if (val === undefined || val === null || val === '') return null
-
-                      return (
-                        <div key={field.name} className='border rounded-md p-3 space-y-1.5 bg-muted/10'>
-                          <div className='flex items-center justify-between'>
-                            <span className='text-xs font-medium'>{field.name}</span>
-                            <Badge variant='outline' className='text-[10px]'>{field.type}</Badge>
-                          </div>
-                          {field.type === 'richtext' ? (
-                            <div
-                              className='prose prose-sm max-w-none text-xs'
-                              dangerouslySetInnerHTML={{ __html: renderContentToHtml(val) }}
-                            />
-                          ) : typeof val === 'object' ? (
-                            <pre className='text-[11px] bg-muted/40 p-2 rounded overflow-x-auto'>
-                              {JSON.stringify(val, null, 2)}
-                            </pre>
-                          ) : (
-                            <p className='text-xs'>{String(val)}</p>
-                          )}
-                        </div>
-                      )
-                    })}
-                  </div>
-                </div>
-              )}
-            </Card>
+            <EntryPreviewPanel
+              iframeReady={iframeReady}
+              previewView={previewView}
+              setPreviewView={setPreviewView}
+              previewDevice={previewDevice}
+              setPreviewDevice={setPreviewDevice}
+              computedPreviewUrl={computedPreviewUrl}
+              iframeRef={iframeRef}
+              onClosePreview={() => setShowLivePreview(false)}
+              previewTargetUrl={previewTargetUrl}
+              setPreviewTargetUrl={setPreviewTargetUrl}
+              previewToken={previewToken}
+              onFetchPreviewToken={fetchPreviewToken}
+              onIframeLoad={() => {
+                setIframeReady(true)
+                streamDraftUpdate()
+              }}
+              slug={watch('slug') || entry?.slug || ''}
+              status={watch('status') || 'draft'}
+              activeLocale={activeLocale}
+              collection={collection}
+              entryData={watch('data') as Record<string, unknown> | undefined}
+            />
           </div>
         )}
       </div>

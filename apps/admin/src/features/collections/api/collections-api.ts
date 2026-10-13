@@ -10,6 +10,7 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
 
 /**
  * Query key factory for collections
@@ -22,40 +23,8 @@ export const collectionsKeys = {
 /**
  * Type definitions matching the API schemas
  */
-export type FieldType =
-  | 'text'
-  | 'richtext'
-  | 'markdown'
-  | 'number'
-  | 'boolean'
-  | 'date'
-  | 'media'
-  | 'relation'
-  | 'json'
-  | 'array'
-  | 'select'
-  | 'email'
-  | 'url'
-  | 'slug'
-  | 'color'
-
-export const FIELD_TYPES = [
-  'text',
-  'richtext',
-  'markdown',
-  'number',
-  'boolean',
-  'date',
-  'media',
-  'relation',
-  'json',
-  'array',
-  'select',
-  'email',
-  'url',
-  'slug',
-  'color',
-] as const satisfies readonly FieldType[]
+export type FieldType = AllFieldType
+export { FIELD_TYPES }
 
 export type FieldComponentType = 'input' | 'textarea'
 export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'

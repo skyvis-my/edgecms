@@ -651,6 +651,51 @@ describe('collectionsService', () => {
       consoleSpy.mockRestore()
     })
   })
+
+  describe('managed-schema mode locking', () => {
+    it('blocks field modifications on Git-managed collection without bypass', async () => {
+      mockRepo.findById.mockResolvedValue(
+        makeRow({
+          id: 'managed-col',
+          description: 'Production schema @managed:git',
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        })
+      )
+
+      const result = await collectionsService.update(db, 'managed-col', {
+        fields: [
+          { name: 'title', type: 'text', required: true, localizable: false },
+          { name: 'newField', type: 'text', required: false, localizable: false },
+        ],
+      })
+
+      expect(result.success).toBe(false)
+      expect(result.error?.code).toBe('MANAGED_SCHEMA_IMMUTABLE')
+      expect(mockRepo.update).not.toHaveBeenCalled()
+    })
+
+    it('allows field modifications on Git-managed collection when bypassManagedLock is true', async () => {
+      mockRepo.findById.mockResolvedValue(
+        makeRow({
+          id: 'managed-col',
+          description: 'Production schema @managed:git',
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        })
+      )
+      mockRepo.update.mockResolvedValue(makeRow({ id: 'managed-col' }))
+
+      const result = await collectionsService.update(db, 'managed-col', {
+        fields: [
+          { name: 'title', type: 'text', required: true, localizable: false },
+          { name: 'newField', type: 'text', required: false, localizable: false },
+        ],
+        bypassManagedLock: true,
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRepo.update).toHaveBeenCalled()
+    })
+  })
 })
 
 // ============================================================================

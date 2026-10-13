@@ -1,8 +1,6 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/env'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { parseAllowedWebhookHosts } from './webhook-destination-policy'
 import { webhooksService } from './webhooks.service'
 
@@ -17,7 +15,7 @@ function redactWebhookSecret<T extends SecretBearingWebhook>(webhook: T): Omit<T
   return safe
 }
 
-function resolveWebhookDestinationPolicy(workerEnv: Partial<Env>) {
+function resolveWebhookDestinationPolicy(workerEnv: { WEBHOOK_ALLOWED_HOSTS?: string }) {
   return {
     allowedHosts: parseAllowedWebhookHosts(workerEnv.WEBHOOK_ALLOWED_HOSTS),
   }
@@ -33,14 +31,12 @@ function resolveWebhookDestinationPolicy(workerEnv: Partial<Env>) {
  */
 export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   .use(betterAuthPlugin)
+  .use(withTenantBindings)
 
   /**
    * GET / — List all webhooks.
    */
-  .get('/', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .get('/', { auth: true }, async ({ db, tenantCtx }) => {
     const result = await webhooksService.findAll(db, tenantCtx?.tenant.id)
     if (!result.success) {
       return { success: false as const, error: result.error }
@@ -65,21 +61,18 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  }, async ({ db, body, set, workerEnv, tenantCtx }) => {
     const result = await webhooksService.create(
       db,
-      ctx.body,
+      body,
       tenantCtx?.tenant.id,
       resolveWebhookDestinationPolicy(workerEnv)
     )
     if (!result.success) {
-      ctx.set.status = 400
+      set.status = 400
       return { success: false as const, error: result.error }
     }
-    ctx.set.status = 201
+    set.status = 201
     return { success: true as const, data: result.data }
   })
 
@@ -101,11 +94,8 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   /**
    * GET /:webhookId — Get a webhook by ID.
    */
-  .get('/:webhookId', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const result = await webhooksService.findById(db, ctx.params.webhookId, tenantCtx?.tenant.id)
+  .get('/:webhookId', { auth: true }, async ({ db, params, tenantCtx }) => {
+    const result = await webhooksService.findById(db, params.webhookId, tenantCtx?.tenant.id)
     if (!result.success) {
       return { success: false as const, error: result.error }
     }
@@ -126,19 +116,16 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  }, async ({ db, params, body, set, workerEnv, tenantCtx }) => {
     const result = await webhooksService.update(
       db,
-      ctx.params.webhookId,
-      ctx.body,
+      params.webhookId,
+      body,
       tenantCtx?.tenant.id,
       resolveWebhookDestinationPolicy(workerEnv)
     )
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: redactWebhookSecret(result.data) }
@@ -147,17 +134,14 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   /**
    * DELETE /:webhookId — Delete a webhook by ID.
    */
-  .delete('/:webhookId', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .delete('/:webhookId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await webhooksService.deleteById(
       db,
-      ctx.params.webhookId,
+      params.webhookId,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = 404
+      set.status = 404
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }
@@ -166,17 +150,14 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   /**
    * POST /:webhookId/test — Send a test delivery to the webhook.
    */
-  .post('/:webhookId/test', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .post('/:webhookId/test', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await webhooksService.testDelivery(
       db,
-      ctx.params.webhookId,
+      params.webhookId,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 500
+      set.status = result.error.code === 'NOT_FOUND' ? 404 : 500
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }
@@ -191,12 +172,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       limit: t.Optional(t.Number({ minimum: 1, maximum: 200, default: 50 })),
       offset: t.Optional(t.Number({ minimum: 0, default: 0 })),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const { params, query } = ctx
-  
+  }, async ({ db, params, query, tenantCtx }) => {
     const result = await webhooksService.getDeliveries(db, params.webhookId, tenantCtx?.tenant.id, {
       limit: query.limit !== undefined ? Number(query.limit) : undefined,
       offset: query.offset !== undefined ? Number(query.offset) : undefined,

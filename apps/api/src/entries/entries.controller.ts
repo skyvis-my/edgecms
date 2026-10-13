@@ -1,8 +1,6 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/env'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { entriesService } from './entries.service'
 import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
 
@@ -20,6 +18,7 @@ import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/p
  */
 export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   .use(betterAuthPlugin)
+  .use(withTenantBindings)
 
   /**
    * GET / — List entries with optional filtering.
@@ -45,27 +44,22 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       'filter[createdAt][gte]': t.Optional(t.String()),
       'filter[createdAt][lte]': t.Optional(t.String()),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const { query } = ctx
-  
+  }, async ({ db, query, set, tenantCtx }) => {
     // Parse filter and sort params from query string
-    const allQueryParams = ctx.query as Record<string, string | undefined>
+    const allQueryParams = query as Record<string, string | undefined>
     const { filters, sort, errors } = parsePublicFilters(allQueryParams)
-  
+
     if (errors.length > 0) {
-      ctx.set.status = 400
+      set.status = 400
       return {
         success: false as const,
         error: { code: 'VALIDATION_ERROR', message: errors.join('; ') },
       }
     }
-  
+
     const extraConditions = buildDrizzleConditions(filters)
     const orderByClause = buildSortClause(sort)
-  
+
     const result = await entriesService.findAllWithLocaleAndPopulate(db, {
       collectionId: query.collectionId,
       collectionSlug: query.collectionSlug,
@@ -81,7 +75,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     if (!result.success) {
       return { success: false as const, error: result.error }
     }
-  
+
     return {
       success: true as const,
       data: result.data.entries,
@@ -107,20 +101,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     query: t.Object({
       ids: t.String({ minLength: 1 }),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+  }, async ({ db, query, set, tenantCtx }) => {
     if (!tenantCtx) {
-      ctx.set.status = 400
+      set.status = 400
       return {
         success: false as const,
         error: { code: 'TENANT_REQUIRED', message: 'Tenant context is required' },
       }
     }
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const ids = ctx.query.ids.split(',').filter(Boolean)
+    const ids = query.ids.split(',').filter(Boolean)
     if (ids.length === 0) {
-      ctx.set.status = 400
+      set.status = 400
       return {
         success: false as const,
         error: { code: 'VALIDATION_ERROR', message: 'At least one valid ID is required' },
@@ -128,7 +119,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     }
     const result = await entriesService.findByIds(db, ids, tenantCtx.tenant.id)
     if (!result.success) {
-      ctx.set.status = 400
+      set.status = 400
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }
@@ -138,21 +129,18 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
    * POST /:entryId/duplicate — Duplicate an entry by ID.
    * Creates a copy with draft status and a new slug ending in -copy.
    */
-  .post('/:entryId/duplicate', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  .post('/:entryId/duplicate', { auth: true }, async ({ db, params, user, set, tenantCtx }) => {
     const result = await entriesService.duplicate(
       db,
-      ctx.params.entryId,
-      ctx.user?.id,
+      params.entryId,
+      user?.id,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
       return { success: false as const, error: result.error }
     }
-    ctx.set.status = 201
+    set.status = 201
     return { success: true as const, data: result.data }
   })
 
@@ -167,11 +155,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       depth: t.Optional(t.String()),
       locale: t.Optional(t.String()),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const { params, query } = ctx
+  }, async ({ db, params, query, tenantCtx }) => {
     const result = await entriesService.findByIdWithLocaleAndPopulate(db, params.entryId, {
       locale: query.locale,
       populate: query.populate,
@@ -194,16 +178,13 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       status: t.Optional(t.String()),
       data: t.Record(t.String(), t.Unknown()),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const result = await entriesService.create(db, ctx.body, ctx.user?.id, tenantCtx?.tenant.id)
+  }, async ({ db, body, user, set, tenantCtx }) => {
+    const result = await entriesService.create(db, body, user?.id, tenantCtx?.tenant.id)
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
       return { success: false as const, error: result.error }
     }
-    ctx.set.status = 201
+    set.status = 201
     return { success: true as const, data: result.data }
   })
 
@@ -217,20 +198,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       status: t.Optional(t.String()),
       data: t.Optional(t.Record(t.String(), t.Unknown())),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+  }, async ({ db, params, body, user, set, tenantCtx }) => {
     const result = await entriesService.update(
       db,
-      ctx.params.entryId,
-      ctx.body,
-      ctx.user?.id,
+      params.entryId,
+      body,
+      user?.id,
       undefined,
       tenantCtx?.tenant.id
     )
     if (!result.success) {
-      ctx.set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
+      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }
@@ -239,13 +217,10 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   /**
    * DELETE /:entryId — Delete an entry by ID.
    */
-  .delete('/:entryId', { auth: true }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const result = await entriesService.deleteById(db, ctx.params.entryId, tenantCtx?.tenant.id)
+  .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+    const result = await entriesService.deleteById(db, params.entryId, tenantCtx?.tenant.id)
     if (!result.success) {
-      ctx.set.status = 404
+      set.status = 404
       return { success: false as const, error: result.error }
     }
     return { success: true as const, data: result.data }

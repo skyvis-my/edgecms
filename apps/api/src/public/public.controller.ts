@@ -184,7 +184,15 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+    const sessionBookmark =
+      ctx.request.headers.get('x-d1-session') ??
+      ctx.request.headers.get('x-session-bookmark') ??
+      undefined
+    const { db, kv } = resolveTenantBindings(
+      tenantCtx,
+      workerEnv,
+      sessionBookmark ? { sessionBookmark } : undefined
+    )
   
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
@@ -266,7 +274,15 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+    const sessionBookmark =
+      ctx.request.headers.get('x-d1-session') ??
+      ctx.request.headers.get('x-session-bookmark') ??
+      undefined
+    const { db, kv } = resolveTenantBindings(
+      tenantCtx,
+      workerEnv,
+      sessionBookmark ? { sessionBookmark } : undefined
+    )
   
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
@@ -311,7 +327,15 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   
     const workerEnv = env as unknown as Env
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+    const sessionBookmark =
+      ctx.request.headers.get('x-d1-session') ??
+      ctx.request.headers.get('x-session-bookmark') ??
+      undefined
+    const { db, kv } = resolveTenantBindings(
+      tenantCtx,
+      workerEnv,
+      sessionBookmark ? { sessionBookmark } : undefined
+    )
   
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',

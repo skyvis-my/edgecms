@@ -6,6 +6,12 @@ import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
 import { clearGraphQLSchemaCache } from '@/graphql/graphql-schema.builder'
 import { schemaSnapshotsRepository } from './schema-snapshots.repository'
+import {
+  computeSchemaHash,
+  validateManagedSchemaMutation,
+  type CollectionConfig,
+  type ManagedCollectionManifest,
+} from '@edgecms/schemas'
 
 /**
  * Write a changelog entry for a collection mutation.
@@ -122,6 +128,7 @@ export interface UpdateCollectionInput {
   searchFields?: string[]
   defaultSort?: string
   defaultSortOrder?: 'asc' | 'desc'
+  bypassManagedLock?: boolean
 }
 
 /**
@@ -268,6 +275,45 @@ export const collectionsService = {
       return {
         success: false,
         error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+
+    // Enforce Managed-Schema Mode: lock Git-managed collections against ad-hoc field modifications
+    if (existing.description?.includes('@managed:git') && input.fields !== undefined && !input.bypassManagedLock) {
+      const currentConfig: CollectionConfig = {
+        name: existing.name,
+        slug: existing.slug,
+        singleton: existing.singleton,
+        fields: existing.fields as CollectionConfig['fields'],
+        defaultLocale: existing.defaultLocale,
+        supportedLocales: existing.supportedLocales,
+      }
+      const manifest: ManagedCollectionManifest = {
+        schema: currentConfig,
+        schemaHash: computeSchemaHash(currentConfig),
+        managedBy: 'git',
+        version: 1,
+        updatedAt: existing.updatedAt,
+      }
+
+      const incomingConfig: CollectionConfig = {
+        name: input.name ?? existing.name,
+        slug: existing.slug,
+        singleton: input.singleton ?? existing.singleton,
+        fields: input.fields as CollectionConfig['fields'],
+        defaultLocale: input.defaultLocale ?? existing.defaultLocale,
+        supportedLocales: input.supportedLocales ?? existing.supportedLocales,
+      }
+
+      const validation = validateManagedSchemaMutation(manifest, incomingConfig, false)
+      if (!validation.allowed) {
+        return {
+          success: false,
+          error: {
+            code: 'MANAGED_SCHEMA_IMMUTABLE',
+            message: validation.reason ?? 'Collection schema is Git-managed and locked against runtime changes',
+          },
+        }
       }
     }
 

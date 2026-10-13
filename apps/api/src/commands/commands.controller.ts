@@ -1,10 +1,9 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
@@ -34,6 +33,7 @@ export function initializeWebhookProducerIfNeeded(
  */
 export const commandsController = new Elysia({ prefix: '/api/admin/commands', normalize: 'typebox' })
   .use(betterAuthPlugin)
+  .use(withTenantBindings)
 
   /**
    * POST / — Execute a command through the command engine.
@@ -88,11 +88,8 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       timestamp: t.String(),
     }),
   }, async (elysiaCtx) => {
-    const { body, user, set } = elysiaCtx
+    const { body, user, set, db, kv, workerEnv, tenantCtx } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
-    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
   
     const idempotencyKey =

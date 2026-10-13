@@ -2,16 +2,15 @@
 
 Date: 2026-02-08
 
-## Validation Strategy: ArkType + TypeBox
+## Validation Strategy: TypeBox Schema System
 
 Decision:
-- Keep ArkType as the canonical shared schema system in `apps/api/src/shared/schemas`.
+- Use TypeBox (`@sinclair/typebox`) as the canonical schema system across `@edgecms/schemas` and `apps/api/src/shared/schemas`.
 - Keep Elysia TypeBox (`t.Object(...)`) for transport-level route validation in controllers.
 
 Rationale:
-- Elysia integrates directly with TypeBox for request parsing and OpenAPI metadata.
-- ArkType is already used for shared command/schema modeling and AI tool schema validation.
-- For now, duplicating a subset of input shapes is acceptable to preserve clear route contracts and framework compatibility.
+- Elysia integrates directly with TypeBox for fast compiled request parsing and OpenAPI metadata generation.
+- Using TypeBox across domain models, command contracts, and controller routes provides compile-time and runtime type consistency without third-party schema library mismatches.
 
 Guardrails:
 - Shared domain schema changes should be reflected in controller request schemas in the same PR.

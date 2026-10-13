@@ -45,5 +45,7 @@ apps/api/.wrangler
 
 # Local Wrangler state and agent tooling
 .wrangler/
+.cloudflare/
+apps/api/.cloudflare
 .agents/
 .claude/settings.local.json

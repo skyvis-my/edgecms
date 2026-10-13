@@ -1,4 +1,3 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
@@ -12,7 +11,8 @@ import {
   pullSyncChanges,
 } from '@/sync/sync.service'
 import { type SyncEvent, subscribeSyncEvents } from '@/sync/sync-events'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import type { Database } from '@/database/db'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { getRequestUrl } from '@/shared/utils/request-url'
 
@@ -44,7 +44,7 @@ async function resolveGlobalSyncSelector(params: {
   tenantSlug: string | undefined
   user: SyncUserLike
   session: unknown
-  db: ReturnType<typeof resolveTenantBindings>['db']
+  db: Database
   workerEnv: Env
 }):
   Promise<
@@ -109,6 +109,7 @@ async function resolveGlobalSyncSelector(params: {
  */
 export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   .use(betterAuthPlugin)
+  .use(withTenantBindings)
 
   /**
    * GET /pull — Pull changes since cursor.
@@ -132,11 +133,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       limit: t.Optional(t.Number({ minimum: 1, maximum: MAX_SYNC_PULL_LIMIT })),
       tenantSlug: t.Optional(t.String({ minLength: 1 })),
     }),
-  }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-    const { query } = ctx
+  }, async ({ db, query, set, user, session, workerEnv, tenantCtx }) => {
     const cursor = query.cursor !== undefined ? Number(query.cursor) : 0
     const limit = normalizeSyncPullLimit(query.limit !== undefined ? Number(query.limit) : undefined)
     let tenantScope = tenantCtx?.tenant.id
@@ -145,13 +142,13 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
     if (!tenantCtx) {
       const scope = await resolveGlobalSyncSelector({
         tenantSlug: query.tenantSlug,
-        user: ctx.user as SyncUserLike,
-        session: (ctx as { session?: unknown }).session,
+        user: user as SyncUserLike,
+        session,
         db,
         workerEnv,
       })
       if (!scope.ok) {
-        ctx.set.status = scope.status
+        set.status = scope.status
         return {
           success: false as const,
           error: { code: scope.code, message: scope.message },
@@ -188,9 +185,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   .get('/stream', {
     auth: true,
   }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+    const { db, workerEnv, tenantCtx } = ctx
     let syncChannel = tenantCtx?.tenant.id ?? 'global'
   
     if (!tenantCtx) {
@@ -325,10 +320,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       ),
     }),
   }, async (elysiaCtx) => {
-    const { body, user, set } = elysiaCtx
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(elysiaCtx) ? elysiaCtx.tenant : undefined
-    const { db, kv } = resolveTenantBindings(tenantCtx, workerEnv)
+    const { body, user, set, db, kv, tenantCtx } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
   
