@@ -3,6 +3,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { entriesService } from './entries.service'
 import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
+import { toServiceResponse, createErrorEnvelope } from '@/shared/utils/service-response'
 
 /**
  * ElysiaJS controller for entry CRUD endpoints.
@@ -51,10 +52,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
 
     if (errors.length > 0) {
       set.status = 400
-      return {
-        success: false as const,
-        error: { code: 'VALIDATION_ERROR', message: errors.join('; ') },
-      }
+      return createErrorEnvelope('VALIDATION_ERROR', errors.join('; '))
     }
 
     const extraConditions = buildDrizzleConditions(filters)
@@ -104,25 +102,15 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   }, async ({ db, query, set, tenantCtx }) => {
     if (!tenantCtx) {
       set.status = 400
-      return {
-        success: false as const,
-        error: { code: 'TENANT_REQUIRED', message: 'Tenant context is required' },
-      }
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
     const ids = query.ids.split(',').filter(Boolean)
     if (ids.length === 0) {
       set.status = 400
-      return {
-        success: false as const,
-        error: { code: 'VALIDATION_ERROR', message: 'At least one valid ID is required' },
-      }
+      return createErrorEnvelope('VALIDATION_ERROR', 'At least one valid ID is required')
     }
     const result = await entriesService.findByIds(db, ids, tenantCtx.tenant.id)
-    if (!result.success) {
-      set.status = 400
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result)
   })
 
   /**
@@ -136,12 +124,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       user?.id,
       tenantCtx?.tenant.id
     )
-    if (!result.success) {
-      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
-      return { success: false as const, error: result.error }
-    }
-    set.status = 201
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { successStatus: 201 })
   })
 
   /**
@@ -155,16 +138,16 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       depth: t.Optional(t.String()),
       locale: t.Optional(t.String()),
     }),
-  }, async ({ db, params, query, tenantCtx }) => {
-    const result = await entriesService.findByIdWithLocaleAndPopulate(db, params.entryId, {
-      locale: query.locale,
-      populate: query.populate,
-      depth: query.depth,
-    }, tenantCtx?.tenant.id)
-    if (!result.success) {
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+  }, async ({ db, params, query, set, tenantCtx }) => {
+    return toServiceResponse(
+      set,
+      await entriesService.findByIdWithLocaleAndPopulate(db, params.entryId, {
+        locale: query.locale,
+        populate: query.populate,
+        depth: query.depth,
+      }, tenantCtx?.tenant.id),
+      { errorStatusMap: { NOT_FOUND: 200 }, defaultErrorStatus: 200 }
+    )
   })
 
   /**
@@ -180,12 +163,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     }),
   }, async ({ db, body, user, set, tenantCtx }) => {
     const result = await entriesService.create(db, body, user?.id, tenantCtx?.tenant.id)
-    if (!result.success) {
-      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
-      return { success: false as const, error: result.error }
-    }
-    set.status = 201
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { successStatus: 201 })
   })
 
   /**
@@ -207,11 +185,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       undefined,
       tenantCtx?.tenant.id
     )
-    if (!result.success) {
-      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result)
   })
 
   /**
@@ -219,9 +193,5 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
    */
   .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await entriesService.deleteById(db, params.entryId, tenantCtx?.tenant.id)
-    if (!result.success) {
-      set.status = 404
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })

@@ -4,6 +4,7 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
 import { aiImportsController, isAiImportReviewEnabled, aiImportReviewDisabled } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
+import { createErrorEnvelope } from '@/shared/utils/service-response'
 
 export { isAiImportReviewEnabled, aiImportReviewDisabled }
 
@@ -55,13 +56,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     const previewReceipt = body.previewReceipt?.trim()
     if (!prompt && !previewReceipt) {
       set.status = 400
-      return {
-        success: false as const,
-        error: {
-          code: 'INVALID_INPUT',
-          message: 'Either prompt or previewReceipt is required',
-        },
-      }
+      return createErrorEnvelope('INVALID_INPUT', 'Either prompt or previewReceipt is required')
     }
 
     try {
@@ -129,13 +124,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       const message = err instanceof Error ? err.message : 'Unknown error'
 
       set.status = 400
-      return {
-        success: false as const,
-        error: {
-          code: 'AI_GENERATION_FAILED',
-          message,
-        },
-      }
+      return createErrorEnvelope('AI_GENERATION_FAILED', message)
     }
   })
 
@@ -190,12 +179,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
       set.status = 400
-      return {
-        success: false as const,
-        error: {
-          code: 'AI_WORKFLOW_FAILED',
-          message,
-        },
-      }
+      return createErrorEnvelope('AI_WORKFLOW_FAILED', message)
     }
   })

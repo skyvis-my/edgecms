@@ -253,26 +253,33 @@ export async function generateCommands(
             throw new Error(`Unknown tool call: ${toolCall.toolName}`)
           }
 
-          // Validate the tool arguments against the TypeBox schema
-          // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
-          const validationResult = (toolDefinition.parameters as any)((toolCall as any).args)
+          const toolCallArgs =
+            'args' in toolCall ? (toolCall as { args: unknown }).args : undefined
 
-          if (
-            validationResult instanceof SchemaError ||
-            (validationResult as any)?.issues ||
-            (validationResult as any)?.problems
-          ) {
-            throw new Error(
-              `Invalid tool arguments for ${toolCall.toolName}: ${
-                validationResult.toString?.() ??
-                JSON.stringify((validationResult as any).problems) ??
-                'Validation failed'
-              }`
-            )
+          // Validate the tool arguments against the tool schema/validator
+          if (typeof toolDefinition.parameters === 'function') {
+            const validationResult = (toolDefinition.parameters as (data: unknown) => unknown)(toolCallArgs)
+            if (validationResult instanceof SchemaError) {
+              throw new Error(`Invalid tool arguments for ${toolCall.toolName}: ${validationResult.toString()}`)
+            }
+            if (typeof validationResult === 'object' && validationResult !== null) {
+              const errRecord = validationResult as {
+                problems?: Array<{ message?: string }>
+                issues?: Array<{ message?: string }>
+              }
+              const issueList = errRecord.problems ?? errRecord.issues
+              if (issueList && issueList.length > 0) {
+                const message = issueList.map((item) => item.message ?? 'Validation failed').join(', ')
+                throw new Error(`Invalid tool arguments for ${toolCall.toolName}: ${message}`)
+              }
+            }
           }
 
-          // oxlint-disable-next-line lint/suspicious/noExplicitAny: Tool call args are dynamic
-          const mappedCommands = toolDefinition.toCommands((toolCall as any).args as Record<string, unknown>)
+          const toolArgs =
+            typeof toolCallArgs === 'object' && toolCallArgs !== null
+              ? (toolCallArgs as Record<string, unknown>)
+              : {}
+          const mappedCommands = toolDefinition.toCommands(toolArgs)
           for (const mappedCommand of mappedCommands) {
             const envelope: CommandEnvelope = {
               type: mappedCommand.type,

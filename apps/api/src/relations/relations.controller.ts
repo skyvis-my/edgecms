@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { relationsService } from './relations.service'
 
@@ -35,23 +36,7 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
       sortOrder: t.Optional(t.Integer({ minimum: 0 })),
     }),
   }, async ({ db, body, set }) => {
-    const result = await relationsService.link(db, body)
-    if (!result.success) {
-      if (result.error.code === 'NOT_FOUND') {
-        set.status = 404
-      } else if (
-        result.error.code === 'CARDINALITY_VIOLATION' ||
-        result.error.code === 'DUPLICATE_RELATION' ||
-        result.error.code === 'VALIDATION_ERROR'
-      ) {
-        set.status = 400
-      } else {
-        set.status = 400
-      }
-      return { success: false as const, error: result.error }
-    }
-    set.status = 201
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, await relationsService.link(db, body), { successStatus: 201 })
   })
 
   /**
@@ -66,12 +51,7 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
       fieldName: t.String({ minLength: 1 }),
     }),
   }, async ({ db, body, set }) => {
-    const result = await relationsService.unlink(db, body)
-    if (!result.success) {
-      set.status = 404
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, await relationsService.unlink(db, body))
   })
 
   /**
@@ -84,14 +64,9 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
     query: t.Object({
       fieldName: t.Optional(t.String()),
     }),
-  }, async ({ db, params, query }) => {
-    const result = await relationsService.getRelationsForEntry(
-      db,
-      params.entryId,
-      query.fieldName
+  }, async ({ db, params, query, set }) => {
+    return toServiceResponse(
+      set,
+      await relationsService.getRelationsForEntry(db, params.entryId, query.fieldName)
     )
-    if (!result.success) {
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
   })

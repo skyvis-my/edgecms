@@ -1,9 +1,48 @@
 import { Elysia, t } from 'elysia'
 import { execute, parse, validate } from 'graphql'
+import type { Database } from '@/database/db'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { validateD1Guards } from './d1-guard'
 import { renderGraphiQLHtml } from './graphiql-playground'
 import { buildDynamicGraphQLSchema } from './graphql-schema.builder'
+
+async function executeGraphQLQuery(options: {
+  db: Database
+  tenantId: string
+  queryString: string
+  variableValues?: Record<string, unknown>
+  operationName?: string
+}) {
+  const document = parse(options.queryString)
+  const guardResult = validateD1Guards(document, { maxDepth: 3, maxComplexity: 50 })
+  if (!guardResult.valid) {
+    return {
+      status: 400 as const,
+      response: { errors: [{ message: guardResult.error }] },
+    }
+  }
+
+  const schema = await buildDynamicGraphQLSchema(options.db, options.tenantId)
+  const validationErrors = validate(schema, document)
+  if (validationErrors.length > 0) {
+    return {
+      status: 400 as const,
+      response: { errors: validationErrors.map((err) => ({ message: err.message })) },
+    }
+  }
+
+  const result = await execute({
+    schema,
+    document,
+    variableValues: options.variableValues,
+    operationName: options.operationName,
+  })
+
+  return {
+    status: 200 as const,
+    response: result,
+  }
+}
 
 export const graphqlController = new Elysia({ prefix: '/api/graphql' })
   .use(withTenantBindings)
@@ -45,24 +84,6 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     const tenantId = tenantCtx?.tenant.id || 'global'
 
     try {
-      const document = parse(queryString)
-      const guardResult = validateD1Guards(document, { maxDepth: 3, maxComplexity: 50 })
-      if (!guardResult.valid) {
-        set.status = 400
-        return {
-          errors: [{ message: guardResult.error }],
-        }
-      }
-
-      const schema = await buildDynamicGraphQLSchema(db, tenantId)
-      const validationErrors = validate(schema, document)
-      if (validationErrors.length > 0) {
-        set.status = 400
-        return {
-          errors: validationErrors.map((err) => ({ message: err.message })),
-        }
-      }
-
       let variableValues: Record<string, unknown> | undefined
       if (query.variables) {
         try {
@@ -73,14 +94,17 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
         }
       }
 
-      const result = await execute({
-        schema,
-        document,
+      const res = await executeGraphQLQuery({
+        db,
+        tenantId,
+        queryString,
         variableValues,
         operationName: query.operationName,
       })
-
-      return result
+      if (res.status !== 200) {
+        set.status = res.status
+      }
+      return res.response
     } catch (err) {
       set.status = 400
       const message = err instanceof Error ? err.message : String(err)
@@ -110,32 +134,17 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     }
 
     try {
-      const document = parse(body.query)
-      const guardResult = validateD1Guards(document, { maxDepth: 3, maxComplexity: 50 })
-      if (!guardResult.valid) {
-        set.status = 400
-        return {
-          errors: [{ message: guardResult.error }],
-        }
-      }
-
-      const schema = await buildDynamicGraphQLSchema(db, tenantId)
-      const validationErrors = validate(schema, document)
-      if (validationErrors.length > 0) {
-        set.status = 400
-        return {
-          errors: validationErrors.map((err) => ({ message: err.message })),
-        }
-      }
-
-      const result = await execute({
-        schema,
-        document,
+      const res = await executeGraphQLQuery({
+        db,
+        tenantId,
+        queryString: body.query,
         variableValues: body.variables as Record<string, unknown> | undefined,
         operationName: body.operationName,
       })
-
-      return result
+      if (res.status !== 200) {
+        set.status = res.status
+      }
+      return res.response
     } catch (err) {
       set.status = 400
       const message = err instanceof Error ? err.message : String(err)

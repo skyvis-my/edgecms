@@ -19,7 +19,20 @@ export type TenantBindingsContext = {
 export const withTenantBindings = new Elysia({ name: 'with-tenant-bindings' })
   .derive('plugin', (ctx): TenantBindingsContext => {
     const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, kv, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+    const store = (ctx as { store?: unknown }).store
+    const tenantCtx = hasTenantContext(ctx)
+      ? ctx.tenant
+      : hasTenantContext(store)
+        ? store.tenant
+        : undefined
+    const sessionBookmark =
+      ctx.request?.headers?.get?.('x-d1-session') ??
+      ctx.request?.headers?.get?.('x-session-bookmark') ??
+      undefined
+    const { db, kv, r2 } = resolveTenantBindings(
+      tenantCtx,
+      workerEnv,
+      sessionBookmark ? { sessionBookmark } : undefined
+    )
     return { workerEnv, tenantCtx, db, kv, r2 }
   })

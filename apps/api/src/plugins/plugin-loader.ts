@@ -336,12 +336,13 @@ export function parsePluginConfig(raw: string | undefined): PluginManifest[] {
 }
 
 function createDefaultRegistry(): PluginRegistry {
-  if (typeof (pluginRegistry as any)?.createRegistry === 'function') {
-    return (pluginRegistry as any).createRegistry()
+  const dynamicCreate = (pluginRegistry as unknown as { createRegistry?: () => PluginRegistry })?.createRegistry
+  if (typeof dynamicCreate === 'function') {
+    return dynamicCreate()
   }
   if (typeof pluginRegistry?.constructor === 'function') {
     try {
-      return new (pluginRegistry.constructor as any)()
+      return new (pluginRegistry.constructor as new () => PluginRegistry)()
     } catch {
       // fallback
     }

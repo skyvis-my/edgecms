@@ -8,6 +8,19 @@ import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
 import { getRequestPathname } from '@/shared/utils/request-url'
+import { createErrorEnvelope } from '@/shared/utils/service-response'
+
+const COMMAND_ERROR_STATUS_MAP: Record<string, number> = {
+  VERSION_CONFLICT: 409,
+  NOT_FOUND: 404,
+  VALIDATION_ERROR: 400,
+  INVALID_COMMAND_TYPE: 400,
+  UNKNOWN_COMMAND: 400,
+  INVALID_TRANSITION: 400,
+  INVALID_STATUS_TRANSITION: 400,
+  INVALID_PREVIEW_RECEIPT: 400,
+  UNAUTHORIZED: 403,
+}
 
 export function initializeWebhookProducerIfNeeded(
   workerEnv: Env,
@@ -159,37 +172,11 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
   
     // Error handling — map error codes to HTTP status
     if (result.error) {
-      switch (result.error.code) {
-        case 'VERSION_CONFLICT':
-          set.status = 409
-          break
-        case 'NOT_FOUND':
-          set.status = 404
-          break
-        case 'VALIDATION_ERROR':
-        case 'INVALID_COMMAND_TYPE':
-        case 'UNKNOWN_COMMAND':
-        case 'INVALID_TRANSITION':
-        case 'INVALID_STATUS_TRANSITION':
-        case 'INVALID_PREVIEW_RECEIPT':
-          set.status = 400
-          break
-        case 'UNAUTHORIZED':
-          set.status = 403
-          break
-        default:
-          set.status = 500
-      }
-      return { success: false as const, error: result.error }
+      set.status = COMMAND_ERROR_STATUS_MAP[result.error.code] ?? 500
+      return createErrorEnvelope(result.error.code, result.error.message)
     }
   
     // Fallback error for unexpected states
     set.status = 500
-    return {
-      success: false as const,
-      error: {
-        code: 'INTERNAL_ERROR',
-        message: 'Command execution failed with unknown error',
-      },
-    }
+    return createErrorEnvelope('INTERNAL_ERROR', 'Command execution failed with unknown error')
   })

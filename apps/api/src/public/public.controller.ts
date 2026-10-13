@@ -1,9 +1,7 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
-import type { Env } from '@/env'
 import { parsePublicFilters } from '@/public/query-filter'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
@@ -73,35 +71,33 @@ function setPublicCacheHeaders(
 }
 
 export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
+  .use(withTenantBindings)
   .get('/assets/:assetId/:variant/:format', async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-
+    const { params, query, set, request, db, r2, tenantCtx } = ctx
     const result = await assetsService.getPublicVariant(
       db,
       r2,
-      ctx.params.assetId,
-      ctx.params.variant,
-      ctx.params.format,
+      params.assetId,
+      params.variant,
+      params.format,
       tenantCtx?.tenant.id
     )
 
     if (!result) {
-      const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
+      const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
       const fallback = await publicService.getAssetVariant({
         db,
         r2,
-        assetId: ctx.params.assetId,
-        variantParam: ctx.params.variant,
-        accept: ctx.request.headers.get('accept'),
+        assetId: params.assetId,
+        variantParam: params.variant,
+        accept: request.headers.get('accept'),
         tenantId: tenantCtx?.tenant.id,
         transform,
-        requestUrl: ctx.request.url,
+        requestUrl: request.url,
       })
       if (!fallback.success) {
-        ctx.set.status = fallback.error.status
-        setPublicMissCache(ctx.set.headers)
+        set.status = fallback.error.status
+        setPublicMissCache(set.headers)
         return { error: fallback.error.message }
       }
 
@@ -111,7 +107,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     return new Response(result.object.body, {
       headers: {
         'Content-Type':
-          result.object.httpMetadata?.contentType ?? `image/${ctx.params.format}`,
+          result.object.httpMetadata?.contentType ?? `image/${params.format}`,
         'Cache-Control': 'public, max-age=31536000, immutable',
         'CDN-Cache-Control': 'public, max-age=31536000',
         'x-edgecms-cache': 'hit',
@@ -119,52 +115,48 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     })
   })
   .get('/assets/:assetId/:variant', async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-    const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
+    const { params, query, set, request, db, r2, tenantCtx } = ctx
+    const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
     const result = await publicService.getAssetVariant({
       db,
       r2,
-      assetId: ctx.params.assetId,
-      variantParam: ctx.params.variant,
-      accept: ctx.request.headers.get('accept'),
+      assetId: params.assetId,
+      variantParam: params.variant,
+      accept: request.headers.get('accept'),
       tenantId: tenantCtx?.tenant.id,
       transform,
-      requestUrl: ctx.request.url,
-      isRaw: ctx.request.headers.get('x-edgecms-raw-image') === '1',
+      requestUrl: request.url,
+      isRaw: request.headers.get('x-edgecms-raw-image') === '1',
     })
 
     if (!result.success) {
-      ctx.set.status = result.error.status
-      setPublicMissCache(ctx.set.headers)
+      set.status = result.error.status
+      setPublicMissCache(set.headers)
       return { error: result.error.message }
     }
 
     return result.data
   })
   .get('/assets/:assetId', async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-    const transform = parseImageTransformQuery(ctx.query as Record<string, string | undefined>)
+    const { params, query, set, request, db, r2, tenantCtx } = ctx
+    const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
     const result = await publicService.getAssetVariant({
       db,
       r2,
-      assetId: ctx.params.assetId,
+      assetId: params.assetId,
       variantParam: 'original',
-      accept: ctx.request.headers.get('accept'),
+      accept: request.headers.get('accept'),
       tenantId: tenantCtx?.tenant.id,
       transform,
-      requestUrl: ctx.request.url,
-      isRaw: ctx.request.headers.get('x-edgecms-raw-image') === '1',
+      requestUrl: request.url,
+      isRaw: request.headers.get('x-edgecms-raw-image') === '1',
     })
 
     if (!result.success) {
-      ctx.set.status = result.error.status
-      setPublicMissCache(ctx.set.headers)
+      set.status = result.error.status
+      setPublicMissCache(set.headers)
       return { error: result.error.message }
     }
 
@@ -178,30 +170,18 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       sort: t.Optional(t.String()),
     }),
   }, async (ctx) => {
-    const { params, query, set } = ctx
+    const { params, query, set, request, db, kv, tenantCtx, workerEnv } = ctx
     const page = parsePositiveInt(query.page as string | undefined, 1)
     const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
-  
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const sessionBookmark =
-      ctx.request.headers.get('x-d1-session') ??
-      ctx.request.headers.get('x-session-bookmark') ??
-      undefined
-    const { db, kv } = resolveTenantBindings(
-      tenantCtx,
-      workerEnv,
-      sessionBookmark ? { sessionBookmark } : undefined
-    )
-  
+
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
       collectionSlug: params.collectionSlug,
       kv,
     })
     if (x402Res) return x402Res
-  
-    const rawQuery = Object.fromEntries(getRequestUrl(ctx.request).searchParams.entries()) as Record<
+
+    const rawQuery = Object.fromEntries(getRequestUrl(request).searchParams.entries()) as Record<
       string,
       string | undefined
     >
@@ -211,7 +191,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       setPublicMissCache(set.headers)
       return { error: 'Invalid filter parameters', details: errors }
     }
-  
+
     const result = await publicService.getCollectionList({
       db,
       kv,
@@ -223,7 +203,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       filters,
       sort,
     })
-  
+
     if (!result.success && result.error.status === 404) {
       const singletonFallback = await publicService.getSingletonEntry({
         db,
@@ -232,7 +212,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         locale: (query.locale as string) || 'en',
         tenantId: tenantCtx?.tenant.id,
       })
-  
+
       if (singletonFallback.success) {
         setPublicCacheHeaders(
           set.headers,
@@ -244,13 +224,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         return singletonFallback.data.payload
       }
     }
-  
+
     if (!result.success) {
       set.status = result.error.status
       setPublicMissCache(set.headers)
       return { error: result.error.message }
     }
-  
+
     setPublicCacheHeaders(
       set.headers,
       result.data.cache.cacheTag,
@@ -258,7 +238,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       result.data.cache.cdnTTL,
       result.data.cache.debugHeaders
     )
-  
+
     return result.data.payload
   })
   .get('/:collectionSlug/:entryIdOrSlug', {
@@ -268,29 +248,17 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       depth: t.Optional(t.String()),
     }),
   }, async (ctx) => {
-    const { params, query, set } = ctx
+    const { params, query, set, db, kv, tenantCtx, workerEnv } = ctx
     const depthParam = Number.parseInt((query.depth as string) || '1', 10)
     const depth = Math.min(Math.max(depthParam, 1), 3)
-  
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const sessionBookmark =
-      ctx.request.headers.get('x-d1-session') ??
-      ctx.request.headers.get('x-session-bookmark') ??
-      undefined
-    const { db, kv } = resolveTenantBindings(
-      tenantCtx,
-      workerEnv,
-      sessionBookmark ? { sessionBookmark } : undefined
-    )
-  
+
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
       collectionSlug: params.collectionSlug,
       kv,
     })
     if (x402Res) return x402Res
-  
+
     const result = await publicService.getCollectionEntry({
       db,
       kv,
@@ -301,13 +269,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       depth,
       tenantId: tenantCtx?.tenant.id,
     })
-  
+
     if (!result.success) {
       set.status = result.error.status
       setPublicMissCache(set.headers)
       return { error: result.error.message }
     }
-  
+
     setPublicCacheHeaders(
       set.headers,
       result.data.cache.cacheTag,
@@ -315,7 +283,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       result.data.cache.cdnTTL,
       result.data.cache.debugHeaders
     )
-  
+
     return result.data.payload
   })
   .get('/singleton/:collectionSlug', {
@@ -323,27 +291,15 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       locale: t.Optional(t.String()),
     }),
   }, async (ctx) => {
-    const { params, query, set } = ctx
-  
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-    const sessionBookmark =
-      ctx.request.headers.get('x-d1-session') ??
-      ctx.request.headers.get('x-session-bookmark') ??
-      undefined
-    const { db, kv } = resolveTenantBindings(
-      tenantCtx,
-      workerEnv,
-      sessionBookmark ? { sessionBookmark } : undefined
-    )
-  
+    const { params, query, set, db, kv, tenantCtx, workerEnv } = ctx
+
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
       collectionSlug: params.collectionSlug,
       kv,
     })
     if (x402Res) return x402Res
-  
+
     const result = await publicService.getSingletonEntry({
       db,
       kv,
@@ -351,13 +307,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       locale: (query.locale as string) || 'en',
       tenantId: tenantCtx?.tenant.id,
     })
-  
+
     if (!result.success) {
       set.status = result.error.status
       setPublicMissCache(set.headers)
       return { error: result.error.message }
     }
-  
+
     setPublicCacheHeaders(
       set.headers,
       result.data.cache.cacheTag,
@@ -365,7 +321,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       result.data.cache.cdnTTL,
       result.data.cache.debugHeaders
     )
-  
+
     return result.data.payload
   })
   .post('/preview-token', {
@@ -378,34 +334,33 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       ttlSeconds: t.Optional(t.Number()),
     }),
   }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { body, params, set, tenantCtx, workerEnv } = ctx
     const tenantSlug =
       tenantCtx?.tenant.slug ||
-      (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      ctx.body?.tenantSlug
-  
+      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+      body?.tenantSlug
+
     if (!tenantSlug) {
-      ctx.set.status = 400
+      set.status = 400
       return { error: 'Tenant context or tenantSlug is required' }
     }
-  
+
     const secret =
       workerEnv?.PREVIEW_SECRET ||
       workerEnv?.BETTER_AUTH_SECRET ||
       workerEnv?.EDGECMS_API_KEY ||
       'edgecms_preview_secret'
-  
+
     const result = await generatePreviewToken({
       tenantSlug,
-      entrySlug: ctx.body.entrySlug,
-      entryId: ctx.body.entryId,
-      collectionSlug: ctx.body.collectionSlug,
-      previewUrl: ctx.body.previewUrl,
-      ttlSeconds: ctx.body.ttlSeconds,
+      entrySlug: body.entrySlug,
+      entryId: body.entryId,
+      collectionSlug: body.collectionSlug,
+      previewUrl: body.previewUrl,
+      ttlSeconds: body.ttlSeconds,
       secret,
     })
-  
+
     return result
   })
   .post('/preview-token/verify', {
@@ -414,27 +369,26 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       tenantSlug: t.Optional(t.String()),
     }),
   }, async (ctx) => {
-    const workerEnv = env as unknown as Env
-    const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+    const { body, params, set, tenantCtx, workerEnv } = ctx
     const expectedTenantSlug =
       tenantCtx?.tenant.slug ||
-      (ctx.params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      ctx.body?.tenantSlug
-  
+      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
+      body?.tenantSlug
+
     const secret =
       workerEnv?.PREVIEW_SECRET ||
       workerEnv?.BETTER_AUTH_SECRET ||
       workerEnv?.EDGECMS_API_KEY ||
       'edgecms_preview_secret'
-  
-    const result = await verifyPreviewToken(ctx.body.token, secret, {
+
+    const result = await verifyPreviewToken(body.token, secret, {
       expectedTenantSlug: expectedTenantSlug || undefined,
     })
-  
+
     if (!result.valid) {
-      ctx.set.status = 401
+      set.status = 401
       return { valid: false, error: result.error }
     }
-  
+
     return { valid: true, payload: result.payload }
   })

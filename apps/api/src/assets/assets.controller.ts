@@ -1,9 +1,7 @@
-import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
-import { hasTenantContext, resolveTenantBindings } from '@/tenants/tenant-context'
+import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import {
   DEFAULT_ASSET_UPLOAD_MAX_BYTES,
   DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
@@ -12,6 +10,7 @@ import {
   normalizeAllowedAssetMimeTypes,
   type UploadAssetInput,
 } from './assets.service'
+import { createErrorEnvelope } from '@/shared/utils/service-response'
 
 function buildUploadTooLargeMessage(maxUploadBytes: number) {
   return `Asset upload exceeds maximum size of ${maxUploadBytes} bytes`
@@ -189,44 +188,38 @@ function getDeferredWorkScheduler(ctx: unknown) {
     : undefined
 }
 
-export const assetsController = new Elysia()
+export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
   .use(betterAuthPlugin)
-  .group('/api/admin/assets', (app) =>
-    app
-      .post('/upload', {
-        auth: true,
-        body: t.Any(),
-      }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-        const maxUploadBytes =
-          tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES
-        const maxUploadDimension =
-          tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION
-        const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
-          tenantCtx?.tenant.mediaAllowedMimeTypes ?? [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
-        )
-      
-        let uploadInput: UploadAssetInput
-        try {
-          uploadInput = await normalizeUploadInput({ ...ctx, maxUploadBytes })
-        } catch (error) {
-          const isPayloadTooLarge =
-            error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
-          ctx.set.status = isPayloadTooLarge ? 413 : 400
-          return {
-            success: false as const,
-            error: {
-              code: isPayloadTooLarge ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
-              message: isPayloadTooLarge
-                ? buildUploadTooLargeMessage(maxUploadBytes)
-                : error instanceof Error
-                  ? error.message
-                  : 'Invalid upload payload',
-            },
-          }
-        }
+  .use(withTenantBindings)
+  .post('/upload', {
+    auth: true,
+    body: t.Any(),
+  }, async (ctx) => {
+    const { db, r2, tenantCtx, workerEnv } = ctx
+    const maxUploadBytes =
+      tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES
+    const maxUploadDimension =
+      tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION
+    const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
+      tenantCtx?.tenant.mediaAllowedMimeTypes ?? [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
+    )
+  
+    let uploadInput: UploadAssetInput
+    try {
+      uploadInput = await normalizeUploadInput({ ...ctx, maxUploadBytes })
+    } catch (error) {
+      const isPayloadTooLarge =
+        error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
+      ctx.set.status = isPayloadTooLarge ? 413 : 400
+      return createErrorEnvelope(
+        isPayloadTooLarge ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
+        isPayloadTooLarge
+          ? buildUploadTooLargeMessage(maxUploadBytes)
+          : error instanceof Error
+            ? error.message
+            : 'Invalid upload payload'
+      )
+    }
       
         try {
           const actorId =
@@ -253,23 +246,14 @@ export const assetsController = new Elysia()
             error.message.includes('Asset upload exceeds maximum size')
           ) {
             ctx.set.status = 413
-            return {
-              success: false as const,
-              error: {
-                code: 'PAYLOAD_TOO_LARGE',
-                message: buildUploadTooLargeMessage(maxUploadBytes),
-              },
-            }
+            return createErrorEnvelope(
+              'PAYLOAD_TOO_LARGE',
+              buildUploadTooLargeMessage(maxUploadBytes)
+            )
           }
           if (isUploadTypeBlockedError(error)) {
             ctx.set.status = 415
-            return {
-              success: false as const,
-              error: {
-                code: 'UNSUPPORTED_MEDIA_TYPE',
-                message: error.message,
-              },
-            }
+            return createErrorEnvelope('UNSUPPORTED_MEDIA_TYPE', error.message)
           }
       
           const uploadError = classifyUploadServiceError(error)
@@ -293,15 +277,11 @@ export const assetsController = new Elysia()
           }
         }
       })
-      .get('/', { auth: true }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      .get('/', { auth: true }, async ({ db, tenantCtx }) => {
         const assets = await assetsService.list(db, tenantCtx?.tenant.id)
         return { success: true as const, data: assets }
       })
-      .get('/config', { auth: true }, async (ctx) => {
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
+      .get('/config', { auth: true }, async ({ tenantCtx }) => {
         return {
           success: true as const,
           data: {
@@ -315,24 +295,15 @@ export const assetsController = new Elysia()
           },
         }
       })
-      .get('/usage', { auth: true }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      .get('/usage', { auth: true }, async ({ db, tenantCtx }) => {
         const usage = await assetsService.usage(db, tenantCtx?.tenant.id)
         return { success: true as const, data: usage }
       })
-      .get('/:assetId', { auth: true }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db } = resolveTenantBindings(tenantCtx, workerEnv)
-        const asset = await assetsService.getById(db, ctx.params.assetId, tenantCtx?.tenant.id)
+      .get('/:assetId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+        const asset = await assetsService.getById(db, params.assetId, tenantCtx?.tenant.id)
         if (!asset) {
-          ctx.set.status = 404
-          return {
-            success: false as const,
-            error: { code: 'NOT_FOUND', message: 'Asset not found' },
-          }
+          set.status = 404
+          return createErrorEnvelope('NOT_FOUND', 'Asset not found')
         }
         return { success: true as const, data: asset }
       })
@@ -342,50 +313,39 @@ export const assetsController = new Elysia()
           filename: t.String(),
         }),
       }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+        const { db, params, body, set, tenantCtx, workerEnv } = ctx
         const updated = await assetsService.updateFilename(
           db,
-          ctx.params.assetId,
-          ctx.body.filename,
+          params.assetId,
+          body.filename,
           tenantCtx?.tenant.id,
           workerEnv,
           getDeferredWorkScheduler(ctx)
         )
-      
+
         if (!updated) {
-          ctx.set.status = 400
-          return {
-            success: false as const,
-            error: { code: 'BAD_REQUEST', message: 'Invalid filename' },
-          }
+          set.status = 400
+          return createErrorEnvelope('BAD_REQUEST', 'Invalid filename')
         }
-      
+
         return { success: true as const, data: updated }
       })
       .delete('/:assetId', { auth: true }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
-      
+        const { db, r2, params, set, tenantCtx, workerEnv } = ctx
         const result = await assetsService.softDelete(
           db,
           r2,
-          ctx.params.assetId,
+          params.assetId,
           tenantCtx?.tenant.id,
           workerEnv,
           getDeferredWorkScheduler(ctx)
         )
-      
+
         if (result.deletedIds.length === 0) {
-          ctx.set.status = 404
-          return {
-            success: false as const,
-            error: { code: 'NOT_FOUND', message: 'Asset not found' },
-          }
+          set.status = 404
+          return createErrorEnvelope('NOT_FOUND', 'Asset not found')
         }
-      
+
         return { success: true as const, data: result }
       })
       .post('/delete', {
@@ -394,13 +354,11 @@ export const assetsController = new Elysia()
           ids: t.Array(t.String()),
         }),
       }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db, r2 } = resolveTenantBindings(tenantCtx, workerEnv)
+        const { db, r2, body, tenantCtx, workerEnv } = ctx
         const result = await assetsService.deleteMany(
           db,
           r2,
-          ctx.body.ids,
+          body.ids,
           tenantCtx?.tenant.id,
           workerEnv,
           getDeferredWorkScheduler(ctx)
@@ -415,16 +373,12 @@ export const assetsController = new Elysia()
           folder: t.Optional(t.String()),
           mimeTypePrefix: t.Optional(t.String()),
         }),
-      }, async (ctx) => {
-        const workerEnv = env as unknown as Env
-        const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
-        const { db } = resolveTenantBindings(tenantCtx, workerEnv)
+      }, async ({ db, body, tenantCtx, workerEnv }) => {
         const assets = await assetsService.semanticSearch(
           db,
-          ctx.body,
+          body,
           tenantCtx?.tenant.id,
           workerEnv
         )
         return { success: true as const, data: assets }
       })
-  )

@@ -9,6 +9,7 @@ import {
   GraphQLSchema,
   GraphQLString,
   Kind,
+  type GraphQLFieldConfig,
   type ValueNode,
 } from 'graphql'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -141,7 +142,7 @@ export async function buildDynamicGraphQLSchema(
 
   const collections = await collectionsRepository.findAll(db, tenantId)
 
-  const queryFields: Record<string, any> = {
+  const queryFields: Record<string, GraphQLFieldConfig<unknown, unknown>> = {
     _version: {
       type: new GraphQLNonNull(GraphQLString),
       resolve: () => API_VERSION,
@@ -156,7 +157,7 @@ export async function buildDynamicGraphQLSchema(
     const typeName = toGraphQLTypeName(col.slug)
 
     // Build fields map for entry type
-    const entryFields: Record<string, any> = {
+    const entryFields: Record<string, GraphQLFieldConfig<unknown, unknown>> = {
       id: { type: new GraphQLNonNull(GraphQLString) },
       slug: { type: GraphQLString },
       status: { type: GraphQLString },
@@ -175,11 +176,12 @@ export async function buildDynamicGraphQLSchema(
 
         entryFields[fieldKey] = {
           type: mapFieldTypeToGraphQL(field.type),
-          resolve: (root: any) => {
-            if (root.data && typeof root.data === 'object' && field.name in root.data) {
-              return root.data[field.name]
+          resolve: (root: unknown) => {
+            const r = root as Record<string, unknown> | null | undefined
+            if (r?.data && typeof r.data === 'object' && field.name in (r.data as object)) {
+              return (r.data as Record<string, unknown>)[field.name]
             }
-            return root[field.name] ?? null
+            return r?.[field.name] ?? null
           },
         }
       }
@@ -190,7 +192,10 @@ export async function buildDynamicGraphQLSchema(
       fields: () => entryFields,
     })
 
-    function assignUniqueQueryField(preferredName: string, fieldConfig: any) {
+    function assignUniqueQueryField(
+      preferredName: string,
+      fieldConfig: GraphQLFieldConfig<unknown, unknown>
+    ) {
       let name = preferredName
       let counter = 1
       while (name in queryFields) {
@@ -274,7 +279,7 @@ export async function buildDynamicGraphQLSchema(
           locale: { type: GraphQLString },
         },
         resolve: async (_: unknown, args: { id?: string; slug?: string; locale?: string }) => {
-          let entry: any = null
+          let entry: Awaited<ReturnType<typeof entriesRepository.findById>> = undefined
           if (args.id) {
             entry = await entriesRepository.findById(db, args.id, tenantId)
           } else if (args.slug) {

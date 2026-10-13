@@ -15,6 +15,7 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import type { Database } from '@/database/db'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { getRequestUrl } from '@/shared/utils/request-url'
+import { createErrorEnvelope } from '@/shared/utils/service-response'
 
 const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
@@ -149,10 +150,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       })
       if (!scope.ok) {
         set.status = scope.status
-        return {
-          success: false as const,
-          error: { code: scope.code, message: scope.message },
-        }
+        return createErrorEnvelope(scope.code, scope.message)
       }
       tenantScope = scope.tenantScope
       includeAllTenants = scope.includeAllTenants
@@ -199,10 +197,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       })
       if (!scope.ok) {
         ctx.set.status = scope.status
-        return {
-          success: false as const,
-          error: { code: scope.code, message: scope.message },
-        }
+        return createErrorEnvelope(scope.code, scope.message)
       }
       syncChannel = scope.syncChannel
     }
@@ -326,24 +321,18 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   
     if (!commands || commands.length === 0) {
       set.status = 400
-      return {
-        success: false as const,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Request body must contain a non-empty "commands" array',
-        },
-      }
+      return createErrorEnvelope(
+        'VALIDATION_ERROR',
+        'Request body must contain a non-empty "commands" array'
+      )
     }
-  
+
     if (commands.length > MAX_PUSH_COMMANDS) {
       set.status = 400
-      return {
-        success: false as const,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Too many commands in one sync push. Max allowed: ${MAX_PUSH_COMMANDS}`,
-        },
-      }
+      return createErrorEnvelope(
+        'VALIDATION_ERROR',
+        `Too many commands in one sync push. Max allowed: ${MAX_PUSH_COMMANDS}`
+      )
     }
   
     const results = await executeSyncPushCommands({

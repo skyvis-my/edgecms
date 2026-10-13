@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { collectionsService } from './collections.service'
 
@@ -22,27 +23,23 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   /**
    * GET / — List all collections.
    */
-  .get('/', { auth: true }, async ({ db, tenantCtx }) => {
-    const result = await collectionsService.findAll(db, tenantCtx?.tenant.id)
-    if (!result.success) {
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+  .get('/', { auth: true }, async ({ db, set, tenantCtx }) => {
+    return toServiceResponse(set, await collectionsService.findAll(db, tenantCtx?.tenant.id))
   })
 
   /**
    * GET /:collectionIdOrSlug — Get a collection by ID or slug.
    */
-  .get('/:collectionIdOrSlug', { auth: true }, async ({ db, params, tenantCtx }) => {
-    const result = await collectionsService.findByIdOrSlug(
-      db,
-      params.collectionIdOrSlug,
-      tenantCtx?.tenant.id
+  .get('/:collectionIdOrSlug', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+    return toServiceResponse(
+      set,
+      await collectionsService.findByIdOrSlug(
+        db,
+        params.collectionIdOrSlug,
+        tenantCtx?.tenant.id
+      ),
+      { errorStatusMap: { NOT_FOUND: 200 }, defaultErrorStatus: 200 }
     )
-    if (!result.success) {
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
   })
 
   /**
@@ -75,13 +72,11 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
     }),
   }, async ({ db, body, set, tenantCtx }) => {
-    const result = await collectionsService.create(db, body, tenantCtx?.tenant.id)
-    if (!result.success) {
-      set.status = 400
-      return { success: false as const, error: result.error }
-    }
-    set.status = 201
-    return { success: true as const, data: result.data }
+    return toServiceResponse(
+      set,
+      await collectionsService.create(db, body, tenantCtx?.tenant.id),
+      { successStatus: 201 }
+    )
   })
 
   /**
@@ -116,36 +111,27 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       bypassManagedLock: t.Optional(t.Boolean()),
     }),
   }, async ({ db, params, body, set, tenantCtx }) => {
-    const result = await collectionsService.update(
-      db,
-      params.collectionId,
-      body,
-      tenantCtx?.tenant.id
+    return toServiceResponse(
+      set,
+      await collectionsService.update(
+        db,
+        params.collectionId,
+        body,
+        tenantCtx?.tenant.id
+      )
     )
-    if (!result.success) {
-      set.status =
-        result.error.code === 'NOT_FOUND'
-          ? 404
-          : result.error.code === 'MANAGED_SCHEMA_IMMUTABLE'
-            ? 409
-            : 400
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
   })
 
   /**
    * DELETE /:collectionId — Delete a collection by ID.
    */
   .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
-    const result = await collectionsService.deleteById(
-      db,
-      params.collectionId,
-      tenantCtx?.tenant.id
+    return toServiceResponse(
+      set,
+      await collectionsService.deleteById(
+        db,
+        params.collectionId,
+        tenantCtx?.tenant.id
+      )
     )
-    if (!result.success) {
-      set.status = 404
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
   })

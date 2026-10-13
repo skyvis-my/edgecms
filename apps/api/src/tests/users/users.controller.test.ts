@@ -21,6 +21,7 @@ mock.module('@/auth/auth.middleware', () => ({
 }))
 mock.module('@/tenants/tenant-context', () => ({
   hasTenantContext: mockHasTenantContext,
+  resolveTenantBindings: () => ({ db: mockEnv.DB, kv: {} as KVNamespace, r2: {} as R2Bucket }),
 }))
 mock.module('../../users/users.service', () => ({
   usersService: { findAdminUsers: mockFindAdminUsers },

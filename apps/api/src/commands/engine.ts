@@ -234,6 +234,277 @@ async function recordChangeLog(
 }
 
 /**
+ * Check if a command has already been processed with the same idempotency key.
+ * If yes, return the cached result directly. If conflicts are detected, return IDEMPOTENCY_CONFLICT.
+ */
+async function checkIdempotency(
+  db: Database,
+  commandId: string,
+  envelope: CommandEnvelope,
+  defaultFailureCode: string
+): Promise<CommandResult | null> {
+  try {
+    const existing = await commandsRepository.findById(db, commandId)
+    if (!existing) return null
+
+    const keyName = envelope.idempotencyKey ?? commandId.replace(/^idem_/, '')
+
+    if (existing.commandType !== envelope.type) {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: `Idempotency key '${keyName}' was already used for command type '${existing.commandType}'`,
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+
+    if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          message: `Idempotency key '${keyName}' was already used with a different payload`,
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+
+    if (existing.status === 'success') {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'success',
+        data: (existing.result as Record<string, unknown> | null) ?? undefined,
+        executedAt: existing.executedAt,
+      }
+    }
+
+    if (existing.status === 'dry_run') {
+      const storedResult = existing.result as Record<string, unknown> | null
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'dry_run',
+        diff: (storedResult?.diff as Record<string, unknown>[] | undefined) ?? [],
+        previewReceipt: storedResult?.previewReceipt as string | undefined,
+        executedAt: existing.executedAt,
+      }
+    }
+
+    if (existing.status === 'failed') {
+      const storedError = (existing.result as Record<string, unknown> | null)?.error as
+        | { code: string; message: string }
+        | undefined
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: storedError ?? {
+          code: defaultFailureCode,
+          message: 'Prior command execution failed',
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+  } catch {
+    // In case db findById is not supported or fails, proceed to normal execution
+  }
+  return null
+}
+
+async function verifyReceiptSafely(
+  envelope: CommandEnvelope,
+  commandsToVerify: CommandEnvelope[],
+  ctx: CommandContext,
+  tenantScope: string | null
+): Promise<{ valid: true } | { valid: false; message?: string }> {
+  if (!envelope.previewReceipt || envelope.dryRun) return { valid: true }
+  const verification = await verifyPreviewReceipt({
+    receiptId: envelope.previewReceipt,
+    userId: envelope.actor.userId,
+    tenantId: tenantScope ?? undefined,
+    kv: ctx.kv,
+    commandsToVerify,
+  })
+  return verification.valid ? { valid: true } : { valid: false, message: verification.message }
+}
+
+async function consumeReceiptSafely(
+  receiptId: string | undefined,
+  kv: KVNamespace | undefined,
+  tenantScope: string | null
+): Promise<void> {
+  if (!receiptId) return
+  try {
+    await markPreviewReceiptConsumed(receiptId, kv, tenantScope ?? undefined)
+  } catch (receiptErr) {
+    logger.warn('preview_receipt_consumption_failed', {
+      receiptId,
+      error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
+    })
+  }
+}
+
+async function handlePostExecution(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  handlerResult: CommandHandlerResult,
+  tenantScope: string | null
+): Promise<void> {
+  // 1. Consume preview receipt upon mutation success
+  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, tenantScope)
+
+  // 2. Record change log entries for sync
+  if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
+    try {
+      await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
+      publishSyncEvent(
+        {
+          type: 'change',
+          timestamp: new Date().toISOString(),
+        },
+        ctx.syncChannel
+      )
+    } catch (err) {
+      logger.error('changelog_recording_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  // 3. Invalidate affected cache snapshots and edge caches
+  let cacheTags: string[] = []
+  try {
+    cacheTags = await extractCacheTagsFromCommand(
+      ctx.db,
+      envelope.type,
+      envelope.payload,
+      tenantScope ?? undefined
+    )
+  } catch (err) {
+    logger.error('cache_tag_extraction_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+
+  if (cacheTags.length > 0) {
+    ctx.invalidatedCacheTags = cacheTags
+    if (ctx.kv) {
+      try {
+        const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
+        if (invalidatedKeys.length > 0) {
+          logger.info('cache_invalidation_completed', {
+            invalidatedKeys: invalidatedKeys.length,
+            tags: cacheTags.join(', '),
+          })
+        }
+      } catch (err) {
+        logger.error('cache_invalidation_failed', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    void cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags)
+  }
+
+  // 4. Emit webhook event (non-blocking) with revalidation metadata
+  try {
+    const eventType = mapCommandToEvent(envelope.type)
+    if (eventType) {
+      const normalizedSyncChannel = ctx.syncChannel?.trim() || 'global'
+      const entryData = (handlerResult.data ?? handlerResult.before ?? {}) as Record<string, unknown>
+      const entrySlug = typeof entryData.slug === 'string' ? entryData.slug : undefined
+      const entryId =
+        typeof entryData.id === 'string'
+          ? entryData.id
+          : typeof envelope.payload.entryId === 'string'
+            ? envelope.payload.entryId
+            : undefined
+      const collectionSlug =
+        typeof entryData.collectionSlug === 'string' ? entryData.collectionSlug : undefined
+
+      const revalidatePaths: string[] = []
+      if (collectionSlug && entrySlug) {
+        revalidatePaths.push(`/${collectionSlug}/${entrySlug}`)
+        revalidatePaths.push(`/${collectionSlug}`)
+      } else if (entrySlug) {
+        revalidatePaths.push(`/${entrySlug}`)
+      }
+
+      const payloadRevalidate = envelope.payload.revalidate as
+        | boolean
+        | { paths?: string[]; tags?: string[] }
+        | undefined
+
+      let revalidateInfo:
+        | {
+            paths: string[]
+            tags: string[]
+            entryId?: string
+            collectionSlug?: string
+          }
+        | undefined
+
+      if (payloadRevalidate || revalidatePaths.length > 0) {
+        const customPaths =
+          typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.paths)
+            ? payloadRevalidate.paths
+            : revalidatePaths
+        const customTags =
+          typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.tags)
+            ? payloadRevalidate.tags
+            : cacheTags
+
+        revalidateInfo = {
+          paths: customPaths,
+          tags: customTags,
+          ...(entryId ? { entryId } : {}),
+          ...(collectionSlug ? { collectionSlug } : {}),
+        }
+      }
+
+      const eventMetadata = {
+        commandId,
+        actor: envelope.actor,
+        syncChannel: normalizedSyncChannel,
+        ...(revalidateInfo ? { revalidate: revalidateInfo } : {}),
+      }
+
+      await eventBus.emit(eventType, {
+        before: handlerResult.before ?? null,
+        after: handlerResult.data,
+        metadata: eventMetadata,
+      })
+
+      if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
+        void cdnPurgeService.dispatchFrontendRevalidation(
+          ctx.env.FRONTEND_REVALIDATE_URL,
+          {
+            event: eventType,
+            tags: revalidateInfo.tags,
+            paths: revalidateInfo.paths,
+            entryId,
+            collectionSlug,
+          },
+          ctx.env.FRONTEND_REVALIDATE_SECRET
+        )
+      }
+    }
+  } catch (err) {
+    logger.error('webhook_event_emission_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+/**
  * Execute a single (non-transaction) command.
  *
  * 1. Checks for dry-run mode and computes diff if enabled
@@ -264,64 +535,8 @@ async function executeSingleCommand(
   // Idempotency check: if an idempotency key was supplied and this command was already processed,
   // return the cached outcome directly without re-executing mutations.
   if (idempotencyKey) {
-    try {
-      const existing = await commandsRepository.findById(ctx.db, commandId)
-      if (existing) {
-        if (existing.commandType !== envelope.type) {
-          return finalize({
-            commandId,
-            type: envelope.type,
-            status: 'failed',
-            error: {
-              code: 'IDEMPOTENCY_CONFLICT',
-              message: `Idempotency key '${idempotencyKey}' was already used for command type '${existing.commandType}'`,
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
-          return finalize({
-            commandId,
-            type: envelope.type,
-            status: 'failed',
-            error: {
-              code: 'IDEMPOTENCY_CONFLICT',
-              message: `Idempotency key '${idempotencyKey}' was already used with a different payload`,
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (existing.status === 'success') {
-          return finalize({
-            commandId,
-            type: envelope.type,
-            status: 'success',
-            data: (existing.result as Record<string, unknown> | null) ?? undefined,
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (existing.status === 'failed') {
-          const storedError = (existing.result as Record<string, unknown> | null)?.error as
-            | { code: string; message: string }
-            | undefined
-          return finalize({
-            commandId,
-            type: envelope.type,
-            status: 'failed',
-            error: storedError ?? {
-              code: 'COMMAND_FAILED',
-              message: 'Prior command execution failed',
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-      }
-    } catch {
-      // In case db findById is not supported or fails, proceed to normal execution
-    }
+    const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+    if (cached) return finalize(cached)
   }
 
   const handler = handlers[envelope.type]
@@ -347,31 +562,23 @@ async function executeSingleCommand(
   }
 
   // Verify preview receipt if supplied for execution
-  if (envelope.previewReceipt && !envelope.dryRun) {
-    const verification = await verifyPreviewReceipt({
-      receiptId: envelope.previewReceipt,
-      userId: envelope.actor.userId,
-      tenantId: tenantScope ?? undefined,
-      kv: ctx.kv,
-      commandsToVerify: [envelope],
-    })
-    if (!verification.valid) {
-      const errorResult: CommandResult = {
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: {
-          code: 'INVALID_PREVIEW_RECEIPT',
-          message: verification.message ?? 'Preview receipt verification failed',
-        },
-        executedAt: new Date().toISOString(),
-      }
-      await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
-        error: errorResult.error,
-      })
-      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-      return finalize(errorResult)
+  const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, tenantScope)
+  if (!receiptCheck.valid) {
+    const errorResult: CommandResult = {
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: {
+        code: 'INVALID_PREVIEW_RECEIPT',
+        message: receiptCheck.message ?? 'Preview receipt verification failed',
+      },
+      executedAt: new Date().toISOString(),
     }
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
+      error: errorResult.error,
+    })
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+    return finalize(errorResult)
   }
 
   // Dry-run pathway: compute diff without executing mutations
@@ -436,177 +643,7 @@ async function executeSingleCommand(
         handlerResult.auditEntries
       )
 
-      // Post-execution: Consume preview receipt upon mutation success
-      if (envelope.previewReceipt) {
-        try {
-          await markPreviewReceiptConsumed(
-            envelope.previewReceipt,
-            ctx.kv,
-            tenantScope ?? undefined
-          )
-        } catch (receiptErr) {
-          logger.warn('preview_receipt_consumption_failed', {
-            receiptId: envelope.previewReceipt,
-            error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
-          })
-        }
-      }
-
-      // Post-execution: Record change log entries for sync
-      if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
-        try {
-          await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
-          publishSyncEvent(
-            {
-              type: 'change',
-              timestamp: new Date().toISOString(),
-            },
-            ctx.syncChannel
-          )
-        } catch (err) {
-          // Change log recording failures should not block command success
-          logger.error('changelog_recording_failed', { error: err instanceof Error ? err.message : String(err) })
-        }
-      }
-
-      // Post-execution: Invalidate affected cache snapshots and edge caches
-      let cacheTags: string[] = []
-      try {
-        cacheTags = await extractCacheTagsFromCommand(
-          ctx.db,
-          envelope.type,
-          envelope.payload,
-          tenantScope ?? undefined
-        )
-      } catch (err) {
-        logger.error('cache_tag_extraction_failed', { error: err instanceof Error ? err.message : String(err) })
-      }
-
-      if (cacheTags.length > 0) {
-        ctx.invalidatedCacheTags = cacheTags
-
-        // Invalidate KV snapshots if KV namespace is available
-        if (ctx.kv) {
-          try {
-            const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
-            if (invalidatedKeys.length > 0) {
-              logger.info('cache_invalidation_completed', { invalidatedKeys: invalidatedKeys.length, tags: cacheTags.join(', ') })
-            }
-          } catch (err) {
-            // Cache invalidation failures should not block command success
-            logger.error('cache_invalidation_failed', { error: err instanceof Error ? err.message : String(err) })
-          }
-        }
-
-        // Cloudflare CDN Cache-Tag purge (non-blocking)
-        void cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags)
-      }
-
-      // Post-execution: Emit webhook event (non-blocking) with revalidation metadata
-      try {
-        const eventType = mapCommandToEvent(envelope.type)
-        if (eventType) {
-          // Webhook scope contract:
-          // - tenant command events must carry tenant id in metadata.syncChannel
-          // - global events must carry metadata.syncChannel = 'global'
-          const normalizedSyncChannel = ctx.syncChannel?.trim() || 'global'
-
-          // Compute paths to revalidate
-          const entryData = (handlerResult.data ?? handlerResult.before ?? {}) as Record<string, unknown>
-          const entrySlug = typeof entryData.slug === 'string' ? entryData.slug : undefined
-          const entryId =
-            typeof entryData.id === 'string'
-              ? entryData.id
-              : typeof envelope.payload.entryId === 'string'
-                ? envelope.payload.entryId
-                : undefined
-          const collectionSlug = typeof entryData.collectionSlug === 'string' ? entryData.collectionSlug : undefined
-
-          const revalidatePaths: string[] = []
-          if (collectionSlug && entrySlug) {
-            revalidatePaths.push(`/${collectionSlug}/${entrySlug}`)
-            revalidatePaths.push(`/${collectionSlug}`)
-          } else if (entrySlug) {
-            revalidatePaths.push(`/${entrySlug}`)
-          }
-
-          const payloadRevalidate = envelope.payload.revalidate as
-            | boolean
-            | { paths?: string[]; tags?: string[] }
-            | undefined
-
-          const hasExplicitRevalidate = Boolean(payloadRevalidate)
-          const hasSlugPaths = revalidatePaths.length > 0
-
-          let revalidateInfo:
-            | {
-                paths: string[]
-                tags: string[]
-                entryId?: string
-                collectionSlug?: string
-              }
-            | undefined
-
-          if (hasExplicitRevalidate || hasSlugPaths) {
-            const customPaths =
-              typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.paths)
-                ? payloadRevalidate.paths
-                : revalidatePaths
-            const customTags =
-              typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.tags)
-                ? payloadRevalidate.tags
-                : cacheTags
-
-            revalidateInfo = {
-              paths: customPaths,
-              tags: customTags,
-              ...(entryId ? { entryId } : {}),
-              ...(collectionSlug ? { collectionSlug } : {}),
-            }
-          }
-
-          const eventMetadata: {
-            commandId: string
-            actor: typeof envelope.actor
-            syncChannel: string
-            revalidate?: {
-              paths: string[]
-              tags: string[]
-              entryId?: string
-              collectionSlug?: string
-            }
-          } = {
-            commandId,
-            actor: envelope.actor,
-            syncChannel: normalizedSyncChannel,
-            ...(revalidateInfo ? { revalidate: revalidateInfo } : {}),
-          }
-
-          await eventBus.emit(eventType, {
-            before: handlerResult.before ?? null,
-            after: handlerResult.data,
-            metadata: eventMetadata,
-          })
-
-          // Dispatch direct frontend revalidation webhook if configured
-          if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
-            void cdnPurgeService.dispatchFrontendRevalidation(
-              ctx.env.FRONTEND_REVALIDATE_URL,
-              {
-                event: eventType,
-                tags: revalidateInfo.tags,
-                paths: revalidateInfo.paths,
-                entryId,
-                collectionSlug,
-              },
-              ctx.env.FRONTEND_REVALIDATE_SECRET
-            )
-          }
-        }
-      } catch (err) {
-        // Event emission failures should not block command success
-        logger.error('webhook_event_emission_failed', { error: err instanceof Error ? err.message : String(err) })
-      }
+      await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope)
 
       incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
       return finalize({
@@ -632,6 +669,11 @@ async function executeSingleCommand(
       executedAt: new Date().toISOString(),
     })
   } catch (err) {
+    if (idempotencyKey) {
+      const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+      if (cached) return finalize(cached)
+    }
+
     const message = err instanceof Error ? err.message : 'Unknown error'
     const errorResult: CommandResult = {
       commandId,
@@ -686,64 +728,8 @@ async function handleTransaction(
 
   // Idempotency check for transactions
   if (idempotencyKey) {
-    try {
-      const existing = await commandsRepository.findById(ctx.db, transactionId)
-      if (existing) {
-        if (existing.commandType !== envelope.type) {
-          return finalize({
-            commandId: transactionId,
-            type: envelope.type,
-            status: 'failed',
-            error: {
-              code: 'IDEMPOTENCY_CONFLICT',
-              message: `Idempotency key '${idempotencyKey}' was already used for command type '${existing.commandType}'`,
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
-          return finalize({
-            commandId: transactionId,
-            type: envelope.type,
-            status: 'failed',
-            error: {
-              code: 'IDEMPOTENCY_CONFLICT',
-              message: `Idempotency key '${idempotencyKey}' was already used with a different payload`,
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (existing.status === 'success') {
-          return finalize({
-            commandId: transactionId,
-            type: envelope.type,
-            status: 'success',
-            data: (existing.result as Record<string, unknown> | null) ?? undefined,
-            executedAt: existing.executedAt,
-          })
-        }
-
-        if (existing.status === 'failed') {
-          const storedError = (existing.result as Record<string, unknown> | null)?.error as
-            | { code: string; message: string }
-            | undefined
-          return finalize({
-            commandId: transactionId,
-            type: envelope.type,
-            status: 'failed',
-            error: storedError ?? {
-              code: 'TRANSACTION_FAILED',
-              message: 'Prior transaction execution failed',
-            },
-            executedAt: existing.executedAt,
-          })
-        }
-      }
-    } catch {
-      // In case db findById is not supported or fails, proceed to normal execution
-    }
+    const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
+    if (cached) return finalize(cached)
   }
 
   const payload = envelope.payload as { commands?: CommandEnvelope[] }
@@ -789,31 +775,23 @@ async function handleTransaction(
   }
 
   // Verify preview receipt if supplied for transaction
-  if (envelope.previewReceipt && !envelope.dryRun) {
-    const verification = await verifyPreviewReceipt({
-      receiptId: envelope.previewReceipt,
-      userId: envelope.actor.userId,
-      tenantId: tenantScope ?? undefined,
-      kv: ctx.kv,
-      commandsToVerify: payload.commands,
-    })
-    if (!verification.valid) {
-      const errorResult: CommandResult = {
-        commandId: transactionId,
-        type: 'transaction',
-        status: 'failed',
-        error: {
-          code: 'INVALID_PREVIEW_RECEIPT',
-          message: verification.message ?? 'Preview receipt verification failed',
-        },
-        executedAt: new Date().toISOString(),
-      }
-      await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, {
-        error: errorResult.error,
-      })
-      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-      return finalize(errorResult)
+  const receiptCheck = await verifyReceiptSafely(envelope, payload.commands, ctx, tenantScope)
+  if (!receiptCheck.valid) {
+    const errorResult: CommandResult = {
+      commandId: transactionId,
+      type: 'transaction',
+      status: 'failed',
+      error: {
+        code: 'INVALID_PREVIEW_RECEIPT',
+        message: receiptCheck.message ?? 'Preview receipt verification failed',
+      },
+      executedAt: new Date().toISOString(),
     }
+    await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, {
+      error: errorResult.error,
+    })
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+    return finalize(errorResult)
   }
 
   const subResults: CommandResult[] = []
@@ -840,34 +818,34 @@ async function handleTransaction(
   const status = allSucceeded ? 'success' : 'failed'
 
   // Record the transaction itself as a processed command
-  await recordCommand(
-    ctx.db,
-    transactionId,
-    envelope,
-    status as 'success' | 'failed',
-    tenantScope,
-    {
-      subResults: subResults as unknown as Record<string, unknown>[],
-      totalCommands: payload.commands.length,
-      completedCommands: subResults.filter((r) => r.status === 'success').length,
-      failedCommands: subResults.filter((r) => r.status === 'failed').length,
+  try {
+    await recordCommand(
+      ctx.db,
+      transactionId,
+      envelope,
+      status as 'success' | 'failed',
+      tenantScope,
+      {
+        subResults: subResults as unknown as Record<string, unknown>[],
+        totalCommands: payload.commands.length,
+        completedCommands: subResults.filter((r) => r.status === 'success').length,
+        failedCommands: subResults.filter((r) => r.status === 'failed').length,
+      }
+    )
+  } catch (err) {
+    if (idempotencyKey) {
+      const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
+      if (cached) return finalize(cached)
     }
-  )
+    logger.error('transaction_record_failed', {
+      transactionId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
 
   // Consume transaction preview receipt upon overall success
-  if (allSucceeded && envelope.previewReceipt) {
-    try {
-      await markPreviewReceiptConsumed(
-        envelope.previewReceipt,
-        ctx.kv,
-        tenantScope ?? undefined
-      )
-    } catch (receiptErr) {
-      logger.warn('preview_receipt_consumption_failed', {
-        receiptId: envelope.previewReceipt,
-        error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
-      })
-    }
+  if (allSucceeded) {
+    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, tenantScope)
   }
 
   return finalize({

@@ -3,6 +3,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { parseAllowedWebhookHosts } from './webhook-destination-policy'
 import { webhooksService } from './webhooks.service'
+import { toServiceResponse } from '@/shared/utils/service-response'
 
 const MAX_WEBHOOK_RETRIES = 5
 
@@ -68,12 +69,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       tenantCtx?.tenant.id,
       resolveWebhookDestinationPolicy(workerEnv)
     )
-    if (!result.success) {
-      set.status = 400
-      return { success: false as const, error: result.error }
-    }
-    set.status = 201
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { successStatus: 201, defaultErrorStatus: 400 })
   })
 
   /**
@@ -125,8 +121,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       resolveWebhookDestinationPolicy(workerEnv)
     )
     if (!result.success) {
-      set.status = result.error.code === 'NOT_FOUND' ? 404 : 400
-      return { success: false as const, error: result.error }
+      return toServiceResponse(set, result)
     }
     return { success: true as const, data: redactWebhookSecret(result.data) }
   })
@@ -140,11 +135,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       params.webhookId,
       tenantCtx?.tenant.id
     )
-    if (!result.success) {
-      set.status = 404
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })
 
   /**
@@ -156,11 +147,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       params.webhookId,
       tenantCtx?.tenant.id
     )
-    if (!result.success) {
-      set.status = result.error.code === 'NOT_FOUND' ? 404 : 500
-      return { success: false as const, error: result.error }
-    }
-    return { success: true as const, data: result.data }
+    return toServiceResponse(set, result, { defaultErrorStatus: 500 })
   })
 
   /**
