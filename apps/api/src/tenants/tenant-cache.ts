@@ -1,7 +1,10 @@
 import type { TenantRow } from './tenants.repository'
+import type { FastPathActor } from '@/auth/access-token-guard'
 
 const requestTenantCache = new WeakMap<Request, Map<string, Promise<TenantRow | undefined>>>()
 const requestMembershipCache = new WeakMap<Request, Map<string, Promise<string | null>>>()
+export type CachedFastPath = { actor: FastPathActor; tenantSlug: string | undefined }
+const requestFastPathCache = new WeakMap<Request, CachedFastPath>()
 
 /**
  * Retrieves a cached tenant resolution promise for this Request lifecycle.
@@ -56,4 +59,21 @@ export function setCachedMembership(
     requestMembershipCache.set(request, map)
   }
   map.set(`${userId}:${tenantIdOrSlug}`, promise)
+}
+
+/**
+ * Stateless RBAC fast-path actor verified earlier in the request lifecycle
+ * (api-security guard). Stored per-Request so tenant middleware and the
+ * `{ auth: true }` macro reuse verified claims with zero D1 reads.
+ */
+export function getCachedFastActor(request: Request): CachedFastPath | undefined {
+  return requestFastPathCache.get(request)
+}
+
+export function setCachedFastActor(
+  request: Request,
+  actor: FastPathActor,
+  tenantSlug: string | undefined
+): void {
+  requestFastPathCache.set(request, { actor, tenantSlug })
 }
