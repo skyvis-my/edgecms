@@ -61,6 +61,9 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
    */
   .get('/:entryId', {
     auth: true,
+    params: t.Object({
+      entryId: t.String({ minLength: 1 }),
+    }),
     query: t.Object({
       fieldName: t.Optional(t.String()),
     }),

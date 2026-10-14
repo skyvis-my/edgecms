@@ -277,7 +277,11 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           }
         }
       })
-      .get('/', { auth: true }, async ({ db, tenantCtx }) => {
+      .get('/', { auth: true }, async ({ db, set, tenantCtx }) => {
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const assets = await assetsService.list(db, tenantCtx?.tenant.id)
         return { success: true as const, data: assets }
       })
@@ -295,11 +299,19 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           },
         }
       })
-      .get('/usage', { auth: true }, async ({ db, tenantCtx }) => {
+      .get('/usage', { auth: true }, async ({ db, set, tenantCtx }) => {
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const usage = await assetsService.usage(db, tenantCtx?.tenant.id)
         return { success: true as const, data: usage }
       })
       .get('/:assetId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const asset = await assetsService.getById(db, params.assetId, tenantCtx?.tenant.id)
         if (!asset) {
           set.status = 404
@@ -354,7 +366,11 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           ids: t.Array(t.String()),
         }),
       }, async (ctx) => {
-        const { db, r2, body, tenantCtx, workerEnv } = ctx
+        const { db, r2, body, set, tenantCtx, workerEnv } = ctx
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const result = await assetsService.deleteMany(
           db,
           r2,
@@ -373,7 +389,11 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           folder: t.Optional(t.String()),
           mimeTypePrefix: t.Optional(t.String()),
         }),
-      }, async ({ db, body, tenantCtx, workerEnv }) => {
+      }, async ({ db, body, set, tenantCtx, workerEnv }) => {
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const assets = await assetsService.semanticSearch(
           db,
           body,
@@ -390,14 +410,18 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           tenantId: t.Optional(t.String()),
         }),
       }, async (ctx) => {
-        const { db, r2, body, tenantCtx, workerEnv } = ctx
+        const { db, r2, body, set, tenantCtx, workerEnv } = ctx
+        if (!tenantCtx?.tenant) {
+          set.status = 400
+          return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+        }
         const result = await assetsService.gcSoftDeleted(
           db,
           r2,
           {
             olderThanDays: body.olderThanDays,
             limit: body.limit,
-            tenantId: tenantCtx?.tenant.id ?? body.tenantId,
+            tenantId: tenantCtx.tenant.id,
           },
           workerEnv,
           getDeferredWorkScheduler(ctx)

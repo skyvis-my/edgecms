@@ -1,6 +1,6 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { toServiceResponse } from '@/shared/utils/service-response'
+import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { collectionsService } from './collections.service'
 
@@ -24,6 +24,10 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    * GET / — List all collections.
    */
   .get('/', { auth: true }, async ({ db, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(set, await collectionsService.findAll(db, tenantCtx?.tenant.id))
   })
 
@@ -31,6 +35,10 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    * GET /:collectionIdOrSlug — Get a collection by ID or slug.
    */
   .get('/:collectionIdOrSlug', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(
       set,
       await collectionsService.findByIdOrSlug(

@@ -2,8 +2,8 @@ import { eq, inArray, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
-import { entriesRepository } from '@/entries/entries.repository'
-import { relationsResolver } from '@/relations/relations.resolver'
+import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
+import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
 
 /**
@@ -28,6 +28,7 @@ export interface ListSnapshot {
   generatedAt: string
   total: number
   tenantId?: string
+  cache?: SnapshotCacheTtls
 }
 
 /**
@@ -51,9 +52,20 @@ export interface EntrySnapshot {
   }
   generatedAt: string
   tenantId?: string
+  cache?: SnapshotCacheTtls
 }
 
-type CollectionSnapshotSeed = {
+/**
+ * Header TTLs embedded in a snapshot on write so KV-hit responses can reuse
+ * them without recomputing (avoids D1 reads on the hot path).
+ */
+export interface SnapshotCacheTtls {
+  dynamicTTL: number
+  browserTTL: number
+  cdnTTL: number
+}
+
+export type CollectionSnapshotSeed = {
   id: string
   slug: string
   name: string
@@ -61,6 +73,32 @@ type CollectionSnapshotSeed = {
   defaultLocale: string
 }
 
+/**
+ * Populate relations for a single entry via the batch populateMany API.
+ * Even for one entry this avoids the per-target sequential recursion of
+ * populate(): nested relations resolve across all targets per depth level.
+ */
+async function populateSingleEntry(
+  db: Database,
+  entry: EntryRow,
+  fieldNames: string[],
+  maxDepth: number,
+  tenantId?: string
+): Promise<PopulatedEntry> {
+  if (typeof relationsResolver.populateMany === 'function') {
+    const [populated] = await relationsResolver.populateMany(
+      db,
+      [entry],
+      fieldNames,
+      1,
+      maxDepth,
+      new Set(),
+      tenantId
+    )
+    return populated ?? entry
+  }
+  return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId)
+}
 
 function isEntryVisibleAtRequestTime(
   entry: {
@@ -286,13 +324,11 @@ export const snapshotService = {
       if (requestedFields.length > 0) {
         const relationFields =
           requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
-        populated = await relationsResolver.populate(
-          db, entry, relationFields, 1, maxDepth, new Set(), tenantId
-        )
+        populated = await populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
       }
     } else {
       // Preserve historical behavior when no explicit query pattern is provided.
-      populated = await relationsResolver.populate(db, entry, [], 1, 2, new Set(), tenantId)
+      populated = await populateSingleEntry(db, entry, [], 2, tenantId)
     }
 
     // Flatten localized fields to the target locale

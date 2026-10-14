@@ -19,6 +19,82 @@ export type RequestObservabilityOptions = {
   hstsHeader?: string | null
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+export function normalizePathLabel(pathname: string): string {
+  return pathname
+    .split('/')
+    .map((seg) => {
+      if (!seg) return seg
+      if (UUID_RE.test(seg)) return ':id'
+      if (/^\d+$/.test(seg)) return ':id'
+      if (seg.length >= 20 && /^[A-Za-z0-9_-]+$/.test(seg)) return ':id'
+      return seg
+    })
+    .join('/')
+}
+
+type ObservabilityCtx = {
+  request: Request
+  set: { status?: unknown; headers: Record<string, string | number | string[] | undefined> }
+  requestMetrics?: {
+    flush: (cb: (name: string, labels: Record<string, string>, value: number) => void) => void
+  }
+  requestId?: string
+  pathname?: string
+  parsedUrl?: URL
+}
+
+function finalizeObservability(
+  ctx: ObservabilityCtx,
+  metricsRegistry: MetricsRegistry,
+  hstsHeader: string | null | undefined,
+  level: 'completed' | 'failed'
+) {
+  const rawPath = ctx.pathname ?? getRequestPathname(ctx.request)
+  const pathname = rawPath
+  const pathLabel = normalizePathLabel(rawPath)
+  const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
+
+  ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
+    metricsRegistry.increment(name, labels)
+  })
+
+  metricsRegistry.increment('http_requests_total', {
+    method: ctx.request.method,
+    path: pathLabel,
+    status: String(ctx.set.status ?? 200),
+  })
+  setRequestIdHeader(ctx.set, requestId)
+
+  const traceparent = createTraceparentHeader(requestId)
+  const headers = ctx.set.headers as MutableHeaders
+  headers['traceparent'] = traceparent
+  headers['X-API-Version'] = API_VERSION
+
+  applyApiSecurityHeaders(headers, pathname)
+  const url = ctx.parsedUrl ?? getRequestUrl(ctx.request)
+  if (hstsHeader && url.protocol === 'https:') {
+    headers['Strict-Transport-Security'] = hstsHeader
+  }
+
+  if (level === 'failed') {
+    logger.error('request_failed', {
+      method: ctx.request.method,
+      path: pathname,
+      status: String(ctx.set.status ?? 500),
+      requestId,
+    })
+  } else {
+    logger.info('request_completed', {
+      method: ctx.request.method,
+      path: pathname,
+      status: String(ctx.set.status ?? 200),
+      requestId,
+    })
+  }
+}
+
 /**
  * Elysia plugin for request observability and distributed tracing.
  *
@@ -43,41 +119,14 @@ export function createRequestObservabilityPlugin(options: RequestObservabilityOp
       }
     })
     .onAfterHandle('global', (ctx) => {
-      const pathname = (ctx as { pathname?: string }).pathname ?? getRequestPathname(ctx.request)
-      const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
-
-      // Flush per-request metrics in batch
-      ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
-        metricsRegistry.increment(name, labels)
-      })
-
-      metricsRegistry.increment('http_requests_total', {
-        method: ctx.request.method,
-        path: pathname,
-        status: String(ctx.set.status ?? 200),
-      })
-      setRequestIdHeader(ctx.set, requestId)
-
-      // Set W3C traceparent header for distributed tracing
-      const traceparent = createTraceparentHeader(requestId)
-      const headers = ctx.set.headers as MutableHeaders
-      headers['traceparent'] = traceparent
-
-      logger.info('request_completed', {
-        method: ctx.request.method,
-        path: pathname,
-        status: String(ctx.set.status ?? 200),
-        requestId,
-      })
-
-      // API version header
-      headers['X-API-Version'] = API_VERSION
-
-      // Security headers
-      applyApiSecurityHeaders(headers, pathname)
-      const url = (ctx as { parsedUrl?: URL }).parsedUrl ?? getRequestUrl(ctx.request)
-      if (hstsHeader && url.protocol === 'https:') {
-        headers['Strict-Transport-Security'] = hstsHeader
-      }
+      finalizeObservability(ctx as unknown as ObservabilityCtx, metricsRegistry, hstsHeader, 'completed')
+    })
+    .onError('global', (ctx) => {
+      finalizeObservability(
+        ctx as unknown as ObservabilityCtx,
+        metricsRegistry,
+        hstsHeader,
+        'failed'
+      )
     })
 }

@@ -21,6 +21,9 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
    */
   .get('/:entryId/versions', {
     auth: true,
+    params: t.Object({
+      entryId: t.String({ minLength: 1 }),
+    }),
     query: t.Object({
       page: t.Optional(t.String()),
       limit: t.Optional(t.String()),
@@ -37,7 +40,13 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   /**
    * GET /:entryId/versions/:versionId — Get a single version by ID.
    */
-  .get('/:entryId/versions/:versionId', { auth: true }, async ({ db, params, set }) => {
+  .get('/:entryId/versions/:versionId', {
+    auth: true,
+    params: t.Object({
+      entryId: t.String({ minLength: 1 }),
+      versionId: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     return toServiceResponse(
       set,
       await versioningService.getVersion(db, params.entryId, params.versionId)
@@ -47,7 +56,14 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   /**
    * GET /:entryId/versions/:versionId/diff/:targetVersionId — Compute diff between two versions.
    */
-  .get('/:entryId/versions/:versionId/diff/:targetVersionId', { auth: true }, async ({ db, params, set }) => {
+  .get('/:entryId/versions/:versionId/diff/:targetVersionId', {
+    auth: true,
+    params: t.Object({
+      entryId: t.String({ minLength: 1 }),
+      versionId: t.String({ minLength: 1 }),
+      targetVersionId: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     return toServiceResponse(
       set,
       await versioningService.diffVersions(
@@ -62,7 +78,13 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   /**
    * POST /:entryId/versions/:versionId/rollback — Rollback entry to a specific version.
    */
-  .post('/:entryId/versions/:versionId/rollback', { auth: true }, async ({ db, params, user, set, tenantCtx }) => {
+  .post('/:entryId/versions/:versionId/rollback', {
+    auth: true,
+    params: t.Object({
+      entryId: t.String({ minLength: 1 }),
+      versionId: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, user, set, tenantCtx }) => {
     const userId = user?.id
 
     const result = await versioningService.rollback(

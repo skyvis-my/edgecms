@@ -29,6 +29,54 @@ export type JwtValidationResult =
       message: string
     }
 
+/** Default access-token lifetime (1 hour). */
+export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 3600
+
+export type AccessTokenOptions = {
+  issuer?: string
+  audience?: string | string[]
+  ttlSeconds?: number
+  issuedAtSeconds?: number
+}
+
+function base64UrlEncode(bytes: Uint8Array): string {
+  let binary = ''
+  for (const byte of bytes) binary += String.fromCharCode(byte)
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+
+/**
+ * Mint an HS256 access token. Mirrors validateRequestJwt so round-trips verify.
+ */
+export async function createAccessToken(
+  claims: Record<string, unknown>,
+  secret: string,
+  opts: AccessTokenOptions = {}
+): Promise<string> {
+  if (!secret) throw new Error('JWT secret is not configured')
+  const issuedAt = opts.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
+  const ttl = opts.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
+  const payload: JwtPayload = {
+    ...claims,
+    iat: issuedAt,
+    exp: issuedAt + ttl,
+  }
+  if (opts.issuer !== undefined) payload.iss = opts.issuer
+  if (opts.audience !== undefined) payload.aud = opts.audience
+  const headerPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
+  const payloadPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)))
+  const signingInput = `${headerPart}.${payloadPart}`
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput))
+  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`
+}
+
 function base64UrlToUint8Array(value: string): Uint8Array {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
   const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4))

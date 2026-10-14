@@ -828,7 +828,7 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/entries mocked admin read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries?populate=author&depth=1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries?populate=author&depth=1'),
         assertResponse: (_response, body) => {
           expectSuccessEnvelope(body)
           expect(mockEntriesService.findAllWithLocaleAndPopulate).toHaveBeenCalled()
@@ -845,7 +845,7 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/entries/:entryId mocked admin read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries/entry-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1'),
       },
       {
         name: 'POST /api/admin/entries mocked admin create full app',
@@ -889,7 +889,7 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/collections mocked admin read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/collections'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/collections'),
         assertResponse: (_response, body) => {
           expectSuccessEnvelope(body)
           expect(mockCollectionsService.findAll).toHaveBeenCalled()
@@ -898,7 +898,7 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/collections/:collectionIdOrSlug mocked admin read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/collections/collection-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/collections/collection-1'),
       },
       {
         name: 'POST /api/admin/collections mocked admin create full app',
@@ -1059,12 +1059,12 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/assets mocked metadata read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/assets'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/assets'),
       },
       {
         name: 'GET /api/admin/assets/:assetId mocked metadata read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/assets/asset-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/assets/asset-1'),
       },
       {
         name: 'PUT /api/admin/assets/:assetId mocked metadata update full app',

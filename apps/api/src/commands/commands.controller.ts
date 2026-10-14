@@ -7,12 +7,27 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
+import type { WaitUntilContext } from './deferred-work'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+
+/**
+ * Resolve the Cloudflare execution context from the Elysia request context.
+ * Mirrors the assets controller `getDeferredWorkScheduler` pattern: Elysia
+ * exposes `waitUntil` on the request context on Workers; absent in tests and
+ * non-worker runtimes (engine falls back to detached execution).
+ */
+function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
+  const waitUntil = (elysiaCtx as { waitUntil?: unknown }).waitUntil
+  if (typeof waitUntil !== 'function') return undefined
+  const fn = waitUntil as (promise: Promise<unknown>) => void
+  return { waitUntil: (promise) => fn.call(elysiaCtx, promise) }
+}
 
 const COMMAND_ERROR_STATUS_MAP: Record<string, number> = {
   VERSION_CONFLICT: 409,
   NOT_FOUND: 404,
+  BAD_REQUEST: 400,
   VALIDATION_ERROR: 400,
   INVALID_COMMAND_TYPE: 400,
   UNKNOWN_COMMAND: 400,
@@ -133,6 +148,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       tenantScope: tenantCtx?.tenant.id,
       kv,
       env: workerEnv,
+      executionCtx: getCommandExecutionCtx(elysiaCtx),
       syncChannel,
       idempotencyKey: idempotencyKey || undefined,
       requestMeta: {

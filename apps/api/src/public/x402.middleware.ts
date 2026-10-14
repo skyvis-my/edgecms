@@ -24,7 +24,14 @@ export type VerificationResult = {
 const DEFAULT_PRICE = 100 // Default 100 satoshis or cents
 const DEFAULT_CURRENCY = 'SATS'
 const DEFAULT_TTL_SECONDS = 900 // 15 minutes
-const FALLBACK_SECRET = 'edgecms_x402_default_secret_key_32bytes_minimum'
+
+function assertX402Secret(secret: string): void {
+  if (!secret || secret.trim().length === 0) {
+    const err = new Error('x402 secret is not configured') as Error & { status: number }
+    err.status = 500
+    throw err
+  }
+}
 
 function toBase64Url(bytes: Uint8Array): string {
   let binary = ''
@@ -49,10 +56,11 @@ function fromBase64Url(str: string): Uint8Array<ArrayBuffer> {
 }
 
 async function getHmacKey(secret: string): Promise<CryptoKey> {
+  assertX402Secret(secret)
   const enc = new TextEncoder()
   return crypto.subtle.importKey(
     'raw',
-    enc.encode(secret || FALLBACK_SECRET),
+    enc.encode(secret),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign', 'verify']
@@ -85,6 +93,7 @@ export async function createL402Challenge(
   resource: string,
   options: X402Options = {}
 ): Promise<L402Challenge> {
+  assertX402Secret(secret)
   const challengeId = crypto.randomUUID()
   const price = options.price ?? DEFAULT_PRICE
   const currency = options.currency ?? DEFAULT_CURRENCY
@@ -116,6 +125,7 @@ export async function createSettlementToken(
   challengeId: string,
   resource: string
 ): Promise<string> {
+  assertX402Secret(secret)
   const payload = JSON.stringify({
     cid: challengeId,
     res: resource,
@@ -135,6 +145,7 @@ export async function verifyL402Token(
   expectedResource: string,
   kv?: KVNamespace
 ): Promise<VerificationResult> {
+  assertX402Secret(secret)
   if (!token) {
     return { valid: false, settled: false, reason: 'missing_token' }
   }
@@ -247,6 +258,8 @@ export async function handleX402Gate(
   if (!isMonetizedRequest(request, options.collectionSlug)) {
     return null
   }
+
+  assertX402Secret(options.secret)
 
   // Check for payment token in headers
   const authHeader = request.headers.get('authorization')

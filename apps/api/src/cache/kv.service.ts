@@ -95,7 +95,11 @@ export const kvService = {
       ? `${tenantScope}:version:${collectionSlug}:${locale}`
       : `version:${collectionSlug}:${locale}`
 
-    // Store the new version number (no TTL — version counters persist indefinitely)
+    // Store the new version number (no TTL — version counters persist indefinitely).
+    // This is intentional: versioning IS the invalidation mechanism (readers
+    // always request the current version, so stale versioned snapshot keys age
+    // out via their own TTLs). Expiring a version key would reset it to 1 and
+    // resurrect stale snapshots — worse than the few bytes of counter storage.
     await kv.put(versionKey, newVersion.toString())
     return newVersion
   },

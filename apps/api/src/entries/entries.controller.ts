@@ -46,6 +46,10 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       'filter[createdAt][lte]': t.Optional(t.String()),
     }),
   }, async ({ db, query, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     // Parse filter and sort params from query string
     const allQueryParams = query as Record<string, string | undefined>
     const { filters, sort, errors } = parsePublicFilters(allQueryParams)
@@ -144,6 +148,10 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       locale: t.Optional(t.String()),
     }),
   }, async ({ db, params, query, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(
       set,
       await entriesService.findByIdWithLocaleAndPopulate(db, params.entryId, {

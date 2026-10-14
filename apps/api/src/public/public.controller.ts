@@ -4,6 +4,7 @@ import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
+import { publicRepository } from './public.repository'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
@@ -72,7 +73,13 @@ function setPublicCacheHeaders(
 
 export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
   .use(withTenantBindings)
-  .get('/assets/:assetId/:variant/:format', async (ctx) => {
+  .get('/assets/:assetId/:variant/:format', {
+    params: t.Object({
+      assetId: t.String({ minLength: 1 }),
+      variant: t.String({ minLength: 1 }),
+      format: t.String({ minLength: 1 }),
+    }),
+  }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
     const result = await assetsService.getPublicVariant(
       db,
@@ -94,6 +101,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         tenantId: tenantCtx?.tenant.id,
         transform,
         requestUrl: request.url,
+        rangeHeader: request.headers.get('range'),
       })
       if (!fallback.success) {
         set.status = fallback.error.status
@@ -114,7 +122,12 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       },
     })
   })
-  .get('/assets/:assetId/:variant', async (ctx) => {
+  .get('/assets/:assetId/:variant', {
+    params: t.Object({
+      assetId: t.String({ minLength: 1 }),
+      variant: t.String({ minLength: 1 }),
+    }),
+  }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
     const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
@@ -128,6 +141,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       transform,
       requestUrl: request.url,
       isRaw: request.headers.get('x-edgecms-raw-image') === '1',
+      rangeHeader: request.headers.get('range'),
     })
 
     if (!result.success) {
@@ -138,7 +152,11 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     return result.data
   })
-  .get('/assets/:assetId', async (ctx) => {
+  .get('/assets/:assetId', {
+    params: t.Object({
+      assetId: t.String({ minLength: 1 }),
+    }),
+  }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
     const transform = parseImageTransformQuery(query as Record<string, string | undefined>)
 
@@ -152,6 +170,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       transform,
       requestUrl: request.url,
       isRaw: request.headers.get('x-edgecms-raw-image') === '1',
+      rangeHeader: request.headers.get('range'),
     })
 
     if (!result.success) {
@@ -163,6 +182,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     return result.data
   })
   .get('/:collectionSlug', {
+    params: t.Object({
+      collectionSlug: t.String({ minLength: 1 }),
+    }),
     query: t.Object({
       locale: t.Optional(t.String()),
       page: t.Optional(t.String()),
@@ -192,6 +214,15 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: 'Invalid filter parameters', details: errors }
     }
 
+    // Resolve the collection once and pass it through: the singleton-alias
+    // fallback below reuses it instead of running a second lookup pipeline.
+    const preloadedCollection =
+      (await publicRepository.findCollectionBySlug(
+        db,
+        params.collectionSlug,
+        tenantCtx?.tenant.id
+      )) ?? null
+
     const result = await publicService.getCollectionList({
       db,
       kv,
@@ -202,6 +233,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       tenantId: tenantCtx?.tenant.id,
       filters,
       sort,
+      preloadedCollection,
     })
 
     if (!result.success && result.error.status === 404) {
@@ -211,6 +243,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         collectionSlug: params.collectionSlug,
         locale: (query.locale as string) || 'en',
         tenantId: tenantCtx?.tenant.id,
+        preloadedCollection,
       })
 
       if (singletonFallback.success) {
@@ -242,6 +275,10 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     return result.data.payload
   })
   .get('/:collectionSlug/:entryIdOrSlug', {
+    params: t.Object({
+      collectionSlug: t.String({ minLength: 1 }),
+      entryIdOrSlug: t.String({ minLength: 1 }),
+    }),
     query: t.Object({
       locale: t.Optional(t.String()),
       populate: t.Optional(t.String()),
@@ -287,6 +324,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     return result.data.payload
   })
   .get('/singleton/:collectionSlug', {
+    params: t.Object({
+      collectionSlug: t.String({ minLength: 1 }),
+    }),
     query: t.Object({
       locale: t.Optional(t.String()),
     }),

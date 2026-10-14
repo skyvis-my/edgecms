@@ -64,12 +64,21 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
 
   // Tenant not found
   if (!tenant) {
-    throw status(404, `Tenant '${tenantSlug}' not found`)
+    throw status(404, {
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Tenant '${tenantSlug}' not found` },
+    })
   }
 
   // Check tenant status
   if (tenant.status !== 'active') {
-    throw status(403, `Tenant '${tenantSlug}' is not active (status: ${tenant.status})`)
+    throw status(403, {
+      success: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: `Tenant '${tenantSlug}' is not active (status: ${tenant.status})`,
+      },
+    })
   }
 
   // Verify tenant membership for authenticated users
@@ -128,7 +137,13 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     }
     const role = await rolePromise
     if (!role) {
-      throw status(403, `User is not a member of tenant '${tenantSlug}'`)
+      throw status(403, {
+        success: false,
+        error: {
+          code: 'FORBIDDEN',
+          message: `User is not a member of tenant '${tenantSlug}'`,
+        },
+      })
     }
   }
 
