@@ -24,7 +24,7 @@
     "test:e2e:prd-smoke": "playwright test e2e/prd-smoke.spec.ts",
     "test:e2e:visual": "playwright test e2e/visual-chrome.spec.ts",
     "preview": "vite preview",
-    "knip": "knip --include dependencies,unlisted,binaries --no-config-hints"
+    "knip": "knip --include files,unresolved,duplicates,dependencies,unlisted,binaries --no-config-hints"
   },
   "dependencies": {
     "@edgecms/client": "workspace:*",

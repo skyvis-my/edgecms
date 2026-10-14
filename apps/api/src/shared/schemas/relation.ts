@@ -1,3 +1,4 @@
+import { relationType } from '@edgecms/schemas/commands'
 import { Type, createSchema } from './typebox'
 import { id, timestamp } from './common'
 
@@ -15,14 +16,7 @@ import { id, timestamp } from './common'
  * - one-to-many:  source field can reference multiple target entries
  * - many-to-many: multiple source entries can reference multiple target entries
  */
-export const relationType = createSchema(
-  Type.Union([
-    Type.Literal('one-to-one'),
-    Type.Literal('one-to-many'),
-    Type.Literal('many-to-many'),
-  ])
-)
-
+export { relationType }
 export type RelationType = typeof relationType.infer
 
 /**

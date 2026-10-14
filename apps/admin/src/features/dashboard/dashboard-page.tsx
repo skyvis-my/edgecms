@@ -1,4 +1,3 @@
-import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
@@ -23,7 +22,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { ServiceMatrixCard } from './components/service-matrix-card'
 import { TenantFleetSection } from './components/tenant-fleet-section'
 import { setCurrentTenantSlug, useTenants } from '@/features/tenants/api'
-import type { WebhookDefinition } from '@/features/webhooks/api'
+import { edenGet } from '@/lib/eden-client'
 import { buildTenantAdminUrl } from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
 
@@ -61,17 +60,19 @@ type AssetUsageSummary = {
   totalBytes: number
 }
 
-type ApiEnvelope<T> =
-  | {
-      success: true
-      data: T
-    }
-  | {
-      success: false
-      error?: {
-        message?: string
-      }
-    }
+type WebhookStatusSummary = {
+  total: number
+  enabled: number
+  failed: number
+  pending: number
+  delivered: number
+}
+
+type DashboardSummary = {
+  stats: SystemStats
+  webhooks: WebhookStatusSummary
+  assets: AssetUsageSummary
+}
 
 function getSubsystemStatus(subsystem: HealthSubsystem | undefined) {
   if (!subsystem) return 'unknown'
@@ -149,25 +150,6 @@ function getServiceAction(status: string) {
   return 'Refresh health'
 }
 
-async function fetchDashboardJson<T>(path: string): Promise<T> {
-  const res = await fetch(path, { credentials: 'include' })
-  const payload = (await res.json()) as T | ApiEnvelope<T>
-
-  if (!res.ok) {
-    if (typeof payload === 'object' && payload !== null && 'success' in payload && !payload.success) {
-      throw new Error(payload.error?.message ?? 'Dashboard request failed')
-    }
-    throw new Error('Dashboard request failed')
-  }
-
-  if (typeof payload === 'object' && payload !== null && 'success' in payload) {
-    if (payload.success) return payload.data
-    throw new Error(payload.error?.message ?? 'Dashboard request failed')
-  }
-
-  return payload as T
-}
-
 function useHealth() {
   return useQuery<HealthStatus>({
     queryKey: ['health'],
@@ -183,30 +165,12 @@ function useHealth() {
   })
 }
 
-function useSystemStats() {
-  return useQuery<SystemStats>({
-    queryKey: ['dashboard', 'system-stats'],
-    queryFn: () => fetchDashboardJson<SystemStats>('/api/admin/system/stats'),
+function useDashboardSummary() {
+  return useQuery<DashboardSummary>({
+    queryKey: ['dashboard', 'summary'],
+    queryFn: () => edenGet<DashboardSummary>('/admin/system/dashboard'),
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,
-  })
-}
-
-function useWebhookOverview() {
-  return useQuery<WebhookDefinition[]>({
-    queryKey: ['dashboard', 'webhook-overview'],
-    queryFn: () => fetchDashboardJson<WebhookDefinition[]>('/api/admin/webhooks'),
-    staleTime: 5 * 60 * 1000,
-    refetchInterval: false,
-  })
-}
-
-function useAssetUsage() {
-  return useQuery<AssetUsageSummary[]>({
-    queryKey: ['dashboard', 'asset-usage'],
-    queryFn: () => fetchDashboardJson<AssetUsageSummary[]>('/api/admin/assets/usage'),
-    staleTime: 5 * 60 * 1000,
-    refetchInterval: false,
   })
 }
 
@@ -243,9 +207,21 @@ function TenantCardSkeleton() {
 export function DashboardPage() {
   const { data: tenants, isLoading: tenantsLoading, error: tenantsError } = useTenants()
   const { data: health, isLoading: healthLoading, error: healthError } = useHealth()
-  const { data: systemStats, isLoading: statsLoading, error: statsError } = useSystemStats()
-  const { data: webhooks, isLoading: webhooksLoading, error: webhooksError } = useWebhookOverview()
-  const { data: assetUsage, isLoading: assetUsageLoading, error: assetUsageError } = useAssetUsage()
+  const {
+    data: dashboardSummary,
+    isLoading: summaryLoading,
+    error: summaryError,
+  } = useDashboardSummary()
+
+  const systemStats = dashboardSummary?.stats
+  const webhooks = dashboardSummary?.webhooks
+  const assetUsage = dashboardSummary?.assets ? [dashboardSummary.assets] : undefined
+  const statsLoading = summaryLoading
+  const webhooksLoading = summaryLoading
+  const assetUsageLoading = summaryLoading
+  const statsError = summaryError
+  const webhooksError = summaryError
+  const assetUsageError = summaryError
 
   const totalTenants = tenants?.length ?? 0
   const activeTenants = tenants?.filter((t) => t.status === 'active').length ?? 0
@@ -260,22 +236,12 @@ export function DashboardPage() {
   const totalEntries = systemStats?.entries ?? 0
   const collectionCount = systemStats?.collections ?? 0
   const publishCoverage = totalEntries > 0 ? Math.round((publishedEntries / totalEntries) * 100) : 0
-  const webhookCounters = useMemo(() => {
-    const list = webhooks ?? []
-    return {
-      count: list.length,
-      enabled: list.filter((webhook) => webhook.status === 'enabled').length,
-      failed: list.filter((webhook) => webhook.lastDeliveryStatus === 'failed').length,
-      pending: list.filter((webhook) => webhook.lastDeliveryStatus === 'pending').length,
-      delivered: list.filter((webhook) => webhook.lastDeliveryStatus === 'delivered').length,
-    }
-  }, [webhooks])
-  const webhookCount = webhookCounters.count
-  const enabledWebhooks = webhookCounters.enabled
-  const failedWebhooks = webhookCounters.failed
-  const pendingWebhooks = webhookCounters.pending
-  const deliveredWebhooks = webhookCounters.delivered
-  const staleTelemetryIssues = [statsError, webhooksError, healthError].filter(Boolean).length
+  const webhookCount = webhooks?.total ?? 0
+  const enabledWebhooks = webhooks?.enabled ?? 0
+  const failedWebhooks = webhooks?.failed ?? 0
+  const pendingWebhooks = webhooks?.pending ?? 0
+  const deliveredWebhooks = webhooks?.delivered ?? 0
+  const staleTelemetryIssues = [summaryError, healthError].filter(Boolean).length
   const topTenants = tenants
     ?.slice()
     .sort((a, b) => (b.userCount ?? 0) - (a.userCount ?? 0))

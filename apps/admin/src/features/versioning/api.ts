@@ -15,9 +15,6 @@ export const versionsKeys = {
   diff: (entryId: string, v1: string, v2: string) => ['diff', entryId, v1, v2] as const,
 }
 
-/** @deprecated Use versionsKeys */
-export const versionKeys = versionsKeys
-
 /**
  * Type definitions for version history
  */

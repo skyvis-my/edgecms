@@ -2,8 +2,10 @@ import { eq } from 'drizzle-orm'
 import { entries, entryVersions } from '@/database/schema'
 import { entriesService } from '@/entries/entries.service'
 import type { EntryRow } from '@/entries/entries.repository'
+import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
 import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
+import { retentionService } from '@/versioning/retention.service'
 
 function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
   const command =
@@ -126,6 +128,11 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
 
   // QRY-05: refresh the context cache with the updated row.
   ctx.cachedEntry = result.data as EntryRow
+  scheduleDeferredWork(
+    ctx,
+    retentionService.enforceRetention(ctx.db, entryId),
+    'version_retention'
+  )
 
   return {
     success: true,
@@ -303,6 +310,11 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               changes: updated as unknown as Record<string, unknown>,
             })
             if (idx === 0) ctx.cachedEntry = updated
+            scheduleDeferredWork(
+              ctx,
+              retentionService.enforceRetention(ctx.db, row.id),
+              'version_retention'
+            )
           } else {
             errors.push({ entryId: row.id, error: { code: 'NOT_FOUND', message: `Entry '${row.id}' not found` } })
           }
@@ -327,6 +339,11 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               action: 'update',
               changes: result.data as unknown as Record<string, unknown>,
             })
+            scheduleDeferredWork(
+              ctx,
+              retentionService.enforceRetention(ctx.db, row.id),
+              'version_retention'
+            )
           } else {
             errors.push({ entryId: row.id, error: result.error })
           }
@@ -358,6 +375,11 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
           action: 'update',
           changes: result.data as unknown as Record<string, unknown>,
         })
+        scheduleDeferredWork(
+          ctx,
+          retentionService.enforceRetention(ctx.db, entryId),
+          'version_retention'
+        )
       } else {
         errors.push({ entryId, error: result.error })
       }
@@ -429,6 +451,11 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
 
     // QRY-05: cache the updated singleton row for downstream reuse.
     ctx.cachedEntry = result.data as EntryRow
+    scheduleDeferredWork(
+      ctx,
+      retentionService.enforceRetention(ctx.db, existingEntry.id),
+      'version_retention'
+    )
 
     return {
       success: true,
@@ -471,6 +498,11 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
       )
       if (updateResult.success) {
         ctx.cachedEntry = updateResult.data as EntryRow
+        scheduleDeferredWork(
+          ctx,
+          retentionService.enforceRetention(ctx.db, winner.id),
+          'version_retention'
+        )
         return {
           success: true,
           data: updateResult.data as unknown as Record<string, unknown>,

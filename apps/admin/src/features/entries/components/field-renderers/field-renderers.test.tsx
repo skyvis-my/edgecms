@@ -14,20 +14,20 @@ import { DefaultField } from './default-field'
 import { EmailField } from './email-field'
 import { MarkdownField } from './markdown-field'
 import { UrlField } from './url-field'
-import type { ContentField } from '@/features/content-types/api'
+import type { FieldDefinition } from '@/features/collections/api/collections-api'
 
-const baseField: ContentField = {
-  id: 'f1',
+const baseField: FieldDefinition = {
   name: 'title',
   type: 'text',
   required: false,
+  localizable: false,
 }
 
 describe('Field Renderers', () => {
   describe('SelectField', () => {
     it('renders single select dropdown and handles value changes', () => {
       const onChange = mock()
-      const fieldWithOptions: ContentField = {
+      const fieldWithOptions: FieldDefinition = {
         ...baseField,
         type: 'select',
         options: {
@@ -55,7 +55,7 @@ describe('Field Renderers', () => {
 
     it('renders multiple choice checkboxes when multiple is true', () => {
       const onChange = mock()
-      const fieldWithOptions: ContentField = {
+      const fieldWithOptions: FieldDefinition = {
         ...baseField,
         type: 'select',
         options: {

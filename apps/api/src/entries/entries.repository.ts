@@ -342,6 +342,27 @@ export const entriesRepository = {
       .offset(offset)
   },
 
+  /** List version metadata (excluding `data` JSON payloads) for retention pruning. */
+  async findVersionMetadata(
+    db: Database,
+    entryId: string,
+    options: { limit?: number } = {}
+  ): Promise<Array<Pick<EntryVersionRow, 'id' | 'entryId' | 'version' | 'createdBy' | 'createdAt'>>> {
+    const limit = Math.min(500, Math.max(1, options.limit ?? 200))
+    return db
+      .select({
+        id: entryVersions.id,
+        entryId: entryVersions.entryId,
+        version: entryVersions.version,
+        createdBy: entryVersions.createdBy,
+        createdAt: entryVersions.createdAt,
+      })
+      .from(entryVersions)
+      .where(eq(entryVersions.entryId, entryId))
+      .orderBy(desc(entryVersions.version))
+      .limit(limit)
+  },
+
   /** Find existing entry slugs with a prefix (single LIKE query; suffix resolved in memory). */
   async findSlugsByPrefix(
     db: Database,

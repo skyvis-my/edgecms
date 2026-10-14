@@ -1,3 +1,4 @@
+import { entryStatus } from '@edgecms/schemas/commands'
 import { Type, createSchema } from './typebox'
 import { id, slug, timestamp } from './common'
 
@@ -30,14 +31,8 @@ export const publicEntryStatuses = ['published', 'scheduled'] as const
  */
 export const commandLifecycleEntryStatuses = ['scheduled', 'published'] as const
 
-export const entryStatus = createSchema(
-  Type.Union([
-    Type.Literal('draft'),
-    Type.Literal('scheduled'),
-    Type.Literal('published'),
-    Type.Literal('archived'),
-  ])
-)
+export { entryStatus }
+export type EntryStatus = typeof entryStatus.infer
 
 /**
  * Runtime type guard for entry status values.
@@ -53,8 +48,6 @@ export function isCommandLifecycleStatus(status: string): status is
   (typeof commandLifecycleEntryStatuses)[number] {
   return (commandLifecycleEntryStatuses as readonly string[]).includes(status)
 }
-
-export type EntryStatus = typeof entryStatus.infer
 
 /**
  * A content entry within a collection.

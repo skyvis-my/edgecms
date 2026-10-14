@@ -1,3 +1,4 @@
+import { id as sharedId } from '@edgecms/schemas/commands'
 import { Type, createSchema } from './typebox'
 
 /**
@@ -13,7 +14,7 @@ import { Type, createSchema } from './typebox'
  * CUID2: starts with a lowercase letter, followed by 23+ lowercase alphanumeric chars.
  * UUID v4: standard 8-4-4-4-12 hex format.
  */
-export const id = createSchema(Type.String({ minLength: 1 }))
+export const id = sharedId
 
 export type Id = typeof id.infer
 

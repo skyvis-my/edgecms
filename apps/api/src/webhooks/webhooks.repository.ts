@@ -1,4 +1,4 @@
-import { and, count, desc, eq } from 'drizzle-orm'
+import { and, count, desc, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 
@@ -13,6 +13,15 @@ export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
 
 /** Insert type inferred from the webhook_deliveries table. */
 export type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
+
+/** Summary of webhook counts and latest delivery status breakdown. */
+export type WebhookStatusSummary = {
+  total: number
+  enabled: number
+  failed: number
+  pending: number
+  delivered: number
+}
 
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
@@ -59,6 +68,50 @@ export const webhooksRepository = {
     }
     const value = rows[0]?.value
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  },
+
+  /**
+   * Summarize webhook counts and latest delivery status breakdown, optionally
+   * scoped to a tenant (dashboard composite).
+   */
+  async summarizeByTenant(db: Database, tenantId?: string): Promise<WebhookStatusSummary> {
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
+      return { total: 0, enabled: 0, failed: 0, pending: 0, delivered: 0 }
+    }
+    const lastStatusExpr = sql<string | null>`(SELECT ${webhookDeliveries.status} FROM ${webhookDeliveries} WHERE ${webhookDeliveries.webhookId} = ${webhooks.id} ORDER BY ${webhookDeliveries.createdAt} DESC LIMIT 1)`
+    const base = db
+      .select({
+        total: count(),
+        enabled: sql<number>`coalesce(sum(CASE WHEN ${webhooks.enabled} = 1 THEN 1 ELSE 0 END), 0)`,
+        failed: sql<number>`coalesce(sum(CASE WHEN ${lastStatusExpr} = 'failed' THEN 1 ELSE 0 END), 0)`,
+        pending: sql<number>`coalesce(sum(CASE WHEN ${lastStatusExpr} = 'pending' THEN 1 ELSE 0 END), 0)`,
+        delivered: sql<number>`coalesce(sum(CASE WHEN ${lastStatusExpr} = 'delivered' THEN 1 ELSE 0 END), 0)`,
+      })
+      .from(webhooks) as unknown as {
+      where?: (cond: unknown) => unknown
+      all?: () => Promise<Array<Partial<WebhookStatusSummary> & { value?: number }>>
+    } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
+
+    let rows: Array<Partial<WebhookStatusSummary> & { value?: number }>
+    if (tenantId && typeof base.where === 'function') {
+      const scoped = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as {
+        all?: () => Promise<Array<Partial<WebhookStatusSummary> & { value?: number }>>
+      } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
+      rows = typeof scoped.all === 'function' ? await scoped.all() : await scoped
+    } else if (typeof base.all === 'function') {
+      rows = await base.all()
+    } else {
+      rows = await base
+    }
+    const row = rows[0]
+    const total = Number(row?.total ?? row?.value ?? 0)
+    return {
+      total: Number.isFinite(total) ? total : 0,
+      enabled: Number(row?.enabled ?? 0) || 0,
+      failed: Number(row?.failed ?? 0) || 0,
+      pending: Number(row?.pending ?? 0) || 0,
+      delivered: Number(row?.delivered ?? 0) || 0,
+    }
   },
 
   /** Find a single webhook by its primary key. */

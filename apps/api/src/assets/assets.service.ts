@@ -336,11 +336,9 @@ export const assetsService = {
 
     const existingAssets = await assetsRepository.findByIds(db, uniqueIds, tenantScope)
     // Soft-delete only marks rows (deletedAt); R2 objects are intentionally
-    // retained so deletes stay reversible. Hard-delete paths must call
-    // r2.delete(originalKey + variant keys) explicitly. Vector cleanup for
-    // soft-deleted assets is scheduled below (best-effort).
-    // TODO: enqueue R2 object deletes to a GC job on hard delete; DB delete
-    // below is tenant-scoped (tenantScope) so cross-tenant deletes are blocked.
+    // retained so deletes stay reversible. Hard-delete paths enqueue R2 object
+    // keys to the durable r2_gc_outbox table (see hardDelete / gcSoftDeleted).
+    // DB delete below is tenant-scoped (tenantScope) so cross-tenant deletes are blocked.
     const deletedIds = await assetsRepository.softDeleteByIds(
       db,
       existingAssets.map((asset) => asset.id),

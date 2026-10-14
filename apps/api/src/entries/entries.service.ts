@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
 import { relationsResolver } from '@/relations/relations.resolver'
@@ -7,6 +8,7 @@ import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
 import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
 import { slugify } from '@/shared/utils/slugify'
+import { retentionService } from '@/versioning/retention.service'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 
 /** Valid entry status values. */
@@ -866,6 +868,11 @@ export const entriesService = {
             error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
           }
         }
+        scheduleDeferredWork(
+          undefined,
+          retentionService.enforceRetention(db, id),
+          'version_retention'
+        )
         return { success: true, data: updated }
       } catch (err) {
         // UNIQUE race on slug change: map constraint violation to DUPLICATE_SLUG, not 500.
@@ -940,6 +947,12 @@ export const entriesService = {
       createdBy: userId ?? null,
       createdAt: now,
     })
+
+    scheduleDeferredWork(
+      undefined,
+      retentionService.enforceRetention(db, id),
+      'version_retention'
+    )
 
     return { success: true, data: updated }
   },

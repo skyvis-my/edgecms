@@ -1,3 +1,4 @@
+import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
 import { Type, createSchema } from './typebox'
 
 /**
@@ -23,25 +24,5 @@ export const fieldType = createSchema(
   ])
 )
 
-export type FieldType = typeof fieldType.infer
-
-/**
- * Array of all supported field type values, useful for iteration and validation.
- */
-export const FIELD_TYPES = [
-  'text',
-  'richtext',
-  'markdown',
-  'number',
-  'boolean',
-  'date',
-  'media',
-  'relation',
-  'json',
-  'array',
-  'select',
-  'email',
-  'url',
-  'slug',
-  'color',
-] as const satisfies readonly FieldType[]
+export type FieldType = AllFieldType
+export { FIELD_TYPES }

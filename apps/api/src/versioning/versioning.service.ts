@@ -1,10 +1,12 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
+import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
+import { retentionService } from './retention.service'
 import { versioningRepository } from './versioning.repository'
 
 /** Diff entry for version comparison. */
@@ -356,6 +358,11 @@ export const versioningService = {
           } catch (err) {
             logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
           }
+          scheduleDeferredWork(
+            undefined,
+            retentionService.enforceRetention(db, entryId),
+            'version_retention'
+          )
           return { success: true, data: { entry: batchUpdated, newVersion: batchVersion } }
         }
         // Batch driver returned no rows (mock) — fall through to sequential path.
@@ -431,6 +438,12 @@ export const versioningService = {
     } catch (err) {
       logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
     }
+
+    scheduleDeferredWork(
+      undefined,
+      retentionService.enforceRetention(db, entryId),
+      'version_retention'
+    )
 
     return {
       success: true,

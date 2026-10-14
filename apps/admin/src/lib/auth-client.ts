@@ -81,7 +81,7 @@ export async function refreshSessionAfterLogin() {
   return getSessionWithLocalCache(getSessionWithEffectiveRole, { forceRefresh: true })
 }
 
-export async function signOutAndClearSession() {
+export async function signOut() {
   const result = await authClient.signOut()
   clearCachedSession()
   clearAccessTokens()
@@ -92,4 +92,3 @@ export async function signOutAndClearSession() {
  * Convenience re-exports for common auth operations.
  */
 export const { signIn, signUp, useSession } = authClient
-export const signOut = signOutAndClearSession

@@ -88,7 +88,7 @@ describe('tenants api hooks', () => {
 
   it('create/update/delete and user membership mutations invalidate proper keys', async () => {
     const {
-      tenantKeys,
+      tenantsKeys,
       useCreateTenant,
       useUpdateTenant,
       useDeleteTenant,
@@ -131,12 +131,12 @@ describe('tenants api hooks', () => {
     await removeUserHook.result.current.mutateAsync({ slug: 'acme', userId: 'u1' })
     expect(edenDelete).toHaveBeenCalledWith('/admin/tenants/acme/users/u1')
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.all })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantsKeys.all })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantsKeys.detail('acme') })
   })
 
   it('useUpdateTenantUserRole calls PUT and invalidates queries', async () => {
-    const { tenantKeys, useUpdateTenantUserRole } = await import('./api')
+    const { tenantsKeys, useUpdateTenantUserRole } = await import('./api')
 
     edenPut.mockResolvedValueOnce({ tenantId: 't1', userId: 'u1', role: 'admin' })
 
@@ -147,7 +147,7 @@ describe('tenants api hooks', () => {
     await hook.result.current.mutateAsync({ slug: 'acme', userId: 'u1', role: 'admin' })
 
     expect(edenPut).toHaveBeenCalledWith('/admin/tenants/acme/users/u1', { role: 'admin' })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantKeys.detail('acme') })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: tenantsKeys.detail('acme') })
   })
 
   it('rejects superadmin when adding a tenant user', async () => {
@@ -203,7 +203,7 @@ describe('tenants api hooks', () => {
 
   it('executes create/update/user mutations offline with optimistic cache results', async () => {
     const {
-      tenantKeys,
+      tenantsKeys,
       useCreateTenant,
       useUpdateTenant,
       useAddTenantUser,
@@ -215,8 +215,8 @@ describe('tenants api hooks', () => {
     const originalOnLine = navigator.onLine
     Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
 
-    queryClient.setQueryData(tenantKeys.all, [{ id: 't1', slug: 'tenant-1', name: 'Tenant 1' }])
-    queryClient.setQueryData(tenantKeys.detail('tenant-1'), {
+    queryClient.setQueryData(tenantsKeys.all, [{ id: 't1', slug: 'tenant-1', name: 'Tenant 1' }])
+    queryClient.setQueryData(tenantsKeys.detail('tenant-1'), {
       id: 't1',
       slug: 'tenant-1',
       name: 'Tenant 1',

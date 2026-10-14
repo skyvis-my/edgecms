@@ -7,7 +7,7 @@ import { systemService } from './system.service'
 export const systemController = new Elysia({ prefix: '/api/admin/system' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
-  .get('/stats', ({ db }) => systemService.getStats(db))
+  .get('/stats', ({ db, tenantCtx }) => systemService.getStats(db, tenantCtx?.tenant.id))
   .get('/dashboard', { auth: true }, ({ db, tenantCtx }) =>
     systemService.getDashboardSummary(db, tenantCtx?.tenant.id)
   )
