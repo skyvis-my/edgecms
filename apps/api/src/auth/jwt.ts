@@ -241,7 +241,7 @@ async function verifyHs256Signature(
     'HMAC',
     key,
     base64UrlToUint8Array(signaturePart),
-    utf8Encoder.encode(signingInput)
+    new Uint8Array(utf8Encoder.encode(signingInput))
   )
 }
 

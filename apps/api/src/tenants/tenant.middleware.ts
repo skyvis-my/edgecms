@@ -44,7 +44,7 @@ import {
 export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   .use(betterAuthPlugin).derive('plugin', async ({ params, request }): Promise<{ tenant?: TenantContext }> => {
   // Extract tenant slug from path params
-  const tenantSlug = (params as { tenantSlug?: string }).tenantSlug
+  const tenantSlug = (params as { tenantSlug?: string } | undefined)?.tenantSlug
 
   // If no tenantSlug in params, this is not a tenant-scoped route
   // Return empty context (will be ignored by non-tenant routes)
