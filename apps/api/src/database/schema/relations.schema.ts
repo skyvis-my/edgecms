@@ -38,6 +38,8 @@ export const relations = sqliteTable(
     fieldName: text('fieldName').notNull(),
     /** Sort order for ordered relations (default 0). */
     sortOrder: integer('sortOrder').notNull().default(0),
+    /** Tenant scope owning this relation (denormalized from source collection). */
+    tenantId: text('tenantId').notNull().default('global'),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */
@@ -62,5 +64,7 @@ export const relations = sqliteTable(
     uniqueIndex('relations_one_to_one_unique')
       .on(table.sourceEntryId, table.fieldName)
       .where(sql`${table.relationType} = 'one-to-one'`),
+    // Tenant-scoped lookup: find relations for a tenant + source entry
+    index('relations_tenant_source_idx').on(table.tenantId, table.sourceEntryId),
   ]
 )

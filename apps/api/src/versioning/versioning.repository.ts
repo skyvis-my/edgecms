@@ -2,8 +2,8 @@ import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 
 export const versioningRepository = {
-  async findEntryById(db: Database, entryId: string) {
-    return entriesRepository.findById(db, entryId)
+  async findEntryById(db: Database, entryId: string, tenantId?: string) {
+    return entriesRepository.findById(db, entryId, tenantId)
   },
 
   async findVersions(db: Database, entryId: string) {

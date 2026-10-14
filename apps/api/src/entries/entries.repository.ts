@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
@@ -64,7 +64,17 @@ export const entriesRepository = {
     db: Database,
     filters: EntryFilters = {}
   ): Promise<{ rows: EntryRow[]; total: number }> {
-    const { collectionId, status, tenantId, page = 1, perPage = 20, extraConditions = [], orderByClause } = filters
+    const {
+      collectionId,
+      status,
+      tenantId,
+      page = 1,
+      perPage = 20,
+      extraConditions = [],
+      orderByClause,
+    } = filters
+    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
+    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
     const conditions = []
 
     if (collectionId) {
@@ -81,39 +91,41 @@ export const entriesRepository = {
     conditions.push(...extraConditions)
 
     const where = conditions.length > 0 ? and(...conditions) : undefined
-    const offset = (page - 1) * perPage
+    const offset = (safePage - 1) * safePerPage
 
-    // Get total count (skipped if caller doesn't need pagination metadata)
-    let total = -1
-    if (!filters.skipCount) {
-      const countResult = tenantId
-        ? await db
-            .select({ count: sql<number>`count(*)` })
+    const runRows = async (): Promise<EntryRow[]> => {
+      const baseQuery = tenantId
+        ? db
+            .select({ entry: entries })
             .from(entries)
             .innerJoin(collections, eq(collections.id, entries.collectionId))
             .where(where)
-        : await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
-      total = countResult[0]?.count ?? 0
+        : db.select().from(entries).where(where)
+      const orderedQuery = orderByClause
+        ? baseQuery.orderBy(orderByClause)
+        : baseQuery.orderBy(desc(entries.createdAt))
+      if (tenantId) {
+        return (await orderedQuery.limit(safePerPage).offset(offset)).map(
+          (row) => (row as unknown as { entry: EntryRow }).entry
+        )
+      }
+      return (await orderedQuery.limit(safePerPage).offset(offset)) as EntryRow[]
     }
 
-    // Build base query for rows
-    const baseQuery = tenantId
-      ? db
-          .select({ entry: entries })
-          .from(entries)
-          .innerJoin(collections, eq(collections.id, entries.collectionId))
-          .where(where)
-      : db.select().from(entries).where(where)
-
-    // Apply order by clause
-    const orderedQuery = orderByClause
-      ? baseQuery.orderBy(orderByClause)
-      : baseQuery.orderBy(desc(entries.createdAt))
-
-    // Get paginated rows
-    const rows = tenantId
-      ? (await orderedQuery.limit(perPage).offset(offset)).map((row) => (row as unknown as { entry: EntryRow }).entry)
-      : (await orderedQuery.limit(perPage).offset(offset)) as EntryRow[]
+    // Count + rows in parallel (count skipped when caller sets skipCount).
+    const [countRows, rows] = await Promise.all([
+      filters.skipCount
+        ? Promise.resolve(null)
+        : tenantId
+          ? db
+              .select({ count: sql<number>`count(*)` })
+              .from(entries)
+              .innerJoin(collections, eq(collections.id, entries.collectionId))
+              .where(where)
+          : db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
+      runRows(),
+    ])
+    const total = filters.skipCount ? -1 : (countRows?.[0]?.count ?? 0)
 
     return { rows, total }
   },
@@ -132,30 +144,34 @@ export const entriesRepository = {
       orderByClause,
     } = filters
 
+    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
+    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+
     const baseConditions = [
       eq(entries.collectionId, collectionId),
       ...buildPublicVisibilityConditions(now),
     ]
 
     const where = and(...baseConditions, ...extraConditions)
-    const offset = (page - 1) * perPage
+    const offset = (safePage - 1) * safePerPage
 
-    const countResult = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(entries)
-      .where(where)
+    const runRows = async (): Promise<EntryRow[]> => {
+      const query = db
+        .select()
+        .from(entries)
+        .where(where)
+        .limit(safePerPage)
+        .offset(offset)
+      return orderByClause
+        ? await query.orderBy(orderByClause)
+        : await query.orderBy(desc(entries.createdAt))
+    }
+
+    const [countResult, rows] = await Promise.all([
+      db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
+      runRows(),
+    ])
     const total = countResult[0]?.count ?? 0
-
-    const query = db
-      .select()
-      .from(entries)
-      .where(where)
-      .limit(perPage)
-      .offset(offset)
-
-    const rows = orderByClause
-      ? await query.orderBy(orderByClause)
-      : await query.orderBy(desc(entries.createdAt))
 
     return { rows, total }
   },
@@ -200,8 +216,12 @@ export const entriesRepository = {
     if (ids.length === 0) {
       return []
     }
+    // Prevent unbounded IN scans when no tenant scope narrows the query.
+    if (!tenantId && ids.length > 50) {
+      throw new Error('Maximum 50 IDs per batch request without tenant scope')
+    }
     if (!tenantId) {
-      return db.select().from(entries).where(inArray(entries.id, ids))
+      return db.select().from(entries).where(inArray(entries.id, ids)).limit(50)
     }
     const rows = await db
       .select({ entry: entries })
@@ -225,8 +245,20 @@ export const entriesRepository = {
   async update(
     db: Database,
     id: string,
-    data: Partial<Omit<EntryInsert, 'id'>>
+    data: Partial<Omit<EntryInsert, 'id'>>,
+    tenantId?: string
   ): Promise<EntryRow | undefined> {
+    // Optional tenant guard: when provided, scope the update to rows whose
+    // collection belongs to the tenant. Callers must still pre-check findById.
+    if (tenantId) {
+      const scoped = await db
+        .select({ id: entries.id })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
+        .limit(1)
+      if (scoped.length === 0) return undefined
+    }
     const rows = await db.update(entries).set(data).where(eq(entries.id, id)).returning()
     return rows[0]
   },
@@ -239,8 +271,18 @@ export const entriesRepository = {
     db: Database,
     id: string,
     expectedVersion: number,
-    data: Partial<Omit<EntryInsert, 'id'>>
+    data: Partial<Omit<EntryInsert, 'id'>>,
+    tenantId?: string
   ): Promise<EntryRow | undefined> {
+    if (tenantId) {
+      const scoped = await db
+        .select({ id: entries.id })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
+        .limit(1)
+      if (scoped.length === 0) return undefined
+    }
     const rows = await db
       .update(entries)
       .set(data)
@@ -250,7 +292,16 @@ export const entriesRepository = {
   },
 
   /** Delete an entry by ID. Returns true if a row was deleted. */
-  async deleteById(db: Database, id: string): Promise<boolean> {
+  async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
+    if (tenantId) {
+      const scoped = await db
+        .select({ id: entries.id })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
+        .limit(1)
+      if (scoped.length === 0) return false
+    }
     const rows = await db.delete(entries).where(eq(entries.id, id)).returning({ id: entries.id })
     return rows.length > 0
   },
@@ -266,12 +317,44 @@ export const entriesRepository = {
   },
 
   /** List version history for an entry. */
-  async findVersions(db: Database, entryId: string): Promise<EntryVersionRow[]> {
+  async findVersions(
+    db: Database,
+    entryId: string,
+    options: { limit?: number; offset?: number } = {}
+  ): Promise<EntryVersionRow[]> {
+    const limit = Math.min(100, Math.max(1, options.limit ?? 50))
+    const offset = Math.max(0, options.offset ?? 0)
     return db
       .select()
       .from(entryVersions)
       .where(eq(entryVersions.entryId, entryId))
       .orderBy(desc(entryVersions.version))
+      .limit(limit)
+      .offset(offset)
+  },
+
+  /** Find existing entry slugs with a prefix (single LIKE query; suffix resolved in memory). */
+  async findSlugsByPrefix(
+    db: Database,
+    collectionId: string,
+    slugPrefix: string,
+    tenantId?: string
+  ): Promise<string[]> {
+    const escaped = slugPrefix.replace(/[%_\\]/g, (c) => `\\${c}`)
+    const conds = [eq(entries.collectionId, collectionId), like(entries.slug, `${escaped}%`)]
+    if (tenantId) {
+      const rows = await db
+        .select({ slug: entries.slug })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(and(...conds, eq(collections.tenantId, tenantId)))
+      return rows.map((r) => r.slug)
+    }
+    const rows = await db
+      .select({ slug: entries.slug })
+      .from(entries)
+      .where(and(...conds))
+    return rows.map((r) => r.slug)
   },
 
   /** Find a specific version by its version ID. */

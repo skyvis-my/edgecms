@@ -77,6 +77,6 @@ export const verification = sqliteTable(
     updatedAt: integer('updatedAt', { mode: 'timestamp' }),
   },
   (table) => [
-    index('verification_identifier_idx').on(table.identifier),
+    index('verification_identifier_value_idx').on(table.identifier, table.value),
   ]
 )

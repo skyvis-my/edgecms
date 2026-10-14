@@ -1,4 +1,5 @@
 import type { Database } from '@/database/db'
+import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import { type RelationRow, relationsRepository } from './relations.repository'
 
@@ -45,7 +46,7 @@ export const relationsService = {
    * - For many-to-many: allows multiple targets with duplicate prevention via unique constraint
    * - Validates that both source and target entries exist before linking
    */
-  async link(db: Database, params: LinkRelationInput): Promise<ServiceResult<RelationRow>> {
+  async link(db: Database, params: LinkRelationInput, tenantId?: string): Promise<ServiceResult<RelationRow>> {
     // Validate relation type
     if (!VALID_RELATION_TYPES.includes(params.relationType)) {
       return {
@@ -58,9 +59,16 @@ export const relationsService = {
     }
 
     // Validate source and target entries exist (single roundtrip pair).
-    const [sourceEntry, targetEntry] = await Promise.all([
-      entriesRepository.findById(db, params.sourceEntryId),
-      entriesRepository.findById(db, params.targetEntryId),
+    // When tenantId is provided, both lookups are tenant-scoped, so a
+    // cross-tenant target resolves to undefined and is rejected below (H2).
+    // Without tenantId, resolve the tenant from the source collection so the
+    // new row is still stamped (at most one extra lookup).
+    const [sourceEntry, targetEntry, sourceCollection] = await Promise.all([
+      entriesRepository.findById(db, params.sourceEntryId, tenantId),
+      entriesRepository.findById(db, params.targetEntryId, tenantId),
+      tenantId
+        ? Promise.resolve(undefined)
+        : collectionsRepository.findById(db, params.sourceCollectionId),
     ])
     if (!sourceEntry) {
       return {
@@ -75,12 +83,18 @@ export const relationsService = {
       }
     }
 
+    // Tenant stamp for the new row: explicit scope wins, else inherit the
+    // source collection's tenant so pre-existing unscoped callers (global
+    // collections) still produce correctly attributed rows (H3).
+    const resolvedTenant = tenantId ?? sourceCollection?.tenantId ?? 'global'
+
     // For one-to-one relations, check that the source entry doesn't already have a relation for this field
     if (params.relationType === 'one-to-one') {
       const existingCount = await relationsRepository.countBySourceEntryAndField(
         db,
         params.sourceEntryId,
-        params.fieldName
+        params.fieldName,
+        resolvedTenant
       )
       if (existingCount > 0) {
         return {
@@ -100,6 +114,7 @@ export const relationsService = {
     try {
       const relation = await relationsRepository.link(db, {
         id,
+        tenantId: resolvedTenant,
         sourceEntryId: params.sourceEntryId,
         targetEntryId: params.targetEntryId,
         sourceCollectionId: params.sourceCollectionId,
@@ -145,13 +160,25 @@ export const relationsService = {
    */
   async unlink(
     db: Database,
-    params: UnlinkRelationInput
+    params: UnlinkRelationInput,
+    tenantId?: string
   ): Promise<ServiceResult<{ deleted: boolean }>> {
+    // Tenant guard: verify the source entry belongs to the tenant before unlinking.
+    if (tenantId) {
+      const source = await entriesRepository.findById(db, params.sourceEntryId, tenantId)
+      if (!source) {
+        return {
+          success: false,
+          error: { code: 'NOT_FOUND', message: 'Relation not found' },
+        }
+      }
+    }
     const deleted = await relationsRepository.unlinkByEntries(
       db,
       params.sourceEntryId,
       params.targetEntryId,
-      params.fieldName
+      params.fieldName,
+      tenantId
     )
 
     if (!deleted) {
@@ -170,9 +197,10 @@ export const relationsService = {
   async getRelationsForEntry(
     db: Database,
     entryId: string,
-    fieldName?: string
+    fieldName?: string,
+    tenantId?: string
   ): Promise<ServiceResult<RelationRow[]>> {
-    const relations = await relationsRepository.findBySourceEntry(db, entryId, fieldName)
+    const relations = await relationsRepository.findBySourceEntry(db, entryId, fieldName, tenantId)
     return { success: true, data: relations }
   },
 
@@ -181,9 +209,10 @@ export const relationsService = {
    */
   async getRelationsForTarget(
     db: Database,
-    targetEntryId: string
+    targetEntryId: string,
+    tenantId?: string
   ): Promise<ServiceResult<RelationRow[]>> {
-    const relations = await relationsRepository.findByTargetEntry(db, targetEntryId)
+    const relations = await relationsRepository.findByTargetEntry(db, targetEntryId, tenantId)
     return { success: true, data: relations }
   },
 }

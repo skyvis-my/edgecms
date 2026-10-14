@@ -358,8 +358,10 @@ export const entriesService = {
       }
     }
 
-    const page = filters.page ?? 1
-    const perPage = filters.perPage ?? 20
+    const rawPage = Math.floor(filters.page ?? 1)
+    const page = Math.max(1, Number.isFinite(rawPage) ? rawPage : 1)
+    const rawPerPage = filters.perPage ?? 20
+    const perPage = Math.min(100, Math.max(1, Number.isFinite(rawPerPage) ? Math.floor(rawPerPage) : 20))
     const { rows, total } = await entriesRepository.findAll(db, {
       collectionId: effectiveCollectionId,
       tenantId,
@@ -653,31 +655,78 @@ export const entriesService = {
       slug = crypto.randomUUID().slice(0, 8)
     }
 
-    // Check for slug conflicts within the collection and append a number if needed
+    // Resolve slug conflicts with a single prefix query; suffix computed in memory (max 100 attempts).
     let finalSlug = slug
-    let suffix = 1
-    while (
-      await entriesRepository.findByCollectionAndSlug(db, input.collectionId, finalSlug, tenantId)
-    ) {
-      finalSlug = `${slug}-${suffix}`
-      suffix++
+    try {
+      const existingSlugs = new Set(
+        await entriesRepository.findSlugsByPrefix(db, input.collectionId, slug, tenantId)
+      )
+      if (existingSlugs.has(slug)) {
+        let suffix = 1
+        let candidate = `${slug}-${suffix}`
+        let attempts = 0
+        while (existingSlugs.has(candidate) && attempts < 100) {
+          suffix++
+          candidate = `${slug}-${suffix}`
+          attempts++
+        }
+        finalSlug = candidate
+      }
+    } catch {
+      // Fallback for mock drivers without findSlugsByPrefix: bounded sequential probe.
+      let suffix = 1
+      let attempts = 0
+      while (
+        attempts < 100 &&
+        (await entriesRepository.findByCollectionAndSlug(db, input.collectionId, finalSlug, tenantId))
+      ) {
+        finalSlug = `${slug}-${suffix}`
+        suffix++
+        attempts++
+      }
     }
 
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
 
-    const row = await entriesRepository.create(db, {
-      id,
-      collectionId: input.collectionId,
-      slug: finalSlug,
-      status,
-      data: input.data,
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    })
-
-    return { success: true, data: row }
+    try {
+      const row = await entriesRepository.create(db, {
+        id,
+        collectionId: input.collectionId,
+        slug: finalSlug,
+        status,
+        data: input.data,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      return { success: true, data: row }
+    } catch (err) {
+      // UNIQUE race: slug claimed concurrently — retry once with a fresh suffix.
+      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        const retrySlug = `${slug}-${crypto.randomUUID().slice(0, 6)}`
+        try {
+          const row = await entriesRepository.create(db, {
+            id,
+            collectionId: input.collectionId,
+            slug: retrySlug,
+            status,
+            data: input.data,
+            version: 1,
+            createdAt: now,
+            updatedAt: now,
+          })
+          return { success: true, data: row }
+        } catch {
+          // fall through to DUPLICATE_SLUG below
+        }
+        return {
+          success: false,
+          error: { code: 'DUPLICATE_SLUG', message: `Slug '${slug}' already exists in this collection` },
+        }
+      }
+      throw err
+    }
   },
 
   /** Update an existing entry by ID. Increments version and creates a snapshot. */
@@ -766,7 +815,8 @@ export const entriesService = {
 
     // ATM-06: D1 has no interactive transactions. When db.batch() is
     // available, persist the entry update + version snapshot atomically.
-    if (typeof (db as unknown as { batch?: unknown }).batch === 'function') {
+    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+    if (hasBatch) {
       try {
         const setPayload = {
           ...input,
@@ -812,25 +862,53 @@ export const entriesService = {
           }
         }
         return { success: true, data: updated }
-      } catch {
-        // Fall through to sequential path (e.g. mock drivers whose batch
-        // stub does not support returning payloads).
+      } catch (err) {
+        // UNIQUE race on slug change: map constraint violation to DUPLICATE_SLUG, not 500.
+        if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+          return {
+            success: false,
+            error: {
+              code: 'DUPLICATE_SLUG',
+              message: 'Slug already exists in this collection',
+            },
+          }
+        }
+        // Fall through to sequential path only for mock drivers whose batch
+        // stub does not support returning payloads (no batch on real D1 fallback needed).
+        const isRealD1 = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+        if (isRealD1 && !(err instanceof Error && /batch/i.test(err.message))) {
+          throw err
+        }
       }
     }
 
-    // Update the entry with incremented version
-    const updated =
-      optimisticVersion !== undefined
-        ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, {
-            ...input,
-            version: newVersion,
-            updatedAt: now,
-          })
-        : await entriesRepository.update(db, id, {
-            ...input,
-            version: newVersion,
-            updatedAt: now,
-          })
+    // Sequential fallback (mock drivers without batch only).
+    let updated
+    try {
+      updated =
+        optimisticVersion !== undefined
+          ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, {
+              ...input,
+              version: newVersion,
+              updatedAt: now,
+            }, tenantId)
+          : await entriesRepository.update(db, id, {
+              ...input,
+              version: newVersion,
+              updatedAt: now,
+            }, tenantId)
+    } catch (err) {
+      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        return {
+          success: false,
+          error: {
+            code: 'DUPLICATE_SLUG',
+            message: 'Slug already exists in this collection',
+          },
+        }
+      }
+      throw err
+    }
 
     if (!updated) {
       if (optimisticVersion !== undefined) {
@@ -870,7 +948,7 @@ export const entriesService = {
         error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
       }
     }
-    const deleted = await entriesRepository.deleteById(db, id)
+    const deleted = await entriesRepository.deleteById(db, id, tenantId)
     if (!deleted) {
       return {
         success: false,
@@ -895,29 +973,60 @@ export const entriesService = {
       }
     }
 
-    // Generate unique slug with -copy suffix
+    // Generate unique slug with -copy suffix via single prefix query (bounded in-memory suffix).
     const baseSlug = `${existing.slug}-copy`
     let slug = baseSlug
-    let suffix = 1
-    while (await entriesRepository.findByCollectionAndSlug(db, existing.collectionId, slug, tenantId)) {
-      slug = `${baseSlug}-${suffix}`
-      suffix++
+    try {
+      const existingSlugs = new Set(
+        await entriesRepository.findSlugsByPrefix(db, existing.collectionId, baseSlug, tenantId)
+      )
+      if (existingSlugs.has(baseSlug)) {
+        let suffix = 1
+        let attempts = 0
+        let candidate = `${baseSlug}-${suffix}`
+        while (existingSlugs.has(candidate) && attempts < 100) {
+          suffix++
+          candidate = `${baseSlug}-${suffix}`
+          attempts++
+        }
+        slug = candidate
+      }
+    } catch {
+      let suffix = 1
+      let attempts = 0
+      while (
+        attempts < 100 &&
+        (await entriesRepository.findByCollectionAndSlug(db, existing.collectionId, slug, tenantId))
+      ) {
+        slug = `${baseSlug}-${suffix}`
+        suffix++
+        attempts++
+      }
     }
 
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
 
-    const newEntry = await entriesRepository.create(db, {
-      id,
-      collectionId: existing.collectionId,
-      slug,
-      status: 'draft',
-      data: existing.data,
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    })
-
-    return { success: true, data: newEntry }
+    try {
+      const newEntry = await entriesRepository.create(db, {
+        id,
+        collectionId: existing.collectionId,
+        slug,
+        status: 'draft',
+        data: existing.data,
+        version: 1,
+        createdAt: now,
+        updatedAt: now,
+      })
+      return { success: true, data: newEntry }
+    } catch (err) {
+      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        return {
+          success: false,
+          error: { code: 'DUPLICATE_SLUG', message: `Slug '${slug}' already exists in this collection` },
+        }
+      }
+      throw err
+    }
   },
 }

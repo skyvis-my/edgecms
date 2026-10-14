@@ -264,20 +264,32 @@ export const tenantsService = {
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
 
-    const row = await tenantsRepository.create(db, {
-      id,
-      name: input.name,
-      slug: input.slug,
-      status: 'active',
-      localeCatalog,
-      targetUrl,
-      corsOrigin,
-      mediaUploadMaxBytes,
-      mediaUploadMaxDimension,
-      mediaAllowedMimeTypes,
-      createdAt: now,
-      updatedAt: now,
-    })
+    let row: TenantRow
+    try {
+      row = await tenantsRepository.create(db, {
+        id,
+        name: input.name,
+        slug: input.slug,
+        status: 'active',
+        localeCatalog,
+        targetUrl,
+        corsOrigin,
+        mediaUploadMaxBytes,
+        mediaUploadMaxDimension,
+        mediaAllowedMimeTypes,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } catch (err) {
+      // UNIQUE race on slug (check-then-insert cannot serialize concurrent creates).
+      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        return {
+          success: false,
+          error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
+        }
+      }
+      throw err
+    }
 
     // Seed built-in RBAC roles for the new tenant
     await rbacService.seedBuiltInRoles(db, id)

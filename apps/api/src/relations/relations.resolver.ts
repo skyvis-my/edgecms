@@ -65,20 +65,19 @@ export const relationsResolver = {
     const fieldsToPopulate =
       fieldNames.length > 0 ? fieldNames : Array.from(new Set(allRelations.map((r) => r.fieldName)))
 
-    // Process each field
+    // Process each field — collect ALL target IDs first, single batch fetch.
+    const relationsByField = new Map<string, typeof allRelations>()
     for (const fieldName of fieldsToPopulate) {
       const fieldRelations = allRelations.filter((r) => r.fieldName === fieldName)
+      if (fieldRelations.length > 0) relationsByField.set(fieldName, fieldRelations)
+    }
+    const allTargetIds = [...new Set([...relationsByField.values()].flat().map((r) => r.targetEntryId))]
+    const targetEntries = await this.batchFetchEntries(db, allTargetIds, tenantId)
 
-      if (fieldRelations.length === 0) {
-        continue
-      }
+    // Create a map for quick lookup
+    const targetEntriesMap = new Map(targetEntries.map((e) => [e.id, e]))
 
-      // Batch-fetch all target entries for this field
-      const targetEntryIds = fieldRelations.map((r) => r.targetEntryId)
-      const targetEntries = await this.batchFetchEntries(db, targetEntryIds, tenantId)
-
-      // Create a map for quick lookup
-      const targetEntriesMap = new Map(targetEntries.map((e) => [e.id, e]))
+    for (const [fieldName, fieldRelations] of relationsByField) {
 
       // Recursively populate target entries if depth allows
       const populatedTargets: PopulatedEntry[] = []

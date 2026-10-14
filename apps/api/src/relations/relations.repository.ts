@@ -26,10 +26,14 @@ export const relationsRepository = {
   },
 
   /** Delete a relation by its primary key. */
-  async unlink(db: Database, id: string): Promise<boolean> {
+  async unlink(db: Database, id: string, tenantId?: string): Promise<boolean> {
+    const conditions = [eq(relations.id, id)]
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
+    }
     const rows = await db
       .delete(relations)
-      .where(eq(relations.id, id))
+      .where(and(...conditions))
       .returning({ id: relations.id })
     return rows.length > 0
   },
@@ -39,17 +43,20 @@ export const relationsRepository = {
     db: Database,
     sourceEntryId: string,
     targetEntryId: string,
-    fieldName: string
+    fieldName: string,
+    tenantId?: string
   ): Promise<boolean> {
+    const conditions = [
+      eq(relations.sourceEntryId, sourceEntryId),
+      eq(relations.targetEntryId, targetEntryId),
+      eq(relations.fieldName, fieldName),
+    ]
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
+    }
     const rows = await db
       .delete(relations)
-      .where(
-        and(
-          eq(relations.sourceEntryId, sourceEntryId),
-          eq(relations.targetEntryId, targetEntryId),
-          eq(relations.fieldName, fieldName)
-        )
-      )
+      .where(and(...conditions))
       .returning({ id: relations.id })
     return rows.length > 0
   },
@@ -58,11 +65,15 @@ export const relationsRepository = {
   async findBySourceEntry(
     db: Database,
     sourceEntryId: string,
-    fieldName?: string
+    fieldName?: string,
+    tenantId?: string
   ): Promise<RelationRow[]> {
     const conditions = [eq(relations.sourceEntryId, sourceEntryId)]
     if (fieldName) {
       conditions.push(eq(relations.fieldName, fieldName))
+    }
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
     }
     return db
       .select()
@@ -75,12 +86,16 @@ export const relationsRepository = {
   async findBySourceEntries(
     db: Database,
     sourceEntryIds: string[],
-    fieldNames?: string[]
+    fieldNames?: string[],
+    tenantId?: string
   ): Promise<RelationRow[]> {
     if (sourceEntryIds.length === 0) return []
     const conditions = [inArray(relations.sourceEntryId, sourceEntryIds)]
     if (fieldNames && fieldNames.length > 0) {
       conditions.push(inArray(relations.fieldName, fieldNames))
+    }
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
     }
     return db
       .select()
@@ -90,20 +105,36 @@ export const relationsRepository = {
   },
 
   /** Find all relations where the given entry is the target (reverse lookup). */
-  async findByTargetEntry(db: Database, targetEntryId: string): Promise<RelationRow[]> {
-    return db.select().from(relations).where(eq(relations.targetEntryId, targetEntryId))
+  async findByTargetEntry(
+    db: Database,
+    targetEntryId: string,
+    tenantId?: string
+  ): Promise<RelationRow[]> {
+    const conditions = [eq(relations.targetEntryId, targetEntryId)]
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
+    }
+    return db.select().from(relations).where(and(...conditions))
   },
 
   /** Find relations for a specific source entry and field. */
   async findBySourceEntryAndField(
     db: Database,
     sourceEntryId: string,
-    fieldName: string
+    fieldName: string,
+    tenantId?: string
   ): Promise<RelationRow[]> {
+    const conditions = [
+      eq(relations.sourceEntryId, sourceEntryId),
+      eq(relations.fieldName, fieldName),
+    ]
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
+    }
     return db
       .select()
       .from(relations)
-      .where(and(eq(relations.sourceEntryId, sourceEntryId), eq(relations.fieldName, fieldName)))
+      .where(and(...conditions))
       .orderBy(relations.sortOrder)
   },
 
@@ -111,12 +142,20 @@ export const relationsRepository = {
   async countBySourceEntryAndField(
     db: Database,
     sourceEntryId: string,
-    fieldName: string
+    fieldName: string,
+    tenantId?: string
   ): Promise<number> {
+    const conditions = [
+      eq(relations.sourceEntryId, sourceEntryId),
+      eq(relations.fieldName, fieldName),
+    ]
+    if (tenantId) {
+      conditions.push(eq(relations.tenantId, tenantId))
+    }
     const result = await db
       .select({ count: sql<number>`count(*)` })
       .from(relations)
-      .where(and(eq(relations.sourceEntryId, sourceEntryId), eq(relations.fieldName, fieldName)))
+      .where(and(...conditions))
     return result[0]?.count ?? 0
   },
 }

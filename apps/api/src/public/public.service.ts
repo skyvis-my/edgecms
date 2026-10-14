@@ -252,10 +252,11 @@ export const publicService = {
       }
 
       const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
-
       const tags = snapshotService.generateCacheTags(collection.id, undefined, locale)
-      await snapshotService.storeCacheTags(db, versionedKey, tags)
+      await Promise.all([
+        kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL),
+        snapshotService.storeCacheTags(db, versionedKey, tags),
+      ])
 
       snapshot = generatedSnapshot
       const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(
@@ -344,14 +345,15 @@ export const publicService = {
       }
 
       const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
-
       const tags = snapshotService.generateCacheTags(
         collection.id,
         generatedSnapshot.entry.id,
         locale
       )
-      await snapshotService.storeCacheTags(db, versionedKey, tags)
+      await Promise.all([
+        kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL),
+        snapshotService.storeCacheTags(db, versionedKey, tags),
+      ])
 
       snapshot = generatedSnapshot
       const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(
@@ -440,10 +442,11 @@ export const publicService = {
       }
 
       const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      await kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL)
-
       const tags = snapshotService.generateCacheTags(collection.id, entry.id, locale)
-      await snapshotService.storeCacheTags(db, versionedKey, tags)
+      await Promise.all([
+        kvService.putSnapshot(kv, versionedKey, generatedSnapshot, dynamicTTL),
+        snapshotService.storeCacheTags(db, versionedKey, tags),
+      ])
 
       snapshot = generatedSnapshot
       const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(

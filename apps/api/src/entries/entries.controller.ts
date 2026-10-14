@@ -58,12 +58,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     const extraConditions = buildDrizzleConditions(filters)
     const orderByClause = buildSortClause(sort)
 
+    const rawPage = query.page ? Number(query.page) : undefined
+    const rawPerPage = query.perPage ? Number(query.perPage) : undefined
     const result = await entriesService.findAllWithLocaleAndPopulate(db, {
       collectionId: query.collectionId,
       collectionSlug: query.collectionSlug,
       status: query.status,
-      page: query.page ? Number(query.page) : undefined,
-      perPage: query.perPage ? Number(query.perPage) : undefined,
+      page: rawPage !== undefined ? (Number.isFinite(rawPage) ? Math.floor(rawPage) : 1) : undefined,
+      perPage:
+        rawPerPage !== undefined
+          ? Math.min(100, Math.max(1, Number.isFinite(rawPerPage) ? Math.floor(rawPerPage) : 20))
+          : undefined,
       locale: query.locale,
       populate: query.populate,
       depth: query.depth,

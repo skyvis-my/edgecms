@@ -11,6 +11,9 @@ const MAX_FILTERS = 10
 
 const FILTER_KEY_REGEX = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/
 const DATA_FIELD_REGEX = /^data\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
+// Perf guard: LIKE '%...%' scans are expensive — cap value length and IN list size.
+const MAX_VALUE_LEN = 100
+const MAX_IN_VALUES = 50
 
 export type ParsedFilter = {
   field: string
@@ -90,6 +93,19 @@ export function parsePublicFilters(
 
     if ((operatorStr === 'in' || operatorStr === 'not_in') && value.length === 0) {
       errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
+      continue
+    }
+    // Cap IN lists to avoid oversized SQL.
+    if ((operatorStr === 'in' || operatorStr === 'not_in') && (value as string[]).length > MAX_IN_VALUES) {
+      errors.push(`Filter "${field}" accepts at most ${MAX_IN_VALUES} values`)
+      continue
+    }
+    // Disallow long contains values (esp. on data.* JSON extracts which can't use indexes);
+    // fall back guidance: use eq or shorten the value.
+    if (operatorStr === 'contains' && typeof rawValue === 'string' && rawValue.length > MAX_VALUE_LEN) {
+      errors.push(
+        `Filter "${field}" with operator "contains" exceeds max length ${MAX_VALUE_LEN}; use "eq" or a shorter value`
+      )
       continue
     }
     if (field === 'status' && !isPublishedStatusFilter(operatorStr, value)) {
@@ -190,16 +206,21 @@ function applyOperator(
       return sql`${column} < ${v as string}`
     case 'lte':
       return sql`${column} <= ${v as string}`
-    case 'contains':
-      return sql`${column} LIKE ${'%' + (v as string) + '%'}`
+    case 'contains': {
+      // Truncate defensive cap (parse already rejects > MAX_VALUE_LEN).
+      const needle = String(v).slice(0, MAX_VALUE_LEN)
+      return sql`${column} LIKE ${'%' + needle + '%'}`
+    }
     case 'in': {
       if (!Array.isArray(value) || value.length === 0) return null
-      const placeholders = value.map((val) => sql`${val}`)
+      const capped = value.slice(0, MAX_IN_VALUES)
+      const placeholders = capped.map((val) => sql`${val}`)
       return sql`${column} IN (${sql.join(placeholders, sql`, `)})`
     }
     case 'not_in': {
       if (!Array.isArray(value) || value.length === 0) return null
-      const placeholders = value.map((val) => sql`${val}`)
+      const capped = value.slice(0, MAX_IN_VALUES)
+      const placeholders = capped.map((val) => sql`${val}`)
       return sql`${column} NOT IN (${sql.join(placeholders, sql`, `)})`
     }
     case 'exists': {

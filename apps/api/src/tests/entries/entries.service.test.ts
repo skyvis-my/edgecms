@@ -687,7 +687,8 @@ describe('entriesService', () => {
       expect(mockEntriesRepo.update).toHaveBeenCalledWith(
         db,
         'e1',
-        expect.objectContaining({ version: 2 })
+        expect.objectContaining({ version: 2 }),
+        undefined
       )
     })
 
@@ -805,7 +806,8 @@ describe('entriesService', () => {
       expect(mockEntriesRepo.update).toHaveBeenCalledWith(
         db,
         'e1',
-        expect.objectContaining({ slug: 'new-slug' })
+        expect.objectContaining({ slug: 'new-slug' }),
+        undefined
       )
     })
 

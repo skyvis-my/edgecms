@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { sql } from 'drizzle-orm'
 import { collections } from './collections.schema'
 
 /**
@@ -32,12 +33,15 @@ export const entries = sqliteTable(
   },
   (table) => [
     uniqueIndex('entries_collection_slug_unique').on(table.collectionId, table.slug),
-    index('entries_status_idx').on(table.status),
+    index('entries_published_idx').on(table.id).where(sql`${table.status} = 'published'`),
     index('entries_collection_status_created_idx').on(
       table.collectionId,
       table.status,
       table.createdAt
     ),
+    index('entries_collection_publish_idx').on(table.collectionId, table.publishAt),
+    index('entries_collection_unpublish_idx').on(table.collectionId, table.unpublishAt),
+    index('entries_collection_updated_idx').on(table.collectionId, table.updatedAt),
   ]
 )
 

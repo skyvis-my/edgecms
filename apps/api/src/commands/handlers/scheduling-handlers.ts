@@ -51,6 +51,10 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   }
 
   // Notify DO scheduler (non-blocking — failures are logged but don't fail the command)
+  // Outbox note: the DB update above is already committed; the DO notify is a
+  // best-effort side effect. On notify failure the entry keeps status
+  // 'scheduled' with its publishAt/unpublishAt timestamp, so a retry (or the
+  // TTL-bounded cache expiry) still converges — never silently mark failed.
   try {
     if (ctx.env) {
       await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt, {
@@ -60,7 +64,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
       })
     }
   } catch (err) {
-    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
+    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err), retryable: true, entryId })
   }
 
   return {
@@ -127,7 +131,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
-  // Notify DO scheduler
+  // Outbox note: DB update committed; DO notify best-effort, entry keeps its timestamps on failure (retryable).
   try {
     if (ctx.env) {
       await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt, {
@@ -199,7 +203,7 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
-  // Cancel in DO scheduler
+  // Outbox note: DB update committed; DO cancel best-effort with retry flag on failure.
   try {
     if (ctx.env) {
       await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish')

@@ -382,3 +382,43 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         )
         return { success: true as const, data: assets }
       })
+      .post('/gc', {
+        auth: true,
+        body: t.Object({
+          olderThanDays: t.Optional(t.Number()),
+          limit: t.Optional(t.Number()),
+          tenantId: t.Optional(t.String()),
+        }),
+      }, async (ctx) => {
+        const { db, r2, body, tenantCtx, workerEnv } = ctx
+        const result = await assetsService.gcSoftDeleted(
+          db,
+          r2,
+          {
+            olderThanDays: body.olderThanDays,
+            limit: body.limit,
+            tenantId: tenantCtx?.tenant.id ?? body.tenantId,
+          },
+          workerEnv,
+          getDeferredWorkScheduler(ctx)
+        )
+        return { success: true as const, data: result }
+      })
+      .delete('/:assetId/permanent', { auth: true }, async (ctx) => {
+        const { db, r2, params, set, tenantCtx, workerEnv } = ctx
+        const result = await assetsService.hardDelete(
+          db,
+          r2,
+          [params.assetId],
+          tenantCtx?.tenant.id,
+          workerEnv,
+          getDeferredWorkScheduler(ctx)
+        )
+
+        if (result.deletedIds.length === 0) {
+          set.status = 404
+          return createErrorEnvelope('NOT_FOUND', 'Asset not found')
+        }
+
+        return { success: true as const, data: result }
+      })

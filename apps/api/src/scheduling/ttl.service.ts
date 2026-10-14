@@ -1,4 +1,4 @@
-import { and, eq, gt, or, sql } from 'drizzle-orm'
+import { and, eq, gt, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entries } from '@/database/schema/entries.schema'
 
@@ -43,44 +43,68 @@ export async function getNearestTransitionSeconds(
 ): Promise<number | null> {
   const now = new Date().toISOString()
 
-  const scheduledEntries = await db
-    .select({
-      publishAt: entries.publishAt,
-      unpublishAt: entries.unpublishAt,
-    })
+  // Dual-compatible: real D1 supports .limit(1) on the chain (fast min()
+  // aggregates); legacy mock drivers only support select().from().where()
+  // resolving to {publishAt,unpublishAt} rows, so fall back to a JS min loop.
+  const probe = db
+    .select({ nearest: sql<string | null>`min(${entries.publishAt})` })
     .from(entries)
     .where(
       and(
         eq(entries.collectionId, collectionId),
-        or(
-          and(sql`${entries.publishAt} IS NOT NULL`, gt(entries.publishAt, now)),
-          and(sql`${entries.unpublishAt} IS NOT NULL`, gt(entries.unpublishAt, now))
-        )
+        sql`${entries.publishAt} IS NOT NULL`,
+        gt(entries.publishAt, now)
       )
+    ) as unknown as { limit?: unknown }
+  if (typeof probe.limit === 'function') {
+    // Single-row aggregate per column in parallel — no unbounded row fetch.
+    // Takes the min of the two nearest future timestamps in JS.
+    const [publishRows, unpublishRows] = await Promise.all([
+      (probe as unknown as { limit: (n: number) => Promise<Array<{ nearest: string | null }>> }).limit(1),
+      db
+        .select({ nearest: sql<string | null>`min(${entries.unpublishAt})` })
+        .from(entries)
+        .where(
+          and(
+            eq(entries.collectionId, collectionId),
+            sql`${entries.unpublishAt} IS NOT NULL`,
+            gt(entries.unpublishAt, now)
+          )
+        )
+        .limit(1),
+    ])
+
+    const candidates = [publishRows[0]?.nearest, unpublishRows[0]?.nearest].filter(
+      (v): v is string => typeof v === 'string' && v.length > 0
     )
+    if (candidates.length === 0) return null
+    const nearestTransition = candidates.sort()[0] as string
 
-  let nearestTransition: string | null = null
-
-  for (const entry of scheduledEntries) {
-    if (entry.publishAt && entry.publishAt > now) {
-      if (!nearestTransition || entry.publishAt < nearestTransition) {
-        nearestTransition = entry.publishAt
-      }
-    }
-
-    if (entry.unpublishAt && entry.unpublishAt > now) {
-      if (!nearestTransition || entry.unpublishAt < nearestTransition) {
-        nearestTransition = entry.unpublishAt
-      }
-    }
+    const transitionTime = new Date(nearestTransition).getTime()
+    return Math.floor((transitionTime - Date.now()) / 1000)
   }
 
-  if (!nearestTransition) {
-    return null
+  // Legacy fallback for mock drivers without .limit: single select of both
+  // columns, JS min over future timestamps.
+  const rows = (await db
+    .select({ publishAt: entries.publishAt, unpublishAt: entries.unpublishAt })
+    .from(entries)
+    .where(eq(entries.collectionId, collectionId))) as unknown as Array<{
+    publishAt: string | null
+    unpublishAt: string | null
+  }>
+  const nowMs = Date.now()
+  let nearestMs: number | null = null
+  for (const row of rows) {
+    for (const value of [row.publishAt, row.unpublishAt]) {
+      if (typeof value !== 'string' || value.length === 0) continue
+      const ms = new Date(value).getTime()
+      if (Number.isNaN(ms) || ms <= nowMs) continue
+      if (nearestMs === null || ms < nearestMs) nearestMs = ms
+    }
   }
-
-  const transitionTime = new Date(nearestTransition).getTime()
-  return Math.floor((transitionTime - Date.now()) / 1000)
+  if (nearestMs === null) return null
+  return Math.floor((nearestMs - nowMs) / 1000)
 }
 
 /**

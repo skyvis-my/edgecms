@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   appendListItem,
   filterListItems,
@@ -136,13 +136,21 @@ export function useCollection(id: string) {
  * Hook to fetch a collection by identifier (ID or slug)
  */
 export function useCollectionByIdentifier(identifier: string) {
+  const queryClient = useQueryClient()
   return useQuery({
     queryKey: [...collectionsKeys.detail(identifier), 'by-identifier'],
     queryFn: async () => {
+      // Reuse the already-fetched collections list before hitting the network.
+      const cachedList = queryClient.getQueryData<CollectionDefinition[]>(collectionsKeys.all)
+      const cachedMatch = cachedList?.find(
+        (collection) => collection.id === identifier || collection.slug === identifier
+      )
+      if (cachedMatch) return cachedMatch
       try {
         return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`)
       } catch (error) {
-        const collections = await edenGet<CollectionDefinition[]>('/admin/collections')
+        const collections =
+          cachedList ?? (await edenGet<CollectionDefinition[]>('/admin/collections'))
         const matched = collections.find((collection) => collection.slug === identifier)
         if (matched) return matched
         throw error

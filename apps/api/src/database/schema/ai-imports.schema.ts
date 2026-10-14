@@ -115,7 +115,12 @@ export const aiSuggestions = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('ai_suggestions_set_tenant_idx').on(table.suggestionSetId, table.tenantId, table.createdAt),
+    index('ai_suggestions_set_tenant_idx').on(
+      table.suggestionSetId,
+      table.tenantId,
+      table.status,
+      table.createdAt
+    ),
     index('ai_suggestions_tenant_status_idx').on(table.tenantId, table.status),
   ]
 )

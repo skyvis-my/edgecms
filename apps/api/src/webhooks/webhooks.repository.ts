@@ -1,4 +1,4 @@
-import { desc, eq } from 'drizzle-orm'
+import { and, desc, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 
@@ -27,13 +27,15 @@ function resolveTenantScope(tenantId?: string): string {
  */
 export const webhooksRepository = {
   /** List all webhooks ordered by creation date (newest first). */
-  async findAll(db: Database, tenantId?: string): Promise<WebhookRow[]> {
+  async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
+    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
     return db
       .select()
       .from(webhooks)
       .where(eq(webhooks.tenantId, tenantScope))
       .orderBy(desc(webhooks.createdAt))
+      .limit(limit)
       .all()
   },
 
@@ -92,11 +94,25 @@ export const webhooksRepository = {
   async findDeliveries(
     db: Database,
     webhookId: string,
-    options?: { limit?: number; offset?: number }
+    options?: { limit?: number; offset?: number; tenantId?: string }
   ): Promise<WebhookDeliveryRow[]> {
-    const limit = options?.limit ?? 50
-    const offset = options?.offset ?? 0
+    const limit = Math.min(100, Math.max(1, options?.limit ?? 50))
+    const offset = Math.max(0, options?.offset ?? 0)
 
+    // Tenant scoping: deliveries join webhooks to enforce tenant ownership when provided.
+    if (options?.tenantId) {
+      const tenantScope = resolveTenantScope(options.tenantId)
+      const rows = await db
+        .select({ delivery: webhookDeliveries })
+        .from(webhookDeliveries)
+        .innerJoin(webhooks, eq(webhooks.id, webhookDeliveries.webhookId))
+        .where(and(eq(webhookDeliveries.webhookId, webhookId), eq(webhooks.tenantId, tenantScope)))
+        .orderBy(desc(webhookDeliveries.createdAt))
+        .limit(limit)
+        .offset(offset)
+        .all()
+      return rows.map((r) => r.delivery)
+    }
     return db
       .select()
       .from(webhookDeliveries)
@@ -118,12 +134,16 @@ export const webhooksRepository = {
   async updateDelivery(
     db: Database,
     id: string,
-    data: Partial<Omit<WebhookDeliveryInsert, 'id'>>
+    data: Partial<Omit<WebhookDeliveryInsert, 'id'>>,
+    webhookId?: string
   ): Promise<WebhookDeliveryRow | undefined> {
+    // Optional webhook scoping: only transition the delivery when it belongs to the webhook.
+    const conds = [eq(webhookDeliveries.id, id)]
+    if (webhookId) conds.push(eq(webhookDeliveries.webhookId, webhookId))
     const rows = await db
       .update(webhookDeliveries)
       .set(data)
-      .where(eq(webhookDeliveries.id, id))
+      .where(and(...conds))
       .returning()
     return rows[0]
   },

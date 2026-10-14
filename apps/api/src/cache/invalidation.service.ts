@@ -123,13 +123,14 @@ export async function invalidateByTags(
     }
   }
 
-  // Step 3: Increment version counter for each tenant+collection+locale tuple
+  // Step 3: Increment version counter for each tenant+collection+locale tuple in parallel.
   const invalidatedKeys: string[] = []
-  for (const tuple of tuples) {
-    const parts = tuple.split(':')
-    let tenantSlug: string | undefined
-    let collectionSlug: string
-    let locale: string
+  await Promise.all(
+    [...tuples].map(async (tuple) => {
+      const parts = tuple.split(':')
+      let tenantSlug: string | undefined
+      let collectionSlug: string
+      let locale: string
 
     if (parts.length === 3) {
       // Multi-tenant: tenantSlug:collectionSlug:locale
@@ -141,7 +142,7 @@ export async function invalidateByTags(
       collectionSlug = parts[0] as string
       locale = parts[1] as string
     } else {
-      continue
+      return
     }
 
     try {
@@ -167,7 +168,8 @@ export async function invalidateByTags(
       })
       // Continue with remaining invalidations even if one fails
     }
-  }
+    })
+  )
 
   return { invalidatedKeys }
 }

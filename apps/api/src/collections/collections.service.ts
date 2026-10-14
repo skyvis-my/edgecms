@@ -229,26 +229,38 @@ export const collectionsService = {
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
 
-    const row = await collectionsRepository.create(db, {
-      id,
-      tenantId: tenantId ?? 'global',
-      name: input.name,
-      slug,
-      singleton: input.singleton ?? false,
-      fields: input.fields,
-      defaultLocale,
-      supportedLocales,
-      displayName: input.displayName ?? null,
-      description: input.description ?? null,
-      icon: input.icon ?? null,
-      color: input.color ?? null,
-      listFields: input.listFields ?? null,
-      searchFields: input.searchFields ?? null,
-      defaultSort: input.defaultSort ?? null,
-      defaultSortOrder: input.defaultSortOrder ?? null,
-      createdAt: now,
-      updatedAt: now,
-    })
+    let row: CollectionRow
+    try {
+      row = await collectionsRepository.create(db, {
+        id,
+        tenantId: tenantId ?? 'global',
+        name: input.name,
+        slug,
+        singleton: input.singleton ?? false,
+        fields: input.fields,
+        defaultLocale,
+        supportedLocales,
+        displayName: input.displayName ?? null,
+        description: input.description ?? null,
+        icon: input.icon ?? null,
+        color: input.color ?? null,
+        listFields: input.listFields ?? null,
+        searchFields: input.searchFields ?? null,
+        defaultSort: input.defaultSort ?? null,
+        defaultSortOrder: input.defaultSortOrder ?? null,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } catch (err) {
+      // UNIQUE race on slug (concurrent creates with same base slug).
+      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        return {
+          success: false,
+          error: { code: 'CONFLICT', message: `Collection with slug '${slug}' already exists` },
+        }
+      }
+      throw err
+    }
 
     await writeCollectionChangeLog(db, id, 'create', tenantId ?? null, {
       name: input.name,

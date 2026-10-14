@@ -27,8 +27,19 @@ export type NewPermission = PermissionInsert
  */
 export const rbacRepository = {
   /** List all roles for a tenant. */
-  async findRolesByTenant(db: Database, tenantId: string): Promise<RoleRow[]> {
-    return await db.select().from(roles).where(eq(roles.tenantId, tenantId)).all()
+  async findRolesByTenant(
+    db: Database,
+    tenantId: string,
+    options: { limit?: number } = {}
+  ): Promise<RoleRow[]> {
+    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    return await db
+      .select()
+      .from(roles)
+      .where(eq(roles.tenantId, tenantId))
+      .orderBy(roles.name)
+      .limit(limit)
+      .all()
   },
 
   /** Find a role by its primary key. */
@@ -66,8 +77,18 @@ export const rbacRepository = {
   },
 
   /** List all permissions for a role. */
-  async findPermissionsByRole(db: Database, roleId: string): Promise<PermissionRow[]> {
-    return await db.select().from(permissions).where(eq(permissions.roleId, roleId)).all()
+  async findPermissionsByRole(
+    db: Database,
+    roleId: string,
+    options: { limit?: number } = {}
+  ): Promise<PermissionRow[]> {
+    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    return await db
+      .select()
+      .from(permissions)
+      .where(eq(permissions.roleId, roleId))
+      .limit(limit)
+      .all()
   },
 
   /** Get counts of permissions grouped by roleId for a given tenant. */

@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
@@ -195,8 +196,8 @@ function useWebhookOverview() {
   return useQuery<WebhookDefinition[]>({
     queryKey: ['dashboard', 'webhook-overview'],
     queryFn: () => fetchDashboardJson<WebhookDefinition[]>('/api/admin/webhooks'),
-    staleTime: 60 * 1000,
-    refetchInterval: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: false,
   })
 }
 
@@ -204,8 +205,8 @@ function useAssetUsage() {
   return useQuery<AssetUsageSummary[]>({
     queryKey: ['dashboard', 'asset-usage'],
     queryFn: () => fetchDashboardJson<AssetUsageSummary[]>('/api/admin/assets/usage'),
-    staleTime: 60 * 1000,
-    refetchInterval: 60 * 1000,
+    staleTime: 5 * 60 * 1000,
+    refetchInterval: false,
   })
 }
 
@@ -259,14 +260,21 @@ export function DashboardPage() {
   const totalEntries = systemStats?.entries ?? 0
   const collectionCount = systemStats?.collections ?? 0
   const publishCoverage = totalEntries > 0 ? Math.round((publishedEntries / totalEntries) * 100) : 0
-  const webhookCount = webhooks?.length ?? 0
-  const enabledWebhooks = webhooks?.filter((webhook) => webhook.status === 'enabled').length ?? 0
-  const failedWebhooks =
-    webhooks?.filter((webhook) => webhook.lastDeliveryStatus === 'failed').length ?? 0
-  const pendingWebhooks =
-    webhooks?.filter((webhook) => webhook.lastDeliveryStatus === 'pending').length ?? 0
-  const deliveredWebhooks =
-    webhooks?.filter((webhook) => webhook.lastDeliveryStatus === 'delivered').length ?? 0
+  const webhookCounters = useMemo(() => {
+    const list = webhooks ?? []
+    return {
+      count: list.length,
+      enabled: list.filter((webhook) => webhook.status === 'enabled').length,
+      failed: list.filter((webhook) => webhook.lastDeliveryStatus === 'failed').length,
+      pending: list.filter((webhook) => webhook.lastDeliveryStatus === 'pending').length,
+      delivered: list.filter((webhook) => webhook.lastDeliveryStatus === 'delivered').length,
+    }
+  }, [webhooks])
+  const webhookCount = webhookCounters.count
+  const enabledWebhooks = webhookCounters.enabled
+  const failedWebhooks = webhookCounters.failed
+  const pendingWebhooks = webhookCounters.pending
+  const deliveredWebhooks = webhookCounters.delivered
   const staleTelemetryIssues = [statsError, webhooksError, healthError].filter(Boolean).length
   const topTenants = tenants
     ?.slice()

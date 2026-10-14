@@ -1,7 +1,7 @@
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
-import { entryVersions } from '@/database/schema'
+import { entries, entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
@@ -96,37 +96,54 @@ export const versioningService = {
     // Optimized SQL path: COUNT + projected page (excludes the large `data`
     // JSON blob) + a 2-row fetch for latestDiff. Used with a real Drizzle DB.
     if (db && typeof (db as unknown as { select?: unknown }).select === 'function') {
-      const countResult = await db
-        .select({ count: sql<number>`count(*)` })
-        .from(entryVersions)
-        .where(eq(entryVersions.entryId, entryId))
+      const [countResult, versions] = await Promise.all([
+        db
+          .select({ count: sql<number>`count(*)` })
+          .from(entryVersions)
+          .where(eq(entryVersions.entryId, entryId)),
+        db
+          .select({
+            id: entryVersions.id,
+            entryId: entryVersions.entryId,
+            version: entryVersions.version,
+            createdBy: entryVersions.createdBy,
+            createdAt: entryVersions.createdAt,
+          })
+          .from(entryVersions)
+          .where(eq(entryVersions.entryId, entryId))
+          .orderBy(desc(entryVersions.version))
+          .limit(perPage)
+          .offset(offset),
+      ])
       const total = countResult[0]?.count ?? 0
 
-      const versions = await db
-        .select({
-          id: entryVersions.id,
-          entryId: entryVersions.entryId,
-          version: entryVersions.version,
-          createdBy: entryVersions.createdBy,
-          createdAt: entryVersions.createdAt,
-        })
-        .from(entryVersions)
-        .where(eq(entryVersions.entryId, entryId))
-        .orderBy(desc(entryVersions.version))
-        .limit(perPage)
-        .offset(offset)
-
-      // latestDiff needs payloads: fetch only the two newest snapshots.
-      const newestTwo = await db
-        .select()
-        .from(entryVersions)
-        .where(eq(entryVersions.entryId, entryId))
-        .orderBy(desc(entryVersions.version))
-        .limit(2)
-      const latestDiff =
-        newestTwo.length >= 2
-          ? computeFieldDiff(newestTwo[1]?.data || {}, newestTwo[0]?.data || {})
-          : []
+      // latestDiff needs payloads. On page 1 the page rows are the newest, so
+      // fetch full payloads only for the first two page rows instead of a
+      // separate newestTwo query; other pages still fetch the two newest.
+      let latestDiff: VersionDiffEntry[] = []
+      if (page === 1 && versions.length >= 1) {
+        const newestIds = versions.slice(0, 2).map((v) => v.id)
+        const payloadRows = await db
+          .select()
+          .from(entryVersions)
+          .where(inArray(entryVersions.id, newestIds))
+          .orderBy(desc(entryVersions.version))
+        if (payloadRows.length >= 2) {
+          latestDiff = computeFieldDiff(payloadRows[1]?.data || {}, payloadRows[0]?.data || {})
+        }
+      } else {
+        // latestDiff needs payloads: fetch only the two newest snapshots.
+        const newestTwo = await db
+          .select()
+          .from(entryVersions)
+          .where(eq(entryVersions.entryId, entryId))
+          .orderBy(desc(entryVersions.version))
+          .limit(2)
+        latestDiff =
+          newestTwo.length >= 2
+            ? computeFieldDiff(newestTwo[1]?.data || {}, newestTwo[0]?.data || {})
+            : []
+      }
 
       return {
         success: true,
@@ -231,13 +248,14 @@ export const versioningService = {
     versionId1: string,
     versionId2: string
   ): Promise<ServiceResult<VersionDiffEntry[]>> {
-    // Get both versions
-    const version1Result = await versioningService.getVersion(db, entryId, versionId1)
+    // Fetch both versions in parallel (independent indexed lookups).
+    const [version1Result, version2Result] = await Promise.all([
+      versioningService.getVersion(db, entryId, versionId1),
+      versioningService.getVersion(db, entryId, versionId2),
+    ])
     if (!version1Result.success) {
       return version1Result
     }
-
-    const version2Result = await versioningService.getVersion(db, entryId, versionId2)
     if (!version2Result.success) {
       return version2Result
     }
@@ -266,16 +284,17 @@ export const versioningService = {
     userId?: string,
     tenantScope?: string | null
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
-    // Get the target version
-    const versionResult = await versioningService.getVersion(db, entryId, versionId)
+    // Fetch target version + current entry in parallel (independent reads).
+    const [versionResult, entry] = await Promise.all([
+      versioningService.getVersion(db, entryId, versionId),
+      versioningRepository.findEntryById(db, entryId),
+    ])
     if (!versionResult.success) {
       return versionResult
     }
 
     const targetVersion = versionResult.data
 
-    // Get current entry
-    const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
         success: false,
@@ -285,6 +304,65 @@ export const versioningService = {
 
     const now = new Date().toISOString()
     const newVersionNumber = entry.version + 1
+    // Prefer atomic batch (entry update + version row) on real D1; mocks without
+    // batch use the sequential path below with revert on failure.
+    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+    if (hasBatch) {
+      try {
+        const updateBuilder = db
+          .update(entries)
+          .set({ data: targetVersion.data || {}, version: newVersionNumber, updatedAt: now })
+          .where(and(eq(entries.id, entryId), eq(entries.version, entry.version)))
+          .returning()
+        const versionId = crypto.randomUUID()
+        const versionBuilder = db
+          .insert(entryVersions)
+          .values({
+            id: versionId,
+            entryId,
+            version: newVersionNumber,
+            data: targetVersion.data || {},
+            createdBy: userId ?? null,
+            createdAt: now,
+          })
+          .returning()
+        const [updatedRows, versionRows] = (await (
+          db as unknown as { batch: (q: unknown[]) => Promise<unknown[][]> }
+        ).batch([updateBuilder, versionBuilder])) as unknown as [
+          EntryRow[],
+          EntryVersionRow[],
+        ]
+        const batchUpdated = updatedRows[0]
+        const batchVersion = versionRows[0]
+        if (batchUpdated && batchVersion) {
+          try {
+            await commandsRepository.insertChangeLogEntries({
+              db,
+              commandId: null,
+              entries: [
+                {
+                  entityType: 'entry',
+                  entityId: entryId,
+                  action: 'update',
+                  changes: {
+                    ...(batchUpdated.data as Record<string, unknown>),
+                    _rollbackFromVersion: versionId,
+                  },
+                },
+              ],
+              tenantScope: tenantScope ?? null,
+              timestamp: now,
+            })
+          } catch (err) {
+            logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
+          }
+          return { success: true, data: { entry: batchUpdated, newVersion: batchVersion } }
+        }
+        // Batch driver returned no rows (mock) — fall through to sequential path.
+      } catch {
+        // Fall through to sequential path.
+      }
+    }
     // Update entry with expected version check first
     const updateFn =
       typeof versioningRepository.updateWithExpectedVersion === 'function'

@@ -328,6 +328,8 @@ export const assetsService = {
     // retained so deletes stay reversible. Hard-delete paths must call
     // r2.delete(originalKey + variant keys) explicitly. Vector cleanup for
     // soft-deleted assets is scheduled below (best-effort).
+    // TODO: enqueue R2 object deletes to a GC job on hard delete; DB delete
+    // below is tenant-scoped (tenantScope) so cross-tenant deletes are blocked.
     const deletedIds = await assetsRepository.softDeleteByIds(
       db,
       existingAssets.map((asset) => asset.id),
@@ -348,6 +350,113 @@ export const assetsService = {
     }
 
     return { deletedIds }
+  },
+
+  async hardDelete(
+    db: Database,
+    r2: R2Bucket,
+    ids: string[],
+    tenantId?: string,
+    workerEnv?: Env,
+    defer?: DeferAssetVectorWork
+  ): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
+    const tenantScope = tenantId ?? 'global'
+    const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+    if (uniqueIds.length === 0) {
+      return { deletedIds: [], r2Failures: [] }
+    }
+
+    // Inclusion-aware fetch: soft-deleted rows (deletedAt set) are the
+    // primary hard-delete targets, so findByIds (live-only) cannot be used.
+    const existingAssets = await assetsRepository.findByIdsIncludingDeleted(
+      db,
+      uniqueIds,
+      tenantScope
+    )
+    if (existingAssets.length === 0) {
+      return { deletedIds: [], r2Failures: [] }
+    }
+
+    const keysById = new Map(
+      existingAssets.map((asset) => [
+        asset.id,
+        [
+          asset.originalKey,
+          ...(asset.variants ?? []).map((variant) => variant.objectKey),
+        ].filter((key): key is string => typeof key === 'string' && key.length > 0),
+      ])
+    )
+    const deletedIds = await assetsRepository.deleteByIds(
+      db,
+      existingAssets.map((asset) => asset.id),
+      tenantScope
+    )
+    const keysToDelete = deletedIds.flatMap((id) => keysById.get(id) ?? [])
+
+    // Best-effort: DB rows are committed, so R2 failures are reported, not thrown.
+    const outcomes = await Promise.allSettled(keysToDelete.map((key) => r2.delete(key)))
+    const r2Failures = keysToDelete.filter((_, index) => outcomes[index]?.status === 'rejected')
+    if (r2Failures.length > 0) {
+      logger.warn('asset_r2_cleanup_failed', {
+        tenantId: tenantScope,
+        count: r2Failures.length,
+        objectKeys: r2Failures,
+      })
+    }
+
+    if (deletedIds.length > 0 && workerEnv) {
+      scheduleAssetVectorWork(
+        removeAssetVectors(workerEnv, deletedIds, tenantScope).catch((error) => {
+          logger.warn('asset_vector_delete_failed', {
+            tenantId: tenantScope,
+            count: deletedIds.length,
+            error: error instanceof Error ? error.message : String(error),
+          })
+        }),
+        defer
+      )
+    }
+
+    return { deletedIds, r2Failures }
+  },
+
+  async gcSoftDeleted(
+    db: Database,
+    r2: R2Bucket,
+    input: { olderThanDays?: number; limit?: number; tenantId?: string } = {},
+    workerEnv?: Env,
+    defer?: DeferAssetVectorWork
+  ): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
+    const olderThanDays = Math.min(365, Math.max(1, Math.floor(input.olderThanDays ?? 30) || 30))
+    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 50) || 50))
+    const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000).toISOString()
+
+    const stale = await assetsRepository.findSoftDeletedBefore(db, {
+      cutoffIso,
+      limit,
+      tenantId: input.tenantId,
+    })
+    if (stale.length === 0) {
+      return { deletedIds: [], r2Failures: [] }
+    }
+
+    // Group by tenant so each hardDelete stays tenant-scoped (no cross-tenant deletes).
+    const idsByTenant = new Map<string, string[]>()
+    for (const row of stale) {
+      const scope = row.tenantId ?? input.tenantId ?? 'global'
+      const current = idsByTenant.get(scope)
+      if (current) current.push(row.id)
+      else idsByTenant.set(scope, [row.id])
+    }
+
+    const deletedIds: string[] = []
+    const r2Failures: string[] = []
+    for (const [scope, scopeIds] of idsByTenant) {
+      const result = await this.hardDelete(db, r2, scopeIds, scope, workerEnv, defer)
+      deletedIds.push(...result.deletedIds)
+      r2Failures.push(...result.r2Failures)
+    }
+    return { deletedIds, r2Failures }
   },
 
   async semanticSearch(
@@ -392,6 +501,10 @@ export const assetsService = {
       matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds, tenantScope) : []
 
     const folderPrefix = input.folder ? `${input.folder}/` : undefined
+    // Vector matches carry no folder/mime metadata, so folder/mimeTypePrefix
+    // predicates cannot be pushed into the Vectorize query — they are applied
+    // here in memory after the tenant-scoped findByIds. The lexical fallback
+    // below pushes both predicates into the DB WHERE clause (searchByTerm).
     const vectorFiltered = vectorAssets.filter((asset) => {
       if (folderPrefix && !asset.filename.startsWith(folderPrefix)) {
         return false

@@ -242,15 +242,22 @@ export const snapshotService = {
       return null
     }
 
-    // Try to find entry by ID first, then by slug
+    // Lookup: UUIDs go straight to findById (single query). Anything else
+    // tries findById first (short ids, legacy callers) and falls back to
+    // the slug lookup when the id lookup misses or hits another collection.
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    const isUuid = UUID_RE.test(entryIdOrSlug)
     let entry = await entriesRepository.findById(db, entryIdOrSlug, tenantId)
-    if (!entry || entry.collectionId !== collectionData.id) {
+    if (!isUuid && (!entry || entry.collectionId !== collectionData.id)) {
       entry = await entriesRepository.findByCollectionAndSlug(
         db,
         collectionData.id,
         entryIdOrSlug,
         tenantId
       )
+    }
+    if (entry && entry.collectionId !== collectionData.id) {
+      entry = undefined
     }
 
     if (!entry) {
@@ -347,21 +354,31 @@ export const snapshotService = {
    * @param tags - Array of cache tag strings to associate with this snapshot
    */
   async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
-    // Delete existing cache tags for this snapshot key
-    await db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
-
-    // Insert new cache tag rows
-    if (tags.length > 0) {
-      const now = new Date().toISOString()
-      const rows = tags.map((tag) => ({
-        id: crypto.randomUUID(),
-        tag,
-        snapshotKey,
-        createdAt: now,
-      }))
-
-      await db.insert(cacheTags).values(rows)
+    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+    const now = new Date().toISOString()
+    const rows = tags.map((tag) => ({
+      id: crypto.randomUUID(),
+      tag,
+      snapshotKey,
+      createdAt: now,
+    }))
+    const deleteBuilder = db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
+    if (rows.length === 0) {
+      await deleteBuilder
+      return
     }
+    const insertBuilder = db.insert(cacheTags).values(rows)
+    // Atomic replace when the driver supports batch; else sequential delete-then-insert.
+    if (hasBatch) {
+      await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch([
+        deleteBuilder,
+        insertBuilder,
+      ])
+      return
+    }
+    // Delete existing cache tags for this snapshot key
+    await deleteBuilder
+    await insertBuilder
   },
 
   /**
