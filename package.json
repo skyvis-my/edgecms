@@ -78,7 +78,7 @@
     "typebox": "^1.3.37"
   },
   "overrides": {
-    "drizzle-kit": "1.0.0-beta.15-859cf75",
+    "drizzle-kit": "0.31.11",
     "sharp": "0.35.5",
     "postcss-selector-parser": "7.1.6"
   },
