@@ -57,17 +57,17 @@ export const relationsService = {
       }
     }
 
-    // Validate source entry exists
-    const sourceEntry = await entriesRepository.findById(db, params.sourceEntryId)
+    // Validate source and target entries exist (single roundtrip pair).
+    const [sourceEntry, targetEntry] = await Promise.all([
+      entriesRepository.findById(db, params.sourceEntryId),
+      entriesRepository.findById(db, params.targetEntryId),
+    ])
     if (!sourceEntry) {
       return {
         success: false,
         error: { code: 'NOT_FOUND', message: `Source entry '${params.sourceEntryId}' not found` },
       }
     }
-
-    // Validate target entry exists
-    const targetEntry = await entriesRepository.findById(db, params.targetEntryId)
     if (!targetEntry) {
       return {
         success: false,
@@ -113,8 +113,21 @@ export const relationsService = {
 
       return { success: true, data: relation }
     } catch (error) {
-      // Handle unique constraint violation (duplicate link)
+      // Handle unique constraint violation (duplicate link).
+      // ATM-05: the pre-check above is check-then-act and cannot serialize
+      // concurrent linkers; the UNIQUE constraint is the arbiter. A
+      // one-to-one race that loses the constraint race surfaces here and is
+      // reported as CARDINALITY_VIOLATION instead of a raw DB error.
       if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
+        if (params.relationType === 'one-to-one') {
+          return {
+            success: false,
+            error: {
+              code: 'CARDINALITY_VIOLATION',
+              message: `One-to-one relation: field '${params.fieldName}' already has a relation`,
+            },
+          }
+        }
         return {
           success: false,
           error: {

@@ -3,6 +3,7 @@ import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import type { EntryRow } from '@/entries/entries.repository'
 import { incrementMetric } from '@/observability/metrics'
 import type { PluginHookContext } from '@/plugins/plugin-hooks'
 import { pluginRegistry } from '@/plugins/plugin-registry'
@@ -51,6 +52,12 @@ export type CommandContext = {
     method?: string
   }
   invalidatedCacheTags?: string[]
+  /**
+   * QRY-05: handlers attach the already-loaded entry row here so later
+   * stages (cache-tag extraction, webhooks, follow-up commands reusing the
+   * same context) can reuse it instead of re-fetching the same row.
+   */
+  cachedEntry?: EntryRow | null
 }
 
 /**
@@ -270,6 +277,19 @@ async function checkIdempotency(
         error: {
           code: 'IDEMPOTENCY_CONFLICT',
           message: `Idempotency key '${keyName}' was already used with a different payload`,
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+
+    if (existing.status === 'pending') {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'CONCURRENT_REQUEST',
+          message: `Command with idempotency key '${keyName}' is currently processing`,
         },
         executedAt: existing.executedAt,
       }
@@ -534,9 +554,30 @@ async function executeSingleCommand(
 
   // Idempotency check: if an idempotency key was supplied and this command was already processed,
   // return the cached outcome directly without re-executing mutations.
+  // ATM-02: pre-reserve the idempotency slot with 'pending' status BEFORE
+  // running handlers, so concurrent identical requests see the reservation
+  // (CONCURRENT_REQUEST) instead of both passing the check and duplicating
+  // mutations. D1 enforces this via the primary-key constraint on
+  // processed_commands.id; collisions fall back to re-reading the winner.
   if (idempotencyKey) {
     const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
     if (cached) return finalize(cached)
+
+    // Pre-reserve idempotency slot with 'pending' status
+    try {
+      await commandsRepository.insertProcessedCommand({
+        db: ctx.db,
+        commandId,
+        envelope,
+        status: 'pending',
+        tenantScope,
+        result: null,
+        executedAt: new Date().toISOString(),
+      })
+    } catch {
+      const concurrent = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+      if (concurrent) return finalize(concurrent)
+    }
   }
 
   const handler = handlers[envelope.type]
@@ -633,6 +674,11 @@ async function executeSingleCommand(
     const handlerResult = await handler(ctx, envelope.payload, envelope.optimisticVersion)
 
     if (handlerResult.success) {
+      // ATM-03: persist the mutation outcome (success + audit entries)
+      // BEFORE triggering any post-execution side effects (receipt
+      // consumption, change-log, cache invalidation, webhooks). Post hooks
+      // are best-effort and internally catch their own errors, so a failing
+      // side effect can never rewrite a committed mutation as 'failed'.
       await recordCommand(
         ctx.db,
         commandId,

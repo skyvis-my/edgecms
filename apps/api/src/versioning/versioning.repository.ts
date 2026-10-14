@@ -10,6 +10,10 @@ export const versioningRepository = {
     return entriesRepository.findVersions(db, entryId)
   },
 
+  async findVersionById(db: Database, versionId: string) {
+    return entriesRepository.findVersionById(db, versionId)
+  },
+
   async createVersion(db: Database, data: Parameters<typeof entriesRepository.createVersion>[1]) {
     return entriesRepository.createVersion(db, data)
   },
@@ -20,5 +24,19 @@ export const versioningRepository = {
     data: Parameters<typeof entriesRepository.update>[2]
   ) {
     return entriesRepository.update(db, entryId, data)
+  },
+
+  async updateWithExpectedVersion(
+    db: Database,
+    entryId: string,
+    expectedVersion: number,
+    data: Parameters<typeof entriesRepository.update>[2]
+  ) {
+    return entriesRepository.updateWithVersion(
+      db,
+      entryId,
+      expectedVersion,
+      data as Parameters<typeof entriesRepository.updateWithVersion>[3]
+    )
   },
 }

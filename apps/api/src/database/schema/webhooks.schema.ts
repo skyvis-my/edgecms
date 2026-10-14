@@ -35,7 +35,6 @@ export const webhooks = sqliteTable(
   (table) => [
     // Index for querying enabled webhooks by event type
     index('webhooks_enabled_idx').on(table.enabled),
-    index('webhooks_tenant_id_idx').on(table.tenantId),
     // Composite index helps active-subscription scans.
     index('webhooks_tenant_enabled_events_idx').on(table.tenantId, table.enabled, table.events),
   ]
@@ -78,8 +77,8 @@ export const webhookDeliveries = sqliteTable(
     createdAt: text('created_at').notNull(),
   },
   (table) => [
-    // Index for querying deliveries by webhook
-    index('webhook_deliveries_webhook_id_idx').on(table.webhookId),
+    // Composite index for querying and paginating deliveries by webhook
+    index('webhook_deliveries_webhook_created_idx').on(table.webhookId, table.createdAt),
     // Index for querying deliveries by status (to find pending/failed deliveries)
     index('webhook_deliveries_status_idx').on(table.status),
     // Index for querying deliveries by event ID

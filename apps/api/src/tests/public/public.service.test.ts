@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
+import {
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+} from '../../assets/file-policy'
 
 // Mock dependencies before importing the service
 const mockAssetsService = {
@@ -23,7 +27,13 @@ const mockPublicRepository = {
 }
 const mockComputeDynamicTTL = mock()
 
-mock.module('../../assets/assets.service', () => ({ assetsService: mockAssetsService }))
+mock.module('../../assets/assets.service', () => ({
+  assetsService: mockAssetsService,
+  DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
+  DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+}))
 mock.module('../../cache/kv.service', () => ({ kvService: mockKvService }))
 mock.module('../../cache/snapshot.service', () => ({ snapshotService: mockSnapshotService }))
 mock.module('../../public/public.repository', () => ({ publicRepository: mockPublicRepository }))

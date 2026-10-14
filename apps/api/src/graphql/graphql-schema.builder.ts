@@ -217,6 +217,7 @@ export async function buildDynamicGraphQLSchema(
             status: 'published',
             tenantId,
             perPage: 1,
+            skipCount: true,
           })
           const entry = rows[0]
           if (!entry || entry.status !== 'published') return null
@@ -260,6 +261,7 @@ export async function buildDynamicGraphQLSchema(
             tenantId,
             page: args.page || 1,
             perPage: Math.min(args.perPage || 20, 100),
+            skipCount: true,
           })
 
           return entries.map((entry) => ({

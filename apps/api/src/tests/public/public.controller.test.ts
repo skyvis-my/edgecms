@@ -1,5 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import {
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+} from '@/assets/file-policy'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 
 const mockDb = {} as D1Database
@@ -54,7 +58,13 @@ const assetsService = {
   getPublicVariant: vi.fn(),
   resolvePublicVariant: vi.fn(),
 }
-vi.mock('@/assets/assets.service', () => ({ assetsService }))
+vi.mock('@/assets/assets.service', () => ({
+  assetsService,
+  DEFAULT_ASSET_UPLOAD_MAX_BYTES: 5 * 1024 * 1024,
+  DEFAULT_ASSET_UPLOAD_MAX_DIMENSION: 2048,
+  DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  normalizeAllowedAssetMimeTypes,
+}))
 vi.mock('@/cache/kv.service', () => ({ kvService }))
 vi.mock('@/cache/snapshot.service', () => ({ snapshotService }))
 vi.mock('@/collections/collections.repository', () => ({ collectionsRepository }))

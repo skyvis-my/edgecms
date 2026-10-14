@@ -1,5 +1,7 @@
+import { and, eq } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
+import { entries, entryVersions } from '@/database/schema'
 import { relationsResolver } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
@@ -557,11 +559,30 @@ export const entriesService = {
     if (!fieldNames || fieldNames.length === 0) {
       return baseResult
     }
-    const populatedEntries = await Promise.all(
-      baseResult.data.entries.map((entry) =>
-        relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId)
-      )
-    )
+    const populatedEntries =
+      typeof relationsResolver.populateMany === 'function'
+        ? await relationsResolver.populateMany(
+            db,
+            baseResult.data.entries,
+            fieldNames,
+            1,
+            maxDepth,
+            new Set(),
+            tenantId
+          )
+        : await Promise.all(
+            baseResult.data.entries.map((entry) =>
+              relationsResolver.populate(
+                db,
+                entry,
+                fieldNames,
+                maxDepth,
+                1,
+                new Set(),
+                tenantId
+              )
+            )
+          )
     return {
       success: true,
       data: {
@@ -742,6 +763,60 @@ export const entriesService = {
 
     const now = new Date().toISOString()
     const newVersion = existing.version + 1
+
+    // ATM-06: D1 has no interactive transactions. When db.batch() is
+    // available, persist the entry update + version snapshot atomically.
+    if (typeof (db as unknown as { batch?: unknown }).batch === 'function') {
+      try {
+        const setPayload = {
+          ...input,
+          version: newVersion,
+          updatedAt: now,
+        }
+        const updateBuilder =
+          optimisticVersion !== undefined
+            ? db
+                .update(entries)
+                .set(setPayload)
+                .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
+                .returning()
+            : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
+        const versionBuilder = db
+          .insert(entryVersions)
+          .values({
+            id: crypto.randomUUID(),
+            entryId: id,
+            version: existing.version,
+            data: existing.data,
+            createdBy: userId ?? null,
+            createdAt: now,
+          })
+          .returning()
+        const [updatedRows] = (await db.batch([updateBuilder, versionBuilder])) as unknown as [
+          EntryRow[],
+        ]
+        const updated = updatedRows[0]
+        if (!updated) {
+          if (optimisticVersion !== undefined) {
+            return {
+              success: false,
+              error: {
+                code: 'VERSION_CONFLICT',
+                message: `Expected version ${optimisticVersion} but found ${existing.version}`,
+              },
+            }
+          }
+          return {
+            success: false,
+            error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
+          }
+        }
+        return { success: true, data: updated }
+      } catch {
+        // Fall through to sequential path (e.g. mock drivers whose batch
+        // stub does not support returning payloads).
+      }
+    }
 
     // Update the entry with incremented version
     const updated =

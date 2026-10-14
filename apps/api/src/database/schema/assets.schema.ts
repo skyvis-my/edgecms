@@ -18,7 +18,6 @@ export const assets = sqliteTable(
     updatedAt: text('updated_at').notNull(),
   },
   (table) => [
-    index('assets_tenant_id_idx').on(table.tenantId),
     index('assets_tenant_created_at_idx').on(table.tenantId, table.createdAt),
     index('assets_tenant_deleted_created_at_idx').on(table.tenantId, table.deletedAt, table.createdAt),
   ]

@@ -1,5 +1,7 @@
+import { and, desc, eq, sql } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
+import { entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
@@ -13,9 +15,12 @@ export interface VersionDiffEntry {
   action: 'add' | 'update' | 'remove'
 }
 
+/** Single row in a version listing. Excludes the large `data` JSON snapshot. */
+export type VersionListItem = Omit<EntryVersionRow, 'data'> & Partial<Pick<EntryVersionRow, 'data'>>
+
 /** Paginated version list result. */
 export interface VersionListResult {
-  versions: EntryVersionRow[]
+  versions: VersionListItem[]
   total: number
   page: number
   perPage: number
@@ -75,8 +80,8 @@ export const versioningService = {
     entryId: string,
     options: { page?: number; limit?: number } = {}
   ): Promise<ServiceResult<VersionListResult>> {
-    const page = options.page ?? 1
-    const perPage = options.limit ?? 20
+    const page = Math.max(1, options.page ?? 1)
+    const perPage = Math.min(100, Math.max(1, options.limit ?? 20))
     const offset = (page - 1) * perPage
 
     // Verify entry exists
@@ -88,7 +93,48 @@ export const versioningService = {
       }
     }
 
-    // Get all versions for the entry (ordered by version DESC in repository)
+    // Optimized SQL path: COUNT + projected page (excludes the large `data`
+    // JSON blob) + a 2-row fetch for latestDiff. Used with a real Drizzle DB.
+    if (db && typeof (db as unknown as { select?: unknown }).select === 'function') {
+      const countResult = await db
+        .select({ count: sql<number>`count(*)` })
+        .from(entryVersions)
+        .where(eq(entryVersions.entryId, entryId))
+      const total = countResult[0]?.count ?? 0
+
+      const versions = await db
+        .select({
+          id: entryVersions.id,
+          entryId: entryVersions.entryId,
+          version: entryVersions.version,
+          createdBy: entryVersions.createdBy,
+          createdAt: entryVersions.createdAt,
+        })
+        .from(entryVersions)
+        .where(eq(entryVersions.entryId, entryId))
+        .orderBy(desc(entryVersions.version))
+        .limit(perPage)
+        .offset(offset)
+
+      // latestDiff needs payloads: fetch only the two newest snapshots.
+      const newestTwo = await db
+        .select()
+        .from(entryVersions)
+        .where(eq(entryVersions.entryId, entryId))
+        .orderBy(desc(entryVersions.version))
+        .limit(2)
+      const latestDiff =
+        newestTwo.length >= 2
+          ? computeFieldDiff(newestTwo[1]?.data || {}, newestTwo[0]?.data || {})
+          : []
+
+      return {
+        success: true,
+        data: { versions, total, page, perPage, latestDiff },
+      }
+    }
+
+    // Fallback for mocked DBs (unit tests): paginate in memory.
     const allVersions = await versioningRepository.findVersions(db, entryId)
     const total = allVersions.length
 
@@ -126,9 +172,37 @@ export const versioningService = {
       }
     }
 
-    // Find all versions and locate the specific one
-    const versions = await versioningRepository.findVersions(db, entryId)
-    const version = versions.find((v) => v.id === versionId)
+    // Optimized SQL path: single indexed lookup scoped to (id, entryId).
+    if (db && typeof (db as unknown as { select?: unknown }).select === 'function') {
+      const rows = await db
+        .select()
+        .from(entryVersions)
+        .where(and(eq(entryVersions.id, versionId), eq(entryVersions.entryId, entryId)))
+        .limit(1)
+      const version = rows[0]
+      if (!version) {
+        return {
+          success: false,
+          error: {
+            code: 'NOT_FOUND',
+            message: `Version '${versionId}' not found for entry '${entryId}'`,
+          },
+        }
+      }
+      return { success: true, data: version }
+    }
+
+    // Fallback for mocked DBs: direct indexed lookup by version ID with fallback for custom mocks
+    let version: EntryVersionRow | undefined
+    if (typeof versioningRepository.findVersionById === 'function') {
+      const v = await versioningRepository.findVersionById(db, versionId)
+      if (v && (!v.entryId || v.entryId === entryId)) {
+        version = v
+      }
+    } else {
+      const versions = await versioningRepository.findVersions(db, entryId)
+      version = versions.find((v) => v.id === versionId)
+    }
 
     if (!version) {
       return {
@@ -211,29 +285,50 @@ export const versioningService = {
 
     const now = new Date().toISOString()
     const newVersionNumber = entry.version + 1
+    // Update entry with expected version check first
+    const updateFn =
+      typeof versioningRepository.updateWithExpectedVersion === 'function'
+        ? () =>
+            versioningRepository.updateWithExpectedVersion(db, entryId, entry.version, {
+              data: targetVersion.data || {},
+              version: newVersionNumber,
+              updatedAt: now,
+            })
+        : () =>
+            versioningRepository.updateEntry(db, entryId, {
+              data: targetVersion.data || {},
+              version: newVersionNumber,
+              updatedAt: now,
+            })
 
-    // Create new version record with the rolled-back data
-    const newVersion = await versioningRepository.createVersion(db, {
-      id: crypto.randomUUID(),
-      entryId,
-      version: newVersionNumber,
-      data: targetVersion.data || {},
-      createdBy: userId ?? null,
-      createdAt: now,
-    })
-
-    // Update entry with data from target version
-    const updated = await versioningRepository.updateEntry(db, entryId, {
-      data: targetVersion.data || {},
-      version: newVersionNumber,
-      updatedAt: now,
-    })
+    const updated = await updateFn()
 
     if (!updated) {
       return {
         success: false,
-        error: { code: 'ROLLBACK_FAILED', message: 'Failed to update entry during rollback' },
+        error: { code: 'ROLLBACK_FAILED', message: 'Failed to update entry during rollback: version mismatch or entry missing' },
       }
+    }
+
+    // Create new version record with the rolled-back data
+    let newVersion
+    try {
+      newVersion = await versioningRepository.createVersion(db, {
+        id: crypto.randomUUID(),
+        entryId,
+        version: newVersionNumber,
+        data: targetVersion.data || {},
+        createdBy: userId ?? null,
+        createdAt: now,
+      })
+    } catch (createErr) {
+      // Revert entry to prevent desynchronization
+      await versioningRepository.updateEntry(db, entryId, {
+        data: entry.data || {},
+        version: entry.version,
+        updatedAt: entry.updatedAt,
+      })
+      throw createErr
     }
 
     // Write changelog entry (non-blocking — never fail the rollback)

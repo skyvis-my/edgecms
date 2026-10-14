@@ -121,7 +121,6 @@ export const assetsService = {
     })
 
     const isImage = mimeType.startsWith('image/')
-
     const inferredWidth =
       input.width ??
       input.variants?.reduce<number | undefined>(
@@ -139,20 +138,34 @@ export const assetsService = {
     const storedHeight = inferredHeight ?? null
     const storedBlurhash = input.blurhash ?? null
 
-    const asset = await assetsRepository.createAsset(db, {
-      id: assetId,
-      tenantId: tenantScope,
-      filename: input.filename,
-      mimeType,
-      size: originalBytes.byteLength,
-      width: storedWidth,
-      height: storedHeight,
-      blurhash: storedBlurhash,
-      createdBy: createdBy ?? null,
-      originalKey,
-      createdAt: now,
-      updatedAt: now,
-    })
+    // ATM: compensating R2 rollback — if the D1 insert fails after the R2
+    // put, delete the orphaned object instead of leaking storage.
+    let asset
+    try {
+      asset = await assetsRepository.createAsset(db, {
+        id: assetId,
+        tenantId: tenantScope,
+        filename: input.filename,
+        mimeType,
+        size: originalBytes.byteLength,
+        width: storedWidth,
+        height: storedHeight,
+        blurhash: storedBlurhash,
+        createdBy: createdBy ?? null,
+        originalKey,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } catch (err) {
+      await r2.delete(originalKey).catch((deleteErr) => {
+        logger.warn('asset_orphan_cleanup_failed', {
+          assetId,
+          objectKey: originalKey,
+          error: deleteErr instanceof Error ? deleteErr.message : String(deleteErr),
+        })
+      })
+      throw err
+    }
 
     const variantRows: Array<{
       id: string
@@ -196,10 +209,24 @@ export const assetsService = {
       })
     )
 
-    await assetsRepository.createVariants(
-      db,
-      variantRows.map(({ bytes: _bytes, ...row }) => row)
-    )
+    const uploadedVariantKeys = variantRows.map((v) => v.objectKey)
+    try {
+      await assetsRepository.createVariants(
+        db,
+        variantRows.map(({ bytes: _bytes, ...row }) => row)
+      )
+    } catch (err) {
+      // Compensate: remove variant objects (and the original) uploaded above.
+      await Promise.allSettled(
+        [...uploadedVariantKeys, originalKey].map((key) => r2.delete(key))
+      ).catch(() => undefined)
+      logger.warn('asset_variant_orphan_cleanup', {
+        assetId,
+        variantCount: uploadedVariantKeys.length,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      throw err
+    }
 
     const createdAsset = await assetsRepository.findById(db, asset.id, tenantScope)
 
@@ -297,6 +324,10 @@ export const assetsService = {
     }
 
     const existingAssets = await assetsRepository.findByIds(db, uniqueIds, tenantScope)
+    // Soft-delete only marks rows (deletedAt); R2 objects are intentionally
+    // retained so deletes stay reversible. Hard-delete paths must call
+    // r2.delete(originalKey + variant keys) explicitly. Vector cleanup for
+    // soft-deleted assets is scheduled below (best-effort).
     const deletedIds = await assetsRepository.softDeleteByIds(
       db,
       existingAssets.map((asset) => asset.id),

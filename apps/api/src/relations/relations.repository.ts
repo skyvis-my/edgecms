@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { relations } from '@/database/schema/relations.schema'
 
@@ -63,6 +63,24 @@ export const relationsRepository = {
     const conditions = [eq(relations.sourceEntryId, sourceEntryId)]
     if (fieldName) {
       conditions.push(eq(relations.fieldName, fieldName))
+    }
+    return db
+      .select()
+      .from(relations)
+      .where(and(...conditions))
+      .orderBy(relations.sortOrder)
+  },
+
+  /** Find all relations where source entry is in the given list of IDs, optionally filtered by field. */
+  async findBySourceEntries(
+    db: Database,
+    sourceEntryIds: string[],
+    fieldNames?: string[]
+  ): Promise<RelationRow[]> {
+    if (sourceEntryIds.length === 0) return []
+    const conditions = [inArray(relations.sourceEntryId, sourceEntryIds)]
+    if (fieldNames && fieldNames.length > 0) {
+      conditions.push(inArray(relations.fieldName, fieldNames))
     }
     return db
       .select()

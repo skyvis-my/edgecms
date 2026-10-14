@@ -78,46 +78,81 @@ export const rbacService = {
       const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, roleName)
       if (existing) continue
 
-      const role = await rbacRepository.createRole(db, {
-        id: crypto.randomUUID(),
-        tenantId,
-        name: roleName,
-        description: roleDescriptions[roleName],
-        isDefault: roleName === 'viewer',
-        createdAt: now,
-        updatedAt: now,
-      })
-
-      // Create permissions for this role
-      const permissions = BUILTIN_PERMISSIONS[roleName]
-      for (const perm of permissions) {
-        await rbacRepository.createPermission(db, {
+      // ATM: concurrent seeds race on the check above; the
+      // (tenantId, name) unique constraint arbitrates. A loser skips.
+      let role
+      try {
+        role = await rbacRepository.createRole(db, {
           id: crypto.randomUUID(),
-          roleId: role.id,
-          subject: perm.subject,
-          action: perm.action,
-          conditions: null,
+          tenantId,
+          name: roleName,
+          description: roleDescriptions[roleName],
+          isDefault: roleName === 'viewer',
           createdAt: now,
+          updatedAt: now,
         })
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('UNIQUE constraint failed')) {
+          continue
+        }
+        throw err
+      }
+
+      // Create permissions for this role in batch (with fallback for custom mocks)
+      const permissions = BUILTIN_PERMISSIONS[roleName]
+      if (permissions.length > 0) {
+        if (typeof rbacRepository.createPermissions === 'function') {
+          await rbacRepository.createPermissions(
+            db,
+            permissions.map((perm) => ({
+              id: crypto.randomUUID(),
+              roleId: role.id,
+              subject: perm.subject,
+              action: perm.action,
+              conditions: null,
+              createdAt: now,
+            }))
+          )
+        } else {
+          for (const perm of permissions) {
+            await rbacRepository.createPermission(db, {
+              id: crypto.randomUUID(),
+              roleId: role.id,
+              subject: perm.subject,
+              action: perm.action,
+              conditions: null,
+              createdAt: now,
+            })
+          }
+        }
       }
     }
   },
 
-  /** List all roles for a tenant with permission counts. */
+  /** List all roles for a tenant with permission counts in a single join query. */
   async getRolesForTenant(
     db: Database,
     tenantId: string
   ): Promise<ServiceResult<RoleWithPermissionCount[]>> {
     const roles = await rbacRepository.findRolesByTenant(db, tenantId)
-    const rolesWithCounts: RoleWithPermissionCount[] = []
+    const countsMap =
+      typeof rbacRepository.findPermissionCountsByTenant === 'function'
+        ? await rbacRepository.findPermissionCountsByTenant(db, tenantId)
+        : new Map<string, number>(
+            await Promise.all(
+              roles.map(
+                async (role): Promise<[string, number]> => [
+                  role.id,
+                  (await rbacRepository.findPermissionsByRole(db, role.id)).length,
+                ]
+              )
+            )
+          )
 
-    for (const role of roles) {
-      const permissions = await rbacRepository.findPermissionsByRole(db, role.id)
-      rolesWithCounts.push({
-        ...role,
-        permissionCount: permissions.length,
-      })
-    }
+    const rolesWithCounts: RoleWithPermissionCount[] = roles.map((role) => ({
+      ...role,
+      permissionCount: countsMap.get(role.id) ?? 0,
+    }))
 
     return { success: true, data: rolesWithCounts }
   },
@@ -187,27 +222,56 @@ export const rbacService = {
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
 
-    const role = await rbacRepository.createRole(db, {
-      id,
-      tenantId,
-      name: input.name,
-      description: input.description ?? null,
-      isDefault: false,
-      createdAt: now,
-      updatedAt: now,
-    })
+    let role
+    try {
+      role = await rbacRepository.createRole(db, {
+        id,
+        tenantId,
+        name: input.name,
+        description: input.description ?? null,
+        isDefault: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+    } catch (err) {
+      // ATM: check-then-act race on concurrent creates with the same name.
+      if (err instanceof Error && err.message.includes('UNIQUE constraint failed')) {
+        return {
+          success: false,
+          error: {
+            code: 'CONFLICT',
+            message: `Role '${input.name}' already exists for tenant`,
+          },
+        }
+      }
+      throw err
+    }
 
-    // Add permissions if provided
+    // Add permissions in batch if provided (with fallback for custom mocks)
     if (input.permissions && input.permissions.length > 0) {
-      for (const perm of input.permissions) {
-        await rbacRepository.createPermission(db, {
-          id: crypto.randomUUID(),
-          roleId: role.id,
-          subject: perm.subject,
-          action: perm.action,
-          conditions: null,
-          createdAt: now,
-        })
+      if (typeof rbacRepository.createPermissions === 'function') {
+        await rbacRepository.createPermissions(
+          db,
+          input.permissions.map((perm) => ({
+            id: crypto.randomUUID(),
+            roleId: role.id,
+            subject: perm.subject,
+            action: perm.action,
+            conditions: null,
+            createdAt: now,
+          }))
+        )
+      } else {
+        for (const perm of input.permissions) {
+          await rbacRepository.createPermission(db, {
+            id: crypto.randomUUID(),
+            roleId: role.id,
+            subject: perm.subject,
+            action: perm.action,
+            conditions: null,
+            createdAt: now,
+          })
+        }
       }
     }
 

@@ -23,15 +23,18 @@ type PublicError = {
 
 type PublicResult<T> = { success: true; data: T } | { success: false; error: PublicError }
 
-async function resolveCacheHeaderTtls(db: Database, collectionId: string | undefined) {
+async function resolveCacheHeaderTtls(
+  db: Database,
+  collectionId: string | undefined,
+  cachedDynamicTtl?: number
+) {
   if (!collectionId) {
     return { browserTTL: 60, cdnTTL: 300 }
   }
 
-  const [browserTTL, cdnTTL] = await Promise.all([
-    computeDynamicTTL(db, collectionId, 60).then((ttl) => Math.min(ttl, 60)),
-    computeDynamicTTL(db, collectionId, 300).then((ttl) => Math.min(ttl, 300)),
-  ])
+  const ttl = cachedDynamicTtl ?? (await computeDynamicTTL(db, collectionId, 3600))
+  const browserTTL = Math.min(ttl, 60)
+  const cdnTTL = Math.min(ttl, 300)
 
   return { browserTTL, cdnTTL }
 }
@@ -255,6 +258,23 @@ export const publicService = {
       await snapshotService.storeCacheTags(db, versionedKey, tags)
 
       snapshot = generatedSnapshot
+      const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(
+        db,
+        collection.id,
+        dynamicTTL
+      )
+      return {
+        success: true,
+        data: {
+          payload: snapshot,
+          cache: {
+            cacheTag,
+            browserTTL,
+            cdnTTL,
+            debugHeaders: tracker.toHeaders(),
+          },
+        },
+      }
     }
 
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)
@@ -334,6 +354,23 @@ export const publicService = {
       await snapshotService.storeCacheTags(db, versionedKey, tags)
 
       snapshot = generatedSnapshot
+      const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(
+        db,
+        collection.id,
+        dynamicTTL
+      )
+      return {
+        success: true,
+        data: {
+          payload: snapshot,
+          cache: {
+            cacheTag,
+            browserTTL,
+            cdnTTL,
+            debugHeaders: tracker.toHeaders(),
+          },
+        },
+      }
     }
 
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)
@@ -409,6 +446,23 @@ export const publicService = {
       await snapshotService.storeCacheTags(db, versionedKey, tags)
 
       snapshot = generatedSnapshot
+      const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(
+        db,
+        collection.id,
+        dynamicTTL
+      )
+      return {
+        success: true,
+        data: {
+          payload: snapshot,
+          cache: {
+            cacheTag,
+            browserTTL,
+            cdnTTL,
+            debugHeaders: tracker.toHeaders(),
+          },
+        },
+      }
     }
 
     const { browserTTL, cdnTTL } = await resolveCacheHeaderTtls(db, collection.id)

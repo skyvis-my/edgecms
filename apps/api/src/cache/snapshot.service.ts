@@ -1,4 +1,4 @@
-import { eq, type SQL } from 'drizzle-orm'
+import { eq, inArray, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
@@ -153,30 +153,42 @@ export const snapshotService = {
       ...queryOptions,
     })
 
-    // Process each entry: flatten localized fields and resolve relations
-    const processedEntries = await Promise.all(
-      visibleEntries.map(async (entry) => {
-        // Resolve relation fields (depth 1 for list snapshots)
-        const populated = await relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId)
+    // Resolve relation fields in batch across all visible entries (depth 1 for list snapshots)
+    const populatedEntries =
+      typeof relationsResolver.populateMany === 'function'
+        ? await relationsResolver.populateMany(
+            db,
+            visibleEntries,
+            [],
+            1,
+            1,
+            new Set(),
+            tenantId
+          )
+        : await Promise.all(
+            visibleEntries.map((entry) =>
+              relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId)
+            )
+          )
 
-        // Flatten localized fields to the target locale
-        const flattenedData = flattenLocaleFields(
-          populated.data,
-          collectionData.fields,
-          locale,
-          collectionData.defaultLocale
-        )
+    // Flatten localized fields to the target locale
+    const processedEntries = populatedEntries.map((populated) => {
+      const flattenedData = flattenLocaleFields(
+        populated.data,
+        collectionData.fields,
+        locale,
+        collectionData.defaultLocale
+      )
 
-        return {
-          id: entry.id,
-          slug: entry.slug,
-          data: flattenedData,
-          version: entry.version,
-          createdAt: entry.createdAt,
-          updatedAt: entry.updatedAt,
-        }
-      })
-    )
+      return {
+        id: populated.id,
+        slug: populated.slug,
+        data: flattenedData,
+        version: populated.version,
+        createdAt: populated.createdAt,
+        updatedAt: populated.updatedAt,
+      }
+    })
 
     return {
       collection: {
@@ -363,9 +375,25 @@ export const snapshotService = {
    * @returns Array of unique snapshot keys
    */
   async getSnapshotKeysByTag(db: Database, tag: string): Promise<string[]> {
-    const rows = await db.select().from(cacheTags).where(eq(cacheTags.tag, tag))
+    const rows = await db
+      .select({ snapshotKey: cacheTags.snapshotKey })
+      .from(cacheTags)
+      .where(eq(cacheTags.tag, tag))
 
-    // Return unique snapshot keys (a snapshot may have multiple tags)
+    const uniqueKeys = new Set(rows.map((row) => row.snapshotKey))
+    return Array.from(uniqueKeys)
+  },
+
+  /**
+   * Get all snapshot keys associated with any of the provided cache tags in a single query.
+   */
+  async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
+    if (tags.length === 0) return []
+    const rows = await db
+      .select({ snapshotKey: cacheTags.snapshotKey })
+      .from(cacheTags)
+      .where(inArray(cacheTags.tag, tags))
+
     const uniqueKeys = new Set(rows.map((row) => row.snapshotKey))
     return Array.from(uniqueKeys)
   },

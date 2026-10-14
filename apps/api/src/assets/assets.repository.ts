@@ -259,10 +259,22 @@ export const assetsRepository = {
       .all()
 
     if (rows.length === 0) return []
-    return this.findByIds(
-      db,
-      rows.map((row) => row.id),
-      tenantScope
-    )
+
+    const variants = await db
+      .select()
+      .from(assetVariants)
+      .where(
+        inArray(
+          assetVariants.assetId,
+          rows.map((row) => row.id)
+        )
+      )
+      .all()
+
+    const variantsByAssetId = groupVariantsByAssetId(variants)
+    return rows.map((asset) => ({
+      ...asset,
+      variants: variantsByAssetId.get(asset.id) ?? [],
+    }))
   },
 }

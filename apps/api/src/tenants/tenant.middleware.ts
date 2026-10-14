@@ -10,6 +10,12 @@ import { getRequestUrl } from '@/shared/utils/request-url'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
+import {
+  getCachedTenant,
+  setCachedTenant,
+  getCachedMembership,
+  setCachedMembership,
+} from './tenant-cache'
 
 /**
  * Tenant resolution middleware for ElysiaJS.
@@ -48,8 +54,13 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // Get global database binding
   const db = createDb((env as unknown as Env).DB)
 
-  // Lookup tenant by slug
-  const tenant = await tenantsRepository.findBySlug(db, tenantSlug)
+  // Lookup tenant by slug with request cache
+  let tenantPromise = getCachedTenant(request, tenantSlug)
+  if (!tenantPromise) {
+    tenantPromise = tenantsRepository.findBySlug(db, tenantSlug)
+    setCachedTenant(request, tenantSlug, tenantPromise)
+  }
+  const tenant = await tenantPromise
 
   // Tenant not found
   if (!tenant) {
@@ -106,7 +117,16 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
       }
     }
 
-    const role = await verifyTenantMembership(db, session.user.id, tenant.id)
+    let rolePromise = getCachedMembership(request, session.user.id, tenant.id)
+    if (!rolePromise) {
+      rolePromise = getCachedMembership(request, session.user.id, tenantSlug)
+    }
+    if (!rolePromise) {
+      rolePromise = verifyTenantMembership(db, session.user.id, tenant.id)
+      setCachedMembership(request, session.user.id, tenant.id, rolePromise)
+      setCachedMembership(request, session.user.id, tenantSlug, rolePromise)
+    }
+    const role = await rolePromise
     if (!role) {
       throw status(403, `User is not a member of tenant '${tenantSlug}'`)
     }

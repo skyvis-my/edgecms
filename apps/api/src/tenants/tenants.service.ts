@@ -1,5 +1,6 @@
 import type { Database } from '@/database/db'
 import { normalizeAllowedAssetMimeTypes } from '@/assets/file-policy'
+import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/types/result'
 import { rbacService } from '@/auth/rbac.service'
 import {
@@ -424,8 +425,43 @@ export const tenantsService = {
   },
 
   /** Delete a tenant by ID. */
-  async deleteById(db: Database, id: string): Promise<ServiceResult<{ id: string }>> {
+  async deleteById(
+    db: Database,
+    id: string,
+    deprovision?: { accountId: string; apiToken: string }
+  ): Promise<ServiceResult<{ id: string }>> {
     const existing = await tenantsRepository.findById(db, id)
+    // ATM-03 (tenant leak): tear down provisioned Cloudflare resources
+    // BEFORE deleting the DB row. The row delete cascades to
+    // tenant_resources, so deprovisioning after would lose the resource IDs.
+    if (existing) {
+      try {
+        const resources = await tenantsRepository.getResources(db, id)
+        const hasResources =
+          resources && (resources.d1DatabaseId || resources.kvNamespaceId || resources.r2BucketName)
+        if (hasResources) {
+          if (deprovision?.accountId && deprovision?.apiToken) {
+            await deprovisionTenantResources(
+              db,
+              deprovision.accountId,
+              existing.slug,
+              id,
+              deprovision.apiToken
+            )
+          } else {
+            logger.warn('tenant_delete_without_deprovision', {
+              tenantId: id,
+              slug: existing.slug,
+            })
+          }
+        }
+      } catch (err) {
+        logger.error('tenant_deprovision_before_delete_failed', {
+          tenantId: id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
     const deleted = await tenantsRepository.deleteById(db, id)
     if (!deleted) {
       return {

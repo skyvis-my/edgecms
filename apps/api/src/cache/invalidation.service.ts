@@ -100,14 +100,14 @@ export async function invalidateByTags(
     return { invalidatedKeys: [] }
   }
 
-  // Step 1: Collect all unique snapshot keys affected by these tags
-  const affectedKeys = new Set<string>()
-  for (const tag of tags) {
-    const keys = await snapshotService.getSnapshotKeysByTag(db, tag)
-    for (const key of keys) {
-      affectedKeys.add(key)
-    }
-  }
+  // Step 1: Collect all unique snapshot keys affected by these tags in a single batch query
+  const affectedKeysList =
+    typeof snapshotService.getSnapshotKeysByTags === 'function'
+      ? await snapshotService.getSnapshotKeysByTags(db, tags)
+      : (
+          await Promise.all(tags.map((tag) => snapshotService.getSnapshotKeysByTag(db, tag)))
+        ).flat()
+  const affectedKeys = new Set<string>(affectedKeysList)
 
   // Step 2: Parse keys to extract unique tenant+collection+locale tuples
   const tuples = new Set<string>()

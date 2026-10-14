@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { permissions, roles } from '@/database/schema'
 
@@ -70,6 +70,29 @@ export const rbacRepository = {
     return await db.select().from(permissions).where(eq(permissions.roleId, roleId)).all()
   },
 
+  /** Get counts of permissions grouped by roleId for a given tenant. */
+  async findPermissionCountsByTenant(
+    db: Database,
+    tenantId: string
+  ): Promise<Map<string, number>> {
+    const rows = await db
+      .select({
+        roleId: permissions.roleId,
+        count: sql<number>`count(*)`,
+      })
+      .from(permissions)
+      .innerJoin(roles, eq(permissions.roleId, roles.id))
+      .where(eq(roles.tenantId, tenantId))
+      .groupBy(permissions.roleId)
+      .all()
+
+    const map = new Map<string, number>()
+    for (const row of rows) {
+      map.set(row.roleId, row.count)
+    }
+    return map
+  },
+
   /** Insert a new role row. */
   async createRole(db: Database, role: NewRole): Promise<RoleRow> {
     const rows = await db.insert(roles).values(role).returning()
@@ -88,6 +111,12 @@ export const rbacRepository = {
       throw new Error('Failed to create permission: insert returned no rows')
     }
     return row
+  },
+
+  /** Batch insert multiple permissions in a single round-trip. */
+  async createPermissions(db: Database, perms: NewPermission[]): Promise<PermissionRow[]> {
+    if (perms.length === 0) return []
+    return await db.insert(permissions).values(perms).returning()
   },
 
   /** Update an existing role by tenant and ID. Returns the updated row or undefined if not found. */

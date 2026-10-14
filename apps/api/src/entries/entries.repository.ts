@@ -26,6 +26,7 @@ export interface EntryFilters {
   perPage?: number
   extraConditions?: SQL[]
   orderByClause?: SQL
+  skipCount?: boolean
 }
 
 /** Filters for listing publicly visible entries at request time. */
@@ -82,15 +83,18 @@ export const entriesRepository = {
     const where = conditions.length > 0 ? and(...conditions) : undefined
     const offset = (page - 1) * perPage
 
-    // Get total count
-    const countResult = tenantId
-      ? await db
-          .select({ count: sql<number>`count(*)` })
-          .from(entries)
-          .innerJoin(collections, eq(collections.id, entries.collectionId))
-          .where(where)
-      : await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
-    const total = countResult[0]?.count ?? 0
+    // Get total count (skipped if caller doesn't need pagination metadata)
+    let total = -1
+    if (!filters.skipCount) {
+      const countResult = tenantId
+        ? await db
+            .select({ count: sql<number>`count(*)` })
+            .from(entries)
+            .innerJoin(collections, eq(collections.id, entries.collectionId))
+            .where(where)
+        : await db.select({ count: sql<number>`count(*)` }).from(entries).where(where)
+      total = countResult[0]?.count ?? 0
+    }
 
     // Build base query for rows
     const baseQuery = tenantId
@@ -268,5 +272,15 @@ export const entriesRepository = {
       .from(entryVersions)
       .where(eq(entryVersions.entryId, entryId))
       .orderBy(desc(entryVersions.version))
+  },
+
+  /** Find a specific version by its version ID. */
+  async findVersionById(db: Database, versionId: string): Promise<EntryVersionRow | undefined> {
+    const rows = await db
+      .select()
+      .from(entryVersions)
+      .where(eq(entryVersions.id, versionId))
+      .limit(1)
+    return rows[0]
   },
 }

@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { inArray } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entryVersions } from '@/database/schema'
 import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
@@ -87,11 +87,12 @@ export const retentionService = {
       ...excessVersions.map((v) => v.id),
     ])
 
-    // Delete marked versions
+    // Delete marked versions in a single batch
     let deleted = 0
-    for (const versionId of versionsToDelete) {
-      await db.delete(entryVersions).where(eq(entryVersions.id, versionId))
-      deleted++
+    if (versionsToDelete.size > 0) {
+      const idsToDelete = Array.from(versionsToDelete)
+      await db.delete(entryVersions).where(inArray(entryVersions.id, idsToDelete))
+      deleted = idsToDelete.length
     }
 
     const kept = allVersions.length - deleted

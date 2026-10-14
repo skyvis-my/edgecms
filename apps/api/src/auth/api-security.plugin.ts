@@ -30,6 +30,12 @@ import { logger } from '@/observability/logger'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
 import { extractTenantSlug } from '@/tenants/tenant-path'
 import { tenantsService } from '@/tenants/tenants.service'
+import {
+  getCachedTenant,
+  setCachedTenant,
+  getCachedMembership,
+  setCachedMembership,
+} from '@/tenants/tenant-cache'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 
 function hasRequestPayload(request: Request): boolean {
@@ -227,9 +233,28 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         const db = actorId && tenantSlug ? createDb(typedEnv.DB) : undefined
 
         if (actorId && tenantSlug && db) {
-          const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
-          tenantId = tenantResult.success ? tenantResult.data.id : undefined
-          tenantRole = await resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug)
+          let tenantPromise = getCachedTenant(ctx.request, tenantSlug)
+          if (!tenantPromise) {
+            tenantPromise = tenantsService
+              .findByIdOrSlug(db, tenantSlug)
+              .then((r) => (r.success ? r.data : undefined))
+            setCachedTenant(ctx.request, tenantSlug, tenantPromise)
+          }
+          const tenantObj = await tenantPromise
+          tenantId = tenantObj?.id
+
+          let rolePromise = getCachedMembership(ctx.request, actorId, tenantSlug)
+          if (!rolePromise) {
+            rolePromise = resolveTenantRoleForActor(typedEnv.DB, actorId, tenantSlug).then(
+              (r) => r ?? null
+            )
+            setCachedMembership(ctx.request, actorId, tenantSlug, rolePromise)
+            if (tenantId) {
+              setCachedMembership(ctx.request, actorId, tenantId, rolePromise)
+            }
+          }
+          const roleResult = await rolePromise
+          tenantRole = roleResult ? (roleResult as TenantActorRole) : undefined
         }
 
         // Fetch custom permissions from database if tenant role exists

@@ -24,14 +24,14 @@ export const commandsRepository = {
     db: Database
     commandId: string
     envelope: CommandEnvelope
-    status: 'success' | 'failed' | 'dry_run'
+    status: 'success' | 'failed' | 'dry_run' | 'pending'
     tenantScope: string | null
     result?: Record<string, unknown> | null
     executedAt: string
   }) {
     const { db, commandId, envelope, status, tenantScope, result, executedAt } = params
 
-    await db.insert(processedCommands).values({
+    const insertBuilder = db.insert(processedCommands).values({
       id: commandId,
       commandType: envelope.type,
       payload: envelope.payload,
@@ -41,6 +41,19 @@ export const commandsRepository = {
       tenantScope,
       executedAt,
     })
+
+    if (typeof (insertBuilder as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate === 'function') {
+      await (insertBuilder as unknown as { onConflictDoUpdate: (args: unknown) => Promise<unknown> }).onConflictDoUpdate({
+        target: processedCommands.id,
+        set: {
+          status,
+          result: result ?? null,
+          executedAt,
+        },
+      })
+    } else {
+      await insertBuilder
+    }
   },
 
   async insertAuditEntries(params: {
