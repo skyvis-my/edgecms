@@ -4,6 +4,7 @@ import type { Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createAuth } from './auth'
 import { getSessionForRequest } from './session-cache'
+import { getCachedFastActor } from '@/tenants/tenant-cache'
 
 /**
  * Elysia plugin that integrates better-auth with the CMS Worker.
@@ -57,6 +58,34 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
   .macro({
     auth: {
       async derive({ status, request }) {
+        // Stateless fast path: a verified FastPathActor cached on this Request
+        // by the api-security guard synthesizes { user, session } with zero D1.
+        // /api/me always uses the session source of truth.
+        const pathname = getRequestUrl(request).pathname
+        if (pathname !== '/api/me') {
+          const cached = getCachedFastActor(request)
+          if (cached) {
+            const fast = cached.actor
+            const email = fast.actorEmail ?? ''
+            const role = fast.isSuperAdminByToken
+              ? 'super_admin'
+              : (fast.actorRole ?? 'viewer')
+            return {
+              user: {
+                id: fast.actorId,
+                name: email || fast.actorId,
+                email,
+                role,
+              },
+              session: {
+                id: `fastpath:${fast.actorId}`,
+                userId: fast.actorId,
+                role,
+              },
+            }
+          }
+        }
+
         const typedEnv = env as unknown as Env
         const baseURL = getRequestUrl(request).origin
         const auth = createAuth(typedEnv.DB, {

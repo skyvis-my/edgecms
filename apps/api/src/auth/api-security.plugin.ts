@@ -36,6 +36,7 @@ import {
   setCachedTenant,
   getCachedMembership,
   setCachedMembership,
+  setCachedFastActor,
 } from '@/tenants/tenant-cache'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 
@@ -206,6 +207,9 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             )
           }
           fastActor = fastResult.kind === 'hit' ? fastResult.actor : undefined
+          if (fastActor) {
+            setCachedFastActor(ctx.request, fastActor, tenantSlug)
+          }
         } catch (err) {
           logger.warn('fast_path_resolution_failed', {
             error: err instanceof Error ? err.message : String(err),
@@ -243,6 +247,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             kv: typedEnv.CACHE,
             windowMs: rateLimitPolicy.windowMs,
             limit: rateLimitPolicy.limit,
+            source: ctx,
           }
         )
         if (!rate.allowed) {

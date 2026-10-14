@@ -15,6 +15,7 @@ import {
   setCachedTenant,
   getCachedMembership,
   setCachedMembership,
+  getCachedFastActor,
 } from './tenant-cache'
 
 /**
@@ -84,6 +85,63 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // Verify tenant membership for authenticated users
   // Public routes (unauthenticated) skip this check
   const typedEnv = env as unknown as Env
+
+  // Stateless fast path: api-security already verified this tenant membership
+  // from token claims. Reuse it with zero D1 (no createAuth/getSession/verify).
+  const cachedFast = getCachedFastActor(request)
+  if (
+    cachedFast &&
+    cachedFast.tenantSlug === tenantSlug &&
+    cachedFast.actor.tenantId &&
+    cachedFast.actor.tenantId === tenant.id
+  ) {
+    const fast = cachedFast.actor
+    if (
+      fast.isSuperAdminByToken ||
+      isSuperAdminEmail(fast.actorEmail, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+    ) {
+      return {
+        tenant: {
+          tenant: {
+            id: tenant.id,
+            slug: tenant.slug,
+            name: tenant.name,
+            status: tenant.status,
+            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
+          },
+          resources: {
+            mode: 'shared',
+          },
+        },
+      }
+    }
+    const fastRole = fast.tenantRole ?? fast.customTenantRole
+    if (fastRole) {
+      // Seed the per-request membership cache so downstream readers reuse it.
+      const resolved = Promise.resolve(fastRole)
+      setCachedMembership(request, fast.actorId, tenant.id, resolved)
+      setCachedMembership(request, fast.actorId, tenantSlug, resolved)
+      return {
+        tenant: {
+          tenant: {
+            id: tenant.id,
+            slug: tenant.slug,
+            name: tenant.name,
+            status: tenant.status,
+            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
+          },
+          resources: {
+            mode: 'shared',
+          },
+        },
+      }
+    }
+  }
+
   const auth = createAuth(typedEnv.DB, {
     secret: typedEnv.BETTER_AUTH_SECRET,
     baseURL: getRequestUrl(request).origin,

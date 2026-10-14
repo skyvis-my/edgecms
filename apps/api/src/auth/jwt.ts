@@ -61,6 +61,31 @@ export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 600
 
 const MAX_CLAIM_STRING_LENGTH = 128
 
+const utf8Encoder = new TextEncoder()
+const utf8Decoder = new TextDecoder()
+
+const hmacKeyCache = new Map<string, Promise<CryptoKey>>()
+
+function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<CryptoKey> {
+  const cacheKey = `${usage}:${secret}`
+  let cached = hmacKeyCache.get(cacheKey)
+  if (!cached) {
+    cached = crypto.subtle.importKey(
+      'raw',
+      utf8Encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      [usage]
+    )
+    hmacKeyCache.set(cacheKey, cached)
+  }
+  return cached
+}
+
+export function __resetHmacKeyCacheForTests(): void {
+  hmacKeyCache.clear()
+}
+
 function base64UrlEncodeBytes(bytes: Uint8Array): string {
   let binary = ''
   for (let i = 0; i < bytes.length; i += 1) {
@@ -70,18 +95,12 @@ function base64UrlEncodeBytes(bytes: Uint8Array): string {
 }
 
 function base64UrlEncodeJson(value: unknown): string {
-  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(value)))
+  return base64UrlEncodeBytes(utf8Encoder.encode(JSON.stringify(value)))
 }
 
 async function signHs256Signature(signingInput: string, secret: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  )
-  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput))
+  const key = await getCachedHmacKey(secret, 'sign')
+  const signature = await crypto.subtle.sign('HMAC', key, utf8Encoder.encode(signingInput))
   return base64UrlEncodeBytes(new Uint8Array(signature))
 }
 
@@ -180,17 +199,17 @@ function base64UrlToUint8Array(value: string): Uint8Array {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/')
   const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4))
   const binary = atob(`${normalized}${padding}`)
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0))
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  const bytes = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
 }
 
 function decodeJson<T>(value: string): T | null {
   try {
     const bytes = base64UrlToUint8Array(value)
-    const text = new TextDecoder().decode(bytes)
+    const text = utf8Decoder.decode(bytes)
     return JSON.parse(text) as T
   } catch {
     return null
@@ -216,19 +235,13 @@ async function verifyHs256Signature(
   signaturePart: string,
   secret: string
 ): Promise<boolean> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['verify']
-  )
+  const key = await getCachedHmacKey(secret, 'verify')
 
   return crypto.subtle.verify(
     'HMAC',
     key,
-    toArrayBuffer(base64UrlToUint8Array(signaturePart)),
-    new TextEncoder().encode(signingInput)
+    base64UrlToUint8Array(signaturePart),
+    utf8Encoder.encode(signingInput)
   )
 }
 

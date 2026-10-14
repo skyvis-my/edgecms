@@ -1,6 +1,23 @@
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
+const previewHmacKeyCache = new Map<string, Promise<CryptoKey>>()
+
+function getPreviewHmacKey(secret: string): Promise<CryptoKey> {
+  let cached = previewHmacKeyCache.get(secret)
+  if (!cached) {
+    cached = crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign']
+    )
+    previewHmacKeyCache.set(secret, cached)
+  }
+  return cached
+}
+
 export type PreviewTokenPayload = {
   tenantSlug: string
   entrySlug?: string
@@ -69,13 +86,7 @@ function timingSafeEqual(a: string, b: string): boolean {
 }
 
 async function hmacSha256(secret: string, data: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign']
-  )
+  const key = await getPreviewHmacKey(secret)
   const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(data))
   return base64UrlEncode(new Uint8Array(signature))
 }
