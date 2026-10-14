@@ -13,18 +13,19 @@
   "sideEffects": false,
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "default": "./dist/index.js"
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
     },
     "./react": {
-      "types": "./dist/react.d.ts",
-      "import": "./dist/react.js",
-      "default": "./dist/react.js"
+      "types": "./src/react.tsx",
+      "import": "./src/react.tsx",
+      "default": "./src/react.tsx"
     }
   },
   "scripts": {
     "clean": "rm -rf dist",
+    "postinstall": "node scripts/build.mjs",
     "build": "node scripts/build.mjs",
     "typecheck": "node scripts/build.mjs --noEmit",
     "check": "node scripts/build.mjs && node scripts/check-package.mjs",
