@@ -24,13 +24,27 @@ function parseRevision(raw: string | null): number {
   return Number.isFinite(value) && value >= 0 ? value : 0
 }
 
+function hasKvGet(kv: unknown): kv is Pick<KVNamespace, 'get'> {
+  return (
+    !!kv &&
+    typeof (kv as { get?: unknown }).get === 'function'
+  )
+}
+
+function hasKvPut(kv: unknown): kv is Pick<KVNamespace, 'put'> {
+  return (
+    !!kv &&
+    typeof (kv as { put?: unknown }).put === 'function'
+  )
+}
+
 /** Current auth revision for a user in a tenant (0 when unknown). */
 export async function getAuthRevision(
   kv: KVNamespace | undefined | null,
   userId: string,
   tenantId: string
 ): Promise<number> {
-  if (!kv) return 0
+  if (!hasKvGet(kv)) return 0
   return parseRevision(await kv.get(userRevisionKey(userId, tenantId)))
 }
 
@@ -39,7 +53,7 @@ export async function getPermissionRevision(
   kv: KVNamespace | undefined | null,
   tenantId: string
 ): Promise<number> {
-  if (!kv) return 0
+  if (!hasKvGet(kv)) return 0
   return parseRevision(await kv.get(permissionRevisionKey(tenantId)))
 }
 
@@ -49,8 +63,8 @@ export async function bumpAuthRevision(
   userId: string,
   tenantId: string
 ): Promise<number> {
-  if (!kv) return 0
-  const next = (await getAuthRevision(kv, userId, tenantId)) + 1
+  if (!hasKvPut(kv)) return 0
+  const next = (await getAuthRevision(kv as KVNamespace, userId, tenantId)) + 1
   await kv.put(userRevisionKey(userId, tenantId), String(next))
   return next
 }
@@ -60,8 +74,8 @@ export async function bumpPermissionRevision(
   kv: KVNamespace | undefined | null,
   tenantId: string
 ): Promise<number> {
-  if (!kv) return 0
-  const next = (await getPermissionRevision(kv, tenantId)) + 1
+  if (!hasKvPut(kv)) return 0
+  const next = (await getPermissionRevision(kv as KVNamespace, tenantId)) + 1
   await kv.put(permissionRevisionKey(tenantId), String(next))
   return next
 }

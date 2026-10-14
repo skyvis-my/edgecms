@@ -216,12 +216,21 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     // Resolve the collection once and pass it through: the singleton-alias
     // fallback below reuses it instead of running a second lookup pipeline.
-    const preloadedCollection =
-      (await publicRepository.findCollectionBySlug(
-        db,
-        params.collectionSlug,
-        tenantCtx?.tenant.id
-      )) ?? null
+    // Best-effort: on lookup failure the service re-resolves and surfaces
+    // the proper error, so a preload miss must never 500 the route.
+    let preloadedCollection: Awaited<
+      ReturnType<typeof publicRepository.findCollectionBySlug>
+    > | null = null
+    try {
+      preloadedCollection =
+        (await publicRepository.findCollectionBySlug(
+          db,
+          params.collectionSlug,
+          tenantCtx?.tenant.id
+        )) ?? null
+    } catch {
+      preloadedCollection = null
+    }
 
     const result = await publicService.getCollectionList({
       db,
