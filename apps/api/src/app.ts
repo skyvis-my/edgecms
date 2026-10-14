@@ -4,6 +4,15 @@ import { Elysia } from 'elysia'
 import { warmPublicCache } from '@/cache/cache-warming'
 import { betterAuthPlugin, handleBetterAuth } from '@/auth/auth.middleware'
 import {
+  ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
+  createAccessToken,
+} from '@/auth/jwt'
+import {
+  getAuthRevision,
+  getPermissionRevision,
+} from '@/auth/auth-revision'
+import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
+import {
   createSignedCsrfToken,
   formatCsrfCookieHeader,
 } from '@/auth/csrf.middleware'
@@ -35,6 +44,7 @@ import { createPluginsController, pluginsController } from '@/plugins/plugins.co
 import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
+import { tenantsService } from '@/tenants/tenants.service'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
 import { tenantsController } from '@/tenants/tenants.controller'
 import { usersRepository } from '@/users/users.repository'
@@ -180,6 +190,77 @@ export const createApp = (options: CreateAppOptions = {}) => {
           })
           return { success: true as const, data: { csrfToken: token } }
         })
+        .get('/api/auth/access-token', { auth: true }, async ({ request, query, set }) => {
+          const typedEnv = env as Env
+          if (!typedEnv.JWT_HS256_SECRET) {
+            set.status = 500
+            return createErrorEnvelope('CONFIG_ERROR', 'Access tokens are not configured')
+          }
+          const rawTenant = (query as { tenant?: unknown } | undefined)?.tenant
+          const tenantSlug = typeof rawTenant === 'string' && rawTenant ? rawTenant : undefined
+
+          const actor = await resolveActorSessionDetails(request)
+          if (!actor.actorId) {
+            set.status = 401
+            return createErrorEnvelope('UNAUTHORIZED', 'Authentication required')
+          }
+
+          let tid: string | undefined
+          let tsl: string | undefined
+          let trl: string | undefined
+          let rv = 0
+          let pv = 0
+          if (tenantSlug) {
+            const db = createDb(typedEnv.DB)
+            const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
+            if (!tenantResult.success) {
+              set.status = 404
+              return createErrorEnvelope('NOT_FOUND', `Tenant '${tenantSlug}' not found`)
+            }
+            tid = tenantResult.data.id
+            tsl = tenantResult.data.slug
+            trl = await resolveTenantRoleForActor(typedEnv.DB, actor.actorId, tsl)
+            if (!trl) {
+              set.status = 403
+              return createErrorEnvelope('FORBIDDEN', 'Tenant membership required')
+            }
+            rv = (await getAuthRevision(typedEnv.CACHE, actor.actorId, tid)) ?? 0
+            pv = (await getPermissionRevision(typedEnv.CACHE, tid)) ?? 0
+          }
+
+          const issuedAt = Math.floor(Date.now() / 1000)
+          const token = await createAccessToken(
+            {
+              sub: actor.actorId,
+              role: actor.actorRole,
+              tid,
+              tsl,
+              trl,
+              rv,
+              pv,
+              email: actor.actorEmail,
+              sa:
+                hasSuperAdminRole(actor.actorSessionRoleRaw) ||
+                hasSuperAdminRole(actor.actorUserRoleRaw),
+            },
+            typedEnv.JWT_HS256_SECRET,
+            {
+              issuer: typedEnv.JWT_ISSUER,
+              audience: typedEnv.JWT_AUDIENCE,
+              ttlSeconds: ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
+              issuedAtSeconds: issuedAt,
+            }
+          )
+          return {
+            success: true as const,
+            data: {
+              token,
+              expiresAt: new Date(
+                (issuedAt + ACCESS_TOKEN_DEFAULT_TTL_SECONDS) * 1000
+              ).toISOString(),
+            },
+          }
+        })
 
         // Global admin routes — tenant management (super-admin)
         .use(tenantsController)
@@ -242,10 +323,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
             role,
           }
         })
-        .onError(({ code, error, set }) => {
+        .onError(({ code, error, set, request }) => {
+          const requestId =
+            (request?.headers?.get?.('x-request-id') as string | undefined) ?? 'unknown'
           logger.error('request_failed', {
             code,
             status: set.status,
+            requestId,
             error: error instanceof Error ? error.stack ?? error.message : String(error),
           })
           if (code === 'VALIDATION') {
@@ -255,6 +339,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
           if (code === 'NOT_FOUND') {
             set.status = 404
             return createErrorEnvelope('NOT_FOUND', 'Route not found')
+          }
+          if (code === 'METHOD_NOT_ALLOWED') {
+            set.status = 405
+            return createErrorEnvelope('METHOD_NOT_ALLOWED', 'Method not allowed')
           }
 
           const status = toHttpErrorStatus(set.status)

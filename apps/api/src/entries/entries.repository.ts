@@ -75,7 +75,10 @@ export const entriesRepository = {
     } = filters
     const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
     const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
-    const conditions = []
+    // Always tenant-scope admin reads. Missing tenantId falls back to the
+    // 'global' scope (never an unscoped cross-tenant read).
+    const tenantScope = resolveTenantScope(tenantId)
+    const conditions = [eq(collections.tenantId, tenantScope)]
 
     if (collectionId) {
       conditions.push(eq(entries.collectionId, collectionId))
@@ -83,46 +86,36 @@ export const entriesRepository = {
     if (status) {
       conditions.push(eq(entries.status, status))
     }
-    if (tenantId) {
-      conditions.push(eq(collections.tenantId, tenantId))
-    }
 
     // Add extra conditions from query filters
     conditions.push(...extraConditions)
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined
+    const where = and(...conditions)
     const offset = (safePage - 1) * safePerPage
 
     const runRows = async (): Promise<EntryRow[]> => {
-      const baseQuery = tenantId
-        ? db
-            .select({ entry: entries })
-            .from(entries)
-            .innerJoin(collections, eq(collections.id, entries.collectionId))
-            .where(where)
-        : db.select().from(entries).where(where)
+      const baseQuery = db
+        .select({ entry: entries })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(where)
       const orderedQuery = orderByClause
         ? baseQuery.orderBy(orderByClause)
         : baseQuery.orderBy(desc(entries.createdAt))
-      if (tenantId) {
-        return (await orderedQuery.limit(safePerPage).offset(offset)).map(
-          (row) => (row as unknown as { entry: EntryRow }).entry
-        )
-      }
-      return (await orderedQuery.limit(safePerPage).offset(offset)) as EntryRow[]
+      return (await orderedQuery.limit(safePerPage).offset(offset)).map(
+        (row) => (row as unknown as { entry: EntryRow }).entry
+      )
     }
 
     // Count + rows in parallel (count skipped when caller sets skipCount).
     const [countRows, rows] = await Promise.all([
       filters.skipCount
         ? Promise.resolve(null)
-        : tenantId
-          ? db
-              .select({ count: sql<number>`count(*)` })
-              .from(entries)
-              .innerJoin(collections, eq(collections.id, entries.collectionId))
-              .where(where)
-          : db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
+        : db
+            .select({ count: sql<number>`count(*)` })
+            .from(entries)
+            .innerJoin(collections, eq(collections.id, entries.collectionId))
+            .where(where),
       runRows(),
     ])
     const total = filters.skipCount ? -1 : (countRows?.[0]?.count ?? 0)
@@ -213,21 +206,23 @@ export const entriesRepository = {
 
   /** Find multiple entries by ID using a single query, scoped to a tenant. */
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<EntryRow[]> {
-    if (ids.length === 0) {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) {
       return []
     }
-    // Prevent unbounded IN scans when no tenant scope narrows the query.
-    if (!tenantId && ids.length > 50) {
-      throw new Error('Maximum 50 IDs per batch request without tenant scope')
+    // Cap batch size to avoid unbounded IN scans.
+    if (uniqueIds.length > 100) {
+      throw new Error('Maximum 100 IDs per batch request')
     }
-    if (!tenantId) {
-      return db.select().from(entries).where(inArray(entries.id, ids)).limit(50)
-    }
+    // Always tenant-scope batch reads. Missing tenantId falls back to the
+    // 'global' scope (never an unscoped cross-tenant read).
+    const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
       .from(entries)
       .innerJoin(collections, eq(entries.collectionId, collections.id))
-      .where(and(inArray(entries.id, ids), eq(collections.tenantId, tenantId)))
+      .where(and(inArray(entries.id, uniqueIds), eq(collections.tenantId, tenantScope)))
+      .limit(100)
     return rows.map((r) => r.entry)
   },
 

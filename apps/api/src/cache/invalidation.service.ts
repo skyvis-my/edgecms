@@ -261,7 +261,7 @@ export async function extractCacheTagsFromCommand(
 
     case 'bulkUpdate': {
       if (Array.isArray(payload.entryIds)) {
-        for (const entryId of payload.entryIds) {
+        for (const entryId of payload.entryIds.slice(0, 100)) {
           if (typeof entryId === 'string') {
             tags.add(`entry:${entryId}`)
           }

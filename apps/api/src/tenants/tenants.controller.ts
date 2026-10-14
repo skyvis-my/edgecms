@@ -4,6 +4,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import type { createDb } from '@/database/db'
 import type { Env } from '@/env'
+import { bumpAuthRevision } from '@/auth/auth-revision'
 import { withTenantBindings } from './with-tenant-bindings'
 import { tenantsService } from './tenants.service'
 import { toServiceResponse } from '@/shared/utils/service-response'
@@ -118,7 +119,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   /**
    * GET /:tenantSlug — Get a tenant by ID or slug with user details.
    */
-  .get('/:tenantSlug', superAdminRoute, async ({ db, params, set }) => {
+  .get('/:tenantSlug', {
+    ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     const result = await tenantsService.findByIdOrSlugWithUsers(db, params.tenantSlug)
     return toServiceResponse(set, result)
   })
@@ -148,6 +154,9 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
    */
   .put('/:tenantSlug', {
     ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+    }),
     body: t.Object({
       name: t.Optional(t.String({ minLength: 1 })),
       slug: t.Optional(t.String({ minLength: 1 })),
@@ -171,7 +180,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   /**
    * DELETE /:tenantSlug — Delete a tenant by ID or slug.
    */
-  .delete('/:tenantSlug', superAdminRoute, async ({ db, params, set }) => {
+  .delete('/:tenantSlug', {
+    ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
     const result = await tenantsService.deleteById(db, resolved.tenantId)
@@ -181,7 +195,12 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
   /**
    * GET /:tenantSlug/users — Get all users in a tenant.
    */
-  .get('/:tenantSlug/users', superAdminRoute, async ({ db, params, set }) => {
+  .get('/:tenantSlug/users', {
+    ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
     const users = await tenantsService.findTenantUsersWithDetails(db, resolved.tenantId)
@@ -193,6 +212,9 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
    */
   .post('/:tenantSlug/users', {
     ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+    }),
     body: t.Object({
       userId: t.String({ minLength: 1 }),
       role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
@@ -201,16 +223,28 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
     const result = await tenantsService.addUserToTenant(db, resolved.tenantId, body)
+    if (result.success) {
+      await bumpAuthRevision((env as unknown as Env).CACHE, body.userId, resolved.tenantId)
+    }
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
   /**
    * DELETE /:tenantSlug/users/:userId — Remove a user from a tenant.
    */
-  .delete('/:tenantSlug/users/:userId', superAdminRoute, async ({ db, params, set }) => {
+  .delete('/:tenantSlug/users/:userId', {
+    ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+      userId: t.String({ minLength: 1 }),
+    }),
+  }, async ({ db, params, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
     const result = await tenantsService.removeUserFromTenant(db, resolved.tenantId, params.userId)
+    if (result.success) {
+      await bumpAuthRevision((env as unknown as Env).CACHE, params.userId, resolved.tenantId)
+    }
     return toServiceResponse(set, result)
   })
 
@@ -219,6 +253,10 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
    */
   .put('/:tenantSlug/users/:userId', {
     ...superAdminRoute,
+    params: t.Object({
+      tenantSlug: t.String({ minLength: 1 }),
+      userId: t.String({ minLength: 1 }),
+    }),
     body: t.Object({
       role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
     }),
@@ -226,5 +264,8 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
     const result = await tenantsService.updateUserRole(db, resolved.tenantId, params.userId, body.role)
+    if (result.success) {
+      await bumpAuthRevision((env as unknown as Env).CACHE, params.userId, resolved.tenantId)
+    }
     return toServiceResponse(set, result)
   })

@@ -122,9 +122,26 @@ async function handleMcpRequest(ctx: McpRequestContext) {
   set.headers['content-type'] = 'application/json'
 
   if (Array.isArray(body)) {
-    return Promise.all(
-      body.map((req) => processMcpMessage(commandContext, req as McpJsonRpcRequest))
-    )
+    if (body.length > 25) {
+      set.status = 400
+      return {
+        jsonrpc: '2.0',
+        id: (body[0] as McpJsonRpcRequest)?.id ?? null,
+        error: {
+          code: -32600,
+          message: 'Batch request exceeds maximum of 25 messages',
+        },
+      }
+    }
+    const results: unknown[] = []
+    for (let i = 0; i < body.length; i += 5) {
+      const chunk = body.slice(i, i + 5)
+      const settled = await Promise.all(
+        chunk.map((req) => processMcpMessage(commandContext, req as McpJsonRpcRequest))
+      )
+      results.push(...settled)
+    }
+    return results
   }
 
   return processMcpMessage(commandContext, body as McpJsonRpcRequest)

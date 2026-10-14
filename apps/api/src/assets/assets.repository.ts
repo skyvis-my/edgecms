@@ -37,7 +37,11 @@ export const assetsRepository = {
         tenantId: data.tenantId ?? 'global',
       })
       .returning()
-    return rows[0] as AssetRow
+    const row = rows[0]
+    if (!row) {
+      throw new Error('Failed to create asset: database returned no rows')
+    }
+    return row
   },
 
   async createVariants(db: Database, rows: (typeof assetVariants.$inferInsert)[]): Promise<void> {

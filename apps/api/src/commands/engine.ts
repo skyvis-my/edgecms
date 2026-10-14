@@ -16,6 +16,7 @@ import {
   type OutboxEntry,
 } from '@/webhooks/outbox.repository'
 import { relayOutbox } from '@/webhooks/outbox-relay'
+import { scheduleDeferredWork } from './deferred-work'
 import { buildMessagesForEvent, type WebhookQueueMessage } from '@/webhooks/queue-producer'
 import { commandsRepository } from './commands.repository'
 import { computeDiff } from './diff.service'
@@ -51,6 +52,15 @@ export type CommandContext = {
   tenantScope?: string
   kv?: KVNamespace
   env?: Env
+  /**
+   * Cloudflare execution context for deferred background work.
+   * Threaded from the request handler when `waitUntil` is available
+   * (mirrors the assets controller `getDeferredWorkScheduler` pattern).
+   * Absent in tests, DO alarm invocations, and non-worker runtimes —
+   * use `scheduleDeferredWork` from `./deferred-work`, which falls back
+   * to detached `void` execution with caught rejections.
+   */
+  executionCtx?: Pick<ExecutionContext, 'waitUntil'>
   syncChannel?: string
   idempotencyKey?: string
   requestMeta?: {
@@ -589,7 +599,14 @@ async function handlePostExecution(
         })
       }
     }
-    void cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags)
+    // Deferred side effect: detached from the response via `waitUntil` when
+    // available, otherwise fire-and-forget with caught rejections. Never
+    // blocks or fails the committed mutation.
+    scheduleDeferredWork(
+      ctx,
+      cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
+      'cdn_cache_purge'
+    )
   }
 
   // 4. Emit webhook event (non-blocking) with revalidation metadata
@@ -619,16 +636,20 @@ async function handlePostExecution(
       })
 
       if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
-        void cdnPurgeService.dispatchFrontendRevalidation(
-          ctx.env.FRONTEND_REVALIDATE_URL,
-          {
-            event: derived.eventType,
-            tags: revalidateInfo.tags,
-            paths: revalidateInfo.paths,
-            entryId: revalidateInfo.entryId,
-            collectionSlug: revalidateInfo.collectionSlug,
-          },
-          ctx.env.FRONTEND_REVALIDATE_SECRET
+        scheduleDeferredWork(
+          ctx,
+          cdnPurgeService.dispatchFrontendRevalidation(
+            ctx.env.FRONTEND_REVALIDATE_URL,
+            {
+              event: derived.eventType,
+              tags: revalidateInfo.tags,
+              paths: revalidateInfo.paths,
+              entryId: revalidateInfo.entryId,
+              collectionSlug: revalidateInfo.collectionSlug,
+            },
+            ctx.env.FRONTEND_REVALIDATE_SECRET
+          ),
+          'frontend_revalidation'
         )
       }
     }
@@ -641,17 +662,25 @@ async function handlePostExecution(
   // 5. Best-effort opportunistic outbox sweep: replay crash-orphaned rows
   // (created >60s ago, still pending). Fresh rows are excluded so this never
   // double-sends what the producer listener is about to deliver.
-  try {
-    const queue = ctx.env?.WEBHOOK_QUEUE as Queue<WebhookQueueMessage> | undefined
-    if (queue) {
-      await relayOutbox(ctx.db, queue, (event) => buildMessagesForEvent(ctx.db, event), {
-        limit: 20,
-        staleOnlyMs: 60_000,
-      })
-    }
-  } catch {
-    // Best-effort; orphans stay pending for the next sweep.
-  }
+  // Deferred via `waitUntil` when available so the sweep never adds tail
+  // latency to the mutation response; detached otherwise.
+  scheduleDeferredWork(
+    ctx,
+    (async () => {
+      try {
+        const queue = ctx.env?.WEBHOOK_QUEUE as Queue<WebhookQueueMessage> | undefined
+        if (queue) {
+          await relayOutbox(ctx.db, queue, (event) => buildMessagesForEvent(ctx.db, event), {
+            limit: 20,
+            staleOnlyMs: 60_000,
+          })
+        }
+      } catch {
+        // Best-effort; orphans stay pending for the next sweep.
+      }
+    })(),
+    'outbox_relay_sweep'
+  )
 }
 
 /**

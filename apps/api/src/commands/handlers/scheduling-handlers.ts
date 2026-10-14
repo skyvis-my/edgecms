@@ -4,7 +4,41 @@ import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from '@/scheduling/scheduler.service'
+import { getDeferredWorkScheduler } from '../deferred-work'
 import type { CommandHandler } from '../engine'
+
+/**
+ * Notify the DO scheduler without adding tail latency when `waitUntil` is
+ * available. Falls back to awaiting. Either way errors are isolated: the DB
+ * update above is already committed, so a notify failure only logs (the entry
+ * keeps its timestamps and a retry still converges).
+ */
+function scheduleOrAwaitSchedulerNotify(
+  ctx: Parameters<CommandHandler>[0],
+  attempt: Promise<void>,
+  meta: { retryable?: boolean; entryId: string }
+): Promise<void> {
+  const guarded = attempt.catch((err: unknown) => {
+    logger.error('scheduler_notification_failed', {
+      ...meta,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  })
+  const scheduler = getDeferredWorkScheduler(ctx)
+  if (scheduler) {
+    try {
+      scheduler(guarded)
+      return Promise.resolve()
+    } catch (err) {
+      logger.error('scheduler_notification_failed', {
+        ...meta,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return Promise.resolve()
+    }
+  }
+  return guarded
+}
 
 /**
  * Handle schedulePublish command.
@@ -55,16 +89,17 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   // best-effort side effect. On notify failure the entry keeps status
   // 'scheduled' with its publishAt/unpublishAt timestamp, so a retry (or the
   // TTL-bounded cache expiry) still converges — never silently mark failed.
-  try {
-    if (ctx.env) {
-      await notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt, {
+  // Deferred via `waitUntil` when available so a slow DO never delays the response.
+  if (ctx.env) {
+    await scheduleOrAwaitSchedulerNotify(
+      ctx,
+      notifySchedule(ctx.env as unknown as Env, entryId, 'publish', publishAt, {
         collectionSlug: collection?.slug,
         locales: collection?.supportedLocales,
         tenantScope: ctx.tenantScope,
-      })
-    }
-  } catch (err) {
-    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err), retryable: true, entryId })
+      }),
+      { retryable: true, entryId }
+    )
   }
 
   return {
@@ -132,16 +167,17 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   }
 
   // Outbox note: DB update committed; DO notify best-effort, entry keeps its timestamps on failure (retryable).
-  try {
-    if (ctx.env) {
-      await notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt, {
+  // Deferred via `waitUntil` when available so a slow DO never delays the response.
+  if (ctx.env) {
+    await scheduleOrAwaitSchedulerNotify(
+      ctx,
+      notifySchedule(ctx.env as unknown as Env, entryId, 'unpublish', unpublishAt, {
         collectionSlug: collection?.slug,
         locales: collection?.supportedLocales,
         tenantScope: ctx.tenantScope,
-      })
-    }
-  } catch (err) {
-    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
+      }),
+      { entryId }
+    )
   }
 
   return {
@@ -204,13 +240,17 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   }
 
   // Outbox note: DB update committed; DO cancel best-effort with retry flag on failure.
-  try {
-    if (ctx.env) {
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish')
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish')
-    }
-  } catch (err) {
-    logger.error('scheduler_notification_failed', { error: err instanceof Error ? err.message : String(err) })
+  // Deferred via `waitUntil` when available so slow DO calls never delay the response.
+  if (ctx.env) {
+    const env = ctx.env as unknown as Env
+    await scheduleOrAwaitSchedulerNotify(
+      ctx,
+      (async () => {
+        await cancelScheduleDO(env, entryId, 'publish')
+        await cancelScheduleDO(env, entryId, 'unpublish')
+      })(),
+      { entryId }
+    )
   }
 
   return {

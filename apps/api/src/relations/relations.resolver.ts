@@ -79,30 +79,33 @@ export const relationsResolver = {
 
     for (const [fieldName, fieldRelations] of relationsByField) {
 
-      // Recursively populate target entries if depth allows
-      const populatedTargets: PopulatedEntry[] = []
-      for (const relation of fieldRelations) {
-        const targetEntry = targetEntriesMap.get(relation.targetEntryId)
-        if (!targetEntry) {
-          continue
-        }
+      // Recursively populate target entries if depth allows — in parallel:
+      // each branch only reads the shared visited set, so order is preserved
+      // without sequential awaits.
+      const populatedTargets = (
+        await Promise.all(
+          fieldRelations.map(async (relation) => {
+            const targetEntry = targetEntriesMap.get(relation.targetEntryId)
+            if (!targetEntry) {
+              return null
+            }
 
-        // Recursively populate if we haven't reached max depth
-        if (depth < maxDepth) {
-          const populated = await this.populate(
-            db,
-            targetEntry,
-            [],
-            depth + 1,
-            maxDepth,
-            newVisited,
-            tenantId
-          )
-          populatedTargets.push(populated)
-        } else {
-          populatedTargets.push(targetEntry as PopulatedEntry)
-        }
-      }
+            // Recursively populate if we haven't reached max depth
+            if (depth < maxDepth) {
+              return this.populate(
+                db,
+                targetEntry,
+                [],
+                depth + 1,
+                maxDepth,
+                newVisited,
+                tenantId
+              )
+            }
+            return targetEntry as PopulatedEntry
+          })
+        )
+      ).filter((target): target is PopulatedEntry => target !== null)
 
       // Determine cardinality based on relationType of the first relation
       const relationType = fieldRelations[0]?.relationType

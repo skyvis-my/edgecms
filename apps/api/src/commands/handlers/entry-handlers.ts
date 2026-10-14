@@ -186,6 +186,19 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     updates: { status?: string; data?: Record<string, unknown> }
   }
 
+  if (!Array.isArray(entryIds) || entryIds.length === 0) {
+    return {
+      success: false,
+      error: { code: 'BAD_REQUEST', message: 'entryIds must be a non-empty array' },
+    }
+  }
+  if (entryIds.length > 100) {
+    return {
+      success: false,
+      error: { code: 'BAD_REQUEST', message: 'entryIds exceeds maximum of 100' },
+    }
+  }
+
   const results: Record<string, unknown>[] = []
   const auditEntries: Array<{
     entityType: string
