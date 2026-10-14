@@ -22,6 +22,7 @@ concurrency:
 
 env:
   DEPLOY_URL: ${{ vars.STAGING_URL }}
+  STAGING_URL: ${{ vars.STAGING_URL }}
 
 jobs:
   ci:
@@ -80,6 +81,7 @@ jobs:
           NODE
 
       - name: Install Playwright browsers
+        working-directory: apps/admin
         run: bunx playwright install --with-deps chromium
 
       - name: Smoke deployed admin
