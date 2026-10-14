@@ -37,6 +37,7 @@ export interface PublicVisibilityFilters {
   now?: string
   extraConditions?: SQL[]
   orderByClause?: SQL
+  skipCount?: boolean
 }
 
 function buildPublicVisibilityConditions(now: string): SQL[] {
@@ -75,7 +76,10 @@ export const entriesRepository = {
     } = filters
     const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
     const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
-    const conditions = []
+    // Always tenant-scope admin reads. Missing tenantId falls back to the
+    // 'global' scope (never an unscoped cross-tenant read).
+    const tenantScope = resolveTenantScope(tenantId)
+    const conditions = [eq(collections.tenantId, tenantScope)]
 
     if (collectionId) {
       conditions.push(eq(entries.collectionId, collectionId))
@@ -83,46 +87,36 @@ export const entriesRepository = {
     if (status) {
       conditions.push(eq(entries.status, status))
     }
-    if (tenantId) {
-      conditions.push(eq(collections.tenantId, tenantId))
-    }
 
     // Add extra conditions from query filters
     conditions.push(...extraConditions)
 
-    const where = conditions.length > 0 ? and(...conditions) : undefined
+    const where = and(...conditions)
     const offset = (safePage - 1) * safePerPage
 
     const runRows = async (): Promise<EntryRow[]> => {
-      const baseQuery = tenantId
-        ? db
-            .select({ entry: entries })
-            .from(entries)
-            .innerJoin(collections, eq(collections.id, entries.collectionId))
-            .where(where)
-        : db.select().from(entries).where(where)
+      const baseQuery = db
+        .select({ entry: entries })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(where)
       const orderedQuery = orderByClause
         ? baseQuery.orderBy(orderByClause)
         : baseQuery.orderBy(desc(entries.createdAt))
-      if (tenantId) {
-        return (await orderedQuery.limit(safePerPage).offset(offset)).map(
-          (row) => (row as unknown as { entry: EntryRow }).entry
-        )
-      }
-      return (await orderedQuery.limit(safePerPage).offset(offset)) as EntryRow[]
+      return (await orderedQuery.limit(safePerPage).offset(offset)).map(
+        (row) => (row as unknown as { entry: EntryRow }).entry
+      )
     }
 
     // Count + rows in parallel (count skipped when caller sets skipCount).
     const [countRows, rows] = await Promise.all([
       filters.skipCount
         ? Promise.resolve(null)
-        : tenantId
-          ? db
-              .select({ count: sql<number>`count(*)` })
-              .from(entries)
-              .innerJoin(collections, eq(collections.id, entries.collectionId))
-              .where(where)
-          : db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
+        : db
+            .select({ count: sql<number>`count(*)` })
+            .from(entries)
+            .innerJoin(collections, eq(collections.id, entries.collectionId))
+            .where(where),
       runRows(),
     ])
     const total = filters.skipCount ? -1 : (countRows?.[0]?.count ?? 0)
@@ -168,10 +162,12 @@ export const entriesRepository = {
     }
 
     const [countResult, rows] = await Promise.all([
-      db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
+      filters.skipCount
+        ? Promise.resolve(null)
+        : db.select({ count: sql<number>`count(*)` }).from(entries).where(where),
       runRows(),
     ])
-    const total = countResult[0]?.count ?? 0
+    const total = filters.skipCount ? -1 : (countResult?.[0]?.count ?? 0)
 
     return { rows, total }
   },
@@ -213,21 +209,23 @@ export const entriesRepository = {
 
   /** Find multiple entries by ID using a single query, scoped to a tenant. */
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<EntryRow[]> {
-    if (ids.length === 0) {
+    const uniqueIds = [...new Set(ids)]
+    if (uniqueIds.length === 0) {
       return []
     }
-    // Prevent unbounded IN scans when no tenant scope narrows the query.
-    if (!tenantId && ids.length > 50) {
-      throw new Error('Maximum 50 IDs per batch request without tenant scope')
+    // Cap both paths to avoid unbounded IN scans (matches MAX_IN_VALUES=50 convention).
+    if (uniqueIds.length > 100) {
+      throw new Error('Maximum 100 IDs per batch request')
     }
-    if (!tenantId) {
-      return db.select().from(entries).where(inArray(entries.id, ids)).limit(50)
-    }
+    // Always tenant-scope batch reads. Missing tenantId falls back to the
+    // 'global' scope (never an unscoped cross-tenant read).
+    const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
       .from(entries)
       .innerJoin(collections, eq(entries.collectionId, collections.id))
-      .where(and(inArray(entries.id, ids), eq(collections.tenantId, tenantId)))
+      .where(and(inArray(entries.id, uniqueIds), eq(collections.tenantId, tenantScope)))
+      .limit(100)
     return rows.map((r) => r.entry)
   },
 
@@ -248,16 +246,19 @@ export const entriesRepository = {
     data: Partial<Omit<EntryInsert, 'id'>>,
     tenantId?: string
   ): Promise<EntryRow | undefined> {
-    // Optional tenant guard: when provided, scope the update to rows whose
-    // collection belongs to the tenant. Callers must still pre-check findById.
+    // Single-statement tenant-scoped update (no read-then-write round-trip).
     if (tenantId) {
-      const scoped = await db
-        .select({ id: entries.id })
-        .from(entries)
-        .innerJoin(collections, eq(collections.id, entries.collectionId))
-        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
-        .limit(1)
-      if (scoped.length === 0) return undefined
+      const rows = await db
+        .update(entries)
+        .set(data)
+        .where(
+          and(
+            eq(entries.id, id),
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
+          )
+        )
+        .returning()
+      return rows[0]
     }
     const rows = await db.update(entries).set(data).where(eq(entries.id, id)).returning()
     return rows[0]
@@ -275,13 +276,18 @@ export const entriesRepository = {
     tenantId?: string
   ): Promise<EntryRow | undefined> {
     if (tenantId) {
-      const scoped = await db
-        .select({ id: entries.id })
-        .from(entries)
-        .innerJoin(collections, eq(collections.id, entries.collectionId))
-        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
-        .limit(1)
-      if (scoped.length === 0) return undefined
+      const rows = await db
+        .update(entries)
+        .set(data)
+        .where(
+          and(
+            eq(entries.id, id),
+            eq(entries.version, expectedVersion),
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
+          )
+        )
+        .returning()
+      return rows[0]
     }
     const rows = await db
       .update(entries)
@@ -294,13 +300,16 @@ export const entriesRepository = {
   /** Delete an entry by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
     if (tenantId) {
-      const scoped = await db
-        .select({ id: entries.id })
-        .from(entries)
-        .innerJoin(collections, eq(collections.id, entries.collectionId))
-        .where(and(eq(entries.id, id), eq(collections.tenantId, tenantId)))
-        .limit(1)
-      if (scoped.length === 0) return false
+      const rows = await db
+        .delete(entries)
+        .where(
+          and(
+            eq(entries.id, id),
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
+          )
+        )
+        .returning({ id: entries.id })
+      return rows.length > 0
     }
     const rows = await db.delete(entries).where(eq(entries.id, id)).returning({ id: entries.id })
     return rows.length > 0
@@ -348,12 +357,14 @@ export const entriesRepository = {
         .from(entries)
         .innerJoin(collections, eq(collections.id, entries.collectionId))
         .where(and(...conds, eq(collections.tenantId, tenantId)))
+        .limit(100)
       return rows.map((r) => r.slug)
     }
     const rows = await db
       .select({ slug: entries.slug })
       .from(entries)
       .where(and(...conds))
+      .limit(100)
     return rows.map((r) => r.slug)
   },
 

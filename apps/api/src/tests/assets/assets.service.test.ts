@@ -289,19 +289,34 @@ describe('assetsService', () => {
     )
     expect(avif).toEqual({
       success: true,
-      data: { key: 'assets/a1/medium.avif', contentType: 'image/avif' },
+      data: {
+        key: 'assets/a1/medium.avif',
+        contentType: 'image/avif',
+        fallbackKey: 'assets/a1/original.jpg',
+        fallbackContentType: 'image/jpeg',
+      },
     })
 
     const webp = await assetsService.resolvePublicVariant(db, 'a1', 'medium', 'image/webp')
     expect(webp).toEqual({
       success: true,
-      data: { key: 'assets/a1/medium.webp', contentType: 'image/webp' },
+      data: {
+        key: 'assets/a1/medium.webp',
+        contentType: 'image/webp',
+        fallbackKey: 'assets/a1/original.jpg',
+        fallbackContentType: 'image/jpeg',
+      },
     })
 
     const original = await assetsService.resolvePublicVariant(db, 'a1', 'medium', 'image/png')
     expect(original).toEqual({
       success: true,
-      data: { key: 'assets/a1/original.jpg', contentType: 'image/jpeg' },
+      data: {
+        key: 'assets/a1/original.jpg',
+        contentType: 'image/jpeg',
+        fallbackKey: 'assets/a1/original.jpg',
+        fallbackContentType: 'image/jpeg',
+      },
     })
   })
 

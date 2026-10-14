@@ -57,28 +57,29 @@ export async function getNearestTransitionSeconds(
       )
     ) as unknown as { limit?: unknown }
   if (typeof probe.limit === 'function') {
-    // Single-row aggregate per column in parallel — no unbounded row fetch.
-    // Takes the min of the two nearest future timestamps in JS.
-    const [publishRows, unpublishRows] = await Promise.all([
-      (probe as unknown as { limit: (n: number) => Promise<Array<{ nearest: string | null }>> }).limit(1),
+    // Single aggregate query returning both minima (1 round-trip, not 2).
+    const rows = await (
       db
-        .select({ nearest: sql<string | null>`min(${entries.unpublishAt})` })
+        .select({
+          nearestPublish: sql<string | null>`min(${entries.publishAt})`,
+          nearestUnpublish: sql<string | null>`min(${entries.unpublishAt})`,
+        })
         .from(entries)
         .where(
           and(
             eq(entries.collectionId, collectionId),
-            sql`${entries.unpublishAt} IS NOT NULL`,
-            gt(entries.unpublishAt, now)
+            sql`(${entries.publishAt} IS NOT NULL AND ${entries.publishAt} > ${now}) OR (${entries.unpublishAt} IS NOT NULL AND ${entries.unpublishAt} > ${now})`
           )
-        )
-        .limit(1),
-    ])
+        ) as unknown as { limit: (n: number) => Promise<Array<{ nearestPublish: string | null; nearestUnpublish: string | null }>> }
+    ).limit(1)
 
-    const candidates = [publishRows[0]?.nearest, unpublishRows[0]?.nearest].filter(
+    const candidates = [rows[0]?.nearestPublish, rows[0]?.nearestUnpublish].filter(
       (v): v is string => typeof v === 'string' && v.length > 0
     )
-    if (candidates.length === 0) return null
-    const nearestTransition = candidates.sort()[0] as string
+    // Nearest future timestamp in JS (ISO strings sort lexicographically).
+    const future = candidates.filter((v) => v > now)
+    if (future.length === 0) return null
+    const nearestTransition = future.sort()[0] as string
 
     const transitionTime = new Date(nearestTransition).getTime()
     return Math.floor((transitionTime - Date.now()) / 1000)

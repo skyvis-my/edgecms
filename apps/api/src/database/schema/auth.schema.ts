@@ -21,7 +21,8 @@ export const user = sqliteTable(
     image: text('image'),
     createdAt: integer('createdAt', { mode: 'timestamp' }).notNull(),
     updatedAt: integer('updatedAt', { mode: 'timestamp' }).notNull(),
-  }
+  },
+  (table) => [index('user_created_at_idx').on(table.createdAt)]
 )
 
 export const session = sqliteTable(

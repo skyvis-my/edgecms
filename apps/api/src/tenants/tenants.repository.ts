@@ -222,6 +222,7 @@ export const tenantsRepository = {
       .from(tenantUsers)
       .innerJoin(tenants, eq(tenantUsers.tenantId, tenants.id))
       .where(eq(tenantUsers.userId, userId))
+      .limit(100)
       .all()
 
     return results.map((r) => r.tenant)
@@ -229,7 +230,7 @@ export const tenantsRepository = {
 
   /** Find all users in a tenant with their roles. */
   async findTenantUsers(db: Database, tenantId: string): Promise<TenantUserRow[]> {
-    return db.select().from(tenantUsers).where(eq(tenantUsers.tenantId, tenantId)).all()
+    return db.select().from(tenantUsers).where(eq(tenantUsers.tenantId, tenantId)).limit(100).all()
   },
 
   /** Find all users in a tenant with their profile details (name, email). */
@@ -244,6 +245,7 @@ export const tenantsRepository = {
       .from(tenantUsers)
       .innerJoin(user, eq(tenantUsers.userId, user.id))
       .where(eq(tenantUsers.tenantId, tenantId))
+      .limit(100)
       .all()
 
     return rows

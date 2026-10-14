@@ -503,17 +503,22 @@ export const entriesService = {
     }
 
     // Flatten entries by locale
-    // Group entries by collection to avoid repeated D1 collection lookups.
+    // Batch collections in a single IN query (avoids N+1 per-collection lookups),
+    // with per-id fallback for mock drivers lacking findByIds.
     const uniqueCollectionIds = Array.from(
       new Set(result.data.entries.map((entry) => entry.collectionId))
     )
-    const collectionPairs = await Promise.all(
-      uniqueCollectionIds.map(async (collectionId) => [
-        collectionId,
-        await collectionsRepository.findById(db, collectionId, tenantId),
-      ] as const)
-    )
-    const collectionCache = new Map(collectionPairs)
+    const batchedCollections =
+      typeof collectionsRepository.findByIds === 'function'
+        ? await collectionsRepository.findByIds(db, uniqueCollectionIds, tenantId)
+        : (
+            await Promise.all(
+              uniqueCollectionIds.map((collectionId) =>
+                collectionsRepository.findById(db, collectionId, tenantId)
+              )
+            )
+          ).filter((c): c is NonNullable<typeof c> => Boolean(c))
+    const collectionCache = new Map(batchedCollections.map((c) => [c.id, c]))
 
     const flattenedEntries = result.data.entries.map((entry) => {
       const collection = collectionCache.get(entry.collectionId)

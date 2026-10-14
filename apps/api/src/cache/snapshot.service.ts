@@ -150,6 +150,7 @@ export const snapshotService = {
       collectionId: collectionData.id,
       page: Math.max(1, pagination?.page ?? 1),
       perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
+      skipCount: true,
       ...queryOptions,
     })
 
@@ -242,19 +243,29 @@ export const snapshotService = {
       return null
     }
 
-    // Lookup: UUIDs go straight to findById (single query). Anything else
-    // tries findById first (short ids, legacy callers) and falls back to
-    // the slug lookup when the id lookup misses or hits another collection.
+    // Lookup: UUIDs prefer findById, slugs prefer slug lookup (1 query on hit),
+    // with a miss fallback for legacy short ids. Non-UUID callers (e.g. "e1"
+    // in tests, singleton entry.id which is a UUID) resolve in one trip.
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     const isUuid = UUID_RE.test(entryIdOrSlug)
-    let entry = await entriesRepository.findById(db, entryIdOrSlug, tenantId)
-    if (!isUuid && (!entry || entry.collectionId !== collectionData.id)) {
-      entry = await entriesRepository.findByCollectionAndSlug(
-        db,
-        collectionData.id,
-        entryIdOrSlug,
-        tenantId
-      )
+    let entry = isUuid
+      ? await entriesRepository.findById(db, entryIdOrSlug, tenantId)
+      : await entriesRepository.findByCollectionAndSlug(
+          db,
+          collectionData.id,
+          entryIdOrSlug,
+          tenantId
+        )
+    if (!entry) {
+      // Miss fallback: the other shape (covers legacy short ids).
+      entry = isUuid
+        ? await entriesRepository.findByCollectionAndSlug(
+            db,
+            collectionData.id,
+            entryIdOrSlug,
+            tenantId
+          )
+        : await entriesRepository.findById(db, entryIdOrSlug, tenantId)
     }
     if (entry && entry.collectionId !== collectionData.id) {
       entry = undefined
@@ -403,15 +414,19 @@ export const snapshotService = {
 
   /**
    * Get all snapshot keys associated with any of the provided cache tags in a single query.
+   * Tags are chunked (50/query) to respect D1/SQLite variable limits.
    */
   async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
     if (tags.length === 0) return []
-    const rows = await db
-      .select({ snapshotKey: cacheTags.snapshotKey })
-      .from(cacheTags)
-      .where(inArray(cacheTags.tag, tags))
-
-    const uniqueKeys = new Set(rows.map((row) => row.snapshotKey))
+    const uniqueKeys = new Set<string>()
+    for (let i = 0; i < tags.length; i += 50) {
+      const chunk = tags.slice(i, i + 50)
+      const rows = await db
+        .select({ snapshotKey: cacheTags.snapshotKey })
+        .from(cacheTags)
+        .where(inArray(cacheTags.tag, chunk))
+      for (const row of rows) uniqueKeys.add(row.snapshotKey)
+    }
     return Array.from(uniqueKeys)
   },
 }

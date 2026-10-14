@@ -1,6 +1,9 @@
+import { eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { assets } from '@/database/schema/assets.schema'
+import { r2GcRepository, sweepR2GcOutbox } from './r2-gc.repository'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import {
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
@@ -38,9 +41,16 @@ export interface SemanticAssetSearchInput {
 type DeferAssetVectorWork = (promise: Promise<unknown>) => void
 
 async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
+  const failures: unknown[] = []
   for (let i = 0; i < items.length; i += chunkSize) {
     const chunk = items.slice(i, i + chunkSize)
-    await Promise.allSettled(chunk.map((item) => fn(item)))
+    const results = await Promise.allSettled(chunk.map((item) => fn(item)))
+    for (const r of results) {
+      if (r.status === 'rejected') failures.push(r.reason)
+    }
+  }
+  if (failures.length > 0) {
+    throw failures[0] instanceof Error ? failures[0] : new Error(String(failures[0] ?? 'chunk failed'))
   }
 }
 
@@ -201,25 +211,26 @@ export const assetsService = {
       })
     }
 
-    await runInChunks(variantRows, 10, (variant) =>
-      r2.put(variant.objectKey, variant.bytes, {
-        httpMetadata: {
-          contentType: variant.format === 'original' ? mimeType : `image/${variant.format}`,
-        },
-      })
-    )
-
     const uploadedVariantKeys = variantRows.map((v) => v.objectKey)
     try {
+      await runInChunks(variantRows, 10, (variant) =>
+        r2.put(variant.objectKey, variant.bytes, {
+          httpMetadata: {
+            contentType: variant.format === 'original' ? mimeType : `image/${variant.format}`,
+          },
+        })
+      )
       await assetsRepository.createVariants(
         db,
         variantRows.map(({ bytes: _bytes, ...row }) => row)
       )
     } catch (err) {
-      // Compensate: remove variant objects (and the original) uploaded above.
+      // Compensate: remove variant objects (and the original) uploaded above,
+      // plus the D1 asset row (otherwise it dangles at a deleted originalKey).
       await Promise.allSettled(
         [...uploadedVariantKeys, originalKey].map((key) => r2.delete(key))
       ).catch(() => undefined)
+      await db.delete(assets).where(eq(assets.id, assetId)).catch(() => undefined)
       logger.warn('asset_variant_orphan_cleanup', {
         assetId,
         variantCount: uploadedVariantKeys.length,
@@ -393,9 +404,36 @@ export const assetsService = {
     )
     const keysToDelete = deletedIds.flatMap((id) => keysById.get(id) ?? [])
 
-    // Best-effort: DB rows are committed, so R2 failures are reported, not thrown.
-    const outcomes = await Promise.allSettled(keysToDelete.map((key) => r2.delete(key)))
-    const r2Failures = keysToDelete.filter((_, index) => outcomes[index]?.status === 'rejected')
+    // Durable path: enqueue every key BEFORE attempting R2 deletes so a crash
+    // between DB commit and r2.delete never leaks objects — pending rows are
+    // replayed by sweepR2GcOutbox (see gcSoftDeleted / POST /gc). Degrades to
+    // direct best-effort deletes when the outbox table is unavailable.
+    const r2Failures: string[] = []
+    const durable = await r2GcRepository
+      .enqueueKeys(db, tenantScope, keysToDelete)
+      .catch(() => false)
+    if (durable) {
+      const outcomes = await Promise.allSettled(
+        keysToDelete.map(async (key) => {
+          try {
+            await r2.delete(key)
+            await r2GcRepository.markSentByKey(db, key)
+          } catch (err) {
+            await r2GcRepository.markFailedByKey(db, key)
+            throw err
+          }
+        })
+      )
+      outcomes.forEach((outcome, index) => {
+        if (outcome.status === 'rejected') r2Failures.push(keysToDelete[index] as string)
+      })
+    } else {
+      // Best-effort: DB rows are committed, so R2 failures are reported, not thrown.
+      const outcomes = await Promise.allSettled(keysToDelete.map((key) => r2.delete(key)))
+      keysToDelete.forEach((key, index) => {
+        if (outcomes[index]?.status === 'rejected') r2Failures.push(key)
+      })
+    }
     if (r2Failures.length > 0) {
       logger.warn('asset_r2_cleanup_failed', {
         tenantId: tenantScope,
@@ -455,6 +493,16 @@ export const assetsService = {
       const result = await this.hardDelete(db, r2, scopeIds, scope, workerEnv, defer)
       deletedIds.push(...result.deletedIds)
       r2Failures.push(...result.r2Failures)
+    }
+    // Drain any backlog of pending R2 deletes (crash-replayed or previously
+    // failed keys). Result shape is unchanged; swept counts are logged.
+    const swept = await sweepR2GcOutbox(db, r2, { limit: 50 })
+    if (swept.deleted > 0 || swept.failed > 0) {
+      logger.warn('asset_gc_sweep_summary', {
+        tenantId: input.tenantId ?? 'all',
+        sweptDeleted: swept.deleted,
+        sweptFailed: swept.failed,
+      })
     }
     return { deletedIds, r2Failures }
   },
@@ -580,7 +628,7 @@ export const assetsService = {
     accept: string | null,
     tenantId?: string
   ): Promise<
-    | { success: true; data: { key: string; contentType: string } }
+    | { success: true; data: { key: string; contentType: string; fallbackKey: string; fallbackContentType: string } }
     | { success: false; error: { message: string } }
   > {
     const asset = await assetsRepository.findById(db, id, tenantId)
@@ -604,6 +652,8 @@ export const assetsService = {
           data: {
             key: matched.objectKey,
             contentType: `image/${matched.format}`,
+            fallbackKey: asset.originalKey,
+            fallbackContentType: asset.mimeType,
           },
         }
       }
@@ -614,6 +664,8 @@ export const assetsService = {
       data: {
         key: asset.originalKey,
         contentType: asset.mimeType,
+        fallbackKey: asset.originalKey,
+        fallbackContentType: asset.mimeType,
       },
     }
   },

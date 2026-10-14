@@ -6,7 +6,7 @@ import type { Database } from '@/database/db'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 
-import { buildDrizzleConditions, buildSortClause, hashFilterParams } from '@/public/query-filter'
+import { buildDrizzleConditions, buildSortClause, enforceSearchAllowlist, hashFilterParams } from '@/public/query-filter'
 import { publicRepository } from './public.repository'
 
 export type PublicCacheMeta = {
@@ -98,6 +98,33 @@ export type ImageTransformOptions = {
   format?: 'auto' | 'webp' | 'avif' | 'jpeg' | 'png' | 'json'
 }
 
+function parseRangeHeader(
+  rangeHeader: string | null | undefined,
+  totalSize: number
+): { offset: number; length: number } | null {
+  if (!rangeHeader || totalSize <= 0) return null
+  const match = rangeHeader.trim().match(/^bytes=(\d*)-(\d*)$/)
+  if (!match) return null
+  const [, startStr, endStr] = match
+  let start: number
+  let end: number
+  if (startStr) {
+    start = Number.parseInt(startStr, 10)
+    end = endStr ? Number.parseInt(endStr, 10) : totalSize - 1
+  } else if (endStr) {
+    const suffix = Number.parseInt(endStr, 10)
+    if (suffix <= 0) return null
+    start = Math.max(0, totalSize - suffix)
+    end = totalSize - 1
+  } else {
+    return null
+  }
+  if (Number.isNaN(start) || Number.isNaN(end) || start >= totalSize || end < start) {
+    return null
+  }
+  return { offset: start, length: Math.min(end, totalSize - 1) - start + 1 }
+}
+
 export const publicService = {
   async getAssetVariant(params: {
     db: Database
@@ -109,8 +136,9 @@ export const publicService = {
     transform?: ImageTransformOptions
     requestUrl?: string
     isRaw?: boolean
+    rangeHeader?: string | null
   }): Promise<PublicResult<Response>> {
-    const { db, r2, assetId, variantParam, accept, tenantId, transform, requestUrl, isRaw } = params
+    const { db, r2, assetId, variantParam, accept, tenantId, transform, requestUrl, isRaw, rangeHeader } = params
     const variant = resolveVariantParam(variantParam)
 
     const hasTransform = Boolean(
@@ -174,12 +202,12 @@ export const publicService = {
 
     let object = await r2.get(resolved.data.key)
     let contentType = resolved.data.contentType
-    if (!object) {
-      const original = await assetsService.resolvePublicVariant(db, assetId, variant, null, tenantId)
-      if (original.success && original.data.key !== resolved.data.key) {
-        object = await r2.get(original.data.key)
-        contentType = original.data.contentType
-      }
+    let objectKey = resolved.data.key
+    if (!object && resolved.data.fallbackKey !== resolved.data.key) {
+      // Single-DB-call fallback: reuse originalKey from the first resolve (no second query).
+      object = await r2.get(resolved.data.fallbackKey)
+      contentType = resolved.data.fallbackContentType
+      objectKey = resolved.data.fallbackKey
     }
     if (!object) {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
@@ -194,9 +222,25 @@ export const publicService = {
           : contentType,
       'x-edgecms-cache': 'hit',
       'x-image-transform': hasTransform ? 'fallback' : 'none',
+      'Accept-Ranges': 'bytes',
     }
     if (hasTransform) {
       headers['x-image-transform-params'] = JSON.stringify(transform)
+    }
+
+    // R2 range delivery: serve partial content when the client sent a valid
+    // Range header. Invalid/missing ranges fall back to the full body.
+    // Skip ranges for edge-transformed responses (handled above).
+    const totalSize = object.size
+    const range = parseRangeHeader(rangeHeader, totalSize)
+    if (range && totalSize > 0) {
+      const ranged = await r2.get(objectKey, {
+        range: { offset: range.offset, length: range.length },
+      })
+      const body = ranged ?? object
+      headers['Content-Range'] = `bytes ${range.offset}-${range.offset + range.length - 1}/${totalSize}`
+      headers['Content-Length'] = String(range.length)
+      return { success: true, data: new Response(body.body, { status: 206, headers }) }
     }
 
     const response = new Response(object.body, { headers })
@@ -233,9 +277,20 @@ export const publicService = {
       return { success: false, error: { status: 404, message: 'Collection not found' } }
     }
 
+    // Enforce the collection's searchFields allowlist on expensive shapes
+    // (contains LIKE scans, JSON sorts). Runs on the miss path only, after
+    // the collection load — KV hits stay at zero D1.
+    const gated = enforceSearchAllowlist(filters, sort ?? [], collection.searchFields ?? null)
+    if (gated.errors.length > 0) {
+      return {
+        success: false,
+        error: { status: 400, message: `Invalid filter parameters: ${gated.errors.join('; ')}` },
+      }
+    }
+
     if (!snapshot) {
-      const extraConditions = buildDrizzleConditions(filters)
-      const orderByClause = buildSortClause(sort ?? [])
+      const extraConditions = buildDrizzleConditions(gated.filters)
+      const orderByClause = buildSortClause(gated.sort)
 
       const generatedSnapshot = await snapshotService.generateListSnapshot(
         db,

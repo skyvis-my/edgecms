@@ -33,7 +33,9 @@ export const entries = sqliteTable(
   },
   (table) => [
     uniqueIndex('entries_collection_slug_unique').on(table.collectionId, table.slug),
-    index('entries_published_idx').on(table.id).where(sql`${table.status} = 'published'`),
+    index('entries_collection_published_idx')
+      .on(table.collectionId, table.createdAt)
+      .where(sql`${table.status} = 'published'`),
     index('entries_collection_status_created_idx').on(
       table.collectionId,
       table.status,

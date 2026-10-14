@@ -83,6 +83,31 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
   }
 }
 
+const SEARCH_FIELD_PATH_REGEX = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
+
+/**
+ * Validate a collection's searchFields allowlist: every entry must be a
+ * well-formed field path that names a declared top-level field. Prevents
+ * typos that would silently deny contains/sort on the public read path.
+ */
+function validateSearchFields(
+  searchFields: string[] | undefined,
+  fields: Array<{ name: string }> | undefined
+): string | null {
+  if (searchFields === undefined) return null
+  const declared = new Set((fields ?? []).map((f) => f.name))
+  for (const entry of searchFields) {
+    if (typeof entry !== 'string' || !SEARCH_FIELD_PATH_REGEX.test(entry)) {
+      return `searchFields entries must be field paths like "title" or "meta.author", got "${entry}"`
+    }
+    const root = entry.split('.')[0] as string
+    if (declared.size > 0 && !declared.has(root)) {
+      return `searchFields entry "${entry}" does not match any declared field`
+    }
+  }
+  return null
+}
+
 /** Input for creating a collection. */
 export interface CreateCollectionInput {
   name: string
@@ -152,16 +177,28 @@ export const collectionsService = {
     idOrSlug: string,
     tenantId?: string
   ): Promise<ServiceResult<CollectionRow>> {
-    // Try by ID first, then by slug
-    const byId = tenantId
-      ? await collectionsRepository.findById(db, idOrSlug, tenantId)
-      : await collectionsRepository.findById(db, idOrSlug)
-    if (byId) return { success: true, data: byId }
-
-    const bySlug = tenantId
-      ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
-      : await collectionsRepository.findBySlug(db, idOrSlug)
-    if (bySlug) return { success: true, data: bySlug }
+    // UUID-shaped input is usually an ID, slug-shaped input a slug — one query
+    // on the fast path, with a fallback on miss for legacy/non-UUID ids.
+    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    if (UUID_RE.test(idOrSlug)) {
+      const byId = tenantId
+        ? await collectionsRepository.findById(db, idOrSlug, tenantId)
+        : await collectionsRepository.findById(db, idOrSlug)
+      if (byId) return { success: true, data: byId }
+      const bySlug = tenantId
+        ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
+        : await collectionsRepository.findBySlug(db, idOrSlug)
+      if (bySlug) return { success: true, data: bySlug }
+    } else {
+      const bySlug = tenantId
+        ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
+        : await collectionsRepository.findBySlug(db, idOrSlug)
+      if (bySlug) return { success: true, data: bySlug }
+      const byId = tenantId
+        ? await collectionsRepository.findById(db, idOrSlug, tenantId)
+        : await collectionsRepository.findById(db, idOrSlug)
+      if (byId) return { success: true, data: byId }
+    }
 
     return {
       success: false,
@@ -212,6 +249,14 @@ export const collectionsService = {
           code: 'VALIDATION_ERROR',
           message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
         },
+      }
+    }
+
+    const searchFieldsError = validateSearchFields(input.searchFields, input.fields)
+    if (searchFieldsError) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: searchFieldsError },
       }
     }
 
@@ -361,6 +406,19 @@ export const collectionsService = {
           code: 'VALIDATION_ERROR',
           message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
         },
+      }
+    }
+
+    if (input.searchFields !== undefined) {
+      const searchFieldsError = validateSearchFields(
+        input.searchFields,
+        input.fields ?? existing.fields
+      )
+      if (searchFieldsError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: searchFieldsError },
+        }
       }
     }
 

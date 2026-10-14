@@ -293,7 +293,8 @@ describe('snapshotService', () => {
       )
 
       expect(result).not.toBeNull()
-      expect(mockEntriesRepo.findById).toHaveBeenCalledWith(db, 'hello', 'tenant-smoke')
+      // Slug-shaped input resolves slug-first (single query on hit).
+      expect(mockEntriesRepo.findById).not.toHaveBeenCalled()
       expect(mockEntriesRepo.findByCollectionAndSlug).toHaveBeenCalledWith(
         db,
         'c1',

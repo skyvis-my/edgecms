@@ -46,6 +46,8 @@ export function parsePublicFilters(
       if (!sortField) continue
       const isDesc = sortField.startsWith('-')
       const field = isDesc ? sortField.slice(1) : sortField
+      // Note: data.* sorts force temp-btree scans (kept allowed for compat;
+      // callers should prefer indexed top-level sorts). No error here.
       if (isAllowedSortField(field)) {
         sort.push({ field, order: isDesc ? 'desc' : 'asc' })
       } else {
@@ -82,6 +84,10 @@ export function parsePublicFilters(
       )
       continue
     }
+    // Note: data.* JSON extracts cannot use indexes; abuse is bounded by
+    // MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS. Expensive shapes
+    // (contains LIKE scans, JSON sorts) are additionally gated per collection
+    // via enforceSearchAllowlist (see below) on the public read path.
 
     const value =
       operatorStr === 'in' || operatorStr === 'not_in'
@@ -117,6 +123,59 @@ export function parsePublicFilters(
   }
 
   return { filters, sort, errors }
+}
+
+export type EnforcedPublicQuery = {
+  filters: ParsedFilter[]
+  sort: ParsedSort[]
+  errors: string[]
+}
+
+/** Top-level segment of a `data.a.b.c` path (the declared field name). */
+function dataRootField(field: string): string {
+  return field.slice(5).split('.')[0] ?? ''
+}
+
+/**
+ * Enforce a collection's `searchFields` allowlist on the expensive query
+ * shapes: `contains` (LIKE `%…%` full scan) and `data.*` sorts (temp-btree
+ * scans over json_extract).
+ *
+ * - `searchFields == null` (never configured): passthrough for compat.
+ * - Otherwise only allowlisted root fields may use `contains` or be sorted.
+ *   Rejected filters/sorts are dropped and reported in `errors`.
+ * - All other operators on `data.*` (eq, in, …) stay allowed; abuse is still
+ *   bounded by MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS.
+ */
+export function enforceSearchAllowlist(
+  filters: ParsedFilter[],
+  sort: ParsedSort[],
+  searchFields: string[] | null | undefined
+): EnforcedPublicQuery {
+  if (searchFields == null) {
+    return { filters, sort, errors: [] }
+  }
+  const allowed = new Set(searchFields)
+  const errors: string[] = []
+  const keptFilters = filters.filter((filter) => {
+    if (filter.field.startsWith('data.') && filter.operator === 'contains') {
+      if (!allowed.has(dataRootField(filter.field))) {
+        errors.push(
+          `Filter "${filter.field}" with operator "contains" is not searchable on this collection`
+        )
+        return false
+      }
+    }
+    return true
+  })
+  const keptSort = sort.filter((s) => {
+    if (s.field.startsWith('data.') && !allowed.has(dataRootField(s.field))) {
+      errors.push(`Field "${s.field}" is not sortable on this collection`)
+      return false
+    }
+    return true
+  })
+  return { filters: keptFilters, sort: keptSort, errors }
 }
 
 export function hashFilterParams(

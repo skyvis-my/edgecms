@@ -35,6 +35,7 @@ export const webhooks = sqliteTable(
   (table) => [
     index('webhooks_tenant_enabled_idx').on(table.tenantId, table.enabled),
     index('webhooks_tenant_created_idx').on(table.tenantId, table.createdAt),
+    index('webhooks_enabled_idx').on(table.enabled),
   ]
 )
 

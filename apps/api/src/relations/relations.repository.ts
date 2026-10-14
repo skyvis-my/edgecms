@@ -80,6 +80,7 @@ export const relationsRepository = {
       .from(relations)
       .where(and(...conditions))
       .orderBy(relations.sortOrder)
+      .limit(100)
   },
 
   /** Find all relations where source entry is in the given list of IDs, optionally filtered by field. */
@@ -90,7 +91,9 @@ export const relationsRepository = {
     tenantId?: string
   ): Promise<RelationRow[]> {
     if (sourceEntryIds.length === 0) return []
-    const conditions = [inArray(relations.sourceEntryId, sourceEntryIds)]
+    const cappedIds = [...new Set(sourceEntryIds)].slice(0, 100)
+    if (cappedIds.length === 0) return []
+    const conditions = [inArray(relations.sourceEntryId, cappedIds)]
     if (fieldNames && fieldNames.length > 0) {
       conditions.push(inArray(relations.fieldName, fieldNames))
     }
@@ -102,6 +105,7 @@ export const relationsRepository = {
       .from(relations)
       .where(and(...conditions))
       .orderBy(relations.sortOrder)
+      .limit(100)
   },
 
   /** Find all relations where the given entry is the target (reverse lookup). */
@@ -114,7 +118,7 @@ export const relationsRepository = {
     if (tenantId) {
       conditions.push(eq(relations.tenantId, tenantId))
     }
-    return db.select().from(relations).where(and(...conditions))
+    return db.select().from(relations).where(and(...conditions)).limit(100)
   },
 
   /** Find relations for a specific source entry and field. */
@@ -136,6 +140,7 @@ export const relationsRepository = {
       .from(relations)
       .where(and(...conditions))
       .orderBy(relations.sortOrder)
+      .limit(100)
   },
 
   /** Count relations for a specific source entry and field (for cardinality checks). */

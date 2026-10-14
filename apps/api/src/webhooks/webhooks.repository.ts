@@ -1,4 +1,4 @@
-import { and, desc, eq } from 'drizzle-orm'
+import { and, count, desc, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 
@@ -39,20 +39,38 @@ export const webhooksRepository = {
       .all()
   },
 
+  /** Count webhooks, optionally scoped to a tenant (dashboard composite). */
+  async countByTenant(db: Database, tenantId?: string): Promise<number> {
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') return 0
+    const base = db.select({ value: count() }).from(webhooks) as unknown as {
+      where?: (cond: unknown) => unknown
+      all?: () => Promise<Array<{ value: number }>>
+    } & PromiseLike<Array<{ value: number }>>
+    let rows: Array<{ value: number }>
+    if (tenantId && typeof base.where === 'function') {
+      const scoped = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as {
+        all?: () => Promise<Array<{ value: number }>>
+      } & PromiseLike<Array<{ value: number }>>
+      rows = typeof scoped.all === 'function' ? await scoped.all() : await scoped
+    } else if (typeof base.all === 'function') {
+      rows = await base.all()
+    } else {
+      rows = await base
+    }
+    const value = rows[0]?.value
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  },
+
   /** Find a single webhook by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<WebhookRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select()
       .from(webhooks)
-      .where(eq(webhooks.id, id))
+      .where(and(eq(webhooks.id, id), eq(webhooks.tenantId, tenantScope)))
       .limit(1)
       .all()
-    const row = rows[0]
-    if (!row || row.tenantId !== tenantScope) {
-      return undefined
-    }
-    return row
+    return rows[0]
   },
 
   /** Insert a new webhook row. */
@@ -69,21 +87,22 @@ export const webhooksRepository = {
     data: Partial<Omit<WebhookInsert, 'id'>>,
     tenantId?: string
   ): Promise<WebhookRow | undefined> {
-    const existing = await this.findById(db, id, tenantId)
-    if (!existing) {
-      return undefined
-    }
-    const rows = await db.update(webhooks).set(data).where(eq(webhooks.id, id)).returning()
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .update(webhooks)
+      .set(data)
+      .where(and(eq(webhooks.id, id), eq(webhooks.tenantId, tenantScope)))
+      .returning()
     return rows[0]
   },
 
   /** Delete a webhook by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
-    const existing = await this.findById(db, id, tenantId)
-    if (!existing) {
-      return false
-    }
-    const rows = await db.delete(webhooks).where(eq(webhooks.id, id)).returning({ id: webhooks.id })
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .delete(webhooks)
+      .where(and(eq(webhooks.id, id), eq(webhooks.tenantId, tenantScope)))
+      .returning({ id: webhooks.id })
     return rows.length > 0
   },
 
