@@ -1,5 +1,6 @@
 import { createAuthClient } from 'better-auth/react'
 import { resolveApiBasePath } from './api-base-path'
+import { clearAccessTokens } from './access-token'
 import { clearCachedSession, getSessionWithLocalCache } from './session-fetch'
 import type { SessionDataShape } from './session-fetch'
 
@@ -83,6 +84,7 @@ export async function refreshSessionAfterLogin() {
 export async function signOutAndClearSession() {
   const result = await authClient.signOut()
   clearCachedSession()
+  clearAccessTokens()
   return result
 }
 

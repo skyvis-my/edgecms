@@ -1,81 +1,124 @@
 /**
- * Auth revision counters (KV-backed).
+ * KV-backed revision counters for stateless RBAC access tokens.
  *
- * Access tokens embed `rv` (per-user-per-tenant auth revision) and `pv`
- * (per-tenant permission revision). Bumping a counter invalidates previously
- * issued tokens without tracking them individually: validators reject tokens
- * whose embedded revision is older than the current counter.
+ * No schema migration required: revisions live in CACHE (KV) only.
+ * - `rv` (auth revision): bumped when a user's global role or a
+ *   tenant membership changes.
+ * - `pv` (permission revision): bumped when a tenant's roles or
+ *   permissions change.
  *
- * All functions tolerate a missing KV binding (local tests, non-worker
- * runtimes) by returning 0 / no-op.
+ * Guard behavior: tokens fresher than CHECK_AFTER_SECONDS skip the KV
+ * read entirely (zero I/O). Older tokens do a single cheap KV read;
+ * on mismatch the guard falls back to the D1 source of truth and the
+ * client refreshes via `GET /api/auth/access-token`.
  */
 
-function userRevisionKey(userId: string, tenantId: string): string {
-  return `authrev:user:${userId}:${tenantId}`
+export const AUTH_REVISION_CHECK_AFTER_SECONDS = 60
+export const AUTH_REVISION_KV_TTL_SECONDS = 60 * 60 * 24 * 7
+
+function authRevisionKey(userId: string, tenantId: string): string {
+  return `authrev:v1:${userId}:${tenantId}`
 }
 
 function permissionRevisionKey(tenantId: string): string {
-  return `authrev:perms:${tenantId}`
+  return `permrev:v1:${tenantId}`
 }
 
-function parseRevision(raw: string | null): number {
-  if (!raw) return 0
-  const value = Number.parseInt(raw, 10)
-  return Number.isFinite(value) && value >= 0 ? value : 0
+function parseRevision(raw: string | null | undefined): number | undefined {
+  if (raw === null || raw === undefined) return undefined
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value < 0) return undefined
+  return value
 }
 
-function hasKvGet(kv: unknown): kv is Pick<KVNamespace, 'get'> {
-  return (
-    !!kv &&
-    typeof (kv as { get?: unknown }).get === 'function'
-  )
+async function kvGet(
+  kv: Pick<KVNamespace, 'get'> | undefined,
+  key: string
+): Promise<string | null | undefined> {
+  if (!kv) return undefined
+  try {
+    return await kv.get(key)
+  } catch {
+    return undefined
+  }
 }
 
-function hasKvPut(kv: unknown): kv is Pick<KVNamespace, 'put'> {
-  return (
-    !!kv &&
-    typeof (kv as { put?: unknown }).put === 'function'
-  )
-}
-
-/** Current auth revision for a user in a tenant (0 when unknown). */
+/** Current auth revision for a user+tenant. Undefined = unknown (treat as fresh). */
 export async function getAuthRevision(
-  kv: KVNamespace | undefined | null,
+  kv: Pick<KVNamespace, 'get'> | undefined,
   userId: string,
   tenantId: string
-): Promise<number> {
-  if (!hasKvGet(kv)) return 0
-  return parseRevision(await kv.get(userRevisionKey(userId, tenantId)))
+): Promise<number | undefined> {
+  return parseRevision(await kvGet(kv, authRevisionKey(userId, tenantId)))
 }
 
-/** Current permission revision for a tenant (0 when unknown). */
+/** Current permission revision for a tenant. Undefined = unknown (treat as fresh). */
 export async function getPermissionRevision(
-  kv: KVNamespace | undefined | null,
+  kv: Pick<KVNamespace, 'get'> | undefined,
   tenantId: string
-): Promise<number> {
-  if (!hasKvGet(kv)) return 0
-  return parseRevision(await kv.get(permissionRevisionKey(tenantId)))
+): Promise<number | undefined> {
+  return parseRevision(await kvGet(kv, permissionRevisionKey(tenantId)))
 }
 
-/** Bump a user's auth revision (role removed/changed) and return the new value. */
+async function kvPut(
+  kv: (Pick<KVNamespace, 'get'> & Partial<Pick<KVNamespace, 'put'>>) | undefined,
+  key: string,
+  value: number
+): Promise<number> {
+  if (kv?.put) {
+    try {
+      await kv.put(key, String(value), { expirationTtl: AUTH_REVISION_KV_TTL_SECONDS })
+    } catch {
+      // Best-effort: a failed bump only extends the stale window until TTL expiry.
+    }
+  }
+  return value
+}
+
+/** Best-effort bump after membership/global-role changes. Returns new revision. */
 export async function bumpAuthRevision(
-  kv: KVNamespace | undefined | null,
+  kv: (Pick<KVNamespace, 'get'> & Partial<Pick<KVNamespace, 'put'>>) | undefined,
   userId: string,
   tenantId: string
 ): Promise<number> {
-  if (!hasKvPut(kv)) return 0
-  const next = (await getAuthRevision(kv as KVNamespace, userId, tenantId)) + 1
-  await kv.put(userRevisionKey(userId, tenantId), String(next))
-  return next
+  const current = (await getAuthRevision(kv, userId, tenantId)) ?? 0
+  return kvPut(kv, authRevisionKey(userId, tenantId), current + 1)
 }
 
-/** Bump a tenant's permission revision (role definitions changed). */
+/** Best-effort bump after role/permission definition changes. Returns new revision. */
 export async function bumpPermissionRevision(
-  kv: KVNamespace | undefined | null,
+  kv: (Pick<KVNamespace, 'get'> & Partial<Pick<KVNamespace, 'put'>>) | undefined,
   tenantId: string
 ): Promise<number> {
-  if (!hasKvPut(kv)) return 0
-  const next = (await getPermissionRevision(kv as KVNamespace, tenantId)) + 1
-  await kv.put(permissionRevisionKey(tenantId), String(next))
-  return next
+  const current = (await getPermissionRevision(kv, tenantId)) ?? 0
+  return kvPut(kv, permissionRevisionKey(tenantId), current + 1)
+}
+
+/** True when the token is young enough to skip the KV revision check. */
+export function isTokenFresh(
+  iat: number | undefined,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+  thresholdSeconds: number = AUTH_REVISION_CHECK_AFTER_SECONDS
+): boolean {
+  if (typeof iat !== 'number' || !Number.isFinite(iat)) return false
+  return nowSeconds - iat < thresholdSeconds
+}
+
+/**
+ * True when embedded revisions match (or are newer than) stored revisions.
+ * Unknown stored revisions (KV miss) count as fresh — TTL expiry bounds risk.
+ */
+export function isRevisionFresh(input: {
+  tokenRv?: number
+  tokenPv?: number
+  storedRv?: number
+  storedPv?: number
+}): boolean {
+  if (input.storedRv !== undefined && input.tokenRv !== undefined) {
+    if (input.tokenRv < input.storedRv) return false
+  }
+  if (input.storedPv !== undefined && input.tokenPv !== undefined) {
+    if (input.tokenPv < input.storedPv) return false
+  }
+  return true
 }

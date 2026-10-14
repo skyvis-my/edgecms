@@ -21,51 +21,59 @@ export type JwtValidationConfig = {
   required?: boolean
 }
 
-export type JwtValidationResult =
-  | { valid: true; payload?: JwtPayload }
-  | {
-      valid: false
-      code: 'JWT_REQUIRED' | 'JWT_INVALID'
-      message: string
-    }
+export type AccessTokenClaims = {
+  sub: string
+  role?: string
+  tid?: string
+  tsl?: string
+  trl?: string
+  rv?: number
+  pv?: number
+  email?: string
+  sa?: number
+  iss?: string
+  aud?: string | string[]
+  exp?: number
+  iat?: number
+}
 
-/** Default access-token lifetime (1 hour). */
-export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 3600
+export type CreateAccessTokenInput = {
+  sub: string
+  role?: string
+  tid?: string
+  tsl?: string
+  trl?: string
+  rv?: number
+  pv?: number
+  email?: string
+  sa?: boolean
+}
 
-export type AccessTokenOptions = {
+export type CreateAccessTokenOptions = {
   issuer?: string
-  audience?: string | string[]
+  audience?: string
   ttlSeconds?: number
   issuedAtSeconds?: number
 }
 
-function base64UrlEncode(bytes: Uint8Array): string {
+/** Default lifetime for RBAC access tokens (10 minutes). Bounds staleness. */
+export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 600
+
+const MAX_CLAIM_STRING_LENGTH = 128
+
+function base64UrlEncodeBytes(bytes: Uint8Array): string {
   let binary = ''
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i] as number)
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
 }
 
-/**
- * Mint an HS256 access token. Mirrors validateRequestJwt so round-trips verify.
- */
-export async function createAccessToken(
-  claims: Record<string, unknown>,
-  secret: string,
-  opts: AccessTokenOptions = {}
-): Promise<string> {
-  if (!secret) throw new Error('JWT secret is not configured')
-  const issuedAt = opts.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
-  const ttl = opts.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
-  const payload: JwtPayload = {
-    ...claims,
-    iat: issuedAt,
-    exp: issuedAt + ttl,
-  }
-  if (opts.issuer !== undefined) payload.iss = opts.issuer
-  if (opts.audience !== undefined) payload.aud = opts.audience
-  const headerPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
-  const payloadPart = base64UrlEncode(new TextEncoder().encode(JSON.stringify(payload)))
-  const signingInput = `${headerPart}.${payloadPart}`
+function base64UrlEncodeJson(value: unknown): string {
+  return base64UrlEncodeBytes(new TextEncoder().encode(JSON.stringify(value)))
+}
+
+async function signHs256Signature(signingInput: string, secret: string): Promise<string> {
   const key = await crypto.subtle.importKey(
     'raw',
     new TextEncoder().encode(secret),
@@ -74,8 +82,99 @@ export async function createAccessToken(
     ['sign']
   )
   const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(signingInput))
-  return `${signingInput}.${base64UrlEncode(new Uint8Array(signature))}`
+  return base64UrlEncodeBytes(new Uint8Array(signature))
 }
+
+/**
+ * Mint a short-lived stateless RBAC access token.
+ *
+ * Encodes global role + single-tenant membership so the hot path can
+ * authorize without D1 reads. Covers one tenant per token to bound size.
+ */
+export async function createAccessToken(
+  input: CreateAccessTokenInput,
+  secret: string,
+  options: CreateAccessTokenOptions = {}
+): Promise<string> {
+  if (!input.sub) throw new Error('createAccessToken requires sub')
+  if (!secret) throw new Error('createAccessToken requires secret')
+  const ttl = options.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
+  const iat = options.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
+  const payload: Record<string, unknown> = {
+    sub: input.sub,
+    iat,
+    exp: iat + ttl,
+  }
+  if (options.issuer) payload.iss = options.issuer
+  if (options.audience) payload.aud = options.audience
+  if (input.role) payload.role = input.role
+  if (input.tid) payload.tid = input.tid
+  if (input.tsl) payload.tsl = input.tsl
+  if (input.trl) payload.trl = input.trl
+  if (typeof input.rv === 'number') payload.rv = input.rv
+  if (typeof input.pv === 'number') payload.pv = input.pv
+  if (input.email) payload.email = input.email
+  if (input.sa) payload.sa = 1
+
+  const headerPart = base64UrlEncodeJson({ alg: 'HS256', typ: 'JWT' })
+  const payloadPart = base64UrlEncodeJson(payload)
+  const signaturePart = await signHs256Signature(`${headerPart}.${payloadPart}`, secret)
+  return `${headerPart}.${payloadPart}.${signaturePart}`
+}
+
+function asClaimString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_CLAIM_STRING_LENGTH) return undefined
+  return trimmed
+}
+
+function asRevision(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) return undefined
+  return value
+}
+
+/**
+ * Extract typed RBAC claims from an already signature-verified JWT payload.
+ * Returns undefined when the payload is not a usable access token.
+ */
+export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenClaims | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const record = payload as Record<string, unknown>
+  const sub = asClaimString(record.sub)
+  if (!sub) return undefined
+  const claims: AccessTokenClaims = { sub }
+  const role = asClaimString(record.role)
+  if (role) claims.role = role
+  const tid = asClaimString(record.tid)
+  if (tid) claims.tid = tid
+  const tsl = asClaimString(record.tsl)
+  if (tsl) claims.tsl = tsl
+  const trl = asClaimString(record.trl)
+  if (trl) claims.trl = trl
+  const rv = asRevision(record.rv)
+  if (rv !== undefined) claims.rv = rv
+  const pv = asRevision(record.pv)
+  if (pv !== undefined) claims.pv = pv
+  const email = asClaimString(record.email)
+  if (email) claims.email = email
+  if (record.sa === 1 || record.sa === true) claims.sa = 1
+  if (typeof record.iat === 'number') claims.iat = record.iat
+  if (typeof record.exp === 'number') claims.exp = record.exp
+  if (typeof record.iss === 'string') claims.iss = record.iss
+  if (typeof record.aud === 'string' || Array.isArray(record.aud)) {
+    claims.aud = record.aud as string | string[]
+  }
+  return claims
+}
+
+export type JwtValidationResult =
+  | { valid: true; payload?: JwtPayload }
+  | {
+      valid: false
+      code: 'JWT_REQUIRED' | 'JWT_INVALID'
+      message: string
+    }
 
 function base64UrlToUint8Array(value: string): Uint8Array {
   const normalized = value.replace(/-/g, '+').replace(/_/g, '/')

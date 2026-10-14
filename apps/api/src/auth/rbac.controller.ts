@@ -1,5 +1,8 @@
+import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
+import { bumpPermissionRevision } from '@/auth/auth-revision'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import type { Env } from '@/env'
 import type { Database } from '@/database/db'
 import { toServiceResponse } from '@/shared/utils/service-response'
 import type { TenantContext } from '@/tenants/tenant-context'
@@ -108,11 +111,11 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     }),
   }, async ({ body, db, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
-    return toServiceResponse(
-      set,
-      await rbacService.createCustomRole(db, tenantCtx.tenant.id, body),
-      { successStatus: 201 }
-    )
+    const result = await rbacService.createCustomRole(db, tenantCtx.tenant.id, body)
+    if (result.success) {
+      await bumpPermissionRevision((env as unknown as Env).CACHE, tenantCtx.tenant.id)
+    }
+    return toServiceResponse(set, result, { successStatus: 201 })
   })
 
   /**
@@ -126,10 +129,11 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     }),
   }, async ({ body, db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
-    return toServiceResponse(
-      set,
-      await rbacService.updateRole(db, tenantCtx.tenant.id, params.roleId, body)
-    )
+    const result = await rbacService.updateRole(db, tenantCtx.tenant.id, params.roleId, body)
+    if (result.success) {
+      await bumpPermissionRevision((env as unknown as Env).CACHE, tenantCtx.tenant.id)
+    }
+    return toServiceResponse(set, result)
   })
 
   /**
@@ -137,11 +141,11 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
    */
   .delete('/:roleId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
-    return toServiceResponse(
-      set,
-      await rbacService.deleteCustomRole(db, tenantCtx.tenant.id, params.roleId),
-      { defaultErrorStatus: 403 }
-    )
+    const result = await rbacService.deleteCustomRole(db, tenantCtx.tenant.id, params.roleId)
+    if (result.success) {
+      await bumpPermissionRevision((env as unknown as Env).CACHE, tenantCtx.tenant.id)
+    }
+    return toServiceResponse(set, result, { defaultErrorStatus: 403 })
   })
 
   /**

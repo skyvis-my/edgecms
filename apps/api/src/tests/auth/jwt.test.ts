@@ -104,7 +104,7 @@ describe('createAccessToken', () => {
   })
 
   it('uses the default TTL when none is provided', async () => {
-    expect(ACCESS_TOKEN_DEFAULT_TTL_SECONDS).toBe(3600)
+    expect(ACCESS_TOKEN_DEFAULT_TTL_SECONDS).toBe(600)
     const before = Math.floor(Date.now() / 1000)
     const token = await createAccessToken({ sub: 'u1' }, 's3cret')
     const request = new Request('http://localhost/x', {
@@ -128,7 +128,8 @@ describe('createAccessToken', () => {
     expect(result.valid).toBe(false)
   })
 
-  it('throws without a secret', async () => {
+  it('requires sub and secret', async () => {
+    await expect(createAccessToken({ sub: '' }, 's3cret')).rejects.toThrow('sub')
     await expect(createAccessToken({ sub: 'u1' }, '')).rejects.toThrow('secret')
   })
 })

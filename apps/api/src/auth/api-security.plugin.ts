@@ -8,8 +8,9 @@ import {
   setCorsHeaders,
   toResponseHeaders,
 } from './cors'
-import { requiresAuthorizationCheck, authorizeApiRequest, type DbPermission } from './authorization'
-import { validateRequestJwt } from './jwt'
+import { requiresAuthorizationCheck, authorizeApiRequest } from './authorization'
+import { parseAccessClaims, validateRequestJwt, type AccessTokenClaims } from './jwt'
+import { resolveFastPathActor, type FastPathActor } from './access-token-guard'
 import { requiresCsrf, validateCsrfToken } from './csrf.middleware'
 import {
   consumeRateLimitDistributed,
@@ -168,6 +169,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const typedEnv = env as Env
       const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
 
+      let accessClaims: AccessTokenClaims | undefined
       if (shouldCheckAuthorization) {
         const jwtValidation = await validateRequestJwt(ctx.request, {
           secret: typedEnv.JWT_HS256_SECRET,
@@ -179,14 +181,45 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           ctx.set.status = 401
           return createErrorEnvelope(jwtValidation.code, jwtValidation.message)
         }
+        if (jwtValidation.payload) {
+          accessClaims = parseAccessClaims(jwtValidation.payload)
+        }
       }
 
-      let actorId: string | undefined
-      let actorRole: ActorRole | undefined
+      // Stateless fast path: valid RBAC claims skip session + membership D1 reads.
+      // Session-auth endpoints (/api/me) always use the session source of truth.
+      // A stale token is rejected with TOKEN_STALE (never silently downgraded
+      // to DB) so demotions take effect and the client refreshes promptly.
+      let fastActor: FastPathActor | undefined
+      if (accessClaims && shouldCheckAuthorization && !isSessionAuthPath(pathname)) {
+        try {
+          const fastResult = await resolveFastPathActor({
+            claims: accessClaims,
+            tenantSlug,
+            kv: typedEnv.CACHE,
+          })
+          if (fastResult.kind === 'stale') {
+            ctx.set.status = 401
+            return createErrorEnvelope(
+              'TOKEN_STALE',
+              'Access token is stale; refresh and retry'
+            )
+          }
+          fastActor = fastResult.kind === 'hit' ? fastResult.actor : undefined
+        } catch (err) {
+          logger.warn('fast_path_resolution_failed', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+          fastActor = undefined
+        }
+      }
+
+      let actorId: string | undefined = fastActor?.actorId
+      let actorRole: ActorRole | undefined = fastActor?.actorRole
       let actorSessionRoleRaw: string | undefined
       let actorUserRoleRaw: string | undefined
-      let actorEmail: string | undefined
-      if (shouldResolveActorSession(pathname, method)) {
+      let actorEmail: string | undefined = fastActor?.actorEmail
+      if (!fastActor && shouldResolveActorSession(pathname, method)) {
         try {
           const actor = await resolveActorSessionDetails(ctx.request)
           actorId = actor.actorId
@@ -228,11 +261,19 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
 
       if (shouldCheckAuthorization) {
         const superAdminEmails = parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
-        let tenantId: string | undefined
-        let tenantRole: TenantActorRole | undefined
+        let tenantId: string | undefined = fastActor?.tenantId
+        let tenantRole: TenantActorRole | undefined = fastActor?.tenantRole
+        let fastCustomRole: string | undefined = fastActor?.customTenantRole
         const db = actorId && tenantSlug ? createDb(typedEnv.DB) : undefined
 
-        if (actorId && tenantSlug && db) {
+        if (fastActor && tenantSlug && !tenantId) {
+          // Global-only token on a tenant route: fall back to DB for membership.
+          fastCustomRole = undefined
+          tenantId = undefined
+          tenantRole = undefined
+        }
+
+        if ((!fastActor || (tenantSlug && !tenantId)) && actorId && tenantSlug && db) {
           let tenantPromise = getCachedTenant(ctx.request, tenantSlug)
           if (!tenantPromise) {
             tenantPromise = tenantsService
@@ -257,32 +298,40 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           tenantRole = roleResult ? (roleResult as TenantActorRole) : undefined
         }
 
-        // Fetch custom permissions from database if tenant role exists
-        let customPermissions: DbPermission[] | undefined
-        if (tenantId && tenantRole && db) {
-          const permissionsResult = await rbacService.getEffectivePermissions(
-            db,
-            tenantId,
-            tenantRole
-          )
-          if (permissionsResult.success) {
-            customPermissions = permissionsResult.data
-          }
+        const principal = {
+          actorId,
+          actorRole,
+          tenantRole,
+          isSuperAdmin:
+            fastActor?.isSuperAdminByToken === true ||
+            hasSuperAdminRole(actorSessionRoleRaw) ||
+            hasSuperAdminRole(actorUserRoleRaw),
+          isSuperAdminByEmail: isSuperAdminEmail(actorEmail, superAdminEmails),
         }
 
-        const authorization = authorizeApiRequest({
-          pathname,
-          method,
-          principal: {
-            actorId,
-            actorRole,
-            tenantRole,
-            isSuperAdmin:
-              hasSuperAdminRole(actorSessionRoleRaw) || hasSuperAdminRole(actorUserRoleRaw),
-            isSuperAdminByEmail: isSuperAdminEmail(actorEmail, superAdminEmails),
-          },
-          customPermissions,
-        })
+        let authorization = authorizeApiRequest({ pathname, method, principal })
+        if (!authorization.allowed && authorization.code === 'FORBIDDEN' && tenantId && db) {
+          // DB permissions are additive grants over role abilities. A deny from
+          // role claims alone may still be allowed by a custom grant, so fetch
+          // once and re-evaluate. Custom role names always need this lookup;
+          // the common allow case stays at zero D1 reads.
+          const roleForPerms = fastCustomRole ?? (!fastActor ? tenantRole : undefined)
+          if (roleForPerms) {
+            const permissionsResult = await rbacService.getEffectivePermissions(
+              db,
+              tenantId,
+              roleForPerms
+            )
+            if (permissionsResult.success) {
+              authorization = authorizeApiRequest({
+                pathname,
+                method,
+                principal,
+                customPermissions: permissionsResult.data,
+              })
+            }
+          }
+        }
         if (!authorization.allowed) {
           ctx.set.status = authorization.status
           return createErrorEnvelope(authorization.code, authorization.message)
