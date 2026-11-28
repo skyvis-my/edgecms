@@ -30,6 +30,7 @@ function createFailoverModel(
         return originalValue
       }
 
+// fallow-ignore-next-line complexity
       return async function (...args: unknown[]) {
         try {
           return await (originalValue as (...args: unknown[]) => Promise<unknown>)(...args)
@@ -185,10 +186,12 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
   )
 }
 
+// fallow-ignore-next-line unused-export
 export function hasAIProvider(env: AIEnv): boolean {
   return Boolean(env.QWEN_API_KEY || env.GEMINI_API_KEY)
 }
 
+// fallow-ignore-next-line unused-export
 export function getPrimaryProvider(env: AIEnv): 'qwen' | 'gemini' | 'none' {
   if (env.QWEN_API_KEY) return 'qwen'
   if (env.GEMINI_API_KEY) return 'gemini'

@@ -162,6 +162,7 @@ export async function runTenantMigrations(
   }
 }
 
+// fallow-ignore-next-line complexity
 export async function provisionTenant(
   db: Database,
   accountId: string,

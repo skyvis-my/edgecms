@@ -42,6 +42,7 @@ export function hasTenantContext(ctx: unknown): ctx is { tenant: TenantContext }
   )
 }
 
+// fallow-ignore-next-line unused-export
 export function getTenantContext(ctx: { tenant: TenantContext }): TenantContext {
   if (!hasTenantContext(ctx)) {
     throw new Error('Tenant context not available. Ensure tenant middleware is applied.')

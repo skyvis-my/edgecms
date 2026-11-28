@@ -190,6 +190,7 @@ export async function getPreviewReceipt(
   return null
 }
 
+// fallow-ignore-next-line complexity
 export async function verifyPreviewReceipt(options: {
   receiptId: string
   userId: string

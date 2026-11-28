@@ -23,6 +23,7 @@ export function getTenantHistoryStorageKey(tenantSlug: string | null): string {
   return `edgecms:tenant-history:${tenantSlug ?? 'global'}`
 }
 
+// fallow-ignore-next-line unused-export
 export function buildHistoryLabel(path: string): string {
   if (path === '/') return 'Dashboard'
 

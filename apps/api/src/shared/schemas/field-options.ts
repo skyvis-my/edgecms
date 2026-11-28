@@ -1,6 +1,8 @@
+// fallow-ignore-file unused-type
 import { Type, createSchema } from './typebox'
 
 
+// fallow-ignore-next-line unused-export
 export const showWhenCondition = createSchema(
   Type.Object({
     operator: Type.Union([

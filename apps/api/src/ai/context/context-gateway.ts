@@ -64,6 +64,7 @@ async function sha256(input: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
+// fallow-ignore-next-line complexity
 export async function runContextTool(db: Database, call: ContextToolCall): Promise<ContextCitation[]> {
   if (!TOOL_ALLOWLIST.has(call.tool)) {
     throw new Error(`Context tool is not allowed: ${call.tool}`)

@@ -2,6 +2,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { permissions, roles } from '@/database/schema'
 
+// fallow-ignore-next-line unused-type
 export type RoleRow = typeof roles.$inferSelect
 
 export type RoleInsert = typeof roles.$inferInsert

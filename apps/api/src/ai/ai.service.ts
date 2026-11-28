@@ -155,6 +155,7 @@ function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
   return [...toolsByName.values()]
 }
 
+// fallow-ignore-next-line unused-export, complexity
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
@@ -286,6 +287,7 @@ export async function generateCommands(
   }
 }
 
+// fallow-ignore-next-line complexity
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string

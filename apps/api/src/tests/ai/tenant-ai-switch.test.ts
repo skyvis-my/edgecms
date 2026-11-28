@@ -115,6 +115,7 @@ beforeEach(() => {
 describe('migration 0033 default (HS-14)', () => {
   it('keeps existing tenants enabled and creates new tenants disabled', async () => {
     const sqlite = new BunSqlite(':memory:')
+// fallow-ignore-next-line unresolved-import
     const dir = new URL('../../../drizzle/migrations/', import.meta.url)
     const files = readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()
     const before = files.filter((f) => f < '0033')

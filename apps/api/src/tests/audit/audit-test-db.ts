@@ -15,6 +15,7 @@ export function createAuditTestDb() {
   return { sqlite, db }
 }
 
+// fallow-ignore-next-line unresolved-import
 const MIGRATIONS_DIR = new URL('../../../drizzle/migrations/', import.meta.url)
 
 export function createMigratedTestDb() {

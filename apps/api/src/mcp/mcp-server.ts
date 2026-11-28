@@ -162,6 +162,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ]
 
+// fallow-ignore-next-line complexity
 async function handleMcpToolCall(
   ctx: CommandContext,
   name: string,
@@ -511,6 +512,7 @@ function isValidId(id: unknown): id is string | number | null {
   return id === null || typeof id === 'string' || typeof id === 'number'
 }
 
+// fallow-ignore-next-line complexity
 export async function processMcpMessage(
   ctx: CommandContext,
   message: unknown

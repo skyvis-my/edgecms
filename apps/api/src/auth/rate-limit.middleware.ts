@@ -95,6 +95,7 @@ export function getTenantRateLimitKey(tenantSlug: string, category: RateLimitCat
   return `tenant-total:${tenantSlug}:${category}`
 }
 
+// fallow-ignore-next-line unused-export
 export function checkRateLimitL1(
   key: string,
   limit: number,

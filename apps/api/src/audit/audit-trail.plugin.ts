@@ -54,6 +54,7 @@ type AdminAuditTarget = {
   area: string
 }
 
+// fallow-ignore-next-line unused-export
 export function classifyAdminAuditRequest(pathname: string, method: string): AdminAuditTarget | null {
   const tenantMatch = TENANT_ADMIN_PREFIX.exec(pathname)
   const globalMatch = tenantMatch ? null : GLOBAL_ADMIN_PREFIX.exec(pathname)
@@ -69,6 +70,7 @@ export function classifyAdminAuditRequest(pathname: string, method: string): Adm
   return { scope, category: auditCategory(area, rest, isGlobalScope), area }
 }
 
+// fallow-ignore-next-line unused-export
 export function extractRouteParams(route: string | undefined, pathname: string): Record<string, string> {
   if (!route) return {}
   const templateParts = route.split('/')

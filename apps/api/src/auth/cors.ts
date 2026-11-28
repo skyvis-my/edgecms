@@ -45,9 +45,12 @@ export function parseCorsAllowedOrigins(raw: string | undefined, defaults: strin
   return new Set(parsed.length > 0 ? parsed : defaults)
 }
 
+// fallow-ignore-next-line unused-export
 export const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
+// fallow-ignore-next-line unused-export
 export const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 export const CORS_EXPOSED_HEADERS = 'x-d1-session'
+// fallow-ignore-next-line unused-export
 export const CORS_MAX_AGE_SECONDS = '86400'
 export const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
 

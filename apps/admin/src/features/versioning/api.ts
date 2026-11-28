@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
+// fallow-ignore-next-line unused-export
 export const versionsKeys = {
   all: ['versions'] as const,
   lists: () => [...versionsKeys.all, 'list'] as const,

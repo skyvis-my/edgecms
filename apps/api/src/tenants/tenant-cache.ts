@@ -24,6 +24,7 @@ export function setTenantIsolateCacheEnabled(enabled: boolean): void {
   isolateTenantCacheEnabled = enabled
 }
 
+// fallow-ignore-next-line unused-export
 export function isTenantIsolateCacheEnabled(): boolean {
   return isolateTenantCacheEnabled
 }

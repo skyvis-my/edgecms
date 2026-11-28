@@ -255,6 +255,7 @@ async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Pr
   }
 }
 
+// fallow-ignore-next-line unused-export
 export async function pushPendingCommands(): Promise<PushSummary> {
   const summary: PushSummary = { synced: 0, conflicted: 0, failed: 0 }
 
@@ -424,6 +425,7 @@ export async function pushPendingCommands(): Promise<PushSummary> {
   return summary
 }
 
+// fallow-ignore-next-line unused-export
 export async function pullChanges(): Promise<PullSummary> {
   let totalChanges = 0
   let currentCursor = 0

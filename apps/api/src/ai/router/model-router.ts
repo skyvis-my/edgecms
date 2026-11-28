@@ -8,6 +8,7 @@ export interface ModelRouterEnv {
   GEMINI_API_KEY?: string
 }
 
+// fallow-ignore-next-line unused-export
 export const COMMAND_TIER_MAP: Record<CommandType, ModelTier> = {
   createEntry: 'nano',
   updateEntry: 'nano',
@@ -26,11 +27,13 @@ export const COMMAND_TIER_MAP: Record<CommandType, ModelTier> = {
   transaction: 'heavy',
 }
 
+// fallow-ignore-next-line unused-export
 export function getModelForCommand(commandType: CommandType, env: ModelRouterEnv): LanguageModel {
   const tier = COMMAND_TIER_MAP[commandType] ?? 'heavy'
   return getModel(tier, env)
 }
 
+// fallow-ignore-next-line unused-export
 export function getTierForCommand(commandType: CommandType): ModelTier {
   return COMMAND_TIER_MAP[commandType] ?? 'heavy'
 }

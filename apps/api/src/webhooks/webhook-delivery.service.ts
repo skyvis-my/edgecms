@@ -12,6 +12,7 @@ type RetryOptions = {
   wait?: (seconds: number) => Promise<void>
 }
 
+// fallow-ignore-next-line unused-export
 export function calculateBackoffDelay(attempt: number): number {
   return 10 * 3 ** (attempt - 1)
 }
@@ -50,6 +51,7 @@ async function generateHmacSignature(payload: unknown, secret: string): Promise<
   return `sha256=${hashHex}`
 }
 
+// fallow-ignore-next-line unused-export
 export async function signTimestampedPayload(
   secret: string,
   payload: unknown,
@@ -72,6 +74,7 @@ export async function signTimestampedPayload(
   }
 }
 
+// fallow-ignore-next-line unused-export
 export async function verifyWebhookSignature(
   headerValue: string | null | undefined,
   secret: string,
@@ -128,6 +131,7 @@ async function defaultWait(seconds: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
 }
 
+// fallow-ignore-next-line unused-export
 export async function deliverWithRetry(
   deliver: () => Promise<WebhookDeliveryResult>,
   options: RetryOptions

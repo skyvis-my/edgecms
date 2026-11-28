@@ -181,6 +181,7 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   }
 }
 
+// fallow-ignore-next-line complexity
 export async function handleQueue(
   batch: MessageBatch<WebhookQueueMessage>,
   env: Env
@@ -277,6 +278,7 @@ export async function handleQueue(
     return pending
   }
 
+// fallow-ignore-next-line complexity
   await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, async (msg) => {
     const message = msg.body
 

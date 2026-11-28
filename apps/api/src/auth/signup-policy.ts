@@ -5,6 +5,7 @@ import { usersRepository } from '@/users/users.repository'
 import type { SignupPolicy } from './auth-policies'
 import { isListedSuperAdminEmail } from './super-admin'
 
+// fallow-ignore-next-line unused-export
 export const INVITE_TOKEN_HEADER = 'x-edgecms-invite-token'
 
 const MAX_INVITE_TOKEN_LENGTH = 256

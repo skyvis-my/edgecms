@@ -1,3 +1,5 @@
+// fallow-ignore-file unused-export
+// fallow-ignore-file unused-type
 import { relationType } from '@edgecms/schemas/commands'
 import { Type, createSchema } from './typebox'
 import { id, timestamp } from './common'

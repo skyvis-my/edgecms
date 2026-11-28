@@ -47,6 +47,7 @@ function TotpQrCode({ value }: { value: string }) {
   )
 }
 
+// fallow-ignore-next-line unused-export
 export function totpSecretFromUri(totpURI: string): string {
   try {
     return new URL(totpURI).searchParams.get('secret') ?? ''

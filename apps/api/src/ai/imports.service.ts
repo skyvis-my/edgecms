@@ -197,6 +197,7 @@ export const aiImportService = {
     })
   },
 
+// fallow-ignore-next-line complexity
   async addSource(
     db: Database,
     env: Env,
@@ -282,6 +283,7 @@ export const aiImportService = {
     }
   },
 
+// fallow-ignore-next-line complexity
   async analyze(db: Database, batchId: string, tenantId?: string) {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')

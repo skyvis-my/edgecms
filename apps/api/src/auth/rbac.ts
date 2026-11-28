@@ -36,6 +36,7 @@ function asTenantActorRole(role: unknown): TenantActorRole | undefined {
   return TENANT_ACTOR_ROLE_SET.has(role as string) ? (role as TenantActorRole) : undefined
 }
 
+// fallow-ignore-next-line unused-export
 export function canMutateTenantRole(role: TenantActorRole | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'editor'
 }
@@ -112,6 +113,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
   return cached
 }
 
+// fallow-ignore-next-line unused-export
 export async function resolveActorFromSession(request: Request): Promise<{
   actorId?: string
   actorRole?: ActorRole

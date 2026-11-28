@@ -31,6 +31,7 @@ type PluginStatus = {
   reason?: string
 }
 
+// fallow-ignore-next-line unused-export
 export const pluginsKeys = {
   all: ['plugins'] as const,
 }

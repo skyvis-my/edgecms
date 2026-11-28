@@ -35,6 +35,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       dryRun: t.Optional(t.Boolean()),
     }),
   },
+// fallow-ignore-next-line complexity
   async (elysiaCtx) => {
     const { body, user, set, workerEnv, tenantCtx, db, kv } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)

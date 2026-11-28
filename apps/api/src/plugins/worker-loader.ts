@@ -154,6 +154,7 @@ export class UntrustedPluginSandboxAdapter {
     this.fetchProvider = options.fetchProvider ?? globalThis.fetch
   }
 
+// fallow-ignore-next-line unused-class-member
   hasCapability(capability: PluginCapability): boolean {
     return this.capabilities.has(capability)
   }

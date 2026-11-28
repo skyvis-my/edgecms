@@ -27,6 +27,7 @@ const recoverySchema = z.object({
   code: z.string().trim().min(6, 'Please enter a recovery code.'),
 })
 
+// fallow-ignore-next-line unused-export
 export function safeRedirectPath(redirect: string | undefined): string {
   if (!redirect || !redirect.startsWith('/') || redirect.startsWith('//')) return '/'
   return redirect

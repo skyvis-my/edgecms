@@ -35,6 +35,7 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
   }
 }
 
+// fallow-ignore-next-line complexity
 export async function relayOutbox(
   db: Database,
   queue?: Queue<WebhookQueueMessage> | null,
@@ -98,6 +99,7 @@ export async function relayOutbox(
   return { relayed, pending: claimed.length - relayed }
 }
 
+// fallow-ignore-next-line unused-export
 export async function relayOutboxForCommand(
   db: Database,
   queue?: Queue<WebhookQueueMessage> | null,

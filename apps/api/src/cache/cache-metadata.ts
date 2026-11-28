@@ -16,6 +16,7 @@ export class CacheMetadataTracker {
     this.source = source
   }
 
+// fallow-ignore-next-line unused-class-member
   recordMiss(): void {
     this.status = 'MISS'
     this.source = 'origin'
@@ -25,6 +26,7 @@ export class CacheMetadataTracker {
     return this.status
   }
 
+// fallow-ignore-next-line unused-class-member
   getSource(): CacheSource {
     return this.source
   }

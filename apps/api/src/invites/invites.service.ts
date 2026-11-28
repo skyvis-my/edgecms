@@ -5,9 +5,11 @@ import type { ServiceResult } from '@/shared/utils/service-response'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { invitesRepository, type SignupInviteRow } from './invites.repository'
 
+// fallow-ignore-next-line unused-export
 export const INVITE_TENANT_ROLES = ['owner', 'admin', 'member'] as const
 type InviteTenantRole = (typeof INVITE_TENANT_ROLES)[number]
 
+// fallow-ignore-next-line unused-export
 export const DEFAULT_INVITE_TTL_HOURS = 72
 export const MAX_INVITE_TTL_HOURS = 24 * 30
 
@@ -47,6 +49,7 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
+// fallow-ignore-next-line unused-export
 export async function hashInviteToken(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')

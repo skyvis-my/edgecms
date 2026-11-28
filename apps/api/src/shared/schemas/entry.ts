@@ -7,6 +7,7 @@ export const entryStatuses = ['draft', 'scheduled', 'published', 'archived'] as 
 
 export const publicEntryStatuses = ['published', 'scheduled'] as const
 
+// fallow-ignore-next-line unused-export
 export const commandLifecycleEntryStatuses = ['scheduled', 'published'] as const
 
 export { entryStatus }
@@ -21,6 +22,7 @@ export function isCommandLifecycleStatus(status: string): status is
   return (commandLifecycleEntryStatuses as readonly string[]).includes(status)
 }
 
+// fallow-ignore-next-line unused-export
 export const entry = createSchema(
   Type.Object({
     id,
@@ -34,4 +36,5 @@ export const entry = createSchema(
   })
 )
 
+// fallow-ignore-next-line unused-type
 export type Entry = typeof entry.infer

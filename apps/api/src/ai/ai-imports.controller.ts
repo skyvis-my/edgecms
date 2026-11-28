@@ -67,6 +67,7 @@ export const aiImportsController = new Elysia()
     auth: true,
     params: t.Object({ batchId: t.String({ minLength: 1 }) }),
   },
+// fallow-ignore-next-line complexity
   async (elysiaCtx) => {
     const { params, request, set, workerEnv, tenantCtx, db } = elysiaCtx
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)

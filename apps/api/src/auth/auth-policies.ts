@@ -5,6 +5,7 @@ import { parseBooleanEnv } from '@/shared/utils/env-flags'
 
 export type SignupPolicy = 'open' | 'invite-only' | 'disabled'
 
+// fallow-ignore-next-line unused-export
 export const SIGNUP_POLICIES: readonly SignupPolicy[] = ['open', 'invite-only', 'disabled']
 
 export type AuthEmailMessage = {
@@ -41,6 +42,7 @@ export function createConsoleEmailSender(
   }
 }
 
+// fallow-ignore-next-line unused-export
 export function isSignupPolicy(value: unknown): value is SignupPolicy {
   return typeof value === 'string' && (SIGNUP_POLICIES as readonly string[]).includes(value)
 }

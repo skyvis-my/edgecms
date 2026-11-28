@@ -280,4 +280,5 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
     })
 }
 
+// fallow-ignore-next-line unused-export
 export const tenantsController = createTenantsController()

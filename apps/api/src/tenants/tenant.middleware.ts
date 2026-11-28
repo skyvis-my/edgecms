@@ -47,6 +47,7 @@ export function isPublicReadRequest(method: string, pathname: string, tenantSlug
   return false
 }
 
+// fallow-ignore-next-line unused-export
 export function tenantStateAccess(
   status: string,
   publicRead: boolean

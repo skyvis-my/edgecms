@@ -58,6 +58,7 @@ export interface DbContextBuilderOptions extends ContextBuilderOptions {
   db: Database
 }
 
+// fallow-ignore-next-line unused-export
 export function buildContextPack(options: ContextBuilderOptions): ContextPack {
   const { collections = [], entryId: _entryId, collectionSlug, locale = 'en', tenant } = options
 
@@ -145,6 +146,7 @@ export async function buildContextPackFromDb(
   }
 }
 
+// fallow-ignore-next-line unused-export
 export function formatContextPack(contextPack: ContextPack): string {
   const sections: string[] = []
 

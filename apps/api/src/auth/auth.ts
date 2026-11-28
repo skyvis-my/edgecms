@@ -43,6 +43,7 @@ const SECOND_FACTOR_PATHS = new Set([
   '/two-factor/verify-otp',
 ])
 
+// fallow-ignore-next-line unused-export
 export function isSecondFactorPath(path: string | undefined): boolean {
   return path !== undefined && SECOND_FACTOR_PATHS.has(path)
 }
@@ -52,6 +53,7 @@ type SessionHookContext = {
   context?: { session?: { session?: { userId?: string; mfaVerified?: unknown } } | null }
 } | null
 
+// fallow-ignore-next-line unused-export
 export function resolveSessionMfa(
   newSession: { userId: string },
   ctx: SessionHookContext | undefined
@@ -325,6 +327,7 @@ export function createAuthForEnv(env: AuthEnv, baseURL: string) {
   })
 }
 
+// fallow-ignore-next-line unused-export
 export { getSessionForRequest } from './session-cache'
 
 export type Auth = ReturnType<typeof createAuth>

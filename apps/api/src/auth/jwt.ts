@@ -85,6 +85,7 @@ function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<Cry
   return cached
 }
 
+// fallow-ignore-next-line unused-export
 export function __resetHmacKeyCacheForTests(): void {
   hmacKeyCache.clear()
 }

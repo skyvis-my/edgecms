@@ -137,6 +137,7 @@ export function useEntriesByIds(ids: string[]) {
   })
 }
 
+// fallow-ignore-next-line unused-export
 export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),

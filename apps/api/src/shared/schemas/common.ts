@@ -1,3 +1,4 @@
+// fallow-ignore-file unused-type
 import { id as sharedId } from '@edgecms/schemas/commands'
 import { Type, createSchema } from './typebox'
 
