@@ -131,7 +131,7 @@ export function buildAssetAcceptValue(allowedMimeTypes: string[]): string {
   return normalizeAllowedAssetMimeTypes(allowedMimeTypes).join(',')
 }
 
-export function isDangerousUploadFile(file: File): boolean {
+function isDangerousUploadFile(file: File): boolean {
   const mimeType = resolveFileMimeType(file)
   return DANGEROUS_MIME_TYPES.has(mimeType) || DANGEROUS_EXTENSIONS.has(getExtension(file.name))
 }

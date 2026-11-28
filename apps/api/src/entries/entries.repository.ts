@@ -8,13 +8,13 @@ import { collections, entries, entryVersions } from '@/database/schema'
 export type EntryRow = typeof entries.$inferSelect
 
 /** Insert type inferred from the entries table. */
-export type EntryInsert = typeof entries.$inferInsert
+type EntryInsert = typeof entries.$inferInsert
 
 /** Row type inferred from the entry_versions table. */
 export type EntryVersionRow = typeof entryVersions.$inferSelect
 
 /** Insert type inferred from the entry_versions table. */
-export type EntryVersionInsert = typeof entryVersions.$inferInsert
+type EntryVersionInsert = typeof entryVersions.$inferInsert
 
 /** Filters for listing entries. */
 export interface EntryFilters {
@@ -30,7 +30,7 @@ export interface EntryFilters {
 }
 
 /** Filters for listing publicly visible entries at request time. */
-export interface PublicVisibilityFilters {
+interface PublicVisibilityFilters {
   collectionId: string
   page?: number
   perPage?: number

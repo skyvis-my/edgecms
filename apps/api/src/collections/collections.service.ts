@@ -109,7 +109,7 @@ function validateSearchFields(
 }
 
 /** Input for creating a collection. */
-export interface CreateCollectionInput {
+interface CreateCollectionInput {
   name: string
   slug?: string
   singleton?: boolean
@@ -133,7 +133,7 @@ export interface CreateCollectionInput {
 }
 
 /** Input for updating a collection. */
-export interface UpdateCollectionInput {
+interface UpdateCollectionInput {
   name?: string
   singleton?: boolean
   fields?: Array<{
@@ -154,6 +154,147 @@ export interface UpdateCollectionInput {
   defaultSort?: string
   defaultSortOrder?: 'asc' | 'desc'
   bypassManagedLock?: boolean
+}
+
+/** Pick the first free `-N` suffixed variant of a collection slug. */
+async function resolveCollectionSlug(
+  db: Database,
+  baseSlug: string,
+  tenantId?: string
+): Promise<string> {
+  const existingSlugs = new Set(await collectionsRepository.findSlugsByPrefix(db, baseSlug, tenantId))
+  if (!existingSlugs.has(baseSlug)) return baseSlug
+  let suffix = 1
+  while (existingSlugs.has(`${baseSlug}-${suffix}`)) {
+    suffix++
+  }
+  return `${baseSlug}-${suffix}`
+}
+
+/** Map create input to the repository insert payload (null-defaulted optionals). */
+function buildCollectionInsert(
+  input: CreateCollectionInput,
+  resolved: {
+    id: string
+    slug: string
+    defaultLocale: string
+    supportedLocales: string[]
+    tenantId?: string
+    now: string
+  }
+) {
+  return {
+    id: resolved.id,
+    tenantId: resolved.tenantId ?? 'global',
+    name: input.name,
+    slug: resolved.slug,
+    singleton: input.singleton ?? false,
+    fields: input.fields,
+    defaultLocale: resolved.defaultLocale,
+    supportedLocales: resolved.supportedLocales,
+    displayName: input.displayName ?? null,
+    description: input.description ?? null,
+    icon: input.icon ?? null,
+    color: input.color ?? null,
+    listFields: input.listFields ?? null,
+    searchFields: input.searchFields ?? null,
+    defaultSort: input.defaultSort ?? null,
+    defaultSortOrder: input.defaultSortOrder ?? null,
+    createdAt: resolved.now,
+    updatedAt: resolved.now,
+  }
+}
+
+const COLLECTION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+function findCollectionById(db: Database, id: string, tenantId?: string) {
+  return tenantId
+    ? collectionsRepository.findById(db, id, tenantId)
+    : collectionsRepository.findById(db, id)
+}
+
+function findCollectionBySlug(db: Database, slug: string, tenantId?: string) {
+  return tenantId
+    ? collectionsRepository.findBySlug(db, slug, tenantId)
+    : collectionsRepository.findBySlug(db, slug)
+}
+
+/** Validate locale configuration; returns an error message or null. */
+function validateLocaleConfig(
+  defaultLocale: string | undefined,
+  supportedLocales: string[] | undefined,
+  opts: { checkNonEmptyInputs?: boolean } = {}
+): string | null {
+  if (opts.checkNonEmptyInputs) {
+    if (!defaultLocale || defaultLocale.trim().length === 0) {
+      return 'defaultLocale must be a non-empty string'
+    }
+    if (!supportedLocales || supportedLocales.length === 0) {
+      return 'supportedLocales must be a non-empty array'
+    }
+  }
+  if (!defaultLocale || !supportedLocales) return null
+  if (!supportedLocales.includes(defaultLocale)) {
+    return `defaultLocale '${defaultLocale}' must be included in supportedLocales`
+  }
+  return null
+}
+
+/** Managed-Schema Mode guard for updates: returns an error when the mutation is locked. */
+function validateManagedUpdate(
+  existing: CollectionRow,
+  input: UpdateCollectionInput
+): { code: string; message: string } | null {
+  if (
+    !existing.description?.includes('@managed:git') ||
+    input.fields === undefined ||
+    input.bypassManagedLock
+  ) {
+    return null
+  }
+  const currentConfig: CollectionConfig = {
+    name: existing.name,
+    slug: existing.slug,
+    singleton: existing.singleton,
+    fields: existing.fields as CollectionConfig['fields'],
+    defaultLocale: existing.defaultLocale,
+    supportedLocales: existing.supportedLocales,
+  }
+  const manifest: ManagedCollectionManifest = {
+    schema: currentConfig,
+    schemaHash: computeSchemaHash(currentConfig),
+    managedBy: 'git',
+    version: 1,
+    updatedAt: existing.updatedAt,
+  }
+  const incomingConfig: CollectionConfig = {
+    name: input.name ?? existing.name,
+    slug: existing.slug,
+    singleton: input.singleton ?? existing.singleton,
+    fields: input.fields as CollectionConfig['fields'],
+    defaultLocale: input.defaultLocale ?? existing.defaultLocale,
+    supportedLocales: input.supportedLocales ?? existing.supportedLocales,
+  }
+  const validation = validateManagedSchemaMutation(manifest, incomingConfig, false)
+  if (!validation.allowed) {
+    return {
+      code: 'MANAGED_SCHEMA_IMMUTABLE',
+      message:
+        validation.reason ?? 'Collection schema is Git-managed and locked against runtime changes',
+    }
+  }
+  return null
+}
+
+function updateCollection(
+  db: Database,
+  id: string,
+  payload: UpdateCollectionInput & { updatedAt: string },
+  tenantId?: string
+) {
+  return tenantId
+    ? collectionsRepository.update(db, id, payload, tenantId)
+    : collectionsRepository.update(db, id, payload)
 }
 
 /**
@@ -179,25 +320,16 @@ export const collectionsService = {
   ): Promise<ServiceResult<CollectionRow>> {
     // UUID-shaped input is usually an ID, slug-shaped input a slug — one query
     // on the fast path, with a fallback on miss for legacy/non-UUID ids.
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-    if (UUID_RE.test(idOrSlug)) {
-      const byId = tenantId
-        ? await collectionsRepository.findById(db, idOrSlug, tenantId)
-        : await collectionsRepository.findById(db, idOrSlug)
-      if (byId) return { success: true, data: byId }
-      const bySlug = tenantId
-        ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
-        : await collectionsRepository.findBySlug(db, idOrSlug)
-      if (bySlug) return { success: true, data: bySlug }
-    } else {
-      const bySlug = tenantId
-        ? await collectionsRepository.findBySlug(db, idOrSlug, tenantId)
-        : await collectionsRepository.findBySlug(db, idOrSlug)
-      if (bySlug) return { success: true, data: bySlug }
-      const byId = tenantId
-        ? await collectionsRepository.findById(db, idOrSlug, tenantId)
-        : await collectionsRepository.findById(db, idOrSlug)
-      if (byId) return { success: true, data: byId }
+    const looksLikeUuid = COLLECTION_UUID_RE.test(idOrSlug)
+    const lookupOrder: Array<'findById' | 'findBySlug'> = looksLikeUuid
+      ? ['findById', 'findBySlug']
+      : ['findBySlug', 'findById']
+    for (const method of lookupOrder) {
+      const found =
+        method === 'findById'
+          ? await findCollectionById(db, idOrSlug, tenantId)
+          : await findCollectionBySlug(db, idOrSlug, tenantId)
+      if (found) return { success: true, data: found }
     }
 
     return {
@@ -225,31 +357,11 @@ export const collectionsService = {
     const defaultLocale = input.defaultLocale ?? 'en'
     const supportedLocales = input.supportedLocales ?? ['en']
 
-    if (!defaultLocale || defaultLocale.trim().length === 0) {
-      return {
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: 'defaultLocale must be a non-empty string' },
-      }
-    }
-
-    if (!supportedLocales || supportedLocales.length === 0) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'supportedLocales must be a non-empty array',
-        },
-      }
-    }
-
-    if (!supportedLocales.includes(defaultLocale)) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
-        },
-      }
+    const localeError = validateLocaleConfig(defaultLocale, supportedLocales, {
+      checkNonEmptyInputs: true,
+    })
+    if (localeError) {
+      return { success: false, error: { code: 'VALIDATION_ERROR', message: localeError } }
     }
 
     const searchFieldsError = validateSearchFields(input.searchFields, input.fields)
@@ -261,41 +373,16 @@ export const collectionsService = {
     }
 
     // Resolve slug conflict with one query instead of sequential lookups.
-    const existingSlugs = new Set(await collectionsRepository.findSlugsByPrefix(db, baseSlug, tenantId))
-    let slug = baseSlug
-    if (existingSlugs.has(baseSlug)) {
-      let suffix = 1
-      while (existingSlugs.has(`${baseSlug}-${suffix}`)) {
-        suffix++
-      }
-      slug = `${baseSlug}-${suffix}`
-    }
+    const slug = await resolveCollectionSlug(db, baseSlug, tenantId)
 
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
-
     let row: CollectionRow
     try {
-      row = await collectionsRepository.create(db, {
-        id,
-        tenantId: tenantId ?? 'global',
-        name: input.name,
-        slug,
-        singleton: input.singleton ?? false,
-        fields: input.fields,
-        defaultLocale,
-        supportedLocales,
-        displayName: input.displayName ?? null,
-        description: input.description ?? null,
-        icon: input.icon ?? null,
-        color: input.color ?? null,
-        listFields: input.listFields ?? null,
-        searchFields: input.searchFields ?? null,
-        defaultSort: input.defaultSort ?? null,
-        defaultSortOrder: input.defaultSortOrder ?? null,
-        createdAt: now,
-        updatedAt: now,
-      })
+      row = await collectionsRepository.create(
+        db,
+        buildCollectionInsert(input, { id, slug, defaultLocale, supportedLocales, tenantId, now })
+      )
     } catch (err) {
       // UNIQUE race on slug (concurrent creates with same base slug).
       if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
@@ -336,77 +423,22 @@ export const collectionsService = {
     }
 
     // Enforce Managed-Schema Mode: lock Git-managed collections against ad-hoc field modifications
-    if (existing.description?.includes('@managed:git') && input.fields !== undefined && !input.bypassManagedLock) {
-      const currentConfig: CollectionConfig = {
-        name: existing.name,
-        slug: existing.slug,
-        singleton: existing.singleton,
-        fields: existing.fields as CollectionConfig['fields'],
-        defaultLocale: existing.defaultLocale,
-        supportedLocales: existing.supportedLocales,
-      }
-      const manifest: ManagedCollectionManifest = {
-        schema: currentConfig,
-        schemaHash: computeSchemaHash(currentConfig),
-        managedBy: 'git',
-        version: 1,
-        updatedAt: existing.updatedAt,
-      }
-
-      const incomingConfig: CollectionConfig = {
-        name: input.name ?? existing.name,
-        slug: existing.slug,
-        singleton: input.singleton ?? existing.singleton,
-        fields: input.fields as CollectionConfig['fields'],
-        defaultLocale: input.defaultLocale ?? existing.defaultLocale,
-        supportedLocales: input.supportedLocales ?? existing.supportedLocales,
-      }
-
-      const validation = validateManagedSchemaMutation(manifest, incomingConfig, false)
-      if (!validation.allowed) {
-        return {
-          success: false,
-          error: {
-            code: 'MANAGED_SCHEMA_IMMUTABLE',
-            message: validation.reason ?? 'Collection schema is Git-managed and locked against runtime changes',
-          },
-        }
-      }
+    const managedError = validateManagedUpdate(existing, input)
+    if (managedError) {
+      return { success: false, error: managedError }
     }
 
     // Validate locale configuration if being updated
     const defaultLocale = input.defaultLocale ?? existing.defaultLocale
     const supportedLocales = input.supportedLocales ?? existing.supportedLocales
 
-    if (input.defaultLocale !== undefined) {
-      if (!input.defaultLocale || input.defaultLocale.trim().length === 0) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: 'defaultLocale must be a non-empty string' },
-        }
-      }
-    }
-
-    if (input.supportedLocales !== undefined) {
-      if (!input.supportedLocales || input.supportedLocales.length === 0) {
-        return {
-          success: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: 'supportedLocales must be a non-empty array',
-          },
-        }
-      }
-    }
-
-    if (!supportedLocales.includes(defaultLocale)) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `defaultLocale '${defaultLocale}' must be included in supportedLocales`,
-        },
-      }
+    const localeError = validateLocaleConfig(
+      input.defaultLocale === undefined ? defaultLocale : input.defaultLocale,
+      input.supportedLocales === undefined ? supportedLocales : input.supportedLocales,
+      { checkNonEmptyInputs: true }
+    )
+    if (localeError) {
+      return { success: false, error: { code: 'VALIDATION_ERROR', message: localeError } }
     }
 
     if (input.searchFields !== undefined) {
@@ -423,20 +455,7 @@ export const collectionsService = {
     }
 
     const now = new Date().toISOString()
-    const updated = tenantId
-      ? await collectionsRepository.update(
-          db,
-          id,
-          {
-            ...input,
-            updatedAt: now,
-          },
-          tenantId
-        )
-      : await collectionsRepository.update(db, id, {
-          ...input,
-          updatedAt: now,
-        })
+    const updated = await updateCollection(db, id, { ...input, updatedAt: now }, tenantId)
 
     if (!updated) {
       return {

@@ -8,19 +8,19 @@ import { tenantResources, tenants, tenantUsers } from '@/database/schema'
 export type TenantRow = typeof tenants.$inferSelect
 
 /** Insert type inferred from the tenants table. */
-export type TenantInsert = typeof tenants.$inferInsert
+type TenantInsert = typeof tenants.$inferInsert
 
 /** Row type inferred from the tenant_users table. */
-export type TenantUserRow = typeof tenantUsers.$inferSelect
+type TenantUserRow = typeof tenantUsers.$inferSelect
 
 /** Insert type inferred from the tenant_users table. */
-export type TenantUserInsert = typeof tenantUsers.$inferInsert
+type TenantUserInsert = typeof tenantUsers.$inferInsert
 
 /** Row type inferred from the tenant_resources table. */
-export type TenantResourceRow = typeof tenantResources.$inferSelect
+type TenantResourceRow = typeof tenantResources.$inferSelect
 
 /** Insert type inferred from the tenant_resources table. */
-export type TenantResourceInsert = typeof tenantResources.$inferInsert
+type TenantResourceInsert = typeof tenantResources.$inferInsert
 
 /** Tenant with user count for list views. */
 export type TenantWithUserCount = TenantRow & { userCount: number }

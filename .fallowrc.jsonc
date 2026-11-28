@@ -1,0 +1,156 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+
+  // Fallow's framework plugins detect Vitest, but every workspace here runs its
+  // suites through `bun test --isolate`, so test roots are declared explicitly.
+  "entry": [
+    "apps/*/src/**/*.test.{ts,tsx}",
+    "apps/*/src/tests/**",
+    "apps/*/test-utils/**",
+    "apps/*/e2e/**",
+    "packages/*/src/**/*.test.{ts,tsx}",
+    "packages/*/src/**/__tests__/**",
+    "scripts/*.ts",
+    // Wrangler reads these through its own config loader, never through a module graph.
+    "apps/api/wrangler.config.ts",
+    "apps/api/cloudflare.config.ts",
+    // `examples/` ships copy-paste material for plugin and delivery consumers, so
+    // nothing in-repo imports it and it is deliberately not a bun workspace. It stays
+    // an entry point (rather than being pushed into `ignorePatterns`) on purpose: the
+    // samples reference real `@edgecms/plugin-sdk` types, and keeping them in the graph
+    // is what makes fallow report drift when the SDK renames one. Their imports resolve
+    // through the root workspace, which declares `@edgecms/plugin-sdk` as a devDependency
+    // (see root package.json), so `examples/plugins/tsconfig.json`'s `paths` alias and the
+    // installed tree agree. A dedicated `examples/package.json` was rejected: `workspace:*`
+    // is invalid outside a workspace and a `file:` dependency would create a second install
+    // tree that no script, CI job, or doc ever runs.
+    "examples/**/*.ts",
+    "packages/create-app/templates/**/*.{ts,tsx}"
+  ],
+
+  "ignorePatterns": [
+    // `templates/starter` carries its own package.json and is copied out of the
+    // repo by create-app rather than installed as a workspace of it.
+    "templates/**"
+  ],
+
+  // Published to npm: their surface is consumed from outside the repo, so the in-repo
+  // graph can never prove an export, file, or class member on that surface unused.
+  // This is fallow's native mechanism for the same intent the `ignoreExports` list and
+  // the `unused-class-members` override below encode; both are kept so the protection
+  // does not silently weaken if the surface ever stops being reachable in-repo.
+  "publicPackages": [
+    "@edgecms/client",
+    "@edgecms/plugin-sdk",
+    "@edgecms/runtime",
+    "@edgecms/schemas",
+    "create-edgecms-app"
+  ],
+
+  // Dependencies fallow can neither observe being used nor observe being declared.
+  "ignoreDependencies": [
+    // `@edgecms/runtime` re-exports the EdgeCMS app factory and Eden contract types from
+    // `edgecms-api/*`, which is the private `apps/api` workspace. It can never become a
+    // real dependency of a publishable package:
+    //   - JS: `packages/runtime/scripts/build.mjs` bundles `apps/api/src/app.ts` itself and
+    //     externalises only `cloudflare:*`, `node:*` and `__STATIC_CONTENT_MANIFEST`, so
+    //     `dist/app.js` has no `edgecms-api` specifier and the tarball is self-contained.
+    //   - Types: `dist/index.d.ts` is a verbatim copy of `src/index.ts`, so the alias
+    //     survives into the published declarations and resolves only through the tsconfig
+    //     `paths` map — see the tracked defect in packages/runtime/README.md.
+    // Declaring it as a devDependency was tested and rejected: bun links the private
+    // workspace fine and `npm publish --dry-run` exits 0, but npm ships the
+    // `"edgecms-api": "workspace:*"` string verbatim in the published manifest, and
+    // `workspace:` is not a protocol npm can resolve.
+    "edgecms-api",
+    // Never imported by name anywhere in the repo; apps/api declares it only to satisfy
+    // the `typebox >= 1.3.0` peer range that `@elysia/openapi` requires. Without this
+    // entry `fallow fix` strips it and the peer goes unsatisfied.
+    "typebox",
+    // scripts/seed-smoke-db.ts:18 mentions better-auth only as a *filesystem path string*
+    // ('../apps/api/node_modules/better-auth/dist/crypto/index.mjs'), never as an import, so
+    // no static edge exists. apps/api is the workspace that actually imports better-auth and
+    // its declaration puts the copy at that path; adding a root devDependency instead would
+    // duplicate the package into the root install tree just to satisfy a string literal.
+    "better-auth",
+    // Specifiers used by examples/plugins/*.ts, which sits outside the `apps/*` + `packages/*`
+    // workspace globs where the real declaration lives. examples/plugins/tsconfig.json maps
+    // `@edgecms/plugin-sdk` via "paths" to ../../packages/plugin-sdk/src, and the specifier
+    // also resolves through the root workspace link. Declared `workspace:*` by packages that
+    // genuinely depend on it.
+    "@edgecms/plugin-sdk"
+  ],
+
+  // These packages are published to npm: their API is consumed from outside the
+  // repo, so the in-repo graph can never prove an export unused.
+  "ignoreExports": [
+    { "file": "packages/client/src/**", "exports": ["*"] },
+    { "file": "packages/plugin-sdk/src/**", "exports": ["*"] },
+    { "file": "packages/runtime/src/**", "exports": ["*"] },
+    { "file": "packages/schemas/src/**", "exports": ["*"] },
+    { "file": "packages/create-app/src/**", "exports": ["*"] },
+    // Intentionally duplicated between the admin and audit planes: the audit copy
+    // fails closed where the admin copy fails open. Merging them would change
+    // authorization behaviour on one side, so only the declaration sites differ.
+    { "file": "apps/api/src/audit/audit-access.ts", "exports": ["isSuperAdminUser"] },
+    // shadcn/ui primitives are vendored upstream source. Their composite exports
+    // (AlertDialogPortal, DropdownMenuSub, …) are part of the copy-paste API the registry
+    // hands back, so `bunx shadcn add` restores anything stripped for a locally-unused
+    // export and the diff fights the next upgrade.
+    { "file": "apps/admin/src/components/ui/**", "exports": ["*"] },
+    // TanStack-query hook and UsersContext accessor that share the conventional name.
+    // Behaviourally different, so neither is the canonical home of the other.
+    { "file": "apps/admin/src/features/users/api.ts", "exports": ["useUsers"] }
+  ],
+
+  "usedClassMembers": [
+    // Called by the JS runtime, not by project code.
+    "toString",
+    "valueOf",
+    "toJSON",
+    "then"
+  ],
+
+  "duplicates": {
+    // Hide pair-only clones; focus on widespread copy-paste worth refactoring.
+    "minOccurrences": 3,
+    "ignore": [
+      "**/dist/**",
+      "**/dist-hosting/**",
+      "templates/**",
+      "packages/create-app/templates/**"
+    ]
+  },
+
+  // `coverage`/`coverageRoot` are intentionally unset: no Istanbul coverage is generated in
+  // this repo. `bun run check:coverage` writes lcov under coverage/{api,admin}, so pointing
+  // `coverage` at `coverage/api` (with `coverageRoot` stripping the prefix) is the
+  // prerequisite for re-enabling CRAP. Lanes P2, P5 and P6 all hit the same wall and routed
+  // it here.
+  "health": {
+    "maxCyclomatic": 20,
+    "maxCognitive": 15,
+    // 0 disables CRAP enforcement entirely (per the fallow schema: "no findings, nothing
+    // counts above threshold"). With no coverage input `fallow health` runs under
+    // coverage_model "static_estimated", estimating coverage from export references
+    // ("85% direct, 40% indirect, 0% untested"), so every function in an untested file gets
+    // CRAP = CC^2 + CC and CC >= 6 alone crossed the default 30. 509 of 621 health findings
+    // were CRAP-only and 470 of those sat at coverage_tier "none" — e.g. parseSeedOptions and
+    // buildOptionsKey at CC 19 reported as CRAP 380. No refactor can fix that class of
+    // finding, so asking lanes to suppress it inline would only be noise.
+    // Cyclomatic and cognitive stay on: they are measurable from source alone.
+    // Restore to 30 once health.coverage points at real Istanbul data.
+    // `rules` cannot disable CRAP instead: RulesConfig has no complexity key (its
+    // entries are unused-*/duplicate-exports/circular-dependencies/...), so
+    // health.maxCrap is the only lever and a "complexity-crap" entry is ignored.
+    "maxCrap": 0
+  },
+
+  "overrides": [
+    // EdgeCmsClient's methods are the published SDK surface of @edgecms/client.
+    {
+      "files": ["packages/client/src/**"],
+      "rules": { "unused-class-members": "off" }
+    }
+  ]
+}

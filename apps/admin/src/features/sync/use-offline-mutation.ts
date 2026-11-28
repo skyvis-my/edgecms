@@ -10,7 +10,7 @@ export type OfflineMutationDescriptor<TVariables> = {
   body?: (variables: TVariables) => unknown
 }
 
-export function buildOfflineMutationRequest<TVariables>(
+function buildOfflineMutationRequest<TVariables>(
   descriptor: OfflineMutationDescriptor<TVariables>,
   variables: TVariables
 ): {

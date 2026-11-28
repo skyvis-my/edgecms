@@ -29,6 +29,7 @@ export const publicEntryStatuses = ['published', 'scheduled'] as const
 /**
  * Command-only lifecycle states: updates should go through publish/schedule commands.
  */
+// fallow-ignore-next-line unused-export
 export const commandLifecycleEntryStatuses = ['scheduled', 'published'] as const
 
 export { entryStatus }
@@ -58,6 +59,7 @@ export function isCommandLifecycleStatus(status: string): status is
  * - data: the actual field values, keyed by field name
  * - version: monotonically increasing version for optimistic locking
  */
+// fallow-ignore-next-line unused-export
 export const entry = createSchema(
   Type.Object({
     id,
@@ -71,4 +73,5 @@ export const entry = createSchema(
   })
 )
 
+// fallow-ignore-next-line unused-type
 export type Entry = typeof entry.infer

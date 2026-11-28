@@ -277,6 +277,8 @@ async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Pr
  * 4. Push regular commands via /admin/sync/push
  * 5. Handle results
  */
+// Exported for tests: destructured from the cache-busting dynamic import at apps/admin/src/features/sync/sync-engine.test.ts:77 (`./sync-engine?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export async function pushPendingCommands(): Promise<PushSummary> {
   const summary: PushSummary = { synced: 0, conflicted: 0, failed: 0 }
 
@@ -469,6 +471,8 @@ export async function pushPendingCommands(): Promise<PushSummary> {
  * 4. Update syncState with new cursor
  * 5. If hasMore, recursively pull again
  */
+// Exported for tests: destructured from the cache-busting dynamic import at apps/admin/src/features/sync/sync-engine.test.ts:77 (`./sync-engine?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export async function pullChanges(): Promise<PullSummary> {
   let totalChanges = 0
   let currentCursor = 0

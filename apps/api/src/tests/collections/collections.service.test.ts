@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 
 // Mock the repository modules before importing the service
 mock.module('../../collections/collections.repository', () => ({
@@ -154,10 +155,7 @@ describe('collectionsService', () => {
       mockRepo.findBySlug.mockResolvedValue(undefined)
 
       const result = await collectionsService.findByIdOrSlug(db, 'nonexistent')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -211,10 +209,7 @@ describe('collectionsService', () => {
         searchFields: ['body'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
       expect(mockRepo.create).not.toHaveBeenCalled()
     })
 
@@ -225,10 +220,7 @@ describe('collectionsService', () => {
         searchFields: ['data.[bad]'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
       expect(mockRepo.create).not.toHaveBeenCalled()
     })
 
@@ -326,11 +318,7 @@ describe('collectionsService', () => {
         fields: [],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('valid slug')
-      }
+      expectValidationError(result, 'valid slug')
     })
 
     it('rejects when defaultLocale not in supportedLocales', async () => {
@@ -356,11 +344,7 @@ describe('collectionsService', () => {
         supportedLocales: [],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('supportedLocales')
-      }
+      expectValidationError(result, 'supportedLocales')
     })
 
     it('uses defaults for locale config when not provided', async () => {
@@ -397,10 +381,7 @@ describe('collectionsService', () => {
       mockRepo.findById.mockResolvedValue(undefined)
 
       const result = await collectionsService.update(db, 'nonexistent', { name: 'X' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('validates defaultLocale against supportedLocales on update', async () => {
@@ -415,11 +396,7 @@ describe('collectionsService', () => {
         defaultLocale: 'de',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('defaultLocale')
-      }
+      expectValidationError(result, 'defaultLocale')
     })
 
     it('validates supportedLocales must be non-empty on update', async () => {
@@ -430,10 +407,7 @@ describe('collectionsService', () => {
         supportedLocales: [],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('allows updating supportedLocales if defaultLocale still included', async () => {
@@ -461,10 +435,7 @@ describe('collectionsService', () => {
       mockRepo.deleteById.mockResolvedValue(false)
 
       const result = await collectionsService.deleteById(db, 'nonexistent')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 

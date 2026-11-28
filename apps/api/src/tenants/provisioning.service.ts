@@ -234,6 +234,9 @@ export async function runTenantMigrations(
  * @param migrations - Optional array of migration entries to apply to the new D1 database
  * @returns Resource IDs
  */
+// Tenant provisioning (isolated D1/KV/R2 + migrations) is an isolation release-gate path;
+// step ordering pinned by provisioning.service.test.ts. Deliberately unsplit this pass (P5 hold).
+// fallow-ignore-next-line complexity
 export async function provisionTenant(
   db: Database,
   accountId: string,

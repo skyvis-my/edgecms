@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 
 // Mock the repository module
 vi.mock('../../tenants/tenants.repository', () => ({
@@ -85,11 +86,7 @@ describe('TenantsService', () => {
         targetUrl: 'not-a-url',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('targetUrl')
-      }
+      expectValidationError(result, 'targetUrl')
     })
 
     it('creates tenant with targetUrl and corsOrigin', async () => {
@@ -172,10 +169,7 @@ describe('TenantsService', () => {
         slug: 'acme-corp',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CONFLICT')
-      }
+      expectServiceFailure(result, 'CONFLICT')
     })
 
     it('creates tenant with explicit locale catalog', async () => {
@@ -235,11 +229,7 @@ describe('TenantsService', () => {
         localeCatalog: ['en', 'en'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('localeCatalog')
-      }
+      expectValidationError(result, 'localeCatalog')
     })
 
     it('creates a tenant with valid slug', async () => {
@@ -273,11 +263,7 @@ describe('TenantsService', () => {
         slug: 'Invalid_Slug',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('lowercase alphanumeric')
-      }
+      expectValidationError(result, 'lowercase alphanumeric')
     })
 
     it('rejects slug with leading hyphen', async () => {
@@ -286,10 +272,7 @@ describe('TenantsService', () => {
         slug: '-invalid',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('rejects slug with trailing hyphen', async () => {
@@ -298,10 +281,7 @@ describe('TenantsService', () => {
         slug: 'invalid-',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('rejects duplicate slug', async () => {
@@ -320,11 +300,7 @@ describe('TenantsService', () => {
         slug: 'acme-corp',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CONFLICT')
-        expect(result.error.message).toContain('already exists')
-      }
+      expectServiceFailure(result, 'CONFLICT', 'already exists')
     })
 
     it('seeds built-in RBAC roles after creating tenant', async () => {
@@ -373,11 +349,7 @@ describe('TenantsService', () => {
         corsOrigin: 'bad-origin',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('corsOrigin')
-      }
+      expectValidationError(result, 'corsOrigin')
     })
 
     it('updates tenant locale catalog', async () => {
@@ -422,11 +394,7 @@ describe('TenantsService', () => {
       const result = await tenantsService.update(db, 'test-id', {
         localeCatalog: [],
       })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('localeCatalog')
-      }
+      expectValidationError(result, 'localeCatalog')
     })
 
     it('updates tenant name', async () => {
@@ -469,10 +437,7 @@ describe('TenantsService', () => {
         status: 'invalid-status',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('returns error for non-existent tenant', async () => {
@@ -482,10 +447,7 @@ describe('TenantsService', () => {
         name: 'New Name',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('rejects invalid slug on update', async () => {
@@ -500,10 +462,7 @@ describe('TenantsService', () => {
       mockRepo.findById.mockResolvedValue(existingTenant)
 
       const result = await tenantsService.update(db, 'test-id', { slug: 'Invalid_Slug' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('returns NOT_FOUND when repository update yields no row', async () => {
@@ -519,10 +478,7 @@ describe('TenantsService', () => {
       mockRepo.update.mockResolvedValue(undefined)
 
       const result = await tenantsService.update(db, 'test-id', { name: 'new' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -534,10 +490,7 @@ describe('TenantsService', () => {
         userId: 'user-id',
         role: 'member',
       })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('adds a user with valid role', async () => {
@@ -588,11 +541,7 @@ describe('TenantsService', () => {
         role: 'invalid-role',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('owner, admin, member')
-      }
+      expectValidationError(result, 'owner, admin, member')
     })
 
     it('rejects duplicate membership', async () => {
@@ -620,11 +569,7 @@ describe('TenantsService', () => {
         role: 'member',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CONFLICT')
-        expect(result.error.message).toContain('already a member')
-      }
+      expectServiceFailure(result, 'CONFLICT', 'already a member')
     })
   })
 
@@ -646,10 +591,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.removeUserFromTenant(db, 'test-id', 'user-id')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -695,10 +637,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.findTenantUsers(db, 'non-existent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -724,11 +663,7 @@ describe('TenantsService', () => {
     it('rejects invalid role', async () => {
       const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'superadmin')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('owner, admin, member')
-      }
+      expectValidationError(result, 'owner, admin, member')
     })
 
     it('returns NOT_FOUND when user is not a member', async () => {
@@ -736,10 +671,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.updateUserRole(db, 'test-id', 'user-id', 'admin')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -822,10 +754,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.findByIdOrSlugWithUsers(db, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
       expect(mockRepo.findTenantUsersWithDetails).not.toHaveBeenCalled()
     })
 
@@ -886,10 +815,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.findTenantUsersWithDetails(db, 'non-existent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -973,10 +899,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.findByIdOrSlug(db, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -997,10 +920,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.deleteById(db, 'non-existent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -1047,10 +967,7 @@ describe('TenantsService', () => {
 
       const result = await tenantsService.update(db, 'test-id', { slug: 'taken-slug' })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CONFLICT')
-      }
+      expectServiceFailure(result, 'CONFLICT')
     })
 
     it('allows updating to same slug (self-conflict is OK)', async () => {
@@ -1082,10 +999,7 @@ describe('TenantsService', () => {
         apiToken: 'token',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('returns CONFLICT when resources already provisioned', async () => {
@@ -1113,11 +1027,7 @@ describe('TenantsService', () => {
         apiToken: 'token',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CONFLICT')
-        expect(result.error.message).toContain('already has provisioned resources')
-      }
+      expectServiceFailure(result, 'CONFLICT', 'already has provisioned resources')
     })
     it('returns PROVISIONING_ERROR when provisioning runtime throws', async () => {
       const tenant = {
@@ -1138,10 +1048,7 @@ describe('TenantsService', () => {
         apiToken: 'token',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('PROVISIONING_ERROR')
-      }
+      expectServiceFailure(result, 'PROVISIONING_ERROR')
     })
   })
 
@@ -1154,10 +1061,7 @@ describe('TenantsService', () => {
         apiToken: 'token',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
     it('returns DEPROVISIONING_ERROR when runtime deprovision throws', async () => {
       const tenant = {
@@ -1177,10 +1081,7 @@ describe('TenantsService', () => {
         apiToken: 'token',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('DEPROVISIONING_ERROR')
-      }
+      expectServiceFailure(result, 'DEPROVISIONING_ERROR')
     })
   })
 })

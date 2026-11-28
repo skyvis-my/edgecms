@@ -49,10 +49,11 @@ export async function resolveAuditScopeAccess(input: {
   }
   const superAdmin = isSuperAdminUser(user, workerEnv)
 
+  // No resolved tenant: only super-admins may read, and they read the global chain.
   if (!tenantCtx?.tenant) {
     return superAdmin
       ? { allowed: true, scope: AUDIT_GLOBAL_SCOPE }
-      : { allowed: false, status: 403, code: 'FORBIDDEN', message: 'Super-admin access required' }
+      : forbidden('Super-admin access required')
   }
 
   if (superAdmin) return { allowed: true, scope: tenantCtx.tenant.id }
@@ -61,10 +62,9 @@ export async function resolveAuditScopeAccess(input: {
   if (role && TENANT_AUDIT_ROLES.has(role)) {
     return { allowed: true, scope: tenantCtx.tenant.id }
   }
-  return {
-    allowed: false,
-    status: 403,
-    code: 'FORBIDDEN',
-    message: 'Tenant owner or admin access required',
-  }
+  return forbidden('Tenant owner or admin access required')
+}
+
+function forbidden(message: string): AuditScopeAccess {
+  return { allowed: false, status: 403, code: 'FORBIDDEN', message }
 }

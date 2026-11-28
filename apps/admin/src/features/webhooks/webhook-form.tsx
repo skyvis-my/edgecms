@@ -53,7 +53,7 @@ const webhookFormSchema = z.object({
   status: z.enum(['enabled', 'disabled']),
 })
 
-export type WebhookFormValues = z.infer<typeof webhookFormSchema>
+type WebhookFormValues = z.infer<typeof webhookFormSchema>
 
 type WebhookFormProps = {
   webhook?: WebhookDefinition

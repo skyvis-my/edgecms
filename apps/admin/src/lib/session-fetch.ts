@@ -54,7 +54,7 @@ function isExpired(session: SessionDataShape, now = Date.now()) {
   return expiresAtMs <= now
 }
 
-export function readCachedSession(): SessionDataShape | null {
+function readCachedSession(): SessionDataShape | null {
   return inMemorySessionCache
 }
 

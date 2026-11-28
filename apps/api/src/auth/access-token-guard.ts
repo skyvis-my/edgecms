@@ -28,17 +28,10 @@ function asFastPathActorRole(role: string | undefined): ActorRole | undefined {
   return undefined
 }
 
+const FAST_PATH_TENANT_ROLE_SET = new Set<string>(['viewer', 'member', 'editor', 'admin', 'owner'])
+
 function asFastPathTenantRole(role: string | undefined): TenantActorRole | undefined {
-  if (
-    role === 'viewer' ||
-    role === 'member' ||
-    role === 'editor' ||
-    role === 'admin' ||
-    role === 'owner'
-  ) {
-    return role
-  }
-  return undefined
+  return FAST_PATH_TENANT_ROLE_SET.has(role as string) ? (role as TenantActorRole) : undefined
 }
 
 /**

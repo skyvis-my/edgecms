@@ -23,5 +23,3 @@ export const linkRelationTool = {
     })
   ),
 }
-
-export type LinkRelationToolParams = typeof linkRelationTool.parameters.infer

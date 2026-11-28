@@ -10,19 +10,8 @@ import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
 import {
   stageWordPressImportCommands,
-  parseWordPressWxr,
-  gutenbergToTipTap,
-  type WordPressPostItem,
   type StageWordPressResult,
 } from './wordpress-wxr-parser'
-
-export {
-  stageWordPressImportCommands,
-  parseWordPressWxr,
-  gutenbergToTipTap,
-  type WordPressPostItem,
-  type StageWordPressResult,
-}
 
 const TEXT_LIMIT = 100_000
 const FILE_LIMIT = 5_000_000
@@ -42,7 +31,7 @@ type FieldDefinition = {
   localizable: boolean
 }
 
-export type CreateImportBatchInput = {
+type CreateImportBatchInput = {
   intent: string
   targetCollectionSlug?: string
   targetEntryId?: string
@@ -50,12 +39,12 @@ export type CreateImportBatchInput = {
   targetLocales?: string[]
 }
 
-export type AddImportSourceInput =
+type AddImportSourceInput =
   | { kind: 'text'; text: string }
   | { kind: 'file'; file: File }
   | { kind: 'asset'; existingAssetId: string }
 
-export type ImportBatchDetail = {
+type ImportBatchDetail = {
   batch: AiImportBatch
   sources: Awaited<ReturnType<typeof aiImportsRepository.listSources>>
   suggestionSet: Awaited<ReturnType<typeof aiImportsRepository.latestSuggestionSet>>
@@ -208,6 +197,9 @@ export const aiImportService = {
     })
   },
 
+  // Source ingestion (inline XML vs uploaded WXR branching, R2 staging + DB row + compensation
+  // cleanup): AI-import data path kept as one reviewed flow.
+  // fallow-ignore-next-line complexity
   async addSource(
     db: Database,
     env: Env,
@@ -294,6 +286,9 @@ export const aiImportService = {
     }
   },
 
+  // AI analysis step: sequential context-tool citations + suggestion envelope generation for the
+  // import apply pipeline; kept as one reviewed AI-execution-adjacent flow.
+  // fallow-ignore-next-line complexity
   async analyze(db: Database, batchId: string, tenantId?: string) {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')

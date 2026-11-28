@@ -1,7 +1,6 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { DataTableColumnHeader } from '@/components/data-table'
+import { createSelectColumn, DataTableColumnHeader } from '@/components/data-table'
 import { LongText } from '@/components/long-text'
-import { Checkbox } from '@/components/ui/checkbox'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
@@ -28,35 +27,7 @@ function toDisplayString(value: unknown): string {
  */
 export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<Entry>[] {
   const collectionFields = collection.fields ?? []
-  const baseColumns: ColumnDef<Entry>[] = [
-    {
-      id: 'select',
-      header: ({ table }) => (
-        <Checkbox
-          checked={
-            table.getIsAllPageRowsSelected() ||
-            (table.getIsSomePageRowsSelected() && 'indeterminate')
-          }
-          onCheckedChange={(value) => table.toggleAllPageRowsSelected(!!value)}
-          aria-label='Select all'
-          className='translate-y-[2px]'
-        />
-      ),
-      meta: {
-        className: cn('max-md:sticky start-0 z-10 rounded-tl-[inherit]'),
-      },
-      cell: ({ row }) => (
-        <Checkbox
-          checked={row.getIsSelected()}
-          onCheckedChange={(value) => row.toggleSelected(!!value)}
-          aria-label='Select row'
-          className='translate-y-[2px]'
-        />
-      ),
-      enableSorting: false,
-      enableHiding: false,
-    },
-  ]
+  const baseColumns: ColumnDef<Entry>[] = [createSelectColumn<Entry>()]
 
   // Add dynamic field columns (limit to first 3 fields)
   const fieldsToShow = collectionFields.slice(0, 3)

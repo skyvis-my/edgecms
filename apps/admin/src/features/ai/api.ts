@@ -7,7 +7,7 @@ import { edenGet, edenPatch, edenPost, edenPostMultipart } from '@/lib/eden-clie
 /**
  * Request payload for AI command generation
  */
-export type AiCommandRequest = {
+type AiCommandRequest = {
   prompt: string
   context?: {
     collectionSlug?: string
@@ -25,26 +25,10 @@ export type AiCommandResponse = {
   results?: CommandResult[]
 }
 
-export type AiWorkflowRequest = {
-  workflow: 'bulk_update' | 'bulk_localization' | 'transaction_builder'
-  prompt: string
-  context?: {
-    collectionSlug?: string
-    entryId?: string
-  }
-}
-
 export type AiWorkflowStep = {
   id: string
   label?: string
   status: 'pending' | 'running' | 'completed' | 'failed'
-}
-
-export type AiWorkflowResponse = {
-  workflow: string
-  explanation: string
-  commands: CommandEnvelope[]
-  steps: AiWorkflowStep[]
 }
 
 /**
@@ -66,18 +50,7 @@ export function useAiCommand() {
   })
 }
 
-export function useAiWorkflow() {
-  return useMutation({
-    mutationFn: async (request: AiWorkflowRequest): Promise<AiWorkflowResponse> => {
-      return edenPost<AiWorkflowResponse>('/admin/ai/workflow', request)
-    },
-    onError: (error: Error) => {
-      toast.error(`AI workflow failed: ${error.message}`)
-    },
-  })
-}
-
-export type AiImportBatch = {
+type AiImportBatch = {
   id: string
   status: 'draft' | 'extracting' | 'ready_for_review' | 'failed' | 'applied' | 'cancelled'
   intent: string
@@ -88,7 +61,7 @@ export type AiImportBatch = {
   sourceCount: number
 }
 
-export type AiImportSource = {
+type AiImportSource = {
   id: string
   kind: 'text' | 'file' | 'asset'
   filename?: string | null
@@ -120,13 +93,13 @@ export type AiSuggestion = {
   warning?: string | null
 }
 
-export type AiSuggestionSet = {
+type AiSuggestionSet = {
   id: string
   status: 'generating' | 'ready' | 'failed' | 'dry_run_ready' | 'applied'
   dryRunHash?: string | null
 }
 
-export type AiImportBatchDetail = {
+type AiImportBatchDetail = {
   batch: AiImportBatch
   sources: AiImportSource[]
   suggestionSet?: AiSuggestionSet | null
@@ -135,7 +108,7 @@ export type AiImportBatchDetail = {
   warnings: string[]
 }
 
-export type AiImportDryRunResponse = {
+type AiImportDryRunResponse = {
   commands: CommandEnvelope[]
   commandResults: CommandResult[]
   validationErrors: string[]

@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import { extractTextFromContent } from '@/ai/rag.service'
 import { logger } from '@/observability/logger'
 
-export interface FtsSearchResult {
+interface FtsSearchResult {
   entryId: string
   collectionId: string
   title: string

@@ -22,7 +22,7 @@ export const AUDIT_RETENTION_CHECK_INTERVAL = 100
 const QUIET_CHAIN_CHECK_MS = 86_400_000
 const MAX_APPEND_ATTEMPTS = 10
 const VERIFY_PAGE_SIZE = 500
-export const MAX_EXPORT_PAGE_SIZE = 1000
+const MAX_EXPORT_PAGE_SIZE = 1000
 
 export type AuditCategory =
   | 'command'
@@ -33,7 +33,7 @@ export type AuditCategory =
   | 'audit'
   | 'settings'
 
-export type AuditEventInput = {
+type AuditEventInput = {
   scope: string
   category: AuditCategory
   action: string
@@ -46,7 +46,7 @@ export type AuditEventInput = {
   occurredAt?: string
 }
 
-export type AppendOptions = {
+type AppendOptions = {
   /** Retention in days; values below the 365-day minimum are raised to it. */
   retentionDays?: number
   now?: () => Date
@@ -64,11 +64,15 @@ export function resolveAuditRetentionDays(raw: string | number | undefined): num
   return Math.floor(parsed)
 }
 
+/** Constraint signatures that mean "another writer took this seq". */
+const UNIQUE_VIOLATION_RE = /UNIQUE constraint failed|SQLITE_CONSTRAINT/i
+const MAX_CAUSE_DEPTH = 4
+
 function isUniqueViolation(err: unknown): boolean {
   let current: unknown = err
-  for (let depth = 0; depth < 4 && current; depth += 1) {
+  for (let depth = 0; depth < MAX_CAUSE_DEPTH && current; depth += 1) {
     const message = current instanceof Error ? current.message : String(current)
-    if (/UNIQUE constraint failed|SQLITE_CONSTRAINT/i.test(message)) return true
+    if (UNIQUE_VIOLATION_RE.test(message)) return true
     current = (current as { cause?: unknown }).cause
   }
   return false

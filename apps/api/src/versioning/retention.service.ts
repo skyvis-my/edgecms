@@ -27,7 +27,7 @@ async function loadVersionMetadataForRetention(
 }
 
 /** Retention policy configuration. */
-export interface RetentionConfig {
+interface RetentionConfig {
   /** Maximum number of versions to keep per entry (default: 50). */
   maxVersions: number
   /** Maximum age in days for versions (default: 90). */
@@ -41,7 +41,7 @@ const DEFAULT_RETENTION_CONFIG: RetentionConfig = {
 }
 
 /** Result of retention enforcement. */
-export interface RetentionResult {
+interface RetentionResult {
   deleted: number
   kept: number
   reason: string

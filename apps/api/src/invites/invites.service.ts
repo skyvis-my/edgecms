@@ -5,14 +5,18 @@ import type { ServiceResult } from '@/shared/utils/service-response'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { invitesRepository, type SignupInviteRow } from './invites.repository'
 
+// Invite role allow-list is security-relevant (tenant role granted on signup); retained for contract callers.
+// fallow-ignore-next-line unused-export
 export const INVITE_TENANT_ROLES = ['owner', 'admin', 'member'] as const
-export type InviteTenantRole = (typeof INVITE_TENANT_ROLES)[number]
+type InviteTenantRole = (typeof INVITE_TENANT_ROLES)[number]
 
+// Invite TTL default is part of the invite security policy; retained for callers and tests.
+// fallow-ignore-next-line unused-export
 export const DEFAULT_INVITE_TTL_HOURS = 72
 export const MAX_INVITE_TTL_HOURS = 24 * 30
 
 /** Invite fields safe to return to admins; never includes the token hash. */
-export type SignupInviteView = {
+type SignupInviteView = {
   id: string
   email: string
   tenantId: string | null
@@ -26,7 +30,7 @@ export type SignupInviteView = {
   status: 'pending' | 'used' | 'revoked' | 'expired'
 }
 
-export type CreateInviteInput = {
+type CreateInviteInput = {
   email: string
   tenantSlug?: string
   tenantRole?: InviteTenantRole
@@ -50,6 +54,8 @@ function toBase64Url(bytes: Uint8Array): string {
 }
 
 /** SHA-256 of the invite token, hex encoded. Tokens are never stored. */
+// Invite token hashing is security-relevant; retained for tests and verification callers.
+// fallow-ignore-next-line unused-export
 export async function hashInviteToken(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')

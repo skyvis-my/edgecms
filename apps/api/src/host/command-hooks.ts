@@ -4,7 +4,7 @@ import type { HostRuntime } from './host-context'
 import { type LimitExceeded, type LimitTenant, toLimitTenant } from './limits'
 import type { UsageEventInput } from './usage'
 
-export const LIMIT_ERROR_CODES = new Set(['QUOTA_EXCEEDED', 'RATE_LIMITED'])
+const LIMIT_ERROR_CODES = new Set(['QUOTA_EXCEEDED', 'RATE_LIMITED'])
 
 type SubResult = { type?: unknown; status?: unknown }
 

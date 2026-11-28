@@ -20,7 +20,7 @@ export interface WorkflowDefinition {
   fallbackCommands: (input: WorkflowInput) => CommandEnvelope[]
 }
 
-export const WORKFLOW_REGISTRY: Record<WorkflowId, WorkflowDefinition> = {
+const WORKFLOW_REGISTRY: Record<WorkflowId, WorkflowDefinition> = {
   bulk_update: bulkUpdateWorkflow,
   bulk_localization: localizeFieldsWorkflow,
   transaction_builder: transactionBuilderWorkflow,

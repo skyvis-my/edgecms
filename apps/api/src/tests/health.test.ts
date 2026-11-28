@@ -32,6 +32,16 @@ const mockWorkerEnv: Record<string, unknown> = {
   WEBHOOK_QUEUE: createMockQueue(),
 }
 
+/** Resets the shared env to all-healthy bindings (repeat used across probes). */
+function installHealthyWorkerEnv(): void {
+  mockWorkerEnv.DB = createMockDB()
+  mockWorkerEnv.CACHE = createMockKV()
+  mockWorkerEnv.MEDIA = createMockR2()
+  mockWorkerEnv.ASSETS = createMockR2()
+  mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
+  mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+}
+
 mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
@@ -45,24 +55,14 @@ afterAll(() => {
 describe('buildHealthStatus', () => {
   describe('when all bindings are present', () => {
     it('returns status ok', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       expect(health.status).toBe('ok')
     })
 
     it('reports all subsystems as ok', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       expect(health.subsystems.database.status).toBe('ok')
@@ -255,12 +255,7 @@ describe('buildHealthStatus', () => {
     })
 
     it('treats a truthy object as ok', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       expect(health.status).toBe('ok')
@@ -269,12 +264,7 @@ describe('buildHealthStatus', () => {
 
   describe('response structure', () => {
     it('has exactly four top-level keys: status, timestamp, subsystems, version', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       const keys = Object.keys(health).sort()
@@ -282,12 +272,7 @@ describe('buildHealthStatus', () => {
     })
 
     it('has exactly six subsystem keys', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       const subsystemKeys = Object.keys(health.subsystems).sort()
@@ -303,12 +288,7 @@ describe('buildHealthStatus', () => {
 
     it('status is always either ok, degraded, or unhealthy', async () => {
       // All present
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
       expect(['ok', 'degraded', 'unhealthy']).toContain((await buildHealthStatus()).status)
 
       // One missing
@@ -331,12 +311,7 @@ describe('buildHealthStatus', () => {
     })
 
     it('timestamp is in ISO 8601 format', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+      installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
       // ISO 8601 pattern: YYYY-MM-DDTHH:MM:SS.sssZ

@@ -2,7 +2,7 @@ import { and, eq, gt, isNull } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { changeLog } from '@/database/schema'
 
-export type SyncChangeRow = typeof changeLog.$inferSelect
+type SyncChangeRow = typeof changeLog.$inferSelect
 
 export const syncRepository = {
   async findChangesAfterCursor(

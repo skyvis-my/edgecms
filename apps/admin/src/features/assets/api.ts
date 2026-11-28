@@ -53,7 +53,7 @@ export function useAssets(params: AssetsListParams = {}) {
   })
 }
 
-export type AssetUploadConfig = {
+type AssetUploadConfig = {
   maxUploadBytes: number
   maxUploadDimension: number
   allowedMimeTypes: string[]
@@ -106,7 +106,7 @@ export type UploadAssetInput = {
   }>
 }
 
-export type UploadAssetMultipartInput = {
+type UploadAssetMultipartInput = {
   file: File
   filename?: string
   mimeType?: string
@@ -128,7 +128,7 @@ function buildUploadFormData(input: UploadAssetMultipartInput): FormData {
   return formData
 }
 
-export async function uploadAssetDirect(input: {
+async function uploadAssetDirect(input: {
   file: File
   filename?: string
   mimeType?: string

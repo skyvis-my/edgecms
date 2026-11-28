@@ -2,13 +2,13 @@ import { CheckCircle2, CircleDashed, Loader2, XCircle } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 
-export type WorkflowStep = {
+type WorkflowStep = {
   id: string
   label?: string
   status: 'pending' | 'running' | 'completed' | 'failed'
 }
 
-export type WorkflowHistoryItem = {
+type WorkflowHistoryItem = {
   id: string
   workflow: string
   finishedAt: string

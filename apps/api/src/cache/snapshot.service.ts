@@ -10,7 +10,7 @@ import { flattenLocaleFields } from '@/shared/locale'
  * List snapshot structure returned by generateListSnapshot.
  * Contains all published entries for a collection, localized to a specific locale.
  */
-export interface ListSnapshot {
+interface ListSnapshot {
   collection: {
     id: string
     name: string
@@ -35,7 +35,7 @@ export interface ListSnapshot {
  * Entry snapshot structure returned by generateEntrySnapshot.
  * Contains a single published entry with resolved relations, localized to a specific locale.
  */
-export interface EntrySnapshot {
+interface EntrySnapshot {
   collection: {
     id: string
     name: string
@@ -59,13 +59,13 @@ export interface EntrySnapshot {
  * Header TTLs embedded in a snapshot on write so KV-hit responses can reuse
  * them without recomputing (avoids D1 reads on the hot path).
  */
-export interface SnapshotCacheTtls {
+interface SnapshotCacheTtls {
   dynamicTTL: number
   browserTTL: number
   cdnTTL: number
 }
 
-export type CollectionSnapshotSeed = {
+type CollectionSnapshotSeed = {
   id: string
   slug: string
   name: string

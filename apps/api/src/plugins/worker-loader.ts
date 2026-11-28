@@ -105,6 +105,49 @@ export function sanitizePluginEnvironment(env: Record<string, unknown>): Record<
   return Object.freeze(sanitized)
 }
 
+/** Hostnames treated as internal (loopback/mDNS/service-discovery suffixes). */
+const SSRF_HOST_SUFFIXES = ['.localhost', '.internal', '.local', '.lan']
+
+/** IPv4 loopback, unspecified, RFC 1918 and link-local/metadata prefixes. */
+const SSRF_IPV4_PREFIXES = ['127.', '0.', '10.', '192.168.', '169.254.']
+
+/** IPv4-mapped IPv6 equivalents of the private ranges above. */
+const SSRF_IPV6_MAPPED_PREFIXES = ['::ffff:127.', '::ffff:10.', '::ffff:192.168.', '::ffff:169.254.']
+
+/** IPv6 loopback, link-local and unique-local prefixes (exact or prefix match). */
+const SSRF_IPV6_EXACT = ['::1', '::']
+const SSRF_IPV6_PREFIXES = ['fe80:', 'fc00:', 'fd00:']
+
+/** RFC 1918 Class B (172.16.0.0/12), with an optional IPv4-mapped IPv6 form. */
+const PRIVATE_CLASS_B = /^172\.(1[6-9]|2[0-9]|3[0-1])\./
+const PRIVATE_CLASS_B_MAPPED = /^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./
+
+/** True when a bare hostname resolves to an internal/private target. */
+function isSsrfHostname(lower: string): boolean {
+  return (
+    lower === 'localhost' ||
+    SSRF_HOST_SUFFIXES.some((suffix) => lower.endsWith(suffix)) ||
+    // Decimal or hex integer representation (e.g. 2130706433 or 0x7f000001)
+    /^\d+$/.test(lower) ||
+    /^0x[0-9a-f]+$/i.test(lower)
+  )
+}
+
+/** True for IPv4 loopback, unspecified, private and link-local/metadata addresses. */
+function isSsrfIpv4(lower: string): boolean {
+  return SSRF_IPV4_PREFIXES.some((prefix) => lower.startsWith(prefix)) || PRIVATE_CLASS_B.test(lower)
+}
+
+/** True for IPv6 loopback, link-local, unique-local and their IPv4-mapped forms. */
+function isSsrfIpv6(lower: string): boolean {
+  return (
+    SSRF_IPV6_EXACT.includes(lower) ||
+    SSRF_IPV6_PREFIXES.some((prefix) => lower.startsWith(prefix)) ||
+    SSRF_IPV6_MAPPED_PREFIXES.some((prefix) => lower.startsWith(prefix)) ||
+    PRIVATE_CLASS_B_MAPPED.test(lower)
+  )
+}
+
 /**
  * Untrusted Plugin Sandbox Adapter
  *
@@ -136,6 +179,9 @@ export class UntrustedPluginSandboxAdapter {
     this.fetchProvider = options.fetchProvider ?? globalThis.fetch
   }
 
+  // Public capability-gate API of the untrusted-plugin sandbox: plugin hosts may probe
+  // capabilities by name (the private assertCapability duplicates this check internally).
+  // fallow-ignore-next-line unused-class-member
   hasCapability(capability: PluginCapability): boolean {
     return this.capabilities.has(capability)
   }
@@ -150,51 +196,7 @@ export class UntrustedPluginSandboxAdapter {
     const raw = hostname.toLowerCase().trim()
     const lower = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw
 
-    // Hostname checks
-    if (
-      lower === 'localhost' ||
-      lower.endsWith('.localhost') ||
-      lower.endsWith('.internal') ||
-      lower.endsWith('.local') ||
-      lower.endsWith('.lan')
-    ) {
-      return true
-    }
-
-    // Decimal or hex integer representation check (e.g. 2130706433 or 0x7f000001)
-    if (/^\d+$/.test(lower) || /^0x[0-9a-f]+$/i.test(lower)) {
-      return true
-    }
-
-    // IPv4 loopback, unspecified, and private networks
-    if (
-      lower.startsWith('127.') || // Loopback (127.0.0.0/8)
-      lower.startsWith('0.') ||   // Unspecified (0.0.0.0/8)
-      lower.startsWith('10.') ||  // RFC 1918 Class A (10.0.0.0/8)
-      lower.startsWith('192.168.') || // RFC 1918 Class C (192.168.0.0/16)
-      /^172\.(1[6-9]|2[0-9]|3[0-1])\./.test(lower) || // RFC 1918 Class B (172.16.0.0/12)
-      lower.startsWith('169.254.') // Link-local / Cloud metadata (169.254.0.0/16)
-    ) {
-      return true
-    }
-
-    // IPv6 loopback, link-local, and unique-local
-    if (
-      lower === '::1' ||
-      lower === '::' ||
-      lower.startsWith('fe80:') || // Link-local
-      lower.startsWith('fc00:') || // Unique local
-      lower.startsWith('fd00:') || // Unique local
-      lower.startsWith('::ffff:127.') || // IPv4-mapped loopback
-      lower.startsWith('::ffff:10.') ||
-      lower.startsWith('::ffff:192.168.') ||
-      lower.startsWith('::ffff:169.254.') ||
-      /^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./.test(lower)
-    ) {
-      return true
-    }
-
-    return false
+    return isSsrfHostname(lower) || isSsrfIpv4(lower) || isSsrfIpv6(lower)
   }
 
   /**

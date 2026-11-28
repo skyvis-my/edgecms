@@ -89,10 +89,6 @@ export async function enqueueMediaDelete(payload: DeleteTaskPayload): Promise<vo
   })
 }
 
-export async function countPendingMediaTasks(): Promise<number> {
-  return db.mediaQueue.where('status').equals('pending').count()
-}
-
 export async function processMediaQueue(ops: {
   upload: (payload: UploadTaskPayload) => Promise<void>
   move: (payload: MoveTaskPayload) => Promise<void>

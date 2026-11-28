@@ -19,7 +19,6 @@ import type { FieldTypeProps } from './types'
 import { UrlField } from './url-field'
 
 export type { FieldTypeProps } from './types'
-export { SectionBuilder } from './section-builder'
 
 export type FieldRendererMap = Record<
   string,

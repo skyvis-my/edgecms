@@ -16,12 +16,11 @@ export function projectEntryDataWithSchema(
 ): Record<string, unknown> {
   const projected = { ...rawRecord }
   for (const field of fields) {
-    if (projected[field.name] === undefined) {
-      if (field.renamedFrom && projected[field.renamedFrom] !== undefined) {
-        projected[field.name] = projected[field.renamedFrom]
-      } else if (field.defaultValue !== undefined) {
-        projected[field.name] = field.defaultValue
-      }
+    if (projected[field.name] !== undefined) continue
+    if (field.renamedFrom && projected[field.renamedFrom] !== undefined) {
+      projected[field.name] = projected[field.renamedFrom]
+    } else if (field.defaultValue !== undefined) {
+      projected[field.name] = field.defaultValue
     }
   }
   return projected

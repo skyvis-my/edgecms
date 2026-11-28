@@ -20,6 +20,8 @@ import { parseBooleanEnv } from '@/shared/utils/env-flags'
  */
 export type SignupPolicy = 'open' | 'invite-only' | 'disabled'
 
+// Sign-up policy allow-list is part of the auth policy contract; retained for env validation callers.
+// fallow-ignore-next-line unused-export
 export const SIGNUP_POLICIES: readonly SignupPolicy[] = ['open', 'invite-only', 'disabled']
 
 export type AuthEmailMessage = {
@@ -63,6 +65,8 @@ export function createConsoleEmailSender(
   }
 }
 
+// Guard for the sign-up policy union; retained for invite-only/disabled gating callers.
+// fallow-ignore-next-line unused-export
 export function isSignupPolicy(value: unknown): value is SignupPolicy {
   return typeof value === 'string' && (SIGNUP_POLICIES as readonly string[]).includes(value)
 }

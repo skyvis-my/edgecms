@@ -39,17 +39,6 @@ export interface Entry {
   updatedAt: string
 }
 
-export interface Relation {
-  id: string
-  sourceEntryId: string
-  targetEntryId: string
-  sourceCollectionId: string
-  targetCollectionId: string
-  relationType: string
-  fieldName: string
-  sortOrder: number
-}
-
 export interface ContextPack {
   collections: Collection[]
   currentEntry?: Entry
@@ -92,6 +81,8 @@ export interface DbContextBuilderOptions extends ContextBuilderOptions {
  * @param options - Context configuration
  * @returns Structured context pack for AI consumption
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/context/context-builder.test.ts.
+// fallow-ignore-next-line unused-export
 export function buildContextPack(options: ContextBuilderOptions): ContextPack {
   const { collections = [], entryId: _entryId, collectionSlug, locale = 'en', tenant } = options
 
@@ -196,6 +187,8 @@ export async function buildContextPackFromDb(
  * @param contextPack - The context pack to format
  * @returns Formatted context string
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/context/context-builder.test.ts.
+// fallow-ignore-next-line unused-export
 export function formatContextPack(contextPack: ContextPack): string {
   const sections: string[] = []
 

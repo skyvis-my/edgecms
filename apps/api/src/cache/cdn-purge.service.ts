@@ -3,13 +3,13 @@ import { logger } from '@/observability/logger'
 
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4'
 
-export interface CdnPurgeResult {
+interface CdnPurgeResult {
   success: boolean
   tagsPurged: string[]
   error?: string
 }
 
-export interface RevalidationDispatchResult {
+interface RevalidationDispatchResult {
   success: boolean
   url?: string
   status?: number

@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import { signupInvites } from '@/database/schema'
 
 export type SignupInviteRow = typeof signupInvites.$inferSelect
-export type SignupInviteInsert = typeof signupInvites.$inferInsert
+type SignupInviteInsert = typeof signupInvites.$inferInsert
 
 /** Data access for single-use sign-up invites. */
 export const invitesRepository = {

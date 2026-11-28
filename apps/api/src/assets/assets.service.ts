@@ -34,7 +34,7 @@ export interface UploadAssetInput {
   }>
 }
 
-export interface SemanticAssetSearchInput {
+interface SemanticAssetSearchInput {
   query: string
   limit?: number
   folder?: string
@@ -87,6 +87,114 @@ function scheduleAssetVectorWork(
   void promise
 }
 
+/** Decode + validate the original payload; throws on oversize/empty input. */
+function resolveUploadContent(input: UploadAssetInput, maxUploadBytes: number): Uint8Array {
+  const estimatedSize = input.contentBytes
+    ? input.contentBytes.byteLength
+    : estimateDecodedSize(input.contentBase64 ?? '')
+  if (estimatedSize > maxUploadBytes) {
+    throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
+  }
+
+  const originalBytes =
+    input.contentBytes ?? (input.contentBase64 ? bytesFromBase64(input.contentBase64) : new Uint8Array(0))
+  if (originalBytes.byteLength === 0 && !input.contentBytes && !input.contentBase64) {
+    throw new Error('Upload payload requires asset content')
+  }
+  if (originalBytes.byteLength > maxUploadBytes) {
+    throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
+  }
+  return originalBytes
+}
+
+/** Client-supplied variant payloads as storable rows (images with bytes only). */
+type VariantUploadRow = {
+  id: string
+  assetId: string
+  variant: string
+  format: string
+  width: number | null
+  height: number | null
+  fileSize: number
+  objectKey: string
+  createdAt: string
+  bytes: Uint8Array
+}
+
+function collectVariantRows(params: {
+  variants: UploadAssetInput['variants']
+  isImage: boolean
+  tenantScope: string
+  assetId: string
+  createdAt: string
+}): VariantUploadRow[] {
+  const variantRows: VariantUploadRow[] = []
+
+  for (const variant of params.variants ?? []) {
+    const variantBytes =
+      variant.contentBytes ?? (variant.contentBase64 ? bytesFromBase64(variant.contentBase64) : null)
+    if (!params.isImage || !variantBytes) continue
+    const objectKey = buildVariantKey(params.tenantScope, params.assetId, variant.variant, variant.format)
+    const width = variant.width ?? null
+    const height = variant.height ?? null
+
+    variantRows.push({
+      id: crypto.randomUUID(),
+      assetId: params.assetId,
+      variant: variant.variant,
+      format: variant.format,
+      width,
+      height,
+      fileSize: variantBytes.byteLength,
+      objectKey,
+      createdAt: params.createdAt,
+      bytes: variantBytes,
+    })
+  }
+  return variantRows
+}
+
+/**
+ * Upload variant objects + rows; on any failure roll back the uploaded
+ * objects (and the just-created asset row) so nothing dangles, then rethrow.
+ */
+async function storeVariantsOrRollback(params: {
+  db: Database
+  r2: R2Bucket
+  variantRows: VariantUploadRow[]
+  assetId: string
+  originalKey: string
+  mimeType: string
+}) {
+  const uploadedVariantKeys = params.variantRows.map((v) => v.objectKey)
+  try {
+    await runInChunks(params.variantRows, 10, (variant) =>
+      params.r2.put(variant.objectKey, variant.bytes, {
+        httpMetadata: {
+          contentType: variant.format === 'original' ? params.mimeType : `image/${variant.format}`,
+        },
+      })
+    )
+    await assetsRepository.createVariants(
+      params.db,
+      params.variantRows.map(({ bytes: _bytes, ...row }) => row)
+    )
+  } catch (err) {
+    // Compensate: remove variant objects (and the original) uploaded above,
+    // plus the D1 asset row (otherwise it dangles at a deleted originalKey).
+    await Promise.allSettled(
+      [...uploadedVariantKeys, params.originalKey].map((key) => params.r2.delete(key))
+    ).catch(() => undefined)
+    await params.db.delete(assets).where(eq(assets.id, params.assetId)).catch(() => undefined)
+    logger.warn('asset_variant_orphan_cleanup', {
+      assetId: params.assetId,
+      variantCount: uploadedVariantKeys.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    throw err
+  }
+}
+
 export const assetsService = {
   async upload(
     db: Database,
@@ -114,21 +222,7 @@ export const assetsService = {
       throw new Error(buildUploadTypeBlockedMessage(mimeType))
     }
 
-    const estimatedSize = input.contentBytes
-      ? input.contentBytes.byteLength
-      : estimateDecodedSize(input.contentBase64 ?? '')
-    if (estimatedSize > maxUploadBytes) {
-      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
-    }
-
-    const originalBytes =
-      input.contentBytes ?? (input.contentBase64 ? bytesFromBase64(input.contentBase64) : new Uint8Array(0))
-    if (originalBytes.byteLength === 0 && !input.contentBytes && !input.contentBase64) {
-      throw new Error('Upload payload requires asset content')
-    }
-    if (originalBytes.byteLength > maxUploadBytes) {
-      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
-    }
+    const originalBytes = resolveUploadContent(input, maxUploadBytes)
 
     await r2.put(originalKey, originalBytes, {
       httpMetadata: { contentType: mimeType },
@@ -181,68 +275,15 @@ export const assetsService = {
       throw err
     }
 
-    const variantRows: Array<{
-      id: string
-      assetId: string
-      variant: string
-      format: string
-      width: number | null
-      height: number | null
-      fileSize: number
-      objectKey: string
-      createdAt: string
-      bytes: Uint8Array
-    }> = []
+    const variantRows = collectVariantRows({
+      variants: input.variants,
+      isImage,
+      tenantScope,
+      assetId,
+      createdAt: now,
+    })
 
-    for (const variant of input.variants ?? []) {
-      const variantBytes =
-        variant.contentBytes ?? (variant.contentBase64 ? bytesFromBase64(variant.contentBase64) : null)
-      if (!isImage || !variantBytes) continue
-      const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
-      const width = variant.width ?? null
-      const height = variant.height ?? null
-
-      variantRows.push({
-        id: crypto.randomUUID(),
-        assetId,
-        variant: variant.variant,
-        format: variant.format,
-        width,
-        height,
-        fileSize: variantBytes.byteLength,
-        objectKey,
-        createdAt: now,
-        bytes: variantBytes,
-      })
-    }
-
-    const uploadedVariantKeys = variantRows.map((v) => v.objectKey)
-    try {
-      await runInChunks(variantRows, 10, (variant) =>
-        r2.put(variant.objectKey, variant.bytes, {
-          httpMetadata: {
-            contentType: variant.format === 'original' ? mimeType : `image/${variant.format}`,
-          },
-        })
-      )
-      await assetsRepository.createVariants(
-        db,
-        variantRows.map(({ bytes: _bytes, ...row }) => row)
-      )
-    } catch (err) {
-      // Compensate: remove variant objects (and the original) uploaded above,
-      // plus the D1 asset row (otherwise it dangles at a deleted originalKey).
-      await Promise.allSettled(
-        [...uploadedVariantKeys, originalKey].map((key) => r2.delete(key))
-      ).catch(() => undefined)
-      await db.delete(assets).where(eq(assets.id, assetId)).catch(() => undefined)
-      logger.warn('asset_variant_orphan_cleanup', {
-        assetId,
-        variantCount: uploadedVariantKeys.length,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      throw err
-    }
+    await storeVariantsOrRollback({ db, r2, variantRows, assetId, originalKey, mimeType })
 
     const createdAsset = await assetsRepository.findById(db, asset.id, tenantScope)
 

@@ -11,7 +11,7 @@ type MemoryCacheStats = {
 }
 
 /** Single oversized snapshots must never evict the whole isolate cache. */
-export const MEMORY_CACHE_PER_ENTRY_MAX_BYTES = 1 * 1024 * 1024 // 1 MB
+const MEMORY_CACHE_PER_ENTRY_MAX_BYTES = 1 * 1024 * 1024 // 1 MB
 
 function cloneValue<T>(value: T): T {
   try {

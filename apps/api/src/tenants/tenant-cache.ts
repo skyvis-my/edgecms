@@ -24,11 +24,14 @@ export function setTenantIsolateCacheEnabled(enabled: boolean): void {
   isolateTenantCacheEnabled = enabled
 }
 
+// Kept exported: introspection accessor paired with setTenantIsolateCacheEnabled;
+// part of the isolate tenant-cache (tenant-isolation) debug surface, intentionally public.
+// fallow-ignore-next-line unused-export
 export function isTenantIsolateCacheEnabled(): boolean {
   return isolateTenantCacheEnabled
 }
 
-export function getIsolateCachedTenant(slug: string): TenantRow | null | undefined {
+function getIsolateCachedTenant(slug: string): TenantRow | null | undefined {
   if (!isolateTenantCacheEnabled) return undefined
   const entry = isolateTenantCache.get(slug)
   if (!entry) return undefined
@@ -42,7 +45,7 @@ export function getIsolateCachedTenant(slug: string): TenantRow | null | undefin
   return entry.tenant ?? null
 }
 
-export function setIsolateCachedTenant(slug: string, tenant: TenantRow | undefined): void {
+function setIsolateCachedTenant(slug: string, tenant: TenantRow | undefined): void {
   if (!isolateTenantCacheEnabled) return
   if (isolateTenantCache.size >= ISOLATE_TENANT_CACHE_MAX) {
     const oldestKey = isolateTenantCache.keys().next().value

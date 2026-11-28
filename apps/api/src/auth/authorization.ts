@@ -1,8 +1,8 @@
 import { AbilityBuilder, createMongoAbility } from '@casl/ability'
 import type { ActorRole, TenantActorRole } from './rbac'
 
-export type AuthorizationAction = 'manage' | 'mutate' | 'read'
-export type AuthorizationSubject =
+type AuthorizationAction = 'manage' | 'mutate' | 'read'
+type AuthorizationSubject =
   | 'all'
   | 'GlobalAdminApi'
   | 'TenantAdminApi'
@@ -108,19 +108,17 @@ function isWebhooksMutationPath(pathname: string, method: string): boolean {
   )
 }
 
+const ASSET_HARD_DELETE_REGEXES = [
+  /\/api\/admin\/assets\/[^/]+\/permanent(?:\/|$)/,
+  /^\/api\/tenants\/[^/]+\/api\/admin\/assets\/[^/]+\/permanent(?:\/|$)/,
+]
+const ASSET_GC_EXACT_PATHS = ['/api/admin/assets/gc', '/api/admin/assets/gc/']
+const TENANT_ASSET_GC_REGEX = /^\/api\/tenants\/[^/]+\/api\/admin\/assets\/gc(?:\/|$)/
+
 function isAssetHardDeletePath(pathname: string, method: string): boolean {
-  if (method === 'DELETE') {
-    return (
-      /\/api\/admin\/assets\/[^/]+\/permanent(?:\/|$)/.test(pathname) ||
-      /^\/api\/tenants\/[^/]+\/api\/admin\/assets\/[^/]+\/permanent(?:\/|$)/.test(pathname)
-    )
-  }
+  if (method === 'DELETE') return ASSET_HARD_DELETE_REGEXES.some((pattern) => pattern.test(pathname))
   if (method === 'POST') {
-    return (
-      pathname === '/api/admin/assets/gc' ||
-      pathname === '/api/admin/assets/gc/' ||
-      /^\/api\/tenants\/[^/]+\/api\/admin\/assets\/gc(?:\/|$)/.test(pathname)
-    )
+    return ASSET_GC_EXACT_PATHS.includes(pathname) || TENANT_ASSET_GC_REGEX.test(pathname)
   }
   return false
 }
@@ -281,37 +279,58 @@ export function createAuthorizationAbility(
   return build()
 }
 
+/** Direct database permission subject -> authorization subject. */
+const DB_SUBJECT_EXACT_MAP: ReadonlyMap<string, AuthorizationSubject> = new Map<string, AuthorizationSubject>([
+  ['TenantAdminApi', 'TenantAdminApi'],
+  ['GlobalAdminApi', 'GlobalAdminApi'],
+  ['TenantAdminRoles', 'TenantAdminRoles'],
+  ['GlobalAdminRoles', 'GlobalAdminRoles'],
+  ['TenantAdminWebhooks', 'TenantAdminWebhooks'],
+  ['webhooks:*', 'TenantAdminWebhooks'],
+  ['GlobalAdminWebhooks', 'GlobalAdminWebhooks'],
+  ['TenantAdminAssetsHardDelete', 'TenantAdminAssetsHardDelete'],
+  ['GlobalAdminAssetsHardDelete', 'GlobalAdminAssetsHardDelete'],
+  ['*:*', 'collection:*'],
+])
+
+/**
+ * Prefix rules, evaluated in order after the exact map. `webhooks:` and
+ * `collection:*` must stay ahead of the `collection:` wildcard so a wildcard
+ * grant does not collapse into the plain `collection` subject.
+ */
+const DB_SUBJECT_PREFIX_MAP: ReadonlyArray<readonly [string, AuthorizationSubject]> = [
+  ['webhooks:', 'TenantAdminWebhooks'],
+  ['collection:*', 'collection:*'],
+  ['collection:', 'collection'],
+  ['entry:', 'entry'],
+  ['asset:', 'asset'],
+  ['user:', 'user'],
+  ['settings:', 'settings'],
+]
+
 /** Map database permission subject to authorization subject. */
 function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSubject | null {
-  // Direct mapping for API subjects
-  if (dbSubject === 'TenantAdminApi') return 'TenantAdminApi'
-  if (dbSubject === 'GlobalAdminApi') return 'GlobalAdminApi'
-  if (dbSubject === 'TenantAdminRoles') return 'TenantAdminRoles'
-  if (dbSubject === 'GlobalAdminRoles') return 'GlobalAdminRoles'
-  if (dbSubject === 'TenantAdminWebhooks' || dbSubject === 'webhooks:*' || dbSubject.startsWith('webhooks:')) {
-    return 'TenantAdminWebhooks'
-  }
-  if (dbSubject === 'GlobalAdminWebhooks') return 'GlobalAdminWebhooks'
-  if (dbSubject === 'TenantAdminAssetsHardDelete') return 'TenantAdminAssetsHardDelete'
-  if (dbSubject === 'GlobalAdminAssetsHardDelete') return 'GlobalAdminAssetsHardDelete'
-  if (dbSubject === '*:*' || dbSubject.startsWith('collection:*')) return 'collection:*'
-  if (dbSubject.startsWith('collection:')) return 'collection'
-  if (dbSubject.startsWith('entry:')) return 'entry'
-  if (dbSubject.startsWith('asset:')) return 'asset'
-  if (dbSubject.startsWith('user:')) return 'user'
-  if (dbSubject.startsWith('settings:')) return 'settings'
-  return null
+  const exactSubject = DB_SUBJECT_EXACT_MAP.get(dbSubject)
+  if (exactSubject !== undefined) return exactSubject
+  const prefixed = DB_SUBJECT_PREFIX_MAP.find(([prefix]) => dbSubject.startsWith(prefix))
+  return prefixed?.[1] ?? null
 }
+
+/** Direct database permission action -> authorization action. */
+const DB_ACTION_MAP: ReadonlyMap<string, AuthorizationAction> = new Map<string, AuthorizationAction>([
+  ['manage', 'manage'],
+  ['*', 'manage'],
+  ['read', 'read'],
+  ['mutate', 'mutate'],
+  ['create', 'mutate'],
+  ['update', 'mutate'],
+  ['delete', 'mutate'],
+  ['publish', 'mutate'],
+])
 
 /** Map database permission action to authorization action. */
 function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
-  if (dbAction === 'manage' || dbAction === '*') return 'manage'
-  if (dbAction === 'read') return 'read'
-  if (dbAction === 'mutate') return 'mutate'
-  if (dbAction === 'create' || dbAction === 'update' || dbAction === 'delete' || dbAction === 'publish') {
-    return 'mutate'
-  }
-  return null
+  return DB_ACTION_MAP.get(dbAction) ?? null
 }
 
 export function defineAbilityForPrincipal(principal: AuthorizationPrincipal): AuthorizationAbility {

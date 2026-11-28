@@ -189,24 +189,34 @@ export async function verifyL402Token(
   try {
     const rawJson = x402Decoder.decode(fromBase64Url(payloadB64))
     const data = JSON.parse(rawJson)
-
-    // Check expiration if present
-    if (data.exp && typeof data.exp === 'number' && Date.now() > data.exp) {
-      return { valid: false, settled: false, reason: 'token_expired' }
-    }
-
-    // Check resource binding
-    if (data.res && expectedResource && data.res !== expectedResource) {
-      return { valid: false, settled: false, reason: 'resource_mismatch' }
-    }
-
-    return {
-      valid: true,
-      settled: true,
-      challengeId: data.cid || data.id,
-    }
+    return evaluateTokenClaims(data, expectedResource)
   } catch {
     return { valid: false, settled: false, reason: 'payload_parse_error' }
+  }
+}
+
+/**
+ * Validate the decoded token payload's expiration and resource binding, and
+ * return the settled result on success. Pure so verifyL402Token stays shallow.
+ */
+function evaluateTokenClaims(
+  data: { exp?: unknown; res?: unknown; cid?: string; id?: string },
+  expectedResource: string
+): VerificationResult {
+  // Check expiration if present
+  if (data.exp && typeof data.exp === 'number' && Date.now() > data.exp) {
+    return { valid: false, settled: false, reason: 'token_expired' }
+  }
+
+  // Check resource binding
+  if (data.res && expectedResource && data.res !== expectedResource) {
+    return { valid: false, settled: false, reason: 'resource_mismatch' }
+  }
+
+  return {
+    valid: true,
+    settled: true,
+    challengeId: data.cid || data.id,
   }
 }
 

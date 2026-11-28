@@ -17,5 +17,3 @@ export const deleteEntryTool = {
     })
   ),
 }
-
-export type DeleteEntryToolParams = typeof deleteEntryTool.parameters.infer

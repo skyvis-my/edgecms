@@ -18,5 +18,3 @@ export const updateSingletonTool = {
     })
   ),
 }
-
-export type UpdateSingletonToolParams = typeof updateSingletonTool.parameters.infer

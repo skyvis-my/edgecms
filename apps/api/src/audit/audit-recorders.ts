@@ -14,8 +14,12 @@ function commandReferences(payload: unknown): Record<string, unknown> {
   for (const key of COMMAND_REFERENCE_KEYS) {
     if (typeof source[key] === 'string') refs[key] = source[key]
   }
-  if (Array.isArray(source.entryIds)) refs.entryCount = source.entryIds.length
-  if (Array.isArray(source.commands)) refs.commandCount = source.commands.length
+  for (const [listKey, countKey] of [
+    ['entryIds', 'entryCount'],
+    ['commands', 'commandCount'],
+  ] as const) {
+    if (Array.isArray(source[listKey])) refs[countKey] = source[listKey].length
+  }
   return refs
 }
 
@@ -86,6 +90,15 @@ export function cookieHeaderFromResponse(response: Response): string | null {
   return pairs.length > 0 ? pairs.join('; ') : null
 }
 
+/** Whether an auth response actually established/ended a session for a known user. */
+function authAttemptSucceeded(response: Response, userId: string | null): boolean {
+  if (response.status >= 400) return false
+  const location = response.headers.get('location') ?? ''
+  const redirectedWithError =
+    response.status >= 300 && response.status < 400 && /[?&]error=/.test(location)
+  return !redirectedWithError && Boolean(userId)
+}
+
 /**
  * Record a sign-in, sign-up or sign-out in the global chain. Only the user id
  * is stored: no email, IP or user agent. Failed attempts are recorded without
@@ -100,11 +113,7 @@ export async function recordAuthAuditEvent(input: {
   /** User id for the session the response created (sign-in/up) or ended (sign-out). */
   userId: string | null
 }): Promise<void> {
-  const redirectedWithError =
-    input.response.status >= 300 &&
-    input.response.status < 400 &&
-    /[?&]error=/.test(input.response.headers.get('location') ?? '')
-  const succeeded = input.response.status < 400 && !redirectedWithError && Boolean(input.userId)
+  const succeeded = authAttemptSucceeded(input.response, input.userId)
   const provider = authProvider(input.pathname)
   await auditService.recordSafely(
     input.db,

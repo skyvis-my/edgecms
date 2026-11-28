@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { entryStatuses } from '@/shared/schemas/entry'
@@ -73,19 +74,12 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.findAll(db, { collectionId: 'bad-id' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('rejects invalid status filter', async () => {
       const result = await entriesService.findAll(db, { status: 'invalid-status' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('Invalid status')
-      }
+      expectValidationError(result, 'Invalid status')
     })
 
     it.each([...entryStatuses])('accepts valid status filter %s', async (status: EntryStatus) => {
@@ -166,10 +160,7 @@ describe('entriesService', () => {
       mockEntriesRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.findById(db, 'nonexistent')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -178,10 +169,7 @@ describe('entriesService', () => {
       mockEntriesRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.findByIdWithLocale(db, 'missing', 'en')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('returns entry as-is when no locale specified', async () => {
@@ -256,11 +244,7 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.findByIdWithLocale(db, 'e1', 'en')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Collection')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Collection')
     })
   })
 
@@ -273,10 +257,7 @@ describe('entriesService', () => {
         locale: 'fr',
         collectionId: 'missing',
       })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('returns base result when locale is not provided', async () => {
@@ -476,10 +457,7 @@ describe('entriesService', () => {
         data: { title: { en: 123 } },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('rejects when collection not found', async () => {
@@ -490,10 +468,7 @@ describe('entriesService', () => {
         data: {},
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('rejects invalid status', async () => {
@@ -506,10 +481,7 @@ describe('entriesService', () => {
         data: {},
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('validates localizable fields must be objects', async () => {
@@ -525,11 +497,7 @@ describe('entriesService', () => {
         data: { title: 'plain string' },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('localizable')
-      }
+      expectValidationError(result, 'localizable')
     })
 
     it('rejects unsupported locale keys in localizable fields', async () => {
@@ -545,11 +513,7 @@ describe('entriesService', () => {
         data: { title: { en: 'Hello', xx: 'Bad locale' } },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('unsupported locale')
-      }
+      expectValidationError(result, 'unsupported locale')
     })
 
     it('handles slug conflict by appending suffix', async () => {
@@ -608,11 +572,7 @@ describe('entriesService', () => {
         data: { title: {} },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('no locale values')
-      }
+      expectValidationError(result, 'no locale values')
     })
 
     it('rejects when required fields are missing', async () => {
@@ -627,11 +587,7 @@ describe('entriesService', () => {
         data: {},
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain("required field 'title'")
-      }
+      expectValidationError(result, "required field 'title'")
     })
 
     it('rejects incorrect primitive field types', async () => {
@@ -646,11 +602,7 @@ describe('entriesService', () => {
         data: { views: '10' },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain("Field 'views'")
-      }
+      expectValidationError(result, "Field 'views'")
     })
 
     it('rejects invalid media field payloads', async () => {
@@ -665,11 +617,7 @@ describe('entriesService', () => {
         data: { cover: { assetId: '' } },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain("Field 'cover'")
-      }
+      expectValidationError(result, "Field 'cover'")
     })
 
     it('rejects non-json-safe values for json fields', async () => {
@@ -684,11 +632,7 @@ describe('entriesService', () => {
         data: { meta: { count: 10n } },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain("Field 'meta'")
-      }
+      expectValidationError(result, "Field 'meta'")
     })
   })
 
@@ -730,10 +674,7 @@ describe('entriesService', () => {
       mockEntriesRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.update(db, 'nonexistent', { data: {} })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('validates localized fields on data update', async () => {
@@ -750,10 +691,7 @@ describe('entriesService', () => {
         data: { title: 'not-an-object' },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it('rejects invalid status on update', async () => {
@@ -762,10 +700,7 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
 
       const result = await entriesService.update(db, 'e1', { status: 'invalid' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-      }
+      expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
     it.each([...entryStatuses])('accepts valid update status %s', async (status: EntryStatus) => {
@@ -792,10 +727,7 @@ describe('entriesService', () => {
       )
 
       const result = await entriesService.update(db, 'e1', { slug: 'taken-slug' })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('DUPLICATE_SLUG')
-      }
+      expectServiceFailure(result, 'DUPLICATE_SLUG')
     })
 
     it('returns NOT_FOUND when collection is missing during update validation', async () => {
@@ -804,11 +736,7 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(undefined)
 
       const result = await entriesService.update(db, 'e1', { data: { title: 'x' } })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Collection')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Collection')
     })
 
     it('returns NOT_FOUND when repository update returns undefined after version snapshot', async () => {
@@ -819,10 +747,7 @@ describe('entriesService', () => {
       mockEntriesRepo.update.mockResolvedValue(undefined)
 
       const result = await entriesService.update(db, 'e1', { data: { title: 'updated' } })
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('slugifies updated slug when no conflict is found', async () => {
@@ -851,10 +776,7 @@ describe('entriesService', () => {
       mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
 
       const result = await entriesService.update(db, 'e1', { data: { title: 'new' } }, undefined, 2)
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VERSION_CONFLICT')
-      }
+      expectServiceFailure(result, 'VERSION_CONFLICT')
       expect(mockEntriesRepo.createVersion).not.toHaveBeenCalled()
     })
 
@@ -880,11 +802,7 @@ describe('entriesService', () => {
         data: { related: 'entry-a' },
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain("Field 'related'")
-      }
+      expectValidationError(result, "Field 'related'")
     })
   })
 
@@ -900,10 +818,7 @@ describe('entriesService', () => {
       mockEntriesRepo.deleteById.mockResolvedValue(false)
 
       const result = await entriesService.deleteById(db, 'nonexistent')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -938,10 +853,7 @@ describe('entriesService', () => {
 
       const result = await entriesService.duplicate(db, 'non-existent-id', 'user-1', 'tenant-1')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('generates unique slug with suffix if copy already exists', async () => {

@@ -70,7 +70,7 @@ export interface WebhookEvent {
  * Listeners receive the full event payload and can perform async operations
  * (e.g., queueing webhook deliveries, triggering side effects).
  */
-export type EventListener = (event: WebhookEvent) => void | Promise<void>
+type EventListener = (event: WebhookEvent) => void | Promise<void>
 
 // ============================================================================
 // Event Bus Implementation

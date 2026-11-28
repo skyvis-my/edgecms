@@ -11,7 +11,7 @@ import { AI_DISABLED_MESSAGE, isTenantAiEnabled } from '@/ai/ai-access'
 import { ragService } from '@/ai/rag.service'
 import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
-export interface McpJsonRpcRequest {
+interface McpJsonRpcRequest {
   jsonrpc: '2.0'
   id?: string | number | null
   method: string
@@ -162,7 +162,10 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ]
 
-export async function handleMcpToolCall(
+// MCP tool-call dispatcher: per-tool argument validation feeding AI command execution;
+// high-stakes MCP surface kept as one reviewed switch.
+// fallow-ignore-next-line complexity
+async function handleMcpToolCall(
   ctx: CommandContext,
   name: string,
   args: Record<string, unknown> = {}
@@ -504,14 +507,14 @@ export async function handleMcpToolCall(
 }
 
 /** Protocol revisions this server speaks, newest first. */
-export const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const
+const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const
 export const MCP_LATEST_PROTOCOL_VERSION = MCP_SUPPORTED_PROTOCOL_VERSIONS[0]
 
 /**
  * MCP version negotiation: answer with the client's requested version when we
  * support it, otherwise with our latest (the client then decides whether to continue).
  */
-export function negotiateProtocolVersion(requested: unknown): string {
+function negotiateProtocolVersion(requested: unknown): string {
   return typeof requested === 'string' &&
     (MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
     ? requested
@@ -528,6 +531,9 @@ function isValidId(id: unknown): id is string | number | null {
  * Returns `null` for messages that get no reply: notifications (no `id`) and
  * client responses (no `method`). The controller answers those with HTTP 202.
  */
+// MCP JSON-RPC method dispatch (initialize/tools/echo branches): protocol surface
+// kept as one reviewed handler.
+// fallow-ignore-next-line complexity
 export async function processMcpMessage(
   ctx: CommandContext,
   message: unknown

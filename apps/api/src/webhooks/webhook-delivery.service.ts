@@ -1,4 +1,5 @@
-export type WebhookDeliveryResult = {
+// File-local type: only consumed by deliverWithRetry below; tests import the function, not the type.
+type WebhookDeliveryResult = {
   success: boolean
   status: number
   body: string
@@ -6,12 +7,16 @@ export type WebhookDeliveryResult = {
 
 export type WebhookHeaderMap = Record<string, string>
 
-export type RetryOptions = {
+// File-local type: consumed by deliverWithRetry below only.
+type RetryOptions = {
   maxRetries: number
   backoffDelaySeconds?: (attempt: number) => number
   wait?: (seconds: number) => Promise<void>
 }
 
+// Kept exported: webhook retry schedule, pinned by webhook-delivery.test.ts via a
+// cache-busting `webhook-delivery.service?bypass=` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function calculateBackoffDelay(attempt: number): number {
   return 10 * 3 ** (attempt - 1)
 }
@@ -54,6 +59,9 @@ async function generateHmacSignature(payload: unknown, secret: string): Promise<
   return `sha256=${hashHex}`
 }
 
+// Kept exported: signing used by delivery + pinned by webhook-delivery.test.ts via a
+// cache-busting `?bypass` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export async function signTimestampedPayload(
   secret: string,
   payload: unknown,
@@ -81,6 +89,9 @@ export async function signTimestampedPayload(
  * Expected header format: `t=<timestamp>,v1=<signature>`
  * Rejects timestamps deviating by more than toleranceSeconds (default 300s).
  */
+// Kept exported: signature verification is a security-sensitive surface and is pinned by
+// webhook-delivery.test.ts via a cache-busting `?bypass` dynamic import (fallow-unresolvable).
+// fallow-ignore-next-line unused-export
 export async function verifyWebhookSignature(
   headerValue: string | null | undefined,
   secret: string,
@@ -137,6 +148,9 @@ async function defaultWait(seconds: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
 }
 
+// Kept exported: retry core pinned by webhook-delivery.test.ts via a cache-busting
+// `?bypass` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export async function deliverWithRetry(
   deliver: () => Promise<WebhookDeliveryResult>,
   options: RetryOptions

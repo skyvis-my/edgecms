@@ -28,6 +28,8 @@ const recoverySchema = z.object({
 })
 
 /** Only same-origin paths; anything else falls back to the dashboard. */
+// Consumed only via the cache-busting dynamic import at apps/admin/src/features/auth/otp/components/otp-form.test.tsx:82 (`./otp-form?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function safeRedirectPath(redirect: string | undefined): string {
   if (!redirect || !redirect.startsWith('/') || redirect.startsWith('//')) return '/'
   return redirect

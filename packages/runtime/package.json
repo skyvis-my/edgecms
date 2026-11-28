@@ -30,7 +30,6 @@
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260702.1",
     "@elysia/eden": "^2.0.0-beta.6",
-    "@elysia/openapi": "^2.0.0-beta.4",
     "elysia": "^2.0.0-beta.30",
     "typescript": "5.9.3"
   }

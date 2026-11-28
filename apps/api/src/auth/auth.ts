@@ -46,6 +46,8 @@ const SECOND_FACTOR_PATHS = new Set([
   '/two-factor/verify-otp',
 ])
 
+// Second-factor path classifier: part of the MFA trust boundary and referenced from ./mfa.ts docs.
+// fallow-ignore-next-line unused-export
 export function isSecondFactorPath(path: string | undefined): boolean {
   return path !== undefined && SECOND_FACTOR_PATHS.has(path)
 }
@@ -60,6 +62,8 @@ type SessionHookContext = {
  * or when it replaces the caller's own MFA-verified session (password change,
  * re-enrolment). Disabling two-factor always clears it.
  */
+// Session `mfaVerified` resolution — MFA trust boundary; retained for auth/plugin callers.
+// fallow-ignore-next-line unused-export
 export function resolveSessionMfa(
   newSession: { userId: string },
   ctx: SessionHookContext | undefined
@@ -365,6 +369,8 @@ export function createAuthForEnv(env: AuthEnv, baseURL: string) {
   })
 }
 
+// Convenience re-export of the session lookup used by auth middleware; canonical home is ./session-cache.
+// fallow-ignore-next-line unused-export
 export { getSessionForRequest } from './session-cache'
 
 /** The type of the auth instance returned by `createAuth`. */

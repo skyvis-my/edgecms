@@ -28,6 +28,42 @@ function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetV
   return map
 }
 
+/**
+ * Legacy mock-driver path for findVariant: fetch variant rows for the asset with a
+ * single select (no join) and pick the one matching variant+format in JS.
+ */
+async function findVariantViaMockSelect(
+  db: Database,
+  assetId: string,
+  variant: string,
+  format: string
+): Promise<AssetVariantRow | undefined> {
+  const scope = db
+    .select()
+    .from(assetVariants)
+    .where(eq(assetVariants.assetId, assetId)) as unknown as {
+    all?: () => Promise<Array<AssetVariantRow | { variant: AssetVariantRow }>>
+  }
+  const variantRows =
+    typeof scope.all === 'function'
+      ? await scope.all()
+      : ((await scope) as unknown as Array<AssetVariantRow | { variant: AssetVariantRow }>)
+  for (const row of variantRows) {
+    // Join path wraps rows as { variant: {...} }; plain variant rows
+    // also have a `variant` *string* key, so only unwrap objects.
+    const wrapped =
+      row && typeof row === 'object' && 'variant' in row
+        ? (row as { variant: unknown }).variant
+        : undefined
+    const candidate =
+      wrapped && typeof wrapped === 'object'
+        ? (wrapped as AssetVariantRow)
+        : (row as AssetVariantRow)
+    if (candidate?.variant === variant && candidate?.format === format) return candidate
+  }
+  return undefined
+}
+
 export const assetsRepository = {
   async createAsset(db: Database, data: typeof assets.$inferInsert): Promise<AssetRow> {
     const rows = await db
@@ -151,30 +187,7 @@ export const assetsRepository = {
     // queue slot, so this fallback uses exactly one more select to stay
     // aligned with canned mock results.) Real D1 keeps the join path below.
     if (typeof fromChain.innerJoin !== 'function') {
-      const scope = db
-        .select()
-        .from(assetVariants)
-        .where(eq(assetVariants.assetId, assetId)) as unknown as {
-        all?: () => Promise<Array<AssetVariantRow | { variant: AssetVariantRow }>>
-      }
-      const variantRows =
-        typeof scope.all === 'function'
-          ? await scope.all()
-          : ((await scope) as unknown as Array<AssetVariantRow | { variant: AssetVariantRow }>)
-      for (const row of variantRows) {
-        // Join path wraps rows as { variant: {...} }; plain variant rows
-        // also have a `variant` *string* key, so only unwrap objects.
-        const wrapped =
-          row && typeof row === 'object' && 'variant' in row
-            ? (row as { variant: unknown }).variant
-            : undefined
-        const candidate =
-          wrapped && typeof wrapped === 'object'
-            ? (wrapped as AssetVariantRow)
-            : (row as AssetVariantRow)
-        if (candidate?.variant === variant && candidate?.format === format) return candidate
-      }
-      return undefined
+      return await findVariantViaMockSelect(db, assetId, variant, format)
     }
     // Single query: join asset scope check + variant+format predicates (no fetch-all + JS find).
     const rows = await (fromChain as unknown as {

@@ -6,7 +6,7 @@ import { collections, entries, entryVersions, relations } from '@/database/schem
 export type CollectionRow = typeof collections.$inferSelect
 
 /** Insert type inferred from the collections table. */
-export type CollectionInsert = typeof collections.$inferInsert
+type CollectionInsert = typeof collections.$inferInsert
 
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'

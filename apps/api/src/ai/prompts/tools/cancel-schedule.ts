@@ -18,5 +18,3 @@ export const cancelScheduleTool = {
     })
   ),
 }
-
-export type CancelScheduleToolParams = typeof cancelScheduleTool.parameters.infer

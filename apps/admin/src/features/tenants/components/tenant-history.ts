@@ -23,6 +23,8 @@ export function getTenantHistoryStorageKey(tenantSlug: string | null): string {
   return `edgecms:tenant-history:${tenantSlug ?? 'global'}`
 }
 
+// Consumed only via the cache-busting dynamic import at apps/admin/src/features/tenants/components/tenant-history.test.ts:12 (`./tenant-history?_t=${Date.now()}`, destructured at :6), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function buildHistoryLabel(path: string): string {
   if (path === '/') return 'Dashboard'
 

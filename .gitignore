@@ -56,3 +56,4 @@ apps/api/.cloudflare
 !.agents/skills/
 .claude/settings.local.json
 .perf/
+.fallow/

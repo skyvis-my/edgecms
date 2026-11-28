@@ -35,17 +35,19 @@ export function subscribeSyncEvents(
   }
 }
 
-export function publishSyncEvent(event: SyncEvent, channel: string = DEFAULT_SYNC_CHANNEL): void {
-  const targets = new Set<SyncEventListener>()
-  const scopedListeners = channelListeners.get(channel)
-  const wildcardListeners = channelListeners.get(WILDCARD_SYNC_CHANNEL)
+/** Listeners for a channel plus the wildcard channel (unless it IS the wildcard). */
+function collectListeners(channel: string): Set<SyncEventListener> {
+  const targets = new Set<SyncEventListener>(channelListeners.get(channel) ?? [])
+  if (channel !== WILDCARD_SYNC_CHANNEL) {
+    for (const listener of channelListeners.get(WILDCARD_SYNC_CHANNEL) ?? []) {
+      targets.add(listener)
+    }
+  }
+  return targets
+}
 
-  if (scopedListeners) {
-    for (const listener of scopedListeners) targets.add(listener)
-  }
-  if (wildcardListeners && channel !== WILDCARD_SYNC_CHANNEL) {
-    for (const listener of wildcardListeners) targets.add(listener)
-  }
+export function publishSyncEvent(event: SyncEvent, channel: string = DEFAULT_SYNC_CHANNEL): void {
+  const targets = collectListeners(channel)
   if (targets.size === 0) return
 
   for (const listener of targets) {

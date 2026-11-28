@@ -53,14 +53,14 @@ export type Entry = {
   updatedAt: string
 }
 
-export type CreateEntryInput = {
+type CreateEntryInput = {
   collectionId: string
   slug?: string
   status?: EntryStatus
   data: Record<string, unknown>
 }
 
-export type UpdateEntryInput = {
+type UpdateEntryInput = {
   slug?: string
   status?: EntryStatus
   data?: Record<string, unknown>
@@ -75,14 +75,14 @@ export type EntriesListParams = {
   enabled?: boolean
 }
 
-export type PaginationMeta = {
+type PaginationMeta = {
   total: number
   page: number
   perPage: number
   hasMore: boolean
 }
 
-export type EntriesListResponse = {
+type EntriesListResponse = {
   data: Entry[]
   meta: {
     pagination: PaginationMeta
@@ -156,6 +156,8 @@ export function useEntriesByIds(ids: string[]) {
 /**
  * Hook to fetch a single entry by ID
  */
+// Consumed only via the cache-busting dynamic import helper `importEntriesApi()` (`./api/entries-api?real`, declared at apps/admin/src/features/entries/entries-api.test.tsx:33) destructured at apps/admin/src/features/entries/entries-api.test.tsx:72, which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),

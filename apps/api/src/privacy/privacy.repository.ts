@@ -42,7 +42,7 @@ function changesOf(result: unknown): number {
   return typeof changes === 'number' ? changes : 0
 }
 
-export type PseudonymizationCounts = {
+type PseudonymizationCounts = {
   entryVersions: number
   assets: number
   aiImportBatches: number
@@ -51,7 +51,7 @@ export type PseudonymizationCounts = {
   auditTarget: number
 }
 
-export type DeletionCounts = {
+type DeletionCounts = {
   sessions: number
   accounts: number
   memberships: number

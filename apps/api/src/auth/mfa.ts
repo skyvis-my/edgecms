@@ -15,10 +15,13 @@ export const MFA_REQUIRED_CODE = 'MFA_REQUIRED'
 export const MFA_REQUIRED_MESSAGE =
   'Multi-factor authentication is required. Set up two-factor authentication in your profile, or sign in again with your authenticator code.'
 
+/** Accepted truthy values for the `mfaVerified` session flag (better-auth stores booleans or 1). */
+const MFA_VERIFIED_FLAGS: ReadonlySet<unknown> = new Set([true, 1])
+
 /** Reads the `mfaVerified` flag from a better-auth `getSession` result. */
 export function isMfaVerifiedSession(session: unknown): boolean {
   const inner = (session as { session?: { mfaVerified?: unknown } } | null | undefined)?.session
-  return inner?.mfaVerified === true || inner?.mfaVerified === 1
+  return MFA_VERIFIED_FLAGS.has(inner?.mfaVerified)
 }
 
 /**

@@ -15,7 +15,7 @@ import { type EntryFilters, type EntryRow, entriesRepository } from './entries.r
 const VALID_STATUSES = entryStatuses
 
 /** Input for creating an entry. */
-export interface CreateEntryInput {
+interface CreateEntryInput {
   collectionId: string
   slug?: string
   status?: string
@@ -23,7 +23,7 @@ export interface CreateEntryInput {
 }
 
 /** Input for updating an entry. */
-export interface UpdateEntryInput {
+interface UpdateEntryInput {
   slug?: string
   status?: string
   data?: Record<string, unknown>
@@ -119,31 +119,70 @@ function normalizeRelationType(field: FieldDefinitionValidation): string {
   return (field.options?.relationType as string | undefined) ?? 'one-to-many'
 }
 
+/** Field types where an empty/whitespace string counts as a missing value. */
+const BLANK_STRING_TYPES = new Set(['text', 'richtext', 'date', 'media'])
+
 function isMissingFieldValue(field: FieldDefinitionValidation, value: unknown): boolean {
   if (value === undefined || value === null) return true
 
-  switch (field.type) {
-    case 'text':
-    case 'richtext':
-    case 'date':
-      return typeof value === 'string' && value.trim().length === 0
-    case 'media':
-      return typeof value === 'string' && value.trim().length === 0
-    case 'relation': {
-      const relationType = normalizeRelationType(field)
-      if (relationType === 'one-to-one') {
-        return typeof value === 'string' && value.trim().length === 0
-      }
-      return Array.isArray(value) && value.length === 0
-    }
-    case 'number':
-    case 'boolean':
-      return false
-    case 'json':
-      return false
-    default:
-      return false
+  if (BLANK_STRING_TYPES.has(field.type)) {
+    return typeof value === 'string' && value.trim().length === 0
   }
+  if (field.type === 'relation') {
+    if (normalizeRelationType(field) === 'one-to-one') {
+      return typeof value === 'string' && value.trim().length === 0
+    }
+    return Array.isArray(value) && value.length === 0
+  }
+  // number, boolean, json and unknown types never treat a present value as missing.
+  return false
+}
+
+type FieldValidationResult = { valid: true } | { valid: false; error: string }
+
+/** Media fields accept a non-empty URL string or an object carrying `assetId`. */
+function validateMediaFieldValue(
+  field: FieldDefinitionValidation,
+  value: unknown
+): FieldValidationResult {
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return { valid: true }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return {
+      valid: false,
+      error: `Field '${field.name}' must be a media URL string or object with assetId`,
+    }
+  }
+  const record = value as Record<string, unknown>
+  const assetId = record.assetId
+  if (typeof assetId !== 'string' || assetId.trim().length === 0) {
+    return { valid: false, error: `Field '${field.name}' media object must include assetId` }
+  }
+  if (record.variant !== undefined && typeof record.variant !== 'string') {
+    return { valid: false, error: `Field '${field.name}' media variant must be a string` }
+  }
+  return { valid: true }
+}
+
+/** Relation fields store an entry id string (one-to-one) or an array of them. */
+function validateRelationFieldValue(
+  field: FieldDefinitionValidation,
+  value: unknown
+): FieldValidationResult {
+  if (normalizeRelationType(field) === 'one-to-one') {
+    if (typeof value !== 'string') {
+      return { valid: false, error: `Field '${field.name}' must be an entry id string` }
+    }
+    return { valid: true }
+  }
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    return {
+      valid: false,
+      error: `Field '${field.name}' must be an array of entry id strings`,
+    }
+  }
+  return { valid: true }
 }
 
 function validateFieldValueType(
@@ -177,43 +216,10 @@ function validateFieldValueType(
       return { valid: true }
 
     case 'media':
-      if (typeof value === 'string' && value.trim().length > 0) {
-        return { valid: true }
-      }
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return {
-          valid: false,
-          error: `Field '${field.name}' must be a media URL string or object with assetId`,
-        }
-      }
-      const assetId = (value as Record<string, unknown>).assetId
-      if (typeof assetId !== 'string' || assetId.trim().length === 0) {
-        return { valid: false, error: `Field '${field.name}' media object must include assetId` }
-      }
-      if (
-        (value as Record<string, unknown>).variant !== undefined &&
-        typeof (value as Record<string, unknown>).variant !== 'string'
-      ) {
-        return { valid: false, error: `Field '${field.name}' media variant must be a string` }
-      }
-      return { valid: true }
+      return validateMediaFieldValue(field, value)
 
-    case 'relation': {
-      const relationType = normalizeRelationType(field)
-      if (relationType === 'one-to-one') {
-        if (typeof value !== 'string') {
-          return { valid: false, error: `Field '${field.name}' must be an entry id string` }
-        }
-        return { valid: true }
-      }
-      if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
-        return {
-          valid: false,
-          error: `Field '${field.name}' must be an array of entry id strings`,
-        }
-      }
-      return { valid: true }
-    }
+    case 'relation':
+      return validateRelationFieldValue(field, value)
 
     case 'json':
       try {
@@ -317,6 +323,255 @@ function parsePopulateQuery(populate?: string, depth?: string): {
  * Orchestrates repository calls with collection validation,
  * version management, slug generation, and error handling.
  */
+/** Validate a requested status value against the entry status enum. */
+function validateEntryStatus(status: string): { valid: true; status: string } | { valid: false; error: ServiceError } {
+  if (!isEntryStatus(status)) {
+    return {
+      valid: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid status '${status}'. Valid values: ${VALID_STATUSES.join(', ')}`,
+      },
+    }
+  }
+  return { valid: true, status }
+}
+
+/** Localizable + per-field data validation against the collection schema. */
+function validateEntryDataAgainstCollection(
+  data: Record<string, unknown>,
+  collection: { fields: FieldDefinitionValidation[]; supportedLocales: string[] },
+  requireRequiredFields: boolean
+): { valid: true } | { valid: false; error: ServiceError } {
+  const localeValidation = validateLocalizedFields(
+    data,
+    collection.fields,
+    collection.supportedLocales
+  )
+  if (!localeValidation.valid) {
+    return { valid: false, error: { code: 'VALIDATION_ERROR', message: localeValidation.error } }
+  }
+  const fieldValidation = validateEntryFieldData(data, collection.fields, requireRequiredFields)
+  if (!fieldValidation.valid) {
+    return { valid: false, error: { code: 'VALIDATION_ERROR', message: fieldValidation.error } }
+  }
+  return { valid: true }
+}
+
+/**
+ * Produce an unused slug within a collection. Prefers a batched prefix query;
+ * falls back to sequential existence checks when that read is unavailable.
+ */
+async function generateUniqueSlug(
+  db: Database,
+  collectionId: string,
+  baseSlug: string,
+  tenantId?: string
+): Promise<string> {
+  let finalSlug = baseSlug
+  try {
+    const existingSlugs = new Set(
+      await entriesRepository.findSlugsByPrefix(db, collectionId, baseSlug, tenantId)
+    )
+    if (!existingSlugs.has(baseSlug)) return baseSlug
+    let suffix = 1
+    let attempts = 0
+    let candidate = `${baseSlug}-${suffix}`
+    while (existingSlugs.has(candidate) && attempts < 100) {
+      suffix++
+      candidate = `${baseSlug}-${suffix}`
+      attempts++
+    }
+    return candidate
+  } catch {
+    let suffix = 1
+    let attempts = 0
+    while (
+      attempts < 100 &&
+      (await entriesRepository.findByCollectionAndSlug(db, collectionId, finalSlug, tenantId))
+    ) {
+      finalSlug = `${baseSlug}-${suffix}`
+      suffix++
+      attempts++
+    }
+    return finalSlug
+  }
+}
+
+/** Create an entry row, retrying once with a random slug suffix on a UNIQUE clash. */
+async function createEntryWithSlugRetry(
+  db: Database,
+  base: {
+    id: string
+    collectionId: string
+    status: string
+    data: Record<string, unknown>
+    createdAt: string
+    updatedAt: string
+  },
+  slug: string,
+  originalSlug: string
+): Promise<ServiceResult<EntryRow>> {
+  try {
+    const row = await entriesRepository.create(db, { ...base, slug, version: 1 })
+    return { success: true, data: row }
+  } catch (err) {
+    if (!(err instanceof Error) || !/unique|UNIQUE/i.test(err.message)) throw err
+    const retrySlug = `${originalSlug}-${crypto.randomUUID().slice(0, 6)}`
+    try {
+      const row = await entriesRepository.create(db, { ...base, slug: retrySlug, version: 1 })
+      return { success: true, data: row }
+    } catch {
+      return {
+        success: false,
+        error: {
+          code: 'DUPLICATE_SLUG',
+          message: `Slug '${originalSlug}' already exists in this collection`,
+        },
+      }
+    }
+  }
+}
+
+/** Optimistic-concurrency / not-found result when an update matched no row. */
+function updateMissResult(
+  id: string,
+  optimisticVersion: number | undefined,
+  existingVersion: number
+): { success: false; error: ServiceError } {
+  if (optimisticVersion !== undefined) {
+    return {
+      success: false,
+      error: {
+        code: 'VERSION_CONFLICT',
+        message: `Expected version ${optimisticVersion} but found ${existingVersion}`,
+      },
+    }
+  }
+  return { success: false, error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` } }
+}
+
+const DUPLICATE_SLUG_ERROR: ServiceError = {
+  code: 'DUPLICATE_SLUG',
+  message: 'Slug already exists in this collection',
+}
+
+function isUniqueViolation(err: unknown): boolean {
+  return err instanceof Error && /unique|UNIQUE/i.test(err.message)
+}
+
+/** Slug-change validation: normalizes input.slug and rejects collisions. */
+async function validateSlugChange(
+  db: Database,
+  existing: EntryRow,
+  input: UpdateEntryInput,
+  id: string,
+  tenantId?: string
+): Promise<ServiceError | null> {
+  if (!input.slug || input.slug === existing.slug) return null
+  const slugified = slugify(input.slug)
+  const conflict = await entriesRepository.findByCollectionAndSlug(
+    db,
+    existing.collectionId,
+    slugified,
+    tenantId
+  )
+  if (conflict && conflict.id !== id) {
+    return {
+      code: 'DUPLICATE_SLUG',
+      message: `Slug '${slugified}' already exists in this collection`,
+    }
+  }
+  input.slug = slugified
+  return null
+}
+
+/**
+ * Atomic batch path for updates (entry row + version snapshot in one D1 batch).
+ * Returns a result when the batch produced an updated row; null means the
+ * caller should fall through to the sequential repository path (mock drivers).
+ */
+async function updateViaBatch(
+  db: Database,
+  id: string,
+  input: UpdateEntryInput,
+  existing: EntryRow,
+  userId: string | undefined,
+  optimisticVersion: number | undefined,
+  now: string
+): Promise<ServiceResult<EntryRow> | null> {
+  const newVersion = existing.version + 1
+  try {
+    const setPayload = { ...input, version: newVersion, updatedAt: now }
+    const updateBuilder =
+      optimisticVersion !== undefined
+        ? db
+            .update(entries)
+            .set(setPayload)
+            .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
+            .returning()
+        : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
+    const versionBuilder = db
+      .insert(entryVersions)
+      .values({
+        id: crypto.randomUUID(),
+        entryId: id,
+        version: existing.version,
+        data: existing.data,
+        createdBy: userId ?? null,
+        createdAt: now,
+      })
+      .returning()
+    const [updatedRows] = (await db.batch([updateBuilder, versionBuilder])) as unknown as [
+      EntryRow[],
+    ]
+    const updated = updatedRows[0]
+    if (!updated) {
+      return updateMissResult(id, optimisticVersion, existing.version)
+    }
+    scheduleDeferredWork(undefined, retentionService.enforceRetention(db, id), 'version_retention')
+    return { success: true, data: updated }
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return { success: false, error: DUPLICATE_SLUG_ERROR }
+    }
+    // Fall through to sequential path only for mock drivers whose batch
+    // stub does not support returning payloads (no batch on real D1 fallback needed).
+    const isRealD1 = typeof (db as unknown as { batch?: unknown }).batch === 'function'
+    if (isRealD1 && !(err instanceof Error && /batch/i.test(err.message))) {
+      throw err
+    }
+    return null
+  }
+}
+
+/** Sequential repository update path; UNIQUE clash maps to DUPLICATE_SLUG. */
+async function updateEntrySequentially(
+  db: Database,
+  id: string,
+  input: UpdateEntryInput,
+  newVersion: number,
+  now: string,
+  optimisticVersion: number | undefined,
+  tenantId?: string
+): Promise<{ success: true; data: EntryRow | undefined } | { success: false; error: ServiceError }> {
+  const payload = { ...input, version: newVersion, updatedAt: now }
+  try {
+    const updated =
+      optimisticVersion !== undefined
+        ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, payload, tenantId)
+        : await entriesRepository.update(db, id, payload, tenantId)
+    return { success: true, data: updated }
+  } catch (err) {
+    if (isUniqueViolation(err)) {
+      return { success: false, error: DUPLICATE_SLUG_ERROR }
+    }
+    throw err
+  }
+}
+
+type ServiceError = { code: string; message: string }
+
 export const entriesService = {
   /** List entries with optional filtering and pagination. */
   async findAll(
@@ -615,37 +870,17 @@ export const entriesService = {
     }
 
     // Validate localized fields
-    const localeValidation = validateLocalizedFields(
-      input.data,
-      collection.fields,
-      collection.supportedLocales
-    )
-    if (!localeValidation.valid) {
-      return {
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: localeValidation.error },
-      }
-    }
-
-    const fieldValidation = validateEntryFieldData(input.data, collection.fields, true)
-    if (!fieldValidation.valid) {
-      return {
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: fieldValidation.error },
-      }
+    const dataValidation = validateEntryDataAgainstCollection(input.data, collection, true)
+    if (!dataValidation.valid) {
+      return { success: false, error: dataValidation.error }
     }
 
     // Validate status if provided
-    const status = input.status ?? 'draft'
-    if (!isEntryStatus(status)) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Invalid status '${status}'. Valid values: ${VALID_STATUSES.join(', ')}`,
-        },
-      }
+    const statusResult = validateEntryStatus(input.status ?? 'draft')
+    if (!statusResult.valid) {
+      return { success: false, error: statusResult.error }
     }
+    const status = statusResult.status
 
     // Generate slug: if explicitly provided, normalize only that value.
     // Otherwise, derive from data.title/data.name.
@@ -659,81 +894,24 @@ export const entriesService = {
       slug = crypto.randomUUID().slice(0, 8)
     }
 
-    // Resolve slug conflicts with a single prefix query; suffix computed in memory (max 100 attempts).
-    let finalSlug = slug
-    try {
-      const existingSlugs = new Set(
-        await entriesRepository.findSlugsByPrefix(db, input.collectionId, slug, tenantId)
-      )
-      if (existingSlugs.has(slug)) {
-        let suffix = 1
-        let candidate = `${slug}-${suffix}`
-        let attempts = 0
-        while (existingSlugs.has(candidate) && attempts < 100) {
-          suffix++
-          candidate = `${slug}-${suffix}`
-          attempts++
-        }
-        finalSlug = candidate
-      }
-    } catch {
-      // Fallback for mock drivers without findSlugsByPrefix: bounded sequential probe.
-      let suffix = 1
-      let attempts = 0
-      while (
-        attempts < 100 &&
-        (await entriesRepository.findByCollectionAndSlug(db, input.collectionId, finalSlug, tenantId))
-      ) {
-        finalSlug = `${slug}-${suffix}`
-        suffix++
-        attempts++
-      }
-    }
+    const finalSlug = await generateUniqueSlug(db, input.collectionId, slug, tenantId)
 
     const now = new Date().toISOString()
-    const id = crypto.randomUUID()
-
-    try {
-      const row = await entriesRepository.create(db, {
-        id,
+    return createEntryWithSlugRetry(
+      db,
+      {
+        id: crypto.randomUUID(),
         collectionId: input.collectionId,
-        slug: finalSlug,
         status,
         data: input.data,
-        version: 1,
         createdAt: now,
         updatedAt: now,
-      })
-      return { success: true, data: row }
-    } catch (err) {
-      // UNIQUE race: slug claimed concurrently — retry once with a fresh suffix.
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
-        const retrySlug = `${slug}-${crypto.randomUUID().slice(0, 6)}`
-        try {
-          const row = await entriesRepository.create(db, {
-            id,
-            collectionId: input.collectionId,
-            slug: retrySlug,
-            status,
-            data: input.data,
-            version: 1,
-            createdAt: now,
-            updatedAt: now,
-          })
-          return { success: true, data: row }
-        } catch {
-          // fall through to DUPLICATE_SLUG below
-        }
-        return {
-          success: false,
-          error: { code: 'DUPLICATE_SLUG', message: `Slug '${slug}' already exists in this collection` },
-        }
-      }
-      throw err
-    }
+      },
+      finalSlug,
+      slug
+    )
   },
 
-  /** Update an existing entry by ID. Increments version and creates a snapshot. */
   async update(
     db: Database,
     id: string,
@@ -761,178 +939,47 @@ export const entriesService = {
 
     // Validate localized fields if data is being updated
     if (input.data) {
-      const localeValidation = validateLocalizedFields(
-        input.data,
-        collection.fields,
-        collection.supportedLocales
-      )
-      if (!localeValidation.valid) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: localeValidation.error },
-        }
-      }
-
-      const fieldValidation = validateEntryFieldData(input.data, collection.fields, false)
-      if (!fieldValidation.valid) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: fieldValidation.error },
-        }
+      const dataValidation = validateEntryDataAgainstCollection(input.data, collection, false)
+      if (!dataValidation.valid) {
+        return { success: false, error: dataValidation.error }
       }
     }
 
     // Validate status if provided
-    if (input.status && !isEntryStatus(input.status)) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Invalid status '${input.status}'. Valid values: ${VALID_STATUSES.join(', ')}`,
-        },
+    if (input.status) {
+      const statusResult = validateEntryStatus(input.status)
+      if (!statusResult.valid) {
+        return { success: false, error: statusResult.error }
       }
     }
 
     // Check slug uniqueness if changing slug
-    if (input.slug && input.slug !== existing.slug) {
-      const slugified = slugify(input.slug)
-      const conflict = await entriesRepository.findByCollectionAndSlug(
-        db,
-        existing.collectionId,
-        slugified,
-        tenantId
-      )
-      if (conflict && conflict.id !== id) {
-        return {
-          success: false,
-          error: {
-            code: 'DUPLICATE_SLUG',
-            message: `Slug '${slugified}' already exists in this collection`,
-          },
-        }
-      }
-      input.slug = slugified
-    }
+    const slugError = await validateSlugChange(db, existing, input, id, tenantId)
+    if (slugError) return { success: false, error: slugError }
 
     const now = new Date().toISOString()
     const newVersion = existing.version + 1
 
     // ATM-06: D1 has no interactive transactions. When db.batch() is
     // available, persist the entry update + version snapshot atomically.
-    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
-    if (hasBatch) {
-      try {
-        const setPayload = {
-          ...input,
-          version: newVersion,
-          updatedAt: now,
-        }
-        const updateBuilder =
-          optimisticVersion !== undefined
-            ? db
-                .update(entries)
-                .set(setPayload)
-                .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
-                .returning()
-            : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
-        const versionBuilder = db
-          .insert(entryVersions)
-          .values({
-            id: crypto.randomUUID(),
-            entryId: id,
-            version: existing.version,
-            data: existing.data,
-            createdBy: userId ?? null,
-            createdAt: now,
-          })
-          .returning()
-        const [updatedRows] = (await db.batch([updateBuilder, versionBuilder])) as unknown as [
-          EntryRow[],
-        ]
-        const updated = updatedRows[0]
-        if (!updated) {
-          if (optimisticVersion !== undefined) {
-            return {
-              success: false,
-              error: {
-                code: 'VERSION_CONFLICT',
-                message: `Expected version ${optimisticVersion} but found ${existing.version}`,
-              },
-            }
-          }
-          return {
-            success: false,
-            error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
-          }
-        }
-        scheduleDeferredWork(
-          undefined,
-          retentionService.enforceRetention(db, id),
-          'version_retention'
-        )
-        return { success: true, data: updated }
-      } catch (err) {
-        // UNIQUE race on slug change: map constraint violation to DUPLICATE_SLUG, not 500.
-        if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
-          return {
-            success: false,
-            error: {
-              code: 'DUPLICATE_SLUG',
-              message: 'Slug already exists in this collection',
-            },
-          }
-        }
-        // Fall through to sequential path only for mock drivers whose batch
-        // stub does not support returning payloads (no batch on real D1 fallback needed).
-        const isRealD1 = typeof (db as unknown as { batch?: unknown }).batch === 'function'
-        if (isRealD1 && !(err instanceof Error && /batch/i.test(err.message))) {
-          throw err
-        }
-      }
+    if (typeof (db as unknown as { batch?: unknown }).batch === 'function') {
+      const batchResult = await updateViaBatch(db, id, input, existing, userId, optimisticVersion, now)
+      if (batchResult) return batchResult
+      // Batch driver returned no rows (mock) — fall through to sequential path.
     }
 
-    // Sequential fallback (mock drivers without batch only).
-    let updated
-    try {
-      updated =
-        optimisticVersion !== undefined
-          ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, {
-              ...input,
-              version: newVersion,
-              updatedAt: now,
-            }, tenantId)
-          : await entriesRepository.update(db, id, {
-              ...input,
-              version: newVersion,
-              updatedAt: now,
-            }, tenantId)
-    } catch (err) {
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
-        return {
-          success: false,
-          error: {
-            code: 'DUPLICATE_SLUG',
-            message: 'Slug already exists in this collection',
-          },
-        }
-      }
-      throw err
-    }
-
-    if (!updated) {
-      if (optimisticVersion !== undefined) {
-        return {
-          success: false,
-          error: {
-            code: 'VERSION_CONFLICT',
-            message: `Expected version ${optimisticVersion} but found ${existing.version}`,
-          },
-        }
-      }
-      return {
-        success: false,
-        error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
-      }
+    const updated = await updateEntrySequentially(
+      db,
+      id,
+      input,
+      newVersion,
+      now,
+      optimisticVersion,
+      tenantId
+    )
+    if (!updated.success) return updated
+    if (!updated.data) {
+      return updateMissResult(id, optimisticVersion, existing.version)
     }
 
     // Create version snapshot of previous state only after successful update.
@@ -951,7 +998,7 @@ export const entriesService = {
       'version_retention'
     )
 
-    return { success: true, data: updated }
+    return { success: true, data: updated.data }
   },
 
   /** Delete an entry by ID. */
@@ -990,34 +1037,7 @@ export const entriesService = {
 
     // Generate unique slug with -copy suffix via single prefix query (bounded in-memory suffix).
     const baseSlug = `${existing.slug}-copy`
-    let slug = baseSlug
-    try {
-      const existingSlugs = new Set(
-        await entriesRepository.findSlugsByPrefix(db, existing.collectionId, baseSlug, tenantId)
-      )
-      if (existingSlugs.has(baseSlug)) {
-        let suffix = 1
-        let attempts = 0
-        let candidate = `${baseSlug}-${suffix}`
-        while (existingSlugs.has(candidate) && attempts < 100) {
-          suffix++
-          candidate = `${baseSlug}-${suffix}`
-          attempts++
-        }
-        slug = candidate
-      }
-    } catch {
-      let suffix = 1
-      let attempts = 0
-      while (
-        attempts < 100 &&
-        (await entriesRepository.findByCollectionAndSlug(db, existing.collectionId, slug, tenantId))
-      ) {
-        slug = `${baseSlug}-${suffix}`
-        suffix++
-        attempts++
-      }
-    }
+    const slug = await generateUniqueSlug(db, existing.collectionId, baseSlug, tenantId)
 
     const id = crypto.randomUUID()
     const now = new Date().toISOString()
@@ -1035,7 +1055,7 @@ export const entriesService = {
       })
       return { success: true, data: newEntry }
     } catch (err) {
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+      if (isUniqueViolation(err)) {
         return {
           success: false,
           error: { code: 'DUPLICATE_SLUG', message: `Slug '${slug}' already exists in this collection` },

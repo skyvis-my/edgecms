@@ -12,7 +12,6 @@ export type AiImportBatch = typeof aiImportBatches.$inferSelect
 export type AiImportSource = typeof aiImportSources.$inferSelect
 export type AiSuggestionSet = typeof aiSuggestionSets.$inferSelect
 export type AiSuggestion = typeof aiSuggestions.$inferSelect
-export type AiToolInvocation = typeof aiToolInvocations.$inferSelect
 
 function tenantScope(tenantId?: string): string {
   return tenantId ?? 'global'

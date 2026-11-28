@@ -6,7 +6,8 @@ import { assetsRepository, type AssetUsageSummary } from '@/assets/assets.reposi
 import { sweepScheduleIntents, type ScheduleSweepResult } from '@/scheduling/schedule-intents.repository'
 import { webhooksRepository, type WebhookStatusSummary } from '@/webhooks/webhooks.repository'
 
-export type { WebhookStatusSummary }
+// Re-export removed: no module imports WebhookStatusSummary from system.service
+// (verified repo-wide); the type stays available from webhooks.repository.
 
 export const systemService = {
   async getStats(db: Database, tenantId?: string) {

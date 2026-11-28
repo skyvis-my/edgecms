@@ -1,20 +1,19 @@
+import type { ServiceResult } from '@/shared/types/result'
 import type { Database } from '@/database/db'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import { type RelationRow, relationsRepository } from './relations.repository'
 
-/** Result types for service operations. */
-export type ServiceResult<T> =
-  | { success: true; data: T }
-  | { success: false; error: { code: string; message: string } }
+// Local alias of the canonical union in shared/schemas/relation.ts (via
+// @/shared/schemas): this module validates against its own runtime
+// VALID_RELATION_TYPES tuple, so it keeps a file-local view type.
+type RelationType = (typeof VALID_RELATION_TYPES)[number]
 
 /** Valid relation type values. */
 const VALID_RELATION_TYPES = ['one-to-one', 'one-to-many', 'many-to-many'] as const
 
-export type RelationType = (typeof VALID_RELATION_TYPES)[number]
-
 /** Input for linking entries. */
-export interface LinkRelationInput {
+interface LinkRelationInput {
   sourceEntryId: string
   targetEntryId: string
   sourceCollectionId: string
@@ -25,10 +24,62 @@ export interface LinkRelationInput {
 }
 
 /** Input for unlinking entries. */
-export interface UnlinkRelationInput {
+interface UnlinkRelationInput {
   sourceEntryId: string
   targetEntryId: string
   fieldName: string
+}
+
+/**
+ * Existence checks for both endpoints (single roundtrip pair). When tenantId
+ * is provided, both lookups are tenant-scoped, so a cross-tenant target
+ * resolves to undefined and is rejected here (H2). Returns an error result or
+ * null when both entries exist.
+ */
+async function checkLinkPreconditions(
+  db: Database,
+  params: LinkRelationInput,
+  tenantId?: string
+): Promise<ServiceResult<never> | null> {
+  const [sourceEntry, targetEntry] = await Promise.all([
+    entriesRepository.findById(db, params.sourceEntryId, tenantId),
+    entriesRepository.findById(db, params.targetEntryId, tenantId),
+  ])
+  if (!sourceEntry) {
+    return {
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Source entry '${params.sourceEntryId}' not found` },
+    }
+  }
+  if (!targetEntry) {
+    return {
+      success: false,
+      error: { code: 'NOT_FOUND', message: `Target entry '${params.targetEntryId}' not found` },
+    }
+  }
+  return null
+}
+
+/** Inherit the tenant of the source collection when the caller is unscoped. */
+async function tenantOfSourceCollection(
+  db: Database,
+  params: LinkRelationInput,
+  tenantId?: string
+): Promise<string | undefined> {
+  if (tenantId) return undefined
+  const sourceCollection = await collectionsRepository.findById(db, params.sourceCollectionId)
+  return sourceCollection?.tenantId
+}
+
+/** One-to-one cardinality breach, whether caught by pre-check or by the UNIQUE race. */
+function oneToOneViolation(fieldName: string): ServiceResult<never> {
+  return {
+    success: false,
+    error: {
+      code: 'CARDINALITY_VIOLATION',
+      message: `One-to-one relation: field '${fieldName}' already has a relation`,
+    },
+  }
 }
 
 /**
@@ -58,35 +109,13 @@ export const relationsService = {
       }
     }
 
-    // Validate source and target entries exist (single roundtrip pair).
-    // When tenantId is provided, both lookups are tenant-scoped, so a
-    // cross-tenant target resolves to undefined and is rejected below (H2).
-    // Without tenantId, resolve the tenant from the source collection so the
-    // new row is still stamped (at most one extra lookup).
-    const [sourceEntry, targetEntry, sourceCollection] = await Promise.all([
-      entriesRepository.findById(db, params.sourceEntryId, tenantId),
-      entriesRepository.findById(db, params.targetEntryId, tenantId),
-      tenantId
-        ? Promise.resolve(undefined)
-        : collectionsRepository.findById(db, params.sourceCollectionId),
-    ])
-    if (!sourceEntry) {
-      return {
-        success: false,
-        error: { code: 'NOT_FOUND', message: `Source entry '${params.sourceEntryId}' not found` },
-      }
-    }
-    if (!targetEntry) {
-      return {
-        success: false,
-        error: { code: 'NOT_FOUND', message: `Target entry '${params.targetEntryId}' not found` },
-      }
-    }
+    const precondition = await checkLinkPreconditions(db, params, tenantId)
+    if (precondition) return precondition
 
     // Tenant stamp for the new row: explicit scope wins, else inherit the
     // source collection's tenant so pre-existing unscoped callers (global
     // collections) still produce correctly attributed rows (H3).
-    const resolvedTenant = tenantId ?? sourceCollection?.tenantId ?? 'global'
+    const resolvedTenant = tenantId ?? (await tenantOfSourceCollection(db, params, tenantId)) ?? 'global'
 
     // For one-to-one relations, check that the source entry doesn't already have a relation for this field
     if (params.relationType === 'one-to-one') {
@@ -97,23 +126,16 @@ export const relationsService = {
         resolvedTenant
       )
       if (existingCount > 0) {
-        return {
-          success: false,
-          error: {
-            code: 'CARDINALITY_VIOLATION',
-            message: `One-to-one relation: field '${params.fieldName}' already has a relation`,
-          },
-        }
+        return oneToOneViolation(params.fieldName)
       }
     }
 
     // Create the relation
     const now = new Date().toISOString()
-    const id = crypto.randomUUID()
 
     try {
       const relation = await relationsRepository.link(db, {
-        id,
+        id: crypto.randomUUID(),
         tenantId: resolvedTenant,
         sourceEntryId: params.sourceEntryId,
         targetEntryId: params.targetEntryId,
@@ -135,13 +157,7 @@ export const relationsService = {
       // reported as CARDINALITY_VIOLATION instead of a raw DB error.
       if (error instanceof Error && error.message.includes('UNIQUE constraint failed')) {
         if (params.relationType === 'one-to-one') {
-          return {
-            success: false,
-            error: {
-              code: 'CARDINALITY_VIOLATION',
-              message: `One-to-one relation: field '${params.fieldName}' already has a relation`,
-            },
-          }
+          return oneToOneViolation(params.fieldName)
         }
         return {
           success: false,

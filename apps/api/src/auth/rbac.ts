@@ -30,19 +30,15 @@ export function canMutate(role: ActorRole | undefined): boolean {
   return role === 'admin' || role === 'editor'
 }
 
+const TENANT_ACTOR_ROLE_VALUES: readonly TenantActorRole[] = ['viewer', 'member', 'editor', 'admin', 'owner']
+const TENANT_ACTOR_ROLE_SET = new Set<string>(TENANT_ACTOR_ROLE_VALUES)
+
 function asTenantActorRole(role: unknown): TenantActorRole | undefined {
-  if (
-    role === 'viewer' ||
-    role === 'member' ||
-    role === 'editor' ||
-    role === 'admin' ||
-    role === 'owner'
-  ) {
-    return role
-  }
-  return undefined
+  return TENANT_ACTOR_ROLE_SET.has(role as string) ? (role as TenantActorRole) : undefined
 }
 
+// RBAC mutation gate: consumed via cache-busting dynamic import by apps/api/src/tests/auth/rbac.test.ts.
+// fallow-ignore-next-line unused-export
 export function canMutateTenantRole(role: TenantActorRole | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'editor'
 }
@@ -119,6 +115,8 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
   return cached
 }
 
+// Actor resolution entry point: consumed via cache-busting dynamic import by apps/api/src/tests/auth/rbac.test.ts.
+// fallow-ignore-next-line unused-export
 export async function resolveActorFromSession(request: Request): Promise<{
   actorId?: string
   actorRole?: ActorRole

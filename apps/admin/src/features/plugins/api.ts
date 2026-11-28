@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPatch } from '@/lib/eden-client'
 
-export type PluginMetadata = {
+type PluginMetadata = {
   displayName: string
   description: string
   version: string
@@ -10,13 +10,13 @@ export type PluginMetadata = {
   permissions?: string[]
 }
 
-export type PluginAdminMenuItem = {
+type PluginAdminMenuItem = {
   label: string
   path: string
   group?: string
 }
 
-export type PluginStatus = {
+type PluginStatus = {
   name: string
   enabled: boolean
   hooks: string[]
@@ -31,6 +31,8 @@ export type PluginStatus = {
   reason?: string
 }
 
+// Consumed only via the cache-busting dynamic import at apps/admin/src/features/plugins/api.test.tsx:115 (`./api?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export const pluginsKeys = {
   all: ['plugins'] as const,
 }

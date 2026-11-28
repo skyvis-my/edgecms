@@ -4,7 +4,7 @@ import type { Env } from '@/env'
 import type { Database } from '@/database/db'
 import { hasTenantContext, resolveTenantBindings, type TenantContext } from './tenant-context'
 
-export type TenantBindingsContext = {
+type TenantBindingsContext = {
   workerEnv: Env
   tenantCtx: TenantContext | undefined
   db: Database

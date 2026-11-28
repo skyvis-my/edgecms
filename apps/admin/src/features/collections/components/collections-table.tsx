@@ -14,7 +14,7 @@ type CollectionsTableProps = {
   data: CollectionDefinition[]
 }
 
-export const COLLECTIONS_EMPTY_MESSAGE =
+const COLLECTIONS_EMPTY_MESSAGE =
   'No collections yet. Create a collection to start modeling content.'
 
 export function CollectionsTable({ data }: CollectionsTableProps) {

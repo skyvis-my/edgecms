@@ -1,10 +1,12 @@
-import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
 /**
  * Query key factory for versions
  */
+// Consumed only via the cache-busting dynamic import at apps/admin/src/features/versioning/versioning-api.test.tsx:120 (`./api?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export const versionsKeys = {
   all: ['versions'] as const,
   lists: () => [...versionsKeys.all, 'list'] as const,
@@ -37,7 +39,7 @@ export type VersionDiff = {
   action: 'add' | 'update' | 'remove'
 }
 
-export type VersionsListResponse = {
+type VersionsListResponse = {
   data: EntryVersion[]
   meta: {
     pagination: {
@@ -95,21 +97,6 @@ export function useVersionDiff(entryId: string, v1: string, v2: string) {
       return response.diffs
     },
     enabled: !!entryId && !!v1 && !!v2,
-    staleTime: 5 * 60 * 1000,
-  })
-}
-
-/**
- * Prefetch a single version detail (call on row hover via `onMouseEnter` to
- * warm the cache before the user opens the diff/rollback dialog).
- */
-export function prefetchVersion(queryClient: QueryClient, entryId: string, versionId: string) {
-  if (!entryId || !versionId) return Promise.resolve()
-  return queryClient.prefetchQuery({
-    queryKey: versionsKeys.detail(entryId, versionId),
-    queryFn: async () => {
-      return edenGet<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}`)
-    },
     staleTime: 5 * 60 * 1000,
   })
 }

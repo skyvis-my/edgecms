@@ -56,7 +56,7 @@ export type WebhookDefinition = {
   updatedAt: string
 }
 
-export type CreateWebhookInput = {
+type CreateWebhookInput = {
   url: string
   events: WebhookEventType[]
   customHeaders?: Record<string, string>
@@ -67,7 +67,7 @@ export type CreateWebhookInput = {
   status?: WebhookStatus
 }
 
-export type UpdateWebhookInput = Partial<CreateWebhookInput>
+type UpdateWebhookInput = Partial<CreateWebhookInput>
 
 export type WebhookDelivery = {
   id: string
@@ -81,7 +81,7 @@ export type WebhookDelivery = {
   deliveredAt?: string
 }
 
-export type TestWebhookResponse = {
+type TestWebhookResponse = {
   statusCode: number
   body: string
   success: boolean

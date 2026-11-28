@@ -1,3 +1,5 @@
+// fallow-ignore-file unused-type
+// Retained intentionally: internal mirror of the published @edgecms/schemas contract surface; routes validate through feature-local schemas.
 import { Type, createSchema } from './typebox'
 
 /**
@@ -8,6 +10,7 @@ import { Type, createSchema } from './typebox'
  */
 
 /** Show when condition for conditional field display */
+// fallow-ignore-next-line unused-export
 export const showWhenCondition = createSchema(
   Type.Object({
     operator: Type.Union([

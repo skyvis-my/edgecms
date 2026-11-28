@@ -19,5 +19,3 @@ export const transactionTool = {
     })
   ),
 }
-
-export type TransactionToolParams = typeof transactionTool.parameters.infer

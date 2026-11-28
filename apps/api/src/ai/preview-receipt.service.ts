@@ -30,7 +30,7 @@ export function __resetPreviewReceiptStoreForTests(): void {
 /**
  * Computes SHA-256 hex digest for a string or buffer.
  */
-export async function sha256Hex(input: string | ArrayBuffer): Promise<string> {
+async function sha256Hex(input: string | ArrayBuffer): Promise<string> {
   const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -62,7 +62,7 @@ function canonicalStringify(value: unknown): string {
  * Ignores ephemeral non-semantic fields (like top-level timestamp) while preserving
  * command type, payload, actor identity, and optimistic concurrency version.
  */
-export function canonicalizeCommandEnvelopes(commands: CommandEnvelope[]): string {
+function canonicalizeCommandEnvelopes(commands: CommandEnvelope[]): string {
   const normalized = commands.map((cmd) => ({
     type: cmd.type,
     payload: cmd.payload,
@@ -225,6 +225,9 @@ export async function getPreviewReceipt(
  * Verifies that a preview receipt is valid, unexpired, matches the actor/tenant,
  * has not already been executed (replay check), and possesses an uncorrupted cryptographic SHA-256 hash.
  */
+// Security verification flow (expiry, actor/tenant binding, replay, hash integrity): each check
+// must stay inline and fail-closed in one reviewed function.
+// fallow-ignore-next-line complexity
 export async function verifyPreviewReceipt(options: {
   receiptId: string
   userId: string

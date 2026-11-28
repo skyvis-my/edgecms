@@ -88,7 +88,8 @@ export function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
 }
 
-export async function sha256Hex(input: string): Promise<string> {
+/** SHA-256 hex digest — the chain hash primitive behind every `computeAuditHash` call. */
+async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -100,7 +101,8 @@ export async function subjectDigest(id: string | null | undefined): Promise<stri
   return sha256Hex(`edgecms-audit-subject:${id}`)
 }
 
-export function isPseudonym(id: string | null | undefined): boolean {
+/** Whether an identifier was already pseudonymised by HS-13 (skips digest checks). */
+function isPseudonym(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith(AUDIT_PSEUDONYM_PREFIX)
 }
 
@@ -156,55 +158,83 @@ export function createAuditChainVerifier(scope: string) {
     if (!failure) failure = { seq, reason }
   }
 
+  /** Linkage checks that do not need hashing: scope, genesis, sequence, prev-hash. */
+  const checkLinkage = (event: AuditChainEvent): boolean => {
+    if (event.scope !== scope) {
+      fail(event.seq, 'scope_mismatch')
+      return false
+    }
+    if (prev === null) {
+      firstSeq = event.seq
+      firstPrevHash = event.prevHash
+      if (event.seq === 1 && event.prevHash !== AUDIT_GENESIS_HASH) {
+        fail(event.seq, 'bad_genesis')
+        return false
+      }
+      return true
+    }
+    if (event.seq !== prev.seq + 1) {
+      fail(event.seq, 'seq_gap')
+      return false
+    }
+    if (event.prevHash !== prev.hash) {
+      fail(event.seq, 'broken_link')
+      return false
+    }
+    return true
+  }
+
+  /** Confirm one personal identifier's committed digest, unless pseudonymised. */
+  const checkSubjectDigest = async (
+    id: string | null,
+    digest: string | null,
+    reason: 'actor_digest_mismatch' | 'target_digest_mismatch',
+    seq: number
+  ): Promise<boolean> => {
+    if (!id || isPseudonym(id)) return true
+    if ((await subjectDigest(id)) === digest) return true
+    fail(seq, reason)
+    return false
+  }
+
+  /** Recompute the row hash and confirm both subject digests match. */
+  const checkIntegrity = async (event: AuditChainEvent): Promise<boolean> => {
+    if ((await computeAuditHash(event)) !== event.hash) {
+      fail(event.seq, 'hash_mismatch')
+      return false
+    }
+    return (
+      (await checkSubjectDigest(
+        event.actorId,
+        event.actorDigest,
+        'actor_digest_mismatch',
+        event.seq
+      )) &&
+      (await checkSubjectDigest(
+        event.targetId,
+        event.targetDigest,
+        'target_digest_mismatch',
+        event.seq
+      ))
+    )
+  }
+
+  const notePruneRecord = (event: AuditChainEvent) => {
+    if (event.action !== AUDIT_PRUNE_ACTION) return
+    const throughSeq = event.metadata.prunedThroughSeq
+    const throughHash = event.metadata.prunedThroughHash
+    if (typeof throughSeq === 'number' && typeof throughHash === 'string') {
+      pruneRecords.set(throughSeq, throughHash)
+    }
+  }
+
   return {
     async push(event: AuditChainEvent): Promise<boolean> {
       if (failure) return false
       checked += 1
-      if (event.scope !== scope) {
-        fail(event.seq, 'scope_mismatch')
-        return false
-      }
-      if (prev === null) {
-        firstSeq = event.seq
-        firstPrevHash = event.prevHash
-        if (event.seq === 1 && event.prevHash !== AUDIT_GENESIS_HASH) {
-          fail(event.seq, 'bad_genesis')
-          return false
-        }
-      } else {
-        if (event.seq !== prev.seq + 1) {
-          fail(event.seq, 'seq_gap')
-          return false
-        }
-        if (event.prevHash !== prev.hash) {
-          fail(event.seq, 'broken_link')
-          return false
-        }
-      }
-      const recomputed = await computeAuditHash(event)
-      if (recomputed !== event.hash) {
-        fail(event.seq, 'hash_mismatch')
-        return false
-      }
-      if (event.actorId && !isPseudonym(event.actorId)) {
-        if ((await subjectDigest(event.actorId)) !== event.actorDigest) {
-          fail(event.seq, 'actor_digest_mismatch')
-          return false
-        }
-      }
-      if (event.targetId && !isPseudonym(event.targetId)) {
-        if ((await subjectDigest(event.targetId)) !== event.targetDigest) {
-          fail(event.seq, 'target_digest_mismatch')
-          return false
-        }
-      }
-      if (event.action === AUDIT_PRUNE_ACTION) {
-        const throughSeq = event.metadata.prunedThroughSeq
-        const throughHash = event.metadata.prunedThroughHash
-        if (typeof throughSeq === 'number' && typeof throughHash === 'string') {
-          pruneRecords.set(throughSeq, throughHash)
-        }
-      }
+      if (!checkLinkage(event)) return false
+      if (!(await checkIntegrity(event))) return false
+      notePruneRecord(event)
       prev = { seq: event.seq, hash: event.hash }
       return true
     },

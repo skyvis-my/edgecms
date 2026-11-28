@@ -8,7 +8,7 @@ import { logger } from '@/observability/logger'
 const EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5'
 const EMBEDDING_DIMENSION = 768
 
-export type RagSearchResult = {
+type RagSearchResult = {
   entryId: string
   collectionSlug: string
   title: string
@@ -80,51 +80,72 @@ function cosineSimilarity(a: number[], b: number[]): number {
   return denom === 0 ? 0 : dotProduct / denom
 }
 
+type AiBindingRun = { run: (model: string, args: unknown) => Promise<unknown> }
+
+/** Attempts an embedding through the native Cloudflare Workers AI hypervisor binding. */
+async function embeddingFromAiBinding(aiBinding: AiBindingRun, text: string): Promise<number[] | null> {
+  try {
+    const res = (await aiBinding.run(EMBEDDING_MODEL, {
+      text: [text.slice(0, 2048)],
+    })) as { data?: number[][] }
+    const vec = res?.data?.[0]
+    if (Array.isArray(vec) && vec.length > 0) {
+      return vec
+    }
+  } catch {
+    // Fall through to outbound fetch or deterministic fallback
+  }
+  return null
+}
+
+/** Attempts an embedding through the outbound Cloudflare AI REST API. */
+async function embeddingFromCloudflareApi(
+  env: Env,
+  accountId: string,
+  apiToken: string,
+  text: string
+): Promise<number[] | null> {
+  try {
+    const response = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${EMBEDDING_MODEL}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ text: [text.slice(0, 2048)] }),
+      }
+    )
+    if (response.ok) {
+      const payload = (await response.json()) as { result?: { data?: number[][] } }
+      const vec = payload?.result?.data?.[0]
+      if (Array.isArray(vec) && vec.length > 0) {
+        return vec
+      }
+    }
+  } catch {
+    // Fall through to deterministic fallback
+  }
+  return null
+}
+
 /**
  * Computes embedding for text using native Cloudflare Workers AI hypervisor binding,
  * outbound Cloudflare AI API, or deterministic fallback.
  */
 export async function getEmbedding(env: Env | undefined, text: string): Promise<number[]> {
   // 1. Native Cloudflare Workers AI hypervisor binding (12ms-20ms edge SLA)
-  const aiBinding = (env as unknown as { AI?: { run: (model: string, args: unknown) => Promise<unknown> } })?.AI
+  const aiBinding = (env as unknown as { AI?: AiBindingRun })?.AI
   if (aiBinding && typeof aiBinding.run === 'function') {
-    try {
-      const res = (await aiBinding.run(EMBEDDING_MODEL, {
-        text: [text.slice(0, 2048)],
-      })) as { data?: number[][] }
-      const vec = res?.data?.[0]
-      if (Array.isArray(vec) && vec.length > 0) {
-        return vec
-      }
-    } catch {
-      // Fall through to outbound fetch or deterministic fallback
-    }
+    const vec = await embeddingFromAiBinding(aiBinding, text)
+    if (vec) return vec
   }
 
   // 2. Outbound Cloudflare API fetch
   if (env?.CF_API_TOKEN && env?.CLOUDFLARE_ACCOUNT_ID) {
-    try {
-      const response = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID}/ai/run/${EMBEDDING_MODEL}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${env.CF_API_TOKEN}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ text: [text.slice(0, 2048)] }),
-        }
-      )
-      if (response.ok) {
-        const payload = (await response.json()) as { result?: { data?: number[][] } }
-        const vec = payload?.result?.data?.[0]
-        if (Array.isArray(vec) && vec.length > 0) {
-          return vec
-        }
-      }
-    } catch {
-      // Fall through to deterministic fallback
-    }
+    const vec = await embeddingFromCloudflareApi(env, env.CLOUDFLARE_ACCOUNT_ID, env.CF_API_TOKEN, text)
+    if (vec) return vec
   }
 
   return createDeterministicEmbedding(text)
@@ -164,6 +185,164 @@ export function computeReciprocalRankFusion<T extends { entryId: string }>(
   return Array.from(scoreMap.values())
     .map(({ item, score }) => ({ ...item, rrfScore: Number(score.toFixed(6)) }))
     .sort((a, b) => b.rrfScore - a.rrfScore)
+}
+
+/**
+ * Vectorize semantic search. Returns null when the binding is unavailable,
+ * yields no matches, or fails, so the caller falls back to database ranking.
+ */
+async function searchVectorizeIndex(params: {
+  env: Env | undefined
+  queryVector: number[]
+  tenantId?: string
+  collectionSlug?: string
+  limit: number
+}): Promise<RagSearchResult[] | null> {
+  const { env, queryVector, tenantId, collectionSlug, limit } = params
+
+  const vectorize = env?.ASSET_VECTORS as unknown as {
+    query?: (
+      vector: number[],
+      options?: { topK?: number; filter?: Record<string, unknown>; returnMetadata?: boolean }
+    ) => Promise<{ matches?: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> }>
+  } | undefined
+  if (!vectorize || typeof vectorize.query !== 'function') return null
+
+  try {
+    const queryRes = await vectorize.query(queryVector, {
+      topK: limit,
+      returnMetadata: true,
+    })
+
+    const matches = (queryRes.matches ?? [])
+      .filter((m) => m.id.startsWith(`content:${tenantId ?? 'global'}:`))
+      .map((m) => {
+        const meta = (m.metadata ?? {}) as Record<string, string>
+        return {
+          entryId: meta.entryId ?? m.id.split(':').pop() ?? '',
+          collectionSlug: meta.collectionSlug ?? '',
+          title: meta.title ?? '',
+          snippet: meta.snippet ?? '',
+          score: Number((m.score ?? 0).toFixed(4)),
+        }
+      })
+
+    if (matches.length === 0) return null
+    if (collectionSlug) {
+      return matches.filter((m) => m.collectionSlug === collectionSlug).slice(0, limit)
+    }
+    return matches.slice(0, limit)
+  } catch (err) {
+    logger.warn('vectorize_query_failed_falling_back', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+/** Resolves an entry's collection slug via cache, repository lookup, or collection-id fallback. */
+async function resolveEntryCollectionSlug(
+  db: Database,
+  entry: { collectionId: string },
+  tenantId: string | undefined,
+  slugMap: Map<string, string>
+): Promise<string> {
+  const cached = slugMap.get(entry.collectionId)
+  if (cached) return cached
+
+  let slug: string | undefined
+  try {
+    if (typeof collectionsRepository?.findById === 'function') {
+      const col = await collectionsRepository.findById(db, entry.collectionId, tenantId)
+      slug = col?.slug
+    }
+  } catch {
+    // Ignore collection lookup failure
+  }
+  slug = slug || entry.collectionId || ''
+  if (slug) slugMap.set(entry.collectionId, slug)
+  return slug
+}
+
+/**
+ * Resolves the collection id to filter fallback ranking by.
+ * Returns null when the slug matches no collection, undefined when no filter applies.
+ */
+async function resolveFilterCollectionId(
+  db: Database,
+  collectionSlug: string | undefined,
+  tenantId: string | undefined
+): Promise<string | null | undefined> {
+  if (!collectionSlug) return undefined
+  try {
+    if (typeof collectionsRepository?.findBySlug === 'function') {
+      const targetCol = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
+      if (!targetCol) return null
+      return targetCol.id
+    }
+  } catch {
+    // Fall through
+  }
+  return undefined
+}
+
+/**
+ * Resilient fallback: Query published entries from database and rank by embedding similarity.
+ */
+async function searchDatabaseFallback(params: {
+  db: Database
+  queryVector: number[]
+  tenantId?: string
+  collectionSlug?: string
+  limit: number
+}): Promise<RagSearchResult[]> {
+  const { db, tenantId, collectionSlug, limit, queryVector } = params
+  try {
+    const filterCollectionId = await resolveFilterCollectionId(db, collectionSlug, tenantId)
+    if (filterCollectionId === null) return []
+
+    const entriesResult = await entriesRepository.findAll(db, {
+      tenantId,
+      collectionId: filterCollectionId,
+      status: 'published',
+      perPage: Math.max(limit * 3, 20),
+    })
+
+    const rows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
+    const slugMap = new Map<string, string>()
+    if (collectionSlug && filterCollectionId) {
+      slugMap.set(filterCollectionId, collectionSlug)
+    }
+
+    const scored: RagSearchResult[] = []
+    for (const entry of rows) {
+      const entryData = (entry.data ?? {}) as Record<string, unknown>
+      const title = String(entryData.title || entryData.name || entry.slug || entry.id)
+      const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
+      if (!fullText) continue
+
+      let entryColSlug = slugMap.get(entry.collectionId)
+      if (!entryColSlug) {
+        entryColSlug = await resolveEntryCollectionSlug(db, entry, tenantId, slugMap)
+      }
+
+      const entryVector = createDeterministicEmbedding(fullText)
+      const score = cosineSimilarity(queryVector, entryVector)
+
+      scored.push({
+        entryId: entry.id,
+        collectionSlug: entryColSlug ?? '',
+        title,
+        snippet: fullText.slice(0, 200),
+        score: Number(score.toFixed(4)),
+      })
+    }
+
+    scored.sort((a, b) => b.score - a.score)
+    return scored.slice(0, limit)
+  } catch {
+    return []
+  }
 }
 
 export const ragService = {
@@ -275,111 +454,16 @@ export const ragService = {
     const queryVector = await getEmbedding(env, cleanQuery)
 
     // 1. If Vectorize binding is available, perform vector similarity search
-    const vectorize = env?.ASSET_VECTORS as unknown as {
-      query?: (
-        vector: number[],
-        options?: { topK?: number; filter?: Record<string, unknown>; returnMetadata?: boolean }
-      ) => Promise<{ matches?: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> }>
-    } | undefined
+    const vectorResults = await searchVectorizeIndex({
+      env,
+      queryVector,
+      tenantId,
+      collectionSlug,
+      limit,
+    })
+    if (vectorResults) return vectorResults
 
-    if (vectorize && typeof vectorize.query === 'function') {
-      try {
-        const queryRes = await vectorize.query(queryVector, {
-          topK: limit,
-          returnMetadata: true,
-        })
-
-        const matches = (queryRes.matches ?? [])
-          .filter((m) => m.id.startsWith(`content:${tenantId ?? 'global'}:`))
-          .map((m) => {
-            const meta = (m.metadata ?? {}) as Record<string, string>
-            return {
-              entryId: meta.entryId ?? m.id.split(':').pop() ?? '',
-              collectionSlug: meta.collectionSlug ?? '',
-              title: meta.title ?? '',
-              snippet: meta.snippet ?? '',
-              score: Number((m.score ?? 0).toFixed(4)),
-            }
-          })
-
-        if (matches.length > 0) {
-          if (collectionSlug) {
-            return matches.filter((m) => m.collectionSlug === collectionSlug).slice(0, limit)
-          }
-          return matches.slice(0, limit)
-        }
-      } catch (err) {
-        logger.warn('vectorize_query_failed_falling_back', {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
-    }
-
-    // 2. Resilient fallback: Query published entries from database and rank by embedding similarity
-    try {
-      let filterCollectionId: string | undefined
-      if (collectionSlug) {
-        try {
-          if (typeof collectionsRepository?.findBySlug === 'function') {
-            const targetCol = await collectionsRepository.findBySlug(db, collectionSlug, tenantId)
-            if (!targetCol) return []
-            filterCollectionId = targetCol.id
-          }
-        } catch {
-          // Fall through
-        }
-      }
-
-      const entriesResult = await entriesRepository.findAll(db, {
-        tenantId,
-        collectionId: filterCollectionId,
-        status: 'published',
-        perPage: Math.max(limit * 3, 20),
-      })
-
-      const rows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
-      const slugMap = new Map<string, string>()
-      if (collectionSlug && filterCollectionId) {
-        slugMap.set(filterCollectionId, collectionSlug)
-      }
-
-      const scored: RagSearchResult[] = []
-      for (const entry of rows) {
-        const entryData = (entry.data ?? {}) as Record<string, unknown>
-        const title = String(entryData.title || entryData.name || entry.slug || entry.id)
-        const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
-        if (!fullText) continue
-
-        let entryColSlug = slugMap.get(entry.collectionId)
-        if (!entryColSlug) {
-          try {
-            if (typeof collectionsRepository?.findById === 'function') {
-              const col = await collectionsRepository.findById(db, entry.collectionId, tenantId)
-              entryColSlug = col?.slug
-            }
-          } catch {
-            // Ignore collection lookup failure
-          }
-          entryColSlug = entryColSlug || entry.collectionId || ''
-          if (entryColSlug) slugMap.set(entry.collectionId, entryColSlug)
-        }
-
-        const entryVector = createDeterministicEmbedding(fullText)
-        const score = cosineSimilarity(queryVector, entryVector)
-
-        scored.push({
-          entryId: entry.id,
-          collectionSlug: entryColSlug ?? '',
-          title,
-          snippet: fullText.slice(0, 200),
-          score: Number(score.toFixed(4)),
-        })
-      }
-
-      scored.sort((a, b) => b.score - a.score)
-      return scored.slice(0, limit)
-    } catch {
-      return []
-    }
+    // 2. Resilient fallback: rank published entries from the database by embedding similarity
+    return searchDatabaseFallback({ db, queryVector, tenantId, collectionSlug, limit })
   },
 }

@@ -64,32 +64,27 @@ export const DEFAULT_RATE_LIMIT_POLICIES: Readonly<Record<RateLimitCategory, Rat
   default: DEFAULT_POLICY,
 }
 
+const AUTH_RATE_LIMIT_ROOT = '/api/auth'
+const AI_COMMAND_PATH_SUFFIXES = ['/admin/ai/command', '/admin/ai/workflow']
+const AI_COMMAND_PATHS = ['/api/admin/ai/command', '/api/admin/ai/workflow']
+
 export function getRateLimitCategory(pathname: string, method: string): RateLimitCategory {
-  const normalizedMethod = method.toUpperCase()
-  if (pathname === '/api/auth' || pathname.startsWith('/api/auth/')) {
-    return 'auth'
-  }
-  if (pathname === '/api/csrf') {
-    return 'auth'
-  }
+  const isSafeMethod = SAFE_METHODS.has(method.toUpperCase())
+  // `/api/auth` (and nested) plus the exact `/api/csrf` endpoint share the auth budget.
   if (
-    pathname === '/api/admin/ai/command' ||
-    pathname === '/api/admin/ai/workflow' ||
-    pathname.endsWith('/admin/ai/command') ||
-    pathname.endsWith('/admin/ai/workflow')
+    pathname === AUTH_RATE_LIMIT_ROOT ||
+    pathname.startsWith(`${AUTH_RATE_LIMIT_ROOT}/`) ||
+    pathname === '/api/csrf'
   ) {
+    return 'auth'
+  }
+  if (AI_COMMAND_PATHS.includes(pathname) || AI_COMMAND_PATH_SUFFIXES.some((suffix) => pathname.endsWith(suffix))) {
     return 'ai_command'
   }
-  if (
-    !SAFE_METHODS.has(normalizedMethod) &&
-    (pathname.startsWith('/api/admin/') || pathname.includes('/admin/'))
-  ) {
+  if (!isSafeMethod && (pathname.startsWith('/api/admin/') || pathname.includes('/admin/'))) {
     return 'admin_mutation'
   }
-  if (
-    SAFE_METHODS.has(normalizedMethod) &&
-    (pathname.startsWith('/api/public/') || pathname.includes('/public/'))
-  ) {
+  if (isSafeMethod && (pathname.startsWith('/api/public/') || pathname.includes('/public/'))) {
     return 'public_read'
   }
   return 'default'
@@ -112,6 +107,8 @@ export function getTenantRateLimitKey(tenantSlug: string, category: RateLimitCat
  * Returns a RateLimitResult if the key has already exhausted its limit in this window,
  * or null if the key is within limit or has no L1 record.
  */
+// Rate-limit L1 pre-check; retained for limiter callers/tests (consumeRateLimitDistributed inlines the same logic).
+// fallow-ignore-next-line unused-export
 export function checkRateLimitL1(
   key: string,
   limit: number,
@@ -252,25 +249,13 @@ export function __resetRateLimitState() {
 function normalizePathForRateLimit(pathname: string): string {
   const segments = pathname.split('/').filter(Boolean)
   if (segments.length === 0) return '/'
+  if (segments[0] !== 'api') return `/${segments[0]}`
 
-  if (
-    segments[0] === 'api' &&
-    segments[1] === 'tenants' &&
-    segments[3] === 'api' &&
-    segments[4] === 'admin'
-  ) {
-    const resource = segments[5] ?? 'root'
-    return `/api/tenants/:tenant/api/admin/${resource}`
+  if (segments[1] === 'tenants' && segments[3] === 'api' && segments[4] === 'admin') {
+    return `/api/tenants/:tenant/api/admin/${segments[5] ?? 'root'}`
   }
-
-  if (segments[0] === 'api' && segments[1] === 'admin') {
-    const resource = segments[2] ?? 'root'
-    return `/api/admin/${resource}`
+  if (segments[1] === 'admin') {
+    return `/api/admin/${segments[2] ?? 'root'}`
   }
-
-  if (segments[0] === 'api') {
-    return `/api/${segments[1] ?? 'root'}`
-  }
-
-  return `/${segments[0]}`
+  return `/api/${segments[1] ?? 'root'}`
 }

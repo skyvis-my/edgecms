@@ -7,7 +7,7 @@ const usersQuerySchema = z.object({
   users: userListSchema,
 })
 
-export const usersKeys = {
+const usersKeys = {
   all: ['users'] as const,
   byTenant: (tenantSlug?: string) => ['users', tenantSlug ?? 'global'] as const,
 }

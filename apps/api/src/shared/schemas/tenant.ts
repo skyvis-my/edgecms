@@ -1,3 +1,5 @@
+// fallow-ignore-file unused-file
+// Retained intentionally: internal mirror of the published @edgecms/schemas contract surface; routes validate through feature-local schemas.
 import { Type, createSchema } from './typebox'
 import { id, slug, timestamp } from './common'
 

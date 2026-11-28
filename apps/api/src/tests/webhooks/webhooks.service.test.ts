@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 import type { Database } from '@/database/db'
 import { webhooksRepository } from '../../webhooks/webhooks.repository'
 
@@ -107,11 +108,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.findById(mockDb, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('nonexistent')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'nonexistent')
     })
   })
 
@@ -154,11 +151,7 @@ describe('webhooksService', () => {
         events: ['entry.created'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('HTTPS')
-      }
+      expectValidationError(result, 'HTTPS')
     })
 
     it('rejects invalid URLs', async () => {
@@ -167,11 +160,7 @@ describe('webhooksService', () => {
         events: ['entry.created'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('Invalid URL')
-      }
+      expectValidationError(result, 'Invalid URL')
     })
 
     it('rejects URLs containing embedded credentials', async () => {
@@ -180,11 +169,7 @@ describe('webhooksService', () => {
         events: ['entry.created'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('credentials')
-      }
+      expectValidationError(result, 'credentials')
     })
 
     it('rejects non-standard HTTPS ports', async () => {
@@ -193,11 +178,7 @@ describe('webhooksService', () => {
         events: ['entry.created'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('port')
-      }
+      expectValidationError(result, 'port')
     })
 
     it('enforces allowed webhook hosts policy when configured', async () => {
@@ -211,11 +192,7 @@ describe('webhooksService', () => {
         { allowedHosts: ['example.com'] }
       )
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('allowed host')
-      }
+      expectValidationError(result, 'allowed host')
     })
 
     it('rejects private/loopback IPv6 targets', async () => {
@@ -231,11 +208,7 @@ describe('webhooksService', () => {
           url,
           events: ['entry.created'],
         })
-        expect(result.success).toBe(false)
-        if (!result.success) {
-          expect(result.error.code).toBe('VALIDATION_ERROR')
-          expect(result.error.message).toContain('private network')
-        }
+        expectValidationError(result, 'private network')
       }
     })
 
@@ -252,11 +225,7 @@ describe('webhooksService', () => {
           url,
           events: ['entry.created'],
         })
-        expect(result.success).toBe(false)
-        if (!result.success) {
-          expect(result.error.code).toBe('VALIDATION_ERROR')
-          expect(result.error.message).toContain('private network')
-        }
+        expectValidationError(result, 'private network')
       }
     })
 
@@ -266,11 +235,7 @@ describe('webhooksService', () => {
         events: [],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('at least one event')
-      }
+      expectValidationError(result, 'at least one event')
     })
 
     it('rejects invalid event types', async () => {
@@ -333,11 +298,7 @@ describe('webhooksService', () => {
         'tenant-1'
       )
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('tenant.suspended')
-      }
+      expectValidationError(result, 'tenant.suspended')
     })
 
     it('auto-generates secret on creation', async () => {
@@ -493,11 +454,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.update(mockDb, '1', { url: 'http://insecure.com' })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('HTTPS')
-      }
+      expectValidationError(result, 'HTTPS')
     })
 
     it('validates events when updating', async () => {
@@ -519,11 +476,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.update(mockDb, '1', { events: ['invalid.type'] })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('Invalid event types')
-      }
+      expectValidationError(result, 'Invalid event types')
     })
 
     it('returns error when webhook not found', async () => {
@@ -531,10 +484,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.update(mockDb, 'nonexistent', { enabled: false })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('accepts valid url/events but returns NOT_FOUND when repository update yields no row', async () => {
@@ -559,10 +509,7 @@ describe('webhooksService', () => {
         events: ['entry.updated'],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('clamps retryMaxRetries to queue-safe maximum when updating', async () => {
@@ -615,10 +562,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.deleteById(mockDb, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -768,11 +712,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.testDelivery(mockDb, '1')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('DELIVERY_FAILED')
-        expect(result.error.message).toContain('Network error')
-      }
+      expectServiceFailure(result, 'DELIVERY_FAILED', 'Network error')
 
       expect(mockWebhooksRepository.createDelivery).toHaveBeenCalledWith(
         mockDb,
@@ -788,10 +728,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.testDelivery(mockDb, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 
@@ -845,10 +782,7 @@ describe('webhooksService', () => {
 
       const result = await webhooksService.getDeliveries(mockDb, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
   })
 })

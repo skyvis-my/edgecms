@@ -5,11 +5,11 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { aiImportService } from './imports.service'
 import { getRequestPathname } from '@/shared/utils/request-url'
 
-export function isAiImportReviewEnabled(workerEnv: Env) {
+function isAiImportReviewEnabled(workerEnv: Env) {
   return workerEnv.ENABLE_AI_IMPORT_REVIEW === 'true'
 }
 
-export function aiImportReviewDisabled(set: { status?: unknown }) {
+function aiImportReviewDisabled(set: { status?: unknown }) {
   set.status = 404
   return {
     success: false as const,
@@ -69,7 +69,11 @@ export const aiImportsController = new Elysia()
   .post('/import-batches/:batchId/sources', {
     auth: true,
     params: t.Object({ batchId: t.String({ minLength: 1 }) }),
-  }, async (elysiaCtx) => {
+  },
+  // Import source ingestion route (multipart WXR upload + inline XML branching, R2 + DB writes):
+  // reviewed AI-import data path kept as one handler.
+  // fallow-ignore-next-line complexity
+  async (elysiaCtx) => {
     const { params, request, set, workerEnv, tenantCtx, db } = elysiaCtx
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
 

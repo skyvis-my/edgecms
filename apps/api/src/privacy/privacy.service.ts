@@ -6,9 +6,9 @@ import type { ServiceResult } from '@/shared/utils/service-response'
 import { privacyRepository } from './privacy.repository'
 
 /** Per-category cap so one export stays inside Worker memory and time limits. */
-export const PRIVACY_EXPORT_LIMIT = 5000
+const PRIVACY_EXPORT_LIMIT = 5000
 
-export type PrivacyRequester = { kind: 'self' | 'super_admin'; actorId: string }
+type PrivacyRequester = { kind: 'self' | 'super_admin'; actorId: string }
 
 type PrivacyError = { code: 'NOT_FOUND' | 'CONFLICT'; message: string }
 

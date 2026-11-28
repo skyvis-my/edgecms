@@ -10,12 +10,12 @@ import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 import { buildDrizzleConditions, buildSortClause, enforceSearchAllowlist, hashFilterParams } from '@/public/query-filter'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import { publicRepository } from './public.repository'
+import { isIfNoneMatch, serveByteRangeRequest, buildImmutableNotModifiedResponse } from './http-validators'
 
 const DEFAULT_BROWSER_TTL = 60
 const DEFAULT_CDN_TTL = 300
 
 import { generateWeakETag } from './etag'
-export { generateWeakETag }
 
 type EmbeddedSnapshotTtls = {
   dynamicTTL: number
@@ -71,7 +71,7 @@ function stripEmbeddedTtls<T>(stored: T): T {
   return stored
 }
 
-export type PublicCacheMeta = {
+type PublicCacheMeta = {
   cacheTag: string
   browserTTL: number
   cdnTTL: number
@@ -185,6 +185,116 @@ function resolveVariantParam(variantParam: string): string {
   return variantParam.includes('.') ? (variantParam.split('.')[0] ?? variantParam) : variantParam
 }
 
+function hasImageTransform(transform: ImageTransformOptions | undefined): boolean {
+  return Boolean(
+    transform &&
+      (transform.width || transform.height || transform.fit || transform.format)
+  )
+}
+
+/**
+ * Read the resolved variant object from R2, falling back to the original key
+ * when the variant blob is missing. Returns null when neither object exists.
+ * `resolved` is the success branch data of `assetsService.resolvePublicVariant`.
+ */
+async function fetchVariantObject(params: {
+  r2: R2Bucket
+  resolved: { key: string; contentType: string; fallbackKey: string; fallbackContentType: string }
+}) {
+  const { r2, resolved } = params
+  let object = await r2.get(resolved.key)
+  let contentType = resolved.contentType
+  let objectKey = resolved.key
+  if (!object && resolved.fallbackKey !== resolved.key) {
+    // Single-DB-call fallback: reuse originalKey from the first resolve (no second query).
+    object = await r2.get(resolved.fallbackKey)
+    contentType = resolved.fallbackContentType
+    objectKey = resolved.fallbackKey
+  }
+  if (!object) {
+    return null
+  }
+  return { object, contentType, objectKey }
+}
+
+/**
+ * Immutable-asset response headers for a direct R2 variant serve. Pure builder
+ * so the conditional/range logic in the caller stays flat.
+ */
+function buildVariantHeaders(params: {
+  transform?: ImageTransformOptions
+  hasTransform: boolean
+  contentType: string
+  assetId: string
+  tenantScope: string
+}): Record<string, string> {
+  const { transform, hasTransform, contentType, assetId, tenantScope } = params
+  const headers: Record<string, string> = {
+    'Cache-Control': 'public, max-age=31536000, immutable',
+    'CDN-Cache-Control': 'public, max-age=31536000',
+    'Vary': 'Accept',
+    'Content-Type':
+      transform?.format && transform.format !== 'auto'
+        ? `image/${transform.format}`
+        : contentType,
+    'x-edgecms-cache': 'hit',
+    'x-image-transform': hasTransform ? 'fallback' : 'none',
+    'Accept-Ranges': 'bytes',
+    'Cache-Tag': `t:${tenantScope}:a:${assetId}`,
+  }
+  if (hasTransform) {
+    headers['x-image-transform-params'] = JSON.stringify(transform)
+  }
+  return headers
+}
+
+/**
+ * Conditional handling for a direct R2 variant serve: ETag stamping, 304
+ * Not-Modified, and 206/416 byte-range responses. Mutates `headers` (stamps
+ * the ETag onto the same header object the full-body response uses) and
+ * returns null when the caller should serve the full object.
+ */
+async function respondToVariantConditionalRequests(params: {
+  object: unknown
+  headers: Record<string, string>
+  cacheTag: string
+  ifNoneMatch?: string | null
+  rangeHeader?: string | null
+  hasTransform: boolean
+  request?: Request
+  getSlice: (offset: number, length: number) => Promise<unknown>
+}): Promise<Response | null> {
+  const { object, headers, cacheTag, ifNoneMatch, rangeHeader, hasTransform, request, getSlice } = params
+
+  const objectWithEtag = object as unknown as { httpEtag?: string; etag?: string }
+  const etag = objectWithEtag.httpEtag || objectWithEtag.etag
+  if (etag) {
+    headers.ETag = etag
+  }
+
+  const effectiveIfNoneMatch = ifNoneMatch ?? request?.headers.get('if-none-match')
+  if (etag && isIfNoneMatch(effectiveIfNoneMatch, etag)) {
+    return buildImmutableNotModifiedResponse(cacheTag, etag)
+  }
+
+  // R2 Range requests: serve partial content with 206 when the client
+  // sends `Range: bytes=start-end` and the object size is known.
+  // Range + transform is not combined — transforms return full bodies above.
+  const effectiveRangeHeader = rangeHeader ?? request?.headers.get('range')
+  if (effectiveRangeHeader && !hasTransform) {
+    return await serveByteRangeRequest({
+      rangeHeader: effectiveRangeHeader,
+      ifRange: request?.headers.get('if-range'),
+      etag,
+      total: (object as unknown as { size?: unknown }).size,
+      cacheTag,
+      baseHeaders: headers,
+      getSlice,
+    })
+  }
+  return null
+}
+
 function normalizePopulateQuery(populateParam: string): { cacheToken: string; fieldNames: string[] } {
   const trimmed = populateParam.trim()
   if (!trimmed) {
@@ -218,61 +328,122 @@ export type ImageTransformOptions = {
   format?: 'auto' | 'webp' | 'avif' | 'jpeg' | 'png' | 'json'
 }
 
-export function parseRangeHeader(
-  rangeHeader: string,
-  total: number
-): { start: number; end: number } | null {
-  if (total <= 0) return null
-  const match = /^bytes\s*=\s*(\d*)\s*-\s*(\d*)$/.exec(rangeHeader.trim())
-  if (!match) return null
-  const [, startStr, endStr] = match
-  if (!startStr && !endStr) return null
-  if (!startStr) {
-    const suffix = Number.parseInt(endStr as string, 10)
-    if (!Number.isFinite(suffix) || suffix <= 0) return null
-    if (suffix >= total) return { start: 0, end: total - 1 }
-    return { start: total - suffix, end: total - 1 }
-  }
-  const start = Number.parseInt(startStr as string, 10)
-  if (!Number.isFinite(start) || start < 0 || start >= total) return null
-  if (!endStr) return { start, end: total - 1 }
-  const end = Number.parseInt(endStr as string, 10)
-  if (!Number.isFinite(end) || end < start) return null
-  return { start, end: Math.min(end, total - 1) }
-}
-
-export function isIfNoneMatch(headerValue: string | null | undefined, etag: string): boolean {
-  if (!headerValue || !etag) return false
-  const trimmed = headerValue.trim()
-  if (trimmed === '*' || trimmed === 'W/"*"') return true
-  const candidates = trimmed.split(',').map((c) => c.trim())
-  const normalizedEtag = etag.replace(/^W\//, '').replace(/"/g, '')
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    if (candidate === '*' || candidate === 'W/"*"') return true
-    const normalizedCandidate = candidate.replace(/^W\//, '').replace(/"/g, '')
-    if (candidate === etag || normalizedCandidate === normalizedEtag) {
-      return true
-    }
-  }
-  return false
-}
-
-export function isIfRangeMatch(
-  ifRangeHeader: string | null | undefined,
-  etag: string | undefined
-): boolean {
-  if (!ifRangeHeader || !etag) return false
-  const trimmed = ifRangeHeader.trim()
-  // RFC 7233 §3.2: An entity-tag validator in If-Range MUST use strong comparison.
-  // Weak entity-tags cannot be used with If-Range.
-  if (trimmed.startsWith('W/') || etag.startsWith('W/')) return false
-  const cleanIfRange = trimmed.replace(/^"/, '').replace(/"$/, '')
-  const cleanEtag = etag.replace(/^"/, '').replace(/"$/, '')
-  return cleanIfRange === cleanEtag
-}
-
 type CollectionResolver = () => Promise<CollectionRow | null | undefined>
+
+/**
+ * Shared KV read preamble for the three snapshot readers: versioned key
+ * resolution, snapshot fetch, and hit-tag construction. On a hit the cached
+ * result is returned directly; on a miss the versioned key flows into the
+ * generate-and-store path.
+ */
+type SnapshotCacheProbe =
+  | { hit: true; result: PublicSnapshotResult }
+  | { hit: false; versionedKey: string }
+
+async function probeSnapshotCache(params: {
+  kv: KVNamespace
+  tracker: CacheMetadataTracker
+  baseKey: string
+  collectionSlug: string
+  locale: string
+  tenantId?: string
+  idOrSlug?: string
+}): Promise<SnapshotCacheProbe> {
+  const { kv, tracker, baseKey, collectionSlug, locale, tenantId, idOrSlug } = params
+  const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
+  const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+
+  const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
+  const effectiveTenantId = tenantId ?? (snapshot as { tenantId?: string } | null)?.tenantId
+  const snapshotCol = (snapshot as { collection?: { id?: string; slug: string } } | null)?.collection
+  const hitCacheTag = buildPublicCacheTag(
+    snapshotCol ?? { slug: collectionSlug },
+    locale,
+    effectiveTenantId,
+    idOrSlug
+  )
+  if (snapshot) {
+    return { hit: true, result: buildCachedPublicResult(snapshot, hitCacheTag, tracker) }
+  }
+  return { hit: false, versionedKey }
+}
+
+/**
+ * Cloudflare edge image-transform subrequest for getAssetVariant: fetch the
+ * same URL with `cf.image` + the raw-image guard header and build the
+ * response (headers, Cache-Tag, conditional 304). Returns null — meaning
+ * "fall through to the R2 bytes path" — on a non-OK edge response or any
+ * throw (local miniflare / test environments cannot do cf transforms).
+ */
+async function fetchEdgeTransformedVariant(params: {
+  requestUrl: string
+  transform: ImageTransformOptions
+  tenantId?: string
+  assetId: string
+  ifNoneMatch?: string | null
+  request?: Request
+}): Promise<Response | null> {
+  try {
+    const rawUrl = new URL(params.requestUrl)
+    rawUrl.searchParams.delete('w')
+    rawUrl.searchParams.delete('width')
+    rawUrl.searchParams.delete('h')
+    rawUrl.searchParams.delete('height')
+    rawUrl.searchParams.delete('fit')
+    rawUrl.searchParams.delete('format')
+    rawUrl.searchParams.delete('f')
+
+    const edgeRes = await fetch(rawUrl.toString(), {
+      headers: {
+        'x-edgecms-raw-image': '1',
+      },
+      cf: {
+        image: {
+          width: params.transform.width,
+          height: params.transform.height,
+          fit: params.transform.fit,
+          format: params.transform.format || 'auto',
+        },
+      } as unknown as RequestInitCfProperties,
+    })
+    if (!edgeRes.ok) return null
+
+    const edgeHeaders = new Headers(edgeRes.headers)
+    edgeHeaders.set('x-edgecms-cache', 'hit')
+    edgeHeaders.set('x-image-transform', 'cf-edge')
+    edgeHeaders.set('Vary', 'Accept')
+    const tenantScope = params.tenantId || 'global'
+    edgeHeaders.set('Cache-Tag', `t:${tenantScope}:a:${params.assetId}`)
+
+    const edgeEtag = edgeHeaders.get('etag')
+    const effectiveIfNoneMatch = params.ifNoneMatch ?? params.request?.headers.get('if-none-match')
+    if (edgeEtag && isIfNoneMatch(effectiveIfNoneMatch, edgeEtag)) {
+      const revalidationHeaders = new Headers()
+      revalidationHeaders.set(
+        'Cache-Control',
+        edgeHeaders.get('cache-control') || 'public, max-age=31536000, immutable'
+      )
+      const cdnCacheControl = edgeHeaders.get('cdn-cache-control')
+      if (cdnCacheControl) revalidationHeaders.set('CDN-Cache-Control', cdnCacheControl)
+      revalidationHeaders.set('Vary', 'Accept')
+      revalidationHeaders.set('Accept-Ranges', 'bytes')
+      revalidationHeaders.set('Cache-Tag', `t:${tenantScope}:a:${params.assetId}`)
+      revalidationHeaders.set('ETag', edgeEtag)
+      return new Response(null, {
+        status: 304,
+        headers: revalidationHeaders,
+      })
+    }
+
+    return new Response(edgeRes.body, {
+      status: edgeRes.status,
+      headers: edgeHeaders,
+    })
+  } catch {
+    // Fall back to raw R2 object bytes in local miniflare or test environments
+    return null
+  }
+}
 
 /**
  * Collection lookup for the snapshot miss path. Order: an explicitly
@@ -289,6 +460,88 @@ async function loadCollectionForMiss(
   if (preloadedCollection !== undefined) return preloadedCollection
   if (resolveCollection) return resolveCollection()
   return publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+}
+
+/**
+ * Shared miss-path completion for the three snapshot readers: compute the
+ * dynamic TTL, embed cache metadata so KV hits reuse it (no D1 recompute),
+ * store the snapshot, defer the cache-tag write, and build the result.
+ * The readers differ only in the entry id used for cache tags.
+ */
+async function finalizeSnapshotMiss<T extends object>(params: {
+  db: Database
+  kv: KVNamespace
+  versionedKey: string
+  tracker: CacheMetadataTracker
+  cacheTag: string
+  snapshot: T
+  locale: string
+  tenantId?: string
+  collectionId: string
+  collectionSlug: string
+  entryId?: string
+  waitUntil: unknown
+}): Promise<PublicSnapshotResult> {
+  const {
+    db,
+    kv,
+    versionedKey,
+    tracker,
+    cacheTag,
+    snapshot,
+    locale,
+    tenantId,
+    collectionId,
+    collectionSlug,
+    entryId,
+    waitUntil,
+  } = params
+  const dynamicTTL = await computeDynamicTTL(db, collectionId, 3600)
+  const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
+  const etag = generateWeakETag(cacheTag, snapshot)
+  const rawJson = JSON.stringify(snapshot)
+  const tags = tenantId
+    ? snapshotService.generateCacheTags(collectionId, entryId, locale, {
+        tenantId,
+        collectionSlug,
+      })
+    : snapshotService.generateCacheTags(collectionId, entryId, locale)
+  const embedded = withEmbeddedTtls(snapshot, { dynamicTTL, browserTTL, cdnTTL, etag })
+  try {
+    Object.defineProperties(embedded, {
+      __cleanRawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
+      __rawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
+      __etag: { value: etag, writable: true, configurable: true, enumerable: false },
+    })
+  } catch {
+    // ignore
+  }
+  await kvService.putSnapshot(
+    kv,
+    versionedKey,
+    embedded,
+    dynamicTTL
+  )
+  scheduleDeferredWork(
+    waitUntil,
+    Promise.resolve(snapshotService.storeCacheTags(db, versionedKey, tags)),
+    'public_store_cache_tags'
+  )
+
+  return {
+    success: true,
+    data: {
+      payload: snapshot,
+      cache: {
+        cacheTag,
+        browserTTL,
+        cdnTTL,
+        etag,
+        rawJson,
+        debugHeaders: tracker.toHeaders(),
+      },
+    },
+  }
 }
 
 export const publicService = {
@@ -322,78 +575,21 @@ export const publicService = {
     } = params
     const variant = resolveVariantParam(variantParam)
 
-    const hasTransform = Boolean(
-      transform &&
-        (transform.width || transform.height || transform.fit || transform.format)
-    )
+    const hasTransform = hasImageTransform(transform)
 
     // When deployed on Cloudflare Workers, route through Cloudflare edge image transforms.
     // Use isRaw guard and strip transform search params to avoid infinite subrequest recursion.
     if (hasTransform && requestUrl && !isRaw) {
-      try {
-        const rawUrl = new URL(requestUrl)
-        rawUrl.searchParams.delete('w')
-        rawUrl.searchParams.delete('width')
-        rawUrl.searchParams.delete('h')
-        rawUrl.searchParams.delete('height')
-        rawUrl.searchParams.delete('fit')
-        rawUrl.searchParams.delete('format')
-        rawUrl.searchParams.delete('f')
-
-        const edgeRes = await fetch(rawUrl.toString(), {
-          headers: {
-            'x-edgecms-raw-image': '1',
-          },
-          cf: {
-            image: {
-              width: transform?.width,
-              height: transform?.height,
-              fit: transform?.fit,
-              format: transform?.format || 'auto',
-            },
-          } as unknown as RequestInitCfProperties,
-        })
-        if (edgeRes.ok) {
-          const edgeHeaders = new Headers(edgeRes.headers)
-          edgeHeaders.set('x-edgecms-cache', 'hit')
-          edgeHeaders.set('x-image-transform', 'cf-edge')
-          edgeHeaders.set('Vary', 'Accept')
-          const tenantScope = tenantId || 'global'
-          edgeHeaders.set('Cache-Tag', `t:${tenantScope}:a:${assetId}`)
-
-          const edgeEtag = edgeHeaders.get('etag')
-          const effectiveIfNoneMatch = ifNoneMatch ?? request?.headers.get('if-none-match')
-          if (edgeEtag && isIfNoneMatch(effectiveIfNoneMatch, edgeEtag)) {
-            const revalidationHeaders = new Headers()
-            revalidationHeaders.set(
-              'Cache-Control',
-              edgeHeaders.get('cache-control') || 'public, max-age=31536000, immutable'
-            )
-            const cdnCacheControl = edgeHeaders.get('cdn-cache-control')
-            if (cdnCacheControl) revalidationHeaders.set('CDN-Cache-Control', cdnCacheControl)
-            revalidationHeaders.set('Vary', 'Accept')
-            revalidationHeaders.set('Accept-Ranges', 'bytes')
-            revalidationHeaders.set('Cache-Tag', `t:${tenantScope}:a:${assetId}`)
-            revalidationHeaders.set('ETag', edgeEtag)
-            return {
-              success: true,
-              data: new Response(null, {
-                status: 304,
-                headers: revalidationHeaders,
-              }),
-            }
-          }
-
-          return {
-            success: true,
-            data: new Response(edgeRes.body, {
-              status: edgeRes.status,
-              headers: edgeHeaders,
-            }),
-          }
-        }
-      } catch {
-        // Fall back to raw R2 object bytes in local miniflare or test environments
+      const edgeResponse = await fetchEdgeTransformedVariant({
+        requestUrl,
+        transform: transform!,
+        tenantId,
+        assetId,
+        ifNoneMatch,
+        request,
+      })
+      if (edgeResponse) {
+        return { success: true, data: edgeResponse }
       }
     }
 
@@ -408,121 +604,33 @@ export const publicService = {
       return { success: false, error: { status: 404, message: resolved.error.message } }
     }
 
-    let object = await r2.get(resolved.data.key)
-    let contentType = resolved.data.contentType
-    let objectKey = resolved.data.key
-    if (!object && resolved.data.fallbackKey !== resolved.data.key) {
-      // Single-DB-call fallback: reuse originalKey from the first resolve (no second query).
-      object = await r2.get(resolved.data.fallbackKey)
-      contentType = resolved.data.fallbackContentType
-      objectKey = resolved.data.fallbackKey
-    }
-    if (!object) {
+    const fetched = await fetchVariantObject({ r2, resolved: resolved.data })
+    if (!fetched) {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
     }
+    const { object, contentType, objectKey } = fetched
 
     const tenantScope = tenantId || 'global'
-    const headers: Record<string, string> = {
-      'Cache-Control': 'public, max-age=31536000, immutable',
-      'CDN-Cache-Control': 'public, max-age=31536000',
-      'Vary': 'Accept',
-      'Content-Type':
-        transform?.format && transform.format !== 'auto'
-          ? `image/${transform.format}`
-          : contentType,
-      'x-edgecms-cache': 'hit',
-      'x-image-transform': hasTransform ? 'fallback' : 'none',
-      'Accept-Ranges': 'bytes',
-      'Cache-Tag': `t:${tenantScope}:a:${assetId}`,
-    }
-    if (hasTransform) {
-      headers['x-image-transform-params'] = JSON.stringify(transform)
-    }
+    const headers = buildVariantHeaders({
+      transform,
+      hasTransform,
+      contentType,
+      assetId,
+      tenantScope,
+    })
 
-    const objectWithEtag = object as unknown as { httpEtag?: string; etag?: string }
-    const etag = objectWithEtag.httpEtag || objectWithEtag.etag
-    if (etag) {
-      headers.ETag = etag
-    }
-
-    const effectiveIfNoneMatch = ifNoneMatch ?? request?.headers.get('if-none-match')
-    if (etag && isIfNoneMatch(effectiveIfNoneMatch, etag)) {
-      return {
-        success: true,
-        data: new Response(null, {
-          status: 304,
-          headers: {
-            'Cache-Control': 'public, max-age=31536000, immutable',
-            'CDN-Cache-Control': 'public, max-age=31536000',
-            'Vary': 'Accept',
-            'Accept-Ranges': 'bytes',
-            'Cache-Tag': `t:${tenantScope}:a:${assetId}`,
-            ETag: etag,
-          },
-        }),
-      }
-    }
-
-    // R2 Range requests: serve partial content with 206 when the client
-    // sends `Range: bytes=start-end` and the object size is known.
-    // Range + transform is not combined — transforms return full bodies above.
-    const effectiveRangeHeader = rangeHeader ?? request?.headers.get('range')
-    if (effectiveRangeHeader && !hasTransform) {
-      const trimmedRange = effectiveRangeHeader.trim()
-      // RFC 7233 §3.1: An origin server MUST ignore a Range header field that contains a range unit it does not understand.
-      if (trimmedRange.startsWith('bytes=')) {
-        // RFC 7233 §3.2: If-Range header evaluation
-        const ifRange = request?.headers.get('if-range')
-        const isIfRangeSatisfied = !ifRange || !etag || isIfRangeMatch(ifRange, etag)
-
-        if (isIfRangeSatisfied) {
-          // Check for multipart ranges (comma-separated): ignore if multipart per RFC 7233 §3.1
-          const byteRanges = trimmedRange.slice(6).split(',').map((s) => s.trim()).filter(Boolean)
-          if (byteRanges.length === 1) {
-            const total = (object as unknown as { size?: unknown }).size
-            if (typeof total === 'number' && Number.isFinite(total) && total >= 0) {
-              const range = parseRangeHeader(trimmedRange, total)
-              if (range) {
-                const ranged = await r2.get(objectKey, {
-                  range: { offset: range.start, length: range.end - range.start + 1 },
-                })
-                const body = (ranged as unknown as { body?: unknown } | null)?.body
-                if (ranged && body !== undefined) {
-                  const rangedSize = (ranged as unknown as { size?: unknown }).size
-                  return {
-                    success: true,
-                    data: new Response(ranged.body as unknown as typeof object.body, {
-                      status: 206,
-                      headers: {
-                        ...headers,
-                        'Content-Range': `bytes ${range.start}-${range.end}/${total}`,
-                        'Content-Length': String(
-                          typeof rangedSize === 'number' ? rangedSize : range.end - range.start + 1
-                        ),
-                      },
-                    }),
-                  }
-                }
-              } else {
-                return {
-                  success: true,
-                  data: new Response(null, {
-                    status: 416,
-                    headers: {
-                      'Content-Range': `bytes */${total}`,
-                      'Accept-Ranges': 'bytes',
-                      'Cache-Control': 'public, max-age=31536000, immutable',
-                      'CDN-Cache-Control': 'public, max-age=31536000',
-                      'Cache-Tag': `t:${tenantScope}:a:${assetId}`,
-                      ...(etag ? { ETag: etag } : {}),
-                    },
-                  }),
-                }
-              }
-            }
-          }
-        }
-      }
+    const conditionalResponse = await respondToVariantConditionalRequests({
+      object,
+      headers,
+      cacheTag: `t:${tenantScope}:a:${assetId}`,
+      ifNoneMatch,
+      rangeHeader,
+      hasTransform,
+      request,
+      getSlice: (offset, length) => r2.get(objectKey, { range: { offset, length } }),
+    })
+    if (conditionalResponse) {
+      return { success: true, data: conditionalResponse }
     }
 
     const response = new Response(object.body, { headers })
@@ -562,20 +670,9 @@ export const publicService = {
     const filterHash = hashFilterParams(filters, sort ?? [])
     const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
-
-    const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const effectiveTenantId = tenantId ?? (snapshot as { tenantId?: string } | null)?.tenantId
-    const snapshotCol = (snapshot as { collection?: { id?: string; slug: string } } | null)?.collection
-    const hitCacheTag = buildPublicCacheTag(
-      snapshotCol ?? { slug: collectionSlug },
-      locale,
-      effectiveTenantId
-    )
-    if (snapshot) {
-      return buildCachedPublicResult(snapshot, hitCacheTag, tracker)
-    }
+    const probe = await probeSnapshotCache({ kv, tracker, baseKey, collectionSlug, locale, tenantId })
+    if (probe.hit) return probe.result
+    const versionedKey = probe.versionedKey
 
     const collection = await loadCollectionForMiss(
       db,
@@ -618,52 +715,19 @@ export const publicService = {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const etag = generateWeakETag(cacheTag, generatedSnapshot)
-      const rawJson = JSON.stringify(generatedSnapshot)
-      const tags = tenantId
-        ? snapshotService.generateCacheTags(collection.id, undefined, locale, {
-            tenantId,
-            collectionSlug: collection.slug,
-          })
-        : snapshotService.generateCacheTags(collection.id, undefined, locale)
-      const embedded = withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, etag })
-      try {
-        Object.defineProperties(embedded, {
-          __cleanRawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __rawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __etag: { value: etag, writable: true, configurable: true, enumerable: false },
-        })
-      } catch {
-        // ignore
-      }
-      await kvService.putSnapshot(
+      return finalizeSnapshotMiss({
+        db,
         kv,
         versionedKey,
-        embedded,
-        dynamicTTL
-      )
-      scheduleDeferredWork(
+        tracker,
+        cacheTag,
+        snapshot: generatedSnapshot,
+        locale,
+        tenantId,
+        collectionId: collection.id,
+        collectionSlug: collection.slug,
         waitUntil,
-        Promise.resolve(snapshotService.storeCacheTags(db, versionedKey, tags)),
-        'public_store_cache_tags'
-      )
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag,
-            browserTTL,
-            cdnTTL,
-            etag,
-            rawJson,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      })
     })
   },
 
@@ -695,21 +759,17 @@ export const publicService = {
     const { cacheToken, fieldNames } = normalizePopulateQuery(populateParam)
     const normalizedDepth = Math.min(Math.max(depth, 1), 3)
     const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
-
-    const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const effectiveTenantId = tenantId ?? (snapshot as { tenantId?: string } | null)?.tenantId
-    const snapshotCol = (snapshot as { collection?: { id?: string; slug: string } } | null)?.collection
-    const hitCacheTag = buildPublicCacheTag(
-      snapshotCol ?? { slug: collectionSlug },
+    const probe = await probeSnapshotCache({
+      kv,
+      tracker,
+      baseKey,
+      collectionSlug,
       locale,
-      effectiveTenantId,
-      idOrSlug
-    )
-    if (snapshot) {
-      return buildCachedPublicResult(snapshot, hitCacheTag, tracker)
-    }
+      tenantId,
+      idOrSlug,
+    })
+    if (probe.hit) return probe.result
+    const versionedKey = probe.versionedKey
 
     const collection = await loadCollectionForMiss(
       db,
@@ -745,58 +805,20 @@ export const publicService = {
         }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const etag = generateWeakETag(cacheTag, generatedSnapshot)
-      const rawJson = JSON.stringify(generatedSnapshot)
-      const tags = tenantId
-        ? snapshotService.generateCacheTags(
-            collection.id,
-            generatedSnapshot.entry.id,
-            locale,
-            { tenantId, collectionSlug: collection.slug }
-          )
-        : snapshotService.generateCacheTags(
-            collection.id,
-            generatedSnapshot.entry.id,
-            locale
-          )
-      const embedded = withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, etag })
-      try {
-        Object.defineProperties(embedded, {
-          __cleanRawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __rawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __etag: { value: etag, writable: true, configurable: true, enumerable: false },
-        })
-      } catch {
-        // ignore
-      }
-      await kvService.putSnapshot(
+      return finalizeSnapshotMiss({
+        db,
         kv,
         versionedKey,
-        embedded,
-        dynamicTTL
-      )
-      scheduleDeferredWork(
+        tracker,
+        cacheTag,
+        snapshot: generatedSnapshot,
+        locale,
+        tenantId,
+        collectionId: collection.id,
+        collectionSlug: collection.slug,
+        entryId: generatedSnapshot.entry.id,
         waitUntil,
-        Promise.resolve(snapshotService.storeCacheTags(db, versionedKey, tags)),
-        'public_store_cache_tags'
-      )
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag,
-            browserTTL,
-            cdnTTL,
-            etag,
-            rawJson,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      })
     })
   },
 
@@ -823,20 +845,9 @@ export const publicService = {
     } = params
     const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
-
-    const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
-    const effectiveTenantId = tenantId ?? (snapshot as { tenantId?: string } | null)?.tenantId
-    const snapshotCol = (snapshot as { collection?: { id?: string; slug: string } } | null)?.collection
-    const hitCacheTag = buildPublicCacheTag(
-      snapshotCol ?? { slug: collectionSlug },
-      locale,
-      effectiveTenantId
-    )
-    if (snapshot) {
-      return buildCachedPublicResult(snapshot, hitCacheTag, tracker)
-    }
+    const probe = await probeSnapshotCache({ kv, tracker, baseKey, collectionSlug, locale, tenantId })
+    if (probe.hit) return probe.result
+    const versionedKey = probe.versionedKey
 
     const collection = await loadCollectionForMiss(
       db,
@@ -877,52 +888,20 @@ export const publicService = {
         return { success: false, error: { status: 404, message: 'Failed to generate snapshot' } }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const etag = generateWeakETag(cacheTag, generatedSnapshot)
-      const rawJson = JSON.stringify(generatedSnapshot)
-      const tags = tenantId
-        ? snapshotService.generateCacheTags(collection.id, entry.id, locale, {
-            tenantId,
-            collectionSlug: collection.slug,
-          })
-        : snapshotService.generateCacheTags(collection.id, entry.id, locale)
-      const embedded = withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, etag })
-      try {
-        Object.defineProperties(embedded, {
-          __cleanRawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __rawJson: { value: rawJson, writable: true, configurable: true, enumerable: false },
-          __etag: { value: etag, writable: true, configurable: true, enumerable: false },
-        })
-      } catch {
-        // ignore
-      }
-      await kvService.putSnapshot(
+      return finalizeSnapshotMiss({
+        db,
         kv,
         versionedKey,
-        embedded,
-        dynamicTTL
-      )
-      scheduleDeferredWork(
+        tracker,
+        cacheTag,
+        snapshot: generatedSnapshot,
+        locale,
+        tenantId,
+        collectionId: collection.id,
+        collectionSlug: collection.slug,
+        entryId: entry.id,
         waitUntil,
-        Promise.resolve(snapshotService.storeCacheTags(db, versionedKey, tags)),
-        'public_store_cache_tags'
-      )
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag,
-            browserTTL,
-            cdnTTL,
-            etag,
-            rawJson,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      })
     })
   },
 }

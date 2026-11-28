@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure } from '../../../test-utils/service-result-assertions'
 
 // Mock the repository modules before importing the service
 mock.module('../../versioning/versioning.repository', () => ({
@@ -112,10 +113,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.listVersions(db, 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('uses default pagination when not specified', async () => {
@@ -178,10 +176,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.getVersion(db, 'nonexistent', 'v1')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('returns NOT_FOUND when version does not exist', async () => {
@@ -193,11 +188,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.getVersion(db, 'entry1', 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Version')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Version')
     })
   })
 
@@ -392,10 +383,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.rollback(db, 'nonexistent', 'v1')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('returns NOT_FOUND when version does not exist', async () => {
@@ -405,10 +393,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.rollback(db, 'entry1', 'nonexistent')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('handles rollback failure gracefully', async () => {
@@ -422,10 +407,7 @@ describe('versioningService', () => {
 
       const result = await versioningService.rollback(db, 'entry1', 'v1')
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('ROLLBACK_FAILED')
-      }
+      expectServiceFailure(result, 'ROLLBACK_FAILED')
     })
 
     // ========================================================================

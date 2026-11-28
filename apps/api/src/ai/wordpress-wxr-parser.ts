@@ -75,6 +75,64 @@ function cleanSlug(text: string): string {
 }
 
 /**
+ * Maps a closing inline tag to the mark type it removes, or null when the tag carries no mark.
+ */
+function closingMarkType(tagName: string): string | null {
+  if (tagName === 'strong' || tagName === 'b') return 'bold'
+  if (tagName === 'em' || tagName === 'i') return 'italic'
+  if (tagName === 'code') return 'code'
+  if (tagName === 'a') return 'link'
+  return null
+}
+
+/**
+ * Pushes the mark carried by an opening inline tag onto the active mark stack.
+ */
+function applyOpeningMark(activeMarks: TipTapMark[], tagName: string, fullTag: string): void {
+  if (tagName === 'strong' || tagName === 'b') {
+    if (!activeMarks.some((m) => m.type === 'bold')) {
+      activeMarks.push({ type: 'bold' })
+    }
+  } else if (tagName === 'em' || tagName === 'i') {
+    if (!activeMarks.some((m) => m.type === 'italic')) {
+      activeMarks.push({ type: 'italic' })
+    }
+  } else if (tagName === 'code') {
+    if (!activeMarks.some((m) => m.type === 'code')) {
+      activeMarks.push({ type: 'code' })
+    }
+  } else if (tagName === 'a') {
+    const hrefMatch = /href=["']([^"']*)["']/i.exec(fullTag)
+    if (hrefMatch?.[1]) {
+      activeMarks.push({
+        type: 'link',
+        attrs: { href: decodeXmlEntities(hrefMatch[1]) },
+      })
+    }
+  }
+}
+
+function pushInlineTextNode(nodes: TipTapNode[], rawText: string, activeMarks: TipTapMark[]): void {
+  const decoded = decodeXmlEntities(rawText)
+  if (!decoded) return
+  nodes.push({
+    type: 'text',
+    text: decoded,
+    ...(activeMarks.length > 0 ? { marks: [...activeMarks] } : {}),
+  })
+}
+
+/**
+ * Removes the mark carried by a closing inline tag from the active mark stack.
+ */
+function popClosingMark(activeMarks: TipTapMark[], tagName: string): void {
+  const markType = closingMarkType(tagName)
+  if (!markType) return
+  const idx = activeMarks.findIndex((m) => m.type === markType)
+  if (idx !== -1) activeMarks.splice(idx, 1)
+}
+
+/**
  * Parses inline HTML string into TipTap text nodes with marks (bold, italic, code, link).
  */
 export function parseInlineContent(html: string): TipTapNode[] {
@@ -93,80 +151,211 @@ export function parseInlineContent(html: string): TipTapNode[] {
   let match: RegExpExecArray | null
   while ((match = tagRegex.exec(cleanHtml)) !== null) {
     const textBefore = cleanHtml.slice(lastIndex, match.index)
-    if (textBefore) {
-      const decoded = decodeXmlEntities(textBefore)
-      if (decoded) {
-        nodes.push({
-          type: 'text',
-          text: decoded,
-          ...(activeMarks.length > 0 ? { marks: [...activeMarks] } : {}),
-        })
-      }
-    }
+    if (textBefore) pushInlineTextNode(nodes, textBefore, activeMarks)
 
     const fullTag = match[1] ?? ''
     const tagName = (match[2] ?? '').toLowerCase()
-    const isClosing = fullTag.startsWith('</')
 
-    if (isClosing) {
-      // Pop matching mark
-      const markType =
-        tagName === 'strong' || tagName === 'b'
-          ? 'bold'
-          : tagName === 'em' || tagName === 'i'
-            ? 'italic'
-            : tagName === 'code'
-              ? 'code'
-              : tagName === 'a'
-                ? 'link'
-                : null
-
-      if (markType) {
-        const idx = activeMarks.findIndex((m) => m.type === markType)
-        if (idx !== -1) activeMarks.splice(idx, 1)
-      }
+    if (fullTag.startsWith('</')) {
+      popClosingMark(activeMarks, tagName)
     } else {
       // Opening tag
-      if (tagName === 'strong' || tagName === 'b') {
-        if (!activeMarks.some((m) => m.type === 'bold')) {
-          activeMarks.push({ type: 'bold' })
-        }
-      } else if (tagName === 'em' || tagName === 'i') {
-        if (!activeMarks.some((m) => m.type === 'italic')) {
-          activeMarks.push({ type: 'italic' })
-        }
-      } else if (tagName === 'code') {
-        if (!activeMarks.some((m) => m.type === 'code')) {
-          activeMarks.push({ type: 'code' })
-        }
-      } else if (tagName === 'a') {
-        const hrefMatch = /href=["']([^"']*)["']/i.exec(fullTag)
-        if (hrefMatch?.[1]) {
-          activeMarks.push({
-            type: 'link',
-            attrs: { href: decodeXmlEntities(hrefMatch[1]) },
-          })
-        }
-      }
+      applyOpeningMark(activeMarks, tagName, fullTag)
     }
 
     lastIndex = tagRegex.lastIndex
   }
 
   const trailingText = cleanHtml.slice(lastIndex)
-  if (trailingText) {
-    const decoded = decodeXmlEntities(trailingText)
-    if (decoded) {
-      nodes.push({
-        type: 'text',
-        text: decoded,
-        ...(activeMarks.length > 0 ? { marks: [...activeMarks] } : {}),
-      })
-    }
-  }
+  if (trailingText) pushInlineTextNode(nodes, trailingText, activeMarks)
 
   return nodes
 }
+
+/**
+ * Returns nested Gutenberg or classic-HTML nodes for container/unknown blocks,
+ * or null when the content matches neither pattern.
+ */
+function nestedOrClassicNodes(trimmedHtml: string): TipTapNode[] | null {
+  if (/<!--\s*wp:/i.test(trimmedHtml)) {
+    return gutenbergToTipTap(trimmedHtml).content
+  }
+  const classic = parseClassicHtml(trimmedHtml)
+  return classic.length > 0 ? classic : null
+}
+
+/** Collects TipTap listItem nodes from the <li> elements in the given HTML. */
+function collectListItems(html: string): TipTapNode[] {
+  const listItems: TipTapNode[] = []
+  const liRegex = /<li(?:\s+[^>]*)?>([\s\S]*?)<\/li>/gi
+  let liMatch: RegExpExecArray | null
+  while ((liMatch = liRegex.exec(html)) !== null) {
+    const itemContent = parseInlineContent(liMatch[1] ?? '')
+    listItems.push({
+      type: 'listItem',
+      content: [
+        {
+          type: 'paragraph',
+          ...(itemContent.length > 0 ? { content: itemContent } : {}),
+        },
+      ],
+    })
+  }
+  return listItems
+}
+
+function parseGroupBlock(trimmedHtml: string): TipTapNode | TipTapNode[] | null {
+  const nested = nestedOrClassicNodes(trimmedHtml)
+  if (nested) return nested
+  const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
+  if (!stripped) return null
+  const content = parseInlineContent(trimmedHtml)
+  return content.length > 0 ? { type: 'paragraph', content } : null
+}
+
+function parseParagraphBlock(trimmedHtml: string): TipTapNode {
+  const pMatch = /<p(?:\s+[^>]*)?>([\s\S]*?)<\/p>/i.exec(trimmedHtml)
+  const content = parseInlineContent(pMatch ? (pMatch[1] ?? '') : trimmedHtml)
+  return {
+    type: 'paragraph',
+    ...(content.length > 0 ? { content } : {}),
+  }
+}
+
+function parseHeadingBlock(
+  attrs: Record<string, unknown>,
+  trimmedHtml: string
+): TipTapNode {
+  let level = Number(attrs.level) || 2
+  const hMatch = /<h([1-6])(?:\s+[^>]*)?>([\s\S]*?)<\/h\1>/i.exec(trimmedHtml)
+  if (hMatch?.[1]) {
+    level = Number(hMatch[1]) || level
+  }
+  const rawText = hMatch ? (hMatch[2] ?? '') : trimmedHtml
+  const content = parseInlineContent(rawText)
+  return {
+    type: 'heading',
+    attrs: { level },
+    ...(content.length > 0 ? { content } : {}),
+  }
+}
+
+function parseListBlock(
+  attrs: Record<string, unknown>,
+  trimmedHtml: string
+): TipTapNode | null {
+  const ordered = Boolean(attrs.ordered) || /<ol(?:\s+[^>]*)?>/i.test(trimmedHtml)
+  const listItems = collectListItems(trimmedHtml)
+  if (listItems.length === 0) return null
+  return {
+    type: ordered ? 'orderedList' : 'bulletList',
+    content: listItems,
+  }
+}
+
+function parseQuoteBlock(trimmedHtml: string): TipTapNode {
+  const pRegex = /<p(?:\s+[^>]*)?>([\s\S]*?)<\/p>/gi
+  const quoteParagraphs: TipTapNode[] = []
+  let pMatch: RegExpExecArray | null
+  while ((pMatch = pRegex.exec(trimmedHtml)) !== null) {
+    const content = parseInlineContent(pMatch[1] ?? '')
+    quoteParagraphs.push({
+      type: 'paragraph',
+      ...(content.length > 0 ? { content } : {}),
+    })
+  }
+  if (quoteParagraphs.length === 0) {
+    const content = parseInlineContent(trimmedHtml.replace(/<[^>]+>/g, ' ').trim())
+    quoteParagraphs.push({
+      type: 'paragraph',
+      ...(content.length > 0 ? { content } : {}),
+    })
+  }
+  return {
+    type: 'blockquote',
+    content: quoteParagraphs,
+  }
+}
+
+function parseCodeBlock(attrs: Record<string, unknown>, trimmedHtml: string): TipTapNode {
+  const codeMatch = /<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/i.exec(trimmedHtml)
+  const rawCode = codeMatch ? (codeMatch[1] ?? '') : trimmedHtml.replace(/<\/?pre[^>]*>/gi, '')
+  const codeText = decodeXmlEntities(rawCode.trim())
+  return {
+    type: 'codeBlock',
+    ...(attrs.language ? { attrs: { language: String(attrs.language) } } : {}),
+    content: [{ type: 'text', text: codeText }],
+  }
+}
+
+function parseImageBlock(
+  attrs: Record<string, unknown>,
+  trimmedHtml: string
+): TipTapNode | null {
+  const imgMatch =
+    /<img(?:\s+[^>]*)src=["']([^"']*)["'](?:\s+[^>]*)alt=["']([^"']*)["']?/i.exec(
+      trimmedHtml
+    ) || /<img(?:\s+[^>]*)src=["']([^"']*)["']/i.exec(trimmedHtml)
+  const src = imgMatch?.[1] ? decodeXmlEntities(imgMatch[1]) : String(attrs.url || '')
+  const alt = imgMatch?.[2] ? decodeXmlEntities(imgMatch[2]) : String(attrs.alt || '')
+  if (!src) return null
+  return {
+    type: 'image',
+    attrs: {
+      src,
+      alt,
+      ...(attrs.title ? { title: String(attrs.title) } : {}),
+    },
+  }
+}
+
+function parseUnknownBlock(trimmedHtml: string): TipTapNode | TipTapNode[] | null {
+  const nested = nestedOrClassicNodes(trimmedHtml)
+  if (nested) return nested
+  const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
+  if (!stripped) return null
+  const content = parseInlineContent(trimmedHtml)
+  return {
+    type: 'paragraph',
+    ...(content.length > 0 ? { content } : {}),
+  }
+}
+
+type GutenbergBlockHandler = (
+  attrs: Record<string, unknown>,
+  trimmedHtml: string
+) => TipTapNode | TipTapNode[] | null
+
+const GROUP_BLOCK_HANDLER: GutenbergBlockHandler = (_attrs, html) => parseGroupBlock(html)
+const PARAGRAPH_BLOCK_HANDLER: GutenbergBlockHandler = (_attrs, html) => parseParagraphBlock(html)
+const QUOTE_BLOCK_HANDLER: GutenbergBlockHandler = (_attrs, html) => parseQuoteBlock(html)
+const SEPARATOR_BLOCK_HANDLER: GutenbergBlockHandler = () => ({ type: 'horizontalRule' })
+
+/** Maps Gutenberg block names (including legacy non-prefixed aliases) to their TipTap builders. */
+const GUTENBERG_BLOCK_HANDLERS = new Map<string, GutenbergBlockHandler>([
+  ['core/group', GROUP_BLOCK_HANDLER],
+  ['group', GROUP_BLOCK_HANDLER],
+  ['core/columns', GROUP_BLOCK_HANDLER],
+  ['columns', GROUP_BLOCK_HANDLER],
+  ['core/column', GROUP_BLOCK_HANDLER],
+  ['column', GROUP_BLOCK_HANDLER],
+  ['core/cover', GROUP_BLOCK_HANDLER],
+  ['cover', GROUP_BLOCK_HANDLER],
+  ['core/paragraph', PARAGRAPH_BLOCK_HANDLER],
+  ['paragraph', PARAGRAPH_BLOCK_HANDLER],
+  ['core/heading', parseHeadingBlock],
+  ['heading', parseHeadingBlock],
+  ['core/list', parseListBlock],
+  ['list', parseListBlock],
+  ['core/quote', QUOTE_BLOCK_HANDLER],
+  ['quote', QUOTE_BLOCK_HANDLER],
+  ['core/code', parseCodeBlock],
+  ['code', parseCodeBlock],
+  ['core/image', parseImageBlock],
+  ['image', parseImageBlock],
+  ['core/separator', SEPARATOR_BLOCK_HANDLER],
+  ['separator', SEPARATOR_BLOCK_HANDLER],
+])
 
 /**
  * Parses a single Gutenberg block by block name, attributes JSON, and raw inner HTML.
@@ -186,153 +375,62 @@ function parseGutenbergBlock(
   }
 
   const trimmedHtml = innerHtml.trim()
+  const handler = GUTENBERG_BLOCK_HANDLERS.get(blockName)
+  if (!handler) return parseUnknownBlock(trimmedHtml)
+  return handler(attrs, trimmedHtml)
+}
 
-  switch (blockName) {
-    case 'core/group':
-    case 'group':
-    case 'core/columns':
-    case 'columns':
-    case 'core/column':
-    case 'column':
-    case 'core/cover':
-    case 'cover': {
-      if (/<!--\s*wp:/i.test(trimmedHtml)) {
-        return gutenbergToTipTap(trimmedHtml).content
-      }
-      const classic = parseClassicHtml(trimmedHtml)
-      if (classic.length > 0) return classic
-      const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
-      if (!stripped) return null
-      const content = parseInlineContent(trimmedHtml)
-      return content.length > 0 ? { type: 'paragraph', content } : null
-    }
-
-    case 'core/paragraph':
-    case 'paragraph': {
-      const pMatch = /<p(?:\s+[^>]*)?>([\s\S]*?)<\/p>/i.exec(trimmedHtml)
-      const content = parseInlineContent(pMatch ? (pMatch[1] ?? '') : trimmedHtml)
-      return {
-        type: 'paragraph',
-        ...(content.length > 0 ? { content } : {}),
-      }
-    }
-
-    case 'core/heading':
-    case 'heading': {
-      let level = Number(attrs.level) || 2
-      const hMatch = /<h([1-6])(?:\s+[^>]*)?>([\s\S]*?)<\/h\1>/i.exec(trimmedHtml)
-      if (hMatch?.[1]) {
-        level = Number(hMatch[1]) || level
-      }
-      const rawText = hMatch ? (hMatch[2] ?? '') : trimmedHtml
-      const content = parseInlineContent(rawText)
-      return {
-        type: 'heading',
-        attrs: { level },
-        ...(content.length > 0 ? { content } : {}),
-      }
-    }
-
-    case 'core/list':
-    case 'list': {
-      const ordered = Boolean(attrs.ordered) || /<ol(?:\s+[^>]*)?>/i.test(trimmedHtml)
-      const listItems: TipTapNode[] = []
-      const liRegex = /<li(?:\s+[^>]*)?>([\s\S]*?)<\/li>/gi
-      let liMatch: RegExpExecArray | null
-      while ((liMatch = liRegex.exec(trimmedHtml)) !== null) {
-        const itemContent = parseInlineContent(liMatch[1] ?? '')
-        listItems.push({
-          type: 'listItem',
-          content: [
-            {
-              type: 'paragraph',
-              ...(itemContent.length > 0 ? { content: itemContent } : {}),
-            },
-          ],
-        })
-      }
-      if (listItems.length === 0) return null
-      return {
-        type: ordered ? 'orderedList' : 'bulletList',
-        content: listItems,
-      }
-    }
-
-    case 'core/quote':
-    case 'quote': {
-      const pRegex = /<p(?:\s+[^>]*)?>([\s\S]*?)<\/p>/gi
-      const quoteParagraphs: TipTapNode[] = []
-      let pMatch: RegExpExecArray | null
-      while ((pMatch = pRegex.exec(trimmedHtml)) !== null) {
-        const content = parseInlineContent(pMatch[1] ?? '')
-        quoteParagraphs.push({
-          type: 'paragraph',
-          ...(content.length > 0 ? { content } : {}),
-        })
-      }
-      if (quoteParagraphs.length === 0) {
-        const content = parseInlineContent(trimmedHtml.replace(/<[^>]+>/g, ' ').trim())
-        quoteParagraphs.push({
-          type: 'paragraph',
-          ...(content.length > 0 ? { content } : {}),
-        })
-      }
-      return {
-        type: 'blockquote',
-        content: quoteParagraphs,
-      }
-    }
-
-    case 'core/code':
-    case 'code': {
-      const codeMatch = /<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/i.exec(trimmedHtml)
-      const rawCode = codeMatch ? (codeMatch[1] ?? '') : trimmedHtml.replace(/<\/?pre[^>]*>/gi, '')
-      const codeText = decodeXmlEntities(rawCode.trim())
-      return {
-        type: 'codeBlock',
-        ...(attrs.language ? { attrs: { language: String(attrs.language) } } : {}),
-        content: [{ type: 'text', text: codeText }],
-      }
-    }
-
-    case 'core/image':
-    case 'image': {
-      const imgMatch = /<img(?:\s+[^>]*)src=["']([^"']*)["'](?:\s+[^>]*)alt=["']([^"']*)["']?/i.exec(
-        trimmedHtml
-      ) || /<img(?:\s+[^>]*)src=["']([^"']*)["']/i.exec(trimmedHtml)
-      const src = imgMatch?.[1] ? decodeXmlEntities(imgMatch[1]) : String(attrs.url || '')
-      const alt = imgMatch?.[2] ? decodeXmlEntities(imgMatch[2]) : String(attrs.alt || '')
-      if (!src) return null
-      return {
-        type: 'image',
-        attrs: {
-          src,
-          alt,
-          ...(attrs.title ? { title: String(attrs.title) } : {}),
-        },
-      }
-    }
-
-    case 'core/separator':
-    case 'separator': {
-      return { type: 'horizontalRule' }
-    }
-
-    default: {
-      if (/<!--\s*wp:/i.test(trimmedHtml)) {
-        return gutenbergToTipTap(trimmedHtml).content
-      }
-      const classic = parseClassicHtml(trimmedHtml)
-      if (classic.length > 0) return classic
-      const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
-      if (!stripped) return null
-      const content = parseInlineContent(trimmedHtml)
-      return {
-        type: 'paragraph',
-        ...(content.length > 0 ? { content } : {}),
-      }
-    }
+/**
+ * Builds the TipTap block nodes (0 or 1) contributed by a single classic-HTML tag.
+ */
+function classicTextBlockNodes(rawTag: string, inner: string): TipTapNode[] {
+  const levelMatch = /^h([1-6])$/.exec(rawTag)
+  const content = parseInlineContent(inner)
+  if (content.length === 0) return []
+  if (levelMatch?.[1]) {
+    return [{ type: 'heading', attrs: { level: parseInt(levelMatch[1], 10) }, content }]
   }
+  return [{ type: 'paragraph', content }]
+}
+
+function classicLiteralBlockNodes(rawTag: string, inner: string): TipTapNode[] {
+  if (rawTag === 'blockquote') {
+    const content = parseInlineContent(inner.replace(/<[^>]+>/g, ' ').trim())
+    return [{ type: 'blockquote', content: [{ type: 'paragraph', content }] }]
+  }
+  const codeMatch = /<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/i.exec(inner)
+  const codeText = decodeXmlEntities((codeMatch ? codeMatch[1] : inner) ?? '').trim()
+  return [{ type: 'codeBlock', content: [{ type: 'text', text: codeText }] }]
+}
+
+function classicListBlockNodes(rawTag: string, inner: string): TipTapNode[] {
+  const listItems = collectListItems(inner)
+  if (listItems.length === 0) return []
+  return [{ type: rawTag === 'ol' ? 'orderedList' : 'bulletList', content: listItems }]
+}
+
+function classicImageBlockNodes(fullTag: string): TipTapNode[] {
+  const srcMatch = /src=["']([^"']*)["']/i.exec(fullTag)
+  const altMatch = /alt=["']([^"']*)["']/i.exec(fullTag)
+  if (!srcMatch?.[1]) return []
+  return [
+    {
+      type: 'image',
+      attrs: {
+        src: decodeXmlEntities(srcMatch[1]),
+        alt: altMatch?.[1] ? decodeXmlEntities(altMatch[1]) : '',
+      },
+    },
+  ]
+}
+
+function classicBlockNodes(rawTag: string, inner: string, fullTag: string): TipTapNode[] {
+  if (rawTag === 'p' || /^h[1-6]$/.test(rawTag)) return classicTextBlockNodes(rawTag, inner)
+  if (rawTag === 'blockquote' || rawTag === 'pre') return classicLiteralBlockNodes(rawTag, inner)
+  if (rawTag === 'ul' || rawTag === 'ol') return classicListBlockNodes(rawTag, inner)
+  if (rawTag === 'hr') return [{ type: 'horizontalRule' }]
+  if (rawTag === 'img') return classicImageBlockNodes(fullTag)
+  return []
 }
 
 /**
@@ -348,52 +446,7 @@ function parseClassicHtml(html: string): TipTapNode[] {
   while ((match = blockRegex.exec(html)) !== null) {
     const rawTag = (match[1] || match[3] || '').toLowerCase()
     const inner = match[2] ?? ''
-
-    if (rawTag === 'p') {
-      const content = parseInlineContent(inner)
-      if (content.length > 0) nodes.push({ type: 'paragraph', content })
-    } else if (/^h[1-6]$/.test(rawTag)) {
-      const level = parseInt(rawTag[1] ?? '2', 10)
-      const content = parseInlineContent(inner)
-      if (content.length > 0) nodes.push({ type: 'heading', attrs: { level }, content })
-    } else if (rawTag === 'blockquote') {
-      const content = parseInlineContent(inner.replace(/<[^>]+>/g, ' ').trim())
-      nodes.push({ type: 'blockquote', content: [{ type: 'paragraph', content }] })
-    } else if (rawTag === 'pre') {
-      const codeMatch = /<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/i.exec(inner)
-      const codeText = decodeXmlEntities((codeMatch ? codeMatch[1] : inner) ?? '').trim()
-      nodes.push({ type: 'codeBlock', content: [{ type: 'text', text: codeText }] })
-    } else if (rawTag === 'ul' || rawTag === 'ol') {
-      const ordered = rawTag === 'ol'
-      const listItems: TipTapNode[] = []
-      const liRegex = /<li(?:\s+[^>]*)?>([\s\S]*?)<\/li>/gi
-      let liMatch: RegExpExecArray | null
-      while ((liMatch = liRegex.exec(inner)) !== null) {
-        const itemContent = parseInlineContent(liMatch[1] ?? '')
-        listItems.push({
-          type: 'listItem',
-          content: [{ type: 'paragraph', ...(itemContent.length > 0 ? { content: itemContent } : {}) }],
-        })
-      }
-      if (listItems.length > 0) {
-        nodes.push({ type: ordered ? 'orderedList' : 'bulletList', content: listItems })
-      }
-    } else if (rawTag === 'hr') {
-      nodes.push({ type: 'horizontalRule' })
-    } else if (rawTag === 'img') {
-      const full = match[0]
-      const srcMatch = /src=["']([^"']*)["']/i.exec(full)
-      const altMatch = /alt=["']([^"']*)["']/i.exec(full)
-      if (srcMatch?.[1]) {
-        nodes.push({
-          type: 'image',
-          attrs: {
-            src: decodeXmlEntities(srcMatch[1]),
-            alt: altMatch?.[1] ? decodeXmlEntities(altMatch[1]) : '',
-          },
-        })
-      }
-    }
+    nodes.push(...classicBlockNodes(rawTag, inner, match[0]))
   }
 
   // If no HTML blocks found, split raw text by double newlines

@@ -11,7 +11,6 @@ import type {
   PluginFieldType,
   PluginGeneratedCommand,
   PluginHook,
-  PluginMetadata,
   PluginRouteFactory,
 } from '@edgecms/plugin-sdk'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
@@ -25,8 +24,6 @@ export type TrustedPluginAiTool = PluginAiTool<PluginAiGeneratedCommand, TSchema
 export type TrustedPluginRouteFactory = PluginRouteFactory<AnyElysia>
 
 export type TrustedPluginFieldType = PluginFieldType<TSchema>
-
-export type TrustedPluginMetadata = PluginMetadata
 
 export type TrustedPluginAdminMenuItem = PluginAdminMenuItem
 

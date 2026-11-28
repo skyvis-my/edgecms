@@ -1,9 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
+import type { Env } from '@/env'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
+import { isIfNoneMatch, serveByteRangeRequest, buildImmutableNotModifiedResponse } from './http-validators'
 import { publicRepository } from './public.repository'
 import type { CollectionRow } from '@/collections/collections.repository'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
@@ -14,21 +16,28 @@ const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
 const PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS = 3600
 const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
 
+const IMAGE_TRANSFORM_MAX_DIMENSION = 4096
+const IMAGE_TRANSFORM_FITS = ['scale-down', 'contain', 'cover', 'crop', 'pad'] as const
+const IMAGE_TRANSFORM_FORMATS = ['auto', 'webp', 'avif', 'jpeg', 'png', 'json'] as const
+
+function parseBoundedDimension(value: string | undefined): number | undefined {
+  if (!value) return undefined
+  const parsed = Number.parseInt(value, 10)
+  if (!Number.isFinite(parsed) || parsed <= 0 || parsed > IMAGE_TRANSFORM_MAX_DIMENSION) {
+    return undefined
+  }
+  return parsed
+}
+
 function parseImageTransformQuery(query: Record<string, string | undefined>): ImageTransformOptions {
-  const w = query.w || query.width
-  const h = query.h || query.height
   const fit = query.fit as ImageTransformOptions['fit']
   const format = (query.format || query.f) as ImageTransformOptions['format']
 
-  const width = w ? Number.parseInt(w, 10) : undefined
-  const height = h ? Number.parseInt(h, 10) : undefined
-
   return {
-    width: width && !Number.isNaN(width) && width > 0 && width <= 4096 ? width : undefined,
-    height: height && !Number.isNaN(height) && height > 0 && height <= 4096 ? height : undefined,
-    fit: fit && ['scale-down', 'contain', 'cover', 'crop', 'pad'].includes(fit) ? fit : undefined,
-    format:
-      format && ['auto', 'webp', 'avif', 'jpeg', 'png', 'json'].includes(format) ? format : undefined,
+    width: parseBoundedDimension(query.w || query.width),
+    height: parseBoundedDimension(query.h || query.height),
+    fit: fit && IMAGE_TRANSFORM_FITS.includes(fit) ? fit : undefined,
+    format: format && IMAGE_TRANSFORM_FORMATS.includes(format) ? format : undefined,
   }
 }
 
@@ -39,6 +48,20 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return parsed
 }
 
+/** Shared secret resolution for the x402 gate and preview-token handlers. */
+function resolveX402Secret(workerEnv: Env | undefined): string {
+  return workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret'
+}
+
+function resolvePreviewSecret(workerEnv: Env | undefined): string {
+  return (
+    workerEnv?.PREVIEW_SECRET ||
+    workerEnv?.BETTER_AUTH_SECRET ||
+    workerEnv?.EDGECMS_API_KEY ||
+    'edgecms_preview_secret'
+  )
+}
+
 function setPublicMissCache(headers: CacheHeaders) {
   headers['Cache-Control'] = 'no-store'
   headers['CDN-Cache-Control'] = 'no-store'
@@ -46,7 +69,6 @@ function setPublicMissCache(headers: CacheHeaders) {
 }
 
 import { generateWeakETag } from './etag'
-export { generateWeakETag }
 
 function respondWithSnapshot(
   set: { status?: number | string; headers: CacheHeaders },
@@ -111,60 +133,6 @@ function respondWithSnapshot(
   return payload
 }
 
-export function isIfNoneMatch(headerValue: string | null | undefined, etag: string): boolean {
-  if (!headerValue || !etag) return false
-  const trimmed = headerValue.trim()
-  if (trimmed === '*' || trimmed === 'W/"*"') return true
-  const candidates = trimmed.split(',').map((c) => c.trim())
-  const normalizedEtag = etag.replace(/^W\//, '').replace(/"/g, '')
-  for (const candidate of candidates) {
-    if (!candidate) continue
-    if (candidate === '*' || candidate === 'W/"*"') return true
-    const normalizedCandidate = candidate.replace(/^W\//, '').replace(/"/g, '')
-    if (candidate === etag || normalizedCandidate === normalizedEtag) {
-      return true
-    }
-  }
-  return false
-}
-
-export function isIfRangeMatch(
-  ifRangeHeader: string | null | undefined,
-  etag: string | undefined
-): boolean {
-  if (!ifRangeHeader || !etag) return false
-  const trimmed = ifRangeHeader.trim()
-  // RFC 7233 §3.2: An entity-tag validator in If-Range MUST use strong comparison.
-  // Weak entity-tags cannot be used with If-Range.
-  if (trimmed.startsWith('W/') || etag.startsWith('W/')) return false
-  const cleanIfRange = trimmed.replace(/^"/, '').replace(/"$/, '')
-  const cleanEtag = etag.replace(/^"/, '').replace(/"$/, '')
-  return cleanIfRange === cleanEtag
-}
-
-export function parseRangeHeader(
-  rangeHeader: string,
-  total: number
-): { start: number; end: number } | null {
-  if (total <= 0) return null
-  const match = /^bytes\s*=\s*(\d*)\s*-\s*(\d*)$/.exec(rangeHeader.trim())
-  if (!match) return null
-  const [, startStr, endStr] = match
-  if (!startStr && !endStr) return null
-  if (!startStr) {
-    const suffix = Number.parseInt(endStr as string, 10)
-    if (!Number.isFinite(suffix) || suffix <= 0) return null
-    if (suffix >= total) return { start: 0, end: total - 1 }
-    return { start: total - suffix, end: total - 1 }
-  }
-  const start = Number.parseInt(startStr as string, 10)
-  if (!Number.isFinite(start) || start < 0 || start >= total) return null
-  if (!endStr) return { start, end: total - 1 }
-  const end = Number.parseInt(endStr as string, 10)
-  if (!Number.isFinite(end) || end < start) return null
-  return { start, end: Math.min(end, total - 1) }
-}
-
 function setPublicCacheHeaders(
   headers: CacheHeaders,
   cacheTag: string,
@@ -203,7 +171,7 @@ function setPublicCacheHeaders(
  * benchmarks can separate in-Worker time from network time:
  * `cache;desc="memory";dur=1`.
  */
-export function toServerTiming(debugHeaders: Record<string, string>): string | undefined {
+function toServerTiming(debugHeaders: Record<string, string>): string | undefined {
   const source = debugHeaders['X-Cache-Source']
   const duration = Number.parseFloat(debugHeaders['X-Response-Time'] ?? '')
   if (!source || !Number.isFinite(duration)) return undefined
@@ -273,69 +241,21 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }
 
     if (etag && isIfNoneMatch(ifNoneMatch, etag)) {
-      return new Response(null, {
-        status: 304,
-        headers: {
-          'Cache-Control': 'public, max-age=31536000, immutable',
-          'CDN-Cache-Control': 'public, max-age=31536000',
-          'Vary': 'Accept',
-          'Accept-Ranges': 'bytes',
-          'Cache-Tag': `t:${tenantScope}:a:${params.assetId}`,
-          ETag: etag,
-        },
-      })
+      return buildImmutableNotModifiedResponse(`t:${tenantScope}:a:${params.assetId}`, etag)
     }
 
     if (rangeHeader) {
-      const trimmedRange = rangeHeader.trim()
-      // RFC 7233 §3.1: An origin server MUST ignore a Range header field that contains a range unit it does not understand.
-      if (trimmedRange.startsWith('bytes=')) {
-        // RFC 7233 §3.2: If-Range header evaluation
-        const ifRange = request.headers.get('if-range')
-        const isIfRangeSatisfied = !ifRange || !etag || isIfRangeMatch(ifRange, etag)
-
-        if (isIfRangeSatisfied) {
-          // Check for multipart ranges (comma-separated): ignore if multipart per RFC 7233 §3.1
-          const byteRanges = trimmedRange.slice(6).split(',').map((s) => s.trim()).filter(Boolean)
-          if (byteRanges.length === 1) {
-            const total = (result.object as unknown as { size?: unknown }).size
-            if (typeof total === 'number' && Number.isFinite(total) && total >= 0) {
-              const range = parseRangeHeader(trimmedRange, total)
-              if (range) {
-                const ranged = await r2.get(result.variant.objectKey, {
-                  range: { offset: range.start, length: range.end - range.start + 1 },
-                })
-                const body = (ranged as unknown as { body?: unknown } | null)?.body
-                if (ranged && body !== undefined) {
-                  const rangedSize = (ranged as unknown as { size?: unknown }).size
-                  return new Response(ranged.body as unknown as typeof result.object.body, {
-                    status: 206,
-                    headers: {
-                      ...assetHeaders,
-                      'Content-Range': `bytes ${range.start}-${range.end}/${total}`,
-                      'Content-Length': String(
-                        typeof rangedSize === 'number' ? rangedSize : range.end - range.start + 1
-                      ),
-                    },
-                  })
-                }
-              } else {
-                return new Response(null, {
-                  status: 416,
-                  headers: {
-                    'Content-Range': `bytes */${total}`,
-                    'Accept-Ranges': 'bytes',
-                    'Cache-Control': 'public, max-age=31536000, immutable',
-                    'CDN-Cache-Control': 'public, max-age=31536000',
-                    'Cache-Tag': `t:${tenantScope}:a:${params.assetId}`,
-                    ...(etag ? { ETag: etag } : {}),
-                  },
-                })
-              }
-            }
-          }
-        }
-      }
+      const rangeResponse = await serveByteRangeRequest({
+        rangeHeader,
+        ifRange: request.headers.get('if-range'),
+        etag,
+        total: (result.object as unknown as { size?: unknown }).size,
+        cacheTag: `t:${tenantScope}:a:${params.assetId}`,
+        baseHeaders: assetHeaders,
+        getSlice: (offset, length) =>
+          r2.get(result.variant.objectKey, { range: { offset, length } }),
+      })
+      if (rangeResponse) return rangeResponse
     }
 
     return new Response(result.object.body, {
@@ -419,7 +339,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: resolveX402Secret(workerEnv),
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -513,7 +433,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const depth = Math.min(Math.max(depthParam, 1), 3)
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: resolveX402Secret(workerEnv),
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -555,7 +475,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const { params, query, set, db, kv, tenantCtx, workerEnv, request } = ctx
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: resolveX402Secret(workerEnv),
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -603,11 +523,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: 'Tenant context or tenantSlug is required' }
     }
 
-    const secret =
-      workerEnv?.PREVIEW_SECRET ||
-      workerEnv?.BETTER_AUTH_SECRET ||
-      workerEnv?.EDGECMS_API_KEY ||
-      'edgecms_preview_secret'
+    const secret = resolvePreviewSecret(workerEnv)
 
     const result = await generatePreviewToken({
       tenantSlug,
@@ -633,11 +549,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
       body?.tenantSlug
 
-    const secret =
-      workerEnv?.PREVIEW_SECRET ||
-      workerEnv?.BETTER_AUTH_SECRET ||
-      workerEnv?.EDGECMS_API_KEY ||
-      'edgecms_preview_secret'
+    const secret = resolvePreviewSecret(workerEnv)
 
     const result = await verifyPreviewToken(body.token, secret, {
       expectedTenantSlug: expectedTenantSlug || undefined,

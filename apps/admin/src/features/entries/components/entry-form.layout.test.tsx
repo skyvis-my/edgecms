@@ -28,12 +28,6 @@ vi.mock('@/features/commands/use-execute-command', () => ({
   useDryRunCommand: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
 }))
 
-vi.mock('@/features/commands/components/diff-preview', () => ({
-  DiffPreview: ({ open }: { open: boolean }) => (
-    <div data-testid='diff-preview'>{String(open)}</div>
-  ),
-}))
-
 vi.mock('./field-renderer', () => ({
   FieldRenderer: ({
     field,

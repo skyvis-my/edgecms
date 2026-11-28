@@ -25,10 +25,9 @@ function permissionRevisionKey(tenantId: string): string {
 }
 
 function parseRevision(raw: string | null | undefined): number | undefined {
-  if (raw === null || raw === undefined) return undefined
+  if (raw == null) return undefined
   const value = Number(raw)
-  if (!Number.isInteger(value) || value < 0) return undefined
-  return value
+  return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
 async function kvGet(

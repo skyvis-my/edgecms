@@ -31,14 +31,6 @@ export type DiffEntry = {
 }
 
 /**
- * Error response from a failed command
- */
-export type CommandError = {
-  code: string
-  message: string
-}
-
-/**
  * Hook to execute a command via the commands endpoint
  *
  * Posts the command envelope to `/api/admin/commands` and handles:

@@ -19,5 +19,3 @@ export const schedulePublishTool = {
     })
   ),
 }
-
-export type SchedulePublishToolParams = typeof schedulePublishTool.parameters.infer

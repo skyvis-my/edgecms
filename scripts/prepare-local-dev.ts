@@ -11,6 +11,8 @@ import { join } from 'node:path'
  */
 
 const apiDir = new URL('../apps/api', import.meta.url).pathname
+// Reason: filesystem path for the static-assets placeholder directory, not a module specifier.
+// fallow-ignore-next-line unresolved-import
 const adminDistDir = new URL('../apps/admin/dist', import.meta.url).pathname
 
 export const LOCAL_SUPER_ADMIN_EMAIL = 'smoke.admin@example.com'

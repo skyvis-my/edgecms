@@ -16,7 +16,7 @@ import { createOpenAI } from '@ai-sdk/openai'
  * @param baseURL - Optional custom base URL or AI gateway prefix
  * @returns OpenAI-compatible provider instance pointing to Gemini
  */
-export function createGeminiProvider(apiKey: string, baseURL?: string) {
+function createGeminiProvider(apiKey: string, baseURL?: string) {
   return createOpenAI({
     apiKey,
     baseURL: baseURL ?? 'https://generativelanguage.googleapis.com/v1beta/openai',

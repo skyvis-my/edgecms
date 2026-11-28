@@ -3,13 +3,15 @@ import type { Database } from '@/database/db'
 import { permissions, roles } from '@/database/schema'
 
 /** Row type inferred from the roles table. */
+// Consumed by auth/rbac.service.ts via `import('./rbac.repository').RoleRow`, which fallow does not resolve.
+// fallow-ignore-next-line unused-type
 export type RoleRow = typeof roles.$inferSelect
 
 /** Insert type inferred from the roles table. */
 export type RoleInsert = typeof roles.$inferInsert
 
 /** Row type inferred from the permissions table. */
-export type PermissionRow = typeof permissions.$inferSelect
+type PermissionRow = typeof permissions.$inferSelect
 
 /** Insert type inferred from the permissions table. */
 export type PermissionInsert = typeof permissions.$inferInsert

@@ -280,10 +280,3 @@ export function stopSyncScheduler(): void {
   currentBackoffDelay = 1000
   currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
 }
-
-/**
- * Check if the sync scheduler is currently running
- */
-export function isSyncSchedulerRunning(): boolean {
-  return syncInterval !== null
-}

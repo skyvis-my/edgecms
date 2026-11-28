@@ -6,13 +6,13 @@ import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 export type WebhookRow = typeof webhooks.$inferSelect
 
 /** Insert type inferred from the webhooks table. */
-export type WebhookInsert = typeof webhooks.$inferInsert
+type WebhookInsert = typeof webhooks.$inferInsert
 
 /** Row type inferred from the webhook_deliveries table. */
-export type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
+type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
 
 /** Insert type inferred from the webhook_deliveries table. */
-export type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
+type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
 
 /** Summary of webhook counts and latest delivery status breakdown. */
 export type WebhookStatusSummary = {
@@ -34,6 +34,24 @@ function resolveTenantScope(tenantId?: string): string {
  * (dependency injection) so callers can pass in the request-scoped
  * database connection created from the D1 binding.
  */
+/**
+ * Summarize webhook counts and latest delivery status breakdown, optionally
+ * scoped to a tenant (dashboard composite).
+ */
+async function fetchSummaryRows(
+  query: { all?: () => Promise<SummaryRows> } & PromiseLike<SummaryRows>
+): Promise<SummaryRows> {
+  return typeof query.all === 'function' ? await query.all() : await query
+}
+
+/** Coerce a SQL aggregate cell to a finite non-negative count. */
+function summaryCount(value: unknown): number {
+  const n = Number(value ?? 0)
+  return Number.isFinite(n) ? n : 0
+}
+
+type SummaryRows = Array<Partial<WebhookStatusSummary> & { value?: number }>
+
 export const webhooksRepository = {
   /** List all webhooks ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
@@ -92,25 +110,20 @@ export const webhooksRepository = {
       all?: () => Promise<Array<Partial<WebhookStatusSummary> & { value?: number }>>
     } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
 
-    let rows: Array<Partial<WebhookStatusSummary> & { value?: number }>
+    let source: typeof base
     if (tenantId && typeof base.where === 'function') {
-      const scoped = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as {
-        all?: () => Promise<Array<Partial<WebhookStatusSummary> & { value?: number }>>
-      } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
-      rows = typeof scoped.all === 'function' ? await scoped.all() : await scoped
-    } else if (typeof base.all === 'function') {
-      rows = await base.all()
+      source = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as typeof base
     } else {
-      rows = await base
+      source = base
     }
+    const rows = await fetchSummaryRows(source)
     const row = rows[0]
-    const total = Number(row?.total ?? row?.value ?? 0)
     return {
-      total: Number.isFinite(total) ? total : 0,
-      enabled: Number(row?.enabled ?? 0) || 0,
-      failed: Number(row?.failed ?? 0) || 0,
-      pending: Number(row?.pending ?? 0) || 0,
-      delivered: Number(row?.delivered ?? 0) || 0,
+      total: summaryCount(row?.total ?? row?.value),
+      enabled: summaryCount(row?.enabled),
+      failed: summaryCount(row?.failed),
+      pending: summaryCount(row?.pending),
+      delivered: summaryCount(row?.delivered),
     }
   },
 

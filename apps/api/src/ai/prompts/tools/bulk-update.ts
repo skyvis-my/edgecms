@@ -21,5 +21,3 @@ export const bulkUpdateTool = {
     })
   ),
 }
-
-export type BulkUpdateToolParams = typeof bulkUpdateTool.parameters.infer

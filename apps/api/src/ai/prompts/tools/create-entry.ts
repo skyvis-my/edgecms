@@ -21,5 +21,3 @@ export const createEntryTool = {
     })
   ),
 }
-
-export type CreateEntryToolParams = typeof createEntryTool.parameters.infer

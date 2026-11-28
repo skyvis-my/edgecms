@@ -15,7 +15,7 @@ import { createOpenAI } from '@ai-sdk/openai'
  * @param apiKey - DashScope API key (from QWEN_API_KEY environment variable)
  * @returns OpenAI-compatible provider instance
  */
-export function createQwenProvider(apiKey: string) {
+function createQwenProvider(apiKey: string) {
   return createOpenAI({
     apiKey,
     baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',

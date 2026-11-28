@@ -179,6 +179,10 @@ function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
  * @returns Commands array and explanation of what the AI will do
  * @throws Error if AI provider is not configured or generation fails
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/ai.service.test.ts.
+// AI command generation pipeline (context pack, provider calls, validation, tier retry): intentionally
+// kept as one flow; refactoring risks changing execution semantics.
+// fallow-ignore-next-line unused-export, complexity
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
@@ -321,6 +325,9 @@ export async function generateCommands(
   }
 }
 
+// AI command execution pipeline (permission checks, command validation, transactional apply):
+// high-stakes surface kept as one reviewed flow.
+// fallow-ignore-next-line complexity
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string

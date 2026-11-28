@@ -9,8 +9,7 @@ import {
 import { rbacRepository } from './rbac.repository'
 
 /** Custom role input for creation. */
-export type { BuiltInRoleName } from './builtin-roles'
-export interface CreateRoleInput {
+interface CreateRoleInput {
   name: string
   description?: string
   baseRole?: BuiltInRoleName
@@ -18,7 +17,7 @@ export interface CreateRoleInput {
 }
 
 /** Role with permission count for list views. */
-export type RoleWithPermissionCount = RoleRow & { permissionCount: number }
+type RoleWithPermissionCount = RoleRow & { permissionCount: number }
 
 // Import types from repository
 type RoleRow = import('./rbac.repository').RoleRow

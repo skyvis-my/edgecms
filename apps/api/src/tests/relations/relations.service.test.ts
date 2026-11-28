@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
 import type { RelationRow } from '../../relations/relations.repository'
@@ -93,22 +94,14 @@ describe('relationsService', () => {
         relationType: 'invalid' as unknown,
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('VALIDATION_ERROR')
-        expect(result.error.message).toContain('Invalid relation type')
-      }
+      expectValidationError(result, 'Invalid relation type')
     })
 
     it('returns NOT_FOUND when source entry does not exist', async () => {
       mockEntriesRepo.findById.mockResolvedValue(undefined)
 
       const result = await relationsService.link(db, baseLinkInput)
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Source entry')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Source entry')
     })
 
     it('returns NOT_FOUND when target entry does not exist', async () => {
@@ -117,11 +110,7 @@ describe('relationsService', () => {
         .mockResolvedValueOnce(undefined)
 
       const result = await relationsService.link(db, baseLinkInput)
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Target entry')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Target entry')
     })
 
     it('enforces one-to-one cardinality', async () => {
@@ -135,10 +124,7 @@ describe('relationsService', () => {
         relationType: 'one-to-one',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('CARDINALITY_VIOLATION')
-      }
+      expectServiceFailure(result, 'CARDINALITY_VIOLATION')
     })
 
     it('allows one-to-one when no existing relation', async () => {
@@ -163,10 +149,7 @@ describe('relationsService', () => {
       mockRelRepo.link.mockRejectedValue(new Error('UNIQUE constraint failed'))
 
       const result = await relationsService.link(db, baseLinkInput)
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('DUPLICATE_RELATION')
-      }
+      expectServiceFailure(result, 'DUPLICATE_RELATION')
     })
 
     it('rethrows non-unique-constraint errors', async () => {
@@ -186,11 +169,7 @@ describe('relationsService', () => {
         .mockResolvedValueOnce(undefined)
 
       const result = await relationsService.link(db, baseLinkInput, 't1')
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-        expect(result.error.message).toContain('Target entry')
-      }
+      expectServiceFailure(result, 'NOT_FOUND', 'Target entry')
       expect(mockRelRepo.link).not.toHaveBeenCalled()
       expect(mockEntriesRepo.findById).toHaveBeenCalledWith(db, 'e1', 't1')
       expect(mockEntriesRepo.findById).toHaveBeenCalledWith(db, 'e2', 't1')
@@ -267,10 +246,7 @@ describe('relationsService', () => {
         fieldName: 'author',
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
     })
 
     it('rejects unlink of another tenant source without deleting (H1)', async () => {
@@ -282,10 +258,7 @@ describe('relationsService', () => {
         'other-tenant'
       )
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.code).toBe('NOT_FOUND')
-      }
+      expectNotFound(result)
       expect(mockRelRepo.unlinkByEntries).not.toHaveBeenCalled()
     })
 

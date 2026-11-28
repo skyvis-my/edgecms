@@ -27,7 +27,7 @@ import { type TenantEventPublisher, tenantStatusTransitionEvent } from '@/host/t
 import type { LimitEnforcer } from '@/host/limits'
 
 /** Input for creating a tenant. */
-export interface CreateTenantInput {
+interface CreateTenantInput {
   name: string
   slug: string
   localeCatalog?: string[]
@@ -39,7 +39,7 @@ export interface CreateTenantInput {
 }
 
 /** Options for creating a tenant. */
-export interface CreateTenantOptions {
+interface CreateTenantOptions {
   /** User added as the tenant `owner` in the same write as the tenant (HS-02). */
   ownerUserId?: string
   /** Initial lifecycle state (HS-04). Defaults to `active`. */
@@ -47,7 +47,7 @@ export interface CreateTenantOptions {
 }
 
 /** Per-app-instance lifecycle hooks passed to mutating tenant operations. */
-export interface TenantLifecycleContext {
+interface TenantLifecycleContext {
   events?: TenantEventPublisher
   actorId?: string
   /** HS-06 limit check for tenant creation (default: allow). */
@@ -55,10 +55,12 @@ export interface TenantLifecycleContext {
 }
 
 /** Tenant lifecycle states (HS-04). `inactive` is a legacy alias of `disabled`. */
-export const TENANT_STATUSES = ['pending', 'active', 'suspended', 'disabled', 'inactive'] as const
+// File-local: no importers repo-wide (admin keeps its own copy in
+// apps/admin/src/features/tenants/api.ts; shared/schemas has an independent type).
+const TENANT_STATUSES = ['pending', 'active', 'suspended', 'disabled', 'inactive'] as const
 
 /** Input for updating a tenant. */
-export interface UpdateTenantInput {
+interface UpdateTenantInput {
   name?: string
   slug?: string
   status?: string
@@ -73,20 +75,20 @@ export interface UpdateTenantInput {
 }
 
 /** Input for provisioning tenant resources. */
-export interface ProvisionTenantInput {
+interface ProvisionTenantInput {
   accountId: string
   apiToken: string
 }
 
 /** Input for adding a user to a tenant. */
-export interface AddUserToTenantInput {
+interface AddUserToTenantInput {
   userId: string
   role: string
 }
 
 /** Valid tenant user roles. */
 const VALID_ROLES = ['owner', 'admin', 'member'] as const
-export type TenantRole = (typeof VALID_ROLES)[number]
+type TenantRole = (typeof VALID_ROLES)[number]
 const DEFAULT_TENANT_LOCALE_CATALOG = ['en']
 const DEFAULT_MEDIA_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
 const DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION = 2048
@@ -160,6 +162,273 @@ function validatePositiveInteger(value: number, field: string): string | null {
   return null
 }
 
+type TenantValidationFailure = { code: string; message: string }
+
+/**
+ * Input checks for `create`, executed in the original order (slug format, slug
+ * conflict, locale catalog, media limits, target/CORS URLs). Returns the first
+ * failure or the fully normalized column values. Behavior-preserving extraction
+ * from `tenantsService.create` (fallow complexity).
+ */
+async function validateTenantCreateInput(
+  db: Database,
+  input: CreateTenantInput
+): Promise<{ error: TenantValidationFailure } | { normalized: NormalizedTenantFields }> {
+  if (!validateSlug(input.slug)) {
+    return {
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
+      },
+    }
+  }
+  const existing = await tenantsRepository.findBySlug(db, input.slug)
+  if (existing) {
+    return { error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` } }
+  }
+  const normalized = normalizeTenantFields(input)
+  const checks = [
+    () => validateLocaleCatalog(normalized.localeCatalog),
+    () => validatePositiveInteger(normalized.mediaUploadMaxBytes, 'mediaUploadMaxBytes'),
+    () => validatePositiveInteger(normalized.mediaUploadMaxDimension, 'mediaUploadMaxDimension'),
+    () => validateAllowedMimeTypes(normalized.mediaAllowedMimeTypes),
+  ] as const
+  for (const check of checks) {
+    const message = check()
+    if (message) return { error: { code: 'VALIDATION_ERROR', message } }
+  }
+  if (normalized.targetUrl) {
+    const urlError = validateHttpUrl(normalized.targetUrl, 'targetUrl')
+    if (urlError) return { error: { code: 'VALIDATION_ERROR', message: urlError } }
+  }
+  if (normalized.corsOrigin) {
+    const urlError = validateHttpUrl(normalized.corsOrigin, 'corsOrigin')
+    if (urlError) return { error: { code: 'VALIDATION_ERROR', message: urlError } }
+  }
+  return { normalized }
+}
+
+/** Normalized tenant media/locale/URL fields (same defaults the create path used inline). */
+interface NormalizedTenantFields {
+  localeCatalog: string[]
+  targetUrl: string | null
+  corsOrigin: string | null
+  mediaUploadMaxBytes: number
+  mediaUploadMaxDimension: number
+  mediaAllowedMimeTypes: string[]
+}
+
+function normalizeTenantFields(input: {
+  localeCatalog?: string[]
+  targetUrl?: string
+  corsOrigin?: string
+  mediaUploadMaxBytes?: number
+  mediaUploadMaxDimension?: number
+  mediaAllowedMimeTypes?: string[]
+}): NormalizedTenantFields {
+  return {
+    localeCatalog: normalizeLocaleCatalog(input.localeCatalog),
+    targetUrl: normalizeOptionalUrl(input.targetUrl),
+    corsOrigin: normalizeOptionalUrl(input.corsOrigin),
+    mediaUploadMaxBytes: normalizeMediaUploadMaxBytes(input.mediaUploadMaxBytes),
+    mediaUploadMaxDimension: normalizeMediaUploadMaxDimension(input.mediaUploadMaxDimension),
+    mediaAllowedMimeTypes: normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes),
+  }
+}
+
+/**
+ * Input checks for `update`, executed in the original order. Normalized values
+ * are written back onto `input` exactly as the inline block did (mutation of the
+ * caller object is pre-existing behavior). Returns the first failure, or null.
+ */
+async function validateTenantUpdateInput(
+  db: Database,
+  id: string,
+  input: UpdateTenantInput
+): Promise<TenantValidationFailure | null> {
+  if (input.slug !== undefined) {
+    const slugError = await validateUpdateSlug(db, id, input.slug)
+    if (slugError) return slugError
+  }
+  if (
+    input.status !== undefined &&
+    !(TENANT_STATUSES as readonly string[]).includes(input.status)
+  ) {
+    return { code: 'VALIDATION_ERROR', message: `Status must be one of: ${TENANT_STATUSES.join(', ')}` }
+  }
+  const checks = [
+    input.localeCatalog !== undefined && (() => validateLocalePatch(input)),
+    input.targetUrl !== undefined && (() => validateUrlPatch(input, 'targetUrl')),
+    input.corsOrigin !== undefined && (() => validateUrlPatch(input, 'corsOrigin')),
+    input.mediaUploadMaxBytes !== undefined &&
+      (() => validatePositiveIntPatch(input.mediaUploadMaxBytes!, 'mediaUploadMaxBytes')),
+    input.mediaUploadMaxDimension !== undefined &&
+      (() => validatePositiveIntPatch(input.mediaUploadMaxDimension!, 'mediaUploadMaxDimension')),
+    input.mediaAllowedMimeTypes !== undefined && (() => validateMimeTypesPatch(input)),
+  ].filter((check): check is () => TenantValidationFailure | null => check !== false)
+  for (const check of checks) {
+    const failure = check()
+    if (failure) return failure
+  }
+  return null
+}
+
+/** Slug format + cross-tenant conflict (excluding the row being updated). */
+async function validateUpdateSlug(
+  db: Database,
+  id: string,
+  slug: string
+): Promise<TenantValidationFailure | null> {
+  if (!validateSlug(slug)) {
+    return {
+      code: 'VALIDATION_ERROR',
+      message: 'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
+    }
+  }
+  const conflict = await tenantsRepository.findBySlug(db, slug)
+  if (conflict && conflict.id !== id) {
+    return { code: 'CONFLICT', message: `Tenant with slug '${slug}' already exists` }
+  }
+  return null
+}
+
+function validateLocalePatch(input: UpdateTenantInput): TenantValidationFailure | null {
+  const normalized = normalizeLocaleCatalog(input.localeCatalog)
+  const error = validateLocaleCatalog(normalized)
+  if (error) return { code: 'VALIDATION_ERROR', message: error }
+  input.localeCatalog = normalized
+  return null
+}
+
+function validateUrlPatch(
+  input: UpdateTenantInput,
+  field: 'targetUrl' | 'corsOrigin'
+): TenantValidationFailure | null {
+  const normalized = normalizeOptionalUrl(input[field])
+  if (normalized) {
+    const urlError = validateHttpUrl(normalized, field)
+    if (urlError) return { code: 'VALIDATION_ERROR', message: urlError }
+  }
+  input[field] = normalized ?? undefined
+  return null
+}
+
+function validatePositiveIntPatch(
+  value: number,
+  field: 'mediaUploadMaxBytes' | 'mediaUploadMaxDimension'
+): TenantValidationFailure | null {
+  const error = validatePositiveInteger(value, field)
+  if (error) return { code: 'VALIDATION_ERROR', message: error }
+  return null
+}
+
+function validateMimeTypesPatch(input: UpdateTenantInput): TenantValidationFailure | null {
+  const normalized = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
+  const error = validateAllowedMimeTypes(normalized)
+  if (error) return { code: 'VALIDATION_ERROR', message: error }
+  input.mediaAllowedMimeTypes = normalized
+  return null
+}
+
+/**
+ * Atomic creation path: tenant row + built-in RBAC seed rows (+ owner) in ONE
+ * db.batch(). Returns null when the driver has no `.batch()` so the caller can
+ * fall back to the sequential insert. Verbatim extraction from `create`.
+ */
+async function createTenantBatched(
+  db: Database,
+  input: CreateTenantInput,
+  options: CreateTenantOptions,
+  tenantValues: Parameters<typeof tenantsRepository.create>[1],
+  id: string,
+  now: string
+): Promise<ServiceResult<TenantRow> | null> {
+  const batched = db as unknown as {
+    batch?: (queries: Parameters<Database['batch']>[0]) => ReturnType<Database['batch']>
+  }
+  if (typeof batched.batch !== 'function') return null
+
+  const { roleRows, permRows } = buildBuiltInSeedRows(id, now)
+  const ownerRow = options.ownerUserId
+    ? [
+        tenantsRepository.addUserToTenantQuery(db, {
+          tenantId: id,
+          userId: options.ownerUserId,
+          role: 'owner',
+          createdAt: now,
+        }),
+      ]
+    : []
+  try {
+    await batched.batch([
+      db.insert(tenants).values(tenantValues),
+      db.insert(roles).values(roleRows),
+      db.insert(permissions).values(permRows),
+      ...ownerRow,
+    ])
+  } catch (err) {
+    const conflict = uniqueRaceConflict(err, input.slug)
+    if (conflict) return { success: false, error: conflict }
+    throw err
+  }
+  const created = await tenantsRepository.findBySlug(db, input.slug)
+  if (!created) {
+    throw new Error('Failed to create tenant: batch committed but row not found')
+  }
+  clearTenantIsolateCache(input.slug)
+  return { success: true, data: created }
+}
+
+/** UNIQUE race on slug (check-then-insert cannot serialize concurrent creates). */
+function uniqueRaceConflict(err: unknown, slug: string): TenantValidationFailure | null {
+  if (err instanceof Error && /unique/i.test(err.message)) {
+    return { code: 'CONFLICT', message: `Tenant with slug '${slug}' already exists` }
+  }
+  return null
+}
+
+/**
+ * ATM-03 (tenant leak): tear down provisioned Cloudflare resources BEFORE the
+ * row delete (cascade wipes tenant_resources otherwise). Fail-closed: returns
+ * true when deprovisioning failed so the caller keeps the row retryable.
+ * Extracted from `deleteById` with identical logging/ordering.
+ */
+async function deprovisionBeforeRowDelete(
+  db: Database,
+  id: string,
+  existing: TenantRow,
+  deprovision?: { accountId: string; apiToken: string }
+): Promise<boolean> {
+  try {
+    const resources = await tenantsRepository.getResources(db, id)
+    const hasResources =
+      resources && (resources.d1DatabaseId || resources.kvNamespaceId || resources.r2BucketName)
+    if (hasResources) {
+      if (deprovision?.accountId && deprovision?.apiToken) {
+        await deprovisionTenantResources(
+          db,
+          deprovision.accountId,
+          existing.slug,
+          id,
+          deprovision.apiToken
+        )
+      } else {
+        logger.warn('tenant_delete_without_deprovision', {
+          tenantId: id,
+          slug: existing.slug,
+        })
+      }
+    }
+    return false
+  } catch (err) {
+    logger.error('tenant_deprovision_before_delete_failed', {
+      tenantId: id,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return true
+  }
+}
+
 /**
  * Business logic layer for tenant management.
  *
@@ -231,78 +500,18 @@ export const tenantsService = {
     input: CreateTenantInput,
     options: CreateTenantOptions = {}
   ): Promise<ServiceResult<TenantRow>> {
-    // Validate slug format
-    if (!validateSlug(input.slug)) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: 'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
-        },
-      }
+    const validated = await validateTenantCreateInput(db, input)
+    if ('error' in validated) {
+      return { success: false, error: validated.error }
     }
-
-    // Check for slug conflicts
-    const existing = await tenantsRepository.findBySlug(db, input.slug)
-    if (existing) {
-      return {
-        success: false,
-        error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
-      }
-    }
-
-    const localeCatalog = normalizeLocaleCatalog(input.localeCatalog)
-    const localeValidationError = validateLocaleCatalog(localeCatalog)
-    if (localeValidationError) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: localeValidationError,
-        },
-      }
-    }
-    const targetUrl = normalizeOptionalUrl(input.targetUrl)
-    const corsOrigin = normalizeOptionalUrl(input.corsOrigin)
-    const mediaUploadMaxBytes = normalizeMediaUploadMaxBytes(input.mediaUploadMaxBytes)
-    const mediaUploadMaxDimension = normalizeMediaUploadMaxDimension(input.mediaUploadMaxDimension)
-    const mediaAllowedMimeTypes = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
-    const mediaUploadMaxBytesError = validatePositiveInteger(
+    const {
+      localeCatalog,
+      targetUrl,
+      corsOrigin,
       mediaUploadMaxBytes,
-      'mediaUploadMaxBytes'
-    )
-    if (mediaUploadMaxBytesError) {
-      return { success: false, error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxBytesError } }
-    }
-    const mediaUploadMaxDimensionError = validatePositiveInteger(
       mediaUploadMaxDimension,
-      'mediaUploadMaxDimension'
-    )
-    if (mediaUploadMaxDimensionError) {
-      return {
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxDimensionError },
-      }
-    }
-    const mediaAllowedMimeTypesError = validateAllowedMimeTypes(mediaAllowedMimeTypes)
-    if (mediaAllowedMimeTypesError) {
-      return {
-        success: false,
-        error: { code: 'VALIDATION_ERROR', message: mediaAllowedMimeTypesError },
-      }
-    }
-    if (targetUrl) {
-      const urlError = validateHttpUrl(targetUrl, 'targetUrl')
-      if (urlError) {
-        return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
-      }
-    }
-    if (corsOrigin) {
-      const urlError = validateHttpUrl(corsOrigin, 'corsOrigin')
-      if (urlError) {
-        return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
-      }
-    }
+      mediaAllowedMimeTypes,
+    } = validated.normalized
 
     const now = new Date().toISOString()
     const id = crypto.randomUUID()
@@ -324,57 +533,17 @@ export const tenantsService = {
     // Fast path: tenant + all RBAC seed rows in ONE db.batch() (atomic —
     // no partial-role window, no compensation needed). Falls back to
     // sequential insert + healable seed on drivers without .batch().
-    const batched = db as unknown as {
-      batch?: (queries: Parameters<Database['batch']>[0]) => ReturnType<Database['batch']>
-    }
-    if (typeof batched.batch === 'function') {
-      const { roleRows, permRows } = buildBuiltInSeedRows(id, now)
-      const ownerRow = options.ownerUserId
-        ? [
-            tenantsRepository.addUserToTenantQuery(db, {
-              tenantId: id,
-              userId: options.ownerUserId,
-              role: 'owner',
-              createdAt: now,
-            }),
-          ]
-        : []
-      try {
-        await batched.batch([
-          db.insert(tenants).values(tenantValues),
-          db.insert(roles).values(roleRows),
-          db.insert(permissions).values(permRows),
-          ...ownerRow,
-        ])
-      } catch (err) {
-        // UNIQUE race on slug (check-then-insert cannot serialize concurrent creates).
-        if (err instanceof Error && /unique/i.test(err.message)) {
-          return {
-            success: false,
-            error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
-          }
-        }
-        throw err
-      }
-      const created = await tenantsRepository.findBySlug(db, input.slug)
-      if (!created) {
-        throw new Error('Failed to create tenant: batch committed but row not found')
-      }
-      clearTenantIsolateCache(input.slug)
-      return { success: true, data: created }
+    const batchedResult = await createTenantBatched(db, input, options, tenantValues, id, now)
+    if (batchedResult) {
+      return batchedResult
     }
 
     let row: TenantRow
     try {
       row = await tenantsRepository.create(db, tenantValues)
     } catch (err) {
-      // UNIQUE race on slug (check-then-insert cannot serialize concurrent creates).
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
-        return {
-          success: false,
-          error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
-        }
-      }
+      const conflict = uniqueRaceConflict(err, input.slug)
+      if (conflict) return { success: false, error: conflict }
       throw err
     }
 
@@ -485,110 +654,9 @@ export const tenantsService = {
     }
 
     // Validate slug if being updated
-    if (input.slug !== undefined) {
-      if (!validateSlug(input.slug)) {
-        return {
-          success: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message:
-              'Slug must be lowercase alphanumeric with hyphens, no leading/trailing hyphens',
-          },
-        }
-      }
-
-      // Check for slug conflicts (excluding current tenant)
-      const conflict = await tenantsRepository.findBySlug(db, input.slug)
-      if (conflict && conflict.id !== id) {
-        return {
-          success: false,
-          error: { code: 'CONFLICT', message: `Tenant with slug '${input.slug}' already exists` },
-        }
-      }
-    }
-
-    // Validate status if being updated
-    if (
-      input.status !== undefined &&
-      !(TENANT_STATUSES as readonly string[]).includes(input.status)
-    ) {
-      return {
-        success: false,
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Status must be one of: ${TENANT_STATUSES.join(', ')}`,
-        },
-      }
-    }
-
-    if (input.localeCatalog !== undefined) {
-      const normalizedLocaleCatalog = normalizeLocaleCatalog(input.localeCatalog)
-      const localeValidationError = validateLocaleCatalog(normalizedLocaleCatalog)
-      if (localeValidationError) {
-        return {
-          success: false,
-          error: {
-            code: 'VALIDATION_ERROR',
-            message: localeValidationError,
-          },
-        }
-      }
-      input.localeCatalog = normalizedLocaleCatalog
-    }
-    if (input.targetUrl !== undefined) {
-      const normalizedTargetUrl = normalizeOptionalUrl(input.targetUrl)
-      if (normalizedTargetUrl) {
-        const urlError = validateHttpUrl(normalizedTargetUrl, 'targetUrl')
-        if (urlError) {
-          return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
-        }
-      }
-      input.targetUrl = normalizedTargetUrl ?? undefined
-    }
-    if (input.corsOrigin !== undefined) {
-      const normalizedCorsOrigin = normalizeOptionalUrl(input.corsOrigin)
-      if (normalizedCorsOrigin) {
-        const urlError = validateHttpUrl(normalizedCorsOrigin, 'corsOrigin')
-        if (urlError) {
-          return { success: false, error: { code: 'VALIDATION_ERROR', message: urlError } }
-        }
-      }
-      input.corsOrigin = normalizedCorsOrigin ?? undefined
-    }
-    if (input.mediaUploadMaxBytes !== undefined) {
-      const mediaUploadMaxBytesError = validatePositiveInteger(
-        input.mediaUploadMaxBytes,
-        'mediaUploadMaxBytes'
-      )
-      if (mediaUploadMaxBytesError) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxBytesError },
-        }
-      }
-    }
-    if (input.mediaUploadMaxDimension !== undefined) {
-      const mediaUploadMaxDimensionError = validatePositiveInteger(
-        input.mediaUploadMaxDimension,
-        'mediaUploadMaxDimension'
-      )
-      if (mediaUploadMaxDimensionError) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxDimensionError },
-        }
-      }
-    }
-    if (input.mediaAllowedMimeTypes !== undefined) {
-      const mediaAllowedMimeTypes = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
-      const mediaAllowedMimeTypesError = validateAllowedMimeTypes(mediaAllowedMimeTypes)
-      if (mediaAllowedMimeTypesError) {
-        return {
-          success: false,
-          error: { code: 'VALIDATION_ERROR', message: mediaAllowedMimeTypesError },
-        }
-      }
-      input.mediaAllowedMimeTypes = mediaAllowedMimeTypes
+    const updateValidationError = await validateTenantUpdateInput(db, id, input)
+    if (updateValidationError) {
+      return { success: false, error: updateValidationError }
     }
 
     const now = new Date().toISOString()
@@ -634,35 +702,7 @@ export const tenantsService = {
     // BEFORE deleting the DB row. The row delete cascades to
     // tenant_resources, so deprovisioning after would lose the resource IDs.
     if (existing) {
-      let deprovisionFailed = false
-      try {
-        const resources = await tenantsRepository.getResources(db, id)
-        const hasResources =
-          resources && (resources.d1DatabaseId || resources.kvNamespaceId || resources.r2BucketName)
-        if (hasResources) {
-          if (deprovision?.accountId && deprovision?.apiToken) {
-            await deprovisionTenantResources(
-              db,
-              deprovision.accountId,
-              existing.slug,
-              id,
-              deprovision.apiToken
-            )
-          } else {
-            logger.warn('tenant_delete_without_deprovision', {
-              tenantId: id,
-              slug: existing.slug,
-            })
-          }
-        }
-      } catch (err) {
-        // Fail-closed: keep the row + resource IDs so deprovision stays retryable.
-        deprovisionFailed = true
-        logger.error('tenant_deprovision_before_delete_failed', {
-          tenantId: id,
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
+      const deprovisionFailed = await deprovisionBeforeRowDelete(db, id, existing, deprovision)
       if (deprovisionFailed) {
         return {
           success: false,

@@ -8,7 +8,7 @@ import { Switch } from '@/components/ui/switch'
 import { edenGet, edenPut } from '@/lib/eden-client'
 import { ContentSection } from '../components/content-section'
 
-export type AiProvider = {
+type AiProvider = {
   id: string
   name: string
   operator: string
@@ -16,13 +16,13 @@ export type AiProvider = {
   purpose: string
 }
 
-export type TenantAiSettings = {
+type TenantAiSettings = {
   aiEnabled: boolean
   canManage: boolean
   providers: AiProvider[]
 }
 
-export const aiSettingsKey = ['settings', 'ai'] as const
+const aiSettingsKey = ['settings', 'ai'] as const
 
 /**
  * HS-14: the tenant's AI switch and the providers that receive content when it is on.

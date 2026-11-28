@@ -27,6 +27,8 @@ export interface ModelRouterEnv {
  *
  * Exported for testability and potential runtime configuration.
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/router/model-router.test.ts.
+// fallow-ignore-next-line unused-export
 export const COMMAND_TIER_MAP: Record<CommandType, ModelTier> = {
   // Nano tier: Simple single-entity operations
   createEntry: 'nano',
@@ -56,6 +58,8 @@ export const COMMAND_TIER_MAP: Record<CommandType, ModelTier> = {
  * @returns Language model instance configured for the command's complexity tier
  * @throws Error if no AI provider is configured
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/router/model-router.test.ts.
+// fallow-ignore-next-line unused-export
 export function getModelForCommand(commandType: CommandType, env: ModelRouterEnv): LanguageModel {
   const tier = COMMAND_TIER_MAP[commandType] ?? 'heavy'
   return getModel(tier, env)
@@ -69,6 +73,8 @@ export function getModelForCommand(commandType: CommandType, env: ModelRouterEnv
  * @param commandType - The type of command
  * @returns Model tier (nano, mid, heavy)
  */
+// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/router/model-router.test.ts.
+// fallow-ignore-next-line unused-export
 export function getTierForCommand(commandType: CommandType): ModelTier {
   return COMMAND_TIER_MAP[commandType] ?? 'heavy'
 }

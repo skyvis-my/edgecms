@@ -95,7 +95,9 @@ type WebhookRow = typeof webhooks.$inferSelect
  * Single source of truth for tenant-scope filtering + message shaping.
  * Returns null when the event scope is malformed (missing syncChannel).
  */
-export function toQueueMessages(
+// Verified: queue-consumer path and ?bypass tests only use initWebhookProducer /
+// invalidateWebhookSubscriptionCache / buildMessagesForEvent; toQueueMessages is file-local.
+function toQueueMessages(
   subscriptionRows: WebhookRow[],
   event: WebhookEvent
 ): WebhookQueueMessage[] | null {

@@ -9,7 +9,7 @@ import { logger } from '@/lib/logger'
  * - error: Last sync attempt failed
  * - offline: Network is offline
  */
-export type SyncStatus = 'idle' | 'syncing' | 'error' | 'offline'
+type SyncStatus = 'idle' | 'syncing' | 'error' | 'offline'
 
 /**
  * Sync state store for UI components

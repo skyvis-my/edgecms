@@ -1,7 +1,7 @@
 import type { Database } from '@/database/db'
 import { usersRepository } from './users.repository'
 
-export type AdminUser = {
+type AdminUser = {
   id: string
   firstName: string
   lastName: string
@@ -27,31 +27,30 @@ function splitName(name: string): { firstName: string; lastName: string } {
   }
 }
 
-function toIsoDate(value: Date | string | number | null | undefined): string {
-  if (value instanceof Date) {
-    return value.toISOString()
-  }
-  if (typeof value === 'number') {
-    return new Date(value).toISOString()
-  }
-  if (typeof value === 'string') {
-    const parsed = Date.parse(value)
-    if (!Number.isNaN(parsed)) {
-      return new Date(parsed).toISOString()
-    }
-  }
-  return new Date(0).toISOString()
+const EPOCH_ISO = new Date(0).toISOString()
+
+function isoFromTimestamp(timestamp: number): string {
+  return Number.isNaN(timestamp) ? EPOCH_ISO : new Date(timestamp).toISOString()
 }
+
+function toIsoDate(value: Date | string | number | null | undefined): string {
+  if (value instanceof Date) return value.toISOString()
+  if (typeof value === 'number') return new Date(value).toISOString()
+  return typeof value === 'string' ? isoFromTimestamp(Date.parse(value)) : EPOCH_ISO
+}
+
+/** Normalized role aliases for the admin user listing. */
+const ADMIN_ROLE_ALIASES: ReadonlyMap<string, AdminUser['role']> = new Map<string, AdminUser['role']>([
+  ['owner', 'admin'],
+  ['admin', 'admin'],
+  ['member', 'editor'],
+  ['editor', 'editor'],
+  ['superadmin', 'superadmin'],
+])
 
 function mapRole(rawRole: string | null | undefined, isSuperAdmin: boolean): AdminUser['role'] {
   if (isSuperAdmin) return 'superadmin'
-  if (!rawRole) return 'viewer'
-
-  const normalizedRole = rawRole.trim().toLowerCase()
-  if (normalizedRole === 'owner' || normalizedRole === 'admin') return 'admin'
-  if (normalizedRole === 'member' || normalizedRole === 'editor') return 'editor'
-  if (normalizedRole === 'superadmin') return 'superadmin'
-  return 'viewer'
+  return ADMIN_ROLE_ALIASES.get((rawRole ?? '').trim().toLowerCase()) ?? 'viewer'
 }
 
 function resolveAdminUserRole(

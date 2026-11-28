@@ -88,6 +88,8 @@ function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<Cry
   return cached
 }
 
+// Test-only reset hook for the HMAC key cache; retained for JWT test isolation.
+// fallow-ignore-next-line unused-export
 export function __resetHmacKeyCacheForTests(): void {
   hmacKeyCache.clear()
 }

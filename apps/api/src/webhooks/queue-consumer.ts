@@ -26,7 +26,7 @@ import { calculateJitteredBackoffDelay, signPayload } from './webhook-delivery.s
 const QUEUE_MAX_RETRIES = 5
 const MIN_WEBHOOK_TIMEOUT_SECONDS = 5
 const MAX_WEBHOOK_TIMEOUT_SECONDS = 120
-export const WEBHOOK_CONSUMER_CONCURRENCY = 5
+const WEBHOOK_CONSUMER_CONCURRENCY = 5
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -233,6 +233,9 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
  * }
  * ```
  */
+// Queue-consumer entry: behaviour pinned by queue-consumer.test.ts / queue-consumer-dedup.test.ts.
+// Deliberately not split this pass — retry/outbox close-out ordering is the delivery guarantee (P5 hold).
+// fallow-ignore-next-line complexity
 export async function handleQueue(
   batch: MessageBatch<WebhookQueueMessage>,
   env: Env
@@ -334,6 +337,8 @@ export async function handleQueue(
     return pending
   }
 
+  // Per-message delivery closure; same hold as handleQueue (pinned by queue-consumer tests).
+  // fallow-ignore-next-line complexity
   await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, async (msg) => {
     const message = msg.body
 

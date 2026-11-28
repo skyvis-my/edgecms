@@ -107,7 +107,7 @@ function normalizeMimeType(value: string) {
   return value.trim().toLowerCase()
 }
 
-export function inferAssetMimeType(filename: string): string | undefined {
+function inferAssetMimeType(filename: string): string | undefined {
   const extension = getExtension(filename)
   return MIME_BY_EXTENSION.get(extension)
 }

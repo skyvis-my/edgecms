@@ -12,7 +12,7 @@ import { retentionService } from './retention.service'
 import { versioningRepository } from './versioning.repository'
 
 /** Diff entry for version comparison. */
-export interface VersionDiffEntry {
+interface VersionDiffEntry {
   field: string
   before: unknown
   after: unknown
@@ -20,15 +20,25 @@ export interface VersionDiffEntry {
 }
 
 /** Single row in a version listing. Excludes the large `data` JSON snapshot. */
-export type VersionListItem = Omit<EntryVersionRow, 'data'> & Partial<Pick<EntryVersionRow, 'data'>>
+type VersionListItem = Omit<EntryVersionRow, 'data'> & Partial<Pick<EntryVersionRow, 'data'>>
 
 /** Paginated version list result. */
-export interface VersionListResult {
+interface VersionListResult {
   versions: VersionListItem[]
   total: number
   page: number
   perPage: number
   latestDiff: VersionDiffEntry[]
+}
+
+/** Classify a changed field as an added, removed, or updated value. */
+function diffAction(
+  beforeValue: unknown,
+  afterValue: unknown
+): 'add' | 'update' | 'remove' {
+  if (beforeValue === undefined) return 'add'
+  if (afterValue === undefined) return 'remove'
+  return 'update'
 }
 
 function computeFieldDiff(
@@ -46,14 +56,7 @@ function computeFieldDiff(
       continue
     }
 
-    let action: 'add' | 'update' | 'remove'
-    if (beforeValue === undefined && afterValue !== undefined) {
-      action = 'add'
-    } else if (beforeValue !== undefined && afterValue === undefined) {
-      action = 'remove'
-    } else {
-      action = 'update'
-    }
+    const action = diffAction(beforeValue, afterValue)
 
     diffs.push({
       field: key,
@@ -64,6 +67,96 @@ function computeFieldDiff(
   }
 
   return diffs
+}
+
+/**
+ * Diff of the two newest snapshots. On page 1 the page rows are already the
+ * newest, so fetch full payloads only for them; other pages fetch the two
+ * newest separately. `db` is narrowed to the real-Drizzle shape by the caller.
+ */
+async function computeLatestDiff(
+  db: Database,
+  entryId: string,
+  page: number,
+  pageRows: Array<{ id: string }>
+): Promise<VersionDiffEntry[]> {
+  const select = (db as unknown as {
+    select: (fields?: Record<string, unknown>) => {
+      from: (t: typeof entryVersions) => {
+        where: (c: unknown) => {
+          orderBy: (o: unknown) => { limit: (n: number) => Promise<Array<{ id: string; data?: Record<string, unknown> }>> } & Promise<
+            Array<{ id: string; data?: Record<string, unknown> }>
+          >
+        }
+      }
+    }
+  }).select
+  if (page === 1 && pageRows.length >= 1) {
+    const newestIds = pageRows.slice(0, 2).map((v) => v.id)
+    const payloadRows = await select().from(entryVersions).where(inArray(entryVersions.id, newestIds)).orderBy(desc(entryVersions.version))
+    return payloadRows.length >= 2
+      ? computeFieldDiff(payloadRows[1]?.data || {}, payloadRows[0]?.data || {})
+      : []
+  }
+  const newestTwo = await select()
+    .from(entryVersions)
+    .where(eq(entryVersions.entryId, entryId))
+    .orderBy(desc(entryVersions.version))
+    .limit(2)
+  return newestTwo.length >= 2
+    ? computeFieldDiff(newestTwo[1]?.data || {}, newestTwo[0]?.data || {})
+    : []
+}
+
+/** Project a historical snapshot through the collection schema, falling back to raw data. */
+async function restoreDataForCollection(
+  db: Database,
+  entry: EntryRow,
+  targetVersion: EntryVersionRow
+): Promise<Record<string, unknown>> {
+  let restoredData = (targetVersion.data || {}) as Record<string, unknown>
+  if (!entry.collectionId) return restoredData
+  try {
+    const collection = await collectionsRepository.findById(db, entry.collectionId)
+    if (collection?.fields && Array.isArray(collection.fields)) {
+      return projectEntryDataWithSchema(restoredData, collection.fields)
+    }
+  } catch {
+    // Fall back to original targetVersion.data if collection lookup is unavailable
+  }
+  return restoredData
+}
+
+/** Non-blocking changelog write for a completed rollback — never fails the rollback. */
+async function recordRollbackChange(
+  db: Database,
+  entryId: string,
+  updatedEntry: EntryRow,
+  rolledBackToVersionId: string,
+  tenantScope: string | null | undefined,
+  timestamp: string
+): Promise<void> {
+  try {
+    await commandsRepository.insertChangeLogEntries({
+      db,
+      commandId: null,
+      entries: [
+        {
+          entityType: 'entry',
+          entityId: entryId,
+          action: 'update',
+          changes: {
+            ...(updatedEntry.data as Record<string, unknown>),
+            _rollbackFromVersion: rolledBackToVersionId,
+          },
+        },
+      ],
+      tenantScope: tenantScope ?? null,
+      timestamp,
+    })
+  } catch (err) {
+    logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
+  }
 }
 
 /**
@@ -121,33 +214,7 @@ export const versioningService = {
       ])
       const total = countResult[0]?.count ?? 0
 
-      // latestDiff needs payloads. On page 1 the page rows are the newest, so
-      // fetch full payloads only for the first two page rows instead of a
-      // separate newestTwo query; other pages still fetch the two newest.
-      let latestDiff: VersionDiffEntry[] = []
-      if (page === 1 && versions.length >= 1) {
-        const newestIds = versions.slice(0, 2).map((v) => v.id)
-        const payloadRows = await db
-          .select()
-          .from(entryVersions)
-          .where(inArray(entryVersions.id, newestIds))
-          .orderBy(desc(entryVersions.version))
-        if (payloadRows.length >= 2) {
-          latestDiff = computeFieldDiff(payloadRows[1]?.data || {}, payloadRows[0]?.data || {})
-        }
-      } else {
-        // latestDiff needs payloads: fetch only the two newest snapshots.
-        const newestTwo = await db
-          .select()
-          .from(entryVersions)
-          .where(eq(entryVersions.entryId, entryId))
-          .orderBy(desc(entryVersions.version))
-          .limit(2)
-        latestDiff =
-          newestTwo.length >= 2
-            ? computeFieldDiff(newestTwo[1]?.data || {}, newestTwo[0]?.data || {})
-            : []
-      }
+      const latestDiff = await computeLatestDiff(db, entryId, page, versions)
 
       return {
         success: true,
@@ -309,17 +376,7 @@ export const versioningService = {
     const now = new Date().toISOString()
     const newVersionNumber = entry.version + 1
 
-    let restoredData = (targetVersion.data || {}) as Record<string, unknown>
-    if (entry.collectionId) {
-      try {
-        const collection = await collectionsRepository.findById(db, entry.collectionId)
-        if (collection?.fields && Array.isArray(collection.fields)) {
-          restoredData = projectEntryDataWithSchema(restoredData, collection.fields)
-        }
-      } catch {
-        // Fall back to original targetVersion.data if collection lookup is unavailable
-      }
-    }
+    const restoredData = await restoreDataForCollection(db, entry, targetVersion)
 
     // Prefer atomic batch (entry update + version row) on real D1; mocks without
     // batch use the sequential path below with revert on failure.
@@ -352,27 +409,7 @@ export const versioningService = {
         const batchUpdated = updatedRows[0]
         const batchVersion = versionRows[0]
         if (batchUpdated && batchVersion) {
-          try {
-            await commandsRepository.insertChangeLogEntries({
-              db,
-              commandId: null,
-              entries: [
-                {
-                  entityType: 'entry',
-                  entityId: entryId,
-                  action: 'update',
-                  changes: {
-                    ...(batchUpdated.data as Record<string, unknown>),
-                    _rollbackFromVersion: versionId,
-                  },
-                },
-              ],
-              tenantScope: tenantScope ?? null,
-              timestamp: now,
-            })
-          } catch (err) {
-            logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
-          }
+          await recordRollbackChange(db, entryId, batchUpdated, versionId, tenantScope, now)
           scheduleDeferredWork(
             undefined,
             retentionService.enforceRetention(db, entryId),
@@ -432,27 +469,7 @@ export const versioningService = {
     }
 
     // Write changelog entry (non-blocking — never fail the rollback)
-    try {
-      await commandsRepository.insertChangeLogEntries({
-        db,
-        commandId: null,
-        entries: [
-          {
-            entityType: 'entry',
-            entityId: entryId,
-            action: 'update',
-            changes: {
-              ...(updated.data as Record<string, unknown>),
-              _rollbackFromVersion: versionId,
-            },
-          },
-        ],
-        tenantScope: tenantScope ?? null,
-        timestamp: now,
-      })
-    } catch (err) {
-      logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
-    }
+    await recordRollbackChange(db, entryId, updated, versionId, tenantScope, now)
 
     scheduleDeferredWork(
       undefined,

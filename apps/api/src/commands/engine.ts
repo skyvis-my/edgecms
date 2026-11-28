@@ -232,48 +232,17 @@ async function recordCommand(
 
   if (hasBatch && ((auditEntries ?? []).length > 0 || pendingOutbox.length > 0)) {
     try {
-      const { auditLog, processedCommands, webhookOutbox } = await import('@/database/schema')
-      const baseInsert = db.insert(processedCommands).values({
-        id: commandId,
-        commandType: envelope.type,
-        payload: envelope.payload,
-        actor: envelope.actor,
-        result: result ?? null,
+      await recordCommandBatch({
+        db,
+        commandId,
+        envelope,
         status,
         tenantScope,
-        executedAt: now,
+        result,
+        auditEntries: auditEntries ?? [],
+        pendingOutbox,
+        now,
       })
-      const processedBuilder =
-        typeof (baseInsert as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate === 'function'
-          ? (baseInsert as unknown as { onConflictDoUpdate: (args: unknown) => unknown }).onConflictDoUpdate({
-              target: processedCommands.id,
-              set: {
-                status,
-                result: result ?? null,
-                executedAt: now,
-              },
-            })
-          : baseInsert
-      const builders: unknown[] = [processedBuilder]
-      if ((auditEntries ?? []).length > 0) {
-        builders.push(
-          db.insert(auditLog).values(
-            (auditEntries ?? []).map((entry) => ({
-              id: crypto.randomUUID(),
-              commandId,
-              entityType: entry.entityType,
-              entityId: entry.entityId,
-              action: entry.action,
-              changes: entry.changes ?? null,
-              timestamp: now,
-            }))
-          )
-        )
-      }
-      for (const entry of pendingOutbox) {
-        builders.push(db.insert(webhookOutbox).values(outboxInsertValues(entry, now)))
-      }
-      await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch(builders)
       return
     } catch {
       // Fall through to repository path below.
@@ -309,6 +278,66 @@ async function recordCommand(
       })
     }
   }
+}
+
+/**
+ * Batched fast path: processed row + audit rows + webhook outbox rows in one
+ * db.batch() so the durable webhook intent lands with the commit.
+ */
+async function recordCommandBatch(args: {
+  db: Database
+  commandId: string
+  envelope: CommandEnvelope
+  status: 'success' | 'failed' | 'dry_run'
+  tenantScope: string | null
+  result?: Record<string, unknown> | null
+  auditEntries: AuditEntry[]
+  pendingOutbox: OutboxEntry[]
+  now: string
+}): Promise<void> {
+  const { db, commandId, envelope, status, tenantScope, result, auditEntries, pendingOutbox, now } = args
+  const { auditLog, processedCommands, webhookOutbox } = await import('@/database/schema')
+  const baseInsert = db.insert(processedCommands).values({
+    id: commandId,
+    commandType: envelope.type,
+    payload: envelope.payload,
+    actor: envelope.actor,
+    result: result ?? null,
+    status,
+    tenantScope,
+    executedAt: now,
+  })
+  const processedBuilder =
+    typeof (baseInsert as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate === 'function'
+      ? (baseInsert as unknown as { onConflictDoUpdate: (args: unknown) => unknown }).onConflictDoUpdate({
+          target: processedCommands.id,
+          set: {
+            status,
+            result: result ?? null,
+            executedAt: now,
+          },
+        })
+      : baseInsert
+  const builders: unknown[] = [processedBuilder]
+  if (auditEntries.length > 0) {
+    builders.push(
+      db.insert(auditLog).values(
+        auditEntries.map((entry) => ({
+          id: crypto.randomUUID(),
+          commandId,
+          entityType: entry.entityType,
+          entityId: entry.entityId,
+          action: entry.action,
+          changes: entry.changes ?? null,
+          timestamp: now,
+        }))
+      )
+    )
+  }
+  for (const entry of pendingOutbox) {
+    builders.push(db.insert(webhookOutbox).values(outboxInsertValues(entry, now)))
+  }
+  await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch(builders)
 }
 
 /**
@@ -353,85 +382,122 @@ async function checkIdempotency(
 
     const keyName = envelope.idempotencyKey ?? commandId.replace(/^idem_/, '')
 
-    if (existing.commandType !== envelope.type) {
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: {
-          code: 'IDEMPOTENCY_CONFLICT',
-          message: `Idempotency key '${keyName}' was already used for command type '${existing.commandType}'`,
-        },
-        executedAt: existing.executedAt,
-      }
-    }
+    const conflict = buildIdempotencyConflict(existing, envelope, keyName, commandId)
+    if (conflict) return conflict
 
-    if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: {
-          code: 'IDEMPOTENCY_CONFLICT',
-          message: `Idempotency key '${keyName}' was already used with a different payload`,
-        },
-        executedAt: existing.executedAt,
-      }
-    }
-
-    if (existing.status === 'pending') {
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: {
-          code: 'CONCURRENT_REQUEST',
-          message: `Command with idempotency key '${keyName}' is currently processing`,
-        },
-        executedAt: existing.executedAt,
-      }
-    }
-
-    if (existing.status === 'success') {
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'success',
-        data: (existing.result as Record<string, unknown> | null) ?? undefined,
-        executedAt: existing.executedAt,
-      }
-    }
-
-    if (existing.status === 'dry_run') {
-      const storedResult = existing.result as Record<string, unknown> | null
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'dry_run',
-        diff: (storedResult?.diff as Record<string, unknown>[] | undefined) ?? [],
-        previewReceipt: storedResult?.previewReceipt as string | undefined,
-        executedAt: existing.executedAt,
-      }
-    }
-
-    if (existing.status === 'failed') {
-      const storedError = (existing.result as Record<string, unknown> | null)?.error as
-        | { code: string; message: string }
-        | undefined
-      return {
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: storedError ?? {
-          code: defaultFailureCode,
-          message: 'Prior command execution failed',
-        },
-        executedAt: existing.executedAt,
-      }
-    }
+    return buildReplayResult(existing, envelope, commandId, defaultFailureCode)
   } catch {
     // In case db findById is not supported or fails, proceed to normal execution
   }
+  return null
+}
+
+/** Shape of the stored row needed for replay/conflict decisions. */
+type ProcessedCommandRow = {
+  commandType: string
+  payload: unknown
+  status: string
+  result: unknown
+  executedAt: string
+}
+
+/**
+ * Type/payload mismatches on an existing idempotent row → IDEMPOTENCY_CONFLICT;
+ * a still-pending reservation → CONCURRENT_REQUEST. Null when none apply.
+ */
+function buildIdempotencyConflict(
+  existing: ProcessedCommandRow,
+  envelope: CommandEnvelope,
+  keyName: string,
+  commandId: string
+): CommandResult | null {
+  if (existing.commandType !== envelope.type) {
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: {
+        code: 'IDEMPOTENCY_CONFLICT',
+        message: `Idempotency key '${keyName}' was already used for command type '${existing.commandType}'`,
+      },
+      executedAt: existing.executedAt,
+    }
+  }
+
+  if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: {
+        code: 'IDEMPOTENCY_CONFLICT',
+        message: `Idempotency key '${keyName}' was already used with a different payload`,
+      },
+      executedAt: existing.executedAt,
+    }
+  }
+
+  if (existing.status === 'pending') {
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: {
+        code: 'CONCURRENT_REQUEST',
+        message: `Command with idempotency key '${keyName}' is currently processing`,
+      },
+      executedAt: existing.executedAt,
+    }
+  }
+
+  return null
+}
+
+/** Replay the stored outcome of a previously completed command. */
+function buildReplayResult(
+  existing: ProcessedCommandRow,
+  envelope: CommandEnvelope,
+  commandId: string,
+  defaultFailureCode: string
+): CommandResult | null {
+  if (existing.status === 'success') {
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'success',
+      data: (existing.result as Record<string, unknown> | null) ?? undefined,
+      executedAt: existing.executedAt,
+    }
+  }
+
+  if (existing.status === 'dry_run') {
+    const storedResult = existing.result as Record<string, unknown> | null
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'dry_run',
+      diff: (storedResult?.diff as Record<string, unknown>[] | undefined) ?? [],
+      previewReceipt: storedResult?.previewReceipt as string | undefined,
+      executedAt: existing.executedAt,
+    }
+  }
+
+  if (existing.status === 'failed') {
+    const storedError = (existing.result as Record<string, unknown> | null)?.error as
+      | { code: string; message: string }
+      | undefined
+    return {
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: storedError ?? {
+        code: defaultFailureCode,
+        message: 'Prior command execution failed',
+      },
+      executedAt: existing.executedAt,
+    }
+  }
+
   return null
 }
 
@@ -478,6 +544,73 @@ async function consumeReceiptSafely(
   }
 }
 
+/** Entry identity fields extracted from a handler result / command payload. */
+type WebhookEntryRefs = {
+  entryId?: string
+  entrySlug?: string
+  collectionSlug?: string
+}
+
+function readWebhookEntryRefs(
+  handlerResult: CommandHandlerResult,
+  envelope: CommandEnvelope
+): WebhookEntryRefs {
+  const entryData = (handlerResult.data ?? handlerResult.before ?? {}) as Record<string, unknown>
+  return {
+    entrySlug: typeof entryData.slug === 'string' ? entryData.slug : undefined,
+    entryId:
+      typeof entryData.id === 'string'
+        ? entryData.id
+        : typeof envelope.payload.entryId === 'string'
+          ? envelope.payload.entryId
+          : undefined,
+    collectionSlug:
+      typeof entryData.collectionSlug === 'string' ? entryData.collectionSlug : undefined,
+  }
+}
+
+/** Default revalidation paths derived from the entry's collection/slug. */
+function defaultRevalidatePaths(refs: WebhookEntryRefs): string[] {
+  const { collectionSlug, entrySlug } = refs
+  if (collectionSlug && entrySlug) return [`/${collectionSlug}/${entrySlug}`, `/${collectionSlug}`]
+  if (entrySlug) return [`/${entrySlug}`]
+  return []
+}
+
+/**
+ * Build the revalidation metadata attached to webhook events: payload-provided
+ * paths/tags override the defaults derived from the entry references.
+ */
+function buildRevalidateInfo(
+  envelope: CommandEnvelope,
+  refs: WebhookEntryRefs,
+  cacheTags: string[]
+): { paths: string[]; tags: string[]; entryId?: string; collectionSlug?: string } | undefined {
+  const revalidatePaths = defaultRevalidatePaths(refs)
+  const payloadRevalidate = envelope.payload.revalidate as
+    | boolean
+    | { paths?: string[]; tags?: string[] }
+    | undefined
+
+  if (!payloadRevalidate && revalidatePaths.length === 0) return undefined
+
+  const customPaths =
+    typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.paths)
+      ? payloadRevalidate.paths
+      : revalidatePaths
+  const customTags =
+    typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.tags)
+      ? payloadRevalidate.tags
+      : cacheTags
+
+  return {
+    paths: customPaths,
+    tags: customTags,
+    ...(refs.entryId ? { entryId: refs.entryId } : {}),
+    ...(refs.collectionSlug ? { collectionSlug: refs.collectionSlug } : {}),
+  }
+}
+
 /**
  * Derive the webhook event for a successful command.
  *
@@ -503,56 +636,8 @@ function deriveWebhookEvent(
   if (!eventType) return null
 
   const normalizedSyncChannel = syncChannel?.trim() || 'global'
-  const entryData = (handlerResult.data ?? handlerResult.before ?? {}) as Record<string, unknown>
-  const entrySlug = typeof entryData.slug === 'string' ? entryData.slug : undefined
-  const entryId =
-    typeof entryData.id === 'string'
-      ? entryData.id
-      : typeof envelope.payload.entryId === 'string'
-        ? envelope.payload.entryId
-        : undefined
-  const collectionSlug =
-    typeof entryData.collectionSlug === 'string' ? entryData.collectionSlug : undefined
-
-  const revalidatePaths: string[] = []
-  if (collectionSlug && entrySlug) {
-    revalidatePaths.push(`/${collectionSlug}/${entrySlug}`)
-    revalidatePaths.push(`/${collectionSlug}`)
-  } else if (entrySlug) {
-    revalidatePaths.push(`/${entrySlug}`)
-  }
-
-  const payloadRevalidate = envelope.payload.revalidate as
-    | boolean
-    | { paths?: string[]; tags?: string[] }
-    | undefined
-
-  let revalidateInfo:
-    | {
-        paths: string[]
-        tags: string[]
-        entryId?: string
-        collectionSlug?: string
-      }
-    | undefined
-
-  if (payloadRevalidate || revalidatePaths.length > 0) {
-    const customPaths =
-      typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.paths)
-        ? payloadRevalidate.paths
-        : revalidatePaths
-    const customTags =
-      typeof payloadRevalidate === 'object' && Array.isArray(payloadRevalidate.tags)
-        ? payloadRevalidate.tags
-        : cacheTags
-
-    revalidateInfo = {
-      paths: customPaths,
-      tags: customTags,
-      ...(entryId ? { entryId } : {}),
-      ...(collectionSlug ? { collectionSlug } : {}),
-    }
-  }
+  const refs = readWebhookEntryRefs(handlerResult, envelope)
+  const revalidateInfo = buildRevalidateInfo(envelope, refs, cacheTags)
 
   return {
     eventType,
@@ -568,82 +653,100 @@ function deriveWebhookEvent(
   }
 }
 
-async function handlePostExecution(
+/** Stage 2: record change-log rows for cursor sync and notify the sync channel. */
+async function recordChangeLogStage(
+  ctx: CommandContext,
+  commandId: string,
+  handlerResult: CommandHandlerResult,
+  tenantScope: string | null
+): Promise<void> {
+  if (!handlerResult.auditEntries || handlerResult.auditEntries.length === 0) return
+  try {
+    await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
+    publishSyncEvent(
+      {
+        type: 'change',
+        timestamp: new Date().toISOString(),
+      },
+      ctx.syncChannel
+    )
+  } catch (err) {
+    logger.error('changelog_recording_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
+/** Stage 3: collect cache tags (precomputed or extracted from the command). */
+async function resolveCacheTagsStage(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  precomputed?: string[]
+): Promise<string[]> {
+  if (precomputed) return precomputed
+  try {
+    return await extractCacheTagsFromCommand(
+      ctx.db,
+      envelope.type,
+      envelope.payload,
+      tenantScope ?? undefined
+    )
+  } catch (err) {
+    logger.error('cache_tag_extraction_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return []
+  }
+}
+
+/** Stage 3b: bump KV snapshot versions and defer CDN tag purge. Never throws. */
+async function invalidateCacheTagsStage(
+  ctx: CommandContext,
+  cacheTags: string[]
+): Promise<void> {
+  ctx.invalidatedCacheTags = cacheTags
+  if (ctx.kv) {
+    try {
+      const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
+      if (invalidatedKeys.length > 0) {
+        logger.info('cache_invalidation_completed', {
+          invalidatedKeys: invalidatedKeys.length,
+          tags: cacheTags.join(', '),
+        })
+      }
+    } catch (err) {
+      logger.error('cache_invalidation_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+  // Deferred side effect: detached from the response via `waitUntil` when
+  // available, otherwise fire-and-forget with caught rejections. Never
+  // blocks or fails the committed mutation.
+  scheduleDeferredWork(
+    ctx,
+    cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
+    'cdn_cache_purge'
+  )
+}
+
+type RevalidateInfo = {
+  paths: string[]
+  tags: string[]
+  entryId?: string
+  collectionSlug?: string
+}
+
+/** Stage 4: emit the webhook event + optional frontend revalidation, deferred. */
+function emitWebhookStage(
   ctx: CommandContext,
   envelope: CommandEnvelope,
   commandId: string,
   handlerResult: CommandHandlerResult,
-  tenantScope: string | null,
-  opts?: { cacheTags?: string[]; outboxEventId?: string }
-): Promise<void> {
-  // 1. Consume preview receipt upon mutation success
-  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
-
-  // 2. Record change log entries for sync
-  if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
-    try {
-      await recordChangeLog(ctx.db, commandId, handlerResult.auditEntries, tenantScope)
-      publishSyncEvent(
-        {
-          type: 'change',
-          timestamp: new Date().toISOString(),
-        },
-        ctx.syncChannel
-      )
-    } catch (err) {
-      logger.error('changelog_recording_failed', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }
-
-  // 3. Invalidate affected cache snapshots and edge caches
-  let cacheTags: string[] = []
-  if (opts?.cacheTags) {
-    cacheTags = opts.cacheTags
-  } else {
-    try {
-      cacheTags = await extractCacheTagsFromCommand(
-        ctx.db,
-        envelope.type,
-        envelope.payload,
-        tenantScope ?? undefined
-      )
-    } catch (err) {
-      logger.error('cache_tag_extraction_failed', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    }
-  }
-
-  if (cacheTags.length > 0) {
-    ctx.invalidatedCacheTags = cacheTags
-    if (ctx.kv) {
-      try {
-        const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
-        if (invalidatedKeys.length > 0) {
-          logger.info('cache_invalidation_completed', {
-            invalidatedKeys: invalidatedKeys.length,
-            tags: cacheTags.join(', '),
-          })
-        }
-      } catch (err) {
-        logger.error('cache_invalidation_failed', {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
-    }
-    // Deferred side effect: detached from the response via `waitUntil` when
-    // available, otherwise fire-and-forget with caught rejections. Never
-    // blocks or fails the committed mutation.
-    scheduleDeferredWork(
-      ctx,
-      cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
-      'cdn_cache_purge'
-    )
-  }
-
-  // 4. Emit webhook event (non-blocking) with revalidation metadata
+  cacheTags: string[],
+  outboxEventId?: string
+): void {
   try {
     const derived = deriveWebhookEvent(
       envelope,
@@ -651,61 +754,56 @@ async function handlePostExecution(
       handlerResult,
       ctx.syncChannel,
       cacheTags,
-      opts?.outboxEventId
+      outboxEventId
     )
-    if (derived) {
-      const revalidateInfo = (derived.metadata.revalidate as
-        | {
-            paths: string[]
-            tags: string[]
-            entryId?: string
-            collectionSlug?: string
-          }
-        | undefined)
+    if (!derived) return
 
+    const revalidateInfo = derived.metadata.revalidate as RevalidateInfo | undefined
+
+    scheduleDeferredWork(
+      ctx,
+      eventBus.emit(
+        derived.eventType,
+        {
+          before: derived.before,
+          after: derived.after,
+          metadata: derived.metadata,
+        },
+        outboxEventId ? { eventId: outboxEventId } : undefined
+      ),
+      'webhook_event_emission'
+    )
+
+    if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
       scheduleDeferredWork(
         ctx,
-        eventBus.emit(
-          derived.eventType,
+        cdnPurgeService.dispatchFrontendRevalidation(
+          ctx.env.FRONTEND_REVALIDATE_URL,
           {
-            before: derived.before,
-            after: derived.after,
-            metadata: derived.metadata,
+            event: derived.eventType,
+            tags: revalidateInfo.tags,
+            paths: revalidateInfo.paths,
+            entryId: revalidateInfo.entryId,
+            collectionSlug: revalidateInfo.collectionSlug,
           },
-          opts?.outboxEventId ? { eventId: opts.outboxEventId } : undefined
+          ctx.env.FRONTEND_REVALIDATE_SECRET
         ),
-        'webhook_event_emission'
+        'frontend_revalidation'
       )
-
-      if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
-        scheduleDeferredWork(
-          ctx,
-          cdnPurgeService.dispatchFrontendRevalidation(
-            ctx.env.FRONTEND_REVALIDATE_URL,
-            {
-              event: derived.eventType,
-              tags: revalidateInfo.tags,
-              paths: revalidateInfo.paths,
-              entryId: revalidateInfo.entryId,
-              collectionSlug: revalidateInfo.collectionSlug,
-            },
-            ctx.env.FRONTEND_REVALIDATE_SECRET
-          ),
-          'frontend_revalidation'
-        )
-      }
     }
   } catch (err) {
     logger.error('webhook_event_emission_failed', {
       error: err instanceof Error ? err.message : String(err),
     })
   }
+}
 
-  // 5. Best-effort opportunistic outbox sweep: replay crash-orphaned rows
-  // (created >60s ago, still pending). Fresh rows are excluded so this never
-  // double-sends what the producer listener is about to deliver.
-  // Deferred via `waitUntil` when available so the sweep never adds tail
-  // latency to the mutation response; detached otherwise.
+/** Stage 5: best-effort opportunistic outbox sweep of crash-orphaned rows. */
+function scheduleOutboxRelaySweep(ctx: CommandContext): void {
+  // Fresh rows are excluded so this never double-sends what the producer
+  // listener is about to deliver. Deferred via `waitUntil` when available so
+  // the sweep never adds tail latency to the mutation response; detached
+  // otherwise.
   scheduleDeferredWork(
     ctx,
     (async () => {
@@ -730,6 +828,34 @@ async function handlePostExecution(
   )
 }
 
+async function handlePostExecution(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  handlerResult: CommandHandlerResult,
+  tenantScope: string | null,
+  opts?: { cacheTags?: string[]; outboxEventId?: string }
+): Promise<void> {
+  // 1. Consume preview receipt upon mutation success
+  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
+
+  // 2. Record change log entries for sync
+  await recordChangeLogStage(ctx, commandId, handlerResult, tenantScope)
+
+  // 3. Invalidate affected cache snapshots and edge caches
+  const cacheTags = await resolveCacheTagsStage(ctx, envelope, tenantScope, opts?.cacheTags)
+  if (cacheTags.length > 0) {
+    await invalidateCacheTagsStage(ctx, cacheTags)
+  }
+
+  // 4. Emit webhook event (non-blocking) with revalidation metadata
+  emitWebhookStage(ctx, envelope, commandId, handlerResult, cacheTags, opts?.outboxEventId)
+
+  // 5. Best-effort opportunistic outbox sweep: replay crash-orphaned rows
+  // (created >60s ago, still pending).
+  scheduleOutboxRelaySweep(ctx)
+}
+
 /**
  * Execute a single (non-transaction) command.
  *
@@ -739,6 +865,124 @@ async function handlePostExecution(
  * 4. Records the command and audit entries in D1
  * 5. Returns a structured CommandResult
  */
+/** Record a failed command and its error, then bump the failure metric. */
+async function recordFailedCommand(
+  ctx: CommandContext,
+  commandId: string,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  error: { code: string; message: string }
+): Promise<void> {
+  await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, { error })
+  incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+}
+
+/**
+ * Dry-run pathway: compute diff without executing mutations, mint a preview
+ * receipt (best-effort), record the dry_run row, return the result.
+ */
+async function executeDryRun(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  tenantScope: string | null
+): Promise<{ diffResult?: CommandResult; error?: { code: string; message: string } }> {
+  try {
+    const diff = await computeDiff(ctx, envelope.type, envelope.payload)
+
+    // Generate immutable preview receipt for dry-run commands
+    let previewReceiptId: string | undefined
+    try {
+      const receipt = await createPreviewReceipt({
+        commands: [envelope],
+        userId: envelope.actor.userId,
+        tenantId: receiptScope(ctx) ?? undefined,
+        kv: ctx.kv,
+      })
+      previewReceiptId = receipt.receiptId
+    } catch {
+      // Non-blocking for diff calculation
+    }
+
+    // Record the dry-run command
+    await recordCommand(ctx.db, commandId, envelope, 'dry_run', tenantScope, {
+      diff: diff as unknown as Record<string, unknown>,
+      previewReceipt: previewReceiptId,
+    })
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'dry_run' })
+
+    return {
+      diffResult: {
+        commandId,
+        type: envelope.type,
+        status: 'dry_run',
+        diff: diff as unknown as Record<string, unknown>[],
+        previewReceipt: previewReceiptId,
+        executedAt: new Date().toISOString(),
+      },
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Unknown error'
+    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+    return { error: { code: 'DRY_RUN_ERROR', message } }
+  }
+}
+
+/**
+ * Build the transactional-outbox inputs for a successful handler result:
+ * precomputed cache tags + the outbox entry sharing the batch with the commit.
+ * Failures stay best-effort — the mutation is already decided.
+ */
+async function buildOutboxForSuccess(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  handlerResult: CommandHandlerResult,
+  tenantScope: string | null
+): Promise<{ outboxEventId: string; outboxEntries: OutboxEntry[]; precomputedCacheTags?: string[] }> {
+  const outboxEventId = crypto.randomUUID()
+  let outboxEntries: OutboxEntry[] = []
+  let precomputedCacheTags: string[] | undefined
+  try {
+    const tags = await extractCacheTagsFromCommand(
+      ctx.db,
+      envelope.type,
+      envelope.payload,
+      tenantScope ?? undefined
+    )
+    precomputedCacheTags = tags
+    const derived = deriveWebhookEvent(
+      envelope,
+      commandId,
+      handlerResult,
+      ctx.syncChannel,
+      tags,
+      outboxEventId
+    )
+    if (derived) {
+      outboxEntries = [
+        {
+          eventId: outboxEventId,
+          eventType: derived.eventType,
+          payload: {
+            event: derived.eventType,
+            metadata: derived.metadata,
+            after: derived.after ?? null,
+            before: derived.before ?? null,
+          },
+          tenantScope: tenantScope ?? 'global',
+          commandId,
+        },
+      ]
+    }
+  } catch (err) {
+    logger.error('webhook_outbox_build_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+  return { outboxEventId, outboxEntries, precomputedCacheTags }
+}
+
 async function executeSingleCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
@@ -788,91 +1032,44 @@ async function executeSingleCommand(
 
   const handler = handlers[envelope.type]
 
-  if (!handler) {
-    const errorResult: CommandResult = {
+  const failCommand = async (error: { code: string; message: string }) => {
+    await recordFailedCommand(ctx, commandId, envelope, tenantScope, error)
+    return finalize({
       commandId,
       type: envelope.type,
       status: 'failed',
-      error: {
-        code: 'UNKNOWN_COMMAND',
-        message: `No handler registered for command type '${envelope.type}'`,
-      },
+      error,
       executedAt: new Date().toISOString(),
-    }
-
-    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
-      error: errorResult.error,
     })
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+  }
 
-    return finalize(errorResult)
+  if (!handler) {
+    return failCommand({
+      code: 'UNKNOWN_COMMAND',
+      message: `No handler registered for command type '${envelope.type}'`,
+    })
   }
 
   // Verify preview receipt if supplied for execution
   const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
-    const errorResult: CommandResult = {
-      commandId,
-      type: envelope.type,
-      status: 'failed',
-      error: {
-        code: 'INVALID_PREVIEW_RECEIPT',
-        message: receiptCheck.message ?? 'Preview receipt verification failed',
-      },
-      executedAt: new Date().toISOString(),
-    }
-    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
-      error: errorResult.error,
+    return failCommand({
+      code: 'INVALID_PREVIEW_RECEIPT',
+      message: receiptCheck.message ?? 'Preview receipt verification failed',
     })
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-    return finalize(errorResult)
   }
 
   // Dry-run pathway: compute diff without executing mutations
   if (envelope.dryRun) {
-    try {
-      const diff = await computeDiff(ctx, envelope.type, envelope.payload)
-
-      // Generate immutable preview receipt for dry-run commands
-      let previewReceiptId: string | undefined
-      try {
-        const receipt = await createPreviewReceipt({
-          commands: [envelope],
-          userId: envelope.actor.userId,
-          tenantId: receiptScope(ctx) ?? undefined,
-          kv: ctx.kv,
-        })
-        previewReceiptId = receipt.receiptId
-      } catch {
-        // Non-blocking for diff calculation
-      }
-
-      // Record the dry-run command
-      await recordCommand(ctx.db, commandId, envelope, 'dry_run', tenantScope, {
-        diff: diff as unknown as Record<string, unknown>,
-        previewReceipt: previewReceiptId,
-      })
-      incrementMetric('command_runs_total', { type: envelope.type, status: 'dry_run' })
-
-      return finalize({
-        commandId,
-        type: envelope.type,
-        status: 'dry_run',
-        diff: diff as unknown as Record<string, unknown>[],
-        previewReceipt: previewReceiptId,
-        executedAt: new Date().toISOString(),
-      })
-    } catch (err) {
-      const message = err instanceof Error ? err.message : 'Unknown error'
-      incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-      return finalize({
-        commandId,
-        type: envelope.type,
-        status: 'failed',
-        error: { code: 'DRY_RUN_ERROR', message },
-        executedAt: new Date().toISOString(),
-      })
-    }
+    const dryRun = await executeDryRun(ctx, envelope, commandId, tenantScope)
+    if (dryRun.diffResult) return finalize(dryRun.diffResult)
+    return finalize({
+      commandId,
+      type: envelope.type,
+      status: 'failed',
+      error: dryRun.error,
+      executedAt: new Date().toISOString(),
+    })
   }
 
   // Normal execution pathway
@@ -889,46 +1086,13 @@ async function executeSingleCommand(
       // H1: the webhook outbox row lands in the SAME batch as the commit,
       // so a crash between DB commit and queue.sendBatch never loses the
       // webhook — the relay replays the pending row.
-      const outboxEventId = crypto.randomUUID()
-      let outboxEntries: OutboxEntry[] = []
-      let precomputedCacheTags: string[] | undefined
-      try {
-        const tags = await extractCacheTagsFromCommand(
-          ctx.db,
-          envelope.type,
-          envelope.payload,
-          tenantScope ?? undefined
-        )
-        precomputedCacheTags = tags
-        const derived = deriveWebhookEvent(
-          envelope,
-          commandId,
-          handlerResult,
-          ctx.syncChannel,
-          tags,
-          outboxEventId
-        )
-        if (derived) {
-          outboxEntries = [
-            {
-              eventId: outboxEventId,
-              eventType: derived.eventType,
-              payload: {
-                event: derived.eventType,
-                metadata: derived.metadata,
-                after: derived.after ?? null,
-                before: derived.before ?? null,
-              },
-              tenantScope: tenantScope ?? 'global',
-              commandId,
-            },
-          ]
-        }
-      } catch (err) {
-        logger.error('webhook_outbox_build_failed', {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
+      const { outboxEventId, outboxEntries, precomputedCacheTags } = await buildOutboxForSuccess(
+        ctx,
+        envelope,
+        commandId,
+        handlerResult,
+        tenantScope
+      )
 
       await recordCommand(
         ctx.db,
@@ -957,11 +1121,7 @@ async function executeSingleCommand(
     }
 
     // Handler returned failure
-    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
-      error: handlerResult.error,
-    })
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-
+    await recordFailedCommand(ctx, commandId, envelope, tenantScope, handlerResult.error!)
     return finalize({
       commandId,
       type: envelope.type,
@@ -970,6 +1130,9 @@ async function executeSingleCommand(
       executedAt: new Date().toISOString(),
     })
   } catch (err) {
+    // A handler throw does not prove the mutation failed: replay an outcome
+    // recorded concurrently for this idempotency key instead of overwriting it,
+    // and never let a DB error while recording mask the structured error.
     if (idempotencyKey) {
       const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
       if (cached) return finalize(cached)
@@ -1009,6 +1172,67 @@ async function executeSingleCommand(
  * returned subResults. Prefer repository-level db.batch() for true atomicity
  * of a fixed set of writes.
  */
+/** Transaction summary counts derived from sub-results. */
+function summarizeSubResults(subResults: CommandResult[]) {
+  return {
+    subResults: subResults as unknown as Record<string, unknown>[],
+    totalCommands: subResults.length,
+    completedCommands: subResults.filter((r) => r.status === 'success' || r.status === 'dry_run').length,
+    failedCommands: subResults.filter((r) => r.status === 'failed').length,
+  }
+}
+
+/**
+ * Validate the transaction envelope's `commands` array shape and each
+ * sub-command (no nesting, known handler). Returns a failure result or null.
+ */
+function validateTransactionPayload(
+  payload: { commands?: CommandEnvelope[] },
+  transactionId: string
+): CommandResult | null {
+  if (!payload.commands || !Array.isArray(payload.commands) || payload.commands.length === 0) {
+    return {
+      commandId: transactionId,
+      type: 'transaction',
+      status: 'failed',
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: 'Transaction payload must contain a non-empty "commands" array',
+      },
+      executedAt: new Date().toISOString(),
+    }
+  }
+
+  for (const [index, subEnvelope] of payload.commands.entries()) {
+    if (subEnvelope.type === 'transaction') {
+      return {
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Nested transaction at index ${index} is not supported`,
+        },
+        executedAt: new Date().toISOString(),
+      }
+    }
+    if (!handlers[subEnvelope.type]) {
+      return {
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Unknown command type '${subEnvelope.type}' at index ${index}`,
+        },
+        executedAt: new Date().toISOString(),
+      }
+    }
+  }
+
+  return null
+}
+
 async function handleTransaction(
   ctx: CommandContext,
   envelope: CommandEnvelope
@@ -1028,7 +1252,7 @@ async function handleTransaction(
     return result
   }
 
-  // Idempotency pre-reserve for transactions (mirrors executeSingleCommand:562):
+  // Idempotency pre-reserve for transactions (mirrors executeSingleCommand):
   // reserve the transactionId as 'pending' before running sub-commands so
   // concurrent identical transactions see CONCURRENT_REQUEST instead of
   // double-executing. PK constraint arbitrates the race.
@@ -1053,70 +1277,31 @@ async function handleTransaction(
 
   const payload = envelope.payload as { commands?: CommandEnvelope[] }
 
-  if (!payload.commands || !Array.isArray(payload.commands) || payload.commands.length === 0) {
+  const invalid = validateTransactionPayload(payload, transactionId)
+  if (invalid) return finalize(invalid)
+  const subEnvelopes = payload.commands as CommandEnvelope[]
+
+  // Verify preview receipt if supplied for transaction
+  const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
+  if (!receiptCheck.valid) {
+    const error = {
+      code: 'INVALID_PREVIEW_RECEIPT',
+      message: receiptCheck.message ?? 'Preview receipt verification failed',
+    }
+    await recordFailedCommand(ctx, transactionId, envelope, tenantScope, error)
     return finalize({
       commandId: transactionId,
       type: 'transaction',
       status: 'failed',
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: 'Transaction payload must contain a non-empty "commands" array',
-      },
+      error,
       executedAt: new Date().toISOString(),
     })
-  }
-
-  for (const [index, subEnvelope] of payload.commands.entries()) {
-    if (subEnvelope.type === 'transaction') {
-      return finalize({
-        commandId: transactionId,
-        type: 'transaction',
-        status: 'failed',
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Nested transaction at index ${index} is not supported`,
-        },
-        executedAt: new Date().toISOString(),
-      })
-    }
-    if (!handlers[subEnvelope.type]) {
-      return finalize({
-        commandId: transactionId,
-        type: 'transaction',
-        status: 'failed',
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Unknown command type '${subEnvelope.type}' at index ${index}`,
-        },
-        executedAt: new Date().toISOString(),
-      })
-    }
-  }
-
-  // Verify preview receipt if supplied for transaction
-  const receiptCheck = await verifyReceiptSafely(envelope, payload.commands, ctx, receiptScope(ctx))
-  if (!receiptCheck.valid) {
-    const errorResult: CommandResult = {
-      commandId: transactionId,
-      type: 'transaction',
-      status: 'failed',
-      error: {
-        code: 'INVALID_PREVIEW_RECEIPT',
-        message: receiptCheck.message ?? 'Preview receipt verification failed',
-      },
-      executedAt: new Date().toISOString(),
-    }
-    await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, {
-      error: errorResult.error,
-    })
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-    return finalize(errorResult)
   }
 
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
-  for (const subEnvelope of payload.commands) {
+  for (const subEnvelope of subEnvelopes) {
     // Attach the transaction ID to each sub-command and clear previewReceipt
     // so individual commands do not prematurely consume the transaction receipt
     const enrichedEnvelope: CommandEnvelope = {
@@ -1140,6 +1325,7 @@ async function handleTransaction(
       ? 'dry_run'
       : 'success'
     : 'failed'
+  const summary = summarizeSubResults(subResults)
 
   // Record the transaction itself as a processed command
   // (compensating action note: sub-command effects persist; see saga comment above)
@@ -1150,12 +1336,7 @@ async function handleTransaction(
       envelope,
       status as 'success' | 'failed' | 'dry_run',
       tenantScope,
-      {
-        subResults: subResults as unknown as Record<string, unknown>[],
-        totalCommands: payload.commands.length,
-        completedCommands: subResults.filter((r) => r.status === 'success' || r.status === 'dry_run').length,
-        failedCommands: subResults.filter((r) => r.status === 'failed').length,
-      }
+      summary
     )
   } catch (err) {
     if (idempotencyKey) {
@@ -1177,17 +1358,12 @@ async function handleTransaction(
     commandId: transactionId,
     type: 'transaction',
     status: status as 'success' | 'failed' | 'dry_run',
-    data: {
-      subResults: subResults as unknown as Record<string, unknown>[],
-      totalCommands: payload.commands.length,
-      completedCommands: subResults.filter((r) => r.status === 'success' || r.status === 'dry_run').length,
-      failedCommands: subResults.filter((r) => r.status === 'failed').length,
-    },
+    data: summary,
     error: allSucceeded
       ? undefined
       : {
           code: 'TRANSACTION_FAILED',
-          message: `Transaction failed: ${subResults.filter((r) => r.status === 'failed').length} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
+          message: `Transaction failed: ${summary.failedCommands} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
   })

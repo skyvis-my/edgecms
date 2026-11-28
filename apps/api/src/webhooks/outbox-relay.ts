@@ -59,6 +59,9 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
  * success; on sendBatch failure leaves the row pending with +60s backoff.
  * Never throws — per-row failures are contained.
  */
+// Cron/outbox path: claim→send→backoff ordering pinned by outbox-relay.test.ts (H1 recovery).
+// Deliberately unsplit this pass (P5 hold).
+// fallow-ignore-next-line complexity
 export async function relayOutbox(
   db: Database,
   queue?: Queue<WebhookQueueMessage> | null,
@@ -129,6 +132,9 @@ export async function relayOutbox(
  * Used by sweeper-style callers that already hold the event. Returns the
  * number of messages sent (0 when skipped or failed).
  */
+// Kept exported: pinned by outbox-relay.test.ts via a cache-busting
+// `outbox-relay?bypass=` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export async function relayOutboxForCommand(
   db: Database,
   queue?: Queue<WebhookQueueMessage> | null,

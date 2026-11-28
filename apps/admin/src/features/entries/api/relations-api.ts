@@ -35,7 +35,7 @@ export type Relation = {
   updatedAt: string
 }
 
-export type LinkRelationInput = {
+type LinkRelationInput = {
   sourceEntryId: string
   targetEntryId: string
   sourceCollectionId: string
@@ -45,7 +45,7 @@ export type LinkRelationInput = {
   sortOrder?: number
 }
 
-export type UnlinkRelationInput = {
+type UnlinkRelationInput = {
   sourceEntryId: string
   targetEntryId: string
   fieldName: string

@@ -12,10 +12,7 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
-import {
-  getCurrentTenantSlug as getCurrentTenantSlugFromStorage,
-  setCurrentTenantSlug as setCurrentTenantSlugInStorage,
-} from '@/lib/tenant-storage'
+import { getCurrentTenantSlug, setCurrentTenantSlug } from '@/lib/tenant-storage'
 
 /**
  * Query key factory for tenants
@@ -63,7 +60,7 @@ export type TenantDetail = Tenant & {
   users: TenantUser[]
 }
 
-export type CreateTenantInput = {
+type CreateTenantInput = {
   name: string
   slug: string
   localeCatalog?: string[]
@@ -74,11 +71,11 @@ export type CreateTenantInput = {
   mediaAllowedMimeTypes?: string[]
 }
 
-export type UpdateTenantInput = Partial<CreateTenantInput> & {
+type UpdateTenantInput = Partial<CreateTenantInput> & {
   status?: TenantStatus
 }
 
-export type AddTenantUserInput = {
+type AddTenantUserInput = {
   userId: string
   role: TenantUserRole
 }
@@ -158,18 +155,11 @@ const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
 }
 
 /**
- * Get the current active tenant slug from localStorage
+ * The active tenant slug lives in `@/lib/tenant-storage` (canonical home);
+ * re-exported here so feature consumers can keep importing it from the
+ * tenants API surface.
  */
-export function getCurrentTenantSlug(): string | null {
-  return getCurrentTenantSlugFromStorage()
-}
-
-/**
- * Set the current active tenant slug in localStorage
- */
-export function setCurrentTenantSlug(slug: string | null) {
-  setCurrentTenantSlugInStorage(slug)
-}
+export { getCurrentTenantSlug, setCurrentTenantSlug }
 
 /**
  * Hook to get the current tenant slug from localStorage

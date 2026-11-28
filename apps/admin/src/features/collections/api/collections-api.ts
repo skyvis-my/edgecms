@@ -1,4 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import type { RelationType } from '@/features/entries/api/relations-api'
 import {
   appendListItem,
   filterListItems,
@@ -27,7 +28,6 @@ export type FieldType = AllFieldType
 export { FIELD_TYPES }
 
 export type FieldComponentType = 'input' | 'textarea'
-export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'
 
 export type FieldOptions = {
   component?: FieldComponentType
@@ -58,7 +58,7 @@ export type CollectionDefinition = {
   updatedAt: string
 }
 
-export type CreateCollectionInput = {
+type CreateCollectionInput = {
   name: string
   slug?: string
   singleton?: boolean
@@ -67,7 +67,7 @@ export type CreateCollectionInput = {
   supportedLocales?: string[]
 }
 
-export type UpdateCollectionInput = {
+type UpdateCollectionInput = {
   name?: string
   singleton?: boolean
   fields?: FieldDefinition[]

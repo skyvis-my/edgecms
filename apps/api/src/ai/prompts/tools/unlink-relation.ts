@@ -19,5 +19,3 @@ export const unlinkRelationTool = {
     })
   ),
 }
-
-export type UnlinkRelationToolParams = typeof unlinkRelationTool.parameters.infer

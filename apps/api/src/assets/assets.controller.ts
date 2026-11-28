@@ -82,6 +82,17 @@ function parseOptionalString(value: string | null | undefined): string | undefin
   return trimmed.length > 0 ? trimmed : undefined
 }
 
+/** Trimmed non-empty string from a multipart field (only when it is a string). */
+function optionalStringField(body: Record<string, unknown> | null, key: string): string | undefined {
+  const value = body?.[key]
+  return parseOptionalString(typeof value === 'string' ? value : undefined)
+}
+
+/** Numeric multipart field: already-number wins, numeric string parses. */
+function numberField(value: unknown): number | undefined {
+  return typeof value === 'number' ? value : parseOptionalNumber(typeof value === 'string' ? value : undefined)
+}
+
 function parseMultipartVariants(raw: string | undefined): UploadAssetInput['variants'] {
   if (!raw) return undefined
   try {
@@ -120,6 +131,74 @@ function parseUploadBody(body: unknown): UploadAssetInput {
   return payload as UploadAssetInput
 }
 
+function isUploadSizeExceededError(error: unknown): boolean {
+  return error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
+}
+
+/** 413/400 envelope for failures while normalizing the upload payload. */
+function uploadInputErrorResponse(
+  error: unknown,
+  maxUploadBytes: number,
+  set: { status?: number | string }
+) {
+  const isPayloadTooLarge = isUploadSizeExceededError(error)
+  set.status = isPayloadTooLarge ? 413 : 400
+  return createErrorEnvelope(
+    isPayloadTooLarge ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
+    isPayloadTooLarge
+      ? buildUploadTooLargeMessage(maxUploadBytes)
+      : error instanceof Error
+        ? error.message
+        : 'Invalid upload payload'
+  )
+}
+
+/** 413/415/5xx envelope for failures from assetsService.upload itself. */
+function uploadFailureResponse(
+  error: unknown,
+  params: {
+    set: { status?: number | string }
+    maxUploadBytes: number
+    tenantId: string | undefined
+    uploadInput: UploadAssetInput
+  }
+) {
+  if (isUploadSizeExceededError(error)) {
+    params.set.status = 413
+    return createErrorEnvelope(
+      'PAYLOAD_TOO_LARGE',
+      buildUploadTooLargeMessage(params.maxUploadBytes)
+    )
+  }
+  if (isUploadTypeBlockedError(error)) {
+    params.set.status = 415
+    return createErrorEnvelope('UNSUPPORTED_MEDIA_TYPE', error.message)
+  }
+
+  const uploadError = classifyUploadServiceError(error)
+  logger.error('asset_upload_failed', {
+    code: uploadError.code,
+    status: uploadError.status,
+    reason: uploadError.details.reason,
+    tenantId: params.tenantId ?? 'global',
+    filename: params.uploadInput.filename,
+    mimeType: params.uploadInput.mimeType,
+    sizeBase64Length:
+      params.uploadInput.contentBase64?.length ??
+      params.uploadInput.contentBytes?.byteLength ??
+      0,
+  })
+  params.set.status = uploadError.status
+  return {
+    success: false as const,
+    error: {
+      code: uploadError.code,
+      message: uploadError.message,
+      details: uploadError.details,
+    },
+  }
+}
+
 async function normalizeUploadInput(ctx: {
   body: unknown
   request: Request
@@ -129,7 +208,15 @@ async function normalizeUploadInput(ctx: {
   if (!contentType.includes('multipart/form-data')) {
     return parseUploadBody(ctx.body)
   }
+  return normalizeMultipartUpload(ctx)
+}
 
+/** Multipart branch of normalizeUploadInput: file field + text metadata. */
+async function normalizeMultipartUpload(ctx: {
+  body: unknown
+  request: Request
+  maxUploadBytes: number
+}): Promise<UploadAssetInput> {
   const multipartBody =
     ctx.body && typeof ctx.body === 'object' ? (ctx.body as Record<string, unknown>) : null
   const bodyFile = multipartBody?.file
@@ -143,19 +230,12 @@ async function normalizeUploadInput(ctx: {
   }
   const fileName = (payloadFile as Blob & { name?: string }).name
 
-  const filenameValue = multipartBody?.filename
-  const mimeTypeValue = multipartBody?.mimeType
-  const widthValue = multipartBody?.width
-  const heightValue = multipartBody?.height
-  const blurhashValue = multipartBody?.blurhash
-  const variantsValue = multipartBody?.variants
-
   const filename =
-    parseOptionalString(typeof filenameValue === 'string' ? filenameValue : undefined) ??
+    optionalStringField(multipartBody, 'filename') ??
     parseOptionalString(fileName) ??
     'upload.bin'
   const mimeType =
-    parseOptionalString(typeof mimeTypeValue === 'string' ? mimeTypeValue : undefined) ??
+    optionalStringField(multipartBody, 'mimeType') ??
     parseOptionalString(payloadFile.type) ??
     'application/octet-stream'
 
@@ -164,20 +244,13 @@ async function normalizeUploadInput(ctx: {
     filename,
     mimeType,
     contentBytes: bytes,
-    width:
-      typeof widthValue === 'number'
-        ? widthValue
-        : parseOptionalNumber(typeof widthValue === 'string' ? widthValue : undefined),
-    height:
-      typeof heightValue === 'number'
-        ? heightValue
-        : parseOptionalNumber(typeof heightValue === 'string' ? heightValue : undefined),
+    width: numberField(multipartBody?.width),
+    height: numberField(multipartBody?.height),
     blurhash:
-      typeof blurhashValue === 'string' ? blurhashValue : undefined,
-    variants:
-      typeof variantsValue === 'string'
-        ? parseMultipartVariants(variantsValue)
-        : parseMultipartVariants(undefined),
+      typeof multipartBody?.blurhash === 'string' ? multipartBody.blurhash : undefined,
+    variants: parseMultipartVariants(
+      typeof multipartBody?.variants === 'string' ? multipartBody.variants : undefined
+    ),
   }
 }
 
@@ -223,95 +296,57 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
     try {
       uploadInput = await normalizeUploadInput({ ...ctx, maxUploadBytes })
     } catch (error) {
-      const isPayloadTooLarge =
-        error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
-      ctx.set.status = isPayloadTooLarge ? 413 : 400
-      return createErrorEnvelope(
-        isPayloadTooLarge ? 'PAYLOAD_TOO_LARGE' : 'BAD_REQUEST',
-        isPayloadTooLarge
-          ? buildUploadTooLargeMessage(maxUploadBytes)
-          : error instanceof Error
-            ? error.message
-            : 'Invalid upload payload'
-      )
+      return uploadInputErrorResponse(error, maxUploadBytes, ctx.set)
     }
-      
-        const actorId =
-          typeof (ctx as { user?: { id?: unknown } }).user?.id === 'string'
-            ? ((ctx as { user?: { id?: string } }).user?.id ?? undefined)
-            : undefined
-        const hostRuntime = getHostRuntime(ctx.request)
-        if (tenantCtx?.tenant) {
-          const exceeded = await hostRuntime.limits.check(ctx, {
-            dimension: 'media_bytes',
-            amount: estimateUploadBytes(uploadInput),
-            tenant: toLimitTenant(tenantCtx.tenant),
-            ...(actorId && { actor: { userId: actorId } }),
-          })
-          if (exceeded) return respondLimitExceeded(ctx.set, exceeded)
-        }
 
-        try {
-          const asset = await assetsService.upload(
-            db,
-            r2,
-            uploadInput,
-            tenantCtx?.tenant.id,
-            workerEnv,
-            actorId,
-            getDeferredWorkScheduler(ctx),
-            maxUploadBytes,
-            maxUploadDimension,
-            allowedMimeTypes
-          )
-          // Meter what was stored, the same measure deletes subtract.
-          if (tenantCtx?.tenant && asset) {
-            hostRuntime.usage.record(ctx, {
-              tenantId: tenantCtx.tenant.id,
-              tenantSlug: tenantCtx.tenant.slug,
-              metric: 'media_bytes',
-              quantity: storedAssetBytes(asset),
-            })
-          }
-          ctx.set.status = 201
-          return { success: true as const, data: asset }
-        } catch (error) {
-          if (
-            error instanceof Error &&
-            error.message.includes('Asset upload exceeds maximum size')
-          ) {
-            ctx.set.status = 413
-            return createErrorEnvelope(
-              'PAYLOAD_TOO_LARGE',
-              buildUploadTooLargeMessage(maxUploadBytes)
-            )
-          }
-          if (isUploadTypeBlockedError(error)) {
-            ctx.set.status = 415
-            return createErrorEnvelope('UNSUPPORTED_MEDIA_TYPE', error.message)
-          }
-      
-          const uploadError = classifyUploadServiceError(error)
-          logger.error('asset_upload_failed', {
-            code: uploadError.code,
-            status: uploadError.status,
-            reason: uploadError.details.reason,
-            tenantId: tenantCtx?.tenant.id ?? 'global',
-            filename: uploadInput.filename,
-            mimeType: uploadInput.mimeType,
-            sizeBase64Length: uploadInput.contentBase64?.length ?? uploadInput.contentBytes?.byteLength ?? 0,
-          })
-          ctx.set.status = uploadError.status
-          return {
-            success: false as const,
-            error: {
-              code: uploadError.code,
-              message: uploadError.message,
-              details: uploadError.details,
-            },
-          }
-        }
+    const actorId =
+      typeof (ctx as { user?: { id?: unknown } }).user?.id === 'string'
+        ? ((ctx as { user?: { id?: string } }).user?.id ?? undefined)
+        : undefined
+    const hostRuntime = getHostRuntime(ctx.request)
+    if (tenantCtx?.tenant) {
+      const exceeded = await hostRuntime.limits.check(ctx, {
+        dimension: 'media_bytes',
+        amount: estimateUploadBytes(uploadInput),
+        tenant: toLimitTenant(tenantCtx.tenant),
+        ...(actorId && { actor: { userId: actorId } }),
       })
+      if (exceeded) return respondLimitExceeded(ctx.set, exceeded)
+    }
+
+    try {
+      const asset = await assetsService.upload(
+        db,
+        r2,
+        uploadInput,
+        tenantCtx?.tenant.id,
+        workerEnv,
+        actorId,
+        getDeferredWorkScheduler(ctx),
+        maxUploadBytes,
+        maxUploadDimension,
+        allowedMimeTypes
+      )
+      // Meter what was stored, the same measure deletes subtract.
+      if (tenantCtx?.tenant && asset) {
+        hostRuntime.usage.record(ctx, {
+          tenantId: tenantCtx.tenant.id,
+          tenantSlug: tenantCtx.tenant.slug,
+          metric: 'media_bytes',
+          quantity: storedAssetBytes(asset),
+        })
+      }
+      ctx.set.status = 201
+      return { success: true as const, data: asset }
+    } catch (error) {
+      return uploadFailureResponse(error, {
+        set: ctx.set,
+        maxUploadBytes,
+        tenantId: tenantCtx?.tenant.id,
+        uploadInput,
+      })
+    }
+  })
       .post('/direct-upload-intent', {
         auth: true,
         body: t.Object({

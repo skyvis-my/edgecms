@@ -146,64 +146,9 @@ export async function executeSyncPushCommands(params: {
 
   for (const [index, command] of commands.entries()) {
     try {
-      const enrichedCommand: CommandEnvelope = {
-        type: command.type as CommandEnvelope['type'],
-        payload: command.payload,
-        actor: { userId, source: 'sync' },
-        timestamp: command.timestamp ?? new Date().toISOString(),
-        optimisticVersion: command.optimisticVersion,
-        dryRun: command.dryRun,
-        transactionId: command.transactionId,
-      }
-
-      const result = await executeCommandFn(
-        {
-          db,
-          actor: enrichedCommand.actor,
-          kv,
-          syncChannel,
-        },
-        enrichedCommand
-      )
-
-      if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
-        const entryId =
-          typeof enrichedCommand.payload.entryId === 'string'
-            ? enrichedCommand.payload.entryId
-            : undefined
-
-        const latestEntry = entryId ? await findEntryByIdFn(db, entryId) : undefined
-        const conflictingFields = getConflictingFields(enrichedCommand.payload.data)
-
-        results.push({
-          index,
-          status: 'conflict',
-          error: result.error,
-          serverState: latestEntry
-            ? {
-                entry: latestEntry,
-                version: latestEntry.version,
-                conflictingFields,
-              }
-            : undefined,
-        })
-        continue
-      }
-
-      if (result.status === 'success') {
-        results.push({
-          index,
-          status: 'success',
-          data: result.data,
-        })
-        continue
-      }
-
-      results.push({
-        index,
-        status: 'failed',
-        error: result.error,
-      })
+      const enrichedCommand = toCommandEnvelope(command, userId)
+      const result = await executeCommandFn({ db, actor: enrichedCommand.actor, kv, syncChannel }, enrichedCommand)
+      results.push(await classifyPushResult(index, result, { db, enrichedCommand, findEntryByIdFn }))
     } catch (error) {
       results.push({
         index,
@@ -217,6 +162,58 @@ export async function executeSyncPushCommands(params: {
   }
 
   return results
+}
+
+/** Wrap a pushed command into the engine envelope with sync-actor attribution. */
+function toCommandEnvelope(command: SyncPushInputCommand, userId: string): CommandEnvelope {
+  return {
+    type: command.type as CommandEnvelope['type'],
+    payload: command.payload,
+    actor: { userId, source: 'sync' },
+    timestamp: command.timestamp ?? new Date().toISOString(),
+    optimisticVersion: command.optimisticVersion,
+    dryRun: command.dryRun,
+    transactionId: command.transactionId,
+  }
+}
+
+/** Map an engine result onto a push outcome; VERSION_CONFLICT fetches server state. */
+async function classifyPushResult(
+  index: number,
+  result: Awaited<ReturnType<ExecuteCommandFn>>,
+  ctx: {
+    db: Database
+    enrichedCommand: CommandEnvelope
+    findEntryByIdFn: FindEntryByIdFn
+  }
+): Promise<SyncPushResult> {
+  if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
+    const entryId =
+      typeof ctx.enrichedCommand.payload.entryId === 'string'
+        ? ctx.enrichedCommand.payload.entryId
+        : undefined
+
+    const latestEntry = entryId ? await ctx.findEntryByIdFn(ctx.db, entryId) : undefined
+
+    return {
+      index,
+      status: 'conflict',
+      error: result.error,
+      serverState: latestEntry
+        ? {
+            entry: latestEntry,
+            version: latestEntry.version,
+            conflictingFields: getConflictingFields(ctx.enrichedCommand.payload.data),
+          }
+        : undefined,
+    }
+  }
+
+  if (result.status === 'success') {
+    return { index, status: 'success', data: result.data }
+  }
+
+  return { index, status: 'failed', error: result.error }
 }
 
 function getConflictingFields(payloadData: unknown): string[] {

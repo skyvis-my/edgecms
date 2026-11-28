@@ -6,7 +6,7 @@ import { relations } from '@/database/schema/relations.schema'
 export type RelationRow = typeof relations.$inferSelect
 
 /** Insert type inferred from the relations table. */
-export type RelationInsert = typeof relations.$inferInsert
+type RelationInsert = typeof relations.$inferInsert
 
 /**
  * Data access layer for the relations table.

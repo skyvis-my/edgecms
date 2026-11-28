@@ -62,6 +62,10 @@ export function hasTenantContext(ctx: unknown): ctx is { tenant: TenantContext }
  *
  * Throws if tenant context is not available (middleware not applied).
  */
+// Kept exported: tenant-isolation context accessor. Consumed through cache-busting
+// dynamic imports (`tenant-context?bypass=`) in apps/api/src/tests, which fallow
+// cannot resolve — de-exporting breaks tenant-context.test.ts.
+// fallow-ignore-next-line unused-export
 export function getTenantContext(ctx: { tenant: TenantContext }): TenantContext {
   if (!hasTenantContext(ctx)) {
     throw new Error('Tenant context not available. Ensure tenant middleware is applied.')

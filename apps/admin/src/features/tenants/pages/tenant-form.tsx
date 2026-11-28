@@ -90,7 +90,7 @@ const tenantFormSchema = z.object({
   mediaAllowedMimeTypesText: z.string().min(1, 'Allowed file types are required'),
 })
 
-export type TenantFormValues = z.infer<typeof tenantFormSchema>
+type TenantFormValues = z.infer<typeof tenantFormSchema>
 
 const addUserFormSchema = z.object({
   userId: z.string().min(1, 'User ID is required'),

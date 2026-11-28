@@ -2,7 +2,7 @@ import { desc, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { schemaSnapshots } from '@/database/schema'
 
-export type SchemaSnapshotRow = typeof schemaSnapshots.$inferSelect
+type SchemaSnapshotRow = typeof schemaSnapshots.$inferSelect
 
 export const schemaSnapshotsRepository = {
   async findLatestSnapshot(

@@ -2,7 +2,7 @@ import { and, count, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { tenantUsers, user } from '@/database/schema'
 
-export type AdminUserListingRow = {
+type AdminUserListingRow = {
   id: string
   name: string
   email: string

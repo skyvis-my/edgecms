@@ -37,7 +37,7 @@ import { entries } from '@/database/schema/entries.schema'
  * Get seconds until the nearest upcoming scheduled transition for a collection.
  * Returns null if no upcoming transitions exist.
  */
-export async function getNearestTransitionSeconds(
+async function getNearestTransitionSeconds(
   db: Database,
   collectionId: string
 ): Promise<number | null> {
@@ -111,7 +111,7 @@ export async function getNearestTransitionSeconds(
 /**
  * Bounds a dynamic TTL given seconds until transition and target default TTL.
  */
-export function computeBoundedTTL(
+function computeBoundedTTL(
   secondsUntilTransition: number | null,
   defaultTTL: number,
   minTTL = 60,

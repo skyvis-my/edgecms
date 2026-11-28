@@ -6,6 +6,8 @@ import type { SignupPolicy } from './auth-policies'
 import { isListedSuperAdminEmail } from './super-admin'
 
 /** Header alternative to the `inviteToken` sign-up body field. */
+// Header name is part of the sign-up invite contract; retained for callers and tests.
+// fallow-ignore-next-line unused-export
 export const INVITE_TOKEN_HEADER = 'x-edgecms-invite-token'
 
 const MAX_INVITE_TOKEN_LENGTH = 256
@@ -19,20 +21,27 @@ type HookContext =
   | null
   | undefined
 
-/** Reads an invite token from the sign-up body (`inviteToken`) or header. */
-export function readInviteToken(ctx: HookContext): string | undefined {
-  const body = ctx?.body
-  const fromBody =
-    body && typeof body === 'object' ? (body as { inviteToken?: unknown }).inviteToken : undefined
-  const raw =
-    typeof fromBody === 'string'
-      ? fromBody
-      : (ctx?.headers?.get(INVITE_TOKEN_HEADER) ??
-        ctx?.request?.headers.get(INVITE_TOKEN_HEADER) ??
-        undefined)
+function inviteTokenFromBody(body: unknown): unknown {
+  return body && typeof body === 'object' ? (body as { inviteToken?: unknown }).inviteToken : undefined
+}
+
+function inviteTokenFromHeaders(ctx: HookContext): string | undefined {
+  return (
+    ctx?.headers?.get(INVITE_TOKEN_HEADER) ?? ctx?.request?.headers.get(INVITE_TOKEN_HEADER) ?? undefined
+  )
+}
+
+function normalizeInviteToken(raw: string | undefined): string | undefined {
   const token = raw?.trim()
   if (!token || token.length > MAX_INVITE_TOKEN_LENGTH) return undefined
   return token
+}
+
+/** Reads an invite token from the sign-up body (`inviteToken`) or header. */
+export function readInviteToken(ctx: HookContext): string | undefined {
+  const fromBody = inviteTokenFromBody(ctx?.body)
+  const raw = typeof fromBody === 'string' ? fromBody : inviteTokenFromHeaders(ctx)
+  return normalizeInviteToken(raw)
 }
 
 function rejectSignup(code: string, message: string): never {

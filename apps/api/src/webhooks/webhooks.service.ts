@@ -8,7 +8,7 @@ import {
 import { type WebhookRow, webhooksRepository } from './webhooks.repository'
 
 /** Input for creating a webhook. */
-export interface CreateWebhookInput {
+interface CreateWebhookInput {
   url: string
   events: string[]
   headers?: Record<string, string>
@@ -19,7 +19,7 @@ export interface CreateWebhookInput {
 }
 
 /** Input for updating a webhook. */
-export interface UpdateWebhookInput {
+interface UpdateWebhookInput {
   url?: string
   events?: string[]
   headers?: Record<string, string>
@@ -30,7 +30,7 @@ export interface UpdateWebhookInput {
 }
 
 /** Test delivery response. */
-export interface TestDeliveryResult {
+interface TestDeliveryResult {
   status: number
   body: string
   success: boolean
@@ -101,7 +101,7 @@ const GLOBAL_ONLY_EVENT_TYPES = [
 ]
 
 /** Caller capabilities that widen what a webhook may subscribe to. */
-export interface WebhookSubscriptionOptions {
+interface WebhookSubscriptionOptions {
   /** Super-admin caller: may subscribe a global webhook to tenant.* events. */
   allowTenantLifecycleEvents?: boolean
 }

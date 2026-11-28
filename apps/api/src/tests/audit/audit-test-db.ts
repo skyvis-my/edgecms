@@ -16,6 +16,8 @@ export function createAuditTestDb() {
   return { sqlite, db }
 }
 
+// Filesystem path for readdirSync, not a module specifier.
+// fallow-ignore-next-line unresolved-import
 const MIGRATIONS_DIR = new URL('../../../drizzle/migrations/', import.meta.url)
 
 /** Real SQLite with every migration applied, in order. */

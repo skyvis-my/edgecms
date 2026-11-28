@@ -7,12 +7,12 @@ import { logger } from '@/observability/logger'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from './scheduler.service'
 
 /** Row type inferred from the schedule_intents table. */
-export type ScheduleIntentRow = typeof scheduleIntents.$inferSelect
+type ScheduleIntentRow = typeof scheduleIntents.$inferSelect
 
-export type ScheduleTransitionType = 'publish' | 'unpublish'
-export type ScheduleIntentStatus = 'pending' | 'cancelled' | 'done'
+type ScheduleTransitionType = 'publish' | 'unpublish'
+type ScheduleIntentStatus = 'pending' | 'cancelled' | 'done'
 
-export const SCHEDULE_INTENT_RETRY_DELAY_MS = 5 * 60 * 1000
+const SCHEDULE_INTENT_RETRY_DELAY_MS = 5 * 60 * 1000
 
 function backoffIso(): string {
   return new Date(Date.now() + SCHEDULE_INTENT_RETRY_DELAY_MS).toISOString()

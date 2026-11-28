@@ -10,7 +10,7 @@ export type UsageRollupDelta = {
   value: number
 }
 
-export type UsageDailyRow = typeof usageDaily.$inferSelect
+type UsageDailyRow = typeof usageDaily.$inferSelect
 
 export const usageRepository = {
   /** Add deltas to their daily rows in one D1 batch (upsert, summing `value`). */

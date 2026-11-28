@@ -16,6 +16,9 @@ import { looksLikeJwt, matchesMcpApiKey, readApiKeyHeader, readBearerToken } fro
 import { parseAccessClaims, validateRequestJwt } from '@/auth/jwt'
 import { AI_DISABLED_CODE, AI_DISABLED_MESSAGE, isTenantAiEnabled } from '@/ai/ai-access'
 
+// MCP bearer/API-key auth resolution (multiple credential shapes + tenant AI gate):
+// auth surface intentionally kept in one reviewed function.
+// fallow-ignore-next-line complexity
 async function resolveMcpAuth(
   request: Request,
   workerEnv: Env,
@@ -113,6 +116,9 @@ interface McpRequestContext {
   requestId?: string
 }
 
+// MCP JSON-RPC HTTP transport (protocol validation, batch handling, notification replies):
+// protocol surface kept as one reviewed handler.
+// fallow-ignore-next-line complexity
 async function handleMcpRequest(ctx: McpRequestContext) {
   const { body, set, user, workerEnv, db, kv, tenantCtx, request } = ctx
   const requestPathname = getRequestPathname(request)

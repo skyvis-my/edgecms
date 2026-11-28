@@ -331,4 +331,7 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
 }
 
 /** Controller with default host policies (backward compatible). */
+// Kept exported: consumed by tenants.controller.test.ts through a cache-busting
+// `tenants.controller?bypass=` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export const tenantsController = createTenantsController()

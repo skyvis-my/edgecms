@@ -6,7 +6,7 @@ import { logger } from '@/observability/logger'
 /** Row type inferred from the r2_gc_outbox table. */
 export type R2GcRow = typeof r2GcOutbox.$inferSelect
 
-export const R2_GC_RETRY_DELAY_MS = 5 * 60 * 1000
+const R2_GC_RETRY_DELAY_MS = 5 * 60 * 1000
 
 function backoffIso(): string {
   return new Date(Date.now() + R2_GC_RETRY_DELAY_MS).toISOString()

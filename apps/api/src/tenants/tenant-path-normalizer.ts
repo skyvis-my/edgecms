@@ -16,7 +16,7 @@ export function normalizeTenantScopedPath(pathname: string): string {
   return `/api/tenants/${tenantSlug}/api/${scope}${suffix}`
 }
 
-export function rewriteTenantScopedRequest(request: Request): Request {
+function rewriteTenantScopedRequest(request: Request): Request {
   if (!request.url.includes('/api/tenants/')) {
     return request
   }

@@ -17,5 +17,3 @@ export const unpublishNowTool = {
     })
   ),
 }
-
-export type UnpublishNowToolParams = typeof unpublishNowTool.parameters.infer

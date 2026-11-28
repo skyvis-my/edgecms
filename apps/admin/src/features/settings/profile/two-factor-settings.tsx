@@ -23,7 +23,7 @@ type EnrolStep =
   | { name: 'codes'; backupCodes: string[] }
 
 /** Renders an otpauth URI as an inline SVG QR code (no network, no innerHTML). */
-export function TotpQrCode({ value }: { value: string }) {
+function TotpQrCode({ value }: { value: string }) {
   const path = useMemo(() => {
     const { data } = encode(value, { ecc: 'M' })
     let d = ''
@@ -49,6 +49,8 @@ export function TotpQrCode({ value }: { value: string }) {
 }
 
 /** Extracts the base32 secret for manual entry. */
+// Consumed only via the cache-busting dynamic import at apps/admin/src/features/settings/profile/two-factor-settings.test.tsx:81 (`./two-factor-settings?bypass=${Date.now()}`), which fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function totpSecretFromUri(totpURI: string): string {
   try {
     return new URL(totpURI).searchParams.get('secret') ?? ''

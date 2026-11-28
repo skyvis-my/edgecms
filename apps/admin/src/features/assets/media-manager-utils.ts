@@ -27,7 +27,7 @@ export function buildAssetVariantPath(
   )}.${encodeURIComponent(variant.format)}`
 }
 
-export function getMimeCategory(mimeType: string): string {
+function getMimeCategory(mimeType: string): string {
   const category = mimeType.split('/')[0]
   return category?.trim().toLowerCase() || 'unknown'
 }

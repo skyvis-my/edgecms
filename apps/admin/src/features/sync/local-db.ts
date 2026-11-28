@@ -4,7 +4,7 @@ import { logger } from '@/lib/logger'
 /**
  * Field definition structure matching the API collections schema
  */
-export interface FieldDefinition {
+interface FieldDefinition {
   name: string
   type: string
   required: boolean
@@ -15,7 +15,7 @@ export interface FieldDefinition {
 /**
  * Local collection structure mirroring the server schema
  */
-export interface LocalCollection {
+interface LocalCollection {
   id: string
   name: string
   slug: string
@@ -30,7 +30,7 @@ export interface LocalCollection {
 /**
  * Local entry structure mirroring the server schema
  */
-export interface LocalEntry {
+interface LocalEntry {
   id: string
   collectionId: string
   slug: string
@@ -41,7 +41,7 @@ export interface LocalEntry {
   updatedAt: string
 }
 
-export interface LocalAsset {
+interface LocalAsset {
   id: string
   filename: string
   mimeType: string
@@ -53,7 +53,7 @@ export interface LocalAsset {
   updatedAt: string
 }
 
-export interface LocalSchemaSnapshot {
+interface LocalSchemaSnapshot {
   id: string
   tenantId: string
   schemaVersion: number
@@ -64,7 +64,7 @@ export interface LocalSchemaSnapshot {
 /**
  * Local relation structure mirroring the server schema
  */
-export interface LocalRelation {
+interface LocalRelation {
   id: string
   sourceEntryId: string
   targetEntryId: string
@@ -94,7 +94,7 @@ export interface CommandQueueItem {
 /**
  * Sync state tracking for collections and global sync cursor
  */
-export interface SyncState {
+interface SyncState {
   id: string // 'global' or collection-specific key
   cursor: number
   lastSyncAt: string
@@ -102,7 +102,7 @@ export interface SyncState {
   errorMessage?: string
 }
 
-export interface MediaQueueItem {
+interface MediaQueueItem {
   id?: number
   type: 'upload' | 'move' | 'delete'
   payload: Record<string, unknown>
@@ -227,5 +227,3 @@ initializeDatabase().catch((err) => {
 
 // Export the singleton instance and types
 export { db }
-export type { EdgeCMSDatabase }
-export default db

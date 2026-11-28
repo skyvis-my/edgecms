@@ -32,31 +32,104 @@ export type ParsedPublicQuery = {
   errors: string[]
 }
 
+/** Parse the `sort` query param into ordered sorts, pushing errors to `errors`. */
+function parseSortParam(
+  query: Record<string, string | undefined>,
+  errors: string[]
+): ParsedSort[] {
+  const sort: ParsedSort[] = []
+  const sortParam = query.sort
+  if (!sortParam) return sort
+
+  const sortFields = sortParam.split(',').map((s) => s.trim())
+  for (const sortField of sortFields) {
+    if (!sortField) continue
+    const isDesc = sortField.startsWith('-')
+    const field = isDesc ? sortField.slice(1) : sortField
+    // Note: data.* sorts force temp-btree scans (kept allowed for compat;
+    // callers should prefer indexed top-level sorts). No error here.
+    if (isAllowedSortField(field)) {
+      sort.push({ field, order: isDesc ? 'desc' : 'asc' })
+    } else {
+      errors.push(
+        `Field "${field}" is not sortable. Allowed top-level fields: ${[...SORTABLE_FIELDS].join(', ')}. Use data.fieldName for custom fields.`
+      )
+    }
+  }
+  return sort
+}
+
+/**
+ * Normalize and validate a single `filter[field][operator]=value` entry. Pushes a
+ * validation error and returns null when the filter is rejected; otherwise returns
+ * the parsed filter.
+ */
+function parseFilterEntry(
+  field: string,
+  rawOperator: string,
+  rawValue: string,
+  errors: string[]
+): ParsedFilter | null {
+  let operatorStr = rawOperator
+  if (operatorStr === 'ne') operatorStr = 'neq'
+  if (operatorStr === 'nin') operatorStr = 'not_in'
+
+  if (!isValidOperator(operatorStr)) {
+    errors.push(
+      `Invalid operator "${operatorStr}" for field "${field}". Valid: ${VALID_OPERATORS.join(', ')}`
+    )
+    return null
+  }
+  if (!isAllowedFilterField(field)) {
+    errors.push(
+      `Field "${field}" is not filterable. Allowed top-level fields: ${[...FILTERABLE_TOP_LEVEL].join(', ')}. Use data.fieldName for custom fields.`
+    )
+    return null
+  }
+  // Note: data.* JSON extracts cannot use indexes; abuse is bounded by
+  // MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS. Expensive shapes
+  // (contains LIKE scans, JSON sorts) are additionally gated per collection
+  // via enforceSearchAllowlist (see below) on the public read path.
+
+  const isInOperator = operatorStr === 'in' || operatorStr === 'not_in'
+  const value = isInOperator
+    ? rawValue
+        .split(',')
+        .map((v) => v.trim())
+        .filter((v) => v.length > 0)
+    : rawValue
+
+  if (isInOperator && value.length === 0) {
+    errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
+    return null
+  }
+  // Cap IN lists to avoid oversized SQL.
+  if (isInOperator && (value as string[]).length > MAX_IN_VALUES) {
+    errors.push(`Filter "${field}" accepts at most ${MAX_IN_VALUES} values`)
+    return null
+  }
+  // Disallow long contains values (esp. on data.* JSON extracts which can't use indexes);
+  // fall back guidance: use eq or shorten the value.
+  if (operatorStr === 'contains' && typeof rawValue === 'string' && rawValue.length > MAX_VALUE_LEN) {
+    errors.push(
+      `Filter "${field}" with operator "contains" exceeds max length ${MAX_VALUE_LEN}; use "eq" or a shorter value`
+    )
+    return null
+  }
+  if (field === 'status' && !isPublishedStatusFilter(operatorStr, value)) {
+    errors.push('Public status filters only support published content.')
+    return null
+  }
+
+  return { field, operator: operatorStr, value }
+}
+
 export function parsePublicFilters(
   query: Record<string, string | undefined>
 ): ParsedPublicQuery {
-  const filters: ParsedFilter[] = []
   const errors: string[] = []
-
-  const sortParam = query.sort
-  const sort: ParsedSort[] = []
-  if (sortParam) {
-    const sortFields = sortParam.split(',').map((s) => s.trim())
-    for (const sortField of sortFields) {
-      if (!sortField) continue
-      const isDesc = sortField.startsWith('-')
-      const field = isDesc ? sortField.slice(1) : sortField
-      // Note: data.* sorts force temp-btree scans (kept allowed for compat;
-      // callers should prefer indexed top-level sorts). No error here.
-      if (isAllowedSortField(field)) {
-        sort.push({ field, order: isDesc ? 'desc' : 'asc' })
-      } else {
-        errors.push(
-          `Field "${field}" is not sortable. Allowed top-level fields: ${[...SORTABLE_FIELDS].join(', ')}. Use data.fieldName for custom fields.`
-        )
-      }
-    }
-  }
+  const sort = parseSortParam(query, errors)
+  const filters: ParsedFilter[] = []
 
   for (const [key, rawValue] of Object.entries(query)) {
     if (!rawValue) continue
@@ -70,58 +143,9 @@ export function parsePublicFilters(
     }
 
     const field = match[1]!
-    let operatorStr = match[2] ?? 'eq'
-    if (operatorStr === 'ne') operatorStr = 'neq'
-    if (operatorStr === 'nin') operatorStr = 'not_in'
-
-    if (!isValidOperator(operatorStr)) {
-      errors.push(
-        `Invalid operator "${operatorStr}" for field "${field}". Valid: ${VALID_OPERATORS.join(', ')}`
-      )
-      continue
-    }
-    if (!isAllowedFilterField(field)) {
-      errors.push(
-        `Field "${field}" is not filterable. Allowed top-level fields: ${[...FILTERABLE_TOP_LEVEL].join(', ')}. Use data.fieldName for custom fields.`
-      )
-      continue
-    }
-    // Note: data.* JSON extracts cannot use indexes; abuse is bounded by
-    // MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS. Expensive shapes
-    // (contains LIKE scans, JSON sorts) are additionally gated per collection
-    // via enforceSearchAllowlist (see below) on the public read path.
-
-    const value =
-      operatorStr === 'in' || operatorStr === 'not_in'
-        ? rawValue
-            .split(',')
-            .map((v) => v.trim())
-            .filter((v) => v.length > 0)
-        : rawValue
-
-    if ((operatorStr === 'in' || operatorStr === 'not_in') && value.length === 0) {
-      errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
-      continue
-    }
-    // Cap IN lists to avoid oversized SQL.
-    if ((operatorStr === 'in' || operatorStr === 'not_in') && (value as string[]).length > MAX_IN_VALUES) {
-      errors.push(`Filter "${field}" accepts at most ${MAX_IN_VALUES} values`)
-      continue
-    }
-    // Disallow long contains values (esp. on data.* JSON extracts which can't use indexes);
-    // fall back guidance: use eq or shorten the value.
-    if (operatorStr === 'contains' && typeof rawValue === 'string' && rawValue.length > MAX_VALUE_LEN) {
-      errors.push(
-        `Filter "${field}" with operator "contains" exceeds max length ${MAX_VALUE_LEN}; use "eq" or a shorter value`
-      )
-      continue
-    }
-    if (field === 'status' && !isPublishedStatusFilter(operatorStr, value)) {
-      errors.push('Public status filters only support published content.')
-      continue
-    }
-
-    filters.push({ field, operator: operatorStr, value })
+    const operatorStr = match[2] ?? 'eq'
+    const filter = parseFilterEntry(field, operatorStr, rawValue, errors)
+    if (filter) filters.push(filter)
   }
 
   return { filters, sort, errors }
@@ -213,21 +237,25 @@ export function buildDrizzleConditions(filters: ParsedFilter[]): SQL[] {
   return conditions
 }
 
+/** Build one ORDER BY term for a parsed sort, or null when it maps to no column. */
+function buildSingleSortClause(s: ParsedSort): SQL | null {
+  if (s.field.startsWith('data.')) {
+    const jsonPath = `$.${s.field.slice(5)}`
+    const extract = sql`json_extract(${entries.data}, ${jsonPath})`
+    return s.order === 'desc' ? sql`${extract} DESC` : sql`${extract} ASC`
+  }
+  const column = TOP_LEVEL_COLUMNS[s.field]
+  if (!column) return null
+  return s.order === 'desc' ? sql`${column} DESC` : sql`${column} ASC`
+}
+
 export function buildSortClause(sort: ParsedSort[]): SQL | undefined {
   if (sort.length === 0) return undefined
 
   const clauses: SQL[] = []
   for (const s of sort) {
-    if (s.field.startsWith('data.')) {
-      const jsonPath = `$.${s.field.slice(5)}`
-      const extract = sql`json_extract(${entries.data}, ${jsonPath})`
-      clauses.push(s.order === 'desc' ? sql`${extract} DESC` : sql`${extract} ASC`)
-    } else {
-      const column = TOP_LEVEL_COLUMNS[s.field]
-      if (column) {
-        clauses.push(s.order === 'desc' ? sql`${column} DESC` : sql`${column} ASC`)
-      }
-    }
+    const clause = buildSingleSortClause(s)
+    if (clause) clauses.push(clause)
   }
 
   if (clauses.length === 0) return undefined

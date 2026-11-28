@@ -3,15 +3,13 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { AI_DISABLED_CODE, AI_DISABLED_MESSAGE, isTenantAiEnabled } from './ai-access'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
-import { aiImportsController, isAiImportReviewEnabled, aiImportReviewDisabled } from './ai-imports.controller'
+import { aiImportsController } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { createAiHostHooks } from '@/host/ai-hooks'
 import { createCommandHostHooks, getCommandLimitError } from '@/host/command-hooks'
 import { getHostRuntime } from '@/host/host-context'
 import { respondLimitExceeded } from '@/host/limits'
-
-export { isAiImportReviewEnabled, aiImportReviewDisabled }
 
 /**
  * AI Controller
@@ -59,7 +57,11 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       ),
       dryRun: t.Optional(t.Boolean()),
     }),
-  }, async (elysiaCtx) => {
+  },
+  // POST /command dispatches AI generation + receipt verification + dry-run/execute paths;
+  // high-stakes AI command execution surface kept as one reviewed handler.
+  // fallow-ignore-next-line complexity
+  async (elysiaCtx) => {
     const { body, user, set, workerEnv, tenantCtx, db, kv } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
 

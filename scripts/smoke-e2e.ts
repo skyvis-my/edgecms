@@ -24,6 +24,8 @@ type HealthStatus = {
 }
 
 const repoRoot = new URL('..', import.meta.url).pathname
+// Reason: filesystem path used to spawn the admin build, not a module specifier.
+// fallow-ignore-next-line unresolved-import
 const adminDir = new URL('../apps/admin', import.meta.url).pathname
 const apiDir = new URL('../apps/api', import.meta.url).pathname
 const localAdminUrl = 'http://127.0.0.1:4173'

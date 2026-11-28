@@ -65,6 +65,9 @@ function createFailoverModel(
       }
 
       // Wrap the function with failover logic
+      // Provider failover wrapper (retry across fallback providers, error classification):
+      // high-stakes AI provider surface kept as one reviewed closure.
+      // fallow-ignore-next-line complexity
       return async function (...args: unknown[]) {
         try {
           return await (originalValue as (...args: unknown[]) => Promise<unknown>)(...args)
@@ -258,6 +261,8 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
  * @param env - Environment containing API keys
  * @returns true if at least one provider is available
  */
+// Consumed via cache-busting dynamic imports by apps/api/src/tests/ai/provider-failover.test.ts and apps/api/src/tests/ai/providers/registry.test.ts.
+// fallow-ignore-next-line unused-export
 export function hasAIProvider(env: AIEnv): boolean {
   return Boolean(env.QWEN_API_KEY || env.GEMINI_API_KEY)
 }
@@ -268,6 +273,8 @@ export function hasAIProvider(env: AIEnv): boolean {
  * @param env - Environment containing API keys
  * @returns Provider name or 'none' if no provider is configured
  */
+// Consumed via cache-busting dynamic imports by apps/api/src/tests/ai/provider-failover.test.ts and apps/api/src/tests/ai/providers/registry.test.ts.
+// fallow-ignore-next-line unused-export
 export function getPrimaryProvider(env: AIEnv): 'qwen' | 'gemini' | 'none' {
   if (env.QWEN_API_KEY) return 'qwen'
   if (env.GEMINI_API_KEY) return 'gemini'

@@ -19,5 +19,3 @@ export const scheduleUnpublishTool = {
     })
   ),
 }
-
-export type ScheduleUnpublishToolParams = typeof scheduleUnpublishTool.parameters.infer

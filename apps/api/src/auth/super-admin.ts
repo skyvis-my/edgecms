@@ -41,6 +41,10 @@ export function hasSuperAdminRole(role: unknown): boolean {
 /**
  * Whether `user` has super-admin access: the `superadmin` role, a verified
  * email in SUPER_ADMIN_EMAILS, or SUPER_ADMIN_DEV_MODE=true when no emails are set.
+ * Not merged with audit/audit-access.ts#isSuperAdminUser: that copy fails closed with
+ * no SUPER_ADMIN_DEV_MODE bypass, so unifying them would widen audit-ledger access.
+ * fallow duplicate-export needs a per-location suppression at BOTH copies; the audit
+ * site is outside this lane, so the finding is left reported rather than half-suppressed.
  */
 export function isSuperAdminUser(
   user: { email?: string | null; emailVerified?: boolean | null; role?: unknown } | undefined,

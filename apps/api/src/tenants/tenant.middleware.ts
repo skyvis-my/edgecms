@@ -1,17 +1,18 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, status } from 'elysia'
+import type { FastPathActor } from '@/auth/access-token-guard'
 import { createAuthForEnv } from '@/auth/auth'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { getSessionForRequest } from '@/auth/session-cache'
 import { isMfaVerifiedSession, MFA_REQUIRED_CODE, MFA_REQUIRED_MESSAGE } from '@/auth/mfa'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
-import { createDb } from '@/database/db'
+import { createDb, type Database } from '@/database/db'
 import type { Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { extractTenantSlug } from './tenant-path'
-import { tenantsRepository } from './tenants.repository'
+import { tenantsRepository, type TenantRow } from './tenants.repository'
 import {
   getCachedTenant,
   setCachedTenant,
@@ -64,6 +65,9 @@ export function isPublicReadRequest(method: string, pathname: string, tenantSlug
  * - `pending`, `disabled` (and legacy `inactive` or unknown): super-admin only.
  * Super-admins keep access in every state so they can inspect and recover.
  */
+// Kept exported: HS-04 tenant-state gate, pinned by tenant-states.middleware.test.ts via a
+// cache-busting `tenant.middleware?bypass=` dynamic import that fallow cannot resolve.
+// fallow-ignore-next-line unused-export
 export function tenantStateAccess(
   status: string,
   publicRead: boolean
@@ -82,6 +86,50 @@ function tenantStateError(tenantSlug: string, tenantStatus: string) {
       message: `Tenant '${tenantSlug}' is not active (status: ${tenantStatus})`,
     },
   })
+}
+
+/** Tenant context payload attached to the request — single mapping from the row (HS-04). */
+function tenantContextPayload(tenant: TenantRow): TenantContext {
+  return {
+    tenant: {
+      id: tenant.id,
+      slug: tenant.slug,
+      name: tenant.name,
+      status: tenant.status,
+      mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
+      mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
+      mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
+    },
+    resources: {
+      mode: 'shared',
+    },
+  }
+}
+
+/** Super-admin by session role claims or the configured allow-list email. */
+function isSuperAdminSession(
+  session: { user: { email: string; emailVerified?: boolean }; session?: { role?: unknown } },
+  superAdminEmails: string[]
+): boolean {
+  const sessionUserRole = (session.user as { role?: unknown }).role
+  const sessionPayloadRole = (session.session as { role?: unknown } | undefined)?.role
+  return (
+    hasSuperAdminRole(sessionUserRole) ||
+    hasSuperAdminRole(sessionPayloadRole) ||
+    isSuperAdminEmail(
+      session.user.email,
+      superAdminEmails,
+      session.user.emailVerified === true
+    )
+  )
+}
+
+/** Super-admin for the stateless (verified token) fast path. */
+function isSuperAdminFastActor(fast: FastPathActor, superAdminEmails: string[]): boolean {
+  return (
+    fast.isSuperAdminByToken === true ||
+    isSuperAdminEmail(fast.actorEmail, superAdminEmails, fast.emailVerified)
+  )
 }
 
 /**
@@ -126,12 +174,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   const db = createDb((env as unknown as Env).DB)
 
   // Lookup tenant by slug with request cache
-  let tenantPromise = getCachedTenant(request, tenantSlug)
-  if (!tenantPromise) {
-    tenantPromise = tenantsRepository.findBySlug(db, tenantSlug)
-    setCachedTenant(request, tenantSlug, tenantPromise)
-  }
-  const tenant = await tenantPromise
+  const tenant = await resolveTenantRow(request, db, tenantSlug)
 
   // Tenant not found
   if (!tenant) {
@@ -153,165 +196,124 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // This eliminates session/auth overhead and prevents cross-tenant session cookies
   // from incorrectly triggering a 403 Forbidden on public content.
   if (isPublicRead && !superAdminOnly && tenant.status === 'active') {
-    return {
-      tenant: {
-        tenant: {
-          id: tenant.id,
-          slug: tenant.slug,
-          name: tenant.name,
-          status: tenant.status,
-          mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-          mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-          mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-        },
-        resources: {
-          mode: 'shared',
-        },
-      },
-    }
+    return { tenant: tenantContextPayload(tenant) }
   }
-
-  // Verify tenant membership for authenticated users
-  // Public routes (unauthenticated) skip this check
-  const typedEnv = env as unknown as Env
 
   // Stateless fast path: api-security already verified this tenant membership
   // from token claims. Reuse it with zero D1 (no createAuth/getSession/verify).
-  const cachedFast = getCachedFastActor(request)
-  if (
-    cachedFast &&
-    cachedFast.tenantSlug === tenantSlug &&
-    cachedFast.actor.tenantId &&
-    cachedFast.actor.tenantId === tenant.id
-  ) {
-    const fast = cachedFast.actor
-    assertTenantMfa(request, tenant.requireMfa === true, fast.mfaVerified === true)
-    if (
-      fast.isSuperAdminByToken ||
-      isSuperAdminEmail(
-        fast.actorEmail,
-        parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS),
-        fast.emailVerified
-      )
-    ) {
-      return {
-        tenant: {
-          tenant: {
-            id: tenant.id,
-            slug: tenant.slug,
-            name: tenant.name,
-            status: tenant.status,
-            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-          },
-          resources: {
-            mode: 'shared',
-          },
-        },
-      }
+  const fastActor = matchesCachedFastActor(request, tenantSlug, tenant.id)
+  if (fastActor) {
+    assertTenantMfa(request, tenant.requireMfa === true, fastActor.mfaVerified === true)
+    const superAdminEmails = parseSuperAdminEmails((env as unknown as Env).SUPER_ADMIN_EMAILS)
+    if (isSuperAdminFastActor(fastActor, superAdminEmails)) {
+      return { tenant: tenantContextPayload(tenant) }
     }
     if (superAdminOnly) throw tenantStateError(tenantSlug, tenant.status)
-    const fastRole = fast.tenantRole ?? fast.customTenantRole
+    const fastRole = fastActor.tenantRole ?? fastActor.customTenantRole
     if (fastRole) {
       // Seed the per-request membership cache so downstream readers reuse it.
       const resolved = Promise.resolve(fastRole)
-      setCachedMembership(request, fast.actorId, tenant.id, resolved)
-      setCachedMembership(request, fast.actorId, tenantSlug, resolved)
-      return {
-        tenant: {
-          tenant: {
-            id: tenant.id,
-            slug: tenant.slug,
-            name: tenant.name,
-            status: tenant.status,
-            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-          },
-          resources: {
-            mode: 'shared',
-          },
-        },
-      }
+      setCachedMembership(request, fastActor.actorId, tenant.id, resolved)
+      setCachedMembership(request, fastActor.actorId, tenantSlug, resolved)
+      return { tenant: tenantContextPayload(tenant) }
     }
   }
 
-  const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
-  const session = await getSessionForRequest(auth, request)
-
-  if (session?.user) {
-    assertTenantMfa(request, tenant.requireMfa === true, isMfaVerifiedSession(session))
-    const sessionUserRole = (session.user as { role?: unknown }).role
-    const sessionPayloadRole = (session.session as { role?: unknown } | undefined)?.role
-    const isSuperAdminByRole =
-      hasSuperAdminRole(sessionUserRole) || hasSuperAdminRole(sessionPayloadRole)
-    if (
-      isSuperAdminByRole ||
-      isSuperAdminEmail(
-        session.user.email,
-        parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS),
-        session.user.emailVerified === true
-      )
-    ) {
-      return {
-        tenant: {
-          tenant: {
-            id: tenant.id,
-            slug: tenant.slug,
-            name: tenant.name,
-            status: tenant.status,
-            mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-            mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-            mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-          },
-          resources: {
-            mode: 'shared',
-          },
-        },
-      }
-    }
-
-    if (superAdminOnly) throw tenantStateError(tenantSlug, tenant.status)
-
-    let rolePromise = getCachedMembership(request, session.user.id, tenant.id)
-    if (!rolePromise) {
-      rolePromise = getCachedMembership(request, session.user.id, tenantSlug)
-    }
-    if (!rolePromise) {
-      rolePromise = verifyTenantMembership(db, session.user.id, tenant.id)
-      setCachedMembership(request, session.user.id, tenant.id, rolePromise)
-      setCachedMembership(request, session.user.id, tenantSlug, rolePromise)
-    }
-    const role = await rolePromise
-    if (!role) {
-      throw status(403, {
-        success: false,
-        error: {
-          code: 'FORBIDDEN',
-          message: `User is not a member of tenant '${tenantSlug}'`,
-        },
-      })
-    }
-  }
+  const ctx = await resolveAuthenticatedTenantContext(
+    request,
+    db,
+    tenant,
+    tenantSlug,
+    superAdminOnly
+  )
+  if (ctx) return { tenant: ctx }
 
   if (superAdminOnly) throw tenantStateError(tenantSlug, tenant.status)
 
   // Attach tenant context to request
-  return {
-    tenant: {
-      tenant: {
-        id: tenant.id,
-        slug: tenant.slug,
-        name: tenant.name,
-        status: tenant.status,
-        mediaUploadMaxBytes: tenant.mediaUploadMaxBytes,
-        mediaUploadMaxDimension: tenant.mediaUploadMaxDimension,
-        mediaAllowedMimeTypes: tenant.mediaAllowedMimeTypes,
-      },
-      resources: {
-        mode: 'shared',
-      },
-    },
-  }
+  return { tenant: tenantContextPayload(tenant) }
 })
+
+/** Request-scoped tenant lookup backed by the per-request + in-isolate caches. */
+async function resolveTenantRow(
+  request: Request,
+  db: Database,
+  tenantSlug: string
+): Promise<TenantRow | undefined> {
+  let tenantPromise = getCachedTenant(request, tenantSlug)
+  if (!tenantPromise) {
+    tenantPromise = tenantsRepository.findBySlug(db, tenantSlug)
+    setCachedTenant(request, tenantSlug, tenantPromise)
+  }
+  return tenantPromise
+}
+
+/**
+ * Verified fast-path actor from the api-security guard, or undefined when the
+ * cached claim does not describe exactly this tenant.
+ */
+function matchesCachedFastActor(
+  request: Request,
+  tenantSlug: string,
+  tenantId: string
+): FastPathActor | undefined {
+  const cachedFast = getCachedFastActor(request)
+  if (
+    !cachedFast ||
+    cachedFast.tenantSlug !== tenantSlug ||
+    !cachedFast.actor.tenantId ||
+    cachedFast.actor.tenantId !== tenantId
+  ) {
+    return undefined
+  }
+  return cachedFast.actor
+}
+
+/**
+ * Session-backed tenant context for authenticated callers: super-admins pass in
+ * every state (HS-04/H11 MFA still asserted); members get a context only when
+ * membership exists (otherwise the caller's `superAdminOnly`/403 gate applies).
+ * Returns undefined for anonymous callers and non-privileged members.
+ */
+async function resolveAuthenticatedTenantContext(
+  request: Request,
+  db: Database,
+  tenant: TenantRow,
+  tenantSlug: string,
+  superAdminOnly: boolean
+): Promise<TenantContext | undefined> {
+  const typedEnv = env as unknown as Env
+  const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
+  const session = await getSessionForRequest(auth, request)
+  if (!session?.user) return undefined
+
+  assertTenantMfa(request, tenant.requireMfa === true, isMfaVerifiedSession(session))
+  if (isSuperAdminSession(session, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))) {
+    return tenantContextPayload(tenant)
+  }
+
+  // HS-04: non-super-admins are rejected on state before membership is probed
+  // (never leak member/non-member distinction for pending/disabled tenants).
+  if (superAdminOnly) throw tenantStateError(tenantSlug, tenant.status)
+
+  let rolePromise = getCachedMembership(request, session.user.id, tenant.id)
+  if (!rolePromise) {
+    rolePromise = getCachedMembership(request, session.user.id, tenantSlug)
+  }
+  if (!rolePromise) {
+    rolePromise = verifyTenantMembership(db, session.user.id, tenant.id)
+    setCachedMembership(request, session.user.id, tenant.id, rolePromise)
+    setCachedMembership(request, session.user.id, tenantSlug, rolePromise)
+  }
+  const role = await rolePromise
+  if (!role) {
+    throw status(403, {
+      success: false,
+      error: {
+        code: 'FORBIDDEN',
+        message: `User is not a member of tenant '${tenantSlug}'`,
+      },
+    })
+  }
+  return undefined
+}

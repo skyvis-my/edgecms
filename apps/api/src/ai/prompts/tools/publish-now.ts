@@ -17,5 +17,3 @@ export const publishNowTool = {
     })
   ),
 }
-
-export type PublishNowToolParams = typeof publishNowTool.parameters.infer
