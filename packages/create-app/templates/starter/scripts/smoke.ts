@@ -109,6 +109,7 @@ if (
 
 const publicReadPath = `/api/tenants/${requiredEnv.EDGE_CMS_TENANT}/api/public/${requiredEnv.EDGE_CMS_COLLECTION}/${seedFixture.entry.slug}`
 
+// --- Generated-process smoke verification ---
 async function waitForEndpoint(url: string, timeoutMs = 8000): Promise<boolean> {
   const start = Date.now()
   while (Date.now() - start < timeoutMs) {
@@ -116,6 +117,7 @@ async function waitForEndpoint(url: string, timeoutMs = 8000): Promise<boolean> 
       const res = await fetch(url)
       if (res.ok) return true
     } catch {
+      // Retry until ready
     }
     await new Promise((r) => setTimeout(r, 100))
   }
@@ -130,6 +132,7 @@ async function cleanupChildren() {
       try {
         child.kill('SIGTERM')
       } catch {
+        // Ignored
       }
     }
   }
@@ -141,6 +144,7 @@ try {
   const apiPort = new URL(apiUrl).port || '8787'
   const adminPort = new URL(adminUrl).port || '5173'
 
+  // Probe if API is already running; if not, spawn it
   let apiRunning = false
   try {
     const probe = await fetch(`${apiUrl}/health`)
@@ -157,6 +161,7 @@ try {
     childrenToCleanup.push(apiProc)
   }
 
+  // Probe if Admin is already running; if not, spawn it
   let adminRunning = false
   try {
     const probe = await fetch(`${adminUrl}/health`)
@@ -183,6 +188,7 @@ try {
     throw new Error(`Starter Admin failed to become ready at ${adminUrl}/health within 8 seconds.`)
   }
 
+  // 1. Verify API Health response
   const apiHealthRes = await fetch(`${apiUrl}/health`)
   if (!apiHealthRes.ok) {
     throw new Error(`Starter API health responded with HTTP ${apiHealthRes.status}`)
@@ -192,6 +198,7 @@ try {
     throw new Error(`Unexpected API health status: ${JSON.stringify(apiHealthJson)}`)
   }
 
+  // 2. Verify API Public Read CMS JSON
   const publicRes = await fetch(`${apiUrl}${publicReadPath}`)
   if (!publicRes.ok) {
     throw new Error(`Starter API public read returned HTTP ${publicRes.status} for ${publicReadPath}`)
@@ -206,6 +213,7 @@ try {
     )
   }
 
+  // 3. Verify Admin UI HTML
   const adminRes = await fetch(adminUrl)
   if (!adminRes.ok) {
     throw new Error(`Starter Admin root returned HTTP ${adminRes.status}`)
