@@ -49,16 +49,6 @@ export const assetVariants = sqliteTable(
   ]
 )
 
-/**
- * R2 GC outbox — durable intent log for R2 object deletes.
- *
- * hardDelete removes D1 rows first, then enqueues one row per object key
- * here BEFORE attempting the R2 deletes. Each key is marked sent after a
- * successful r2.delete, or left pending with a backoff for the sweeper
- * (see sweepR2GcOutbox, invoked by gcSoftDeleted / POST /gc). R2 deletes
- * are idempotent, so crash-replayed rows are safe. objectKey is UNIQUE so
- * double-enqueue collapses.
- */
 export const r2GcOutbox = sqliteTable(
   'r2_gc_outbox',
   {

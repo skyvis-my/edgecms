@@ -3,7 +3,6 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import type { TrustedPluginAiTool } from '@/plugins/trusted-plugin-catalog'
 
-// Mock the problematic version schema before imports
 vi.mock('@/shared/schemas/version', () => ({
   entryVersion: {
     // oxlint-disable-next-line lint/suspicious/noExplicitAny: Mock type
@@ -28,7 +27,6 @@ vi.mock('@/shared/schemas/version', () => ({
   },
 }))
 
-// Mock the AI SDK generateText function
 vi.mock('ai', () => ({
   generateText: vi.fn(),
   tool: vi.fn((opts) => opts),
@@ -55,7 +53,6 @@ vi.mock('@/plugins/plugin-loader', () => ({
   createLoadedPluginRoutesController: vi.fn(),
 }))
 
-// Mock the model registry
 vi.mock('../../ai/providers/registry', () => ({
   getModel: vi.fn(() => ({
     doGenerate: vi.fn(),
@@ -65,7 +62,6 @@ vi.mock('../../ai/providers/registry', () => ({
   })),
 }))
 
-// Mock the context builder
 vi.mock('../../ai/context/context-builder', () => ({
   buildContextPackFromDb: vi.fn(() => ({
     collections: [
@@ -122,7 +118,6 @@ describe('AI Service', () => {
 
   describe('generateCommands', () => {
     it('generates valid command envelopes from AI tool calls', async () => {
-      // Mock AI SDK response with a single createEntry tool call
       const { generateText } = await import('ai')
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -235,7 +230,6 @@ describe('AI Service', () => {
       const { generateText } = await import('ai')
       const { AI_TOOLS } = await import('../../ai/prompts/tools')
 
-      // Mock the validation to return an error with problems
       const originalCreateEntryTool = AI_TOOLS.createEntry
       // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing mock
       vi.spyOn(AI_TOOLS.createEntry, 'parameters' as any).mockReturnValue({
@@ -259,7 +253,6 @@ describe('AI Service', () => {
                 toolCallId: 'call-1',
                 toolName: 'createEntry',
                 args: {
-                  // Missing required field: collectionId
                   slug: 'test',
                   data: {},
                 },
@@ -284,7 +277,6 @@ describe('AI Service', () => {
         })
       ).rejects.toThrow(/Invalid tool arguments/)
 
-      // Restore original
       // @ts-expect-error - Restoring readonly property
       AI_TOOLS.createEntry = originalCreateEntryTool
     })
@@ -448,7 +440,6 @@ describe('AI Service', () => {
         db: mockDb,
       })
 
-      // Verify generateText was called with converted tools
       expect(generateText).toHaveBeenCalled()
       const call = mockGenerateText.mock.calls[0]?.[0]
       expect(call?.tools).toBeDefined()

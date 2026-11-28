@@ -1,6 +1,3 @@
-/**
- * Unit tests for webhook queue consumer.
- */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
@@ -11,11 +8,9 @@ const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Dat
 
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 
-// Mock the global fetch function
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch
 
-// Mock drizzle-orm/d1
 vi.mock('drizzle-orm/d1', () => ({
   drizzle: vi.fn(),
 }))
@@ -38,7 +33,6 @@ describe('handleQueue', () => {
   })
 
   it('delivers webhook successfully and records delivery', async () => {
-    // Mock successful HTTP response
     mockFetch.mockResolvedValue(
       new Response('OK', {
         status: 200,
@@ -75,7 +69,6 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify fetch was called with correct parameters
     expect(mockFetch).toHaveBeenCalledWith(
       'https://example.com/webhook',
       expect.objectContaining({
@@ -90,7 +83,6 @@ describe('handleQueue', () => {
       })
     )
 
-    // Verify message was acknowledged
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
   })
@@ -177,7 +169,6 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Extract the signature from the fetch call
     const fetchCall = mockFetch.mock.calls[0]
     expect(fetchCall).toBeDefined()
     if (!fetchCall) {
@@ -186,11 +177,9 @@ describe('handleQueue', () => {
     const headers = fetchCall[1].headers
     const signature = headers['x-edgecms-signature']
 
-    // Verify signature format
     expect(signature).toMatch(/^sha256=[a-f0-9]{64}$/)
     expect(headers['x-webhook-signature']).toBe(signature)
 
-    // Verify signature is deterministic (same input = same signature)
     mockFetch.mockClear()
     await handleQueue(batch, mockEnv)
     const secondFetchCall = mockFetch.mock.calls[0]
@@ -203,7 +192,6 @@ describe('handleQueue', () => {
   })
 
   it('retries on delivery failure with exponential backoff', async () => {
-    // Mock failed HTTP response
     mockFetch.mockResolvedValue(
       new Response('Internal Server Error', {
         status: 500,
@@ -239,13 +227,11 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify message was retried (not acknowledged)
     expect(mockMessage.retry).toHaveBeenCalledTimes(1)
     expect(mockMessage.ack).not.toHaveBeenCalled()
   })
 
   it('marks as failed after max retries exhausted', async () => {
-    // Mock failed HTTP response
     mockFetch.mockResolvedValue(
       new Response('Internal Server Error', {
         status: 500,
@@ -283,18 +269,15 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify message was acknowledged (removed from queue)
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
 
-    // Verify error was logged
     expect(consoleErrorSpy).toHaveBeenCalled()
 
     consoleErrorSpy.mockRestore()
   })
 
   it('handles network errors', async () => {
-    // Mock fetch error (network failure)
     mockFetch.mockRejectedValue(new Error('Network error'))
 
     const message: WebhookQueueMessage = {
@@ -325,13 +308,11 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify message was retried
     expect(mockMessage.retry).toHaveBeenCalledTimes(1)
     expect(mockMessage.ack).not.toHaveBeenCalled()
   })
 
   it('handles timeout by aborting request', async () => {
-    // Mock fetch to reject with abort error (simulates timeout)
     mockFetch.mockRejectedValue(new Error('The operation was aborted'))
 
     const message: WebhookQueueMessage = {
@@ -360,15 +341,12 @@ describe('handleQueue', () => {
 
     const batch = createMessageBatch([mockMessage])
 
-    // This should timeout and retry
     await handleQueue(batch, mockEnv)
 
-    // Verify message was retried (timeout treated as failure)
     expect(mockMessage.retry).toHaveBeenCalledTimes(1)
   })
 
   it('processes multiple messages in batch', async () => {
-    // Mock successful HTTP response for both requests
     mockFetch.mockImplementation(() => Promise.resolve(new Response('OK', { status: 200 })))
 
     const message1: WebhookQueueMessage = {
@@ -423,10 +401,8 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify both webhooks were delivered
     expect(mockFetch).toHaveBeenCalledTimes(2)
     expect(mockMessage1.ack).toHaveBeenCalledTimes(1)
-    // Check if either ack or retry was called for message 2
     const message2Processed =
       mockMessage2.ack.mock.calls.length + mockMessage2.retry.mock.calls.length
     expect(message2Processed).toBeGreaterThan(0)
@@ -477,7 +453,6 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify custom headers were included
     const fetchCall = mockFetch.mock.calls[0]
     expect(fetchCall).toBeDefined()
     if (!fetchCall) {
@@ -593,7 +568,6 @@ describe('handleQueue', () => {
   })
 
   it('handles unexpected errors during processing', async () => {
-    // Mock database error by rejecting the insert operation
     const insertChain = {
       values: vi.fn().mockRejectedValue(new Error('Database error')),
     }
@@ -632,10 +606,8 @@ describe('handleQueue', () => {
 
     await handleQueue(batch, mockEnv)
 
-    // Verify error was logged
     expect(consoleErrorSpy).toHaveBeenCalled()
 
-    // Verify message was retried to prevent data loss
     expect(mockMessage.retry).toHaveBeenCalledTimes(1)
 
     consoleErrorSpy.mockRestore()
@@ -827,7 +799,6 @@ describe('handleQueue', () => {
         tenantId: 'global',
       }
 
-      // attempt = 1 (msg.attempts = 0), currentAttempt = 1, delay = 10 * 3^0 = 10s
       const mockMessage1 = {
         id: 'msg-retry-1',
         timestamp: new Date(),
@@ -845,7 +816,6 @@ describe('handleQueue', () => {
       expect(d1).toBeLessThanOrEqual(10)
       expect(mockMessage1.ack).not.toHaveBeenCalled()
 
-      // attempt = 2 (msg.attempts = 1), currentAttempt = 2, jittered between 5 and 20s
       const mockMessage2 = {
         id: 'msg-retry-2',
         timestamp: new Date(),
@@ -862,7 +832,6 @@ describe('handleQueue', () => {
       expect(d2).toBeGreaterThanOrEqual(5)
       expect(d2).toBeLessThanOrEqual(20)
 
-      // attempt = 3 (msg.attempts = 2), currentAttempt = 3, jittered between 5 and 40s
       const mockMessage3 = {
         id: 'msg-retry-3',
         timestamp: new Date(),
@@ -898,7 +867,6 @@ describe('handleQueue', () => {
         tenantId: 'global',
       }
 
-      // 5th attempt on maxRetries=5 -> exhausted!
       const mockMessage = {
         id: 'msg-dead-1',
         timestamp: new Date(),
@@ -913,7 +881,6 @@ describe('handleQueue', () => {
       expect(mockMessage.ack).toHaveBeenCalledTimes(1)
       expect(mockMessage.retry).not.toHaveBeenCalled()
 
-      // Verify delivery record status is 'failed' and nextRetryAt is null
       const failedDelivery = mockOrm.insertValues.find(
         (v) => v.eventId === 'event-dead-letter-1'
       )
@@ -924,7 +891,6 @@ describe('handleQueue', () => {
     })
 
     it('re-enqueues message with msg.retry() on unexpected uncaught runtime exception', async () => {
-      // Cause an unexpected throw inside deliverWebhook or message processing
       mockFetch.mockImplementation(() => {
         throw new Error('Fatal socket segmentation fault')
       })
@@ -955,7 +921,6 @@ describe('handleQueue', () => {
 
       await handleQueue(createMessageBatch([mockMessage]), mockEnv)
 
-      // On unexpected exception, message is retried to prevent silent data drop
       expect(mockMessage.retry).toHaveBeenCalledTimes(1)
       expect(mockMessage.ack).not.toHaveBeenCalled()
     })
@@ -998,7 +963,6 @@ describe('handleQueue', () => {
 
       await handleQueue(createMessageBatch([mockMessage]), mockEnv)
 
-      // Blocked destinations are immediately acknowledged to avoid spamming restricted IPs
       expect(mockMessage.ack).toHaveBeenCalledTimes(1)
       expect(mockMessage.retry).not.toHaveBeenCalled()
       expect(mockFetch).not.toHaveBeenCalled()
@@ -1081,11 +1045,9 @@ describe('handleQueue', () => {
 
       await handleQueue(createMessageBatch([msgSuccess, msgRetry, msgDeadLetter]), mockEnv)
 
-      // msgSuccess: delivered -> ack
       expect(msgSuccess.ack).toHaveBeenCalledTimes(1)
       expect(msgSuccess.retry).not.toHaveBeenCalled()
 
-      // msgRetry: retry with backoff -> retry({ delaySeconds })
       expect(msgRetry.retry).toHaveBeenCalledWith(
         expect.objectContaining({ delaySeconds: expect.any(Number) })
       )
@@ -1094,7 +1056,6 @@ describe('handleQueue', () => {
       expect(mixedDelay).toBeLessThanOrEqual(20)
       expect(msgRetry.ack).not.toHaveBeenCalled()
 
-      // msgDeadLetter: max retries reached -> ack
       expect(msgDeadLetter.ack).toHaveBeenCalledTimes(1)
       expect(msgDeadLetter.retry).not.toHaveBeenCalled()
     })
@@ -1150,8 +1111,6 @@ describe('handleQueue', () => {
 
       expect(msg1.ack).toHaveBeenCalledTimes(1)
       expect(msg2.ack).toHaveBeenCalledTimes(1)
-      // Webhook config is looked up once, and deliveries are prefetched in bulk across the batch
-      // Total selects = 1 webhook + 1 delivery prefetch = 2 (instead of 4 without batch dedup)
       expect(mockOrm.select).toHaveBeenCalledTimes(2)
     })
 
@@ -1206,7 +1165,6 @@ describe('handleQueue', () => {
 
       expect(msg1.ack).toHaveBeenCalledTimes(1)
       expect(msg2.ack).toHaveBeenCalledTimes(1)
-      // 1 select for webhook + 1 select for existing delivery = 2 queries total (instead of 4)
       expect(mockOrm.select).toHaveBeenCalledTimes(2)
     })
 
@@ -1259,21 +1217,13 @@ describe('handleQueue', () => {
 
       await handleQueue(createMessageBatch([msg1, msg2]), mockEnv)
 
-      // Total selects is 2 (1 webhook config + 1 delivery lookup, cached for second message)
       expect(mockOrm.select).toHaveBeenCalledTimes(2)
     })
   })
 })
 
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
-/**
- * Creates a mock Drizzle-like DB with support for insert operations.
- * Supports the pattern: db.insert(table).values(data) -> Promise<void>
- */
 function createMockDrizzleDb(opts?: {
   webhookRows?: Array<{
     id: string

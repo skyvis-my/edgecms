@@ -9,25 +9,14 @@ import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
 import { logger } from '@/lib/logger'
 
-/**
- * Sync Status Indicator Component
- *
- * Displays sync state in the admin header with:
- * - Visual status icon (check, spinner, offline, error)
- * - Conflict/pending badges
- * - Tooltip with details
- * - Click to sync or navigate to conflicts
- */
 export function SyncStatusIndicator() {
   const navigate = useNavigate()
   const { status, lastSyncAt, conflictCount, pendingCount, error } = useSyncStore()
 
   const handleClick = async () => {
     if (conflictCount > 0) {
-      // Navigate to conflict resolution page
       navigate({ to: '/sync' })
     } else if (status !== 'syncing') {
-      // Trigger manual sync
       try {
         await triggerSync()
       } catch (err) {

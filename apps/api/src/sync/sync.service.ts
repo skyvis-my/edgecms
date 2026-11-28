@@ -164,7 +164,6 @@ export async function executeSyncPushCommands(params: {
   return results
 }
 
-/** Wrap a pushed command into the engine envelope with sync-actor attribution. */
 function toCommandEnvelope(command: SyncPushInputCommand, userId: string): CommandEnvelope {
   return {
     type: command.type as CommandEnvelope['type'],
@@ -177,7 +176,6 @@ function toCommandEnvelope(command: SyncPushInputCommand, userId: string): Comma
   }
 }
 
-/** Map an engine result onto a push outcome; VERSION_CONFLICT fetches server state. */
 async function classifyPushResult(
   index: number,
   result: Awaited<ReturnType<ExecuteCommandFn>>,

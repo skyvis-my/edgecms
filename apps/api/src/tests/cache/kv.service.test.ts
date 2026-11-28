@@ -31,7 +31,6 @@ describe('kvService', () => {
     })
 
     it('returns stored version number', async () => {
-      // Store a version first
       await kv.put('version:articles:en', '5')
 
       const version = await kvService.getCurrentVersion(kv, 'articles', 'en')
@@ -81,7 +80,6 @@ describe('kvService', () => {
     })
 
     it('returns null for invalid JSON', async () => {
-      // Override get to return invalid JSON
       mockKv.get.mockResolvedValueOnce('not valid json{{{' as unknown)
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -147,7 +145,6 @@ describe('kvService', () => {
       const data = { entries: [] }
       await kv.put('v1:snapshot:articles:en:list', JSON.stringify(data))
 
-      // Should work with namespace parameter
       const result = await kvService.getSnapshot(
         kv,
         'v1:snapshot:articles:en:list',
@@ -161,7 +158,6 @@ describe('kvService', () => {
       const { CACHE_NAMESPACE } = await import(`../../cache/cache-config?bypass=${Date.now() + 2}`)
       const data = { test: 'data' }
 
-      // Should work with namespace parameter
       await kvService.putSnapshot(
         kv,
         'v1:snapshot:test',

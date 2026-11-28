@@ -1,11 +1,3 @@
-/**
- * Engine outbox tests (H1 write path).
- *
- * H1: the success path must write the webhook outbox row in the SAME batch
- * as the processed command, so a crash between DB commit and queue.sendBatch
- * cannot lose the webhook. The emitted event and the outbox row share one
- * eventId (linked via metadata.outboxEventId) for producer close-out.
- */
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandContext } from '../../commands/engine'

@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { entryStatus, id } from '@/shared/schemas'
 
-/**
- * AI tool for updating an existing entry.
- *
- * This tool allows the AI to modify entry content, change status, or update the slug.
- * Updates are partial — only the specified fields are changed, others remain unchanged.
- */
 export const updateEntryTool = {
   name: 'updateEntry',
   description:

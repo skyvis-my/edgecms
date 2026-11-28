@@ -6,13 +6,6 @@ import { sweepR2GcOutbox } from '@/assets/r2-gc.repository'
 import { logger } from '@/observability/logger'
 import { drizzle } from 'drizzle-orm/d1'
 
-/**
- * Cloudflare Worker entrypoint for scheduled cron execution.
- *
- * Primary scheduling is managed via Durable Object alarms (`PublishScheduler`
- * in `edgecms-api`). This standalone cron worker acts as an optional scheduled
- * sweeper that periodically reconciles any orphaned schedule intents.
- */
 export default {
   async scheduled(
     controller: ScheduledController,

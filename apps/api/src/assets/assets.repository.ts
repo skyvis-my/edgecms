@@ -28,10 +28,6 @@ function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetV
   return map
 }
 
-/**
- * Legacy mock-driver path for findVariant: fetch variant rows for the asset with a
- * single select (no join) and pick the one matching variant+format in JS.
- */
 async function findVariantViaMockSelect(
   db: Database,
   assetId: string,
@@ -49,8 +45,6 @@ async function findVariantViaMockSelect(
       ? await scope.all()
       : ((await scope) as unknown as Array<AssetVariantRow | { variant: AssetVariantRow }>)
   for (const row of variantRows) {
-    // Join path wraps rows as { variant: {...} }; plain variant rows
-    // also have a `variant` *string* key, so only unwrap objects.
     const wrapped =
       row && typeof row === 'object' && 'variant' in row
         ? (row as { variant: unknown }).variant
@@ -182,14 +176,9 @@ export const assetsRepository = {
     const fromChain = db
       .select({ variant: assetVariants })
       .from(assetVariants) as unknown as { innerJoin?: unknown }
-    // Legacy fallback for mock drivers without innerJoin: single variant
-    // select + JS find. (The probe select above already consumed one mock
-    // queue slot, so this fallback uses exactly one more select to stay
-    // aligned with canned mock results.) Real D1 keeps the join path below.
     if (typeof fromChain.innerJoin !== 'function') {
       return await findVariantViaMockSelect(db, assetId, variant, format)
     }
-    // Single query: join asset scope check + variant+format predicates (no fetch-all + JS find).
     const rows = await (fromChain as unknown as {
       innerJoin: (
         ...args: unknown[]
@@ -249,8 +238,6 @@ export const assetsRepository = {
   async deleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
     const tenantScope = resolveTenantScope(tenantId)
-    // Intentionally matches live AND soft-deleted rows: hard-delete/GC paths
-    // must remove rows already marked deletedAt. Tenant scoping still applies.
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
@@ -369,7 +356,6 @@ export const assetsRepository = {
       .from(assets)
       .where(and(...filters))
       .orderBy(
-        // Prioritize prefix filename matches before generic contains matches.
         sql`CASE WHEN lower(${assets.filename}) LIKE lower(${`${input.term}%`}) THEN 0 ELSE 1 END`,
         desc(assets.createdAt)
       )

@@ -153,11 +153,9 @@ describe('RelatedEntriesDisplay', () => {
     expect(moveUpButtons[0]!.getAttribute('disabled')).toBeDefined()
     expect(moveDownButtons[1]!.getAttribute('disabled')).toBeDefined()
 
-    // Move first item down
     fireEvent.click(moveDownButtons[0]!)
     expect(onReorder).toHaveBeenCalledWith(['e2', 'e1'])
 
-    // Move second item up
     fireEvent.click(moveUpButtons[1]!)
     expect(onReorder).toHaveBeenCalledWith(['e2', 'e1'])
   })

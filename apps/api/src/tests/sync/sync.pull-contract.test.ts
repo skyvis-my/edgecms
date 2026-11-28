@@ -135,8 +135,6 @@ describe('sync pull contract', () => {
   })
 
   it('returns full entry payload fields after updateEntry push and pull', async () => {
-    // Directly populate changeLogRows to test pull contract in isolation,
-    // avoiding mock pollution from other test files that mock the engine.
     changeLogRows.push({
       sequence: changeSequence++,
       id: 'cl-1',

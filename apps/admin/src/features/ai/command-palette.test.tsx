@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { CommandPalette } from './components/command-palette'
 
-// Mock TanStack Router
 const mockNavigate = vi.fn()
 const mockAIMutate = vi.fn()
 const mockUseAICommand = {
@@ -22,7 +21,6 @@ vi.mock('@tanstack/react-router', () => {
   }
 })
 
-// Mock AI API
 vi.mock('./api', () => ({
   useAiCommand: () => mockUseAiCommandImpl(),
 }))
@@ -36,7 +34,6 @@ vi.mock('@/features/commands/use-execute-command', () => ({
   }),
 }))
 
-// Mock tenant slug so navigation paths are deterministic regardless of localStorage
 vi.mock('@/features/tenants/api', () => ({
   getCurrentTenantSlug: () => 'test-tenant',
 }))
@@ -99,7 +96,6 @@ describe('CommandPalette', () => {
     mockUseAiCommandImpl.mockImplementation(() => mockUseAICommand)
     mockExecuteCommandMutateAsync.mockResolvedValue({})
     mockDryRunCommandMutateAsync.mockResolvedValue([{ field: 'title' }])
-    // Mock scrollIntoView for jsdom
     Element.prototype.scrollIntoView = vi.fn()
     Object.defineProperty(window, 'confirm', {
       writable: true,
@@ -120,13 +116,10 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Initially closed
     expect(screen.queryByPlaceholderText('Type a command or search...')).not.toBeInTheDocument()
 
-    // Press Cmd+K
     await user.keyboard('{Meta>}k{/Meta}')
 
-    // Now open
     await waitFor(() => {
       expect(screen.getByPlaceholderText('Type a command or search...')).toBeInTheDocument()
     })
@@ -136,17 +129,14 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Open palette
     await user.keyboard('{Meta>}k{/Meta}')
 
     await waitFor(() => {
       expect(screen.getByPlaceholderText('Type a command or search...')).toBeInTheDocument()
     })
 
-    // Press Cmd+K again
     await user.keyboard('{Meta>}k{/Meta}')
 
-    // Should be closed
     await waitFor(() => {
       expect(screen.queryByPlaceholderText('Type a command or search...')).not.toBeInTheDocument()
     })
@@ -156,7 +146,6 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Open palette
     await user.keyboard('{Meta>}k{/Meta}')
 
     await waitFor(() => {
@@ -171,12 +160,10 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Open palette
     await user.keyboard('{Meta>}k{/Meta}')
 
     const input = await screen.findByPlaceholderText('Type a command or search...')
 
-    // Type "collection"
     await user.type(input, 'collection')
 
     await waitFor(() => {
@@ -190,15 +177,12 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Open palette
     await user.keyboard('{Meta>}k{/Meta}')
 
     const collectionsCommand = await screen.findByText('Go to Collections')
 
-    // Click command
     await user.click(collectionsCommand)
 
-    // Should navigate and close palette
     await waitFor(() => {
       expect(mockNavigate).toHaveBeenCalledWith({ to: '/tenants/test-tenant/collections' })
       expect(screen.queryByPlaceholderText('Type a command or search...')).not.toBeInTheDocument()
@@ -209,7 +193,6 @@ describe('CommandPalette', () => {
     const user = userEvent.setup()
     render(<CommandPalette />, { wrapper: createWrapper() })
 
-    // Open palette
     await user.keyboard('{Meta>}k{/Meta}')
 
     await waitFor(() => {

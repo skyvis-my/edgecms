@@ -75,7 +75,6 @@ describe('webhook delivery service', () => {
         wait: waitFn,
       })
 
-      // Wait should be called between attempts, not after the final one
       expect(waitFn).toHaveBeenCalledTimes(2)
       expect(waitFn).toHaveBeenNthCalledWith(1, 10) // attempt 1
       expect(waitFn).toHaveBeenNthCalledWith(2, 20) // attempt 2
@@ -178,7 +177,6 @@ describe('webhook delivery service', () => {
         wait: waitFn,
       })
 
-      // Default backoff for attempt 1 should be calculateBackoffDelay(1) = 10
       expect(waitFn).toHaveBeenCalledTimes(1)
       expect(waitFn).toHaveBeenCalledWith(10)
     })
@@ -248,7 +246,6 @@ describe('webhook delivery service', () => {
         wait: async () => undefined,
       })
 
-      // Should have the last attempt's result
       expect(result.status).toBe(504)
       expect(result.body).toBe('gateway timeout')
       expect(result.attempts).toBe(3)
@@ -283,7 +280,6 @@ describe('webhook delivery service', () => {
         wait: async () => undefined,
       })
 
-      // backoff is called between attempts, not after the last one
       expect(backoffFn).toHaveBeenCalledTimes(3)
       expect(backoffFn).toHaveBeenNthCalledWith(1, 1)
       expect(backoffFn).toHaveBeenNthCalledWith(2, 2)
@@ -305,7 +301,6 @@ describe('webhook delivery service', () => {
     })
 
     it('follows exponential backoff with base 3', () => {
-      // Formula: 10 * 3^(attempt - 1)
       expect(calculateBackoffDelay(4)).toBe(270)
       expect(calculateBackoffDelay(5)).toBe(810)
     })
@@ -315,7 +310,6 @@ describe('webhook delivery service', () => {
     })
 
     it('returns correct value for attempt 0', () => {
-      // 10 * 3^(-1) = 10/3 = 3.333...
       const result = calculateBackoffDelay(0)
       expect(result).toBeCloseTo(10 / 3, 5)
     })
@@ -418,11 +412,9 @@ describe('webhook delivery service', () => {
     })
 
     it('produces different signatures for different key orderings in payload', async () => {
-      // JSON.stringify preserves insertion order, so different key orderings may differ
       const headers1 = await signPayload('secret', { a: 1, b: 2 })
       const headers2 = await signPayload('secret', { b: 2, a: 1 })
 
-      // If the JSON serialization differs, signatures differ
       const json1 = JSON.stringify({ a: 1, b: 2 })
       const json2 = JSON.stringify({ b: 2, a: 1 })
       if (json1 !== json2) {
@@ -472,7 +464,6 @@ describe('webhook delivery service', () => {
       const headers = await signPayload('secret', { event: 'test' })
       const hexPart = headers['x-edgecms-signature'].slice('sha256='.length)
       expect(hexPart).toHaveLength(64)
-      // Ensure it is valid hex
       expect(hexPart).toMatch(/^[a-f0-9]+$/)
     })
   })
@@ -489,7 +480,6 @@ describe('webhook delivery service', () => {
       expect(headers['x-edgecms-signature-v1']).toBe(`t=${fixedTime},v1=${signature}`)
       expect(headers['x-edgecms-timestamp']).toBe(String(fixedTime))
 
-      // Verification succeeds at exact time
       const verifyOk = await verifyWebhookSignature(
         headers['x-edgecms-signature-v1'],
         secret,
@@ -499,7 +489,6 @@ describe('webhook delivery service', () => {
       )
       expect(verifyOk.valid).toBe(true)
 
-      // Verification fails if payload changed
       const verifyTampered = await verifyWebhookSignature(
         headers['x-edgecms-signature-v1'],
         secret,
@@ -510,7 +499,6 @@ describe('webhook delivery service', () => {
       expect(verifyTampered.valid).toBe(false)
       expect(verifyTampered.reason).toBe('Signature mismatch')
 
-      // Verification fails if secret incorrect
       const verifyWrongSecret = await verifyWebhookSignature(
         headers['x-edgecms-signature-v1'],
         'wrong-secret',
@@ -520,7 +508,6 @@ describe('webhook delivery service', () => {
       )
       expect(verifyWrongSecret.valid).toBe(false)
 
-      // Verification fails if outside tolerance window (> 300s)
       const verifyExpired = await verifyWebhookSignature(
         headers['x-edgecms-signature-v1'],
         secret,

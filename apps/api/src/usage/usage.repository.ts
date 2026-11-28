@@ -13,7 +13,6 @@ export type UsageRollupDelta = {
 type UsageDailyRow = typeof usageDaily.$inferSelect
 
 export const usageRepository = {
-  /** Add deltas to their daily rows in one D1 batch (upsert, summing `value`). */
   async addDailyDeltas(db: Database, deltas: UsageRollupDelta[], now = new Date()): Promise<void> {
     if (deltas.length === 0) return
     const updatedAt = now.toISOString()
@@ -30,7 +29,6 @@ export const usageRepository = {
     await db.batch([first!, ...rest])
   },
 
-  /** Daily rows for one tenant and day (for host reporting and tests). */
   async findDaily(db: Database, tenantId: string, day: string): Promise<UsageDailyRow[]> {
     return db
       .select()

@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-// Mock the upstream repositories
 const mockCollectionsRepository = {
   findBySlug: mock(),
 }
@@ -29,9 +28,6 @@ describe('publicRepository', () => {
     vi.restoreAllMocks()
   })
 
-  // ==========================================================================
-  // findCollectionBySlug
-  // ==========================================================================
   describe('findCollectionBySlug', () => {
     it('delegates to collectionsRepository.findBySlug', async () => {
       const mockCollection = { id: 'c1', slug: 'posts', name: 'Posts' }
@@ -78,9 +74,6 @@ describe('publicRepository', () => {
     })
   })
 
-  // ==========================================================================
-  // findFirstVisibleEntryForCollection
-  // ==========================================================================
   describe('findFirstVisibleEntryForCollection', () => {
     it('returns the first visible entry for a collection', async () => {
       const entry = { id: 'e1', collectionId: 'c1', status: 'published', slug: 'hello-world' }

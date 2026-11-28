@@ -35,12 +35,6 @@ type ConflictResolverProps = {
 
 type FieldChoice = 'local' | 'server'
 
-/**
- * Conflict Resolver Component
- *
- * Shows side-by-side comparison of local vs server changes
- * Allows per-field merge or bulk "keep all" actions
- */
 export function ConflictResolver({ conflict, open, onClose }: ConflictResolverProps) {
   const [fieldChoices, setFieldChoices] = useState<Record<string, FieldChoice>>({})
   const [resolving, setResolving] = useState(false)
@@ -55,7 +49,6 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
     ?.entry
   const serverState = serverEntry?.data || {}
 
-  // Get all unique field keys from both local and server
   const allFields = Array.from(
     new Set([...Object.keys(localData), ...Object.keys(serverState)])
   ).sort()
@@ -84,7 +77,6 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
     setResolving(true)
 
     try {
-      // Build merged data based on field choices
       const mergedData: Record<string, unknown> = {}
 
       for (const field of allFields) {
@@ -100,7 +92,6 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         }
       }
 
-      // Build a new command envelope with merged data
       const mergedEnvelope = {
         ...envelope,
         payload: {
@@ -109,18 +100,14 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         },
       }
 
-      // Queue the merged command as pending
       await queueCommand(mergedEnvelope as never)
 
-      // Delete the conflicted item
       if (conflict.id !== undefined) {
         await db.commandQueue.delete(conflict.id)
       }
 
-      // Refresh counts
       await syncStore.refreshCounts()
 
-      // Trigger sync
       await triggerSync()
 
       toast.success('Conflict resolved', {

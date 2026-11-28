@@ -76,7 +76,6 @@ describe('NavGroup Component', () => {
     expect(screen.getByText('New')).toBeInTheDocument()
     expect(screen.getByText('Content')).toBeInTheDocument()
 
-    // Click collapsible trigger to expand subitems
     const contentTrigger = screen.getByRole('button', { name: /content/i })
     fireEvent.click(contentTrigger)
 

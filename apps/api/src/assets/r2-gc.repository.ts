@@ -3,7 +3,6 @@ import type { Database } from '@/database/db'
 import { r2GcOutbox } from '@/database/schema/assets.schema'
 import { logger } from '@/observability/logger'
 
-/** Row type inferred from the r2_gc_outbox table. */
 export type R2GcRow = typeof r2GcOutbox.$inferSelect
 
 const R2_GC_RETRY_DELAY_MS = 5 * 60 * 1000
@@ -12,18 +11,7 @@ function backoffIso(): string {
   return new Date(Date.now() + R2_GC_RETRY_DELAY_MS).toISOString()
 }
 
-/**
- * Durable R2-delete outbox repository + sweeper.
- *
- * All methods degrade gracefully on mock drivers without full query chains
- * (capability probes + safe fallbacks), following the webhook outbox pattern.
- */
 export const r2GcRepository = {
-  /**
-   * Enqueue object keys for guaranteed deletion. Double-enqueue of the same
-   * key collapses via UNIQUE(object_key). Returns false when the driver
-   * cannot persist (caller falls back to direct best-effort deletes).
-   */
   async enqueueKeys(db: Database, tenantId: string, keys: string[]): Promise<boolean> {
     const uniqueKeys = [...new Set(keys)].filter((k) => k.length > 0)
     if (uniqueKeys.length === 0) return true
@@ -54,8 +42,6 @@ export const r2GcRepository = {
       await pending
       return true
     } catch (err) {
-      // Concurrent enqueue of the same key is benign; anything else fails open
-      // (caller still attempts the direct delete) but is logged.
       if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return true
       logger.warn('r2_gc_enqueue_failed', {
         tenantId,
@@ -66,7 +52,6 @@ export const r2GcRepository = {
     }
   },
 
-  /** Claim up to `limit` due pending rows, oldest first. */
   async claimPending(db: Database, limit = 50): Promise<R2GcRow[]> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') return []
     const now = new Date().toISOString()
@@ -103,12 +88,10 @@ export const r2GcRepository = {
     return ((await chain) as R2GcRow[]).slice(0, limit)
   },
 
-  /** Mark a key deleted after successful r2.delete. */
   async markSentByKey(db: Database, objectKey: string): Promise<void> {
     await applyGcUpdate(db, objectKey, { status: 'sent', nextAttemptAt: null })
   },
 
-  /** Leave a key pending with a +5min backoff after a failed r2.delete. */
   async markFailedByKey(db: Database, objectKey: string): Promise<void> {
     await applyGcUpdate(db, objectKey, { status: 'pending', nextAttemptAt: backoffIso() })
   },
@@ -153,11 +136,6 @@ async function applyGcUpdate(
   }
 }
 
-/**
- * Sweep pending R2 deletes: claim due rows, r2.delete each (idempotent),
- * mark sent/failed. Returns counts. Never throws (r2 client errors are
- * per-key failures).
- */
 export async function sweepR2GcOutbox(
   db: Database,
   r2: Pick<R2Bucket, 'delete'>,

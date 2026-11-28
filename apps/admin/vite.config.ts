@@ -36,7 +36,6 @@ const INLINE_VENDOR_PACKAGES = new Set([
   'detect-node-es',
 ])
 
-// https://vite.dev/config/
 export default defineConfig({
   plugins: [
     tanstackRouter({
@@ -63,7 +62,6 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
-    // Ensure assets use relative paths for Worker serving
     assetsDir: 'assets',
     target: 'es2022',
     cssMinify: true,
@@ -125,6 +123,5 @@ export default defineConfig({
       },
     },
   },
-  // Base path for static file serving from Worker
   base: '/',
 })

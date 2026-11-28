@@ -2,19 +2,14 @@ import { and, count, desc, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 
-/** Row type inferred from the webhooks table. */
 export type WebhookRow = typeof webhooks.$inferSelect
 
-/** Insert type inferred from the webhooks table. */
 type WebhookInsert = typeof webhooks.$inferInsert
 
-/** Row type inferred from the webhook_deliveries table. */
 type WebhookDeliveryRow = typeof webhookDeliveries.$inferSelect
 
-/** Insert type inferred from the webhook_deliveries table. */
 type WebhookDeliveryInsert = typeof webhookDeliveries.$inferInsert
 
-/** Summary of webhook counts and latest delivery status breakdown. */
 export type WebhookStatusSummary = {
   total: number
   enabled: number
@@ -27,24 +22,12 @@ function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
 }
 
-/**
- * Data access layer for the webhooks and webhook_deliveries tables.
- *
- * Every method receives a Drizzle DB instance as its first argument
- * (dependency injection) so callers can pass in the request-scoped
- * database connection created from the D1 binding.
- */
-/**
- * Summarize webhook counts and latest delivery status breakdown, optionally
- * scoped to a tenant (dashboard composite).
- */
 async function fetchSummaryRows(
   query: { all?: () => Promise<SummaryRows> } & PromiseLike<SummaryRows>
 ): Promise<SummaryRows> {
   return typeof query.all === 'function' ? await query.all() : await query
 }
 
-/** Coerce a SQL aggregate cell to a finite non-negative count. */
 function summaryCount(value: unknown): number {
   const n = Number(value ?? 0)
   return Number.isFinite(n) ? n : 0
@@ -53,7 +36,6 @@ function summaryCount(value: unknown): number {
 type SummaryRows = Array<Partial<WebhookStatusSummary> & { value?: number }>
 
 export const webhooksRepository = {
-  /** List all webhooks ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
@@ -66,7 +48,6 @@ export const webhooksRepository = {
       .all()
   },
 
-  /** Count webhooks, optionally scoped to a tenant (dashboard composite). */
   async countByTenant(db: Database, tenantId?: string): Promise<number> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') return 0
     const base = db.select({ value: count() }).from(webhooks) as unknown as {
@@ -88,10 +69,6 @@ export const webhooksRepository = {
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
   },
 
-  /**
-   * Summarize webhook counts and latest delivery status breakdown, optionally
-   * scoped to a tenant (dashboard composite).
-   */
   async summarizeByTenant(db: Database, tenantId?: string): Promise<WebhookStatusSummary> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
       return { total: 0, enabled: 0, failed: 0, pending: 0, delivered: 0 }
@@ -127,7 +104,6 @@ export const webhooksRepository = {
     }
   },
 
-  /** Find a single webhook by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<WebhookRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
@@ -139,14 +115,12 @@ export const webhooksRepository = {
     return rows[0]
   },
 
-  /** Insert a new webhook row. */
   async create(db: Database, data: WebhookInsert): Promise<WebhookRow> {
     const rows = await db.insert(webhooks).values(data).returning()
     // oxlint-disable-next-line lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
     return rows[0]!
   },
 
-  /** Update an existing webhook by ID. Returns the updated row or undefined if not found. */
   async update(
     db: Database,
     id: string,
@@ -162,7 +136,6 @@ export const webhooksRepository = {
     return rows[0]
   },
 
-  /** Delete a webhook by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
@@ -172,10 +145,6 @@ export const webhooksRepository = {
     return rows.length > 0
   },
 
-  /**
-   * Find delivery logs for a webhook with pagination.
-   * Returns deliveries ordered by creation date (newest first).
-   */
   async findDeliveries(
     db: Database,
     webhookId: string,
@@ -184,7 +153,6 @@ export const webhooksRepository = {
     const limit = Math.min(100, Math.max(1, options?.limit ?? 50))
     const offset = Math.max(0, options?.offset ?? 0)
 
-    // Tenant scoping: deliveries join webhooks to enforce tenant ownership when provided.
     if (options?.tenantId) {
       const tenantScope = resolveTenantScope(options.tenantId)
       const rows = await db
@@ -208,21 +176,18 @@ export const webhooksRepository = {
       .all()
   },
 
-  /** Insert a new webhook delivery record. */
   async createDelivery(db: Database, data: WebhookDeliveryInsert): Promise<WebhookDeliveryRow> {
     const rows = await db.insert(webhookDeliveries).values(data).returning()
     // oxlint-disable-next-line lint/style/noNonNullAssertion: Drizzle insert().returning() always returns at least one row
     return rows[0]!
   },
 
-  /** Update an existing delivery record by ID. Returns the updated row or undefined if not found. */
   async updateDelivery(
     db: Database,
     id: string,
     data: Partial<Omit<WebhookDeliveryInsert, 'id'>>,
     webhookId?: string
   ): Promise<WebhookDeliveryRow | undefined> {
-    // Optional webhook scoping: only transition the delivery when it belongs to the webhook.
     const conds = [eq(webhookDeliveries.id, id)]
     if (webhookId) conds.push(eq(webhookDeliveries.webhookId, webhookId))
     const rows = await db

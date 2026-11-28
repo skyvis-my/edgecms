@@ -80,7 +80,6 @@ describe('privacyService.deleteUserData', () => {
     expect(count(`SELECT COUNT(*) n FROM tenant_users WHERE userId = 'alice'`)).toBe(0)
     expect(count(`SELECT COUNT(*) n FROM verification`)).toBe(1)
 
-    // Other users and all tenant content stay.
     expect(count(`SELECT COUNT(*) n FROM user`)).toBe(2)
     expect(count(`SELECT COUNT(*) n FROM session WHERE userId = 'bob'`)).toBe(1)
     expect(count(`SELECT COUNT(*) n FROM entries`)).toBe(1)

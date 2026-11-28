@@ -113,14 +113,6 @@ function finalizeObservability(
   }
 }
 
-/**
- * Elysia plugin for request observability and distributed tracing.
- *
- * Provides:
- * 1. Global context derivation: requestId, requestMetrics, metrics, parsedUrl, pathname
- * 2. Response lifecycle handling: batch metric flush, request completion logging,
- *    traceparent header, X-API-Version header, and security headers.
- */
 export function createRequestObservabilityPlugin(options: RequestObservabilityOptions = {}) {
   const metricsRegistry = options.metricsRegistry ?? defaultMetricsRegistry
   const hstsHeader = options.hstsHeader

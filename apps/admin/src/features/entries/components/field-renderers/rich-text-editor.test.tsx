@@ -30,7 +30,6 @@ describe('RichTextEditor', () => {
     const editor = document.querySelector('[contenteditable]') as HTMLElement
     expect(editor).toBeInTheDocument()
 
-    // Simulate content change via input event on contenteditable
     editor.innerHTML = '<p>New content</p>'
     fireEvent.input(editor)
 

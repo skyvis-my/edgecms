@@ -20,7 +20,6 @@ import { useCollections } from '@/features/collections/api/collections-api'
 import { TenantSwitcher } from '@/features/tenants/components/tenant-switcher'
 import { useSession } from '@/lib/auth-client'
 import { resolveTenantSlugFromPathname } from '@/lib/tenant-route'
-// import { AppTitle } from './app-title'
 import { buildNavGroups } from './data/build-nav-groups'
 import { getNavGroupKey } from './data/nav-group-key'
 import { getSidebarNavGroups, sidebarData } from './data/sidebar-data'
@@ -33,7 +32,6 @@ export function AppSidebar() {
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { data: sessionData } = useSession()
   const activeTenantSlug = resolveTenantSlugFromPathname(pathname || '/')
-  // Collections are tenant-scoped: outside a tenant workspace the request has no tenant.
   const { data: collections, isLoading: isLoadingCollections } = useCollections({
     enabled: Boolean(activeTenantSlug),
   })

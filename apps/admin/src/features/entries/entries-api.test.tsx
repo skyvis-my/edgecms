@@ -24,12 +24,6 @@ vi.mock('@/features/commands/use-execute-command', () => ({
   }),
 }))
 
-// Other test files (entries.test.tsx, entry-edit.test.tsx, etc.) mock the
-// entire './api/entries-api' module. In Bun's test runner, vi.mock calls
-// are global and leak across files. We use a query-string suffix so Bun
-// treats the import as a distinct, un-mocked module specifier while still
-// resolving to the real source file (which uses our mocked edenGet and
-// useExecuteCommand above).
 const importEntriesApi = () => import('./api/entries-api?real')
 
 function createWrapper() {

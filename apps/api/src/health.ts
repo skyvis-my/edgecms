@@ -48,7 +48,6 @@ export async function buildHealthStatus(bindings?: {
   scheduler?: DurableObjectNamespace
   webhooks?: Queue
 }): Promise<HealthStatus> {
-  // Use env bindings if not provided (for backward compatibility)
   const typedEnv = env as unknown as Env
   const db = bindings?.db ?? typedEnv.DB
   const kv = bindings?.kv ?? typedEnv.CACHE
@@ -65,16 +64,12 @@ export async function buildHealthStatus(bindings?: {
       await k.get('__health_probe__')
     }),
     probeBinding(r2, async () => {
-      // R2 binding exists - actual operations tested elsewhere
     }),
     probeBinding(assets, async () => {
-      // Assets binding exists - actual operations tested elsewhere
     }),
     probeBinding(scheduler, async () => {
-      // Scheduler is available if binding exists - just check presence
     }),
     probeBinding(webhooks, async () => {
-      // Webhook queue is available if binding exists - just check presence
     }),
   ])
 

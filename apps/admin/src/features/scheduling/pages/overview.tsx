@@ -47,10 +47,6 @@ type ScheduledItem = {
   scheduledDate: string
 }
 
-/**
- * PublishingOverview page displays a list of scheduled entries
- * with actions to publish now, unpublish now, or cancel schedule
- */
 export function PublishingOverview() {
   const [selectedCollection, setSelectedCollection] = useState<string>('all')
   const [selectedType, setSelectedType] = useState<'all' | 'publish' | 'unpublish'>('all')
@@ -63,10 +59,8 @@ export function PublishingOverview() {
   const executeCommand = useExecuteCommand()
   const queryClient = useQueryClient()
 
-  // Fetch collections for filter
   const { data: collectionsResponse, isLoading: isLoadingCollections } = useCollections()
 
-  // Fetch scheduled entries (scheduled to publish)
   const {
     data: scheduledEntriesResponse,
     isLoading: isLoadingScheduled,
@@ -76,7 +70,6 @@ export function PublishingOverview() {
     perPage: 100,
   })
 
-  // Fetch published entries (to discover scheduled unpublishes)
   const {
     data: publishedEntriesResponse,
     isLoading: isLoadingPublished,
@@ -89,7 +82,6 @@ export function PublishingOverview() {
   const isLoading = isLoadingCollections || isLoadingScheduled || isLoadingPublished
   const collections = collectionsResponse || []
 
-  // Combine scheduled publishes and scheduled unpublishes
   const scheduledItems = useMemo<ScheduledItem[]>(() => {
     const items: ScheduledItem[] = []
 
@@ -117,7 +109,6 @@ export function PublishingOverview() {
       }
     }
 
-    // Sort by scheduledDate ascending (soonest first)
     items.sort((a, b) => new Date(a.scheduledDate).getTime() - new Date(b.scheduledDate).getTime())
 
     if (selectedType === 'all') return items
@@ -160,7 +151,6 @@ export function PublishingOverview() {
     }
   }
 
-  // Get collection name by ID
   const getCollectionName = (collectionId: string) => {
     const collection = collections.find((c) => c.id === collectionId)
     return collection?.name || 'Unknown Collection'

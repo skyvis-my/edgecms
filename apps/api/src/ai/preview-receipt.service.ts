@@ -4,7 +4,6 @@ const DEFAULT_RECEIPT_TTL_SECONDS = 900 // 15 minutes
 const RECEIPT_KEY_PREFIX = 'preview_receipt:'
 
 const MAX_MEMORY_RECEIPTS = 500
-// In-memory fallback for local execution / tests without KV
 const memoryReceiptStore = new Map<string, { receipt: PreviewReceiptRecord; expiresAtMs: number }>()
 
 function pruneMemoryReceiptStoreIfNeeded(): void {
@@ -27,18 +26,12 @@ export function __resetPreviewReceiptStoreForTests(): void {
   memoryReceiptStore.clear()
 }
 
-/**
- * Computes SHA-256 hex digest for a string or buffer.
- */
 async function sha256Hex(input: string | ArrayBuffer): Promise<string> {
   const bytes = typeof input === 'string' ? new TextEncoder().encode(input) : input
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * Canonical JSON serialization with recursively sorted object keys.
- */
 function canonicalStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') {
     return JSON.stringify(value)
@@ -57,11 +50,6 @@ function canonicalStringify(value: unknown): string {
   return `{${entries.join(',')}}`
 }
 
-/**
- * Normalizes commands into a canonical representation for cryptographic hashing.
- * Ignores ephemeral non-semantic fields (like top-level timestamp) while preserving
- * command type, payload, actor identity, and optimistic concurrency version.
- */
 function canonicalizeCommandEnvelopes(commands: CommandEnvelope[]): string {
   const normalized = commands.map((cmd) => ({
     type: cmd.type,
@@ -75,9 +63,6 @@ function canonicalizeCommandEnvelopes(commands: CommandEnvelope[]): string {
   return canonicalStringify(normalized)
 }
 
-/**
- * Computes the SHA-256 digest of a set of command envelopes.
- */
 export async function computeCommandsHash(commands: CommandEnvelope[]): Promise<string> {
   const canonical = canonicalizeCommandEnvelopes(commands)
   return sha256Hex(canonical)
@@ -92,9 +77,6 @@ export interface CreatePreviewReceiptOptions {
   kv?: KVNamespace
 }
 
-/**
- * Generates an immutable preview receipt for staged commands.
- */
 export async function createPreviewReceipt(
   options: CreatePreviewReceiptOptions
 ): Promise<PreviewReceiptRecord> {
@@ -106,7 +88,6 @@ export async function createPreviewReceipt(
   const expiresAtMs = now.getTime() + ttlSeconds * 1000
   const expiresAt = new Date(expiresAtMs).toISOString()
 
-  // Deep-clone and embed receiptId into command envelopes for tracking
   const stagedCommands: CommandEnvelope[] = commands.map((cmd) => ({
     ...cmd,
     previewReceipt: receiptId,
@@ -123,11 +104,9 @@ export async function createPreviewReceipt(
     expiresAt,
   }
 
-  // Store in memory
   pruneMemoryReceiptStoreIfNeeded()
   memoryReceiptStore.set(receiptId, { receipt: record, expiresAtMs })
 
-  // Store in KV if available
   if (kv && typeof kv.put === 'function') {
     try {
       const kvKey = tenantId
@@ -135,7 +114,6 @@ export async function createPreviewReceipt(
         : `${RECEIPT_KEY_PREFIX}${receiptId}`
       await kv.put(kvKey, JSON.stringify(record), { expirationTtl: ttlSeconds })
     } catch {
-      // Non-fatal if KV fails, memory fallback is present
     }
   }
 
@@ -155,9 +133,6 @@ export interface VerifyReceiptResult {
   receipt?: PreviewReceiptRecord
 }
 
-/**
- * Marks a preview receipt as consumed to prevent replay attacks.
- */
 export async function markPreviewReceiptConsumed(
   receiptId: string,
   kv?: KVNamespace,
@@ -181,28 +156,22 @@ export async function markPreviewReceiptConsumed(
         await kv.put(kvKey, JSON.stringify(record), { expirationTtl: 300 })
       }
     } catch {
-      // ignore
     }
   }
 
   return true
 }
 
-/**
- * Retrieves a preview receipt from memory or KV.
- */
 export async function getPreviewReceipt(
   receiptId: string,
   kv?: KVNamespace,
   tenantId?: string
 ): Promise<PreviewReceiptRecord | null> {
-  // Check memory first
   const memoryEntry = memoryReceiptStore.get(receiptId)
   if (memoryEntry) {
     return memoryEntry.receipt
   }
 
-  // Check KV
   if (kv && typeof kv.get === 'function') {
     try {
       const kvKey = tenantId
@@ -221,13 +190,6 @@ export async function getPreviewReceipt(
   return null
 }
 
-/**
- * Verifies that a preview receipt is valid, unexpired, matches the actor/tenant,
- * has not already been executed (replay check), and possesses an uncorrupted cryptographic SHA-256 hash.
- */
-// Security verification flow (expiry, actor/tenant binding, replay, hash integrity): each check
-// must stay inline and fail-closed in one reviewed function.
-// fallow-ignore-next-line complexity
 export async function verifyPreviewReceipt(options: {
   receiptId: string
   userId: string
@@ -246,7 +208,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Expiration check
   if (new Date(receipt.expiresAt).getTime() <= Date.now()) {
     return {
       valid: false,
@@ -255,7 +216,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Replay protection check
   if (receipt.consumedAt) {
     return {
       valid: false,
@@ -264,7 +224,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Actor boundary check
   if (receipt.userId !== userId) {
     return {
       valid: false,
@@ -273,7 +232,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Tenant boundary check
   const receiptTenant = receipt.tenantId ?? null
   const expectedTenant = tenantId ?? null
   if (receiptTenant !== expectedTenant) {
@@ -284,7 +242,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Integrity hash verification against stored commands
   const computedHash = await computeCommandsHash(receipt.commands)
   if (computedHash !== receipt.hash) {
     return {
@@ -294,7 +251,6 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Optional: check caller-provided commands if passed
   if (commandsToVerify && commandsToVerify.length > 0) {
     if (commandsToVerify.length === receipt.commands.length) {
       const callerHash = await computeCommandsHash(commandsToVerify)
@@ -306,7 +262,6 @@ export async function verifyPreviewReceipt(options: {
         }
       }
     } else {
-      // Subset verification (e.g. executing individual commands from a multi-command receipt)
       const storedHashes = await Promise.all(
         receipt.commands.map((cmd) => computeCommandsHash([cmd]))
       )

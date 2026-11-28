@@ -713,7 +713,6 @@ function FieldEditorRow({
                           onChange={(e) => {
                             const val = e.target.value
                             if (showWhenOperator === 'in' || showWhenOperator === 'not_in') {
-                              // For in/not_in, store as array
                               field.onChange(
                                 val.split(',').map((v) => v.trim()).filter(Boolean)
                               )

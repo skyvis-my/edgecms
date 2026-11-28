@@ -1,13 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id, timestamp } from '@/shared/schemas'
 
-/**
- * AI tool for scheduling an entry to be unpublished at a future date/time.
- *
- * This tool creates a scheduled transition that will automatically unpublish
- * the entry at the specified timestamp. Use when the user wants to take content
- * offline at a specific future time.
- */
 export const scheduleUnpublishTool = {
   name: 'scheduleUnpublish',
   description:

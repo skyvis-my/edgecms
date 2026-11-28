@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id, relationType } from '@/shared/schemas'
 
-/**
- * AI tool for linking two entries via a relation.
- *
- * This tool allows the AI to create relationships between entries,
- * such as linking an author to a blog post, or products to a category.
- */
 export const linkRelationTool = {
   name: 'linkRelation',
   description:

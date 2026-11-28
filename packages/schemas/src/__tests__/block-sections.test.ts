@@ -142,7 +142,6 @@ describe('@edgecms/schemas block-sections', () => {
     const invalidHero = {
       id: 'sec-bad',
       type: 'hero',
-      // missing required heading
     }
 
     const res = validateSectionBlock(invalidHero)

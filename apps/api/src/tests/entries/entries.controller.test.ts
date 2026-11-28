@@ -26,8 +26,6 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 
-// Re-mock tenant-context with real-like behavior so that the cache-busted
-// entries controller import picks up a working hasTenantContext
 mock.module('@/tenants/tenant-context', () => ({
   hasTenantContext: (ctx: unknown) => {
     return (

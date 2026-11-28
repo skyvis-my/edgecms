@@ -161,8 +161,6 @@ describe('baseFieldOptions with conditional display', () => {
   })
 
   it('accepts showWhen without dependsOn (schema level)', () => {
-    // showWhen without dependsOn should still be valid schema-wise
-    // (business logic validates the pair at form level)
     const result = baseFieldOptions({
       showWhen: { operator: 'eq', value: 'test' },
     })

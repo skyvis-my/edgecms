@@ -11,10 +11,6 @@ export type ServiceResponseOptions = {
   defaultErrorStatus?: number
 }
 
-/**
- * Standard utility to map a ServiceResult to an HTTP status and response envelope.
- * Preserves E2E type inference for Eden clients.
- */
 export function toServiceResponse<
   T,
   E extends { code: string; message: string },

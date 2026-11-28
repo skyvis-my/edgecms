@@ -1,24 +1,8 @@
-// fallow-ignore-file unused-file
-// Retained intentionally: internal mirror of the published @edgecms/schemas contract surface; routes validate through feature-local schemas.
 import { Type, createSchema } from './typebox'
 import { id, timestamp } from './common'
 
-/**
- * Webhook schemas for EdgeCMS.
- *
- * Defines validation schemas for webhook registration, event payloads,
- * and delivery tracking.
- */
 
-// ============================================================================
-// Event Types
-// ============================================================================
 
-/**
- * Webhook event type — identifies which event occurred.
- *
- * Uses dot-notation naming convention: {entity}.{action}
- */
 export const webhookEventType = createSchema(
   Type.Union([
     Type.Literal('entry.created'),
@@ -43,13 +27,7 @@ export const webhookEventType = createSchema(
 
 export type WebhookEventType = typeof webhookEventType.infer
 
-// ============================================================================
-// Retry Configuration
-// ============================================================================
 
-/**
- * Retry backoff strategy for webhook delivery failures.
- */
 export const retryBackoff = createSchema(
   Type.Union([
     Type.Literal('exponential'),
@@ -59,9 +37,6 @@ export const retryBackoff = createSchema(
 
 export type RetryBackoff = typeof retryBackoff.infer
 
-/**
- * Retry configuration for webhook delivery.
- */
 export const retryConfig = createSchema(
   Type.Object({
     maxRetries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
@@ -72,15 +47,7 @@ export const retryConfig = createSchema(
 
 export type RetryConfig = typeof retryConfig.infer
 
-// ============================================================================
-// Webhook Event Payload
-// ============================================================================
 
-/**
- * Webhook event payload structure.
- *
- * This is the JSON payload POSTed to webhook URLs.
- */
 export const webhookEventPayload = createSchema(
   Type.Object({
     id,
@@ -96,13 +63,7 @@ export const webhookEventPayload = createSchema(
 
 export type WebhookEventPayload = typeof webhookEventPayload.infer
 
-// ============================================================================
-// Webhook Registration
-// ============================================================================
 
-/**
- * Payload for creating a new webhook.
- */
 export const createWebhookPayload = createSchema(
   Type.Object({
     url: Type.RegExp(/^https?:\/\/.+/),
@@ -118,9 +79,6 @@ export const createWebhookPayload = createSchema(
 
 export type CreateWebhookPayload = typeof createWebhookPayload.infer
 
-/**
- * Payload for updating an existing webhook.
- */
 export const updateWebhookPayload = createSchema(
   Type.Object({
     url: Type.Optional(Type.RegExp(/^https?:\/\/.+/)),
@@ -136,13 +94,7 @@ export const updateWebhookPayload = createSchema(
 
 export type UpdateWebhookPayload = typeof updateWebhookPayload.infer
 
-// ============================================================================
-// Webhook Delivery Status
-// ============================================================================
 
-/**
- * Webhook delivery status discriminant.
- */
 export const deliveryStatus = createSchema(
   Type.Union([
     Type.Literal('pending'),
@@ -153,9 +105,6 @@ export const deliveryStatus = createSchema(
 
 export type DeliveryStatus = typeof deliveryStatus.infer
 
-/**
- * Webhook delivery record.
- */
 export const webhookDelivery = createSchema(
   Type.Object({
     id,

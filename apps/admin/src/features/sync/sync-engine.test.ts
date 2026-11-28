@@ -14,7 +14,6 @@ vi.mock('@/lib/eden-client', () => ({
   edenPostForTenant: mockedEdenPostForTenant,
 }))
 
-// Mock local-db with chainable Dexie-like API
 const mockCommandQueueItems: Array<{
   id: number
   envelope: Record<string, unknown>
@@ -370,7 +369,6 @@ describe('pushPendingCommands', () => {
 
     await expect(pushPendingCommands()).rejects.toThrow('Network error')
 
-    // Verify commands were reverted to pending
     expect(mockUpdate).toHaveBeenCalledWith(4, { status: 'pending' })
   })
 
@@ -689,8 +687,6 @@ describe('sync', () => {
   })
 
   it('runs push-before-pull and returns combined summary', async () => {
-    // Push: no pending commands
-    // Pull: no server changes
     mockedEdenGet.mockResolvedValueOnce({ changes: [], cursor: 0, hasMore: false })
 
     const result = await sync()

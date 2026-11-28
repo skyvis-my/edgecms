@@ -29,12 +29,6 @@ function isBlockedLifecycleStatusChange(targetStatus: string, beforeStatus: stri
   )
 }
 
-/**
- * Handle createEntry command.
- *
- * Delegates to the entries service to create a new entry,
- * producing an audit entry for the creation.
- */
 export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
   const { collectionId, slug, status, data } = payload as {
     collectionId: string
@@ -58,7 +52,6 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
-  // QRY-05: cache the created row on the context for downstream reuse.
   ctx.cachedEntry = result.data as EntryRow
 
   return {
@@ -75,12 +68,6 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
   }
 }
 
-/**
- * Handle updateEntry command.
- *
- * Supports optimistic concurrency via version checking.
- * Emits the full updated row in audit changes for sync pull upsert semantics.
- */
 export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimisticVersion) => {
   const { entryId, slug, status, data } = payload as {
     entryId: string
@@ -89,8 +76,6 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     data?: Record<string, unknown>
   }
 
-  // Capture before-state for webhook events, reusing the context-cached
-  // row when this context already loaded the same entry (QRY-05).
   const cachedBefore =
     ctx.cachedEntry && (ctx.cachedEntry as EntryRow).id === entryId
       ? (ctx.cachedEntry as unknown as Record<string, unknown>)
@@ -126,7 +111,6 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     return { success: false, error: result.error }
   }
 
-  // QRY-05: refresh the context cache with the updated row.
   ctx.cachedEntry = result.data as EntryRow
   scheduleDeferredWork(
     ctx,
@@ -143,18 +127,12 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
         entityType: 'entry',
         entityId: entryId,
         action: 'update',
-        // Sync pull consumers require a full entry row for upsert semantics.
         changes: result.data as unknown as Record<string, unknown>,
       },
     ],
   }
 }
 
-/**
- * Handle deleteEntry command.
- *
- * Delegates to the entries service to soft/hard delete.
- */
 export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
@@ -181,12 +159,6 @@ export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   }
 }
 
-/**
- * Handle bulkUpdate command.
- *
- * Iterates over entry IDs and applies the same updates to each.
- * Produces one audit entry per updated entry.
- */
 export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
   const { entryIds, updates } = payload as {
     entryIds: string[]
@@ -215,9 +187,6 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
   }> = []
   const errors: Array<{ entryId: string; error: { code: string; message: string } }> = []
 
-  // QRY-02: pre-fetch all entries in a single findByIds query when the
-  // service supports it, so lifecycle validation happens in memory instead
-  // of issuing N sequential findById roundtrips.
   let prefetched: Map<string, EntryRow> | null = null
   if (typeof (entriesService as unknown as { findByIds?: unknown }).findByIds === 'function') {
     try {
@@ -253,9 +222,6 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     }
   }
 
-  // ATM-06: when every target is prefetched and the driver supports
-  // db.batch(), apply all updates + version snapshots in batched D1
-  // roundtrips (chunked) instead of 2N sequential statements.
   const canBatch =
     prefetched !== null &&
     typeof (ctx.db as unknown as { batch?: unknown }).batch === 'function' &&
@@ -320,8 +286,6 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
           }
         })
       } catch {
-        // Batch chunk failed (e.g. mock driver): fall back to per-entry
-        // service updates for this chunk to preserve partial-success semantics.
         for (const row of chunk) {
           const result = await entriesService.update(
             ctx.db,
@@ -350,8 +314,6 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
         }
       }
     }
-    // Ensure audit entries carry full rows even when the batch driver
-    // returns empty returning() payloads (some D1 mocks).
     if (results.length === 0 && errors.length === 0) {
       for (const entryId of entryIds) {
         errors.push({ entryId, error: { code: 'BULK_UPDATE_FAILED', message: 'Batch update returned no rows' } })
@@ -408,19 +370,12 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
   }
 }
 
-/**
- * Handle updateSingleton command.
- *
- * Singletons have exactly one entry per collection. If no entry exists yet,
- * one is created. Otherwise the existing entry is updated.
- */
 export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
   const { collectionId, data } = payload as {
     collectionId: string
     data: Record<string, unknown>
   }
 
-  // Find existing entry for this singleton collection
   const listResult = await entriesService.findAll(
     ctx.db,
     { collectionId, page: 1, perPage: 1 },
@@ -433,10 +388,8 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
   const existingEntry = listResult.data.entries[0]
 
   if (existingEntry) {
-    // Capture before-state for webhook events
     const before = existingEntry as unknown as Record<string, unknown>
 
-    // Update existing singleton entry
     const result = await entriesService.update(
       ctx.db,
       existingEntry.id,
@@ -449,7 +402,6 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
       return { success: false, error: result.error }
     }
 
-    // QRY-05: cache the updated singleton row for downstream reuse.
     ctx.cachedEntry = result.data as EntryRow
     scheduleDeferredWork(
       ctx,
@@ -472,7 +424,6 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
     }
   }
 
-  // Create new singleton entry with canonical slug to leverage unique constraint
   const result = await entriesService.create(
     ctx.db,
     { collectionId, slug: '__singleton__', data, status: 'draft' },
@@ -480,7 +431,6 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
     ctx.tenantScope
   )
   if (!result.success) {
-    // If concurrent creation raced, re-fetch the winner and update
     const retryList = await entriesService.findAll(
       ctx.db,
       { collectionId, page: 1, perPage: 1 },
@@ -521,10 +471,6 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
-  // ATM-04: singleton rows use the canonical '__singleton__' slug so the
-  // (collectionId, slug) unique constraint serializes concurrent creators;
-  // the loser re-fetches the winner above instead of inserting a duplicate.
-  // QRY-05: cache the created row for downstream reuse.
   ctx.cachedEntry = result.data as EntryRow
 
   return {

@@ -31,23 +31,18 @@ export type CreateAuthOptions = {
     clientId?: string
     clientSecret?: string
   }
-  /** Signup, email verification and MFA policies. Defaults keep historical behavior. */
   policies?: AuthPolicies
-  /** Normalized SUPER_ADMIN_EMAILS; listed addresses need verified sign-up. */
   superAdminEmails?: string[]
 }
 
 const DEFAULT_POLICIES: AuthPolicies = { signupPolicy: 'open', requireMfaForSuperAdmins: false }
 
-/** Better Auth endpoints whose new session proves a second factor (HS-11). */
 const SECOND_FACTOR_PATHS = new Set([
   '/two-factor/verify-totp',
   '/two-factor/verify-backup-code',
   '/two-factor/verify-otp',
 ])
 
-// Second-factor path classifier: part of the MFA trust boundary and referenced from ./mfa.ts docs.
-// fallow-ignore-next-line unused-export
 export function isSecondFactorPath(path: string | undefined): boolean {
   return path !== undefined && SECOND_FACTOR_PATHS.has(path)
 }
@@ -57,13 +52,6 @@ type SessionHookContext = {
   context?: { session?: { session?: { userId?: string; mfaVerified?: unknown } } | null }
 } | null
 
-/**
- * A new session is MFA-verified when it completes a second-factor challenge,
- * or when it replaces the caller's own MFA-verified session (password change,
- * re-enrolment). Disabling two-factor always clears it.
- */
-// Session `mfaVerified` resolution — MFA trust boundary; retained for auth/plugin callers.
-// fallow-ignore-next-line unused-export
 export function resolveSessionMfa(
   newSession: { userId: string },
   ctx: SessionHookContext | undefined
@@ -87,33 +75,6 @@ function senderKey(sender: AuthEmailSender | undefined): string {
   return String(id)
 }
 
-/**
- * Creates a better-auth instance configured for the CMS Worker.
- *
- * This factory function accepts the D1 binding from the Cloudflare Worker
- * environment and returns a fully configured auth instance with:
- * - Email/password authentication
- * - Session management via D1-backed storage
- * - Drizzle ORM adapter with the auth schema
- *
- * The factory pattern is required because D1 bindings are only available
- * inside a request context on Cloudflare Workers. Each request creates a
- * fresh auth instance backed by the D1 binding from `env.DB`.
- *
- * @param d1 - The D1Database binding from the Worker environment
- * @param options - Additional configuration (secret, baseURL for production)
- *
- * @example
- * ```ts
- * import { createAuth } from '@/auth/auth'
- *
- * // In an ElysiaJS route handler:
- * const auth = createAuth(env.DB, {
- *   secret: env.BETTER_AUTH_SECRET,
- *   baseURL: 'https://cms.example.com',
- * })
- * ```
- */
 const authCache = new WeakMap<object, Map<string, any>>()
 const activeAuthMaps = new Set<Map<string, any>>()
 
@@ -205,8 +166,6 @@ export function createAuth(
           emailVerification: {
             sendOnSignUp: true,
             sendOnSignIn: true,
-            // No session from the email link: it would skip the password and
-            // the two-factor challenge. Users sign in after verifying.
             autoSignInAfterVerification: false,
             async sendVerificationEmail({ user, url }: { user: { email: string }; url: string }) {
               await emailSender.send({
@@ -223,8 +182,6 @@ export function createAuth(
         role: {
           type: 'string',
           defaultValue: 'viewer',
-          // Global role is assigned by admins only; never accept it from sign-up
-          // or update-user input.
           input: false,
         },
       },
@@ -350,7 +307,6 @@ type AuthEnv = Pick<
   | 'SUPER_ADMIN_EMAILS'
 >
 
-/** Builds the auth instance for a Worker env, including composition-time policies. */
 export function createAuthForEnv(env: AuthEnv, baseURL: string) {
   return createAuth(env.DB, {
     secret: env.BETTER_AUTH_SECRET,
@@ -369,9 +325,6 @@ export function createAuthForEnv(env: AuthEnv, baseURL: string) {
   })
 }
 
-// Convenience re-export of the session lookup used by auth middleware; canonical home is ./session-cache.
-// fallow-ignore-next-line unused-export
 export { getSessionForRequest } from './session-cache'
 
-/** The type of the auth instance returned by `createAuth`. */
 export type Auth = ReturnType<typeof createAuth>

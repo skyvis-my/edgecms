@@ -162,15 +162,11 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ]
 
-// MCP tool-call dispatcher: per-tool argument validation feeding AI command execution;
-// high-stakes MCP surface kept as one reviewed switch.
-// fallow-ignore-next-line complexity
 async function handleMcpToolCall(
   ctx: CommandContext,
   name: string,
   args: Record<string, unknown> = {}
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
-  // A tenant-scoped endpoint never serves another tenant's content.
   const requestedTenant = typeof args.tenantId === 'string' ? args.tenantId : undefined
   if (ctx.tenantScope && requestedTenant && requestedTenant !== ctx.tenantScope) {
     return {
@@ -180,7 +176,6 @@ async function handleMcpToolCall(
       isError: true,
     }
   }
-  // HS-14: the effective tenant (context or override) must have AI turned on.
   const effectiveTenant = ctx.tenantScope ?? requestedTenant
   if (!(await isTenantAiEnabled({ db: ctx.db, workerEnv: ctx.env, tenantId: effectiveTenant }))) {
     return { content: [{ type: 'text', text: `Error: ${AI_DISABLED_MESSAGE}` }], isError: true }
@@ -290,10 +285,8 @@ async function handleMcpToolCall(
           timestamp: new Date().toISOString(),
         }
 
-        // Execute dry-run preview through the Command Engine
         const result = await executeCommand(ctx, envelope)
 
-        // Generate an immutable preview receipt
         const receipt = await createPreviewReceipt({
           commands: [envelope],
           userId: ctx.actor.userId,
@@ -333,7 +326,6 @@ async function handleMcpToolCall(
           }
         }
 
-        // Verify the immutable preview receipt
         const verification = await verifyPreviewReceipt({
           receiptId: previewReceiptId,
           userId: ctx.actor.userId,
@@ -395,7 +387,6 @@ async function handleMcpToolCall(
             }
           }
         } else {
-          // Multi-command receipts are executed as a single transaction envelope
           const txEnvelope: CommandEnvelope = {
             type: 'transaction',
             payload: {
@@ -506,14 +497,9 @@ async function handleMcpToolCall(
   }
 }
 
-/** Protocol revisions this server speaks, newest first. */
 const MCP_SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-03-26', '2024-11-05'] as const
 export const MCP_LATEST_PROTOCOL_VERSION = MCP_SUPPORTED_PROTOCOL_VERSIONS[0]
 
-/**
- * MCP version negotiation: answer with the client's requested version when we
- * support it, otherwise with our latest (the client then decides whether to continue).
- */
 function negotiateProtocolVersion(requested: unknown): string {
   return typeof requested === 'string' &&
     (MCP_SUPPORTED_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
@@ -525,15 +511,6 @@ function isValidId(id: unknown): id is string | number | null {
   return id === null || typeof id === 'string' || typeof id === 'number'
 }
 
-/**
- * Handles one incoming JSON-RPC 2.0 message according to the Model Context Protocol.
- *
- * Returns `null` for messages that get no reply: notifications (no `id`) and
- * client responses (no `method`). The controller answers those with HTTP 202.
- */
-// MCP JSON-RPC method dispatch (initialize/tools/echo branches): protocol surface
-// kept as one reviewed handler.
-// fallow-ignore-next-line complexity
 export async function processMcpMessage(
   ctx: CommandContext,
   message: unknown
@@ -544,7 +521,6 @@ export async function processMcpMessage(
   const request = message as Partial<McpJsonRpcRequest> & { result?: unknown; error?: unknown }
   const hasId = 'id' in request && request.id !== undefined
 
-  // A client response to a server request: this server never sends requests.
   if (request.method === undefined && hasId && ('result' in request || 'error' in request)) {
     return null
   }
@@ -555,7 +531,6 @@ export async function processMcpMessage(
       error: { code: -32600, message: 'Invalid Request' },
     }
   }
-  // Notifications (e.g. notifications/initialized, notifications/cancelled) get no reply.
   if (!hasId) return null
 
   const id = request.id ?? null

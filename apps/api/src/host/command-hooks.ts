@@ -17,7 +17,6 @@ function countCreates(envelope: CommandEnvelope): number {
     : 0
 }
 
-/** Successful sub-results of a transaction, or the result itself. */
 function succeeded(result: CommandResult): SubResult[] {
   if (result.type !== 'transaction') return result.status === 'success' ? [result] : []
   const subResults = (result.data as { subResults?: unknown } | undefined)?.subResults
@@ -37,7 +36,6 @@ function limitRejection(envelope: CommandEnvelope, exceeded: LimitExceeded): Com
   }
 }
 
-/** `{ status, details }` for a command rejected by a limit, else undefined. */
 export function getCommandLimitError(
   result: Pick<CommandResult, 'error' | 'data'>
 ): { status: 402 | 429; details: LimitExceeded['details'] } | undefined {
@@ -48,10 +46,6 @@ export function getCommandLimitError(
   return { status: code === 'RATE_LIMITED' ? 429 : 402, details }
 }
 
-/**
- * Command hooks for one request (HS-05, HS-06). Global (non-tenant) routes
- * have no tenant to bill, so they are neither limited nor metered.
- */
 export function createCommandHostHooks(
   runtime: HostRuntime,
   options: { source: unknown; tenant: LimitTenant | undefined; actorId?: string }
@@ -59,8 +53,6 @@ export function createCommandHostHooks(
   const tenant = options.tenant ? toLimitTenant(options.tenant) : undefined
   if (!tenant) return undefined
   const actor = options.actorId ? { userId: options.actorId } : undefined
-  // When each envelope started. A result executed before that is an
-  // idempotent replay of an earlier run and was already metered.
   const startedAt = new WeakMap<CommandEnvelope, number>()
 
   return {

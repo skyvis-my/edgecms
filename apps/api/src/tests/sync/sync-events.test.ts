@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { SyncEvent } from '../../sync/sync-events'
 
-// Use cache-busted dynamic import to avoid cross-file mock contamination
 const { publishSyncEvent, subscribeSyncEvents } = await import(
   `../../sync/sync-events?_t=${Date.now()}`
 )
 
 describe('sync-events', () => {
-  // Track all unsubscribe functions so we can clean up after each test
   const unsubscribers: Array<() => void> = []
 
   beforeEach(() => {
@@ -15,7 +13,6 @@ describe('sync-events', () => {
   })
 
   afterEach(() => {
-    // Unsubscribe all listeners to prevent cross-test contamination
     for (const unsub of unsubscribers) {
       unsub()
     }
@@ -31,9 +28,6 @@ describe('sync-events', () => {
     }
   }
 
-  // ==========================================================================
-  // subscribeSyncEvents
-  // ==========================================================================
   describe('subscribeSyncEvents', () => {
     it('returns an unsubscribe function', () => {
       const listener = vi.fn()
@@ -85,9 +79,6 @@ describe('sync-events', () => {
     })
   })
 
-  // ==========================================================================
-  // publishSyncEvent
-  // ==========================================================================
   describe('publishSyncEvent', () => {
     it('publishes events to default channel listeners', () => {
       const listener = vi.fn()
@@ -130,7 +121,6 @@ describe('sync-events', () => {
       const event = makeEvent()
       publishSyncEvent(event, '*')
 
-      // Wildcard listener should only be called once (as scoped listener, not additionally as wildcard)
       expect(wildcardListener).toHaveBeenCalledTimes(1)
     })
 
@@ -149,7 +139,6 @@ describe('sync-events', () => {
     })
 
     it('does nothing when no listeners are registered', () => {
-      // Should not throw
       expect(() => publishSyncEvent(makeEvent(), 'empty-channel')).not.toThrow()
     })
 
@@ -166,7 +155,6 @@ describe('sync-events', () => {
 
       publishSyncEvent(makeEvent())
 
-      // Failing listener should not prevent healthy listener from executing
       expect(healthyListener).toHaveBeenCalled()
       expect(consoleSpy).toHaveBeenCalledWith(
         'sync_event_listener_failed',
@@ -200,9 +188,6 @@ describe('sync-events', () => {
     })
   })
 
-  // ==========================================================================
-  // Event format
-  // ==========================================================================
   describe('event format', () => {
     it('passes complete SyncEvent object to listeners', () => {
       const listener = vi.fn()
@@ -236,9 +221,6 @@ describe('sync-events', () => {
     })
   })
 
-  // ==========================================================================
-  // Channel isolation
-  // ==========================================================================
   describe('channel isolation', () => {
     it('scoped and default channels are independent', () => {
       const globalListener = vi.fn()

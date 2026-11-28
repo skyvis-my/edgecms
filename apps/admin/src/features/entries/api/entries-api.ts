@@ -12,9 +12,6 @@ import {
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
-/**
- * Query key factory for entries
- */
 export const entriesKeys = {
   all: ['entries'] as const,
   lists: () => [...entriesKeys.all, 'list'] as const,
@@ -34,9 +31,6 @@ export const entriesKeys = {
     [...entriesKeys.detail(identifier), 'by-identifier', collectionId] as const,
 }
 
-/**
- * Type definitions matching the API schemas
- */
 export type EntryStatus = 'draft' | 'scheduled' | 'published' | 'archived'
 
 export type Entry = {
@@ -89,9 +83,6 @@ type EntriesListResponse = {
   }
 }
 
-/**
- * Hook to fetch entries with optional filters
- */
 export function useEntries(params: EntriesListParams = {}) {
   const { enabled = true, ...queryParamsInput } = params
   return useQuery({
@@ -113,12 +104,6 @@ export function useEntries(params: EntriesListParams = {}) {
   })
 }
 
-/**
- * Hook to fetch multiple entries by ID in a single batch request.
- * Eliminates N+1 queries when rendering lists of related entries.
- * IDs are fetched in chunks of 50 to keep URLs small; long cache keys
- * are hashed to avoid oversized query keys.
- */
 const ENTRIES_BY_IDS_CHUNK_SIZE = 50
 
 function hashIdsKey(joined: string): string {
@@ -132,7 +117,6 @@ function hashIdsKey(joined: string): string {
 export function useEntriesByIds(ids: string[]) {
   const sortedIds = [...ids].sort()
   const joinedIds = sortedIds.join(',')
-  // Keep the query key small: hash when the joined key would exceed ~200 chars.
   const batchKey = joinedIds.length > 200 ? hashIdsKey(joinedIds) : joinedIds
   return useQuery({
     queryKey: [...entriesKeys.all, 'batch', batchKey],
@@ -153,11 +137,6 @@ export function useEntriesByIds(ids: string[]) {
   })
 }
 
-/**
- * Hook to fetch a single entry by ID
- */
-// Consumed only via the cache-busting dynamic import helper `importEntriesApi()` (`./api/entries-api?real`, declared at apps/admin/src/features/entries/entries-api.test.tsx:33) destructured at apps/admin/src/features/entries/entries-api.test.tsx:72, which fallow cannot resolve.
-// fallow-ignore-next-line unused-export
 export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),
@@ -169,9 +148,6 @@ export function useEntry(id: string) {
   })
 }
 
-/**
- * Hook to fetch a single entry by ID, with slug fallback within a collection
- */
 export type EntryByIdentifierOptions = {
   collectionId?: string
   enabled?: boolean
@@ -180,18 +156,11 @@ export type EntryByIdentifierOptions = {
 
 export function useEntryByIdentifier(identifier: string, options: EntryByIdentifierOptions = {}) {
   const { collectionId, enabled = true, preferCollectionLookup = false } = options
-  // Retained for API compat; the direct GET below always runs first since it
-  // is cheaper (1 row) than the scoped list fallback.
   void preferCollectionLookup
 
   return useQuery({
     queryKey: entriesKeys.byIdentifier(identifier, collectionId),
     queryFn: async () => {
-      // Scoped fallback: keep the page small (perPage=50). The 200-row
-      // client-side find was the main over-fetch; the direct GET above
-      // covers the common case so this only runs on slug lookups / misses.
-      // NOTE: if the backend gains `?slug=` support, prefer that single-row
-      // lookup here instead of the scoped list fetch.
       const findByCollectionScope = async (): Promise<Entry | null> => {
         if (!collectionId) return null
 
@@ -204,8 +173,6 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
         return response.data.find((entry) => entry.slug === identifier || entry.id === identifier) ?? null
       }
 
-      // Prefer the direct GET first (1 row) and only fall back to the
-      // scoped list lookup on failure, regardless of preferCollectionLookup.
       try {
         return await edenGet<Entry>(`/admin/entries/${identifier}`)
       } catch (error) {
@@ -219,9 +186,6 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
   })
 }
 
-/**
- * Hook to create a new entry via the command system
- */
 export function useCreateEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -248,9 +212,6 @@ export function useCreateEntry() {
   })
 }
 
-/**
- * Hook to update an existing entry via the command system
- */
 export function useUpdateEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -288,9 +249,6 @@ export function useUpdateEntry() {
   })
 }
 
-/**
- * Hook to delete an entry via the command system
- */
 export function useDeleteEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -312,9 +270,6 @@ export function useDeleteEntry() {
   })
 }
 
-/**
- * Hook to duplicate an entry
- */
 export function useDuplicateEntry() {
   const queryClient = useQueryClient()
 
@@ -332,9 +287,6 @@ export function useDuplicateEntry() {
   })
 }
 
-/**
- * Hook to publish an entry now via the command system
- */
 export function usePublishEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -356,9 +308,6 @@ export function usePublishEntry() {
   })
 }
 
-/**
- * Hook to unpublish an entry now via the command system
- */
 export function useUnpublishEntry() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -380,9 +329,6 @@ export function useUnpublishEntry() {
   })
 }
 
-/**
- * Hook to schedule publishing for an entry
- */
 export function useSchedulePublish() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -404,9 +350,6 @@ export function useSchedulePublish() {
   })
 }
 
-/**
- * Hook to schedule unpublishing for an entry
- */
 export function useScheduleUnpublish() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -428,9 +371,6 @@ export function useScheduleUnpublish() {
   })
 }
 
-/**
- * Hook to cancel scheduled publish/unpublish
- */
 export function useCancelSchedule() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()

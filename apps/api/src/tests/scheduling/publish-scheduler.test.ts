@@ -1,16 +1,9 @@
-/**
- * Tests for PublishScheduler Durable Object
- *
- * Tests the alarm-based scheduling logic, queue management,
- * and command execution for publish/unpublish transitions.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils/mock-env'
 import { type PendingTransition, PublishScheduler } from '../../scheduling/publish-scheduler.do'
 
-// Mock the command engine module
 vi.mock('@/commands/engine', () => ({
   executeCommand: vi.fn().mockResolvedValue({
     commandId: 'test-command-id',
@@ -46,9 +39,6 @@ vi.mock('@/cache/kv.service', () => ({
   },
 }))
 
-/**
- * Mock DurableObjectState for testing
- */
 class MockDurableObjectState {
   private internalStorage = new Map<string, unknown>()
   private alarmTime: number | null = null
@@ -64,7 +54,6 @@ class MockDurableObjectState {
   storage: DurableObjectState['storage']
 
   constructor() {
-    // Create storage API that references internal storage
     this.storage = {
       get: vi.fn().mockImplementation(async (key: string) => {
         return this.internalStorage.get(key)
@@ -285,7 +274,6 @@ describe('PublishScheduler Durable Object', () => {
 
       await scheduler.alarm()
 
-      // Should execute commands for past transitions
       expect(executeCommand).toHaveBeenCalledTimes(2)
       expect(executeCommand).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -368,7 +356,6 @@ describe('PublishScheduler Durable Object', () => {
       const mockExecuteCommand = executeCommand as unknown as ReturnType<typeof vi.fn>
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-      // Mock executeCommand to fail for the first call
       mockExecuteCommand
         .mockRejectedValueOnce(new Error('Command execution failed'))
         .mockResolvedValueOnce({
@@ -385,10 +372,8 @@ describe('PublishScheduler Durable Object', () => {
 
       await scheduler.alarm()
 
-      // Should have attempted both executions
       expect(executeCommand).toHaveBeenCalledTimes(2)
 
-      // Should have logged the error
       expect(consoleSpy).toHaveBeenCalledWith(
         'scheduler_transition_failed',
         expect.objectContaining({

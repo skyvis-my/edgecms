@@ -108,9 +108,6 @@ export type PaginatedListResponse<T> = {
   pagination?: PaginationMeta
 }
 
-/**
- * TipTap / ProseMirror JSON Node definition
- */
 export type TipTapMark = {
   type: string
   attrs?: Record<string, unknown>

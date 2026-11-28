@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 
-// Mock the repository module
 vi.mock('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
     findAll: vi.fn(),
@@ -24,7 +23,6 @@ vi.mock('../../tenants/tenants.repository', () => ({
   },
 }))
 
-// Mock rbacService for role seeding
 vi.mock('../../auth/rbac.service', () => ({
   rbacService: {
     seedBuiltInRoles: vi.fn(),
@@ -32,7 +30,6 @@ vi.mock('../../auth/rbac.service', () => ({
 }))
 
 import type { Database } from '@/database/db'
-// Import after mocking
 import { tenantsRepository } from '../../tenants/tenants.repository'
 import { rbacService } from '../../auth/rbac.service'
 
@@ -149,7 +146,6 @@ describe('TenantsService', () => {
 
       expect(result).toEqual({ success: true, data: created })
       expect(batchDb.batch).toHaveBeenCalledTimes(1)
-      // Tenant + roles + permissions in a single atomic batch.
       expect(batchedQueries[0] as unknown[]).toHaveLength(3)
       expect(mockRepo.create).not.toHaveBeenCalled()
       expect(mockRbacService.seedBuiltInRoles).not.toHaveBeenCalled()

@@ -16,10 +16,6 @@ type SchedulePickerProps = {
   disabled?: boolean
 }
 
-/**
- * SchedulePicker component provides date/time pickers for scheduling
- * entry publication and unpublication times
- */
 export function SchedulePicker({
   publishAt,
   unpublishAt,
@@ -33,13 +29,11 @@ export function SchedulePicker({
       return
     }
 
-    // If we have an existing publishAt time, preserve it
     if (publishAt) {
       const newDate = new Date(date)
       newDate.setHours(publishAt.getHours(), publishAt.getMinutes(), 0, 0)
       onPublishAtChange(newDate)
     } else {
-      // Default to current time
       const now = new Date()
       date.setHours(now.getHours(), now.getMinutes(), 0, 0)
       onPublishAtChange(date)
@@ -62,13 +56,11 @@ export function SchedulePicker({
       return
     }
 
-    // If we have an existing unpublishAt time, preserve it
     if (unpublishAt) {
       const newDate = new Date(date)
       newDate.setHours(unpublishAt.getHours(), unpublishAt.getMinutes(), 0, 0)
       onUnpublishAtChange(newDate)
     } else {
-      // Default to current time
       const now = new Date()
       date.setHours(now.getHours(), now.getMinutes(), 0, 0)
       onUnpublishAtChange(date)

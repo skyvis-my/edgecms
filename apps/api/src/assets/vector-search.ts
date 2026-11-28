@@ -113,7 +113,6 @@ export async function indexAssetVector(
   if (!workerEnv.ASSET_VECTORS) {
     return
   }
-  // HS-14: no embeddings for tenants with AI turned off.
   if (!(await isTenantAiEnabled({ workerEnv, tenantId }))) {
     return
   }
@@ -170,7 +169,6 @@ export async function searchAssetVectorIds(
   if (!workerEnv.ASSET_VECTORS) {
     return []
   }
-  // HS-14: callers fall back to lexical search when AI is off.
   if (!(await isTenantAiEnabled({ workerEnv, tenantId }))) {
     return []
   }

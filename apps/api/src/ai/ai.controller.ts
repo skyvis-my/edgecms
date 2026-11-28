@@ -11,25 +11,9 @@ import { createCommandHostHooks, getCommandLimitError } from '@/host/command-hoo
 import { getHostRuntime } from '@/host/host-context'
 import { respondLimitExceeded } from '@/host/limits'
 
-/**
- * AI Controller
- *
- * Provides API endpoints for AI-powered command generation and multi-step workflows.
- * Mounts AI content import review routes from aiImportsController.
- *
- * Routes:
- *   POST /api/admin/ai/command — Generate and optionally execute commands from natural language
- *   POST /api/admin/ai/workflow — Execute multi-step AI workflows (bulk update, translation, transaction)
- *   POST /api/admin/ai/import-batches — Create and manage AI import review batches
- *   ... (see aiImportsController)
- *
- * Security: All routes are auth-protected. The authenticated user's ID is used
- * for the actor.userId in generated commands.
- */
 export const aiController = new Elysia({ prefix: '/api/admin/ai' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
-  // HS-14: every AI and AI-import route below is refused while the tenant's switch is off.
   .onBeforeHandle(async ({ tenantCtx, workerEnv, db, set }) => {
     if (await isTenantAiEnabled({ db, workerEnv, tenantId: tenantCtx?.tenant.id })) return
     set.status = 403
@@ -37,13 +21,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
   })
   .use(aiImportsController)
 
-  /**
-   * POST /command — Generate commands from natural language.
-   *
-   * Accepts a natural language prompt and optional context (collection/entry),
-   * uses AI to generate structured commands, and either returns them for preview
-   * (dryRun: true) or executes them immediately (dryRun: false).
-   */
   .post('/command', {
     auth: true,
     body: t.Object({
@@ -58,9 +35,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       dryRun: t.Optional(t.Boolean()),
     }),
   },
-  // POST /command dispatches AI generation + receipt verification + dry-run/execute paths;
-  // high-stakes AI command execution surface kept as one reviewed handler.
-  // fallow-ignore-next-line complexity
   async (elysiaCtx) => {
     const { body, user, set, workerEnv, tenantCtx, db, kv } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
@@ -83,7 +57,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     const runtime = getHostRuntime(elysiaCtx.request)
     const hostScope = { source: elysiaCtx, tenant: tenantCtx?.tenant, actorId: user.id }
     const aiHooks = createAiHostHooks(runtime, hostScope)
-    // A preview receipt replays reviewed commands without calling the model.
     if (!previewReceipt && aiHooks) {
       const exceeded = await aiHooks.checkQuota()
       if (exceeded) return respondLimitExceeded(set, exceeded)
@@ -131,7 +104,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         const limitFailure = (result.results ?? []).find((r) => getCommandLimitError(r))
         const limitError = limitFailure && getCommandLimitError(limitFailure)
         if (limitFailure?.error && limitError) {
-          // Commands before the rejected one already ran; keep their results.
           set.status = limitError.status
           return {
             ...createErrorEnvelope(
@@ -180,9 +152,6 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
     }
   })
 
-  /**
-   * POST /workflow — Execute multi-step AI workflows.
-   */
   .post('/workflow', {
     auth: true,
     body: t.Object({

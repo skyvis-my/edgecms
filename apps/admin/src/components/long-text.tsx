@@ -13,7 +13,6 @@ export function LongText({ children, className = '', contentClassName = '' }: Lo
   const ref = useRef<HTMLDivElement>(null)
   const [isOverflown, setIsOverflown] = useState(false)
 
-  // Use ref callback to check overflow when element is mounted
   const refCallback = (node: HTMLDivElement | null) => {
     ref.current = node
     if (node && checkOverflow(node)) {

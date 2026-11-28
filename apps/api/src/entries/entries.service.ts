@@ -11,10 +11,8 @@ import { slugify } from '@/shared/utils/slugify'
 import { retentionService } from '@/versioning/retention.service'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 
-/** Valid entry status values. */
 const VALID_STATUSES = entryStatuses
 
-/** Input for creating an entry. */
 interface CreateEntryInput {
   collectionId: string
   slug?: string
@@ -22,7 +20,6 @@ interface CreateEntryInput {
   data: Record<string, unknown>
 }
 
-/** Input for updating an entry. */
 interface UpdateEntryInput {
   slug?: string
   status?: string
@@ -31,20 +28,13 @@ interface UpdateEntryInput {
   unpublishAt?: string | null
 }
 
-/**
- * Try to derive a slug from entry data fields.
- * Looks for a "title" or "name" field to auto-generate from.
- * If the field is localized, uses the default locale value.
- */
 function deriveSlugFromData(data: Record<string, unknown>, defaultLocale?: string): string | null {
   const candidate = data.title ?? data.name
 
-  // If the field is a string, use it directly
   if (typeof candidate === 'string' && candidate.length > 0) {
     return slugify(candidate)
   }
 
-  // If the field is an object (localized), extract the default locale value
   if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
     const localeValue = (candidate as Record<string, unknown>)[defaultLocale ?? 'en']
     if (typeof localeValue === 'string' && localeValue.length > 0) {
@@ -55,10 +45,6 @@ function deriveSlugFromData(data: Record<string, unknown>, defaultLocale?: strin
   return null
 }
 
-/**
- * Validate that localized field data matches the collection's field definitions.
- * Ensures localizable fields store values as locale objects with valid locale keys.
- */
 function validateLocalizedFields(
   data: Record<string, unknown>,
   fields: Array<{ name: string; localizable: boolean }>,
@@ -67,11 +53,9 @@ function validateLocalizedFields(
   for (const field of fields) {
     const value = data[field.name]
 
-    // Skip if field is not present (required validation happens elsewhere)
     if (value === undefined) continue
 
     if (field.localizable) {
-      // Localizable fields must be objects
       if (!value || typeof value !== 'object' || Array.isArray(value)) {
         return {
           valid: false,
@@ -79,7 +63,6 @@ function validateLocalizedFields(
         }
       }
 
-      // Validate that all locale keys are in supportedLocales
       const localeObj = value as Record<string, unknown>
       const localeKeys = Object.keys(localeObj)
 
@@ -99,9 +82,6 @@ function validateLocalizedFields(
         }
       }
     }
-    // Non-localizable fields should not be objects with locale keys
-    // (unless they're intentionally storing structured data like JSON field type)
-    // We don't enforce this strictly as JSON fields can store arbitrary objects
   }
 
   return { valid: true }
@@ -119,7 +99,6 @@ function normalizeRelationType(field: FieldDefinitionValidation): string {
   return (field.options?.relationType as string | undefined) ?? 'one-to-many'
 }
 
-/** Field types where an empty/whitespace string counts as a missing value. */
 const BLANK_STRING_TYPES = new Set(['text', 'richtext', 'date', 'media'])
 
 function isMissingFieldValue(field: FieldDefinitionValidation, value: unknown): boolean {
@@ -134,13 +113,11 @@ function isMissingFieldValue(field: FieldDefinitionValidation, value: unknown): 
     }
     return Array.isArray(value) && value.length === 0
   }
-  // number, boolean, json and unknown types never treat a present value as missing.
   return false
 }
 
 type FieldValidationResult = { valid: true } | { valid: false; error: string }
 
-/** Media fields accept a non-empty URL string or an object carrying `assetId`. */
 function validateMediaFieldValue(
   field: FieldDefinitionValidation,
   value: unknown
@@ -165,7 +142,6 @@ function validateMediaFieldValue(
   return { valid: true }
 }
 
-/** Relation fields store an entry id string (one-to-one) or an array of them. */
 function validateRelationFieldValue(
   field: FieldDefinitionValidation,
   value: unknown
@@ -317,13 +293,6 @@ function parsePopulateQuery(populate?: string, depth?: string): {
   return { fieldNames, maxDepth }
 }
 
-/**
- * Business logic layer for entries.
- *
- * Orchestrates repository calls with collection validation,
- * version management, slug generation, and error handling.
- */
-/** Validate a requested status value against the entry status enum. */
 function validateEntryStatus(status: string): { valid: true; status: string } | { valid: false; error: ServiceError } {
   if (!isEntryStatus(status)) {
     return {
@@ -337,7 +306,6 @@ function validateEntryStatus(status: string): { valid: true; status: string } | 
   return { valid: true, status }
 }
 
-/** Localizable + per-field data validation against the collection schema. */
 function validateEntryDataAgainstCollection(
   data: Record<string, unknown>,
   collection: { fields: FieldDefinitionValidation[]; supportedLocales: string[] },
@@ -358,10 +326,6 @@ function validateEntryDataAgainstCollection(
   return { valid: true }
 }
 
-/**
- * Produce an unused slug within a collection. Prefers a batched prefix query;
- * falls back to sequential existence checks when that read is unavailable.
- */
 async function generateUniqueSlug(
   db: Database,
   collectionId: string,
@@ -398,7 +362,6 @@ async function generateUniqueSlug(
   }
 }
 
-/** Create an entry row, retrying once with a random slug suffix on a UNIQUE clash. */
 async function createEntryWithSlugRetry(
   db: Database,
   base: {
@@ -433,7 +396,6 @@ async function createEntryWithSlugRetry(
   }
 }
 
-/** Optimistic-concurrency / not-found result when an update matched no row. */
 function updateMissResult(
   id: string,
   optimisticVersion: number | undefined,
@@ -460,7 +422,6 @@ function isUniqueViolation(err: unknown): boolean {
   return err instanceof Error && /unique|UNIQUE/i.test(err.message)
 }
 
-/** Slug-change validation: normalizes input.slug and rejects collisions. */
 async function validateSlugChange(
   db: Database,
   existing: EntryRow,
@@ -486,11 +447,6 @@ async function validateSlugChange(
   return null
 }
 
-/**
- * Atomic batch path for updates (entry row + version snapshot in one D1 batch).
- * Returns a result when the batch produced an updated row; null means the
- * caller should fall through to the sequential repository path (mock drivers).
- */
 async function updateViaBatch(
   db: Database,
   id: string,
@@ -535,8 +491,6 @@ async function updateViaBatch(
     if (isUniqueViolation(err)) {
       return { success: false, error: DUPLICATE_SLUG_ERROR }
     }
-    // Fall through to sequential path only for mock drivers whose batch
-    // stub does not support returning payloads (no batch on real D1 fallback needed).
     const isRealD1 = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     if (isRealD1 && !(err instanceof Error && /batch/i.test(err.message))) {
       throw err
@@ -545,7 +499,6 @@ async function updateViaBatch(
   }
 }
 
-/** Sequential repository update path; UNIQUE clash maps to DUPLICATE_SLUG. */
 async function updateEntrySequentially(
   db: Database,
   id: string,
@@ -573,13 +526,11 @@ async function updateEntrySequentially(
 type ServiceError = { code: string; message: string }
 
 export const entriesService = {
-  /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,
     filters: EntryFilters = {},
     tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
-    // Admin routes pass an id-or-slug identifier, so an unknown id falls back to a slug lookup.
     let effectiveCollectionId: string | undefined
     const collectionIdentifier = filters.collectionId ?? filters.collectionSlug
     if (collectionIdentifier) {
@@ -601,7 +552,6 @@ export const entriesService = {
       effectiveCollectionId = collection.id
     }
 
-    // Validate status filter if provided
     if (filters.status && !isEntryStatus(filters.status)) {
       return {
         success: false,
@@ -632,7 +582,6 @@ export const entriesService = {
     }
   },
 
-  /** Get multiple entries by ID in a single query. */
   async findByIds(
     db: Database,
     ids: string[],
@@ -652,7 +601,6 @@ export const entriesService = {
     return { success: true, data }
   },
 
-  /** Get an entry by ID. */
   async findById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<EntryRow>> {
     const entry = await entriesRepository.findById(db, id, tenantId)
     if (!entry) {
@@ -664,10 +612,6 @@ export const entriesService = {
     return { success: true, data: entry }
   },
 
-  /**
-   * Get an entry by ID with optional locale flattening.
-   * If locale is provided, localizable fields are flattened to show only that locale's values.
-   */
   async findByIdWithLocale(
     db: Database,
     id: string,
@@ -682,12 +626,10 @@ export const entriesService = {
       }
     }
 
-    // If no locale specified, return as-is
     if (!locale) {
       return { success: true, data: entry }
     }
 
-    // Fetch collection to get field definitions and default locale
     const collection = await collectionsRepository.findById(db, entry.collectionId, tenantId)
     if (!collection) {
       return {
@@ -696,7 +638,6 @@ export const entriesService = {
       }
     }
 
-    // Flatten localized fields
     const flattenedData = flattenLocaleFields(
       entry.data,
       collection.fields,
@@ -733,32 +674,22 @@ export const entriesService = {
     return { success: true, data: populatedEntry }
   },
 
-  /**
-   * List entries with optional locale flattening.
-   * If locale is provided, localizable fields are flattened to show only that locale's values.
-   */
   async findAllWithLocale(
     db: Database,
     filters: EntryFilters & { locale?: string } = {},
     tenantId?: string
   ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
-    // Extract locale from filters
     const { locale, ...entryFilters } = filters
 
-    // Get entries using existing findAll logic
     const result = await entriesService.findAll(db, entryFilters, tenantId)
     if (!result.success) {
       return result
     }
 
-    // If no locale specified, return as-is
     if (!locale) {
       return result
     }
 
-    // Flatten entries by locale
-    // Batch collections in a single IN query (avoids N+1 per-collection lookups),
-    // with per-id fallback for mock drivers lacking findByIds.
     const uniqueCollectionIds = Array.from(
       new Set(result.data.entries.map((entry) => entry.collectionId))
     )
@@ -777,11 +708,9 @@ export const entriesService = {
     const flattenedEntries = result.data.entries.map((entry) => {
       const collection = collectionCache.get(entry.collectionId)
       if (!collection) {
-        // Return entry as-is if collection not found
         return entry
       }
 
-      // Flatten localized fields
       const flattenedData = flattenLocaleFields(
         entry.data,
         collection.fields,
@@ -853,14 +782,12 @@ export const entriesService = {
     }
   },
 
-  /** Create a new entry with auto-generated slug and ID. */
   async create(
     db: Database,
     input: CreateEntryInput,
     _userId?: string,
     tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
-    // Validate collection exists
     const collection = await collectionsRepository.findById(db, input.collectionId, tenantId)
     if (!collection) {
       return {
@@ -869,21 +796,17 @@ export const entriesService = {
       }
     }
 
-    // Validate localized fields
     const dataValidation = validateEntryDataAgainstCollection(input.data, collection, true)
     if (!dataValidation.valid) {
       return { success: false, error: dataValidation.error }
     }
 
-    // Validate status if provided
     const statusResult = validateEntryStatus(input.status ?? 'draft')
     if (!statusResult.valid) {
       return { success: false, error: statusResult.error }
     }
     const status = statusResult.status
 
-    // Generate slug: if explicitly provided, normalize only that value.
-    // Otherwise, derive from data.title/data.name.
     let slug: string | null
     if (typeof input.slug === 'string') {
       slug = slugify(input.slug)
@@ -928,7 +851,6 @@ export const entriesService = {
       }
     }
 
-    // Fetch collection to validate localized fields
     const collection = await collectionsRepository.findById(db, existing.collectionId, tenantId)
     if (!collection) {
       return {
@@ -937,7 +859,6 @@ export const entriesService = {
       }
     }
 
-    // Validate localized fields if data is being updated
     if (input.data) {
       const dataValidation = validateEntryDataAgainstCollection(input.data, collection, false)
       if (!dataValidation.valid) {
@@ -945,7 +866,6 @@ export const entriesService = {
       }
     }
 
-    // Validate status if provided
     if (input.status) {
       const statusResult = validateEntryStatus(input.status)
       if (!statusResult.valid) {
@@ -953,19 +873,15 @@ export const entriesService = {
       }
     }
 
-    // Check slug uniqueness if changing slug
     const slugError = await validateSlugChange(db, existing, input, id, tenantId)
     if (slugError) return { success: false, error: slugError }
 
     const now = new Date().toISOString()
     const newVersion = existing.version + 1
 
-    // ATM-06: D1 has no interactive transactions. When db.batch() is
-    // available, persist the entry update + version snapshot atomically.
     if (typeof (db as unknown as { batch?: unknown }).batch === 'function') {
       const batchResult = await updateViaBatch(db, id, input, existing, userId, optimisticVersion, now)
       if (batchResult) return batchResult
-      // Batch driver returned no rows (mock) — fall through to sequential path.
     }
 
     const updated = await updateEntrySequentially(
@@ -982,7 +898,6 @@ export const entriesService = {
       return updateMissResult(id, optimisticVersion, existing.version)
     }
 
-    // Create version snapshot of previous state only after successful update.
     await entriesRepository.createVersion(db, {
       id: crypto.randomUUID(),
       entryId: id,
@@ -1001,7 +916,6 @@ export const entriesService = {
     return { success: true, data: updated.data }
   },
 
-  /** Delete an entry by ID. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<{ id: string }>> {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
@@ -1020,7 +934,6 @@ export const entriesService = {
     return { success: true, data: { id } }
   },
 
-  /** Duplicate an entry by ID. Creates a copy with draft status and new slug. */
   async duplicate(
     db: Database,
     entryId: string,
@@ -1035,7 +948,6 @@ export const entriesService = {
       }
     }
 
-    // Generate unique slug with -copy suffix via single prefix query (bounded in-memory suffix).
     const baseSlug = `${existing.slug}-copy`
     const slug = await generateUniqueSlug(db, existing.collectionId, baseSlug, tenantId)
 

@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for updating a singleton collection.
- *
- * Singleton collections have exactly one entry, representing global configuration
- * or settings. This tool updates that single entry without needing to specify an entry ID.
- */
 export const updateSingletonTool = {
   name: 'updateSingleton',
   description:

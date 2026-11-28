@@ -6,7 +6,6 @@ import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from './scheduler.service'
 
-/** Row type inferred from the schedule_intents table. */
 type ScheduleIntentRow = typeof scheduleIntents.$inferSelect
 
 type ScheduleTransitionType = 'publish' | 'unpublish'
@@ -30,18 +29,7 @@ function hasUpdate(db: Database): boolean {
   return typeof (db as unknown as { update?: unknown }).update === 'function'
 }
 
-/**
- * Durable schedule-intent repository + sweeper.
- *
- * Intent writes are best-effort side effects of the schedule/cancel command
- * handlers (they must never fail the command): every method degrades to a
- * safe no-op on drivers without full query chains.
- */
 export const scheduleIntentsRepository = {
-  /**
-   * Record (or overwrite) the intent for an (entry, transition). Overwrite
-   * semantics keep the sweeper from acting on superseded timestamps.
-   */
   async upsertIntent(
     db: Database,
     input: {
@@ -106,8 +94,6 @@ export const scheduleIntentsRepository = {
       }
       await builder
     } catch (err) {
-      // UNIQUE race (concurrent upsert won) is benign; anything else is logged
-      // but never fails the calling command.
       if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return
       logger.error('schedule_intent_write_failed', {
         entryId: input.entryId,
@@ -117,12 +103,10 @@ export const scheduleIntentsRepository = {
     }
   },
 
-  /** Mark an intent reconciled. */
   async markDone(db: Database, entryId: string, transitionType: ScheduleTransitionType): Promise<void> {
     await applyIntentUpdate(db, entryId, transitionType, { status: 'done', nextAttemptAt: null })
   },
 
-  /** Leave an intent open with a backoff after a failed DO call. */
   async markFailed(db: Database, entryId: string, transitionType: ScheduleTransitionType): Promise<void> {
     await applyIntentUpdate(db, entryId, transitionType, {
       status: undefined,
@@ -130,7 +114,6 @@ export const scheduleIntentsRepository = {
     })
   },
 
-  /** Claim due open intents (pending + cancelled), oldest first. */
   async claimPending(db: Database, limit = 20): Promise<ScheduleIntentRow[]> {
     if (!hasSelect(db)) return []
     const now = new Date().toISOString()
@@ -220,16 +203,6 @@ export type ScheduleSweepResult = {
   failed: number
 }
 
-/**
- * Reconcile open schedule intents against entry timestamps and the DO queue.
- *
- * - cancelled → re-issue the DO cancel (idempotent), then done.
- * - pending/publish → re-notify only if the entry is still scheduled with
- *   the same publishAt; otherwise done (stale).
- * - pending/unpublish → re-notify only if unpublishAt still matches.
- * - missing entry → done (stale).
- * DO failures keep the intent open with a backoff. Never throws.
- */
 export async function sweepScheduleIntents(
   db: Database,
   env: Env,
@@ -275,7 +248,6 @@ export async function sweepScheduleIntents(
             : null
           : entry.unpublishAt
       if (liveTimestamp !== intent.scheduledAt) {
-        // Rescheduled, cancelled, or fired elsewhere — intent superseded.
         await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
         result.stale++
         continue

@@ -315,7 +315,6 @@ describe('aiController', () => {
       it('adds text and asset sources to an import batch', async () => {
         mockAiImportService.addSource.mockResolvedValue({ id: 'src-1' })
 
-        // Text source
         const resText = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',
@@ -325,7 +324,6 @@ describe('aiController', () => {
         )
         expect(resText.status).toBe(201)
 
-        // Asset source
         const resAsset = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',

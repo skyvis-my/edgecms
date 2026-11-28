@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { CommandType } from '@/shared/schemas'
 
-// Mock the provider registry
 vi.mock('../../../ai/providers/registry', () => ({
   getModel: vi.fn((tier: string) => {
     return {
@@ -85,7 +84,6 @@ describe('Model Router', () => {
     })
 
     it('defaults to heavy tier for unknown commands', () => {
-      // TypeScript won't allow this without type assertion, but test runtime behavior
       const unknownCommand = 'unknownCommand' as CommandType
       expect(getTierForCommand(unknownCommand)).toBe('heavy')
     })

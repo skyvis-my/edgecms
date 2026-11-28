@@ -45,7 +45,6 @@ describe('API Client Tenant Routing', () => {
   it('should not prefix admin/tenants routes with tenant slug', () => {
     const tenantAdminRoute = '/admin/tenants'
 
-    // Tenant management routes should not be prefixed
     const shouldTransform =
       tenantAdminRoute.startsWith('/admin/') &&
       tenantAdminRoute !== '/admin/tenants' &&

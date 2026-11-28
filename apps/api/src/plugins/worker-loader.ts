@@ -54,9 +54,6 @@ export type UntrustedPluginSandboxOptions = {
   fetchProvider?: typeof fetch
 }
 
-/**
- * Validates an array of capabilities declared by a plugin manifest.
- */
 export function validatePluginCapabilities(capabilities?: unknown[]): {
   valid: boolean
   invalidCapabilities: string[]
@@ -78,10 +75,6 @@ export function validatePluginCapabilities(capabilities?: unknown[]): {
   }
 }
 
-/**
- * Strips all sensitive database handles, encryption keys, and secrets from the environment
- * before exposing bindings to untrusted plugin execution scopes.
- */
 export function sanitizePluginEnvironment(env: Record<string, unknown>): Record<string, unknown> {
   const sanitized: Record<string, unknown> = {}
 
@@ -92,7 +85,6 @@ export function sanitizePluginEnvironment(env: Record<string, unknown>): Record<
     }
 
     if (value && typeof value === 'object') {
-      // Omit D1 direct handles or sensitive prototypes
       const proto = Object.getPrototypeOf(value)
       if (proto?.constructor?.name === 'D1Database' || 'prepare' in value) {
         continue
@@ -105,40 +97,31 @@ export function sanitizePluginEnvironment(env: Record<string, unknown>): Record<
   return Object.freeze(sanitized)
 }
 
-/** Hostnames treated as internal (loopback/mDNS/service-discovery suffixes). */
 const SSRF_HOST_SUFFIXES = ['.localhost', '.internal', '.local', '.lan']
 
-/** IPv4 loopback, unspecified, RFC 1918 and link-local/metadata prefixes. */
 const SSRF_IPV4_PREFIXES = ['127.', '0.', '10.', '192.168.', '169.254.']
 
-/** IPv4-mapped IPv6 equivalents of the private ranges above. */
 const SSRF_IPV6_MAPPED_PREFIXES = ['::ffff:127.', '::ffff:10.', '::ffff:192.168.', '::ffff:169.254.']
 
-/** IPv6 loopback, link-local and unique-local prefixes (exact or prefix match). */
 const SSRF_IPV6_EXACT = ['::1', '::']
 const SSRF_IPV6_PREFIXES = ['fe80:', 'fc00:', 'fd00:']
 
-/** RFC 1918 Class B (172.16.0.0/12), with an optional IPv4-mapped IPv6 form. */
 const PRIVATE_CLASS_B = /^172\.(1[6-9]|2[0-9]|3[0-1])\./
 const PRIVATE_CLASS_B_MAPPED = /^::ffff:172\.(1[6-9]|2[0-9]|3[0-1])\./
 
-/** True when a bare hostname resolves to an internal/private target. */
 function isSsrfHostname(lower: string): boolean {
   return (
     lower === 'localhost' ||
     SSRF_HOST_SUFFIXES.some((suffix) => lower.endsWith(suffix)) ||
-    // Decimal or hex integer representation (e.g. 2130706433 or 0x7f000001)
     /^\d+$/.test(lower) ||
     /^0x[0-9a-f]+$/i.test(lower)
   )
 }
 
-/** True for IPv4 loopback, unspecified, private and link-local/metadata addresses. */
 function isSsrfIpv4(lower: string): boolean {
   return SSRF_IPV4_PREFIXES.some((prefix) => lower.startsWith(prefix)) || PRIVATE_CLASS_B.test(lower)
 }
 
-/** True for IPv6 loopback, link-local, unique-local and their IPv4-mapped forms. */
 function isSsrfIpv6(lower: string): boolean {
   return (
     SSRF_IPV6_EXACT.includes(lower) ||
@@ -148,14 +131,6 @@ function isSsrfIpv6(lower: string): boolean {
   )
 }
 
-/**
- * Untrusted Plugin Sandbox Adapter
- *
- * Implements capability-gated isolate execution for untrusted plugins:
- * - Enforces declared capabilities on all subsystem operations (content, media, network).
- * - Restricts SSRF and internal network probing.
- * - Prevents raw access to database credentials and host memory.
- */
 export class UntrustedPluginSandboxAdapter {
   readonly pluginName: string
   readonly capabilities: ReadonlySet<PluginCapability>
@@ -179,9 +154,6 @@ export class UntrustedPluginSandboxAdapter {
     this.fetchProvider = options.fetchProvider ?? globalThis.fetch
   }
 
-  // Public capability-gate API of the untrusted-plugin sandbox: plugin hosts may probe
-  // capabilities by name (the private assertCapability duplicates this check internally).
-  // fallow-ignore-next-line unused-class-member
   hasCapability(capability: PluginCapability): boolean {
     return this.capabilities.has(capability)
   }
@@ -199,9 +171,6 @@ export class UntrustedPluginSandboxAdapter {
     return isSsrfHostname(lower) || isSsrfIpv4(lower) || isSsrfIpv6(lower)
   }
 
-  /**
-   * Creates the restricted execution scope provided to untrusted plugin hooks.
-   */
   createScope(): SandboxedPluginExecutionScope {
     return {
       pluginName: this.pluginName,
@@ -249,7 +218,6 @@ export class UntrustedPluginSandboxAdapter {
               ? input
               : new URL(input.url)
 
-        // Block SSRF to loopback and cloud metadata endpoints
         if (this.isSsrfTarget(targetUrl.hostname) && !this.allowedHostnames.has(targetUrl.hostname)) {
           throw new Error(`Access to private or local network address '${targetUrl.hostname}' is prohibited`)
         }
@@ -259,9 +227,6 @@ export class UntrustedPluginSandboxAdapter {
     }
   }
 
-  /**
-   * Runs an untrusted plugin hook inside the sandbox with timeout protection.
-   */
   async runHook(
     hookFn: (ctx: PluginHookContext, scope: SandboxedPluginExecutionScope) => Promise<void> | void,
     ctx: PluginHookContext

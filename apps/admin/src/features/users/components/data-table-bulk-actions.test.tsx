@@ -61,7 +61,6 @@ describe('DataTableBulkActions (Users)', () => {
     expect(toast.promise).toHaveBeenCalledTimes(1)
     expect(resetRowSelection).toHaveBeenCalledTimes(1)
 
-    // Verify success callback logic
     const options = (toast.promise as unknown as ReturnType<typeof vi.fn>).mock.calls[0]![1] as {
       success: () => string
     }
@@ -74,7 +73,6 @@ describe('DataTableBulkActions (Users)', () => {
     ])
     render(<DataTableBulkActions table={table} />)
 
-    // Activate
     fireEvent.click(screen.getByLabelText('Activate selected users'))
     expect(toast.promise).toHaveBeenCalledTimes(1)
     expect(resetRowSelection).toHaveBeenCalledTimes(1)
@@ -84,7 +82,6 @@ describe('DataTableBulkActions (Users)', () => {
     }
     expect(activateOpts.success()).toBe('Activated 1 user')
 
-    // Deactivate
     fireEvent.click(screen.getByLabelText('Deactivate selected users'))
     expect(toast.promise).toHaveBeenCalledTimes(2)
 

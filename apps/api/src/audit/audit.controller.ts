@@ -7,16 +7,6 @@ import { auditService } from './audit.service'
 
 const DEFAULT_EXPORT_LIMIT = 500
 
-/**
- * HS-12 audit ledger endpoints.
- *
- *   GET /api/tenants/:tenantSlug/api/admin/audit/export  — tenant chain (owner/admin)
- *   GET /api/tenants/:tenantSlug/api/admin/audit/verify  — verify tenant chain
- *   GET /api/admin/audit/export | /verify                 — global chain (super-admin)
- *
- * Export pages are cursor-based (`after` = last seq seen) and include the
- * current head so a host can anchor it outside the database.
- */
 export const auditController = new Elysia({ prefix: '/api/admin/audit' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)

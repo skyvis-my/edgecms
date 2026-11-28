@@ -1,18 +1,7 @@
-// fallow-ignore-file unused-export
-// fallow-ignore-file unused-type
-// Retained intentionally: internal mirror of the published @edgecms/schemas contract surface; routes validate through feature-local schemas.
 import { Type, createSchema } from './typebox'
 import { id, timestamp } from './common'
 
-/**
- * Version schemas for EdgeCMS.
- *
- * Version-related data types for version history, diff comparison, and rollback.
- */
 
-/**
- * A version snapshot of an entry at a specific point in time.
- */
 export const entryVersion = createSchema(
   Type.Object({
     id,
@@ -26,9 +15,6 @@ export const entryVersion = createSchema(
 
 export type EntryVersion = typeof entryVersion.infer
 
-/**
- * Diff action type.
- */
 export const diffAction = createSchema(
   Type.Union([
     Type.Literal('add'),
@@ -39,9 +25,6 @@ export const diffAction = createSchema(
 
 export type DiffAction = typeof diffAction.infer
 
-/**
- * A single field-level diff entry between two versions.
- */
 export const versionDiffEntry = createSchema(
   Type.Object({
     field: Type.String(),
@@ -53,9 +36,6 @@ export const versionDiffEntry = createSchema(
 
 export type VersionDiffEntry = typeof versionDiffEntry.infer
 
-/**
- * Paginated list of versions.
- */
 export const versionListResponse = createSchema(
   Type.Object({
     versions: Type.Array(entryVersion),
@@ -67,9 +47,6 @@ export const versionListResponse = createSchema(
 
 export type VersionListResponse = typeof versionListResponse.infer
 
-/**
- * Response for rollback operation.
- */
 export const rollbackResponse = createSchema(
   Type.Object({
     entry: Type.Record(Type.String(), Type.Unknown()),

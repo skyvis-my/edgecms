@@ -1,14 +1,7 @@
 import { index, integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 import { user } from './auth.schema'
 
-/**
- * Tenant registry tables for multi-tenant architecture.
- *
- * Each tenant has its own isolated D1/KV/R2 resources and user access list.
- * Tenants are identified by a unique slug for URL routing.
- */
 
-/** Tenants table — stores tenant metadata and status. */
 export const tenants = sqliteTable(
   'tenants',
   {
@@ -24,25 +17,16 @@ export const tenants = sqliteTable(
     mediaAllowedMimeTypes: text('mediaAllowedMimeTypes', { mode: 'json' })
       .notNull()
       .$type<string[]>(),
-    /**
-     * HS-14: AI features (and the providers they send content to) for this
-     * tenant. New tenants start disabled; migration 0033 keeps existing
-     * tenants enabled so upgrades do not change behavior.
-     */
     aiEnabled: integer('aiEnabled', { mode: 'boolean' })
       .notNull()
       .$defaultFn(() => false),
-    /** When true, tenant admin routes require a session verified with a second factor. */
     requireMfa: integer('requireMfa', { mode: 'boolean' }).notNull().default(false),
-    /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
-    /** ISO 8601 timestamp. */
     updatedAt: text('updatedAt').notNull(),
   },
   (table) => [uniqueIndex('tenants_slug_unique').on(table.slug)]
 )
 
-/** Tenant users table — many-to-many mapping between tenants and users with roles. */
 export const tenantUsers = sqliteTable(
   'tenant_users',
   {
@@ -53,7 +37,6 @@ export const tenantUsers = sqliteTable(
       .notNull()
       .references(() => user.id, { onDelete: 'cascade' }),
     role: text('role').notNull().default('member'),
-    /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
   },
   (table) => [
@@ -62,7 +45,6 @@ export const tenantUsers = sqliteTable(
   ]
 )
 
-/** Tenant resources table — stores Cloudflare resource IDs for each tenant. */
 export const tenantResources = sqliteTable('tenant_resources', {
   tenantId: text('tenantId')
     .primaryKey()
@@ -70,8 +52,6 @@ export const tenantResources = sqliteTable('tenant_resources', {
   d1DatabaseId: text('d1DatabaseId'),
   kvNamespaceId: text('kvNamespaceId'),
   r2BucketName: text('r2BucketName'),
-  /** ISO 8601 timestamp. */
   createdAt: text('createdAt').notNull(),
-  /** ISO 8601 timestamp. */
   updatedAt: text('updatedAt').notNull(),
 })

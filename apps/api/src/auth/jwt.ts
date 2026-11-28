@@ -31,9 +31,7 @@ export type AccessTokenClaims = {
   pv?: number
   email?: string
   sa?: number
-  /** 1 when the session behind this token completed a second factor (HS-11). */
   mfa?: number
-  /** 1 when the token's email is verified; email-based super-admin needs it. */
   ev?: number
   iss?: string
   aud?: string | string[]
@@ -62,7 +60,6 @@ export type CreateAccessTokenOptions = {
   issuedAtSeconds?: number
 }
 
-/** Default lifetime for RBAC access tokens (10 minutes). Bounds staleness. */
 export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 600
 
 const MAX_CLAIM_STRING_LENGTH = 128
@@ -88,8 +85,6 @@ function getCachedHmacKey(secret: string, usage: 'sign' | 'verify'): Promise<Cry
   return cached
 }
 
-// Test-only reset hook for the HMAC key cache; retained for JWT test isolation.
-// fallow-ignore-next-line unused-export
 export function __resetHmacKeyCacheForTests(): void {
   hmacKeyCache.clear()
 }
@@ -112,12 +107,6 @@ async function signHs256Signature(signingInput: string, secret: string): Promise
   return base64UrlEncodeBytes(new Uint8Array(signature))
 }
 
-/**
- * Mint a short-lived stateless RBAC access token.
- *
- * Encodes global role + single-tenant membership so the hot path can
- * authorize without D1 reads. Covers one tenant per token to bound size.
- */
 export async function createAccessToken(
   input: CreateAccessTokenInput,
   secret: string,
@@ -163,10 +152,6 @@ function asRevision(value: unknown): number | undefined {
   return value
 }
 
-/**
- * Extract typed RBAC claims from an already signature-verified JWT payload.
- * Returns undefined when the payload is not a usable access token.
- */
 export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenClaims | undefined {
   if (!payload || typeof payload !== 'object') return undefined
   const record = payload as Record<string, unknown>

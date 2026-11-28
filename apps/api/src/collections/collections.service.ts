@@ -13,12 +13,6 @@ import {
   type ManagedCollectionManifest,
 } from '@edgecms/schemas'
 
-/**
- * Write a changelog entry for a collection mutation.
- *
- * Non-blocking: errors are logged but do not fail the mutation.
- * `commandId` is null because collection CRUD bypasses the command engine.
- */
 async function writeCollectionChangeLog(
   db: Database,
   entityId: string,
@@ -85,11 +79,6 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
 
 const SEARCH_FIELD_PATH_REGEX = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
 
-/**
- * Validate a collection's searchFields allowlist: every entry must be a
- * well-formed field path that names a declared top-level field. Prevents
- * typos that would silently deny contains/sort on the public read path.
- */
 function validateSearchFields(
   searchFields: string[] | undefined,
   fields: Array<{ name: string }> | undefined
@@ -108,7 +97,6 @@ function validateSearchFields(
   return null
 }
 
-/** Input for creating a collection. */
 interface CreateCollectionInput {
   name: string
   slug?: string
@@ -132,7 +120,6 @@ interface CreateCollectionInput {
   defaultSortOrder?: 'asc' | 'desc'
 }
 
-/** Input for updating a collection. */
 interface UpdateCollectionInput {
   name?: string
   singleton?: boolean
@@ -156,7 +143,6 @@ interface UpdateCollectionInput {
   bypassManagedLock?: boolean
 }
 
-/** Pick the first free `-N` suffixed variant of a collection slug. */
 async function resolveCollectionSlug(
   db: Database,
   baseSlug: string,
@@ -171,7 +157,6 @@ async function resolveCollectionSlug(
   return `${baseSlug}-${suffix}`
 }
 
-/** Map create input to the repository insert payload (null-defaulted optionals). */
 function buildCollectionInsert(
   input: CreateCollectionInput,
   resolved: {
@@ -219,7 +204,6 @@ function findCollectionBySlug(db: Database, slug: string, tenantId?: string) {
     : collectionsRepository.findBySlug(db, slug)
 }
 
-/** Validate locale configuration; returns an error message or null. */
 function validateLocaleConfig(
   defaultLocale: string | undefined,
   supportedLocales: string[] | undefined,
@@ -240,7 +224,6 @@ function validateLocaleConfig(
   return null
 }
 
-/** Managed-Schema Mode guard for updates: returns an error when the mutation is locked. */
 function validateManagedUpdate(
   existing: CollectionRow,
   input: UpdateCollectionInput
@@ -297,14 +280,7 @@ function updateCollection(
     : collectionsRepository.update(db, id, payload)
 }
 
-/**
- * Business logic layer for collections.
- *
- * Orchestrates repository calls with validation, slug generation,
- * and error handling.
- */
 export const collectionsService = {
-  /** List all collections. */
   async findAll(db: Database, tenantId?: string): Promise<ServiceResult<CollectionRow[]>> {
     const data = tenantId
       ? await collectionsRepository.findAll(db, tenantId)
@@ -312,14 +288,11 @@ export const collectionsService = {
     return { success: true, data }
   },
 
-  /** Get a collection by ID or slug. */
   async findByIdOrSlug(
     db: Database,
     idOrSlug: string,
     tenantId?: string
   ): Promise<ServiceResult<CollectionRow>> {
-    // UUID-shaped input is usually an ID, slug-shaped input a slug — one query
-    // on the fast path, with a fallback on miss for legacy/non-UUID ids.
     const looksLikeUuid = COLLECTION_UUID_RE.test(idOrSlug)
     const lookupOrder: Array<'findById' | 'findBySlug'> = looksLikeUuid
       ? ['findById', 'findBySlug']
@@ -338,13 +311,11 @@ export const collectionsService = {
     }
   },
 
-  /** Create a new collection with auto-generated slug and ID. */
   async create(
     db: Database,
     input: CreateCollectionInput,
     tenantId?: string
   ): Promise<ServiceResult<CollectionRow>> {
-    // Generate slug from explicit slug (if provided) or from name.
     const baseSlug = slugify(input.slug ?? input.name)
     if (!baseSlug) {
       return {
@@ -353,7 +324,6 @@ export const collectionsService = {
       }
     }
 
-    // Validate locale configuration
     const defaultLocale = input.defaultLocale ?? 'en'
     const supportedLocales = input.supportedLocales ?? ['en']
 
@@ -372,7 +342,6 @@ export const collectionsService = {
       }
     }
 
-    // Resolve slug conflict with one query instead of sequential lookups.
     const slug = await resolveCollectionSlug(db, baseSlug, tenantId)
 
     const now = new Date().toISOString()
@@ -384,7 +353,6 @@ export const collectionsService = {
         buildCollectionInsert(input, { id, slug, defaultLocale, supportedLocales, tenantId, now })
       )
     } catch (err) {
-      // UNIQUE race on slug (concurrent creates with same base slug).
       if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
         return {
           success: false,
@@ -405,7 +373,6 @@ export const collectionsService = {
     return { success: true, data: row }
   },
 
-  /** Update an existing collection by ID. */
   async update(
     db: Database,
     id: string,
@@ -422,13 +389,11 @@ export const collectionsService = {
       }
     }
 
-    // Enforce Managed-Schema Mode: lock Git-managed collections against ad-hoc field modifications
     const managedError = validateManagedUpdate(existing, input)
     if (managedError) {
       return { success: false, error: managedError }
     }
 
-    // Validate locale configuration if being updated
     const defaultLocale = input.defaultLocale ?? existing.defaultLocale
     const supportedLocales = input.supportedLocales ?? existing.supportedLocales
 
@@ -473,7 +438,6 @@ export const collectionsService = {
     return { success: true, data: updated }
   },
 
-  /** Delete a collection by ID. */
   async deleteById(
     db: Database,
     id: string,

@@ -19,12 +19,6 @@ type VersionDiffProps = {
   rollbackDisabled?: boolean
 }
 
-/**
- * Format a value for display in the diff view
- * - null/undefined shown as "—"
- * - Objects/arrays shown as JSON
- * - Strings/numbers/booleans shown as is
- */
 function formatValue(value: unknown): string {
   if (value === null || value === undefined) {
     return '—'
@@ -37,9 +31,6 @@ function formatValue(value: unknown): string {
   return String(value)
 }
 
-/**
- * Get the badge variant and background color for a diff action
- */
 function getActionStyles(action: VersionDiffType['action']): {
   variant: 'default' | 'secondary' | 'destructive'
   bgClass: string
@@ -54,9 +45,6 @@ function getActionStyles(action: VersionDiffType['action']): {
   }
 }
 
-/**
- * Version diff component that shows field-level changes between two versions
- */
 export function VersionDiff({
   diffs,
   olderVersion,

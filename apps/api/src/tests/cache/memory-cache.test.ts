@@ -6,7 +6,6 @@ describe('LRUMemoryCache O(1) LRU', () => {
     const cache = new LRUMemoryCache({ maxSizeBytes: 100 })
     cache.setFrozen('a', { v: 'a' }, 60, 40)
     cache.setFrozen('b', { v: 'b' }, 60, 40)
-    // a is now most-recently-used; b is LRU.
     expect(cache.getFrozen('a')).toEqual({ v: 'a' })
     cache.setFrozen('c', { v: 'c' }, 60, 40)
 

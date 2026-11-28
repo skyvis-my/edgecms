@@ -150,7 +150,6 @@ describe('Tenant lifecycle (HS-02, HS-04, HS-08)', () => {
       )
 
       expect(result.success).toBe(true)
-      // Tenant + roles + permissions + owner membership.
       expect(batched[0]).toHaveLength(4)
       expect(batched[0]).toContainEqual({
         ownerRow: expect.objectContaining({ userId: 'u2', role: 'owner' }),

@@ -1,11 +1,6 @@
 import { relationsService } from '@/relations/relations.service'
 import type { CommandHandler } from '../engine'
 
-/**
- * Handle linkRelation command.
- *
- * Delegates to the relations service to create a new link between entries.
- */
 export const handleLinkRelation: CommandHandler = async (ctx, payload) => {
   const {
     sourceEntryId,
@@ -25,9 +20,6 @@ export const handleLinkRelation: CommandHandler = async (ctx, payload) => {
     sortOrder?: number
   }
 
-  // Tenant scope: prefer explicit scope, fall back to a non-global sync
-  // channel (mirrors engine tenantScope derivation). Spread conditionally so
-  // unscoped calls keep their existing 2-arg shape.
   const tenantId =
     ctx.tenantScope ??
     (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : undefined)
@@ -72,11 +64,6 @@ export const handleLinkRelation: CommandHandler = async (ctx, payload) => {
   }
 }
 
-/**
- * Handle unlinkRelation command.
- *
- * Delegates to the relations service to remove a link between entries.
- */
 export const handleUnlinkRelation: CommandHandler = async (ctx, payload) => {
   const { sourceEntryId, targetEntryId, fieldName } = payload as {
     sourceEntryId: string
@@ -84,7 +71,6 @@ export const handleUnlinkRelation: CommandHandler = async (ctx, payload) => {
     fieldName: string
   }
 
-  // Tenant scope (mirrors handleLinkRelation above).
   const tenantId =
     ctx.tenantScope ??
     (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : undefined)

@@ -46,11 +46,9 @@ describe('LRUMemoryCache', () => {
 
   describe('LRU eviction', () => {
     it('evicts oldest entry when size limit exceeded', () => {
-      // Cache size: 30 bytes fits 2 entries (~14 bytes each), evicts on 3rd
       const cache = new LRUMemoryCache({ maxSizeBytes: 30 })
       cache.set('first', { x: 1 }, 300)
       cache.set('second', { x: 2 }, 300)
-      // Third entry should evict 'first' (oldest)
       cache.set('third', { x: 3 }, 300)
       expect(cache.get('first')).toBeNull()
       expect(cache.get('second')).not.toBeNull()
@@ -59,11 +57,9 @@ describe('LRUMemoryCache', () => {
 
     it('eviction respects size limit', () => {
       const cache = new LRUMemoryCache({ maxSizeBytes: 30 })
-      // Fill cache to capacity
       cache.set('a', { x: 1 }, 300)
       cache.set('b', { x: 2 }, 300)
       expect(cache.stats().entryCount).toBe(2)
-      // Adding third triggers eviction, keeping only 2 entries
       cache.set('c', { x: 3 }, 300)
       expect(cache.stats().entryCount).toBe(2)
       expect(cache.stats().sizeBytes).toBeLessThanOrEqual(30)

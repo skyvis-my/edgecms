@@ -22,7 +22,6 @@ export const sectionBlockType = createSchema(
 
 export type SectionBlockType = typeof sectionBlockType.infer
 
-// 1. Hero Section Block
 export const heroSectionBlock = createSchema(
   Type.Object({
     id: Type.String({ minLength: 1 }),
@@ -39,7 +38,6 @@ export const heroSectionBlock = createSchema(
 )
 export type HeroSectionBlock = typeof heroSectionBlock.infer
 
-// 2. Features Section Block
 export const featureItem = createSchema(
   Type.Object({
     title: Type.String({ minLength: 1 }),
@@ -62,7 +60,6 @@ export const featuresSectionBlock = createSchema(
 )
 export type FeaturesSectionBlock = typeof featuresSectionBlock.infer
 
-// 3. TextBlock Section Block
 export const textBlockSectionBlock = createSchema(
   Type.Object({
     id: Type.String({ minLength: 1 }),
@@ -76,7 +73,6 @@ export const textBlockSectionBlock = createSchema(
 )
 export type TextBlockSectionBlock = typeof textBlockSectionBlock.infer
 
-// 4. ImageGallery Section Block
 export const galleryImageItem = createSchema(
   Type.Object({
     url: Type.String({ minLength: 1 }),
@@ -99,7 +95,6 @@ export const imageGallerySectionBlock = createSchema(
 )
 export type ImageGallerySectionBlock = typeof imageGallerySectionBlock.infer
 
-// 5. CallToAction Section Block
 export const callToActionSectionBlock = createSchema(
   Type.Object({
     id: Type.String({ minLength: 1 }),
@@ -120,7 +115,6 @@ export const callToActionSectionBlock = createSchema(
 )
 export type CallToActionSectionBlock = typeof callToActionSectionBlock.infer
 
-// 6. FAQ Section Block
 export const faqItem = createSchema(
   Type.Object({
     question: Type.String({ minLength: 1 }),
@@ -139,7 +133,6 @@ export const faqSectionBlock = createSchema(
 )
 export type FaqSectionBlock = typeof faqSectionBlock.infer
 
-// Polymorphic section block union
 export const sectionBlock = createSchema(
   Type.Union([
     heroSectionBlock,
@@ -156,9 +149,6 @@ export type SectionBlock = typeof sectionBlock.infer
 export const sectionBlocksList = createSchema(Type.Array(sectionBlock))
 export type SectionBlocksList = typeof sectionBlocksList.infer
 
-/**
- * Creates an empty default section block instance for interactive UI editors.
- */
 export function createDefaultSectionBlock(
   blockType: SectionBlockType,
   id: string = `sec_${Math.random().toString(36).substring(2, 9)}`
@@ -229,9 +219,6 @@ export function createDefaultSectionBlock(
   }
 }
 
-/**
- * Validates a single section block using TypeBox.
- */
 export function validateSectionBlock(data: unknown): {
   success: boolean
   data?: SectionBlock
@@ -244,9 +231,6 @@ export function validateSectionBlock(data: unknown): {
   return { success: true, data: result as SectionBlock }
 }
 
-/**
- * Validates a list of section blocks using TypeBox.
- */
 export function validateSectionBlocks(data: unknown): {
   success: boolean
   data?: SectionBlock[]

@@ -24,9 +24,6 @@ export function setTenantIsolateCacheEnabled(enabled: boolean): void {
   isolateTenantCacheEnabled = enabled
 }
 
-// Kept exported: introspection accessor paired with setTenantIsolateCacheEnabled;
-// part of the isolate tenant-cache (tenant-isolation) debug surface, intentionally public.
-// fallow-ignore-next-line unused-export
 export function isTenantIsolateCacheEnabled(): boolean {
   return isolateTenantCacheEnabled
 }
@@ -39,7 +36,6 @@ function getIsolateCachedTenant(slug: string): TenantRow | null | undefined {
     isolateTenantCache.delete(slug)
     return undefined
   }
-  // LRU promotion
   isolateTenantCache.delete(slug)
   isolateTenantCache.set(slug, entry)
   return entry.tenant ?? null
@@ -66,10 +62,6 @@ export function clearTenantIsolateCache(slug?: string): void {
   }
 }
 
-/**
- * Retrieves a cached tenant resolution promise for this Request lifecycle,
- * checking the in-isolate bounded memory cache first to eliminate D1 lookups.
- */
 export function getCachedTenant(
   request: Request,
   slug: string
@@ -91,10 +83,6 @@ export function getCachedTenant(
   return undefined
 }
 
-/**
- * Stores a tenant resolution promise for this Request lifecycle, and populates
- * the in-isolate bounded LRU cache upon successful resolution.
- */
 export function setCachedTenant(
   request: Request,
   slug: string,
@@ -111,14 +99,10 @@ export function setCachedTenant(
       setIsolateCachedTenant(slug, tenant)
     },
     () => {
-      // Don't cache rejected queries in isolate
     }
   )
 }
 
-/**
- * Retrieves a cached tenant membership role for this Request lifecycle.
- */
 export function getCachedMembership(
   request: Request,
   userId: string,
@@ -128,9 +112,6 @@ export function getCachedMembership(
   return requestMembershipCache.get(request)?.get(key)
 }
 
-/**
- * Stores a tenant membership role resolution promise for this Request lifecycle.
- */
 export function setCachedMembership(
   request: Request,
   userId: string,
@@ -145,11 +126,6 @@ export function setCachedMembership(
   map.set(`${userId}:${tenantIdOrSlug}`, promise)
 }
 
-/**
- * Stateless RBAC fast-path actor verified earlier in the request lifecycle
- * (api-security guard). Stored per-Request so tenant middleware and the
- * `{ auth: true }` macro reuse verified claims with zero D1 reads.
- */
 export function getCachedFastActor(request: Request): CachedFastPath | undefined {
   return requestFastPathCache.get(request)
 }

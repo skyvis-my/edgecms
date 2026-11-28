@@ -5,12 +5,6 @@ type RequestEntryPoints = {
   handle: (request: Request) => Promise<Response>
 }
 
-/**
- * Shape table for the `:variant.:format` alias routes, replacing three
- * near-identical branch bodies (the same match → split → rebuild logic).
- * fixed = (segment index, required value) pairs; last = index of the
- * `variant.format` segment.
- */
 type AssetPathShape = {
   length: number
   fixed: Array<[number, string]>
@@ -20,7 +14,6 @@ type AssetPathShape = {
 
 const ASSET_PATH_SHAPES: AssetPathShape[] = [
   {
-    // /api/public/assets/:assetId/:variant.:format
     length: 6,
     fixed: [[1, 'api'], [2, 'public'], [3, 'assets']],
     last: 5,
@@ -28,7 +21,6 @@ const ASSET_PATH_SHAPES: AssetPathShape[] = [
       `/api/public/assets/${parts[4] ?? ''}/${variant}/${format}`,
   },
   {
-    // /api/tenants/:tenantSlug/public/assets/:assetId/:variant.:format
     length: 8,
     fixed: [[1, 'api'], [2, 'tenants'], [4, 'public'], [5, 'assets']],
     last: 7,
@@ -36,7 +28,6 @@ const ASSET_PATH_SHAPES: AssetPathShape[] = [
       `/api/tenants/${parts[3] ?? ''}/public/assets/${parts[6] ?? ''}/${variant}/${format}`,
   },
   {
-    // /api/tenants/:tenantSlug/api/public/assets/:assetId/:variant.:format
     length: 9,
     fixed: [[1, 'api'], [2, 'tenants'], [4, 'api'], [5, 'public'], [6, 'assets']],
     last: 8,
@@ -78,12 +69,6 @@ export function rewritePublicAssetFormatRequest(request: Request): Request {
   return rewrittenRequest
 }
 
-/**
- * Resolve the pre-wrapper implementation of `fetch`/`handle`: own value
- * (bound), else a prototype-chain getter, else the internal alias/fallback.
- * Previously two copies (getSuperFetch/getSuperHandle) differing only in
- * property names.
- */
 function resolveSuperMethod<M>(
   app: object,
   methodName: 'fetch' | 'handle',

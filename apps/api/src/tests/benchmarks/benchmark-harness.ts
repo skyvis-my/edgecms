@@ -31,9 +31,7 @@ export type BenchmarkSummary = {
   p99Ms?: number
   maxMs: number
   budgetMs: number
-  // Legacy compatibility: overBudget reflects median > budgetMs
   overBudget: boolean
-  // Separately named median and p95 budget outcomes:
   medianBudgetMs: number
   p95BudgetMs: number
   overMedianBudget: boolean
@@ -41,7 +39,6 @@ export type BenchmarkSummary = {
   medianPassed: boolean
   p95Passed: boolean
   passed: boolean
-  // Counts and failures
   attempted?: number
   completed?: number
   valid?: number
@@ -116,7 +113,6 @@ export function evaluateBenchmarkDurations(
   const medianBudgetMs = options.medianBudgetMs ?? budgetMs
   const p95BudgetMs = options.p95BudgetMs ?? budgetMs
 
-  // Legacy overBudget meaning: median > budgetMs
   const overBudget = medianMs > budgetMs
   const overMedianBudget = medianMs > medianBudgetMs
   const overP95Budget = p95Ms > p95BudgetMs
@@ -272,7 +268,6 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
     p95BudgetMs,
   })
 
-  // If any samples failed, the benchmark case cannot pass overall
   const hasFailures = failed > 0
   const medianPassed = !hasFailures && evaluation.medianPassed
   const p95Passed = !hasFailures && evaluation.p95Passed
@@ -308,22 +303,12 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
   }
 }
 
-/**
- * In-process hot-path budgets. Reads keep the 1 ms median contract; writes
- * get 5 ms because they also parse/validate a body, verify the CSRF HMAC and
- * hash-chain an audit event. Both are medians, never single samples.
- */
 export const READ_MEDIAN_BUDGET_MS = 1
 export const WRITE_MEDIAN_BUDGET_MS = 5
-/** Shared CI runners are slower and noisier than a dev laptop. */
 export const CI_BUDGET_SCALE = 3
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
-/**
- * Budget multiplier: `BENCH_BUDGET_SCALE` when set to a positive number,
- * otherwise `CI_BUDGET_SCALE` under CI and 1 locally.
- */
 export function resolveBenchmarkBudgetScale(
   env: Record<string, string | undefined> = process.env
 ): number {
@@ -340,12 +325,6 @@ export function medianBudgetForMethod(method: string, scale = 1): number {
   return roundMs(base * scale)
 }
 
-/**
- * Runs a case and, when only its timing is over budget, measures it again
- * (up to `retries` times) and keeps the best run. A real regression stays
- * over budget on every run; a GC pause or a busy neighbour test does not.
- * Status/assertion failures are never retried.
- */
 export async function runBenchmarkCaseWithRetry(
   app: AppLike,
   testCase: BenchmarkCase,

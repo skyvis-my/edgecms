@@ -4,19 +4,14 @@ import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
 import { collections, entries, entryVersions } from '@/database/schema'
 
-/** Row type inferred from the entries table. */
 export type EntryRow = typeof entries.$inferSelect
 
-/** Insert type inferred from the entries table. */
 type EntryInsert = typeof entries.$inferInsert
 
-/** Row type inferred from the entry_versions table. */
 export type EntryVersionRow = typeof entryVersions.$inferSelect
 
-/** Insert type inferred from the entry_versions table. */
 type EntryVersionInsert = typeof entryVersions.$inferInsert
 
-/** Filters for listing entries. */
 export interface EntryFilters {
   collectionId?: string
   collectionSlug?: string
@@ -29,7 +24,6 @@ export interface EntryFilters {
   skipCount?: boolean
 }
 
-/** Filters for listing publicly visible entries at request time. */
 interface PublicVisibilityFilters {
   collectionId: string
   page?: number
@@ -52,15 +46,7 @@ function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
 }
 
-/**
- * Data access layer for the entries and entry_versions tables.
- *
- * Every method receives a Drizzle DB instance as its first argument
- * (dependency injection) so callers can pass in the request-scoped
- * database connection created from the D1 binding.
- */
 export const entriesRepository = {
-  /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,
     filters: EntryFilters = {}
@@ -76,8 +62,6 @@ export const entriesRepository = {
     } = filters
     const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
     const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
-    // Always tenant-scope admin reads. Missing tenantId falls back to the
-    // 'global' scope (never an unscoped cross-tenant read).
     const tenantScope = resolveTenantScope(tenantId)
     const conditions = [eq(collections.tenantId, tenantScope)]
 
@@ -88,7 +72,6 @@ export const entriesRepository = {
       conditions.push(eq(entries.status, status))
     }
 
-    // Add extra conditions from query filters
     conditions.push(...extraConditions)
 
     const where = and(...conditions)
@@ -108,7 +91,6 @@ export const entriesRepository = {
       )
     }
 
-    // Count + rows in parallel (count skipped when caller sets skipCount).
     const [countRows, rows] = await Promise.all([
       filters.skipCount
         ? Promise.resolve(null)
@@ -124,7 +106,6 @@ export const entriesRepository = {
     return { rows, total }
   },
 
-  /** List entries that are publicly visible at the provided time (or now). */
   async findVisibleByCollection(
     db: Database,
     filters: PublicVisibilityFilters
@@ -172,7 +153,6 @@ export const entriesRepository = {
     return { rows, total }
   },
 
-  /** Find a single entry by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<EntryRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
@@ -184,7 +164,6 @@ export const entriesRepository = {
     return rows[0]?.entry
   },
 
-  /** Find an entry by collection ID and slug. */
   async findByCollectionAndSlug(
     db: Database,
     collectionId: string,
@@ -207,18 +186,14 @@ export const entriesRepository = {
     return rows[0]?.entry
   },
 
-  /** Find multiple entries by ID using a single query, scoped to a tenant. */
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<EntryRow[]> {
     const uniqueIds = [...new Set(ids)]
     if (uniqueIds.length === 0) {
       return []
     }
-    // Cap both paths to avoid unbounded IN scans (matches MAX_IN_VALUES=50 convention).
     if (uniqueIds.length > 100) {
       throw new Error('Maximum 100 IDs per batch request')
     }
-    // Always tenant-scope batch reads. Missing tenantId falls back to the
-    // 'global' scope (never an unscoped cross-tenant read).
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
@@ -229,7 +204,6 @@ export const entriesRepository = {
     return rows.map((r) => r.entry)
   },
 
-  /** Insert a new entry row. */
   async create(db: Database, data: EntryInsert): Promise<EntryRow> {
     const rows = await db.insert(entries).values(data).returning()
     const row = rows[0]
@@ -239,14 +213,12 @@ export const entriesRepository = {
     return row
   },
 
-  /** Update an existing entry by ID. Returns the updated row or undefined if not found. */
   async update(
     db: Database,
     id: string,
     data: Partial<Omit<EntryInsert, 'id'>>,
     tenantId?: string
   ): Promise<EntryRow | undefined> {
-    // Single-statement tenant-scoped update (no read-then-write round-trip).
     if (tenantId) {
       const rows = await db
         .update(entries)
@@ -264,10 +236,6 @@ export const entriesRepository = {
     return rows[0]
   },
 
-  /**
-   * Compare-and-swap update by entry id and expected version.
-   * Returns undefined when no row matches (deleted or version conflict).
-   */
   async updateWithVersion(
     db: Database,
     id: string,
@@ -297,7 +265,6 @@ export const entriesRepository = {
     return rows[0]
   },
 
-  /** Delete an entry by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
     if (tenantId) {
       const rows = await db
@@ -315,7 +282,6 @@ export const entriesRepository = {
     return rows.length > 0
   },
 
-  /** Create a version snapshot in the entry_versions table. */
   async createVersion(db: Database, data: EntryVersionInsert): Promise<EntryVersionRow> {
     const rows = await db.insert(entryVersions).values(data).returning()
     const row = rows[0]
@@ -325,7 +291,6 @@ export const entriesRepository = {
     return row
   },
 
-  /** List version history for an entry. */
   async findVersions(
     db: Database,
     entryId: string,
@@ -342,7 +307,6 @@ export const entriesRepository = {
       .offset(offset)
   },
 
-  /** List version metadata (excluding `data` JSON payloads) for retention pruning. */
   async findVersionMetadata(
     db: Database,
     entryId: string,
@@ -363,7 +327,6 @@ export const entriesRepository = {
       .limit(limit)
   },
 
-  /** Find existing entry slugs with a prefix (single LIKE query; suffix resolved in memory). */
   async findSlugsByPrefix(
     db: Database,
     collectionId: string,
@@ -389,7 +352,6 @@ export const entriesRepository = {
     return rows.map((r) => r.slug)
   },
 
-  /** Find a specific version by its version ID. */
   async findVersionById(db: Database, versionId: string): Promise<EntryVersionRow | undefined> {
     const rows = await db
       .select()

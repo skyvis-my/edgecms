@@ -154,15 +154,12 @@ describe('stateless RBAC fast path: zero D1 session/membership reads', () => {
     const body = (await response.json()) as { success?: boolean; userId?: string }
     expect(body).toMatchObject({ success: true, userId: 'u-1' })
 
-    // Session source of truth never consulted…
     expect(mockCreateAuth).not.toHaveBeenCalled()
     expect(mockGetSession).not.toHaveBeenCalled()
-    // …membership never re-resolved from D1…
     expect(mockFindTenantUser).not.toHaveBeenCalled()
     expect(mockFindMembershipRole).not.toHaveBeenCalled()
     expect(mockTenantsServiceFind).not.toHaveBeenCalled()
     expect(mockGetEffectivePermissions).not.toHaveBeenCalled()
-    // …and no raw D1 query ran at all (tenant row is mocked above the driver).
     expect(mockPrepare).not.toHaveBeenCalled()
   })
 

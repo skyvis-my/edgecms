@@ -1,13 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { entryStatus, id } from '@/shared/schemas'
 
-/**
- * AI tool for creating a new entry.
- *
- * This tool allows the AI to create entries in collections based on user requests.
- * The AI should infer the appropriate collection, generate a slug if not provided,
- * and structure the data according to the collection's field definitions.
- */
 export const createEntryTool = {
   name: 'createEntry',
   description:

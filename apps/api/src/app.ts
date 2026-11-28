@@ -153,10 +153,6 @@ export type CreateAppOptions = {
   pluginRuntime?: PluginRuntime
   metricSink?: MetricSink
   metricsRegistry?: MetricsRegistry
-  /**
-   * Host policies (PRD §10.1). Configured at composition time, owned by this
-   * app instance. Omitted hooks keep the framework defaults.
-   */
   host?: HostPolicies
 }
 
@@ -237,8 +233,6 @@ export const createApp = (options: CreateAppOptions = {}) => {
           })
         )
         .use(betterAuthPlugin)
-        // Better Auth reads the raw body itself; parsing it here would consume
-        // the stream and break every POST to /api/auth on workerd.
         .all('/api/auth', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
         .all('/api/auth/*', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
         .get('/api/csrf', async ({ request, set }) => {
@@ -288,9 +282,6 @@ export const createApp = (options: CreateAppOptions = {}) => {
             pv = (await getPermissionRevision(typedEnv.CACHE, tid)) ?? 0
           }
 
-          // HS-11: never mint a token that would let a caller skip a required
-          // second factor. Changing a tenant's requirement bumps its permission
-          // revision, so older tokens go stale.
           const mfaVerified = actor.mfaVerified === true
           const superAdminMissingMfa = isSuperAdminMissingMfa(
             {
@@ -343,17 +334,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
           }
         })
 
-        // Global admin routes — tenant management (super-admin)
         .use(scopedTenantsController)
         .use(invitesController)
 
-        // HS-13 personal data requests (global only)
         .use(privacyController)
 
-        // Global routes (backward compatibility for single-tenant deployments)
         .use(coreRoutes)
 
-        // Tenant-scoped routes — apply tenant middleware to resolve tenant context
         .group('/api/tenants/:tenantSlug', (app) =>
           app
             .use(tenantMiddleware)
@@ -526,7 +513,6 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
 
 export type App = ReturnType<typeof createApp>
 
-// Re-export runtime bootstrap and lifecycle helpers for standalone consumers
 export {
   bootstrapApp,
   parsePluginHookTimeoutMs,

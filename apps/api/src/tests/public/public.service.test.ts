@@ -5,7 +5,6 @@ import {
   normalizeAllowedAssetMimeTypes,
 } from '../../assets/file-policy'
 
-// Mock dependencies before importing the service
 const mockAssetsService = {
   resolvePublicVariant: mock(),
 }
@@ -61,9 +60,6 @@ describe('publicService', () => {
     vi.restoreAllMocks()
   })
 
-  // ==========================================================================
-  // getAssetVariant
-  // ==========================================================================
   describe('getAssetVariant', () => {
     it('returns a Response with immutable cache headers when variant is found', async () => {
       mockAssetsService.resolvePublicVariant.mockResolvedValue({
@@ -140,7 +136,6 @@ describe('publicService', () => {
     })
 
     it('falls back to original when optimized variant object is missing', async () => {
-      // Single-DB-call fallback: the first resolve carries fallbackKey/ContentType.
       mockAssetsService.resolvePublicVariant.mockResolvedValueOnce({
         success: true,
         data: {
@@ -164,7 +159,6 @@ describe('publicService', () => {
       })
 
       expect(result.success).toBe(true)
-      // Single resolve: fallback reuses fallbackKey without a second DB call.
       expect(mockAssetsService.resolvePublicVariant).toHaveBeenCalledTimes(1)
       expect((r2 as unknown as { get: ReturnType<typeof mock> }).get).toHaveBeenNthCalledWith(
         2,
@@ -209,7 +203,6 @@ describe('publicService', () => {
         etag: 'test-etag-1',
       })
 
-      // With tenantId
       const tenantResult = await publicService.getAssetVariant({
         db,
         r2,
@@ -224,7 +217,6 @@ describe('publicService', () => {
         expect(tenantResult.data.headers.get('ETag')).toBe('test-etag-1')
       }
 
-      // Without tenantId (global fallback)
       const globalResult = await publicService.getAssetVariant({
         db,
         r2,
@@ -248,7 +240,6 @@ describe('publicService', () => {
         httpEtag: '"my-etag-123"',
       })
 
-      // Matching via ifNoneMatch parameter
       const result = await publicService.getAssetVariant({
         db,
         r2,
@@ -269,7 +260,6 @@ describe('publicService', () => {
         expect(result.data.body).toBeNull()
       }
 
-      // Matching via weak ETag in request header
       const weakMatchResult = await publicService.getAssetVariant({
         db,
         r2,
@@ -540,9 +530,6 @@ describe('publicService', () => {
     })
   })
 
-  // ==========================================================================
-  // getCollectionList
-  // ==========================================================================
   describe('getCollectionList', () => {
     it('returns cached snapshot when KV hit occurs', async () => {
       const cachedData = { entries: [{ id: 'e1' }], total: 1 }
@@ -571,7 +558,6 @@ describe('publicService', () => {
         expect(result.data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
         expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
       }
-      // Should not generate a new snapshot
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
@@ -879,7 +865,6 @@ describe('publicService', () => {
       })
       mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
       mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
-      // Dynamic TTL returns 30 for both calls (lower than defaults)
       mockComputeDynamicTTL.mockResolvedValue(30)
 
       const result = await publicService.getCollectionList({
@@ -900,9 +885,6 @@ describe('publicService', () => {
     })
   })
 
-  // ==========================================================================
-  // getCollectionEntry
-  // ==========================================================================
   describe('getCollectionEntry', () => {
     it('returns cached entry snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1', title: 'Hello' } }
@@ -1043,7 +1025,6 @@ describe('publicService', () => {
       })
       mockSnapshotService.generateCacheTags.mockReturnValue([])
 
-      // Depth too high - should clamp to 3
       await publicService.getCollectionEntry({
         db,
         kv,
@@ -1086,7 +1067,6 @@ describe('publicService', () => {
         depth: 1,
       })
 
-      // fieldNames should be deduplicated and sorted
       expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
         db,
         'posts',
@@ -1153,9 +1133,6 @@ describe('publicService', () => {
     })
   })
 
-  // ==========================================================================
-  // getSingletonEntry
-  // ==========================================================================
   describe('getSingletonEntry', () => {
     it('returns cached singleton snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1' } }

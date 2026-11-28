@@ -23,20 +23,11 @@ import { type CommandQueueItem, db } from '../local-db'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
 
-/**
- * Conflicts page showing all conflicted commands
- *
- * Users can:
- * - See all conflicts in a list/table
- * - Click to resolve individual conflicts
- * - Trigger manual sync
- */
 export function Conflicts() {
   const [selectedConflict, setSelectedConflict] = useState<CommandQueueItem | null>(null)
   const { status } = useSyncStore()
   const isSyncing = status === 'syncing'
 
-  // Use Dexie live query to reactively track conflicts
   const conflicts = useLiveQuery(
     () => db.commandQueue.where('status').equals('conflicted').toArray(),
     []
@@ -58,7 +49,6 @@ export function Conflicts() {
     const envelope = conflict.envelope as { type?: string; payload?: Record<string, unknown> }
     const type = envelope.type || 'unknown'
 
-    // Try to extract meaningful info from payload
     const payload = envelope.payload || {}
     const slug = payload.slug as string | undefined
     const entryId = payload.entryId as string | undefined

@@ -525,7 +525,6 @@ test.beforeEach(async ({ page }) => {
       localStorage.setItem('edgecms:auth-session-cache', JSON.stringify(session))
       localStorage.setItem('edgecms:active-tenant', 'acme')
     } catch {
-      // Ignored if storage restricted
     }
   }, SESSION_CACHE)
 
@@ -538,7 +537,6 @@ test('visual: authentication sign-in renders login card and credentials form', a
       localStorage.removeItem('edgecms:auth-session-cache')
       localStorage.removeItem('edgecms:active-tenant')
     } catch {
-      // Ignored
     }
   })
   await page.route('**://*/api/auth/**', async (route) => {
@@ -712,7 +710,6 @@ test('visual: dark theme mode properly styles workspace and high-contrast compon
     try {
       document.cookie = 'vite-ui-theme=dark; path=/; max-age=31536000'
     } catch {
-      // Ignored
     }
   })
   await page.goto('/tenants/acme/collections')

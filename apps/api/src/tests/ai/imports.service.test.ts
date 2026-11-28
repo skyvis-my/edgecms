@@ -236,20 +236,17 @@ describe('aiImportService', () => {
       mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1' } as AiImportBatch)
       mockAiImportsRepo.createSource.mockImplementation(async (_db, src) => src)
 
-      // Oversized file
       const bigFile = new File(['x'.repeat(100)], 'big.txt', { type: 'text/plain' })
       Object.defineProperty(bigFile, 'size', { value: 6_000_000 })
       await expect(
         aiImportService.addSource(mockDb, mockEnv, 'b1', { kind: 'file', file: bigFile })
       ).rejects.toThrow('File is too large')
 
-      // Unsupported type
       const badFile = new File(['audio'], 'music.mp3', { type: 'audio/mp3' })
       await expect(
         aiImportService.addSource(mockDb, mockEnv, 'b1', { kind: 'file', file: badFile })
       ).rejects.toThrow('File type is not supported')
 
-      // Supported text file
       const textFile = new File(['file content'], 'doc.txt', { type: 'text/plain' })
       const textSource = await aiImportService.addSource(
         mockDb,
@@ -261,7 +258,6 @@ describe('aiImportService', () => {
       expect(textSource.extractionStatus).toBe('ready')
       expect(mockMedia.put).toHaveBeenCalledTimes(1)
 
-      // Supported image file
       const imgFile = new File([new Uint8Array([1, 2, 3])], 'photo.png', { type: 'image/png' })
       const imgSource = await aiImportService.addSource(
         mockDb,
@@ -459,12 +455,10 @@ describe('aiImportService', () => {
         dryRunPayloadJson: [cmd],
       } as AiSuggestionSet)
 
-      // Test mismatched dryRunHash
       await expect(
         aiImportService.applySuggestionSet(mockDb, mockKv, 's1', 'mismatched-hash', 'user-1')
       ).rejects.toThrow('Latest dry-run hash is required before apply')
 
-      // Test successful apply
       mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-100', status: 'success' })
       const applyRes = await aiImportService.applySuggestionSet(mockDb, mockKv, 's1', correctHash, 'user-1', 'tenant-1')
       expect(applyRes.status).toBe('applied')

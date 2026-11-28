@@ -248,20 +248,16 @@ async function setupMockApi(page: Page, state: MockState) {
     const url = new URL(request.url())
     const { pathname, searchParams } = url
 
-    // Bootstrap status – skip onboarding
     if (pathname === '/api/bootstrap/status') {
       await fulfillJson(route, { needsOnboarding: false, userCount: 1 })
       return
     }
 
-    // Auth – better-auth client wraps the raw response in { data, error },
-    // so the API must return the session object directly (not pre-wrapped).
     if (pathname.startsWith('/api/auth/')) {
       await fulfillJson(route, SESSION_CACHE)
       return
     }
 
-    // Sync stream
     if (routeMatches(pathname, '/admin/sync/stream')) {
       await route.fulfill({
         status: 200,
@@ -275,13 +271,11 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Tenants
     if (method === 'GET' && pathname === '/api/admin/tenants') {
       await fulfillJson(route, state.tenants)
       return
     }
 
-    // Collections
     if (method === 'GET' && routeMatches(pathname, '/admin/collections')) {
       await fulfillJson(route, state.collections)
       return
@@ -296,7 +290,6 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Entries
     if (method === 'GET' && routeMatches(pathname, '/admin/entries')) {
       const collectionId = searchParams.get('collectionId')
       const status = searchParams.get('status')
@@ -327,7 +320,6 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Entry detail
     if (
       method === 'GET' &&
       /\/api\/(?:tenants\/[^/]+\/)?admin\/entries\/[^/]+$/.test(pathname)
@@ -338,7 +330,6 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Commands
     if (method === 'POST' && routeMatches(pathname, '/admin/commands')) {
       const body = request.postDataJSON()
       const resultData = applyCommand(state, body)
@@ -354,7 +345,6 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Sync
     if (method === 'POST' && routeMatches(pathname, '/admin/sync/push')) {
       const body = request.postDataJSON() as { commands?: unknown[] }
       const commands = Array.isArray(body?.commands) ? body.commands : []
@@ -370,31 +360,26 @@ async function setupMockApi(page: Page, state: MockState) {
       return
     }
 
-    // Assets
     if (method === 'GET' && routeMatches(pathname, '/admin/assets')) {
       await fulfillJson(route, state.assets)
       return
     }
 
-    // Webhooks
     if (method === 'GET' && routeMatches(pathname, '/admin/webhooks')) {
       await fulfillJson(route, { success: true, data: state.webhooks })
       return
     }
 
-    // Users
     if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
       await fulfillJson(route, { success: true, data: state.users })
       return
     }
 
-    // Plugins
     if (method === 'GET' && routeMatches(pathname, '/admin/plugins')) {
       await fulfillJson(route, { success: true, data: [] })
       return
     }
 
-    // Catch-all
     await fulfillJson(route, {})
   })
 }
@@ -406,39 +391,30 @@ test.beforeEach(async ({ page }) => {
     try {
       localStorage.setItem('edgecms:active-tenant', 'acme')
     } catch {
-      // Ignored if context denies localStorage access
     }
   })
 
   await setupMockApi(page, state)
 })
 
-// ============================================================
-// Authentication & Navigation E2E Tests
-// ============================================================
 
 test('e2e: redirects unauthenticated user to sign-in page', async ({ page, context: _context }) => {
-  // Clear auth session
   await page.addInitScript(() => {
     try {
       localStorage.removeItem('edgecms:auth-session-cache')
     } catch {
-      // Ignored if context denies localStorage access
     }
   })
 
-  // Mock auth to return no session
   await page.route('**://*/api/auth/**', async (route) => {
     await fulfillJson(route, { data: null, error: null })
   })
 
   await page.goto('/tenants/acme/collections')
-  // Should redirect to sign-in or show auth form
   await expect(page.locator('body')).toBeVisible()
 })
 
 test('e2e: navigates to tenant workspace and loads page', async ({ page }) => {
-  // Navigate and wait for page to fully load
   await page.goto('/tenants/acme/collections')
   await page.waitForLoadState('domcontentloaded')
   await expect(page.locator('body')).toBeVisible()
@@ -448,7 +424,6 @@ test('e2e: switching between tenants updates URL and context', async ({ page }) 
   await page.goto('/admin/tenants')
   await page.waitForLoadState('domcontentloaded')
 
-  // Look for tenant selection UI
   const tenantButton = page.getByRole('button', { name: /EdgeCMS|Super Admin|Tenant|Global/i }).first()
   if (await tenantButton.isVisible({ timeout: 5000 }).catch(() => false)) {
     await tenantButton.click()
@@ -460,15 +435,11 @@ test('e2e: switching between tenants updates URL and context', async ({ page }) 
   }
 })
 
-// ============================================================
-// Collections E2E Tests
-// ============================================================
 
 test('e2e: views collection list shows collection names', async ({ page }) => {
   await page.goto('/tenants/acme/collections')
   await page.waitForLoadState('domcontentloaded')
 
-  // Wait for collection data to render
   await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible({ timeout: 15000 })
   await expect(page.getByText('Posts').first()).toBeVisible()
   await expect(page.getByText('Site Settings').first()).toBeVisible()
@@ -481,9 +452,6 @@ test('e2e: singleton collection is listed', async ({ page }) => {
   await expect(page.getByText('Site Settings').first()).toBeVisible({ timeout: 15000 })
 })
 
-// ============================================================
-// Entries E2E Tests
-// ============================================================
 
 test('e2e: lists entries for a collection', async ({ page }) => {
   await page.goto('/tenants/acme/collections/col-posts/entries')
@@ -503,7 +471,6 @@ test('e2e: create entry flow navigates to form', async ({ page }) => {
     if (await createLink.isVisible({ timeout: 5000 }).catch(() => false)) {
       await createLink.click()
       await page.waitForLoadState('domcontentloaded')
-      // Should navigate to create page
       await expect(page.locator('body')).toBeVisible()
     }
   }
@@ -521,9 +488,6 @@ test('e2e: entry detail page loads', async ({ page }) => {
   }
 })
 
-// ============================================================
-// Publishing E2E Tests
-// ============================================================
 
 test('e2e: publishing schedule page loads', async ({ page }) => {
   await page.goto('/tenants/acme/publishing')
@@ -543,15 +507,11 @@ test('e2e: publish actions are available', async ({ page }) => {
   if (await scheduledPost.isVisible({ timeout: 10000 }).catch(() => false)) {
     const publishButton = page.getByRole('button', { name: 'Publish Now' })
     if (await publishButton.isVisible({ timeout: 5000 }).catch(() => false)) {
-      // Verify button exists and is interactive
       await expect(publishButton).toBeEnabled()
     }
   }
 })
 
-// ============================================================
-// Media Manager E2E Tests
-// ============================================================
 
 test('e2e: media page loads and displays assets', async ({ page }) => {
   await page.goto('/tenants/acme/media')
@@ -561,32 +521,23 @@ test('e2e: media page loads and displays assets', async ({ page }) => {
   await expect(page.getByText('document.pdf')).toBeVisible()
 })
 
-// ============================================================
-// Error Handling E2E Tests
-// ============================================================
 
 test('e2e: 404 page displays for unknown routes', async ({ page }) => {
   await page.goto('/tenants/acme/nonexistent-page')
   await page.waitForLoadState('domcontentloaded')
-  // Should show some kind of error or not found UI
   await expect(page.locator('body')).toBeVisible()
 })
 
 test('e2e: API error response shows error message to user', async ({ page }) => {
-  // Override entries endpoint to return error
   await page.route('**://*/api/**/admin/entries*', async (route) => {
     await fulfillJson(route, { message: 'Internal Server Error' }, 500)
   })
 
   await page.goto('/tenants/acme/collections/col-posts/entries')
   await page.waitForLoadState('domcontentloaded')
-  // Page should still be visible (not crash)
   await expect(page.locator('body')).toBeVisible()
 })
 
-// ============================================================
-// Multi-tenant Isolation E2E Tests
-// ============================================================
 
 test('e2e: tenant context is sent as x-tenant header in API requests', async ({ page }) => {
   const apiRequests: Array<{ url: string; headers: Record<string, string> }> = []
@@ -604,23 +555,18 @@ test('e2e: tenant context is sent as x-tenant header in API requests', async ({ 
   await page.waitForLoadState('domcontentloaded')
   await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible({ timeout: 10000 })
 
-  // Verify at least one request was made with tenant context
   const tenantRequests = apiRequests.filter(
     (req) => req.headers['x-tenant'] === 'acme' || req.url.includes('/tenants/acme/')
   )
   expect(tenantRequests.length).toBeGreaterThan(0)
 })
 
-// ============================================================
-// Responsive Layout E2E Tests
-// ============================================================
 
 test('e2e: sidebar is visible on desktop viewport', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.goto('/tenants/acme/collections')
   await page.waitForLoadState('domcontentloaded')
 
-  // On desktop, sidebar should be visible
   await expect(page.locator('body')).toBeVisible()
 })
 
@@ -629,6 +575,5 @@ test('e2e: layout adapts to mobile viewport', async ({ page }) => {
   await page.goto('/tenants/acme/collections')
   await page.waitForLoadState('domcontentloaded')
 
-  // Page should be visible on mobile
   await expect(page.locator('body')).toBeVisible()
 })

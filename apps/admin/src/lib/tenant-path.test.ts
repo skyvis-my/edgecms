@@ -28,7 +28,6 @@ describe('prefixTenantPath', () => {
     })
 
     it('does prefix routes that start with /admin/tenants- (not a tenant management route)', () => {
-      // A hypothetical route like /admin/tenants-settings should be prefixed
       expect(prefixTenantPath('/admin/tenants-settings', 'acme')).toBe(
         '/tenants/acme/admin/tenants-settings'
       )

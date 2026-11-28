@@ -51,14 +51,12 @@ describe('env schema', () => {
 
     it('has a known number of schema entries', () => {
       const keys = Object.keys(envSchema)
-      // Count all defined keys: we expect at least 15 environment variable keys
       expect(keys.length).toBeGreaterThanOrEqual(15)
     })
   })
 
   describe('Env interface contract', () => {
     it('allows a valid env object matching the Env interface', () => {
-      // Type-check: constructing an object that satisfies Env should compile
       const mockEnv: Env = {
         DB: {} as D1Database,
         CACHE: {} as KVNamespace,
@@ -68,7 +66,6 @@ describe('env schema', () => {
         WEBHOOK_QUEUE: {} as Queue,
       }
 
-      // Runtime verification that required bindings are present
       expect(mockEnv.DB).toBeDefined()
       expect(mockEnv.CACHE).toBeDefined()
       expect(mockEnv.MEDIA).toBeDefined()
@@ -149,21 +146,17 @@ describe('env schema', () => {
 
   describe('schema completeness', () => {
     it('all envSchema keys correspond to optional string properties on Env', () => {
-      // Every key in envSchema should be a valid key on the Env interface
-      // We test this by constructing a partial Env with all schema keys set
       const envFromSchema: Partial<Env> = {}
       for (const key of Object.keys(envSchema)) {
         ;(envFromSchema as Record<string, string>)[key] = 'test-value'
       }
 
-      // Verify each key was set
       for (const key of Object.keys(envSchema)) {
         expect((envFromSchema as Record<string, unknown>)[key]).toBe('test-value')
       }
     })
 
     it('envSchema does not include required binding keys (DB, CACHE, etc.)', () => {
-      // Required bindings are not in envSchema because they are not string env vars
       expect(envSchema).not.toHaveProperty('DB')
       expect(envSchema).not.toHaveProperty('CACHE')
       expect(envSchema).not.toHaveProperty('MEDIA')
@@ -177,8 +170,6 @@ describe('env schema', () => {
     })
 
     it('envSchema is a frozen-like const object', () => {
-      // The `as const` assertion ensures the schema is readonly at type level
-      // At runtime we verify that the values are string literals
       const values = Object.values(envSchema)
       expect(values.every((v) => v === 'string')).toBe(true)
     })

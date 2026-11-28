@@ -294,13 +294,10 @@ function sanitizeDiagnosticsOutput(text: string): string {
   if (!text) return ''
   let sanitized = text
 
-  // Redact URL credentials like https://user:pass@example.com
   sanitized = sanitized.replace(/(https?:\/\/[^/:]+:)[^/@]+(@)/g, '$1[REDACTED]$2')
 
-  // Redact Bearer tokens
   sanitized = sanitized.replace(/(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1[REDACTED]')
 
-  // Redact potential env secrets matching sensitive env vars
   for (const [key, val] of Object.entries(process.env)) {
     if (!val || typeof val !== 'string' || val.length < 6) continue
     if (/(?:KEY|TOKEN|SECRET|PASSWORD|AUTH|CREDENTIAL|PRIVATE)/i.test(key)) {
@@ -310,7 +307,6 @@ function sanitizeDiagnosticsOutput(text: string): string {
     }
   }
 
-  // Redact standard secret-like assignments (e.g. secret=..., token=...)
   sanitized = sanitized.replace(
     /(['"]?(?:api[_-]?key|secret|token|password|auth[_-]?token)['"]?\s*[:=]\s*['"]?)([^'"\s\n\r]{6,})(['"]?)/gi,
     '$1[REDACTED]$3',
@@ -412,12 +408,10 @@ function formatProcessFailureMessage(params: {
     const distContent = readFileSync(distBin, 'utf8')
     expect(distContent.startsWith('#!/usr/bin/env node')).toBe(true)
 
-    // Verify --help works under Node.js
     const helpResult = spawnSync('node', [distBin, '--help'], { encoding: 'utf8' })
     expect(helpResult.status).toBe(0)
     expect(helpResult.stdout).toContain('create-edgecms-app <target-dir>')
 
-    // Verify starter generation works under Node.js
     const cwd = makeTempDir()
     const runResult = spawnSync('node', [distBin, 'node-starter'], {
       cwd,
@@ -428,14 +422,12 @@ function formatProcessFailureMessage(params: {
     expect(readFileSync(join(cwd, 'node-starter', '.env.example'), 'utf8')).toContain('EDGE_CMS_URL')
     expect(readFileSync(join(cwd, 'node-starter', 'package.json'), 'utf8')).toContain('edgecms-starter')
 
-    // Verify symlink execution under Node.js (simulates npx / global bin wrapper)
     const symlinkBin = join(cwd, 'create-edgecms-app-link')
     symlinkSync(distBin, symlinkBin)
     const symlinkResult = spawnSync('node', [symlinkBin, '--help'], { encoding: 'utf8' })
     expect(symlinkResult.status).toBe(0)
     expect(symlinkResult.stdout).toContain('create-edgecms-app <target-dir>')
 
-    // Verify error reporting under Node.js
     const errorResult = spawnSync('node', [distBin, '--template', 'unknown-tmpl', 'err-target'], {
       cwd,
       encoding: 'utf8',

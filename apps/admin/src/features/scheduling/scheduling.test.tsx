@@ -13,7 +13,6 @@ if (typeof DocumentFragment === 'undefined') {
     class DocumentFragment {}
 }
 
-// Mock useExecuteCommand
 vi.mock('@/features/commands/use-execute-command', () => ({
   useExecuteCommand: () => ({
     mutateAsync: vi.fn().mockResolvedValue({}),
@@ -107,7 +106,6 @@ describe('StatusBadge', () => {
 
   it('does not show date for non-scheduled status', () => {
     render(<StatusBadge status='draft' scheduledDate={null} />)
-    // Should have the badge but no date element
     expect(screen.getByText('Draft')).toBeInTheDocument()
     expect(
       screen.queryByText(/Mar|Jan|Feb|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec/)
@@ -148,7 +146,6 @@ describe('SchedulePicker', () => {
       />
     )
 
-    // Check for formatted date in button
     expect(screen.getByText(/Mar 15, 2026/)).toBeInTheDocument()
   })
 
@@ -167,9 +164,7 @@ describe('SchedulePicker', () => {
       />
     )
 
-    // Find the clear button by its small size and ghost variant
     const buttons = screen.getAllByRole('button')
-    // The clear button is small and contains an X icon, should be after the label
     const clearButton = buttons.find(
       (btn) => btn.className.includes('h-6') && btn.className.includes('px-2')
     )
@@ -196,13 +191,11 @@ describe('SchedulePicker', () => {
       />
     )
 
-    // Check that time inputs (type="time") are disabled
     const timeInputs = container.querySelectorAll('input[type="time"]')
     for (const input of timeInputs) {
       expect(input).toBeDisabled()
     }
 
-    // Check that date picker buttons are also disabled
     const dateButtons = screen
       .getAllByRole('button')
       .filter((btn) => btn.textContent?.includes('Pick a date'))
@@ -284,7 +277,6 @@ describe('PublishActions', () => {
     const publishButton = screen.getByText('Publish Now')
     await user.click(publishButton)
 
-    // Confirmation dialog should appear
     await waitFor(() => {
       expect(screen.getByText('Publish Entry Now')).toBeInTheDocument()
       expect(

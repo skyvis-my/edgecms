@@ -59,7 +59,6 @@ describe('benchmark harness deterministic evaluation (F03)', () => {
 
   describe('median and p95 budget separation', () => {
     it('does not describe a low median with a high p95 as a p95 pass', () => {
-      // 18 samples at 0.4ms, 2 samples at 2.5ms (10% high) -> median is 0.4ms, p95 is 2.5ms
       const durations = [
         0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4,
         0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 0.4, 2.5, 2.5,
@@ -70,11 +69,9 @@ describe('benchmark harness deterministic evaluation (F03)', () => {
       expect(evaluation.medianMs).toBe(0.4)
       expect(evaluation.p95Ms).toBe(2.5)
 
-      // Legacy overBudget tracks medianMs > budgetMs
       expect(evaluation.overBudget).toBe(false)
       expect(evaluation.medianPassed).toBe(true)
 
-      // Separately named p95 outcome MUST fail
       expect(evaluation.overP95Budget).toBe(true)
       expect(evaluation.p95Passed).toBe(false)
       expect(evaluation.passed).toBe(false)
@@ -113,7 +110,6 @@ describe('benchmark harness deterministic evaluation (F03)', () => {
     it('records a timeout as a failure in summary and fails evaluation', async () => {
       const slowApp = {
         handle: async () => {
-          // Sleep longer than timeoutMs
           await new Promise((resolve) => setTimeout(resolve, 80))
           return new Response('ok', { status: 200 })
         },
@@ -136,7 +132,6 @@ describe('benchmark harness deterministic evaluation (F03)', () => {
       expect(summary.failures?.[0]?.timedOut).toBe(true)
       expect(summary.failures?.[0]?.error).toContain('timed out')
 
-      // A run with timeouts cannot pass
       expect(summary.passed).toBe(false)
       expect(summary.p95Passed).toBe(false)
       expect(summary.overBudget).toBe(true)
@@ -202,7 +197,6 @@ describe('benchmark harness deterministic evaluation (F03)', () => {
       let run = 0
       const app = {
         handle: async (request: Request) => {
-          // First run (warmup + samples) is slow, the retry is fast.
           if (request.url.endsWith('/slow') && run++ < 3) {
             await new Promise((resolve) => setTimeout(resolve, 5))
           }

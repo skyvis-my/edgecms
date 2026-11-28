@@ -4,9 +4,6 @@ export interface GraphiQLRenderOptions {
   defaultQuery?: string
 }
 
-/**
- * Generates an interactive GraphiQL HTML playground page.
- */
 export function renderGraphiQLHtml(options: GraphiQLRenderOptions): string {
   const {
     endpoint,

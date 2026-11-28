@@ -319,9 +319,6 @@ describe('entriesRepository', () => {
   })
 })
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
 function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}) {
   return {

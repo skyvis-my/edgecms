@@ -33,7 +33,6 @@ describe('auth-revision', () => {
     expect(await bumpAuthRevision(kv, 'u1', 't1')).toBe(1)
     expect(await bumpAuthRevision(kv, 'u1', 't1')).toBe(2)
     expect(await getAuthRevision(kv, 'u1', 't1')).toBe(2)
-    // Other users/tenants are independent.
     expect(await getAuthRevision(kv, 'u2', 't1')).toBeUndefined()
     expect(await bumpPermissionRevision(kv, 't1')).toBe(1)
     expect(await getPermissionRevision(kv, 't1')).toBe(1)
@@ -47,7 +46,6 @@ describe('auth-revision', () => {
   it('degrades without a KV binding', async () => {
     expect(await getAuthRevision(undefined, 'u1', 't1')).toBeUndefined()
     expect(await getPermissionRevision(undefined, 't1')).toBeUndefined()
-    // Bumps still return the computed value (best-effort, nothing persisted).
     expect(await bumpAuthRevision(undefined, 'u1', 't1')).toBe(1)
   })
 

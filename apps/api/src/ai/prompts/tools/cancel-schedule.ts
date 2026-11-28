@@ -1,13 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for canceling a scheduled publish or unpublish transition.
- *
- * This tool removes any pending scheduled transition for an entry, preventing
- * the automatic publish/unpublish action. Use when the user wants to cancel
- * a previously scheduled action.
- */
 export const cancelScheduleTool = {
   name: 'cancelSchedule',
   description:

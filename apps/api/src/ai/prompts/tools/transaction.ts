@@ -1,14 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { commandEnvelope } from '@/shared/schemas'
 
-/**
- * AI tool for executing multiple commands atomically.
- *
- * This tool allows the AI to group multiple commands into a single transaction.
- * All commands execute atomically — if any command fails, all changes are rolled back.
- *
- * Use for complex multi-step operations that must succeed or fail together.
- */
 export const transactionTool = {
   name: 'transaction',
   description:

@@ -331,9 +331,6 @@ describe('relationsService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
   return {

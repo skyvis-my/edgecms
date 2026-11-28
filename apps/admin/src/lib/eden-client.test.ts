@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 describe('eden-client', () => {
   beforeEach(() => {
     localStorage.clear()
-    // Clear the in-memory cachedTenantSlug that may persist from other tests
     window.dispatchEvent(new CustomEvent('edgecms:tenant-switch', { detail: { slug: null } }))
     document.cookie = 'csrf_token=; max-age=0; path=/'
     globalThis.fetch = vi.fn()

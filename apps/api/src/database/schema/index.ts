@@ -1,9 +1,3 @@
-/**
- * Database schema barrel file.
- *
- * Export all table definitions from this file. Drizzle Kit reads this
- * module (via drizzle.config.ts) to generate SQL migrations.
- */
 
 export * from './assets.schema'
 export * from './audit-events.schema'

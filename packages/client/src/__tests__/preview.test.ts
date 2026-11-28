@@ -56,7 +56,6 @@ describe('@edgecms/client Draft Preview Bridge', () => {
       parent: {} as Window,
     }
 
-    // Set global window for test
     const originalWindow = globalThis.window
     // @ts-expect-error mocking window
     globalThis.window = mockWindow
@@ -73,11 +72,9 @@ describe('@edgecms/client Draft Preview Bridge', () => {
         }
       }
 
-      // Ignore unrelated message
       dispatch({ type: 'OTHER_EVENT' })
       expect(received).toHaveLength(0)
 
-      // Ignore message with wrong token
       dispatch({
         type: EDGECMS_PREVIEW_MESSAGE_TYPE,
         token: 'wrong-token',
@@ -85,7 +82,6 @@ describe('@edgecms/client Draft Preview Bridge', () => {
       })
       expect(received).toHaveLength(0)
 
-      // Accept message with correct token
       dispatch({
         type: EDGECMS_PREVIEW_MESSAGE_TYPE,
         token: 'secret-token',
@@ -94,7 +90,6 @@ describe('@edgecms/client Draft Preview Bridge', () => {
       expect(received).toHaveLength(1)
       expect(received[0]).toEqual({ text: 'valid-draft' })
 
-      // Unsubscribe
       unsubscribe()
       dispatch({
         type: EDGECMS_PREVIEW_MESSAGE_TYPE,

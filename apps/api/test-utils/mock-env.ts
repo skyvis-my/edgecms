@@ -3,9 +3,6 @@ import type { CommandContext } from '@/commands/engine'
 import type { Env } from '@/main'
 import { asCommandEnv } from './typed-mock'
 
-/**
- * Mock D1 Prepared Statement
- */
 export interface MockD1PreparedStatement {
   bind: ReturnType<typeof vi.fn>
   first: ReturnType<typeof vi.fn>
@@ -14,9 +11,6 @@ export interface MockD1PreparedStatement {
   raw: ReturnType<typeof vi.fn>
 }
 
-/**
- * Create a mock D1 prepared statement with all required methods.
- */
 export function createMockD1Statement(): MockD1PreparedStatement {
   const statement = {
     bind: vi.fn().mockReturnThis(),
@@ -28,9 +22,6 @@ export function createMockD1Statement(): MockD1PreparedStatement {
   return statement as unknown as MockD1PreparedStatement
 }
 
-/**
- * Create a mock D1 database with all required methods.
- */
 export function createMockD1(): D1Database {
   const mockStatement = createMockD1Statement()
 
@@ -42,9 +33,6 @@ export function createMockD1(): D1Database {
   } as unknown as D1Database
 }
 
-/**
- * Create a mock KV namespace with all required methods.
- */
 export function createMockKV(): KVNamespace {
   const store = new Map<string, string>()
 
@@ -61,9 +49,6 @@ export function createMockKV(): KVNamespace {
   } as unknown as KVNamespace
 }
 
-/**
- * Create a mock R2 bucket with all required methods.
- */
 export function createMockR2(): R2Bucket {
   return {
     get: vi.fn().mockResolvedValue(null),
@@ -82,18 +67,12 @@ export function createMockR2(): R2Bucket {
   } as unknown as R2Bucket
 }
 
-/**
- * Create a mock Fetcher for assets binding.
- */
 export function createMockFetcher(): Fetcher {
   return {
     fetch: vi.fn().mockResolvedValue(new Response('Not Found', { status: 404 })),
   } as unknown as Fetcher
 }
 
-/**
- * Create a mock Durable Object Namespace for PUBLISH_SCHEDULER.
- */
 export function createMockDurableObjectNamespace(): DurableObjectNamespace {
   const mockStub = {
     fetch: vi.fn().mockResolvedValue(
@@ -117,9 +96,6 @@ export function createMockDurableObjectNamespace(): DurableObjectNamespace {
   } as unknown as DurableObjectNamespace
 }
 
-/**
- * Create a mock Cloudflare Queue for WEBHOOK_QUEUE.
- */
 export function createMockQueue(): Queue {
   return {
     send: vi.fn().mockResolvedValue(undefined),
@@ -127,16 +103,6 @@ export function createMockQueue(): Queue {
   } as unknown as Queue
 }
 
-/**
- * Create a complete mock environment with all Cloudflare bindings.
- *
- * @example
- * ```typescript
- * const env = createMockEnv()
- * // Use in tests
- * const result = await myService.create(env.DB, data)
- * ```
- */
 export function createMockEnv(overrides?: Partial<Env>): Env {
   return {
     DB: createMockD1(),
@@ -150,9 +116,6 @@ export function createMockEnv(overrides?: Partial<Env>): Env {
   }
 }
 
-/**
- * Create command-context compatible env for command handler/controller tests.
- */
 export function createMockCommandEnv(overrides?: Partial<Env>): CommandContext['env'] {
   return asCommandEnv(createMockEnv(overrides))
 }

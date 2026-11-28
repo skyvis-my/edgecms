@@ -23,9 +23,6 @@ type RelationPickerProps = {
   onSelect: (entryId: string) => void
 }
 
-/**
- * Searchable picker for selecting entries from a target collection
- */
 export function RelationPicker({
   targetCollectionId,
   relationType,
@@ -35,10 +32,8 @@ export function RelationPicker({
   const [open, setOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
 
-  // Fetch the target collection to display its name
   const { data: targetCollection } = useCollection(targetCollectionId)
 
-  // Fetch all entries from the target collection
   const { data: entriesResponse, isLoading } = useEntries({
     collectionId: targetCollectionId,
     perPage: 100, // Large enough to show most collections
@@ -46,12 +41,9 @@ export function RelationPicker({
 
   const entries = entriesResponse?.data || []
 
-  // Filter entries by search query
   const filteredEntries = entries.filter((entry) => {
     const searchLower = searchQuery.toLowerCase()
-    // Search in slug
     if (entry.slug.toLowerCase().includes(searchLower)) return true
-    // Search in data fields (text fields only)
     for (const value of Object.values(entry.data)) {
       if (typeof value === 'string' && value.toLowerCase().includes(searchLower)) {
         return true
@@ -62,18 +54,15 @@ export function RelationPicker({
 
   const handleSelect = (entryId: string) => {
     onSelect(entryId)
-    // For one-to-one, close immediately after selection
     if (relationType === 'one-to-one') {
       setOpen(false)
     }
   }
 
-  // Get display text for an entry (first text field or slug)
   const getEntryDisplayText = (entryId: string) => {
     const entry = entries.find((e) => e.id === entryId)
     if (!entry) return entryId
 
-    // Try to find a text field to display
     const textField = Object.values(entry.data).find((val) => typeof val === 'string')
     if (textField && typeof textField === 'string') {
       return textField.length > 50 ? `${textField.slice(0, 50)}...` : textField

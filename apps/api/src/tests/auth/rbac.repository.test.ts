@@ -110,9 +110,6 @@ function createDbMock(opts: { selectResults: unknown[]; returningResults: unknow
       return Promise.resolve(result)
     }
 
-    // Fully chainable thenable: every clause returns the chain itself so any
-    // Drizzle clause order (where/orderBy/limit/offset/innerJoin/leftJoin/
-    // groupBy, awaited directly or via .all()) resolves to the canned rows.
     const chainBase = {
       from: vi.fn(),
       where: vi.fn(),
@@ -126,7 +123,6 @@ function createDbMock(opts: { selectResults: unknown[]; returningResults: unknow
       as: vi.fn().mockReturnValue({}),
     }
     const awaitable = result instanceof Error ? Promise.reject(result) : Promise.resolve(result)
-    // Avoid unhandled-rejection noise when only .all() is awaited.
     awaitable.catch(() => {})
     const chain = Object.assign(awaitable, chainBase)
     chainBase.from.mockReturnValue(chain)

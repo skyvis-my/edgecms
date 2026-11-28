@@ -26,7 +26,6 @@ export function SignOutDialog({ open, onOpenChange }: SignOutDialogProps) {
       return
     }
 
-    // Preserve current location for redirect after sign-in
     const currentPath = location.href
     navigate({
       to: '/sign-in',

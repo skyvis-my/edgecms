@@ -65,7 +65,6 @@ describe('vector-search', () => {
         CLOUDFLARE_ACCOUNT_ID: 'cf-account',
       } as unknown as Env
 
-      // Nested data embedding format
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
@@ -145,7 +144,6 @@ describe('vector-search', () => {
       await indexAssetVector(env, { id: 'a3', filename: 'test.pdf', mimeType: 'application/pdf' })
       expect(upsertMock).not.toHaveBeenCalled()
 
-      // Array with non-numbers
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({ result: { data: ['not-numbers'] } }),
@@ -154,7 +152,6 @@ describe('vector-search', () => {
       await indexAssetVector(env, { id: 'a4', filename: 'test.pdf', mimeType: 'application/pdf' })
       expect(upsertMock).not.toHaveBeenCalled()
 
-      // Nested array with non-numbers
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({ result: { data: [['not-numbers-in-matrix']] } }),

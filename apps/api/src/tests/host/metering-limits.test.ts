@@ -35,7 +35,6 @@ type HostRuntime = import('@/host/host-context').HostRuntime
 const acme = { id: 't-acme', slug: 'acme', name: 'Acme', status: 'active' }
 const globex = { id: 't-globex', slug: 'globex', name: 'Globex', status: 'active' }
 
-/** Collects deferred work like a Worker's `waitUntil`. */
 function waitUntilSource() {
   const pending: Promise<unknown>[] = []
   return {
@@ -88,7 +87,6 @@ describe('HS-05 usage recorder', () => {
     expect(() =>
       rejecting.record(source, { tenantId: 't1', metric: 'public_reads', quantity: 1 })
     ).not.toThrow()
-    // Errors are swallowed inside waitUntil, never surfaced as rejections.
     await expect(source.settle()).resolves.toBeDefined()
   })
 
@@ -99,7 +97,6 @@ describe('HS-05 usage recorder', () => {
     })
     const source = waitUntilSource()
     recorder.record(source, { tenantId: 't1', metric: 'admin_mutations', quantity: 1 })
-    // record() returned synchronously; the slow write is parked on waitUntil.
     expect(source.pending).toHaveLength(1)
     await Promise.resolve()
     release()
@@ -215,7 +212,6 @@ describe('HS-05 public read metering', () => {
     await new Promise((r) => setTimeout(r, 0))
     expect(a.events.map((e) => e.tenantId)).toEqual(['t-acme'])
     expect(b.events.map((e) => e.tenantId)).toEqual(['t-globex'])
-    // A request that never went through an app gets the no-op defaults.
     expect(await getHostRuntime(new Request('http://x')).limits.check(undefined, {
       dimension: 'commands',
       amount: 1,
@@ -231,7 +227,6 @@ describe('HS-05 D1 daily rollup sink', () => {
       readFileSync(join(import.meta.dir, '../../../drizzle/migrations/0035_usage_daily.sql'), 'utf8')
     )
     const db = drizzleBunSqlite(sqlite)
-    // bun:sqlite has no D1 batch; run the statements in order instead.
     return Object.assign(db, {
       batch: async (queries: PromiseLike<unknown>[]) => {
         for (const query of queries) await query
@@ -280,7 +275,6 @@ describe('HS-05 D1 daily rollup sink', () => {
     now = 1000
     await sink.record([{ tenantId: 't1', metric: 'entries', quantity: 1, timestamp: at }])
     expect(spy).toHaveBeenCalledTimes(1)
-    // The failed batch is retried with the next flush.
     await sink.flush()
     expect(spy).toHaveBeenCalledTimes(2)
     expect(spy.mock.calls[1]![1]).toEqual([
@@ -462,7 +456,6 @@ describe('HS-05/HS-06 command hooks', () => {
         upgradeUrl: 'https://h.example/up',
       },
     })
-    // Ordinary engine failures are not limit errors.
     expect(
       getCommandLimitError({ error: { code: 'VALIDATION_ERROR', message: 'x' } })
     ).toBeUndefined()

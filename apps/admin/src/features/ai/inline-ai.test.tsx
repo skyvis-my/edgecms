@@ -46,7 +46,6 @@ describe('InlineAiAssist', () => {
   it('shows loading state when requesting suggestion', async () => {
     const user = userEvent.setup()
 
-    // Mock a delayed response
     mockedEdenPost.mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -81,7 +80,6 @@ describe('InlineAiAssist', () => {
     const button = screen.getByTitle('AI Suggest')
     await user.click(button)
 
-    // Should show loading state
     expect(button).toBeDisabled()
   })
 
@@ -381,7 +379,6 @@ describe('GenerateAll', () => {
       expect(screen.getByText('AI Field Suggestions')).toBeInTheDocument()
     })
 
-    // Toggle off the summary suggestion
     const summaryButton = screen.getByText('Suggested Summary').closest('button')
     if (summaryButton) {
       await user.click(summaryButton)
@@ -390,7 +387,6 @@ describe('GenerateAll', () => {
     const acceptButton = screen.getByText(/Accept Selected/)
     await user.click(acceptButton)
 
-    // Only title should be applied
     expect(onApplySuggestions).toHaveBeenCalledWith({
       title: 'Suggested Title',
     })

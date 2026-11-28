@@ -53,7 +53,6 @@ function signUpErrorMessage(error: { code?: string; message?: string }): string 
 
 type SignUpFormProps = React.HTMLAttributes<HTMLFormElement> & {
   onboarding?: boolean
-  /** Single-use invite token from the invite link (`?invite=`). */
   inviteToken?: string
 }
 
@@ -95,7 +94,6 @@ export function SignUpForm({
       return
     }
 
-    // With email verification on, the account exists but has no session yet.
     if (result && result.token === null) {
       setPendingVerificationEmail(data.email)
       return

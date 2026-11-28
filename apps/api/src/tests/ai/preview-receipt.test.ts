@@ -103,12 +103,10 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     expect(verification.valid).toBe(true)
     expect(verification.receipt?.receiptId).toBe(receipt.receiptId)
 
-    // Verify ArkType schema parses receipt without errors
     const parsed = previewReceiptRecord(receipt)
     expect(parsed).not.toHaveProperty('issues')
     expect(parsed).toMatchObject({ receiptId: receipt.receiptId, tenantId: 'tenant-smoke' })
 
-    // Also verify schema parses receipt when optional tenantId and explanation are omitted
     const minimalReceipt = await createPreviewReceipt({
       commands,
       userId: 'user-minimal',
@@ -199,8 +197,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
   })
 
   it('Ticket T05a: eliminates LLM re-generation drift by executing exact reviewed preview receipt commands', async () => {
-    // 1. First invocation: Preview generation (dryRun: true)
-    // Model generates: Create Post A
     mockGenerateText.mockResolvedValueOnce({
       text: 'Preview: Creating Post A',
       steps: [
@@ -241,7 +237,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
 
     const receiptId = previewResult.previewReceipt!
 
-    // 2. Simulate model drift: If the model were called again, it would output Post B (divergence!)
     mockGenerateText.mockResolvedValueOnce({
       text: 'Drifted Output: Creating Post B',
       steps: [
@@ -273,7 +268,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
       executedAt: new Date().toISOString(),
     })
 
-    // 3. Execution phase: Pass the verified preview receipt
     const executionResult = await executeGeneratedCommands({
       previewReceipt: receiptId,
       userId: 'author-1',
@@ -284,10 +278,8 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     })
 
     expect(executionResult.status).toBe('success')
-    // Crucial assertion: generateText was NOT called during execution phase!
     expect(mockGenerateText).toHaveBeenCalledTimes(1) // Only called during preview!
 
-    // Crucial assertion: executed command matches Post A, NOT drifted Post B!
     expect(executionResult.commands[0]?.payload.data).toEqual({ title: 'Post A' })
     expect(mockExecuteCommand).toHaveBeenCalledWith(
       expect.anything(),
@@ -319,7 +311,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
   })
 
   it('prunes expired entries and caps in-memory store at 500 receipts', async () => {
-    // Insert 500 receipts with 1-second TTL
     for (let i = 0; i < 500; i++) {
       await createPreviewReceipt({
         commands: [
@@ -335,7 +326,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
       })
     }
 
-    // Creating receipt 501 should trigger pruning of expired entries
     const freshReceipt = await createPreviewReceipt({
       commands: [
         {
@@ -375,7 +365,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     })
     expect(initialVerify.valid).toBe(true)
 
-    // Mark consumed
     await markPreviewReceiptConsumed(receipt.receiptId)
 
     const replayVerify = await verifyPreviewReceipt({
@@ -406,7 +395,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
       userId: 'u1',
     })
 
-    // Verification of individual commands from the receipt succeeds
     const verifyCmd1 = await verifyPreviewReceipt({
       receiptId: receipt.receiptId,
       userId: 'u1',
@@ -421,7 +409,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     })
     expect(verifyCmd2.valid).toBe(true)
 
-    // Verification of a tampered command fails with HASH_MISMATCH
     const tamperedCmd: CommandEnvelope = {
       ...cmd1,
       payload: { collectionSlug: 'categories', data: { name: 'TAMPERED' } },
@@ -464,7 +451,6 @@ describe('Immutable Preview Receipt Verification (T05a / G10)', () => {
     })
     expect(run1.status).toBe('success')
 
-    // Second execution should fail because receipt was consumed
     expect(
       executeGeneratedCommands({
         previewReceipt: receipt.receiptId,

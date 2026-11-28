@@ -1,18 +1,3 @@
-/**
- * Scheduler Service
- *
- * Service wrapper for the CMS Worker to interact with the PublishScheduler
- * Durable Object. Provides high-level methods to schedule and cancel
- * publish/unpublish transitions.
- *
- * Reliability contract:
- * - Every DO response is checked (`response.ok`); non-OK responses throw.
- * - Transient failures (429 / 5xx / fetch throws / DO overload) are retried
- *   with bounded exponential backoff (max 3 attempts, 100–500ms delays).
- * - A fresh DO stub is created per attempt — a stub that threw is never reused.
- * - Every attempt is bounded by a 5s abort timeout so a wedged DO cannot
- *   stall the caller indefinitely. Aborts are NOT retried.
- */
 
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
@@ -24,16 +9,10 @@ const SCHEDULER_MAX_BACKOFF_MS = 500
 const SCHEDULER_FETCH_TIMEOUT_MS = 5000
 
 export type SchedulerRequestOptions = {
-  /** Override the abort signal (tests). Defaults to AbortSignal.timeout(5000). */
   signal?: AbortSignal
-  /** Override the retry budget (tests). Clamped to 1..3. */
   maxAttempts?: number
 }
 
-/**
- * Error for failed scheduler DO requests.
- * `retryable` distinguishes transient (429/5xx/network) from permanent (4xx) failures.
- */
 export class SchedulerRequestError extends Error {
   readonly status?: number
   readonly retryable: boolean
@@ -74,12 +53,6 @@ function getAttemptSignal(explicit?: AbortSignal): AbortSignal | undefined {
   return undefined
 }
 
-/**
- * POST/GET against the scheduler DO with bounded retry.
- *
- * Creates a fresh stub per attempt: a stub whose fetch threw (e.g. DO
- * overload / connection reset) must not be reused for the next attempt.
- */
 async function schedulerFetch(
   env: Env,
   path: string,
@@ -93,7 +66,6 @@ async function schedulerFetch(
   let lastError: unknown
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    // Fresh stub per attempt — never reuse a stub after an exception.
     const stub = env.PUBLISH_SCHEDULER.get(env.PUBLISH_SCHEDULER.idFromName(SCHEDULER_DO_NAME))
     const signal = getAttemptSignal(opts?.signal)
 
@@ -112,7 +84,6 @@ async function schedulerFetch(
         { status: response.status, retryable }
       )
     } catch (err) {
-      // Tail-latency bound hit or permanent client error: never retry.
       if (isAbortError(err)) throw err
       if (err instanceof SchedulerRequestError && !err.retryable) throw err
 
@@ -143,17 +114,6 @@ function isPendingTransition(value: unknown): boolean {
   return value.transitionType === 'publish' || value.transitionType === 'unpublish'
 }
 
-/**
- * Notify the scheduler of a pending publish/unpublish transition.
- *
- * Adds the transition to the DO's queue, which will fire an alarm
- * at the scheduled time to execute the transition.
- *
- * @param env - Cloudflare Worker environment bindings
- * @param entryId - The entry ID to transition
- * @param transitionType - 'publish' or 'unpublish'
- * @param scheduledAt - ISO 8601 timestamp when transition should occur
- */
 export async function notifySchedule(
   env: Env,
   entryId: string,
@@ -183,19 +143,9 @@ export async function notifySchedule(
     },
     opts
   )
-  // Consume the body so the DO connection can be reused.
   await response.text().catch(() => '')
 }
 
-/**
- * Cancel a scheduled publish/unpublish transition.
- *
- * Removes the transition from the DO's queue.
- *
- * @param env - Cloudflare Worker environment bindings
- * @param entryId - The entry ID
- * @param transitionType - 'publish' or 'unpublish'
- */
 export async function cancelSchedule(
   env: Env,
   entryId: string,
@@ -218,12 +168,6 @@ export async function cancelSchedule(
   await response.text().catch(() => '')
 }
 
-/**
- * Get the current pending transitions queue (for debugging/monitoring).
- *
- * @param env - Cloudflare Worker environment bindings
- * @returns Array of pending transitions
- */
 export async function getQueue(
   env: Env,
   opts?: SchedulerRequestOptions

@@ -14,19 +14,12 @@ import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/s
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 import { getCurrentTenantSlug, setCurrentTenantSlug } from '@/lib/tenant-storage'
 
-/**
- * Query key factory for tenants
- */
 export const tenantsKeys = {
   all: ['tenants'] as const,
   detail: (slug: string) => ['tenants', slug] as const,
   current: ['tenant-current'] as const,
 }
 
-/**
- * Type definitions for tenant entities
- */
-/** HS-04: `suspended` locks admin but keeps public reads; `pending`/`disabled` block all but super-admins. */
 export const TENANT_STATUSES = ['pending', 'active', 'suspended', 'disabled'] as const
 export type TenantStatus = (typeof TENANT_STATUSES)[number]
 export const TENANT_USER_ROLES = ['owner', 'admin', 'member'] as const
@@ -154,16 +147,8 @@ const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
   body: ({ role }) => ({ role }),
 }
 
-/**
- * The active tenant slug lives in `@/lib/tenant-storage` (canonical home);
- * re-exported here so feature consumers can keep importing it from the
- * tenants API surface.
- */
 export { getCurrentTenantSlug, setCurrentTenantSlug }
 
-/**
- * Hook to get the current tenant slug from localStorage
- */
 export function useCurrentTenantSlug() {
   return useQuery({
     queryKey: tenantsKeys.current,
@@ -172,9 +157,6 @@ export function useCurrentTenantSlug() {
   })
 }
 
-/**
- * Hook to fetch all tenants (super-admin only)
- */
 export function useTenants() {
   return useQuery({
     queryKey: tenantsKeys.all,
@@ -183,9 +165,6 @@ export function useTenants() {
   })
 }
 
-/**
- * Hook to fetch a single tenant by slug
- */
 export function useTenant(slug: string) {
   return useQuery({
     queryKey: tenantsKeys.detail(slug),
@@ -195,9 +174,6 @@ export function useTenant(slug: string) {
   })
 }
 
-/**
- * Hook to create a new tenant
- */
 export function useCreateTenant() {
   return useOfflineMutation<Tenant, CreateTenantInput, { previousTenants: Tenant[] }>({
     descriptor: createTenantDescriptor,
@@ -219,9 +195,6 @@ export function useCreateTenant() {
   })
 }
 
-/**
- * Hook to update an existing tenant
- */
 export function useUpdateTenant() {
   return useOfflineMutation<
     Tenant,
@@ -272,9 +245,6 @@ export function useUpdateTenant() {
   })
 }
 
-/**
- * Hook to delete a tenant
- */
 export function useDeleteTenant() {
   return useOfflineMutation<void, string, { previousTenants: Tenant[] }>({
     descriptor: deleteTenantDescriptor,
@@ -296,9 +266,6 @@ export function useDeleteTenant() {
   })
 }
 
-/**
- * Hook to add a user to a tenant
- */
 export function useAddTenantUser() {
   return useOfflineMutation<
     TenantUser,
@@ -340,9 +307,6 @@ export function useAddTenantUser() {
   })
 }
 
-/**
- * Hook to remove a user from a tenant
- */
 export function useRemoveTenantUser() {
   return useOfflineMutation<
     void,
@@ -374,9 +338,6 @@ export function useRemoveTenantUser() {
   })
 }
 
-/**
- * Hook to update a tenant user's role
- */
 export function useUpdateTenantUserRole() {
   return useOfflineMutation<
     TenantUser,

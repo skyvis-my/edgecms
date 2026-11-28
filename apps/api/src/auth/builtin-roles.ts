@@ -1,9 +1,7 @@
 import type { NewPermission, NewRole } from './rbac.repository'
 
-/** Built-in role names. */
 export type BuiltInRoleName = 'viewer' | 'editor' | 'admin' | 'owner'
 
-/** Built-in permissions for each role. */
 export const BUILTIN_PERMISSIONS: Record<BuiltInRoleName, Array<{ subject: string; action: string }>> = {
   viewer: [
     { subject: 'collection:*', action: 'read' },
@@ -37,10 +35,6 @@ export const BUILTIN_PERMISSIONS: Record<BuiltInRoleName, Array<{ subject: strin
   ],
 }
 
-/**
- * Build all role + permission rows for seeding a tenant's built-in roles.
- * IDs are pre-generated so the whole set can go into one db.batch().
- */
 export function buildBuiltInSeedRows(
   tenantId: string,
   now = new Date().toISOString()

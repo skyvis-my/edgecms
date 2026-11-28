@@ -11,18 +11,12 @@ import {
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 
-/**
- * Query key factory for webhooks
- */
 export const webhooksKeys = {
   all: ['webhooks'] as const,
   detail: (id: string) => ['webhooks', id] as const,
   deliveries: (webhookId: string) => ['webhooks', webhookId, 'deliveries'] as const,
 }
 
-/**
- * Type definitions matching the API schemas
- */
 export type WebhookEventType =
   | 'entry.created'
   | 'entry.updated'
@@ -122,9 +116,6 @@ const deleteWebhookDescriptor: OfflineMutationDescriptor<string> = {
   path: (id) => `/admin/webhooks/${id}`,
 }
 
-/**
- * Hook to fetch all webhooks
- */
 export function useWebhooks() {
   return useQuery({
     queryKey: webhooksKeys.all,
@@ -135,9 +126,6 @@ export function useWebhooks() {
   })
 }
 
-/**
- * Hook to fetch a single webhook by ID
- */
 export function useWebhook(id: string) {
   return useQuery({
     queryKey: webhooksKeys.detail(id),
@@ -149,9 +137,6 @@ export function useWebhook(id: string) {
   })
 }
 
-/**
- * Hook to create a new webhook
- */
 export function useCreateWebhook() {
   return useOfflineMutation<
     WebhookDefinition,
@@ -180,9 +165,6 @@ export function useCreateWebhook() {
   })
 }
 
-/**
- * Hook to update an existing webhook
- */
 export function useUpdateWebhook() {
   return useOfflineMutation<
     WebhookDefinition,
@@ -236,9 +218,6 @@ export function useUpdateWebhook() {
   })
 }
 
-/**
- * Hook to delete a webhook
- */
 export function useDeleteWebhook() {
   return useOfflineMutation<void, string, { previousWebhooks: WebhookDefinition[] }>({
     descriptor: deleteWebhookDescriptor,
@@ -267,9 +246,6 @@ export function useDeleteWebhook() {
   })
 }
 
-/**
- * Hook to test webhook delivery
- */
 export function useTestWebhook() {
   return useMutation({
     mutationFn: async (id: string) => {
@@ -278,9 +254,6 @@ export function useTestWebhook() {
   })
 }
 
-/**
- * Hook to fetch webhook delivery logs
- */
 export function useWebhookDeliveries(webhookId: string) {
   return useQuery({
     queryKey: webhooksKeys.deliveries(webhookId),

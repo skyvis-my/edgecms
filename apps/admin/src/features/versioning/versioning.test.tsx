@@ -13,7 +13,6 @@ vi.mock('@/lib/eden-client', () => ({
   edenDelete: vi.fn(),
 }))
 
-// Dynamic imports to bypass cache
 const { VersionDiff } = await import(`./components/version-diff?bypass=${Date.now()}`)
 const { VersionHistory } = await import(`./components/version-history?bypass=${Date.now()}`)
 

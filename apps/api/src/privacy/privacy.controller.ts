@@ -11,7 +11,6 @@ import { privacyService } from './privacy.service'
 type MutableHeaders = Record<string, string | string[]>
 
 const deletionBody = t.Object({
-  /** Explicit confirmation so a stray request can never delete an account. */
   confirm: t.Literal('DELETE'),
 })
 
@@ -22,7 +21,6 @@ const SESSION_COOKIES = [
   '__Secure-better-auth.session_data',
 ]
 
-/** `__Secure-` cookies are only replaced when the clearing cookie is Secure too. */
 function clearCookieHeader(name: string): string {
   const secure = name.startsWith('__Secure-') ? '; Secure' : ''
   return `${name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${secure}`
@@ -41,14 +39,6 @@ function forbidUnlessSuperAdmin(
   return createErrorEnvelope('FORBIDDEN', 'Super-admin access required')
 }
 
-/**
- * HS-13 personal data requests.
- *
- *   GET  /api/me/data-export                         — the signed-in user's data
- *   POST /api/me/data-deletion { confirm: 'DELETE' } — delete own account
- *   GET  /api/admin/users/:userId/data-export        — super-admin, any user
- *   POST /api/admin/users/:userId/data-deletion      — super-admin, any user
- */
 export const privacyController = new Elysia()
   .use(betterAuthPlugin)
   .get('/api/me/data-export', { auth: true }, async ({ user, set }) => {

@@ -1,9 +1,6 @@
 import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
 import { Type, createSchema } from './typebox'
 
-/**
- * Supported CMS field type identifiers.
- */
 export const fieldType = createSchema(
   Type.Union([
     Type.Literal('text'),
@@ -24,6 +21,5 @@ export const fieldType = createSchema(
   ])
 )
 
-// fallow-ignore-next-line unused-type
 export type FieldType = AllFieldType
 export { FIELD_TYPES }

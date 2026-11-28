@@ -78,13 +78,6 @@ export function createCompositeMetricSink(...sinks: Array<MetricSink | undefined
   }
 }
 
-/**
- * Default metric sink: structured console lines (Workers Logs). The KV sink
- * is opt-in (`EDGE_METRICS_KV_SINK=1`) because it issues one KV write per
- * metric increment, i.e. several writes on every public read, which hits
- * KV's per-key write rate limit and write quota on busy routes and stores
- * only the isolate-local counter value.
- */
 export function createDefaultMetricSink(targetEnv: {
   CACHE?: KVNamespace
   EDGE_METRICS_KV_SINK?: string
@@ -125,16 +118,13 @@ export class MetricsRegistry {
       try {
         this.metricSink?.(name, labels, value)
       } catch {
-        // Never let telemetry failures affect runtime behavior.
       }
       return
     }
-    // Bound long-lived isolates: drop new series past the cap (sink still fires).
     if (this.counters.size >= MAX_METRIC_SERIES) {
       try {
         this.metricSink?.(name, labels, 1)
       } catch {
-        // Never let telemetry failures affect runtime behavior.
       }
       return
     }
@@ -142,7 +132,6 @@ export class MetricsRegistry {
     try {
       this.metricSink?.(name, labels, 1)
     } catch {
-      // Never let telemetry failures affect runtime behavior.
     }
   }
 

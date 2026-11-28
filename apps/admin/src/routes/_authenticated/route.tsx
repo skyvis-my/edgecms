@@ -17,12 +17,9 @@ export const Route = createFileRoute('/_authenticated')({
       })
     }
 
-    // Prefetch the stateless RBAC token so admin API calls skip D1 reads.
-    // Best-effort: failures fall back to cookie-session requests.
     try {
       await ensureAccessToken(getCurrentTenantSlug())
     } catch {
-      // Ignore prefetch failures
     }
 
     return {

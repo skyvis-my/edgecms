@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, it, mock, vi } from 'bun:test'
 
-// Create proper mock bindings that will pass health probes
 const createMockDB = () => ({
   prepare: vi.fn().mockReturnValue({
     first: vi.fn().mockResolvedValue({ ok: 1 }),
@@ -32,7 +31,6 @@ const mockWorkerEnv: Record<string, unknown> = {
   WEBHOOK_QUEUE: createMockQueue(),
 }
 
-/** Resets the shared env to all-healthy bindings (repeat used across probes). */
 function installHealthyWorkerEnv(): void {
   mockWorkerEnv.DB = createMockDB()
   mockWorkerEnv.CACHE = createMockKV()
@@ -287,11 +285,9 @@ describe('buildHealthStatus', () => {
     })
 
     it('status is always either ok, degraded, or unhealthy', async () => {
-      // All present
       installHealthyWorkerEnv()
       expect(['ok', 'degraded', 'unhealthy']).toContain((await buildHealthStatus()).status)
 
-      // One missing
       mockWorkerEnv.DB = undefined
       expect(['ok', 'degraded', 'unhealthy']).toContain((await buildHealthStatus()).status)
     })
@@ -314,7 +310,6 @@ describe('buildHealthStatus', () => {
       installHealthyWorkerEnv()
 
       const health = await buildHealthStatus()
-      // ISO 8601 pattern: YYYY-MM-DDTHH:MM:SS.sssZ
       expect(health.timestamp).toMatch(
         /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}.\d{3}Z$/
       )

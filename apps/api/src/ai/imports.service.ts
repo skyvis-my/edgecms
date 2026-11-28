@@ -197,9 +197,6 @@ export const aiImportService = {
     })
   },
 
-  // Source ingestion (inline XML vs uploaded WXR branching, R2 staging + DB row + compensation
-  // cleanup): AI-import data path kept as one reviewed flow.
-  // fallow-ignore-next-line complexity
   async addSource(
     db: Database,
     env: Env,
@@ -262,7 +259,6 @@ export const aiImportService = {
 
     const isText = TEXT_CONTENT_TYPES.has(contentType)
     const extractedText = isText ? normalizeText(new TextDecoder().decode(bytes)) : undefined
-    // R2-then-DB: compensate the uploaded object when the DB insert fails.
     try {
       return await aiImportsRepository.createSource(db, {
         id: sourceId,
@@ -286,9 +282,6 @@ export const aiImportService = {
     }
   },
 
-  // AI analysis step: sequential context-tool citations + suggestion envelope generation for the
-  // import apply pipeline; kept as one reviewed AI-execution-adjacent flow.
-  // fallow-ignore-next-line complexity
   async analyze(db: Database, batchId: string, tenantId?: string) {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')
@@ -392,9 +385,6 @@ export const aiImportService = {
             },
           ]
 
-    // Batch set + suggestions: suggestion-set status and suggestion rows are
-    // written as separate statements (no cross-table batch here); failures
-    // throw (no silent swallow) and apply() below surfaces partial_failure.
     await aiImportsRepository.createSuggestions(db, suggestions)
     await aiImportsRepository.updateSuggestionSet(db, suggestionSet.id, tenantId, { status: 'ready' })
     await aiImportsRepository.updateBatch(db, batch.id, tenantId, { status: 'ready_for_review' })

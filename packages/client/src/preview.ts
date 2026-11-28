@@ -23,9 +23,6 @@ export type SendPreviewOptions = {
   token?: string | undefined
 }
 
-/**
- * Sends a live draft update from the host window (e.g. EdgeCMS Admin) to a target preview iframe window.
- */
 export function sendDraftPreviewUpdate<T = unknown>(
   targetWindow?: Window | null,
   payload?: T,
@@ -42,9 +39,6 @@ export function sendDraftPreviewUpdate<T = unknown>(
   targetWindow.postMessage(message, options?.targetOrigin || '*')
 }
 
-/**
- * Sends a ready notification from the preview iframe to the host window.
- */
 export function sendPreviewReadyNotification(
   targetWindow?: Window,
   targetOrigin: string = '*'
@@ -60,10 +54,6 @@ export function sendPreviewReadyNotification(
   target.postMessage(message, targetOrigin)
 }
 
-/**
- * Subscribes to live draft updates sent via window.postMessage.
- * Returns an unsubscribe cleanup function.
- */
 export function listenToDraftPreview<T = unknown>(
   callback: (data: T) => void,
   options?: ListenPreviewOptions
@@ -90,7 +80,6 @@ export function listenToDraftPreview<T = unknown>(
 
   window.addEventListener('message', handleMessage)
 
-  // Notify parent window that preview listener is initialized and ready
   sendPreviewReadyNotification()
 
   return () => {
@@ -98,9 +87,6 @@ export function listenToDraftPreview<T = unknown>(
   }
 }
 
-/**
- * React hook for consuming live draft preview updates in embedded preview components/pages.
- */
 export function useDraftPreview<T = unknown>(
   initialData?: T,
   options?: ListenPreviewOptions

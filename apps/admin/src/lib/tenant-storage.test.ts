@@ -11,11 +11,9 @@ describe('tenant-storage', () => {
   const originalDispatchEvent = globalThis.window?.dispatchEvent
 
   beforeEach(() => {
-    // Ensure localStorage is available (bun:test has it)
     localStorage.clear()
     dispatchedEvents = []
 
-    // Spy on window.dispatchEvent
     if (typeof window !== 'undefined') {
       window.dispatchEvent = ((event: Event) => {
         if (event instanceof CustomEvent) {

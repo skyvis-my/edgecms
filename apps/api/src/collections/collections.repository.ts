@@ -2,25 +2,15 @@ import { and, eq, inArray, like, or } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { collections, entries, entryVersions, relations } from '@/database/schema'
 
-/** Row type inferred from the collections table. */
 export type CollectionRow = typeof collections.$inferSelect
 
-/** Insert type inferred from the collections table. */
 type CollectionInsert = typeof collections.$inferInsert
 
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
 }
 
-/**
- * Data access layer for the collections table.
- *
- * Every method receives a Drizzle DB instance as its first argument
- * (dependency injection) so callers can pass in the request-scoped
- * database connection created from the D1 binding.
- */
 export const collectionsRepository = {
-  /** List all collections ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string): Promise<CollectionRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
     return db
@@ -31,7 +21,6 @@ export const collectionsRepository = {
       .all()
   },
 
-  /** Find a single collection by its primary key. */
   async findById(db: Database, id: string, tenantId?: string): Promise<CollectionRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
@@ -39,7 +28,6 @@ export const collectionsRepository = {
     return rows[0]
   },
 
-  /** Find a single collection by its unique slug. */
   async findBySlug(
     db: Database,
     slug: string,
@@ -51,7 +39,6 @@ export const collectionsRepository = {
     return rows[0]
   },
 
-  /** Find existing slugs matching a base slug prefix. */
   async findSlugsByPrefix(db: Database, slugPrefix: string, tenantId?: string): Promise<string[]> {
     const escapedPrefix = slugPrefix.replace(/[%_]/g, (char) => `\\${char}`)
     const pattern = `${escapedPrefix}%`
@@ -65,7 +52,6 @@ export const collectionsRepository = {
     return rows.map((row) => row.slug)
   },
 
-  /** Find multiple collections by ID in a single query (batch loader for N+1 avoidance). */
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<CollectionRow[]> {
     const uniqueIds = [...new Set(ids)].slice(0, 100)
     if (uniqueIds.length === 0) return []
@@ -75,7 +61,6 @@ export const collectionsRepository = {
     return db.select().from(collections).where(and(...conditions)).limit(100).all()
   },
 
-  /** Insert a new collection row. */
   async create(db: Database, data: CollectionInsert): Promise<CollectionRow> {
     const rows = await db.insert(collections).values(data).returning()
     const created = rows[0]
@@ -85,7 +70,6 @@ export const collectionsRepository = {
     return created
   },
 
-  /** Update an existing collection by ID. Returns the updated row or undefined if not found. */
   async update(
     db: Database,
     id: string,
@@ -98,12 +82,10 @@ export const collectionsRepository = {
     return rows[0]
   },
 
-  /** Delete a collection by ID. Cascade-deletes entries, relations, and versions. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
     const tenantScope = resolveTenantScope(tenantId)
     const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
 
-    // Cascade delete entries, versions, relations atomically to avoid orphan rows when foreign_keys = OFF
     try {
       const entryRows = await db
         .select({ id: entries.id })
@@ -130,7 +112,6 @@ export const collectionsRepository = {
         }
       }
     } catch {
-      // Best-effort cascade before collection delete
     }
 
     const rows = await db

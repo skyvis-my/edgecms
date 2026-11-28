@@ -150,7 +150,6 @@ describe('RelationPicker', () => {
     expect(screen.getByText('published')).toBeDefined()
     expect(screen.getByText('draft')).toBeDefined()
 
-    // Click item 2
     fireEvent.click(screen.getByText('Second Post'))
     expect(onSelect).toHaveBeenCalledWith('e2')
   })
@@ -191,12 +190,10 @@ describe('RelationPicker', () => {
     fireEvent.click(screen.getByRole('combobox'))
 
     const searchInput = screen.getByPlaceholderText('Search entries...')
-    // Search by data string
     fireEvent.change(searchInput, { target: { value: 'Apple' } })
     expect(screen.getByText('Red Apple')).toBeDefined()
     expect(screen.queryByText('Green Pear')).toBeNull()
 
-    // Search by slug
     fireEvent.change(searchInput, { target: { value: 'beta' } })
     expect(screen.getByText('Green Pear')).toBeDefined()
     expect(screen.queryByText('Red Apple')).toBeNull()

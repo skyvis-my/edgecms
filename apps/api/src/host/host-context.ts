@@ -10,10 +10,6 @@ import { createLimitEnforcer, type LimitEnforcer } from './limits'
 import type { TenantEventPublisher } from './tenant-events'
 import { createUsageRecorder, type UsageRecorder } from './usage'
 
-/**
- * Request-path services for the metering and limit seams (HS-05, HS-06),
- * built once per app instance from its host policies.
- */
 export interface HostRuntime {
   usage: UsageRecorder
   limits: LimitEnforcer
@@ -36,19 +32,10 @@ export function createHostRuntime(
 const defaultRuntime = createHostRuntime({})
 const requestRuntimes = new WeakMap<Request, HostRuntime>()
 
-/**
- * The host runtime of the app instance handling `request`. Requests that did
- * not pass through `createApp` (unit tests calling a controller directly) get
- * the defaults: no metering, no limits.
- */
 export function getHostRuntime(request: Request | undefined): HostRuntime {
   return (request && requestRuntimes.get(request)) || defaultRuntime
 }
 
-/**
- * Attaches this instance's runtime to each request, the same per-Request
- * pattern as the tenant cache, and meters successful public reads.
- */
 export function createHostRuntimePlugin(runtime: HostRuntime) {
   return new Elysia({ name: 'host-runtime' })
     .onRequest(({ request }) => {

@@ -1,14 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
-/**
- * Auth tables for better-auth.
- *
- * These tables match the schema that better-auth expects (table names: user,
- * session, account, verification). Dates are stored as INTEGER (unix ms) for
- * D1/SQLite compatibility. Boolean fields use INTEGER (0/1).
- *
- * @see https://www.better-auth.com/docs/concepts/database
- */
 
 export const user = sqliteTable(
   'user',
@@ -36,7 +27,6 @@ export const session = sqliteTable(
     updatedAt: integer('updatedAt', { mode: 'timestamp' }).notNull(),
     ipAddress: text('ipAddress'),
     userAgent: text('userAgent'),
-    /** True only for sessions created by completing a second-factor challenge. */
     mfaVerified: integer('mfaVerified', { mode: 'boolean' }).notNull().default(false),
     userId: text('userId')
       .notNull()
@@ -88,7 +78,6 @@ export const verification = sqliteTable(
   ]
 )
 
-/** TOTP secrets and encrypted recovery codes for better-auth's two-factor plugin. */
 export const twoFactor = sqliteTable(
   'twoFactor',
   {

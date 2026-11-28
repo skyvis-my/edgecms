@@ -35,7 +35,6 @@ export function subscribeSyncEvents(
   }
 }
 
-/** Listeners for a channel plus the wildcard channel (unless it IS the wildcard). */
 function collectListeners(channel: string): Set<SyncEventListener> {
   const targets = new Set<SyncEventListener>(channelListeners.get(channel) ?? [])
   if (channel !== WILDCARD_SYNC_CHANNEL) {

@@ -5,7 +5,6 @@ const { eventBus } = await import(`../../webhooks/event-bus?bypass=${Date.now()}
 
 describe('EventBus', () => {
   beforeEach(() => {
-    // Clear all listeners before each test
     eventBus.removeAllListeners()
   })
 
@@ -86,7 +85,6 @@ describe('EventBus', () => {
       eventBus.on('entry.created', failingListener)
       eventBus.on('entry.created', successListener)
 
-      // Should not throw even though one listener fails
       await eventBus.emit('entry.created', { after: { id: 'entry1' } })
 
       expect(failingListener).toHaveBeenCalledTimes(1)

@@ -118,7 +118,6 @@ describe('RelationField', () => {
     fireEvent.click(screen.getByText('Select Target 1'))
     expect(onChange).toHaveBeenCalledWith(['target-entry-1'])
 
-    // Re-render with value set
     rerender(
       <RelationField
         field={field}
@@ -131,10 +130,8 @@ describe('RelationField', () => {
     expect(screen.getByText('target-entry-1')).toBeDefined()
     expect(screen.getByText('Relations will be created after saving the entry.')).toBeDefined()
 
-    // Selecting duplicate triggers info toast
     fireEvent.click(screen.getByText('Select Target 1'))
 
-    // Unlink entry
     fireEvent.click(screen.getByText('Remove'))
     expect(onChange).toHaveBeenCalledWith([])
   })

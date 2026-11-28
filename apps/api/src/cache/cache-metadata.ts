@@ -16,9 +16,6 @@ export class CacheMetadataTracker {
     this.source = source
   }
 
-  // Observability accessor: mirrors the initial MISS/origin state for callers that
-  // resolve content without a cache read.
-  // fallow-ignore-next-line unused-class-member
   recordMiss(): void {
     this.status = 'MISS'
     this.source = 'origin'
@@ -28,9 +25,6 @@ export class CacheMetadataTracker {
     return this.status
   }
 
-  // Debug-header/metrics accessor paired with getStatus(); toHeaders() exposes the same
-  // value but consumers may need it typed.
-  // fallow-ignore-next-line unused-class-member
   getSource(): CacheSource {
     return this.source
   }

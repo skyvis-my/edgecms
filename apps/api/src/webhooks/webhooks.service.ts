@@ -7,7 +7,6 @@ import {
 } from './webhook-destination-policy'
 import { type WebhookRow, webhooksRepository } from './webhooks.repository'
 
-/** Input for creating a webhook. */
 interface CreateWebhookInput {
   url: string
   events: string[]
@@ -18,7 +17,6 @@ interface CreateWebhookInput {
   retryTimeout?: number
 }
 
-/** Input for updating a webhook. */
 interface UpdateWebhookInput {
   url?: string
   events?: string[]
@@ -29,7 +27,6 @@ interface UpdateWebhookInput {
   retryTimeout?: number
 }
 
-/** Test delivery response. */
 interface TestDeliveryResult {
   status: number
   body: string
@@ -46,10 +43,6 @@ function normalizeRetryMaxRetries(value: number | undefined): number {
   return Math.min(MAX_QUEUE_RETRIES, Math.max(1, Math.trunc(value)))
 }
 
-/**
- * Generate a cryptographically secure random hex string.
- * Used for webhook signing secrets.
- */
 function generateSecret(length = 32): string {
   const bytes = new Uint8Array(length)
   crypto.getRandomValues(bytes)
@@ -58,10 +51,6 @@ function generateSecret(length = 32): string {
     .join('')
 }
 
-/**
- * Validate webhook URL.
- * Must be HTTPS for security.
- */
 function validateUrl(
   url: string,
   policy?: WebhookDestinationPolicy
@@ -69,10 +58,6 @@ function validateUrl(
   return validateWebhookDestination(url, policy)
 }
 
-/**
- * Validate webhook events array.
- * Must contain at least one valid event type.
- */
 const VALID_EVENT_TYPES = [
   'entry.created',
   'entry.updated',
@@ -88,10 +73,6 @@ const VALID_EVENT_TYPES = [
   'collection.deleted',
 ]
 
-/**
- * Tenant lifecycle events (HS-08) are delivered with global scope and describe
- * every tenant, so only super-admins may subscribe to them, on global webhooks.
- */
 const GLOBAL_ONLY_EVENT_TYPES = [
   'tenant.created',
   'tenant.activated',
@@ -100,9 +81,7 @@ const GLOBAL_ONLY_EVENT_TYPES = [
   'tenant.limit_reached',
 ]
 
-/** Caller capabilities that widen what a webhook may subscribe to. */
 interface WebhookSubscriptionOptions {
-  /** Super-admin caller: may subscribe a global webhook to tenant.* events. */
   allowTenantLifecycleEvents?: boolean
 }
 
@@ -130,14 +109,7 @@ function validateEvents(
   return { valid: true }
 }
 
-/**
- * Business logic layer for webhooks.
- *
- * Orchestrates repository calls with validation, secret generation,
- * and error handling.
- */
 export const webhooksService = {
-  /** List all webhooks. */
   async findAll(db: Database, tenantId?: string): Promise<ServiceResult<WebhookRow[]>> {
     const data = tenantId
       ? await webhooksRepository.findAll(db, tenantId)
@@ -145,7 +117,6 @@ export const webhooksService = {
     return { success: true, data }
   },
 
-  /** Get a webhook by ID. */
   async findById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<WebhookRow>> {
     const webhook = tenantId
       ? await webhooksRepository.findById(db, id, tenantId)
@@ -159,7 +130,6 @@ export const webhooksService = {
     return { success: true, data: webhook }
   },
 
-  /** Create a new webhook with auto-generated ID and secret. */
   async create(
     db: Database,
     input: CreateWebhookInput,
@@ -167,7 +137,6 @@ export const webhooksService = {
     policy?: WebhookDestinationPolicy,
     options: WebhookSubscriptionOptions = {}
   ): Promise<ServiceResult<WebhookRow>> {
-    // Validate URL
     const urlValidation = validateUrl(input.url, policy)
     if (!urlValidation.valid) {
       return {
@@ -176,7 +145,6 @@ export const webhooksService = {
       }
     }
 
-    // Validate events
     const eventsValidation = validateEvents(input.events, tenantId, options)
     if (!eventsValidation.valid) {
       return {
@@ -185,7 +153,6 @@ export const webhooksService = {
       }
     }
 
-    // Generate ID and secret
     const id = crypto.randomUUID()
     const secret = generateSecret(32)
     const now = new Date().toISOString()
@@ -209,7 +176,6 @@ export const webhooksService = {
     return { success: true, data: row }
   },
 
-  /** Update an existing webhook by ID. */
   async update(
     db: Database,
     id: string,
@@ -228,7 +194,6 @@ export const webhooksService = {
       }
     }
 
-    // Validate URL if being updated
     if (input.url) {
       const urlValidation = validateUrl(input.url, policy)
       if (!urlValidation.valid) {
@@ -239,7 +204,6 @@ export const webhooksService = {
       }
     }
 
-    // Validate events if being updated
     if (input.events) {
       const eventsValidation = validateEvents(input.events, tenantId, options)
       if (!eventsValidation.valid) {
@@ -282,7 +246,6 @@ export const webhooksService = {
     return { success: true, data: updated }
   },
 
-  /** Delete a webhook by ID. */
   async deleteById(
     db: Database,
     id: string,
@@ -301,7 +264,6 @@ export const webhooksService = {
     return { success: true, data: { id } }
   },
 
-  /** Send a test delivery to the webhook URL. */
   async testDelivery(
     db: Database,
     webhookId: string,
@@ -317,21 +279,18 @@ export const webhooksService = {
       }
     }
 
-    // Create test payload
     const testPayload = {
       event: 'test',
       timestamp: new Date().toISOString(),
       data: { test: true },
     }
 
-    // Send POST request to webhook URL
     try {
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'User-Agent': 'EdgeCMS-Webhook/1.0',
       }
 
-      // Add custom headers if configured
       if (webhook.headers) {
         Object.assign(headers, webhook.headers)
       }
@@ -345,7 +304,6 @@ export const webhooksService = {
 
       const body = (await response.text()).slice(0, MAX_STORED_RESPONSE_BODY_BYTES)
 
-      // Record test delivery
       const now = new Date().toISOString()
       await webhooksRepository.createDelivery(db, {
         id: crypto.randomUUID(),
@@ -376,7 +334,6 @@ export const webhooksService = {
         MAX_STORED_RESPONSE_BODY_BYTES
       )
 
-      // Record failed test delivery
       const now = new Date().toISOString()
       await webhooksRepository.createDelivery(db, {
         id: crypto.randomUUID(),
@@ -403,7 +360,6 @@ export const webhooksService = {
     }
   },
 
-  /** Get delivery logs for a webhook with pagination. */
   async getDeliveries(
     db: Database,
     webhookId: string,

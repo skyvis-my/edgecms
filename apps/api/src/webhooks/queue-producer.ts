@@ -1,9 +1,3 @@
-/**
- * Webhook queue producer for EdgeCMS.
- *
- * Listens to the event bus and enqueues webhook deliveries to Cloudflare Queues
- * for registered webhooks matching the event type.
- */
 
 import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
@@ -13,30 +7,15 @@ import { logger } from '@/observability/logger'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository } from './outbox.repository'
 
-/**
- * Queue message format for webhook delivery.
- *
- * Contains all information needed to deliver the webhook, including
- * the webhook configuration and the event payload.
- */
 export interface WebhookQueueMessage {
-  /** Webhook ID from the webhooks table. */
   webhookId: string
-  /** Full webhook event payload (id, event, timestamp, data). */
   eventPayload: WebhookEvent
-  /** HTTP(S) URL to POST the event to. */
   webhookUrl: string
-  /** HMAC secret for signing the payload. */
   webhookSecret: string
-  /** Custom HTTP headers to include in the request. */
   webhookHeaders?: Record<string, string>
-  /** Maximum number of retry attempts. */
   maxRetries: number
-  /** Timeout in seconds for the HTTP request. */
   timeout: number
-  /** Tenant scope for this webhook event. Always explicit: 'global' or tenant ID. */
   tenantId: string | 'global'
-  /** Validate/sign the message and record a delivery without performing outbound fetch. */
   dryRun?: boolean
 }
 
@@ -45,14 +24,6 @@ const QUEUE_MAX_RETRIES = 5
 const QUEUE_SEND_BATCH_SIZE = 100
 let invalidateSubscriptionCacheRef: (() => void) | undefined
 
-/**
- * Resolve event delivery scope from event metadata.
- *
- * Contract:
- * - Tenant command events must include metadata.syncChannel tenant id.
- * - Global events resolve to 'global'.
- * - Missing/invalid syncChannel is treated as malformed and returns null.
- */
 export function resolveEventTenantScope(event: WebhookEvent): string | 'global' | null {
   const metadata = event.data.metadata as { syncChannel?: string } | undefined
   const syncChannel = metadata?.syncChannel?.trim()
@@ -65,11 +36,6 @@ export function resolveEventTenantScope(event: WebhookEvent): string | 'global' 
   return syncChannel
 }
 
-/**
- * Delivery policy single source of truth:
- * - global events -> only global webhooks
- * - tenant events -> only matching tenant webhooks
- */
 export function canDeliver(
   webhookTenantId: string | null | undefined,
   eventScope: string | 'global'
@@ -89,14 +55,6 @@ export function invalidateWebhookSubscriptionCache(): void {
 
 type WebhookRow = typeof webhooks.$inferSelect
 
-/**
- * Map subscription rows to queue messages for an event.
- *
- * Single source of truth for tenant-scope filtering + message shaping.
- * Returns null when the event scope is malformed (missing syncChannel).
- */
-// Verified: queue-consumer path and ?bypass tests only use initWebhookProducer /
-// invalidateWebhookSubscriptionCache / buildMessagesForEvent; toQueueMessages is file-local.
 function toQueueMessages(
   subscriptionRows: WebhookRow[],
   event: WebhookEvent
@@ -120,11 +78,6 @@ function toQueueMessages(
   }))
 }
 
-/**
- * Resolve queue messages for an event with a fresh subscription query
- * (no cache). Used by the outbox relay sweeper; the live listener path
- * below keeps its cached subscriptions.
- */
 export async function buildMessagesForEvent(
   db: Database,
   event: WebhookEvent,
@@ -163,25 +116,6 @@ export async function buildMessagesForEvent(
   }
 }
 
-/**
- * Initialize the webhook queue producer.
- *
- * Registers event listeners on the event bus that query for matching webhooks
- * and enqueue delivery messages to the Cloudflare Queue.
- *
- * @param eventBus - The global event bus instance (must have on/off/emit methods)
- * @param db - D1 database binding
- * @param queue - Cloudflare Queue binding (WEBHOOK_QUEUE)
- *
- * @example
- * ```typescript
- * import { eventBus } from '@/webhooks/event-bus'
- * import { initWebhookProducer } from '@/webhooks/queue-producer'
- *
- * // In worker startup:
- * initWebhookProducer(eventBus, env.DB, env.WEBHOOK_QUEUE)
- * ```
- */
 export function initWebhookProducer(
   eventBus: {
     on(eventType: EventType, callback: (event: WebhookEvent) => void | Promise<void>): void
@@ -224,7 +158,6 @@ export function initWebhookProducer(
     return subscriptionsPromise
   }
 
-  // Register a single listener that handles all event types
   const eventTypes: EventType[] = [
     'entry.created',
     'entry.updated',
@@ -264,21 +197,15 @@ export function initWebhookProducer(
           await queue.sendBatch(chunk.map((body) => ({ body })))
         }
 
-        // Close the outbox loop: the engine wrote a pending row atomically
-        // with the command commit (linked via metadata.outboxEventId).
-        // Best-effort — a failure here leaves the row pending for the relay.
         const outboxEventId = (event.data.metadata as { outboxEventId?: unknown } | undefined)
           ?.outboxEventId
         if (typeof outboxEventId === 'string' && outboxEventId.length > 0) {
           try {
             await outboxRepository.markSent(orm, outboxEventId)
           } catch {
-            // Sweeper replays still-pending rows.
           }
         }
       } catch (error) {
-        // Log error but don't throw — we don't want webhook delivery failures
-        // to break the main event flow
         logger.error('webhook_enqueue_failed', {
           eventType: event.event,
           error: error instanceof Error ? error.message : String(error),

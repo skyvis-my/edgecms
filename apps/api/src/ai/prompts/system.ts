@@ -1,16 +1,3 @@
-/**
- * System Prompt Builder
- *
- * Generates the system prompt that instructs the AI on how to interpret
- * user requests and convert them into structured commands.
- *
- * The prompt includes:
- * - Role definition and behavioral guidelines
- * - Available collections and their schemas
- * - Available tools (command types) and when to use them
- * - Output formatting expectations
- * - Content safety and validation rules
- */
 
 export interface Collection {
   id: string
@@ -37,12 +24,6 @@ export interface SystemPromptOptions {
   }
 }
 
-/**
- * Build the system prompt for AI command generation.
- *
- * @param options - Configuration for the prompt including available collections
- * @returns Complete system prompt string
- */
 export function buildSystemPrompt(options: SystemPromptOptions): string {
   const { collections, currentLocale = 'en', tenantContext } = options
 

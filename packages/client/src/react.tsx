@@ -228,9 +228,6 @@ function renderReactNode(
   }
 }
 
-/**
- * React Component for rendering EdgeCMS TipTap / ProseMirror AST documents.
- */
 export function EdgeContent({ content, className, components }: EdgeContentProps): React.JSX.Element | null {
   if (!content) return null
 
@@ -242,7 +239,6 @@ export function EdgeContent({ content, className, components }: EdgeContentProps
       try {
         parsedNode = JSON.parse(trimmed) as TipTapNode
       } catch {
-        // Fall back to text
       }
     }
     if (!parsedNode) {

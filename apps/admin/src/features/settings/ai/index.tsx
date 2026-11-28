@@ -24,9 +24,6 @@ type TenantAiSettings = {
 
 const aiSettingsKey = ['settings', 'ai'] as const
 
-/**
- * HS-14: the tenant's AI switch and the providers that receive content when it is on.
- */
 export function SettingsAi() {
   const queryClient = useQueryClient()
   const { data, isLoading, isError } = useQuery({

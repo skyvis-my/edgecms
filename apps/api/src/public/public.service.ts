@@ -89,8 +89,6 @@ type PublicResult<T> = { success: true; data: T } | { success: false; error: Pub
 
 type PublicSnapshotResult = PublicResult<{ payload: unknown; cache: PublicCacheMeta }>
 
-// Singleflight: concurrent requests for the same versioned snapshot share one
-// generation pipeline instead of stampeding D1 + KV writes.
 const inflightSnapshotRequests = new Map<string, Promise<PublicSnapshotResult>>()
 
 function dedupeSnapshotRequest(
@@ -106,11 +104,6 @@ function dedupeSnapshotRequest(
   return pending
 }
 
-// TODO(perf): no persistent negative cache for 404s. Miss results depend on D1
-// state (collection/entry visibility, tenant scope) keyed by tenant + version,
-// so caching them risks stale 404s; singleflight above already dedupes
-// concurrent misses. Revisit with a short (≤10s) TTL negative cache if 404
-// volume becomes a problem.
 
 export function buildPublicCacheTag(
   collection: { id?: string; slug: string },
@@ -141,8 +134,6 @@ function buildCachedPublicResult(
   if (tracker.getStatus() === 'MISS') {
     tracker.recordHit('kv')
   }
-  // Reuse the TTLs embedded at write time so hit/miss Cache-Control headers
-  // agree — no D1 recompute on the hot path.
   const { browserTTL, cdnTTL, etag: embeddedEtag } = readEmbeddedHeaderTtls(stored)
   const storedObj =
     typeof stored === 'object' && stored !== null ? (stored as Record<string, unknown>) : null
@@ -192,11 +183,6 @@ function hasImageTransform(transform: ImageTransformOptions | undefined): boolea
   )
 }
 
-/**
- * Read the resolved variant object from R2, falling back to the original key
- * when the variant blob is missing. Returns null when neither object exists.
- * `resolved` is the success branch data of `assetsService.resolvePublicVariant`.
- */
 async function fetchVariantObject(params: {
   r2: R2Bucket
   resolved: { key: string; contentType: string; fallbackKey: string; fallbackContentType: string }
@@ -206,7 +192,6 @@ async function fetchVariantObject(params: {
   let contentType = resolved.contentType
   let objectKey = resolved.key
   if (!object && resolved.fallbackKey !== resolved.key) {
-    // Single-DB-call fallback: reuse originalKey from the first resolve (no second query).
     object = await r2.get(resolved.fallbackKey)
     contentType = resolved.fallbackContentType
     objectKey = resolved.fallbackKey
@@ -217,10 +202,6 @@ async function fetchVariantObject(params: {
   return { object, contentType, objectKey }
 }
 
-/**
- * Immutable-asset response headers for a direct R2 variant serve. Pure builder
- * so the conditional/range logic in the caller stays flat.
- */
 function buildVariantHeaders(params: {
   transform?: ImageTransformOptions
   hasTransform: boolean
@@ -248,12 +229,6 @@ function buildVariantHeaders(params: {
   return headers
 }
 
-/**
- * Conditional handling for a direct R2 variant serve: ETag stamping, 304
- * Not-Modified, and 206/416 byte-range responses. Mutates `headers` (stamps
- * the ETag onto the same header object the full-body response uses) and
- * returns null when the caller should serve the full object.
- */
 async function respondToVariantConditionalRequests(params: {
   object: unknown
   headers: Record<string, string>
@@ -277,9 +252,6 @@ async function respondToVariantConditionalRequests(params: {
     return buildImmutableNotModifiedResponse(cacheTag, etag)
   }
 
-  // R2 Range requests: serve partial content with 206 when the client
-  // sends `Range: bytes=start-end` and the object size is known.
-  // Range + transform is not combined — transforms return full bodies above.
   const effectiveRangeHeader = rangeHeader ?? request?.headers.get('range')
   if (effectiveRangeHeader && !hasTransform) {
     return await serveByteRangeRequest({
@@ -330,12 +302,6 @@ export type ImageTransformOptions = {
 
 type CollectionResolver = () => Promise<CollectionRow | null | undefined>
 
-/**
- * Shared KV read preamble for the three snapshot readers: versioned key
- * resolution, snapshot fetch, and hit-tag construction. On a hit the cached
- * result is returned directly; on a miss the versioned key flows into the
- * generate-and-store path.
- */
 type SnapshotCacheProbe =
   | { hit: true; result: PublicSnapshotResult }
   | { hit: false; versionedKey: string }
@@ -368,13 +334,6 @@ async function probeSnapshotCache(params: {
   return { hit: false, versionedKey }
 }
 
-/**
- * Cloudflare edge image-transform subrequest for getAssetVariant: fetch the
- * same URL with `cf.image` + the raw-image guard header and build the
- * response (headers, Cache-Tag, conditional 304). Returns null — meaning
- * "fall through to the R2 bytes path" — on a non-OK edge response or any
- * throw (local miniflare / test environments cannot do cf transforms).
- */
 async function fetchEdgeTransformedVariant(params: {
   requestUrl: string
   transform: ImageTransformOptions
@@ -440,16 +399,10 @@ async function fetchEdgeTransformedVariant(params: {
       headers: edgeHeaders,
     })
   } catch {
-    // Fall back to raw R2 object bytes in local miniflare or test environments
     return null
   }
 }
 
-/**
- * Collection lookup for the snapshot miss path. Order: an explicitly
- * preloaded row (null = known missing), then a caller-supplied memoized
- * resolver, then a direct repository query.
- */
 async function loadCollectionForMiss(
   db: Database,
   collectionSlug: string,
@@ -462,12 +415,6 @@ async function loadCollectionForMiss(
   return publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
 }
 
-/**
- * Shared miss-path completion for the three snapshot readers: compute the
- * dynamic TTL, embed cache metadata so KV hits reuse it (no D1 recompute),
- * store the snapshot, defer the cache-tag write, and build the result.
- * The readers differ only in the entry id used for cache tags.
- */
 async function finalizeSnapshotMiss<T extends object>(params: {
   db: Database
   kv: KVNamespace
@@ -514,7 +461,6 @@ async function finalizeSnapshotMiss<T extends object>(params: {
       __etag: { value: etag, writable: true, configurable: true, enumerable: false },
     })
   } catch {
-    // ignore
   }
   await kvService.putSnapshot(
     kv,
@@ -577,8 +523,6 @@ export const publicService = {
 
     const hasTransform = hasImageTransform(transform)
 
-    // When deployed on Cloudflare Workers, route through Cloudflare edge image transforms.
-    // Use isRaw guard and strip transform search params to avoid infinite subrequest recursion.
     if (hasTransform && requestUrl && !isRaw) {
       const edgeResponse = await fetchEdgeTransformedVariant({
         requestUrl,
@@ -649,7 +593,6 @@ export const publicService = {
     filters?: ParsedFilter[]
     sort?: ParsedSort[]
     preloadedCollection?: CollectionRow | null
-    /** Memoized lookup used only on a snapshot miss (no D1 on cache hits). */
     resolveCollection?: CollectionResolver
     waitUntil?: unknown
   }): Promise<PublicSnapshotResult> {
@@ -688,9 +631,6 @@ export const publicService = {
     const cacheTag = buildPublicCacheTag(collection, locale, tenantId)
 
     return dedupeSnapshotRequest(versionedKey, async () => {
-      // Enforce the collection's searchFields allowlist on expensive shapes
-      // (contains LIKE scans, JSON sorts). Runs on the miss path only, after
-      // the collection load — KV hits stay at zero D1.
       const gated = enforceSearchAllowlist(filters, sort ?? [], collection.searchFields ?? null)
       if (gated.errors.length > 0) {
         return {
@@ -829,7 +769,6 @@ export const publicService = {
     locale: string
     tenantId?: string
     preloadedCollection?: CollectionRow | null
-    /** Memoized lookup used only on a snapshot miss (no D1 on cache hits). */
     resolveCollection?: CollectionResolver
     waitUntil?: unknown
   }): Promise<PublicSnapshotResult> {

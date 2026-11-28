@@ -6,10 +6,6 @@ import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
 import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
 
-/**
- * List snapshot structure returned by generateListSnapshot.
- * Contains all published entries for a collection, localized to a specific locale.
- */
 interface ListSnapshot {
   collection: {
     id: string
@@ -31,10 +27,6 @@ interface ListSnapshot {
   cache?: SnapshotCacheTtls
 }
 
-/**
- * Entry snapshot structure returned by generateEntrySnapshot.
- * Contains a single published entry with resolved relations, localized to a specific locale.
- */
 interface EntrySnapshot {
   collection: {
     id: string
@@ -55,10 +47,6 @@ interface EntrySnapshot {
   cache?: SnapshotCacheTtls
 }
 
-/**
- * Header TTLs embedded in a snapshot on write so KV-hit responses can reuse
- * them without recomputing (avoids D1 reads on the hot path).
- */
 interface SnapshotCacheTtls {
   dynamicTTL: number
   browserTTL: number
@@ -73,11 +61,6 @@ type CollectionSnapshotSeed = {
   defaultLocale: string
 }
 
-/**
- * Populate relations for a single entry via the batch populateMany API.
- * Even for one entry this avoids the per-target sequential recursion of
- * populate(): nested relations resolve across all targets per depth level.
- */
 async function populateSingleEntry(
   db: Database,
   entry: EntryRow,
@@ -109,7 +92,6 @@ function isEntryVisibleAtRequestTime(
   },
   nowIso: string
 ): boolean {
-  // Never expose authoring-only states publicly.
   if (entry.status === 'draft' || entry.status === 'archived') {
     return false
   }
@@ -125,12 +107,6 @@ function isEntryVisibleAtRequestTime(
   return true
 }
 
-/**
- * Snapshot generation service for creating pre-computed JSON snapshots
- * of published content with resolved relations and localized fields.
- *
- * These snapshots are designed to be stored in KV for fast public API access.
- */
 export const snapshotService = {
   async getCollectionContext(
     db: Database,
@@ -146,21 +122,6 @@ export const snapshotService = {
     return collection ?? null
   },
 
-  /**
-   * Generate a list snapshot of all published entries in a collection.
-   *
-   * This snapshot includes:
-   * - Collection metadata (id, name, slug)
-   * - All published entries with localized fields flattened to the target locale
-   * - Relations resolved to depth 1
-   * - Total count and generation timestamp
-   *
-   * @param db - Database instance
-   * @param collectionSlug - Slug of the collection to generate snapshot for
-   * @param locale - Locale to flatten localized fields to
-   * @param tenantId - Optional tenant ID for tenant context metadata
-   * @returns List snapshot structure ready for KV storage
-   */
   async generateListSnapshot(
     db: Database,
     collectionSlug: string,
@@ -193,7 +154,6 @@ export const snapshotService = {
       ...queryOptions,
     })
 
-    // Resolve relation fields in batch across all visible entries (depth 1 for list snapshots)
     const populatedEntries =
       typeof relationsResolver.populateMany === 'function'
         ? await relationsResolver.populateMany(
@@ -212,7 +172,6 @@ export const snapshotService = {
             )
           )
 
-    // Flatten localized fields to the target locale
     const processedEntries = populatedEntries.map((populated) => {
       const flattenedData = flattenLocaleFields(
         populated.data,
@@ -245,22 +204,6 @@ export const snapshotService = {
     }
   },
 
-  /**
-   * Generate a single entry snapshot with full detail.
-   *
-   * This snapshot includes:
-   * - Collection metadata (id, name, slug)
-   * - Single published entry with localized fields flattened to the target locale
-   * - Relations resolved to depth 2 (more detail than list snapshots)
-   * - Generation timestamp
-   *
-   * @param db - Database instance
-   * @param collectionSlug - Slug of the collection
-   * @param entryIdOrSlug - Entry ID or slug to generate snapshot for
-   * @param locale - Locale to flatten localized fields to
-   * @param tenantId - Optional tenant ID for tenant context metadata
-   * @returns Entry snapshot structure ready for KV storage, or null if not found
-   */
   async generateEntrySnapshot(
     db: Database,
     collectionSlug: string,
@@ -283,9 +226,6 @@ export const snapshotService = {
       return null
     }
 
-    // Lookup: UUIDs prefer findById, slugs prefer slug lookup (1 query on hit),
-    // with a miss fallback for legacy short ids. Non-UUID callers (e.g. "e1"
-    // in tests, singleton entry.id which is a UUID) resolve in one trip.
     const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
     const isUuid = UUID_RE.test(entryIdOrSlug)
     let entry = isUuid
@@ -297,7 +237,6 @@ export const snapshotService = {
           tenantId
         )
     if (!entry) {
-      // Miss fallback: the other shape (covers legacy short ids).
       entry = isUuid
         ? await entriesRepository.findByCollectionAndSlug(
             db,
@@ -329,11 +268,9 @@ export const snapshotService = {
         populated = await populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
       }
     } else {
-      // Preserve historical behavior when no explicit query pattern is provided.
       populated = await populateSingleEntry(db, entry, [], 2, tenantId)
     }
 
-    // Flatten localized fields to the target locale
     const flattenedData = flattenLocaleFields(
       populated.data,
       collectionData.fields,
@@ -361,22 +298,6 @@ export const snapshotService = {
     }
   },
 
-  /**
-   * Generate cache tag strings for a snapshot.
-   *
-   * Cache tags enable tag-based invalidation. When content changes,
-   * we can identify all affected snapshots by their tags and invalidate them.
-   *
-   * Tags generated:
-   * - `collection:{collectionId}` — always included, for collection-wide invalidation
-   * - `entry:{entryId}` — included for entry-specific snapshots
-   * - `locale:{locale}` — included for locale-specific snapshots
-   *
-   * @param collectionId - Collection ID
-   * @param entryId - Entry ID (optional, for entry-specific snapshots)
-   * @param locale - Locale code (optional, for locale-specific snapshots)
-   * @returns Array of cache tag strings
-   */
   generateCacheTags(
     collectionId: string,
     entryId?: string,
@@ -410,17 +331,6 @@ export const snapshotService = {
     return tags
   },
 
-  /**
-   * Store cache tags in the database for a snapshot key.
-   *
-   * This method:
-   * 1. Deletes existing cache_tags rows for this snapshotKey (to handle updates)
-   * 2. Inserts new cache_tag rows for each tag
-   *
-   * @param db - Database instance
-   * @param snapshotKey - KV key where the snapshot is stored
-   * @param tags - Array of cache tag strings to associate with this snapshot
-   */
   async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     const now = new Date().toISOString()
@@ -436,7 +346,6 @@ export const snapshotService = {
       return
     }
     const insertBuilder = db.insert(cacheTags).values(rows)
-    // Atomic replace when the driver supports batch; else sequential delete-then-insert.
     if (hasBatch) {
       await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch([
         deleteBuilder,
@@ -444,21 +353,10 @@ export const snapshotService = {
       ])
       return
     }
-    // Delete existing cache tags for this snapshot key
     await deleteBuilder
     await insertBuilder
   },
 
-  /**
-   * Get all snapshot keys associated with a cache tag.
-   *
-   * This is used for cache invalidation: when content changes, we query
-   * for all snapshots that have the relevant tag, and invalidate them from KV.
-   *
-   * @param db - Database instance
-   * @param tag - Cache tag to query (e.g., 'collection:articles', 'entry:abc123')
-   * @returns Array of unique snapshot keys
-   */
   async getSnapshotKeysByTag(db: Database, tag: string): Promise<string[]> {
     const rows = await db
       .select({ snapshotKey: cacheTags.snapshotKey })
@@ -469,10 +367,6 @@ export const snapshotService = {
     return Array.from(uniqueKeys)
   },
 
-  /**
-   * Get all snapshot keys associated with any of the provided cache tags in a single query.
-   * Tags are chunked (50/query) to respect D1/SQLite variable limits.
-   */
   async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
     if (tags.length === 0) return []
     const uniqueKeys = new Set<string>()

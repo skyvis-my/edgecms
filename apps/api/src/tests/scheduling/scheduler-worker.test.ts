@@ -72,7 +72,6 @@ describe('scheduler worker', () => {
       DB: {},
     } as unknown as Env
 
-    // Should not throw
     await expect(schedulerWorker.scheduled(controller, mockEnv)).resolves.toBeUndefined()
   })
 

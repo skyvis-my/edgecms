@@ -29,7 +29,6 @@ export function getSmokeSeed(): SmokeSeed {
       try {
         return JSON.parse(readFileSync(path, 'utf8'))
       } catch {
-        // Fall back to default fixture data below
       }
     }
   }

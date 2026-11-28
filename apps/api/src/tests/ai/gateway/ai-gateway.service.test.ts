@@ -287,7 +287,6 @@ describe('createGatewayProviders', () => {
     expect(providers.qwen.mid).toBeDefined()
     expect(providers.qwen.max).toBeDefined()
 
-    // Should not throw when called
     expect(() => providers.qwen.turbo()).not.toThrow()
   })
 
@@ -297,7 +296,6 @@ describe('createGatewayProviders', () => {
     expect(providers.gemini.flash2).toBeDefined()
     expect(providers.gemini.flash25).toBeDefined()
 
-    // Should not throw when called
     expect(() => providers.gemini.flash2()).not.toThrow()
   })
 
@@ -327,7 +325,6 @@ describe('createGatewayProviders', () => {
     const gatewayUrl = 'https://gateway.ai.cloudflare.com/v1/account-id/gateway-id'
     const providers = createGatewayProviders('qwen-key', 'gemini-key', gatewayUrl)
 
-    // Should create providers successfully
     expect(() => providers.qwen.turbo()).not.toThrow()
     expect(() => providers.gemini.flash2()).not.toThrow()
   })
@@ -335,7 +332,6 @@ describe('createGatewayProviders', () => {
   it('creates direct-access providers when no gateway URL provided', () => {
     const providers = createGatewayProviders('qwen-key', 'gemini-key')
 
-    // Should create providers successfully
     expect(() => providers.qwen.turbo()).not.toThrow()
     expect(() => providers.gemini.flash2()).not.toThrow()
   })

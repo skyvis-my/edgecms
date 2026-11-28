@@ -60,10 +60,6 @@ export const managedCollectionManifest = createSchema(
 )
 export type ManagedCollectionManifest = typeof managedCollectionManifest.infer
 
-/**
- * Normalizes and deterministically serializes a CollectionConfig.
- * Fields and options keys are sorted alphabetically.
- */
 export function canonicalizeCollectionSchema(config: CollectionConfig): string {
   const sortedFields = [...config.fields]
     .map((field) => ({
@@ -94,7 +90,6 @@ export function canonicalizeCollectionSchema(config: CollectionConfig): string {
   return JSON.stringify(normalized, Object.keys(normalized).sort())
 }
 
-// Pure JS SHA-256 so @edgecms/schemas stays browser-bundle safe (no node:crypto import).
 const SHA256_K = new Uint32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
   0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -181,18 +176,11 @@ function sha256HexSync(input: string): string {
     .join('')
 }
 
-/**
- * Computes a deterministic SHA-256 hash of a collection schema.
- */
 export function computeSchemaHash(config: CollectionConfig): string {
   const canonical = canonicalizeCollectionSchema(config)
   return sha256HexSync(canonical)
 }
 
-/**
- * Compares two collection schemas and classifies field additions, removals, and modifications
- * according to backwards-compatibility rules.
- */
 export function diffCollectionSchemas(
   current: CollectionConfig,
   incoming: CollectionConfig
@@ -206,7 +194,6 @@ export function diffCollectionSchemas(
   let modified = 0
   let unchanged = 0
 
-  // Check incoming fields
   for (const [name, inField] of incomingMap) {
     const curField = currentMap.get(name)
     if (!curField) {
@@ -221,7 +208,6 @@ export function diffCollectionSchemas(
           : `Added optional field '${name}'`,
       })
     } else {
-      // Check modifications
       const typeChanged = curField.type !== inField.type
       const becameRequired = !curField.required && inField.required
       const optionsChanged = JSON.stringify(curField.options) !== JSON.stringify(inField.options)
@@ -260,7 +246,6 @@ export function diffCollectionSchemas(
     }
   }
 
-  // Check removed fields
   for (const [name] of currentMap) {
     if (!incomingMap.has(name)) {
       removed += 1
@@ -285,10 +270,6 @@ export function diffCollectionSchemas(
   }
 }
 
-/**
- * Validates whether an incoming schema mutation is permitted on a managed collection.
- * Rejects mutations if the collection is Git-managed unless allowManagedBypass is explicitly true.
- */
 export function validateManagedSchemaMutation(
   manifest: ManagedCollectionManifest,
   incoming: CollectionConfig,

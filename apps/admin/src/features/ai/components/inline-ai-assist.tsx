@@ -14,10 +14,6 @@ type InlineAiAssistProps = {
   entryId?: string
 }
 
-/**
- * Inline AI assist button that appears next to entry fields
- * Provides AI-powered suggestions for field values
- */
 export function InlineAiAssist({
   fieldName,
   fieldType,
@@ -33,7 +29,6 @@ export function InlineAiAssist({
   const aiCommandMutation = useAiCommand()
 
   const handleRequestSuggestion = async () => {
-    // Build context for AI
     const otherFields = Object.entries(siblingValues)
       .filter(([key]) => key !== fieldName)
       .reduce(
@@ -56,8 +51,6 @@ export function InlineAiAssist({
         dryRun: true,
       })
 
-      // Extract the suggested value from the AI response
-      // The AI might return an updateEntry command with the field value
       const updateCommand = response.commands.find(
         (cmd) => cmd.type === 'updateEntry' || cmd.type === 'createEntry'
       )

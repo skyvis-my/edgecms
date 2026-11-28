@@ -103,21 +103,17 @@ describe('WordPress WXR XML & Gutenberg-to-TipTap Block Migration (C-13)', () =>
       const doc = gutenbergToTipTap(gutenberg)
       expect(doc.content).toHaveLength(4)
 
-      // Blockquote
       expect(doc.content[0]?.type).toBe('blockquote')
       expect(doc.content[0]?.content?.[0]?.content?.[0]?.text).toBe('The edge is the future.')
 
-      // Code Block
       expect(doc.content[1]?.type).toBe('codeBlock')
       expect(doc.content[1]?.attrs?.language).toBe('typescript')
       expect(doc.content[1]?.content?.[0]?.text).toBe('const answer = 42;')
 
-      // Image
       expect(doc.content[2]?.type).toBe('image')
       expect(doc.content[2]?.attrs?.src).toBe('https://images.edgecms.dev/architecture.png')
       expect(doc.content[2]?.attrs?.alt).toBe('Architecture diagram')
 
-      // Separator
       expect(doc.content[3]?.type).toBe('horizontalRule')
     })
 

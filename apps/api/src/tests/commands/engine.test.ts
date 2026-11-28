@@ -3,7 +3,6 @@ import type { Database } from '@/database/db'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 import type { CommandContext } from '../../commands/engine'
 
-// Mock all handler modules
 mock.module('@/commands/handlers/entry-handlers', () => ({
   handleCreateEntry: vi.fn(),
   handleUpdateEntry: vi.fn(),
@@ -58,7 +57,6 @@ import {
 import { handlePublishNow } from '../../commands/handlers/publishing-handlers'
 import { handleLinkRelation } from '../../commands/handlers/relation-handlers'
 
-// Dynamic import to bypass cache/mock from other tests
 const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof mock>
@@ -242,7 +240,6 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('dry_run')
       expect(result.diff).toBeDefined()
-      // Handler should NOT be called
       expect(mockCreateEntry).not.toHaveBeenCalled()
     })
 
@@ -513,7 +510,6 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('TRANSACTION_FAILED')
-      // Second command should not have been called
       expect(mockUpdateEntry).not.toHaveBeenCalled()
     })
 
@@ -765,7 +761,6 @@ describe('executeCommand', () => {
         auditEntries: [],
       })
 
-      // Mock emit to throw an error
       mockEventBusEmit.mockRejectedValue(new Error('Queue unavailable'))
 
       const result = await executeCommand(ctx, {
@@ -775,7 +770,6 @@ describe('executeCommand', () => {
         timestamp: new Date().toISOString(),
       })
 
-      // Command should still succeed despite event emission failure
       expect(result.status).toBe('success')
       expect(mockEventBusEmit).toHaveBeenCalled()
     })
@@ -889,7 +883,6 @@ describe('executeCommand', () => {
         dryRun: true,
         timestamp: new Date().toISOString(),
       }
-      // Minted the way the MCP adapter and AI service do: bound to ctx.tenantScope.
       const receipt = await receiptModule.createPreviewReceipt({
         commands: [envelope],
         userId: 'user1',
@@ -1078,9 +1071,7 @@ describe('executeCommand', () => {
       let findCount = 0
       const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockImplementation(async () => {
         findCount++
-        // On initial check, no record exists (concurrent execution in progress)
         if (findCount === 1) return null
-        // On retry check after recordCommand collision, the concurrent command has committed
         return {
           id: 'idem_concurrent-key',
           commandType: 'createEntry',
@@ -1099,7 +1090,6 @@ describe('executeCommand', () => {
         auditEntries: [],
       })
 
-      // Simulate insert collision on processedCommands
       const insertProcessedSpy = vi
         .spyOn(commandsRepository, 'insertProcessedCommand')
         .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))

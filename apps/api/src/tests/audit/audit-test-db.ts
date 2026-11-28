@@ -5,7 +5,6 @@ import type { Database } from '@/database/db'
 
 const AUDIT_MIGRATION = new URL('../../../drizzle/migrations/0032_audit_events.sql', import.meta.url)
 
-/** Real SQLite with the audit ledger table plus tenant memberships. */
 export function createAuditTestDb() {
   const sqlite = new BunSqlite(':memory:')
   sqlite.exec(readFileSync(AUDIT_MIGRATION, 'utf8'))
@@ -16,11 +15,8 @@ export function createAuditTestDb() {
   return { sqlite, db }
 }
 
-// Filesystem path for readdirSync, not a module specifier.
-// fallow-ignore-next-line unresolved-import
 const MIGRATIONS_DIR = new URL('../../../drizzle/migrations/', import.meta.url)
 
-/** Real SQLite with every migration applied, in order. */
 export function createMigratedTestDb() {
   const sqlite = new BunSqlite(':memory:')
   for (const file of readdirSync(MIGRATIONS_DIR).filter((f) => f.endsWith('.sql')).sort()) {

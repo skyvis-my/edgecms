@@ -103,35 +103,10 @@ async function resolveGlobalSyncSelector(params: {
   }
 }
 
-/**
- * ElysiaJS controller for offline-first sync endpoints.
- *
- * Provides cursor-based sync protocol for pulling server changes and
- * pushing offline commands with conflict detection.
- *
- * All routes are protected with `{ auth: true }`.
- *
- * Registered under `/api/admin/sync` in the main app.
- */
 export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET /pull — Pull changes since cursor.
-   *
-   * Clients use this endpoint to fetch incremental updates from the server.
-   * The cursor is the last sequence number the client has seen.
-   *
-   * Query params:
-   * - cursor: number (default 0) — Last sequence number client has
-   * - limit: number (default 100, max 500) — Max changes to return
-   *
-   * Response:
-   * - changes: Array of change log entries
-   * - cursor: number — New cursor value (last sequence in results, or same if empty)
-   * - hasMore: boolean — Whether there are more changes beyond this batch
-   */
   .get('/pull', {
     auth: true,
     query: t.Object({
@@ -179,12 +154,6 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
     }
   })
 
-  /**
-   * GET /stream — Subscribe to sync change notifications via SSE.
-   *
-   * Clients keep this connection open and trigger immediate pulls when
-   * receiving `change` events, reducing pull latency and unnecessary polling.
-   */
   .get('/stream', {
     auth: true,
   }, async (ctx) => {
@@ -257,7 +226,6 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           try {
             controller.close()
           } catch {
-            // Ignore close errors when stream is already closed/cancelled.
           }
         }
   
@@ -283,22 +251,6 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
     })
   })
 
-  /**
-   * POST /push — Push offline commands.
-   *
-   * Clients use this endpoint to push commands that were queued offline.
-   * The server executes each command and returns per-command results,
-   * including conflict detection based on optimistic version numbers.
-   *
-   * Request body:
-   * - commands: Array of command envelopes
-   *
-   * Response:
-   * - results: Array of per-command results with status:
-   *   - 'success': Command executed successfully
-   *   - 'conflict': Optimistic version mismatch (client is out of date)
-   *   - 'failed': Command execution failed
-   */
   .post('/push', {
     auth: true,
     body: t.Object({

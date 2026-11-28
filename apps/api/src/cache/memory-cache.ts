@@ -10,7 +10,6 @@ type MemoryCacheStats = {
   maxSizeBytes: number
 }
 
-/** Single oversized snapshots must never evict the whole isolate cache. */
 const MEMORY_CACHE_PER_ENTRY_MAX_BYTES = 1 * 1024 * 1024 // 1 MB
 
 function cloneValue<T>(value: T): T {
@@ -45,17 +44,11 @@ export class LRUMemoryCache {
       return null
     }
 
-    // O(1) LRU promotion via Map insertion order: re-insert as most-recent.
     this.entries.delete(key)
     this.entries.set(key, entry)
     return cloneValue(entry.value)
   }
 
-  /**
-   * O(1) read for immutable snapshots: promotes via Map order and returns
-   * the stored reference without a structuredClone. Callers must treat the
-   * result as read-only (snapshots are frozen at write time).
-   */
   getFrozen(key: string): unknown | null {
     const entry = this.entries.get(key)
     if (!entry) return null
@@ -87,11 +80,6 @@ export class LRUMemoryCache {
     this.currentSizeBytes += sizeBytes
   }
 
-  /**
-   * Zero-clone write: stores `value` by reference with a caller-provided
-   * size (already-serialized byte length). Skips JSON.stringify +
-   * structuredClone entirely. Oversized entries are dropped to bound isolates.
-   */
   setFrozen(key: string, value: unknown, ttlSeconds: number, sizeBytes: number): void {
     if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return
     if (sizeBytes > this.maxSizeBytes || sizeBytes > this.perEntryMaxBytes) return
@@ -136,7 +124,6 @@ export class LRUMemoryCache {
   }
 
   private evictLeastRecentlyUsed(): void {
-    // Map preserves insertion order: first key is the least-recently-used.
     const oldestKey = this.entries.keys().next().value as string | undefined
     if (oldestKey !== undefined) {
       this.delete(oldestKey)

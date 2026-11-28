@@ -8,12 +8,6 @@ import { aiSettingsService } from './ai-settings.service'
 
 const TENANT_REQUIRED = createErrorEnvelope('BAD_REQUEST', 'Tenant context required')
 
-/**
- * HS-14 tenant AI switch.
- *
- *   GET /api/tenants/:tenantSlug/api/admin/settings/ai  — state + providers (tenant members)
- *   PUT /api/tenants/:tenantSlug/api/admin/settings/ai  — { aiEnabled } (owners/admins, super-admins)
- */
 export const aiSettingsController = new Elysia({ prefix: '/api/admin/settings/ai' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)

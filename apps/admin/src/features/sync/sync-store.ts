@@ -2,21 +2,8 @@ import { create } from 'zustand'
 import { db } from './local-db'
 import { logger } from '@/lib/logger'
 
-/**
- * Sync status state machine
- * - idle: Not currently syncing
- * - syncing: Active sync in progress
- * - error: Last sync attempt failed
- * - offline: Network is offline
- */
 type SyncStatus = 'idle' | 'syncing' | 'error' | 'offline'
 
-/**
- * Sync state store for UI components
- *
- * Tracks sync status, last sync time, and counts for pending/conflicted commands.
- * Used by the sync indicator UI and conflict resolution screens.
- */
 interface SyncStore {
   status: SyncStatus
   lastSyncAt: string | null
@@ -25,7 +12,6 @@ interface SyncStore {
   schemaSnapshotCount: number
   error: string | null
 
-  // Actions
   setStatus: (status: SyncStatus) => void
   setLastSyncAt: (date: string) => void
   setConflictCount: (count: number) => void
@@ -35,9 +21,6 @@ interface SyncStore {
   refreshCounts: () => Promise<void>
 }
 
-/**
- * Zustand store for sync state management
- */
 export const useSyncStore = create<SyncStore>((set) => ({
   status: 'idle',
   lastSyncAt: null,
@@ -57,9 +40,6 @@ export const useSyncStore = create<SyncStore>((set) => ({
 
   setError: (error) => set({ error }),
 
-  /**
-   * Query Dexie for current pending and conflicted command counts
-   */
   refreshCounts: async () => {
     try {
       const [pendingCount, conflictCount, schemaSnapshotCount] = await Promise.all([

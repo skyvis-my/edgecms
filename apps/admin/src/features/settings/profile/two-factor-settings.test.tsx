@@ -23,7 +23,6 @@ vi.mock('sonner', () => ({
 
 const TOTP_URI = 'otpauth://totp/EdgeCMS:me%40example.com?secret=JBSWY3DPEHPK3PXP&issuer=EdgeCMS'
 
-// input-otp measures layout with elementFromPoint, which JSDOM does not implement.
 beforeAll(() => {
   document.elementFromPoint ??= () => null
 })

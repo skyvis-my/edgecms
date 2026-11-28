@@ -115,7 +115,6 @@ describe('@edgecms/schemas managed-schema', () => {
       updatedAt: new Date().toISOString(),
     }
 
-    // Manifest matches schema definition
     expect(managedCollectionManifest(manifest)).toMatchObject({
       managedBy: 'git',
       version: 1,
@@ -129,16 +128,13 @@ describe('@edgecms/schemas managed-schema', () => {
       ],
     }
 
-    // Attempting runtime mutation without bypass must fail
     const blocked = validateManagedSchemaMutation(manifest, incomingModified, false)
     expect(blocked.allowed).toBe(false)
     expect(blocked.reason).toContain('Git-managed')
 
-    // Bypassing or explicit transfer permits modification
     const bypassed = validateManagedSchemaMutation(manifest, incomingModified, true)
     expect(bypassed.allowed).toBe(true)
 
-    // Runtime-managed manifests permit mutations
     const runtimeManifest = { ...manifest, managedBy: 'runtime' as const }
     const allowed = validateManagedSchemaMutation(runtimeManifest, incomingModified, false)
     expect(allowed.allowed).toBe(true)

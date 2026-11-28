@@ -43,7 +43,6 @@ const mockedQueueCommand = queueCommand as unknown as ReturnType<typeof mock>
 const mockedTriggerSync = triggerSync as unknown as ReturnType<typeof mock>
 const mockedCanQueueOfflineMutation = canQueueOfflineMutation as unknown as ReturnType<typeof mock>
 
-// Dynamic import
 const { useDryRunCommand, useExecuteCommand } = await import(
   `./use-execute-command?bypass=${Date.now()}`
 )

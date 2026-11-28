@@ -15,9 +15,6 @@ import { useDryRunCommand, useExecuteCommand } from '@/features/commands/use-exe
 import { getCurrentTenantSlug } from '@/features/tenants/api'
 import { useAiCommand } from '../api'
 
-/**
- * Static command definition
- */
 type StaticCommand = {
   id: string
   label: string
@@ -25,9 +22,6 @@ type StaticCommand = {
   action: () => void
 }
 
-/**
- * AI-interpreted command result
- */
 type AICommandResult = {
   id: string
   label: string
@@ -75,7 +69,6 @@ export function CommandPalette({
     latestSearchRef.current = search
   }, [search])
 
-  // Static commands
   const staticCommands = useMemo<StaticCommand[]>(
     () => [
       {
@@ -118,7 +111,6 @@ export function CommandPalette({
     [navigate, tenantBasePath]
   )
 
-  // Filter static commands by search input
   const filteredStaticCommands = useMemo(() => {
     if (!search) return staticCommands
 
@@ -130,9 +122,7 @@ export function CommandPalette({
     )
   }, [search, staticCommands])
 
-  // Debounced AI command interpretation
   useEffect(() => {
-    // Only trigger AI when there's search input and no static matches
     if (!search || filteredStaticCommands.length > 0) {
       latestAiRequestRef.current += 1
       setAiResults((prev) => (prev.length === 0 ? prev : []))
@@ -182,11 +172,9 @@ export function CommandPalette({
     return () => clearTimeout(timer)
   }, [search, filteredStaticCommands.length, mutateAiCommand])
 
-  // Execute command
   const executeCommand = useCallback(
     async (command: StaticCommand | AICommandResult) => {
       if ('action' in command) {
-        // Static command
         command.action()
         setOpen(false)
         setSearch('')
@@ -219,7 +207,6 @@ export function CommandPalette({
     [dryRunCommandMutation, executeCommandMutation]
   )
 
-  // Keyboard shortcut handler
   useEffect(() => {
     if (!enableKeyboardShortcut) return
 
@@ -234,7 +221,6 @@ export function CommandPalette({
     return () => document.removeEventListener('keydown', down)
   }, [enableKeyboardShortcut, setOpen])
 
-  // Reset state when closing
   const handleOpenChange = useCallback((newOpen: boolean) => {
     setOpen(newOpen)
     if (!newOpen) {

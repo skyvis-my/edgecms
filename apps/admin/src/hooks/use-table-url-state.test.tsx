@@ -69,7 +69,6 @@ describe('useTableUrlState', () => {
       const navigate = createNavigate()
       const { result } = renderHook(() => useTableUrlState({ search: { page: 0 }, navigate }))
 
-      // page 0 => pageIndex = max(0, 0-1) = max(0, -1) = 0
       expect(result.current.pagination.pageIndex).toBe(0)
     })
 
@@ -94,7 +93,6 @@ describe('useTableUrlState', () => {
       const { result } = renderHook(() => useTableUrlState({ search: {}, navigate }))
 
       act(() => {
-        // Setting page to index 0 = page 1 = default, so should be undefined
         result.current.onPaginationChange({ pageIndex: 0, pageSize: 10 })
       })
 
@@ -150,7 +148,6 @@ describe('useTableUrlState', () => {
         prev: Record<string, unknown>
       ) => Record<string, unknown>
       const patch = searchFn({})
-      // page 2 = pageIndex 1, + 1 = 2, + 1 for 1-indexing = 3
       expect(patch.page).toBe(3)
     })
   })
@@ -574,7 +571,6 @@ describe('useTableUrlState', () => {
       const { result } = renderHook(() => useTableUrlState({ search: {}, navigate }))
 
       act(() => {
-        // Default page is 1, pageCount is 5, 1 <= 5, so no navigate
         result.current.ensurePageInRange(5)
       })
 

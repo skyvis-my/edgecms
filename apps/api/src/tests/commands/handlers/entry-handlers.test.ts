@@ -14,7 +14,6 @@ vi.mock('@/entries/entries.service', () => ({
 
 import { entriesService } from '@/entries/entries.service'
 
-// Dynamic import to bypass cache/mock from other tests
 const {
   handleBulkUpdate,
   handleCreateEntry,
@@ -352,7 +351,6 @@ describe('entry-handlers', () => {
         updates: { data: { reviewed: true } },
       })
 
-      // Partial success
       expect(result.success).toBe(true)
       expect(result.data?.totalUpdated).toBe(1)
       expect(result.data?.totalFailed).toBe(1)

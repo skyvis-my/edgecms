@@ -383,7 +383,6 @@ describe('EntryForm layout', () => {
         })
       )
 
-      // Next, user manually saves after typing more
       fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft 2' } })
       fireEvent.click(view.getByRole('button', { name: 'Save' }))
 
@@ -427,13 +426,10 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    // User edits the form making it dirty
     fireEvent.change(getByTestId('field-title'), { target: { value: 'Local dirty title' } })
 
-    // No conflict initially
     expect(queryByTestId('version-conflict-banner')).toBeNull()
 
-    // Server refetch brings in version 3 while form is dirty
     rerender(
       <EntryForm
         mode='edit'
@@ -446,13 +442,11 @@ describe('EntryForm layout', () => {
       />
     )
 
-    // Conflict banner must now be visible
     expect(getByTestId('version-conflict-banner')).toBeInTheDocument()
     expect(
       getByText(/A newer version of this entry exists on the server/)
     ).toBeInTheDocument()
 
-    // Normal save button is disabled to prevent accidental blind overwrite
     expect(getByRole('button', { name: 'Save' })).toBeDisabled()
   })
 
@@ -483,10 +477,8 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    // Dirty the form
     fireEvent.change(getByTestId('field-title'), { target: { value: 'Local dirty edit' } })
 
-    // Newer remote version arrives
     rerender(
       <EntryForm
         mode='edit'
@@ -501,10 +493,8 @@ describe('EntryForm layout', () => {
 
     expect(getByTestId('version-conflict-banner')).toBeInTheDocument()
 
-    // Click Discard Local Changes
     fireEvent.click(getByTestId('conflict-discard-button'))
 
-    // Banner dismissed and field reset to server version
     expect(queryByTestId('version-conflict-banner')).toBeNull()
     expect((getByTestId('field-title') as HTMLInputElement).value).toBe(
       'Server title v3 from collaborator'
@@ -547,10 +537,8 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    // User makes edits
     fireEvent.change(getByTestId('field-title'), { target: { value: 'Force overwrite title' } })
 
-    // Remote v3 arrives
     rerender(
       <EntryForm
         mode='edit'
@@ -565,11 +553,9 @@ describe('EntryForm layout', () => {
 
     expect(getByTestId('version-conflict-banner')).toBeInTheDocument()
 
-    // User chooses Force Overwrite
     fireEvent.click(getByTestId('conflict-overwrite-button'))
 
     await waitFor(() => {
-      // Must submit with optimisticVersion: 3 (the remote version being overwritten)
       expect(mockUpdateEntryMutateAsync).toHaveBeenCalledWith(
         expect.objectContaining({
           id: 'entry-1',
@@ -613,7 +599,6 @@ describe('EntryForm layout', () => {
       { wrapper: createWrapper() }
     )
 
-    // Form is not dirty! Server pushes version 3
     rerender(
       <EntryForm
         mode='edit'
@@ -626,10 +611,8 @@ describe('EntryForm layout', () => {
       />
     )
 
-    // No conflict banner should be shown
     expect(queryByTestId('version-conflict-banner')).toBeNull()
 
-    // Subsequent user edit and save should use version 3
     fireEvent.change(getByTestId('field-title'), { target: { value: 'New edit after clean sync' } })
     fireEvent.click(getByRole('button', { name: 'Save' }))
 

@@ -16,20 +16,15 @@ import { looksLikeJwt, matchesMcpApiKey, readApiKeyHeader, readBearerToken } fro
 import { parseAccessClaims, validateRequestJwt } from '@/auth/jwt'
 import { AI_DISABLED_CODE, AI_DISABLED_MESSAGE, isTenantAiEnabled } from '@/ai/ai-access'
 
-// MCP bearer/API-key auth resolution (multiple credential shapes + tenant AI gate):
-// auth surface intentionally kept in one reviewed function.
-// fallow-ignore-next-line complexity
 async function resolveMcpAuth(
   request: Request,
   workerEnv: Env,
   user?: { id: string }
 ): Promise<{ authenticated: boolean; actorId?: string; mfaRequired?: boolean }> {
-  // 1. Session auth from betterAuthPlugin
   if (user?.id) {
     return { authenticated: true, actorId: user.id }
   }
 
-  // 2. X-EdgeCMS-API-Key header: must match a deployment key.
   const headerKey = readApiKeyHeader(request)
   if (headerKey) {
     return matchesMcpApiKey(headerKey, workerEnv)
@@ -37,8 +32,6 @@ async function resolveMcpAuth(
       : { authenticated: false }
   }
 
-  // 3. Authorization: Bearer — a deployment key or an EdgeCMS access token
-  //    (JWT from GET /api/auth/access-token).
   const bearer = readBearerToken(request)
   if (bearer) {
     if (matchesMcpApiKey(bearer, workerEnv)) {
@@ -66,14 +59,11 @@ async function resolveMcpAuth(
     return { authenticated: true, actorId: claims.sub }
   }
 
-  // 4. Fallback check for session cookie if not pre-populated
   try {
     const baseURL = getRequestUrl(request).origin
     const auth = createAuthForEnv(workerEnv, baseURL)
     const session = await getSessionForRequest(auth, request)
     if (session?.user?.id) {
-      // HS-11: /api/mcp is not behind the admin guard, so apply the
-      // super-admin MFA requirement here (tenant MFA runs in the tenant middleware).
       const missingMfa = isSuperAdminMissingMfa(
         {
           email: session.user.email,
@@ -88,7 +78,6 @@ async function resolveMcpAuth(
       return { authenticated: true, actorId: session.user.id }
     }
   } catch {
-    // Session resolution failed
   }
 
   return { authenticated: false }
@@ -116,9 +105,6 @@ interface McpRequestContext {
   requestId?: string
 }
 
-// MCP JSON-RPC HTTP transport (protocol validation, batch handling, notification replies):
-// protocol surface kept as one reviewed handler.
-// fallow-ignore-next-line complexity
 async function handleMcpRequest(ctx: McpRequestContext) {
   const { body, set, user, workerEnv, db, kv, tenantCtx, request } = ctx
   const requestPathname = getRequestPathname(request)
@@ -148,7 +134,6 @@ async function handleMcpRequest(ctx: McpRequestContext) {
     }
   }
 
-  // HS-14: MCP clients are AI agents; a tenant with AI turned off is not served.
   if (!(await isTenantAiEnabled({ db, workerEnv, tenantId: tenantCtx?.tenant.id }))) {
     set.status = 403
     set.headers['content-type'] = 'application/json'
@@ -204,7 +189,6 @@ async function handleMcpRequest(ctx: McpRequestContext) {
       const settled = await Promise.all(chunk.map((msg) => processMcpMessage(commandContext, msg)))
       for (const response of settled) if (response) results.push(response)
     }
-    // Streamable HTTP: a body of only notifications/responses gets 202 with no body.
     if (results.length === 0) return accepted(set)
     return results
   }
@@ -220,10 +204,6 @@ function accepted(set: McpRequestContext['set']) {
   return new Response(null, { status: 202 })
 }
 
-/**
- * Streamable HTTP: this server does not offer a server-to-client SSE stream or
- * sessions, so GET and DELETE answer 405 (clients then stay on POST).
- */
 function methodNotAllowed(set: McpRequestContext['set']) {
   set.status = 405
   set.headers['allow'] = 'POST'

@@ -1,10 +1,3 @@
-/**
- * Consumer dedup tests (H2).
- *
- * H2: queue at-least-once redelivery must not double-insert
- * webhook_deliveries rows and inflate retry accounting. Idempotency key =
- * eventId (scoped per webhookId).
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/env'
@@ -54,11 +47,9 @@ function queueMessage(body: WebhookQueueMessage, attempts = 0) {
   return { id: `msg-${body.eventPayload.id}`, timestamp: new Date(), body, attempts, ack: vi.fn(), retry: vi.fn() }
 }
 
-/** Fake drizzle db enforcing UNIQUE(event_id, webhook_id) on deliveries. */
 function createDedupDb() {
   const deliveries: Record<string, unknown>[] = []
   const setCalls: Record<string, unknown>[] = []
-  /** Emulates the SQL WHERE(event_id, webhook_id) filter of the lookup. */
   const filter = { eventId: '', webhookId: 'webhook-1' }
   const makeChain = (allImpl: () => Promise<unknown[]>) => {
     const chain = { where: vi.fn(), limit: vi.fn(), all: vi.fn().mockImplementation(allImpl) }
@@ -158,8 +149,6 @@ describe('queue consumer dedup (H2)', () => {
   it('concurrent redelivery race collapses UNIQUE violation into an update, not a second row', async () => {
     mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
     const fake = createDedupDb()
-    // Pre-seed a pending row so the pre-delivery delivered-check passes
-    // through, then force the insert to collide.
     fake.deliveries.push({
       id: 'seed',
       webhookId: 'webhook-1',

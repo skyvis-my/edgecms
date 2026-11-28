@@ -15,7 +15,6 @@ export async function getCachedCorsOrigin(
 ): Promise<string | null> {
   const cached = corsCache.get(tenantSlug)
   if (cached && cached.expiresAtMs > Date.now()) {
-    // Re-insert to promote to MRU
     corsCache.delete(tenantSlug)
     corsCache.set(tenantSlug, cached)
     return cached.value

@@ -4,28 +4,20 @@ import type { Database } from '@/database/db'
 import { user } from '@/database/schema/auth.schema'
 import { tenantResources, tenants, tenantUsers } from '@/database/schema'
 
-/** Row type inferred from the tenants table. */
 export type TenantRow = typeof tenants.$inferSelect
 
-/** Insert type inferred from the tenants table. */
 type TenantInsert = typeof tenants.$inferInsert
 
-/** Row type inferred from the tenant_users table. */
 type TenantUserRow = typeof tenantUsers.$inferSelect
 
-/** Insert type inferred from the tenant_users table. */
 type TenantUserInsert = typeof tenantUsers.$inferInsert
 
-/** Row type inferred from the tenant_resources table. */
 type TenantResourceRow = typeof tenantResources.$inferSelect
 
-/** Insert type inferred from the tenant_resources table. */
 type TenantResourceInsert = typeof tenantResources.$inferInsert
 
-/** Tenant with user count for list views. */
 export type TenantWithUserCount = TenantRow & { userCount: number }
 
-/** Tenant user with profile details from the user table. */
 export type TenantUserDetail = {
   id: string
   name: string
@@ -75,19 +67,12 @@ function withDefaultTenantColumns<
     mediaUploadMaxBytes: DEFAULT_MEDIA_UPLOAD_MAX_BYTES,
     mediaUploadMaxDimension: DEFAULT_MEDIA_UPLOAD_MAX_DIMENSION,
     mediaAllowedMimeTypes: DEFAULT_MEDIA_ALLOWED_MIME_TYPES,
-    // Before migration 0033 every tenant had AI available (HS-14 keeps that).
     aiEnabled: true,
     requireMfa: false,
   }
 }
 
-/**
- * Data access layer for tenant management.
- *
- * Provides CRUD operations for tenants, user membership, and resource tracking.
- */
 export const tenantsRepository = {
-  /** List all tenants ordered by creation date (newest first). */
   async findAll(db: Database, options: { limit?: number } = {}): Promise<TenantRow[]> {
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
     try {
@@ -109,7 +94,6 @@ export const tenantsRepository = {
     }
   },
 
-  /** List all tenants with their user counts. */
   async findAllWithUserCount(db: Database, options: { limit?: number } = {}): Promise<TenantWithUserCount[]> {
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
     const userCountSubquery = db
@@ -150,7 +134,6 @@ export const tenantsRepository = {
     }))
   },
 
-  /** Find a single tenant by its primary key. */
   async findById(db: Database, id: string): Promise<TenantRow | undefined> {
     try {
       const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
@@ -174,7 +157,6 @@ export const tenantsRepository = {
     }
   },
 
-  /** Find a single tenant by its unique slug. */
   async findBySlug(db: Database, slug: string): Promise<TenantRow | undefined> {
     try {
       const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
@@ -198,7 +180,6 @@ export const tenantsRepository = {
     }
   },
 
-  /** Insert a new tenant row. */
   async create(db: Database, data: TenantInsert): Promise<TenantRow> {
     const rows = await db.insert(tenants).values(data).returning()
     const row = rows[0]
@@ -208,7 +189,6 @@ export const tenantsRepository = {
     return row
   },
 
-  /** Update an existing tenant by ID. Returns the updated row or undefined if not found. */
   async update(
     db: Database,
     id: string,
@@ -218,13 +198,11 @@ export const tenantsRepository = {
     return rows[0]
   },
 
-  /** Delete a tenant by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string): Promise<boolean> {
     const rows = await db.delete(tenants).where(eq(tenants.id, id)).returning({ id: tenants.id })
     return rows.length > 0
   },
 
-  /** Find all tenants a user belongs to. */
   async findUserTenants(db: Database, userId: string): Promise<TenantRow[]> {
     const results = await db
       .select({ tenant: tenants })
@@ -237,12 +215,10 @@ export const tenantsRepository = {
     return results.map((r) => r.tenant)
   },
 
-  /** Find all users in a tenant with their roles. */
   async findTenantUsers(db: Database, tenantId: string): Promise<TenantUserRow[]> {
     return db.select().from(tenantUsers).where(eq(tenantUsers.tenantId, tenantId)).limit(100).all()
   },
 
-  /** Find all users in a tenant with their profile details (name, email). */
   async findTenantUsersWithDetails(db: Database, tenantId: string): Promise<TenantUserDetail[]> {
     const rows = await db
       .select({
@@ -260,7 +236,6 @@ export const tenantsRepository = {
     return rows
   },
 
-  /** Check if a user is a member of a tenant. */
   async findTenantUser(
     db: Database,
     tenantId: string,
@@ -288,8 +263,6 @@ export const tenantsRepository = {
     return rows[0]?.role ?? undefined
   },
 
-  /** Add a user to a tenant with a specific role. */
-  /** Unexecuted membership insert, for callers composing an atomic `db.batch()`. */
   addUserToTenantQuery(db: Database, data: TenantUserInsert) {
     return db.insert(tenantUsers).values(data)
   },
@@ -303,7 +276,6 @@ export const tenantsRepository = {
     return row
   },
 
-  /** Remove a user from a tenant. Returns true if a row was deleted. */
   async removeUserFromTenant(db: Database, tenantId: string, userId: string): Promise<boolean> {
     const rows = await db
       .delete(tenantUsers)
@@ -312,7 +284,6 @@ export const tenantsRepository = {
     return rows.length > 0
   },
 
-  /** Update a user's role in a tenant. */
   async updateUserRole(
     db: Database,
     tenantId: string,
@@ -327,7 +298,6 @@ export const tenantsRepository = {
     return rows[0]
   },
 
-  /** Get resource IDs for a tenant. */
   async getResources(db: Database, tenantId: string): Promise<TenantResourceRow | undefined> {
     const rows = await db
       .select()
@@ -337,7 +307,6 @@ export const tenantsRepository = {
     return rows[0]
   },
 
-  /** Delete resource IDs for a tenant. Returns true if a row was deleted. */
   async deleteResources(db: Database, tenantId: string): Promise<boolean> {
     const rows = await db
       .delete(tenantResources)
@@ -346,13 +315,11 @@ export const tenantsRepository = {
     return rows.length > 0
   },
 
-  /** Set or update resource IDs for a tenant. */
   async setResources(
     db: Database,
     tenantId: string,
     data: Omit<TenantResourceInsert, 'tenantId'>
   ): Promise<TenantResourceRow> {
-    // Single-statement upsert — avoids read-then-write race.
     const now = new Date().toISOString()
     const insertBuilder = db.insert(tenantResources).values({
       tenantId,

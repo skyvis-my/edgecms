@@ -4,21 +4,10 @@ import { toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { versioningService } from './versioning.service'
 
-/**
- * ElysiaJS controller for version management endpoints.
- *
- * All routes are protected with `{ auth: true }` and return responses
- * in the standard API envelope format.
- *
- * Registered under `/api/admin/entries/:entryId/versions` in the main app.
- */
 export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET /:entryId/versions — List all versions for an entry (paginated).
-   */
   .get('/:entryId/versions', {
     auth: true,
     params: t.Object({
@@ -37,9 +26,6 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
     )
   })
 
-  /**
-   * GET /:entryId/versions/:versionId — Get a single version by ID.
-   */
   .get('/:entryId/versions/:versionId', {
     auth: true,
     params: t.Object({
@@ -53,9 +39,6 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
     )
   })
 
-  /**
-   * GET /:entryId/versions/:versionId/diff/:targetVersionId — Compute diff between two versions.
-   */
   .get('/:entryId/versions/:versionId/diff/:targetVersionId', {
     auth: true,
     params: t.Object({
@@ -75,9 +58,6 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
     )
   })
 
-  /**
-   * POST /:entryId/versions/:versionId/rollback — Rollback entry to a specific version.
-   */
   .post('/:entryId/versions/:versionId/rollback', {
     auth: true,
     params: t.Object({

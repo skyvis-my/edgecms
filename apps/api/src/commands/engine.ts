@@ -37,30 +37,13 @@ import {
   handleScheduleUnpublish,
 } from './handlers/scheduling-handlers'
 
-// ============================================================================
-// Types
-// ============================================================================
 
-/**
- * Context passed to every command handler.
- *
- * Provides the database connection, actor identity, and optional KV namespace
- * for cache invalidation. KV is optional to support testing without KV bindings.
- */
 export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
   tenantScope?: string
   kv?: KVNamespace
   env?: Env
-  /**
-   * Cloudflare execution context for deferred background work.
-   * Threaded from the request handler when `waitUntil` is available
-   * (mirrors the assets controller `getDeferredWorkScheduler` pattern).
-   * Absent in tests, DO alarm invocations, and non-worker runtimes —
-   * use `scheduleDeferredWork` from `./deferred-work`, which falls back
-   * to detached `void` execution with caught rejections.
-   */
   executionCtx?: Pick<ExecutionContext, 'waitUntil'>
   syncChannel?: string
   idempotencyKey?: string
@@ -70,29 +53,15 @@ export type CommandContext = {
     method?: string
   }
   invalidatedCacheTags?: string[]
-  /**
-   * QRY-05: handlers attach the already-loaded entry row here so later
-   * stages (cache-tag extraction, webhooks, follow-up commands reusing the
-   * same context) can reuse it instead of re-fetching the same row.
-   */
   cachedEntry?: EntryRow | null
-  /**
-   * Host hooks for top-level commands (HS-05 metering, HS-06 limits), set by
-   * request entry points. Skipped for dry runs.
-   */
   hostHooks?: CommandHostHooks
 }
 
 export type CommandHostHooks = {
-  /** Return a failed result to reject the command before it runs. */
   beforeExecute?: (envelope: CommandEnvelope) => Promise<CommandResult | undefined>
-  /** Called with each top-level result. Must not throw. */
   afterExecute?: (envelope: CommandEnvelope, result: CommandResult) => void
 }
 
-/**
- * A single audit entry describing one entity-level change.
- */
 export type AuditEntry = {
   entityType: string
   entityId: string
@@ -100,9 +69,6 @@ export type AuditEntry = {
   changes?: Record<string, unknown>
 }
 
-/**
- * The return shape of every command handler.
- */
 export type CommandHandlerResult = {
   success: boolean
   data?: Record<string, unknown>
@@ -111,28 +77,13 @@ export type CommandHandlerResult = {
   auditEntries?: AuditEntry[]
 }
 
-/**
- * A command handler function signature.
- *
- * Handlers receive the execution context, the command-specific payload,
- * and an optional optimistic version for concurrency control.
- */
 export type CommandHandler = (
   ctx: CommandContext,
   payload: Record<string, unknown>,
   optimisticVersion?: number
 ) => Promise<CommandHandlerResult>
 
-// ============================================================================
-// Handler Registry
-// ============================================================================
 
-/**
- * Map of command type discriminants to their handler functions.
- *
- * The 'transaction' type is handled separately by the engine itself,
- * so it does not appear in this registry.
- */
 const handlers: Record<string, CommandHandler> = {
   createEntry: handleCreateEntry,
   updateEntry: handleUpdateEntry,
@@ -179,12 +130,6 @@ async function runPluginHookSafely(
   }
 }
 
-/**
- * Map command types to webhook event types.
- *
- * Returns the corresponding webhook event type for a given command type.
- * Commands that don't trigger events (e.g., transaction) return null.
- */
 function mapCommandToEvent(commandType: string): EventType | null {
   const mapping: Record<string, EventType | null> = {
     createEntry: 'entry.created',
@@ -205,17 +150,7 @@ function mapCommandToEvent(commandType: string): EventType | null {
   return mapping[commandType] ?? null
 }
 
-// ============================================================================
-// Engine Core
-// ============================================================================
 
-/**
- * Record a processed command and its audit entries in D1.
- *
- * Uses db.batch() when available so the processed row + audit rows + webhook
- * outbox rows land together (H1: the outbox row is the durable webhook
- * intent); falls back to sequential inserts on mock drivers.
- */
 async function recordCommand(
   db: Database,
   commandId: string,
@@ -245,7 +180,6 @@ async function recordCommand(
       })
       return
     } catch {
-      // Fall through to repository path below.
     }
   }
 
@@ -270,8 +204,6 @@ async function recordCommand(
     try {
       await outboxRepository.enqueue(db, entry)
     } catch (err) {
-      // Outbox is best-effort durability: never flip a committed mutation
-      // to failed because the intent-log write failed.
       logger.warn('webhook_outbox_enqueue_failed', {
         eventId: entry.eventId,
         error: err instanceof Error ? err.message : String(err),
@@ -280,10 +212,6 @@ async function recordCommand(
   }
 }
 
-/**
- * Batched fast path: processed row + audit rows + webhook outbox rows in one
- * db.batch() so the durable webhook intent lands with the commit.
- */
 async function recordCommandBatch(args: {
   db: Database
   commandId: string
@@ -340,13 +268,6 @@ async function recordCommandBatch(args: {
   await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch(builders)
 }
 
-/**
- * Record change log entries for successful command execution.
- *
- * Called after successful command execution (non-dry-run) to populate the
- * change_log table for cursor-based sync. Each audit entry from the command
- * handler is converted into a change log entry that clients can pull.
- */
 async function recordChangeLog(
   db: Database,
   commandId: string,
@@ -366,10 +287,6 @@ async function recordChangeLog(
   })
 }
 
-/**
- * Check if a command has already been processed with the same idempotency key.
- * If yes, return the cached result directly. If conflicts are detected, return IDEMPOTENCY_CONFLICT.
- */
 async function checkIdempotency(
   db: Database,
   commandId: string,
@@ -387,12 +304,10 @@ async function checkIdempotency(
 
     return buildReplayResult(existing, envelope, commandId, defaultFailureCode)
   } catch {
-    // In case db findById is not supported or fails, proceed to normal execution
   }
   return null
 }
 
-/** Shape of the stored row needed for replay/conflict decisions. */
 type ProcessedCommandRow = {
   commandType: string
   payload: unknown
@@ -401,10 +316,6 @@ type ProcessedCommandRow = {
   executedAt: string
 }
 
-/**
- * Type/payload mismatches on an existing idempotent row → IDEMPOTENCY_CONFLICT;
- * a still-pending reservation → CONCURRENT_REQUEST. Null when none apply.
- */
 function buildIdempotencyConflict(
   existing: ProcessedCommandRow,
   envelope: CommandEnvelope,
@@ -453,7 +364,6 @@ function buildIdempotencyConflict(
   return null
 }
 
-/** Replay the stored outcome of a previously completed command. */
 function buildReplayResult(
   existing: ProcessedCommandRow,
   envelope: CommandEnvelope,
@@ -501,11 +411,6 @@ function buildReplayResult(
   return null
 }
 
-/**
- * Tenant a preview receipt is bound to: the request's tenant scope, else the
- * sync channel. Creation, verification and consumption must all use this so a
- * receipt minted on a tenant route (REST, AI or MCP) verifies on that route.
- */
 function receiptScope(ctx: CommandContext): string | null {
   if (ctx.tenantScope) return ctx.tenantScope
   return ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
@@ -544,7 +449,6 @@ async function consumeReceiptSafely(
   }
 }
 
-/** Entry identity fields extracted from a handler result / command payload. */
 type WebhookEntryRefs = {
   entryId?: string
   entrySlug?: string
@@ -569,7 +473,6 @@ function readWebhookEntryRefs(
   }
 }
 
-/** Default revalidation paths derived from the entry's collection/slug. */
 function defaultRevalidatePaths(refs: WebhookEntryRefs): string[] {
   const { collectionSlug, entrySlug } = refs
   if (collectionSlug && entrySlug) return [`/${collectionSlug}/${entrySlug}`, `/${collectionSlug}`]
@@ -577,10 +480,6 @@ function defaultRevalidatePaths(refs: WebhookEntryRefs): string[] {
   return []
 }
 
-/**
- * Build the revalidation metadata attached to webhook events: payload-provided
- * paths/tags override the defaults derived from the entry references.
- */
 function buildRevalidateInfo(
   envelope: CommandEnvelope,
   refs: WebhookEntryRefs,
@@ -611,14 +510,6 @@ function buildRevalidateInfo(
   }
 }
 
-/**
- * Derive the webhook event for a successful command.
- *
- * Single source of truth shared by the transactional outbox write
- * (executeSingleCommand success path) and the live eventBus.emit
- * (handlePostExecution), so both carry identical type + metadata.
- * Returns null for commands that trigger no event.
- */
 function deriveWebhookEvent(
   envelope: CommandEnvelope,
   commandId: string,
@@ -653,7 +544,6 @@ function deriveWebhookEvent(
   }
 }
 
-/** Stage 2: record change-log rows for cursor sync and notify the sync channel. */
 async function recordChangeLogStage(
   ctx: CommandContext,
   commandId: string,
@@ -677,7 +567,6 @@ async function recordChangeLogStage(
   }
 }
 
-/** Stage 3: collect cache tags (precomputed or extracted from the command). */
 async function resolveCacheTagsStage(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -700,7 +589,6 @@ async function resolveCacheTagsStage(
   }
 }
 
-/** Stage 3b: bump KV snapshot versions and defer CDN tag purge. Never throws. */
 async function invalidateCacheTagsStage(
   ctx: CommandContext,
   cacheTags: string[]
@@ -721,9 +609,6 @@ async function invalidateCacheTagsStage(
       })
     }
   }
-  // Deferred side effect: detached from the response via `waitUntil` when
-  // available, otherwise fire-and-forget with caught rejections. Never
-  // blocks or fails the committed mutation.
   scheduleDeferredWork(
     ctx,
     cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
@@ -738,7 +623,6 @@ type RevalidateInfo = {
   collectionSlug?: string
 }
 
-/** Stage 4: emit the webhook event + optional frontend revalidation, deferred. */
 function emitWebhookStage(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -798,12 +682,7 @@ function emitWebhookStage(
   }
 }
 
-/** Stage 5: best-effort opportunistic outbox sweep of crash-orphaned rows. */
 function scheduleOutboxRelaySweep(ctx: CommandContext): void {
-  // Fresh rows are excluded so this never double-sends what the producer
-  // listener is about to deliver. Deferred via `waitUntil` when available so
-  // the sweep never adds tail latency to the mutation response; detached
-  // otherwise.
   scheduleDeferredWork(
     ctx,
     (async () => {
@@ -821,7 +700,6 @@ function scheduleOutboxRelaySweep(ctx: CommandContext): void {
           )
         }
       } catch {
-        // Best-effort; orphans stay pending for the next sweep.
       }
     })(),
     'outbox_relay_sweep'
@@ -836,36 +714,20 @@ async function handlePostExecution(
   tenantScope: string | null,
   opts?: { cacheTags?: string[]; outboxEventId?: string }
 ): Promise<void> {
-  // 1. Consume preview receipt upon mutation success
   await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
 
-  // 2. Record change log entries for sync
   await recordChangeLogStage(ctx, commandId, handlerResult, tenantScope)
 
-  // 3. Invalidate affected cache snapshots and edge caches
   const cacheTags = await resolveCacheTagsStage(ctx, envelope, tenantScope, opts?.cacheTags)
   if (cacheTags.length > 0) {
     await invalidateCacheTagsStage(ctx, cacheTags)
   }
 
-  // 4. Emit webhook event (non-blocking) with revalidation metadata
   emitWebhookStage(ctx, envelope, commandId, handlerResult, cacheTags, opts?.outboxEventId)
 
-  // 5. Best-effort opportunistic outbox sweep: replay crash-orphaned rows
-  // (created >60s ago, still pending).
   scheduleOutboxRelaySweep(ctx)
 }
 
-/**
- * Execute a single (non-transaction) command.
- *
- * 1. Checks for dry-run mode and computes diff if enabled
- * 2. Otherwise looks up the handler by command type
- * 3. Invokes the handler with context and payload
- * 4. Records the command and audit entries in D1
- * 5. Returns a structured CommandResult
- */
-/** Record a failed command and its error, then bump the failure metric. */
 async function recordFailedCommand(
   ctx: CommandContext,
   commandId: string,
@@ -877,10 +739,6 @@ async function recordFailedCommand(
   incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 }
 
-/**
- * Dry-run pathway: compute diff without executing mutations, mint a preview
- * receipt (best-effort), record the dry_run row, return the result.
- */
 async function executeDryRun(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -890,7 +748,6 @@ async function executeDryRun(
   try {
     const diff = await computeDiff(ctx, envelope.type, envelope.payload)
 
-    // Generate immutable preview receipt for dry-run commands
     let previewReceiptId: string | undefined
     try {
       const receipt = await createPreviewReceipt({
@@ -901,10 +758,8 @@ async function executeDryRun(
       })
       previewReceiptId = receipt.receiptId
     } catch {
-      // Non-blocking for diff calculation
     }
 
-    // Record the dry-run command
     await recordCommand(ctx.db, commandId, envelope, 'dry_run', tenantScope, {
       diff: diff as unknown as Record<string, unknown>,
       previewReceipt: previewReceiptId,
@@ -928,11 +783,6 @@ async function executeDryRun(
   }
 }
 
-/**
- * Build the transactional-outbox inputs for a successful handler result:
- * precomputed cache tags + the outbox entry sharing the batch with the commit.
- * Failures stay best-effort — the mutation is already decided.
- */
 async function buildOutboxForSuccess(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -1002,18 +852,10 @@ async function executeSingleCommand(
     return result
   }
 
-  // Idempotency check: if an idempotency key was supplied and this command was already processed,
-  // return the cached outcome directly without re-executing mutations.
-  // ATM-02: pre-reserve the idempotency slot with 'pending' status BEFORE
-  // running handlers, so concurrent identical requests see the reservation
-  // (CONCURRENT_REQUEST) instead of both passing the check and duplicating
-  // mutations. D1 enforces this via the primary-key constraint on
-  // processed_commands.id; collisions fall back to re-reading the winner.
   if (idempotencyKey) {
     const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
     if (cached) return finalize(cached)
 
-    // Pre-reserve idempotency slot with 'pending' status
     try {
       await commandsRepository.insertProcessedCommand({
         db: ctx.db,
@@ -1050,7 +892,6 @@ async function executeSingleCommand(
     })
   }
 
-  // Verify preview receipt if supplied for execution
   const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
     return failCommand({
@@ -1059,7 +900,6 @@ async function executeSingleCommand(
     })
   }
 
-  // Dry-run pathway: compute diff without executing mutations
   if (envelope.dryRun) {
     const dryRun = await executeDryRun(ctx, envelope, commandId, tenantScope)
     if (dryRun.diffResult) return finalize(dryRun.diffResult)
@@ -1072,20 +912,10 @@ async function executeSingleCommand(
     })
   }
 
-  // Normal execution pathway
   try {
     const handlerResult = await handler(ctx, envelope.payload, envelope.optimisticVersion)
 
     if (handlerResult.success) {
-      // ATM-03: persist the mutation outcome (success + audit entries)
-      // BEFORE triggering any post-execution side effects (receipt
-      // consumption, change-log, cache invalidation, webhooks). Post hooks
-      // are best-effort and internally catch their own errors, so a failing
-      // side effect can never rewrite a committed mutation as 'failed'.
-      //
-      // H1: the webhook outbox row lands in the SAME batch as the commit,
-      // so a crash between DB commit and queue.sendBatch never loses the
-      // webhook — the relay replays the pending row.
       const { outboxEventId, outboxEntries, precomputedCacheTags } = await buildOutboxForSuccess(
         ctx,
         envelope,
@@ -1120,7 +950,6 @@ async function executeSingleCommand(
       })
     }
 
-    // Handler returned failure
     await recordFailedCommand(ctx, commandId, envelope, tenantScope, handlerResult.error!)
     return finalize({
       commandId,
@@ -1130,9 +959,6 @@ async function executeSingleCommand(
       executedAt: new Date().toISOString(),
     })
   } catch (err) {
-    // A handler throw does not prove the mutation failed: replay an outcome
-    // recorded concurrently for this idempotency key instead of overwriting it,
-    // and never let a DB error while recording mask the structured error.
     if (idempotencyKey) {
       const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
       if (cached) return finalize(cached)
@@ -1152,7 +978,6 @@ async function executeSingleCommand(
         error: errorResult.error,
       })
     } catch {
-      // If recording fails (e.g. DB issue), still return the error to the caller
     }
     incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
 
@@ -1160,19 +985,6 @@ async function executeSingleCommand(
   }
 }
 
-/**
- * Handle a transaction command — executes sub-commands sequentially as a saga.
- *
- * NON-ATOMIC SAGA (D1 limitation): Cloudflare D1 has no interactive
- * multi-statement transactions with rollback. Sub-commands execute
- * sequentially; on first failure the remaining commands are skipped and
- * already-completed sub-commands are NOT rolled back. Compensating actions
- * (if any) are the responsibility of the caller — e.g. issue inverse
- * commands (delete created entries, unlink created relations) using the
- * returned subResults. Prefer repository-level db.batch() for true atomicity
- * of a fixed set of writes.
- */
-/** Transaction summary counts derived from sub-results. */
 function summarizeSubResults(subResults: CommandResult[]) {
   return {
     subResults: subResults as unknown as Record<string, unknown>[],
@@ -1182,10 +994,6 @@ function summarizeSubResults(subResults: CommandResult[]) {
   }
 }
 
-/**
- * Validate the transaction envelope's `commands` array shape and each
- * sub-command (no nesting, known handler). Returns a failure result or null.
- */
 function validateTransactionPayload(
   payload: { commands?: CommandEnvelope[] },
   transactionId: string
@@ -1252,10 +1060,6 @@ async function handleTransaction(
     return result
   }
 
-  // Idempotency pre-reserve for transactions (mirrors executeSingleCommand):
-  // reserve the transactionId as 'pending' before running sub-commands so
-  // concurrent identical transactions see CONCURRENT_REQUEST instead of
-  // double-executing. PK constraint arbitrates the race.
   if (idempotencyKey) {
     const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
     if (cached) return finalize(cached)
@@ -1281,7 +1085,6 @@ async function handleTransaction(
   if (invalid) return finalize(invalid)
   const subEnvelopes = payload.commands as CommandEnvelope[]
 
-  // Verify preview receipt if supplied for transaction
   const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
     const error = {
@@ -1302,8 +1105,6 @@ async function handleTransaction(
   let allSucceeded = true
 
   for (const subEnvelope of subEnvelopes) {
-    // Attach the transaction ID to each sub-command and clear previewReceipt
-    // so individual commands do not prematurely consume the transaction receipt
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       dryRun: envelope.dryRun ? true : subEnvelope.dryRun,
@@ -1327,8 +1128,6 @@ async function handleTransaction(
     : 'failed'
   const summary = summarizeSubResults(subResults)
 
-  // Record the transaction itself as a processed command
-  // (compensating action note: sub-command effects persist; see saga comment above)
   try {
     await recordCommand(
       ctx.db,
@@ -1349,7 +1148,6 @@ async function handleTransaction(
     })
   }
 
-  // Consume transaction preview receipt upon overall success (non-dryRun)
   if (allSucceeded && !envelope.dryRun) {
     await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
   }
@@ -1369,23 +1167,7 @@ async function handleTransaction(
   })
 }
 
-// ============================================================================
-// Public API
-// ============================================================================
 
-/**
- * Execute a command through the command engine.
- *
- * This is the main entry point for all CMS mutations. It:
- * 1. Routes transaction commands to the transaction handler
- * 2. Routes all other commands to their registered handlers
- * 3. Records execution results and audit entries in D1
- * 4. Returns a structured CommandResult
- *
- * @param ctx - Database connection and actor identity
- * @param envelope - The validated command envelope
- * @returns A CommandResult describing the outcome
- */
 export async function executeCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
@@ -1401,7 +1183,6 @@ export async function executeCommand(
       ? await handleTransaction(ctx, envelope)
       : await executeSingleCommand(ctx, envelope)
 
-  // HS-12: hash-chained audit event per executed command (never throws).
   await recordCommandAuditEvent({
     db: ctx.db,
     env: ctx.env,

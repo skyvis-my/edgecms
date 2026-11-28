@@ -20,9 +20,6 @@ function aiImportReviewDisabled(set: { status?: unknown }) {
   }
 }
 
-/**
- * Controller for AI-assisted content import reviews, suggestion sets, and approval flows.
- */
 export const aiImportsController = new Elysia()
   .use(betterAuthPlugin)
   .use(withTenantBindings)
@@ -70,9 +67,6 @@ export const aiImportsController = new Elysia()
     auth: true,
     params: t.Object({ batchId: t.String({ minLength: 1 }) }),
   },
-  // Import source ingestion route (multipart WXR upload + inline XML branching, R2 + DB writes):
-  // reviewed AI-import data path kept as one handler.
-  // fallow-ignore-next-line complexity
   async (elysiaCtx) => {
     const { params, request, set, workerEnv, tenantCtx, db } = elysiaCtx
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
@@ -86,7 +80,6 @@ export const aiImportsController = new Elysia()
             const form = await request.formData()
             file = form.get('file')
           } catch {
-            // Body may already be parsed
           }
         }
         if (!(file instanceof File)) throw new Error('File is required')
@@ -109,7 +102,6 @@ export const aiImportsController = new Elysia()
         try {
           payload = (await request.json()) as typeof payload
         } catch {
-          // Body may already be parsed
         }
       }
 

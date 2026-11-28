@@ -91,9 +91,6 @@ async function hmacSha256(secret: string, data: string): Promise<string> {
   return base64UrlEncode(new Uint8Array(signature))
 }
 
-/**
- * Generates an HMAC-signed ephemeral preview token.
- */
 export async function generatePreviewToken(
   options: GeneratePreviewTokenOptions
 ): Promise<PreviewTokenResponse> {
@@ -128,9 +125,6 @@ export async function generatePreviewToken(
   }
 }
 
-/**
- * Verifies an HMAC-signed ephemeral preview token.
- */
 export async function verifyPreviewToken(
   token: string,
   secret: string,
@@ -150,13 +144,11 @@ export async function verifyPreviewToken(
     return { valid: false, error: 'Malformed token components' }
   }
 
-  // Verify HMAC signature
   const expectedSignature = await hmacSha256(secret, payloadEncoded)
   if (!timingSafeEqual(signature, expectedSignature)) {
     return { valid: false, error: 'Invalid token signature' }
   }
 
-  // Parse payload
   let payload: PreviewTokenPayload
   try {
     const jsonStr = decoder.decode(base64UrlDecode(payloadEncoded))
@@ -165,13 +157,11 @@ export async function verifyPreviewToken(
     return { valid: false, error: 'Failed to decode token payload' }
   }
 
-  // Verify expiration
   const currentNow = options?.nowSeconds ?? Math.floor(Date.now() / 1000)
   if (payload.exp < currentNow) {
     return { valid: false, error: 'Preview token has expired' }
   }
 
-  // Verify tenant if specified
   if (options?.expectedTenantSlug && payload.tenantSlug !== options.expectedTenantSlug) {
     return { valid: false, error: `Token tenant '${payload.tenantSlug}' does not match expected '${options.expectedTenantSlug}'` }
   }

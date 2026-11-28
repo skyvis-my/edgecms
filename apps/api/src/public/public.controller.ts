@@ -48,7 +48,6 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return parsed
 }
 
-/** Shared secret resolution for the x402 gate and preview-token handlers. */
 function resolveX402Secret(workerEnv: Env | undefined): string {
   return workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret'
 }
@@ -166,11 +165,6 @@ function setPublicCacheHeaders(
   }
 }
 
-/**
- * Standard `Server-Timing` view of the cache tracker headers, so clients and
- * benchmarks can separate in-Worker time from network time:
- * `cache;desc="memory";dur=1`.
- */
 function toServerTiming(debugHeaders: Record<string, string>): string | undefined {
   const source = debugHeaders['X-Cache-Source']
   const duration = Number.parseFloat(debugHeaders['X-Response-Time'] ?? '')
@@ -356,10 +350,6 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: 'Invalid filter parameters', details: errors }
     }
 
-    // Resolve the collection lazily and at most once: KV/memory hits never
-    // touch D1, and the singleton-alias fallback below reuses the lookup the
-    // list miss already made instead of running a second query. A failed
-    // lookup reads as "not found" (404, no-store), as before, never a 500.
     let collectionLookup: Promise<CollectionRow | null> | undefined
     const resolveCollection = () => {
       collectionLookup ??= publicRepository

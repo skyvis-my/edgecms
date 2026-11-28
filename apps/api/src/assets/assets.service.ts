@@ -87,7 +87,6 @@ function scheduleAssetVectorWork(
   void promise
 }
 
-/** Decode + validate the original payload; throws on oversize/empty input. */
 function resolveUploadContent(input: UploadAssetInput, maxUploadBytes: number): Uint8Array {
   const estimatedSize = input.contentBytes
     ? input.contentBytes.byteLength
@@ -107,7 +106,6 @@ function resolveUploadContent(input: UploadAssetInput, maxUploadBytes: number): 
   return originalBytes
 }
 
-/** Client-supplied variant payloads as storable rows (images with bytes only). */
 type VariantUploadRow = {
   id: string
   assetId: string
@@ -154,10 +152,6 @@ function collectVariantRows(params: {
   return variantRows
 }
 
-/**
- * Upload variant objects + rows; on any failure roll back the uploaded
- * objects (and the just-created asset row) so nothing dangles, then rethrow.
- */
 async function storeVariantsOrRollback(params: {
   db: Database
   r2: R2Bucket
@@ -180,8 +174,6 @@ async function storeVariantsOrRollback(params: {
       params.variantRows.map(({ bytes: _bytes, ...row }) => row)
     )
   } catch (err) {
-    // Compensate: remove variant objects (and the original) uploaded above,
-    // plus the D1 asset row (otherwise it dangles at a deleted originalKey).
     await Promise.allSettled(
       [...uploadedVariantKeys, params.originalKey].map((key) => params.r2.delete(key))
     ).catch(() => undefined)
@@ -246,8 +238,6 @@ export const assetsService = {
     const storedHeight = inferredHeight ?? null
     const storedBlurhash = input.blurhash ?? null
 
-    // ATM: compensating R2 rollback — if the D1 insert fails after the R2
-    // put, delete the orphaned object instead of leaking storage.
     let asset
     try {
       asset = await assetsRepository.createAsset(db, {
@@ -445,16 +435,11 @@ export const assetsService = {
     }
 
     const existingAssets = await assetsRepository.findByIds(db, uniqueIds, tenantScope)
-    // Soft-delete only marks rows (deletedAt); R2 objects are intentionally
-    // retained so deletes stay reversible. Hard-delete paths enqueue R2 object
-    // keys to the durable r2_gc_outbox table (see hardDelete / gcSoftDeleted).
-    // DB delete below is tenant-scoped (tenantScope) so cross-tenant deletes are blocked.
     const deletedIds = await assetsRepository.softDeleteByIds(
       db,
       existingAssets.map((asset) => asset.id),
       tenantScope
     )
-    // Bytes (original plus variants) no longer counted as stored (HS-05 metering).
     const deletedSet = new Set(deletedIds)
     const deletedBytes = existingAssets
       .filter((asset) => deletedSet.has(asset.id))
@@ -490,8 +475,6 @@ export const assetsService = {
       return { deletedIds: [], r2Failures: [], deletedBytes: 0 }
     }
 
-    // Inclusion-aware fetch: soft-deleted rows (deletedAt set) are the
-    // primary hard-delete targets, so findByIds (live-only) cannot be used.
     const existingAssets = await assetsRepository.findByIdsIncludingDeleted(
       db,
       uniqueIds,
@@ -516,16 +499,11 @@ export const assetsService = {
       tenantScope
     )
     const keysToDelete = deletedIds.flatMap((id) => keysById.get(id) ?? [])
-    // Soft-deleted rows were already subtracted from stored bytes when deleted.
     const deletedSet = new Set(deletedIds)
     const deletedBytes = existingAssets
       .filter((asset) => deletedSet.has(asset.id) && !asset.deletedAt)
       .reduce((sum, asset) => sum + storedAssetBytes(asset), 0)
 
-    // Durable path: enqueue every key BEFORE attempting R2 deletes so a crash
-    // between DB commit and r2.delete never leaks objects — pending rows are
-    // replayed by sweepR2GcOutbox (see gcSoftDeleted / POST /gc). Degrades to
-    // direct best-effort deletes when the outbox table is unavailable.
     const r2Failures: string[] = []
     const durable = await r2GcRepository
       .enqueueKeys(db, tenantScope, keysToDelete)
@@ -546,7 +524,6 @@ export const assetsService = {
         if (outcome.status === 'rejected') r2Failures.push(keysToDelete[index] as string)
       })
     } else {
-      // Best-effort: DB rows are committed, so R2 failures are reported, not thrown.
       const outcomes = await Promise.allSettled(keysToDelete.map((key) => r2.delete(key)))
       keysToDelete.forEach((key, index) => {
         if (outcomes[index]?.status === 'rejected') r2Failures.push(key)
@@ -596,7 +573,6 @@ export const assetsService = {
       return { deletedIds: [], r2Failures: [] }
     }
 
-    // Group by tenant so each hardDelete stays tenant-scoped (no cross-tenant deletes).
     const idsByTenant = new Map<string, string[]>()
     for (const row of stale) {
       const scope = row.tenantId ?? input.tenantId ?? 'global'
@@ -612,8 +588,6 @@ export const assetsService = {
       deletedIds.push(...result.deletedIds)
       r2Failures.push(...result.r2Failures)
     }
-    // Drain any backlog of pending R2 deletes (crash-replayed or previously
-    // failed keys). Result shape is unchanged; swept counts are logged.
     const swept = await sweepR2GcOutbox(db, r2, { limit: 50 })
     if (swept.deleted > 0 || swept.failed > 0) {
       logger.warn('asset_gc_sweep_summary', {
@@ -667,10 +641,6 @@ export const assetsService = {
       matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds, tenantScope) : []
 
     const folderPrefix = input.folder ? `${input.folder}/` : undefined
-    // Vector matches carry no folder/mime metadata, so folder/mimeTypePrefix
-    // predicates cannot be pushed into the Vectorize query — they are applied
-    // here in memory after the tenant-scoped findByIds. The lexical fallback
-    // below pushes both predicates into the DB WHERE clause (searchByTerm).
     const vectorFiltered = vectorAssets.filter((asset) => {
       if (folderPrefix && !asset.filename.startsWith(folderPrefix)) {
         return false

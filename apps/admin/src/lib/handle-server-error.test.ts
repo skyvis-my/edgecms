@@ -1,9 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { ApiClientError } from './api-error'
 
-// Mock sonner with vi.mock so handle-server-error picks up the mocked toast.
-// We use a cache-busted dynamic import for handle-server-error to isolate the
-// mock from other test files that also import from 'sonner'.
 const toastError = vi.fn()
 vi.mock('sonner', () => ({
   toast: { error: toastError },

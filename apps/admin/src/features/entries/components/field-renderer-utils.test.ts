@@ -60,7 +60,6 @@ describe('getLocaleValue', () => {
   })
 
   it('returns empty string when locale value is null (nullish coalescing)', () => {
-    // The implementation uses ?? '' so null falls back to empty string
     const value = { en: null }
     expect(getLocaleValue(value, true, 'en')).toBe('')
   })

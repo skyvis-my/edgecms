@@ -35,7 +35,6 @@ describe('Domain 4: Advanced i18n & Translation Pipelines', () => {
       }
       const fields = [{ name: 'title', localizable: true }]
 
-      // When requesting fr-CA with fr-FR in fallback mapping, it should find fr-FR
       const flattened = flattenLocaleFields(data, fields, 'fr-CA', 'en', {
         'fr-CA': ['fr-FR'],
       })
@@ -69,7 +68,6 @@ describe('Domain 4: Advanced i18n & Translation Pipelines', () => {
       expect(text).toContain('⟦m:0⟧zero latency⟦/m:0⟧')
       expect(text).toContain('⟦m:1⟧instant cache⟦/m:1⟧')
 
-      // Simulated machine translation to Spanish
       const translated = 'Cloudflare Workers con ⟦m:0⟧latencia cero⟦/m:0⟧ y ⟦m:1⟧caché instantánea⟦/m:1⟧.'
 
       const reconstructed = reconstructTipTapNodesFromShielded(translated, marksMap)

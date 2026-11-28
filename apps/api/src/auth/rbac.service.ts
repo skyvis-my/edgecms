@@ -8,7 +8,6 @@ import {
 } from './builtin-roles'
 import { rbacRepository } from './rbac.repository'
 
-/** Custom role input for creation. */
 interface CreateRoleInput {
   name: string
   description?: string
@@ -16,41 +15,22 @@ interface CreateRoleInput {
   permissions?: Array<{ subject: string; action: string }>
 }
 
-/** Role with permission count for list views. */
 type RoleWithPermissionCount = RoleRow & { permissionCount: number }
 
-// Import types from repository
 type RoleRow = import('./rbac.repository').RoleRow
 
-/** D1 batch capability probe (mock drivers lack .batch). Call as a method to preserve `this`. */
 function batchCapable(db: Database) {
   return db as unknown as {
     batch?: (queries: Parameters<Database['batch']>[0]) => ReturnType<Database['batch']>
   }
 }
 const PERMS_CACHE_TTL_MS = 60_000
-// Per-DB cache (WeakMap): a module-level Map keyed by tenant:role leaks across
-// test mock DBs and across tenants sharing a process. Scope to the db instance.
 const permsCache = new WeakMap<
   object,
   Map<string, { expiresAt: number; perms: Array<{ subject: string; action: string; conditions?: string | null }> }>
 >()
 
-/**
- * Business logic layer for RBAC.
- *
- * Orchestrates repository calls with validation, built-in role seeding,
- * and permission resolution.
- */
 export const rbacService = {
-  /**
-   * Seed built-in roles for a new tenant.
-   * Should be called after tenant creation.
-   *
-   * Fast path: when no roles exist yet and the driver supports db.batch(),
-   * all 4 roles + 22 permissions go in a single round-trip. Otherwise falls
-   * back to the per-role check-then-insert loop (idempotent re-seed heal).
-   */
   async seedBuiltInRoles(db: Database, tenantId: string): Promise<void> {
     const batched = batchCapable(db)
     if (typeof batched.batch === 'function' && typeof rbacRepository.findRolesByTenant === 'function') {
@@ -62,7 +42,6 @@ export const rbacService = {
           await batched.batch([db.insert(roles).values(roleRows), db.insert(permissions).values(permRows)])
           return
         } catch (err) {
-          // UNIQUE race (concurrent seed won): fall through to per-role heal.
           if (!(err instanceof Error) || !/unique|UNIQUE|SQLITE_CONSTRAINT/i.test(err.message)) {
             throw err
           }
@@ -85,8 +64,6 @@ export const rbacService = {
       const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, roleName)
       if (existing) continue
 
-      // ATM: concurrent seeds race on the check above; the
-      // (tenantId, name) unique constraint arbitrates. A loser skips.
       let role
       try {
         role = await rbacRepository.createRole(db, {
@@ -105,7 +82,6 @@ export const rbacService = {
         throw err
       }
 
-      // Create permissions for this role in batch (with fallback for custom mocks)
       const permissions = BUILTIN_PERMISSIONS[roleName]
       if (permissions.length > 0) {
         if (typeof rbacRepository.createPermissions === 'function') {
@@ -136,7 +112,6 @@ export const rbacService = {
     }
   },
 
-  /** List all roles for a tenant with permission counts in a single join query. */
   async getRolesForTenant(
     db: Database,
     tenantId: string
@@ -164,7 +139,6 @@ export const rbacService = {
     return { success: true, data: rolesWithCounts }
   },
 
-  /** Get effective permissions for a role (built-in or custom). */
   async getEffectivePermissions(
     db: Database,
     tenantId: string,
@@ -198,7 +172,6 @@ export const rbacService = {
     return { success: true, data }
   },
 
-  /** Check if a role can perform a specific action on a subject. */
   async canPerformAction(
     db: Database,
     tenantId: string,
@@ -217,13 +190,11 @@ export const rbacService = {
     return { success: true, data: canPerform }
   },
 
-  /** Create a custom role with optional permissions. */
   async createCustomRole(
     db: Database,
     tenantId: string,
     input: CreateRoleInput
   ): Promise<ServiceResult<RoleRow>> {
-    // Check for name uniqueness per tenant
     const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, input.name)
     if (existing) {
       return {
@@ -250,7 +221,6 @@ export const rbacService = {
         updatedAt: now,
       })
     } catch (err) {
-      // ATM: check-then-act race on concurrent creates with the same name.
       if (err instanceof Error && err.message.includes('UNIQUE constraint failed')) {
         return {
           success: false,
@@ -263,7 +233,6 @@ export const rbacService = {
       throw err
     }
 
-    // Add permissions in batch if provided (with fallback for custom mocks)
     if (input.permissions && input.permissions.length > 0) {
       if (typeof rbacRepository.createPermissions === 'function') {
         await rbacRepository.createPermissions(
@@ -294,7 +263,6 @@ export const rbacService = {
     return { success: true, data: role }
   },
 
-  /** Delete a custom role (cannot delete built-in roles). */
   async deleteCustomRole(
     db: Database,
     tenantId: string,
@@ -308,7 +276,6 @@ export const rbacService = {
       }
     }
 
-    // Prevent deletion of built-in roles
     const builtInRoles: BuiltInRoleName[] = ['viewer', 'editor', 'admin', 'owner']
     if (builtInRoles.includes(role.name as BuiltInRoleName)) {
       return {
@@ -331,7 +298,6 @@ export const rbacService = {
     return { success: true, data: { id: roleId } }
   },
 
-  /** Update a role's metadata. */
   async updateRole(
     db: Database,
     tenantId: string,
@@ -346,7 +312,6 @@ export const rbacService = {
       }
     }
 
-    // Prevent renaming built-in roles
     const builtInRoles: BuiltInRoleName[] = ['viewer', 'editor', 'admin', 'owner']
     if (builtInRoles.includes(existing.name as BuiltInRoleName) && updates.name) {
       return {
@@ -374,14 +339,12 @@ export const rbacService = {
     return { success: true, data: updated }
   },
 
-  /** Internal: Check if a permission matches the requested subject and action. */
   _permissionMatches(
     permSubject: string,
     permAction: string,
     requestedSubject: string,
     requestedAction: string
   ): boolean {
-    // Check action match (including wildcard 'manage')
     const actionMatches =
       permAction === requestedAction ||
       permAction === 'manage' ||
@@ -389,12 +352,10 @@ export const rbacService = {
 
     if (!actionMatches) return false
 
-    // Check subject match (including wildcards)
     if (permSubject === '*:*' || permSubject === requestedSubject) {
       return true
     }
 
-    // Handle collection:* wildcard
     if (permSubject.endsWith(':*')) {
       const permPrefix = permSubject.split(':')[0]
       const requestedPrefix = requestedSubject.split(':')[0]
@@ -403,7 +364,6 @@ export const rbacService = {
       }
     }
 
-    // Handle collection:slug exact match
     if (permSubject === requestedSubject) {
       return true
     }

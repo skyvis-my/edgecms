@@ -12,66 +12,53 @@ describe('F06 — Plugin runtime isolation', () => {
     const runtimeA = createPluginRuntime()
     const runtimeB = createPluginRuntime()
 
-    // App A loads preview-revalidation
     await runtimeA.loadPlugins([{ name: 'preview-revalidation', enabled: true }])
 
-    // Verify App A has preview-revalidation loaded
     const pluginsA1 = runtimeA.getLoadedPlugins()
     expect(pluginsA1).toHaveLength(1)
     expect(pluginsA1[0]?.name).toBe('preview-revalidation')
     expect(pluginsA1[0]?.status).toBe('loaded')
 
-    // Mount App A routes controller
     const appA = new Elysia().use(runtimeA.createLoadedPluginRoutesController())
     const resA1 = await appA.handle(
       new Request('http://localhost/api/admin/plugins/preview-revalidation/health')
     )
     expect(resA1.status).toBe(200)
 
-    // Now App B loads seo-metadata (a different plugin)
     await runtimeB.loadPlugins([{ name: 'seo-metadata', enabled: true }])
 
-    // Verify App B has seo-metadata
     const pluginsB = runtimeB.getLoadedPlugins()
     expect(pluginsB).toHaveLength(1)
     expect(pluginsB[0]?.name).toBe('seo-metadata')
     expect(pluginsB[0]?.status).toBe('loaded')
     expect(runtimeB.getLoadedPluginFields()).toHaveLength(1)
 
-    // App B routes controller has seo-metadata route
     const appB = new Elysia().use(runtimeB.createLoadedPluginRoutesController())
     const resB = await appB.handle(
       new Request('http://localhost/api/admin/plugins/seo-metadata/health')
     )
     expect(resB.status).toBe(200)
 
-    // CRITICAL ISOLATION ASSERTIONS:
-    // App A must NOT be affected by App B's loading!
-    // App A still has preview-revalidation and NOT seo-metadata
     const pluginsA2 = runtimeA.getLoadedPlugins()
     expect(pluginsA2).toHaveLength(1)
     expect(pluginsA2[0]?.name).toBe('preview-revalidation')
     expect(runtimeA.getLoadedPluginFields()).toHaveLength(0)
 
-    // App A still serves preview-revalidation
     const resA2 = await appA.handle(
       new Request('http://localhost/api/admin/plugins/preview-revalidation/health')
     )
     expect(resA2.status).toBe(200)
 
-    // App A does NOT serve App B's routes
     const resA_BRoute = await appA.handle(
       new Request('http://localhost/api/admin/plugins/seo-metadata/health')
     )
     expect(resA_BRoute.status).toBe(404)
 
-    // App B does NOT serve App A's routes
     const resB_ARoute = await appB.handle(
       new Request('http://localhost/api/admin/plugins/preview-revalidation/health')
     )
     expect(resB_ARoute.status).toBe(404)
 
-    // App B reloading with empty config does NOT clear App A
     await runtimeB.reloadConfiguredPlugins('[]')
     expect(runtimeB.getLoadedPlugins()).toHaveLength(0)
 

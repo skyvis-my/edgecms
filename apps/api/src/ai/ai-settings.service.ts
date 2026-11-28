@@ -30,7 +30,6 @@ async function resolveAccess(
   }
 }
 
-/** HS-14 tenant AI switch. `db` is the main D1 (tenants, memberships, audit). */
 export const aiSettingsService = {
   async get(db: Database, user: SettingsUser, tenantId: string, workerEnv: Partial<Env>) {
     const access = await resolveAccess(db, user, tenantId, workerEnv)

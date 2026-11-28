@@ -11,16 +11,7 @@ interface FtsSearchResult {
   score: number
 }
 
-/**
- * Standalone SQLite FTS5 Virtual Table & Search Service for EdgeCMS.
- *
- * Avoids external content table crash (external FTS5 on `entries` fails because
- * dynamic fields are stored inside JSON blobs).
- */
 export const ftsService = {
-  /**
-   * Initializes the standalone FTS5 virtual table if it does not already exist.
-   */
   async ensureFtsTable(db: Database): Promise<boolean> {
     try {
       await db.run(sql`
@@ -36,7 +27,6 @@ export const ftsService = {
       `)
       return true
     } catch (err) {
-      // In-memory mocks or test environments may lack FTS5 extension
       logger.warn('fts5_init_failed', {
         error: err instanceof Error ? err.message : String(err),
       })
@@ -44,9 +34,6 @@ export const ftsService = {
     }
   },
 
-  /**
-   * Syncs a published entry into the FTS5 virtual table.
-   */
   async syncPublishedEntry(
     db: Database,
     entry: {
@@ -65,10 +52,8 @@ export const ftsService = {
       const title = String(entryData.title || entryData.name || entry.slug || entry.id)
       const body = extractTextFromContent(entryData)
 
-      // Remove existing row first
       await this.removeEntry(db, entry.id, tenantScope)
 
-      // Insert new FTS document
       await db.run(sql`
         INSERT INTO entries_fts(entry_id, tenant_id, collection_id, locale, title, body)
         VALUES (${entry.id}, ${tenantScope}, ${entry.collectionId}, ${locale}, ${title}, ${body})
@@ -83,9 +68,6 @@ export const ftsService = {
     }
   },
 
-  /**
-   * Removes an entry from the FTS5 virtual table upon unpublish or delete.
-   */
   async removeEntry(db: Database, entryId: string, tenantId?: string): Promise<boolean> {
     try {
       const tenantScope = tenantId ?? 'global'
@@ -98,9 +80,6 @@ export const ftsService = {
     }
   },
 
-  /**
-   * Performs BM25 full-text search against the FTS5 table with tenant isolation.
-   */
   async search(
     db: Database,
     query: string,

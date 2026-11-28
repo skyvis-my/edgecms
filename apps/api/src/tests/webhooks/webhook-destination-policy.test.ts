@@ -5,13 +5,7 @@ import {
 } from '../../webhooks/webhook-destination-policy'
 
 describe('webhook-destination-policy', () => {
-  // ==========================================================================
-  // validateWebhookDestination
-  // ==========================================================================
   describe('validateWebhookDestination', () => {
-    // -----------------------------------------------------------------------
-    // Valid URLs
-    // -----------------------------------------------------------------------
     describe('valid destinations', () => {
       it('accepts a valid HTTPS URL', () => {
         const result = validateWebhookDestination('https://example.com/webhook')
@@ -41,9 +35,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Protocol checks
-    // -----------------------------------------------------------------------
     describe('protocol validation', () => {
       it('rejects HTTP URLs', () => {
         const result = validateWebhookDestination('http://example.com/webhook')
@@ -62,9 +53,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // URL format
-    // -----------------------------------------------------------------------
     describe('URL format validation', () => {
       it('rejects invalid URL format', () => {
         const result = validateWebhookDestination('not-a-url')
@@ -83,9 +71,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Credentials
-    // -----------------------------------------------------------------------
     describe('embedded credentials', () => {
       it('rejects URLs with username and password', () => {
         const result = validateWebhookDestination('https://user:pass@example.com/webhook')
@@ -104,9 +89,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Port checks
-    // -----------------------------------------------------------------------
     describe('port validation', () => {
       it('rejects non-standard HTTPS ports', () => {
         const result = validateWebhookDestination('https://example.com:8443/webhook')
@@ -130,9 +112,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Private / Local hosts — IPv4
-    // -----------------------------------------------------------------------
     describe('private IPv4 addresses', () => {
       it('rejects localhost (127.0.0.1)', () => {
         const result = validateWebhookDestination('https://127.0.0.1/webhook')
@@ -190,9 +169,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Private / Local hosts — IPv6
-    // -----------------------------------------------------------------------
     describe('private IPv6 addresses', () => {
       it('rejects ::1 (IPv6 loopback)', () => {
         const result = validateWebhookDestination('https://[::1]/webhook')
@@ -249,9 +225,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Local hostnames
-    // -----------------------------------------------------------------------
     describe('local hostnames', () => {
       it('rejects localhost hostname', () => {
         const result = validateWebhookDestination('https://localhost/webhook')
@@ -278,9 +251,6 @@ describe('webhook-destination-policy', () => {
       })
     })
 
-    // -----------------------------------------------------------------------
-    // Allowed hosts policy
-    // -----------------------------------------------------------------------
     describe('allowed hosts policy', () => {
       it('allows URL when no policy is specified', () => {
         const result = validateWebhookDestination('https://any-domain.com/webhook')
@@ -334,9 +304,6 @@ describe('webhook-destination-policy', () => {
     })
   })
 
-  // ==========================================================================
-  // parseAllowedWebhookHosts
-  // ==========================================================================
   describe('parseAllowedWebhookHosts', () => {
     it('returns empty array for undefined input', () => {
       expect(parseAllowedWebhookHosts(undefined)).toEqual([])

@@ -3,9 +3,6 @@ import type { EntryStatus } from '@/features/entries/api/entries-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 
-/**
- * Status badge colors mapping
- */
 const statusColors: Record<EntryStatus, string> = {
   draft: 'border-gray-500 text-gray-600 dark:border-gray-400 dark:text-gray-400',
   scheduled: 'border-blue-500 text-blue-600 dark:border-blue-400 dark:text-blue-400',
@@ -20,11 +17,6 @@ type StatusBadgeProps = {
   className?: string
 }
 
-/**
- * StatusBadge component displays a color-coded badge for entry status
- * For 'scheduled' status, it also shows the scheduled date/time
- * For 'published' status with unpublishDate, it shows the scheduled unpublish date/time
- */
 export function StatusBadge({ status, scheduledDate, unpublishDate, className }: StatusBadgeProps) {
   return (
     <div className={cn('flex flex-col gap-1', className)}>

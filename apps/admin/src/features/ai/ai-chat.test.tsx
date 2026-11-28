@@ -6,17 +6,14 @@ import type { AiCommandResponse } from './api'
 import * as api from './api'
 import { AiChatPanel } from './components/ai-chat-panel'
 
-// Mock the API module
 vi.mock('./api', () => ({
   useAiCommand: vi.fn(),
 }))
 
-// Mock router params
 vi.mock('@tanstack/react-router', () => ({
   useParams: vi.fn(() => ({})),
 }))
 
-// Mock lucide-react icons
 vi.mock('lucide-react', () => ({
   SparklesIcon: () => <div data-testid='sparkles-icon' />,
   SendIcon: () => <div data-testid='send-icon' />,
@@ -36,7 +33,6 @@ describe('AiChatPanel', () => {
     })
     vi.clearAllMocks()
 
-    // Mock scrollIntoView
     Element.prototype.scrollIntoView = vi.fn()
   })
 
@@ -359,7 +355,6 @@ describe('AiChatPanel', () => {
       isPending: false,
     } as ReturnType<typeof api.useAiCommand>)
 
-    // Mock route params
     const useParams = await import('@tanstack/react-router').then((m) => m.useParams)
     useParams.mockReturnValue({
       collectionId: 'blog',
@@ -401,7 +396,6 @@ describe('AiChatPanel', () => {
 
     const { rerender } = renderPanel({ onOpenChange })
 
-    // Add a message
     const input = screen.getByPlaceholderText('Type your message...')
     await user.type(input, 'Test message')
     await user.keyboard('{Enter}')
@@ -410,21 +404,18 @@ describe('AiChatPanel', () => {
       expect(screen.getByText('Test message')).toBeInTheDocument()
     })
 
-    // Close panel
     rerender(
       <QueryClientProvider client={queryClient}>
         <AiChatPanel open={false} onOpenChange={onOpenChange} />
       </QueryClientProvider>
     )
 
-    // Reopen panel
     rerender(
       <QueryClientProvider client={queryClient}>
         <AiChatPanel open={true} onOpenChange={onOpenChange} />
       </QueryClientProvider>
     )
 
-    // Messages should be cleared
     expect(screen.queryByText('Test message')).not.toBeInTheDocument()
     expect(screen.getByText('Start a conversation with the AI assistant')).toBeInTheDocument()
   })

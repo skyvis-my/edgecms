@@ -7,14 +7,12 @@ function getStorage(): Storage | null {
       return localStorage
     }
   } catch {
-    // Access denied or not available
   }
   try {
     if (typeof window !== 'undefined' && window.localStorage) {
       return window.localStorage
     }
   } catch {
-    // Access denied or not available
   }
   return null
 }
@@ -39,7 +37,6 @@ export function setCurrentTenantSlug(slug: string | null) {
         storage.removeItem(ACTIVE_TENANT_STORAGE_KEY)
       }
     } catch {
-      // Storage write failed
     }
   }
 

@@ -337,7 +337,6 @@ describe('Field Renderers', () => {
       expect(textarea).toHaveValue(JSON.stringify(objectValue, null, 2))
       expect((textarea as HTMLTextAreaElement).value).not.toContain('[object Object]')
 
-      // Editing with valid JSON calls onChange with parsed object
       fireEvent.change(textarea, { target: { value: JSON.stringify({ pluginKey: 'disabled' }) } })
       expect(onChange).toHaveBeenCalledWith({ pluginKey: 'disabled' })
     })
@@ -401,11 +400,9 @@ describe('Field Renderers', () => {
         />
       )
 
-      // Must not render a regular text input with [object Object]
       const input = screen.queryByPlaceholderText('Enter customConfig')
       expect(input).toBeNull()
 
-      // Must render safe JSON textarea
       const textarea = screen.getByPlaceholderText('Enter valid JSON for customConfig')
       expect(textarea).toBeInTheDocument()
       expect(textarea).toHaveValue(JSON.stringify(complexObject, null, 2))
@@ -480,7 +477,6 @@ describe('Field Renderers', () => {
         />
       )
 
-      // The lazy component resolves and renders the rich text editor container
       expect(await screen.findByRole('textbox')).toBeInTheDocument()
     })
   })

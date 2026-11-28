@@ -649,7 +649,6 @@ describe('Main API app (Elysia integration)', () => {
       },
     })
 
-    // First origin in comma-separated list with subpath
     const previewRes = await app.handle(
       new Request('http://localhost/api/tenants/acme/public/entries', {
         method: 'OPTIONS',
@@ -662,7 +661,6 @@ describe('Main API app (Elysia integration)', () => {
     expect(previewRes.status).toBe(204)
     expect(previewRes.headers.get('access-control-allow-origin')).toBe('https://preview.acme.com')
 
-    // Second origin with uppercase and multiple trailing slashes
     const publicRes = await app.handle(
       new Request('http://localhost/api/tenants/acme/public/entries', {
         method: 'OPTIONS',
@@ -675,7 +673,6 @@ describe('Main API app (Elysia integration)', () => {
     expect(publicRes.status).toBe(204)
     expect(publicRes.headers.get('access-control-allow-origin')).toBe('https://public.acme.com')
 
-    // Unmatched origin rejected
     const rejectedRes = await app.handle(
       new Request('http://localhost/api/tenants/acme/public/entries', {
         method: 'OPTIONS',
@@ -813,7 +810,6 @@ describe('Main API app (Elysia integration)', () => {
       expect(userA.status).toBe(200)
     }
 
-    // Must still pass for user-b if bucket key includes actor identity.
     const userB = await app.handle(
       new Request('http://localhost/api/me', { headers: { 'x-test-user': 'user-b' } })
     )
@@ -963,11 +959,9 @@ describe('Main API app (Elysia integration)', () => {
     const worker = await importMain()
     const fetchFn = worker.fetch as (req: Request) => Promise<Response>
 
-    // Nested path should not hit the liveness fast-path
     const nestedRes = await fetchFn(new Request('http://localhost/api/tenants/t1/collections/api/health/live'))
     expect(nestedRes.status).not.toBe(200)
 
-    // Search query containing /api/health/live? should not hit liveness fast-path
     const searchRes = await fetchFn(new Request('http://localhost/api/bootstrap/status?q=/api/health/live?test'))
     const body = (await searchRes.json()) as Record<string, unknown>
     expect(body.status).not.toBe('ok')
@@ -987,7 +981,6 @@ describe('Main API app (Elysia integration)', () => {
     __resetParsedOriginsCacheForTests()
     const app = await importApp()
 
-    // Query 500 distinct origins for tenant CORS OPTIONS preflight
     for (let i = 0; i < 500; i++) {
       mockFindTenantByIdOrSlug.mockResolvedValueOnce({
         success: true,
@@ -1001,7 +994,6 @@ describe('Main API app (Elysia integration)', () => {
       )
     }
 
-    // Access site-0 again to promote to MRU (already in corsCache)
     const res0 = await app.handle(
       new Request('http://localhost/api/tenants/t-0/api/public/collections', {
         method: 'OPTIONS',
@@ -1010,7 +1002,6 @@ describe('Main API app (Elysia integration)', () => {
     )
     expect(res0.headers.get('access-control-allow-origin')).toBe('https://site-0.com')
 
-    // Add entry 501, which should evict site-1 (oldest unaccessed)
     mockFindTenantByIdOrSlug.mockResolvedValueOnce({
       success: true,
       data: { corsOrigin: 'https://site-500.com' },

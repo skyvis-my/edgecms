@@ -1,6 +1,3 @@
-/**
- * Unit tests for webhook queue producer.
- */
 
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
@@ -11,7 +8,6 @@ const { initWebhookProducer, invalidateWebhookSubscriptionCache } = await import
   `../../webhooks/queue-producer?bypass=${Date.now()}`
 )
 
-// Mock drizzle-orm/d1
 vi.mock('drizzle-orm/d1', () => ({
   drizzle: vi.fn(),
 }))
@@ -22,24 +18,19 @@ describe('initWebhookProducer', () => {
   let mockOrm: ReturnType<typeof createMockDrizzleDb>
 
   beforeEach(() => {
-    // Create fresh instances for each test
     mockDb = {} as D1Database
     mockQueue = createMockQueue()
     mockOrm = createMockDrizzleDb({ allResult: [] })
 
-    // Mock the drizzle function to return our mock ORM
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
-    // Clear all event listeners before each test
     eventBus.removeAllListeners()
 
-    // Clear all mocks
     vi.clearAllMocks()
   })
 
   it('registers listeners for all event types', () => {
     initWebhookProducer(eventBus, mockDb, mockQueue)
-    // Listener registration should trigger a DB query when an event is emitted.
     return eventBus
       .emit('entry.created', {
         after: { id: 'entry-1', title: 'Test Entry' },
@@ -50,7 +41,6 @@ describe('initWebhookProducer', () => {
   })
 
   it('queries for enabled webhooks matching the event type', async () => {
-    // Mock database response with two webhooks, one matching and one not
     const allResult = [
       {
         id: 'webhook-1',
@@ -79,16 +69,13 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
       metadata: { syncChannel: 'global' },
     })
 
-    // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify sendBatch was called once (only webhook-1 matches)
     expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
     expect(mockQueue.sendBatch).toHaveBeenCalledWith([
       {
@@ -105,7 +92,6 @@ describe('initWebhookProducer', () => {
   })
 
   it('enqueues messages for all matching webhooks', async () => {
-    // Mock database response with two webhooks both matching
     const allResult = [
       {
         id: 'webhook-1',
@@ -134,13 +120,11 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
       metadata: { syncChannel: 'global' },
     })
 
-    // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
@@ -238,8 +222,6 @@ describe('initWebhookProducer', () => {
   })
 
   it('does not enqueue disabled webhooks', async () => {
-    // Mock database response — the SQL WHERE clause filters to enabled=true,
-    // so we only return the enabled webhook (disabled webhooks are filtered by SQL)
     const allResult = [
       {
         id: 'webhook-1',
@@ -251,7 +233,6 @@ describe('initWebhookProducer', () => {
         retryMaxRetries: 5,
         retryTimeout: 30,
       },
-      // webhook-2 with enabled: false is NOT returned by the SQL query
     ]
 
     mockOrm = createMockDrizzleDb({ allResult })
@@ -259,13 +240,11 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    // Emit an entry.created event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
       metadata: { syncChannel: 'global' },
     })
 
-    // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
@@ -275,7 +254,6 @@ describe('initWebhookProducer', () => {
   })
 
   it('includes full event payload in queue message', async () => {
-    // Mock database response
     const allResult = [
       {
         id: 'webhook-1',
@@ -294,17 +272,14 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    // Emit an entry.updated event with before/after/metadata
     await eventBus.emit('entry.updated', {
       before: { id: 'entry-1', title: 'Old Title' },
       after: { id: 'entry-1', title: 'New Title' },
       metadata: { userId: 'user-1', source: 'admin', syncChannel: 'global' },
     })
 
-    // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify the event payload structure
     expect(mockQueue.sendBatch).toHaveBeenCalledWith([
       {
         body: expect.objectContaining({
@@ -575,7 +550,6 @@ describe('initWebhookProducer', () => {
   })
 
   it('handles database errors gracefully', async () => {
-    // Mock database error by throwing in the all() method
     mockOrm = createMockDrizzleDbWithError(new Error('Database error'))
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
 
@@ -583,16 +557,13 @@ describe('initWebhookProducer', () => {
 
     initWebhookProducer(eventBus, mockDb, mockQueue)
 
-    // Emit an event
     await eventBus.emit('entry.created', {
       after: { id: 'entry-1', title: 'Test Entry' },
       metadata: { syncChannel: 'global' },
     })
 
-    // Wait for async processing
     await new Promise((resolve) => setTimeout(resolve, 100))
 
-    // Verify error was logged and queue.sendBatch was not called
     expect(consoleErrorSpy).toHaveBeenCalled()
     expect(mockQueue.sendBatch).not.toHaveBeenCalled()
 
@@ -600,18 +571,10 @@ describe('initWebhookProducer', () => {
   })
 })
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
-/**
- * Creates a mock Drizzle-like DB with chainable query builders.
- * Supports the pattern: db.select().from(table).where(cond).all() -> Promise<rows>
- */
 function createMockDrizzleDb(opts: { allResult?: unknown[] }) {
   const allResult = opts.allResult ?? []
 
-  // Select chain resolves as a thenable (Promise-like)
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
@@ -624,9 +587,6 @@ function createMockDrizzleDb(opts: { allResult?: unknown[] }) {
   }
 }
 
-/**
- * Creates a mock Drizzle-like DB that throws an error on all().
- */
 function createMockDrizzleDbWithError(error: Error) {
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),

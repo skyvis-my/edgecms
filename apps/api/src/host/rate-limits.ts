@@ -6,7 +6,6 @@ import { logger } from '@/observability/logger'
 import type { HostPolicies, TenantRateLimitPolicy } from './host-policies'
 import { sanitizeUpgradeUrl } from './limits'
 
-/** Resolves the rate-limit policy for one tenant route (HS-07). */
 export type TenantRateLimitResolver = (
   tenantSlug: string,
   category: RateLimitCategory
@@ -19,7 +18,6 @@ function isPositiveInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
-/** Accept a host policy only when its numbers are usable; otherwise keep the default. */
 function normalizePolicy(
   policy: TenantRateLimitPolicy | undefined,
   fallback: TenantRateLimitPolicy
@@ -35,12 +33,6 @@ function normalizePolicy(
   }
 }
 
-/**
- * Per-instance resolver for `host.rateLimits`. Without a host hook it is
- * `undefined` and the security guard keeps the framework policies. Results
- * are cached for 30 s per tenant and category so the hot path rarely calls
- * the host; a throwing hook keeps the framework policy.
- */
 export function createTenantRateLimitResolver(
   rateLimits: HostPolicies['rateLimits'],
   now: () => number = Date.now
@@ -69,7 +61,6 @@ export function createTenantRateLimitResolver(
       })
       policy = defaultPolicy
     }
-    // Evict the oldest entry only, so unknown slugs cannot flush every tenant's policy.
     if (cache.size >= MAX_CACHE_ENTRIES) {
       const oldest = cache.keys().next().value
       if (oldest !== undefined) cache.delete(oldest)

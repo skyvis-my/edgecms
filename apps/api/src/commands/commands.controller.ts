@@ -13,12 +13,6 @@ import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { createCommandHostHooks, getCommandLimitError } from '@/host/command-hooks'
 import { getHostRuntime } from '@/host/host-context'
 
-/**
- * Resolve the Cloudflare execution context from the Elysia request context.
- * Mirrors the assets controller `getDeferredWorkScheduler` pattern: Elysia
- * exposes `waitUntil` on the request context on Workers; absent in tests and
- * non-worker runtimes (engine falls back to detached execution).
- */
 function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
   const waitUntil = (elysiaCtx as { waitUntil?: unknown }).waitUntil
   if (typeof waitUntil !== 'function') return undefined
@@ -53,35 +47,10 @@ export function initializeWebhookProducerIfNeeded(
   }
 }
 
-/**
- * ElysiaJS controller for the command engine.
- *
- * All CMS mutations go through this single endpoint, which validates
- * the command envelope and delegates execution to the command engine.
- *
- * Registered under `/api/admin/commands` in the main app.
- */
 export const commandsController = new Elysia({ prefix: '/api/admin/commands', normalize: 'typebox' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * POST / — Execute a command through the command engine.
-   *
-   * This is the main entry point for all CMS mutations. Admin mutations
-   * should prefer this endpoint over direct CRUD operations to ensure
-   * proper versioning, audit logging, and command replay.
-   *
-   * Security: The authenticated user's ID overrides the actor.userId from
-   * the request body to prevent impersonation.
-   *
-   * Error handling maps engine failures to HTTP status codes:
-   * - VERSION_CONFLICT → 409
-   * - NOT_FOUND → 404
-   * - VALIDATION_ERROR, INVALID_COMMAND_TYPE → 400
-   * - UNAUTHORIZED → 403
-   * - Other errors → 500
-   */
   .post('/', {
     auth: true,
     body: t.Object({
@@ -127,7 +96,6 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       elysiaCtx.request.headers.get('idempotency-key') ||
       (body as { idempotencyKey?: string }).idempotencyKey
   
-    // Build command envelope — override actor.userId with authenticated user for security
     const envelope: CommandEnvelope = {
       type: body.type as CommandEnvelope['type'],
       payload: body.payload,
@@ -143,7 +111,6 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       timestamp: body.timestamp,
     }
   
-    // Construct command context with KV namespace for cache invalidation
     const ctx: CommandContext = {
       db,
       actor: envelope.actor,
@@ -166,12 +133,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       },
     }
   
-    // Execute command through engine
     const result: CommandResult = await executeCommand(ctx, envelope)
   
-    // Map result status to HTTP status code
     if (result.status === 'success') {
-      // Set CDN Cache-Tag purge headers if cache invalidation was triggered
       if (ctx.invalidatedCacheTags && ctx.invalidatedCacheTags.length > 0) {
         const purgeHeaderValue = ctx.invalidatedCacheTags.join(',')
         set.headers['Cache-Tag-Purge'] = purgeHeaderValue
@@ -179,7 +143,6 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         set.headers['CF-Cache-Purge'] = purgeHeaderValue
       }
   
-      // Special case: createEntry returns 201 Created
       if (result.type === 'createEntry') {
         set.status = 201
       } else {
@@ -193,20 +156,17 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       return { success: true as const, data: result }
     }
   
-    // HS-06: limit rejections carry the dimension and upgrade link.
     const limitError = getCommandLimitError(result)
     if (limitError && result.error) {
       set.status = limitError.status
       return createErrorEnvelope(result.error.code, result.error.message, limitError.details)
     }
 
-    // Error handling — map error codes to HTTP status
     if (result.error) {
       set.status = COMMAND_ERROR_STATUS_MAP[result.error.code] ?? 500
       return createErrorEnvelope(result.error.code, result.error.message)
     }
   
-    // Fallback error for unexpected states
     set.status = 500
     return createErrorEnvelope('INTERNAL_ERROR', 'Command execution failed with unknown error')
   })

@@ -80,7 +80,6 @@ describe('snapshotService', () => {
       })
       mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [entry], total: 1 })
 
-      // Resolver returns populated entry (no additional relations)
       mockResolver.populateMany.mockResolvedValue([
         {
           ...entry,
@@ -94,9 +93,7 @@ describe('snapshotService', () => {
       expect(result?.collection.slug).toBe('articles')
       expect(result?.locale).toBe('fr')
       expect(result?.entries).toHaveLength(1)
-      // Localized title should be flattened to French
       expect(result?.entries[0].data.title).toBe('Bonjour')
-      // Non-localized count should remain
       expect(result?.entries[0].data.count).toBe(42)
     })
 
@@ -344,7 +341,6 @@ describe('snapshotService', () => {
       )
 
       expect(result).not.toBeNull()
-      // Slug-shaped input resolves slug-first (single query on hit).
       expect(mockEntriesRepo.findById).not.toHaveBeenCalled()
       expect(mockEntriesRepo.findByCollectionAndSlug).toHaveBeenCalledWith(
         db,
@@ -418,9 +414,6 @@ describe('snapshotService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeCollection(overrides: Partial<CollectionRow> = {}): CollectionRow {
   return {

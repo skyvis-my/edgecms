@@ -8,9 +8,6 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia(),
 }))
 
-// Import loadPlugins from the original module so it shares state (loadedPlugins)
-// with the controller's getLoadedPlugins import. Use a cache-busted pluginRegistry
-// to avoid mock contamination from engine.test.ts.
 await import(`../../plugins/plugin-registry?_t=${Date.now()}`)
 
 describe('pluginsController', () => {
@@ -24,19 +21,16 @@ describe('pluginsController', () => {
     )
     const { pluginRegistry } = pluginRegistryModule
 
-    // Re-mock plugin-registry so plugin-loader picks up the fresh instance
     mock.module('@/plugins/plugin-registry', () => ({
       ...pluginRegistryModule,
       pluginRegistry,
     }))
 
-    // Use cache-busted import to get fresh plugin-loader instance
     const pluginLoaderModule = await import(
       `../../plugins/plugin-loader?bypass=${Date.now()}`
     )
     const { loadPlugins, getLoadedPlugins } = pluginLoaderModule
 
-    // Re-mock plugin-loader so the controller reads from the same instance
     mock.module('@/plugins/plugin-loader', () => ({
       ...pluginLoaderModule,
       loadPlugins,

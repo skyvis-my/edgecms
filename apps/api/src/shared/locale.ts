@@ -1,14 +1,3 @@
-/**
- * Computes a hierarchical BCP 47 fallback chain.
- * E.g., for target 'fr-CA' with default 'en':
- * 1. Target locale: 'fr-CA'
- * 2. Explicit custom fallbacks if configured: e.g. customFallbacks['fr-CA'] -> ['fr-FR']
- * 3. Base language tag: 'fr' (if not already included)
- * 4. Default locale: 'en'
- *
- * Example:
- * computeFallbackChain('fr-CA', 'en', { 'fr-CA': ['fr-FR'] }) => ['fr-CA', 'fr-FR', 'fr', 'en']
- */
 export function computeFallbackChain(
   targetLocale: string,
   defaultLocale: string,
@@ -24,33 +13,22 @@ export function computeFallbackChain(
     }
   }
 
-  // 1. Requested target
   add(targetLocale)
 
-  // 2. Custom fallback array if provided
   if (customFallbacks?.[targetLocale]) {
     for (const fb of customFallbacks[targetLocale]) {
       add(fb)
     }
   }
 
-  // 3. Base language tag (e.g., 'fr-CA' -> 'fr')
   const baseTag = targetLocale.includes('-') ? targetLocale.split('-')[0] : undefined
   add(baseTag)
 
-  // 4. Default locale
   add(defaultLocale)
 
   return chain
 }
 
-/**
- * Flatten localizable fields in entry data to a single locale value.
- *
- * For localizable fields stored as `{ en: "Hello", fr: "Bonjour" }`,
- * extracts the value using the hierarchical fallback chain, falling back to null
- * if no translation in the chain exists.
- */
 export function flattenLocaleFields(
   data: Record<string, unknown>,
   fields: Array<{ name: string; localizable: boolean }>,

@@ -287,7 +287,6 @@ describe('email verification through an injected sender', () => {
     const linkJar = new CookieJar()
     const verified = await callAuth(h.auth, verifyPath, { jar: linkJar })
     expect([200, 302]).toContain(verified.status)
-    // The link verifies the address but never signs in by itself.
     expect(await getSession(h, linkJar)).toBeNull()
 
     expect((await signIn(h, 'verify@example.com')).status).toBe(200)

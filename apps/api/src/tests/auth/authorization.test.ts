@@ -137,7 +137,6 @@ describe('authorizeApiRequest', () => {
       tenantRole: 'editor' as const,
     }
 
-    // Role mutation
     const rolesDecision = authorizeApiRequest({
       pathname: '/api/admin/roles',
       method: 'POST',
@@ -148,7 +147,6 @@ describe('authorizeApiRequest', () => {
       expect(rolesDecision.code).toBe('FORBIDDEN')
     }
 
-    // Tenant role mutation
     const tenantRolesDecision = authorizeApiRequest({
       pathname: '/api/tenants/acme/api/admin/roles/role-1',
       method: 'DELETE',
@@ -156,7 +154,6 @@ describe('authorizeApiRequest', () => {
     })
     expect(tenantRolesDecision.allowed).toBe(false)
 
-    // Webhooks mutation
     const webhooksDecision = authorizeApiRequest({
       pathname: '/api/admin/webhooks',
       method: 'POST',
@@ -164,7 +161,6 @@ describe('authorizeApiRequest', () => {
     })
     expect(webhooksDecision.allowed).toBe(false)
 
-    // Tenant webhooks mutation
     const tenantWebhooksDecision = authorizeApiRequest({
       pathname: '/api/tenants/acme/api/admin/webhooks/wh-1',
       method: 'PUT',
@@ -172,7 +168,6 @@ describe('authorizeApiRequest', () => {
     })
     expect(tenantWebhooksDecision.allowed).toBe(false)
 
-    // Asset permanent deletion
     const permanentDeleteDecision = authorizeApiRequest({
       pathname: '/api/admin/assets/asset-1/permanent',
       method: 'DELETE',
@@ -180,7 +175,6 @@ describe('authorizeApiRequest', () => {
     })
     expect(permanentDeleteDecision.allowed).toBe(false)
 
-    // Asset GC
     const gcDecision = authorizeApiRequest({
       pathname: '/api/admin/assets/gc',
       method: 'POST',

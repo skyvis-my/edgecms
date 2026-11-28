@@ -1,10 +1,3 @@
-/**
- * Tests for the transactional webhook outbox repository (H1).
- *
- * H1: crash between DB commit and queue.sendBatch must not lose the webhook.
- * The outbox row is written atomically with the commit; double-enqueue of the
- * same eventId is a no-op (UNIQUE), and claim/mark round-trips drive relay.
- */
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 

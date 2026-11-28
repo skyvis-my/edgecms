@@ -52,7 +52,6 @@ describe('relationsResolver', () => {
         }),
       ])
       mockEntriesRepo.findByIds.mockResolvedValue([targetEntry])
-      // Recursive populate: no further relations on target
       mockRelRepo.findBySourceEntry.mockResolvedValueOnce([
         makeRelation({
           sourceEntryId: 'e1',
@@ -72,7 +71,6 @@ describe('relationsResolver', () => {
 
       const result = await relationsResolver.populate(db, entry, [], 1, 3, visited)
       expect(result).toBe(entry)
-      // Should NOT have called findBySourceEntry
       expect(mockRelRepo.findBySourceEntry).not.toHaveBeenCalled()
     })
 
@@ -110,7 +108,6 @@ describe('relationsResolver', () => {
       mockEntriesRepo.findByIds.mockResolvedValue([target])
 
       const result = await relationsResolver.populate(db, entry, ['author'], 1, 2)
-      // one-to-one should be a single object (not array)
       expect(result.data.author).toBeDefined()
       expect(Array.isArray(result.data.author)).toBe(false)
     })
@@ -191,7 +188,6 @@ describe('relationsResolver', () => {
       mockEntriesRepo.findByIds.mockResolvedValue([])
 
       const result = await relationsResolver.populate(db, entry, ['author'], 1, 2)
-      // one-to-one with no targets returns null
       expect(result.data.author).toBeNull()
     })
   })
@@ -254,9 +250,6 @@ describe('relationsResolver', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {

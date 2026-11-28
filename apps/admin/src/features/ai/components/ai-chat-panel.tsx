@@ -17,9 +17,6 @@ import type { CommandResult } from '@/features/commands/use-execute-command'
 import { type AiWorkflowStep, useAiCommand } from '../api'
 import { WorkflowPanel } from '../workflows/workflow-panel'
 
-/**
- * Message in the conversation history
- */
 type Message = {
   id: string
   role: 'user' | 'assistant'
@@ -36,24 +33,16 @@ type AiChatPanelProps = {
   onOpenChange: (open: boolean) => void
 }
 
-/**
- * AI Chat Panel Component
- *
- * A slide-over panel that provides a conversational AI assistant for
- * natural language content operations.
- */
 export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
   const [messages, setMessages] = useState<Message[]>([])
   const [input, setInput] = useState('')
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
-  // Get current route context
   const params = useParams({ strict: false })
   const collectionSlug = params.collectionId as string | undefined
   const entryId = params.entryId as string | undefined
 
-  // Compute context for display and API calls
   const context =
     collectionSlug || entryId
       ? {
@@ -64,21 +53,18 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
 
   const aiCommand = useAiCommand()
 
-  // Auto-scroll to bottom when new messages arrive
   useEffect(() => {
     if (messages.length > 0) {
       messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
     }
   }, [messages])
 
-  // Focus input when panel opens
   useEffect(() => {
     if (open) {
       inputRef.current?.focus()
     }
   }, [open])
 
-  // Clear messages when panel closes
   useEffect(() => {
     if (!open) {
       setMessages([])
@@ -129,7 +115,6 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
 
       setMessages((prev) => [...prev, assistantMessage])
     } catch (error) {
-      // Error already handled by mutation onError
       logger.error('AI command error:', error)
     }
   }
@@ -146,7 +131,6 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
         dryRun: false, // Execute for real
       })
 
-      // Update message with execution results
       setMessages((prev) =>
         prev.map((msg, _idx) =>
           msg.id === messageId
@@ -246,9 +230,6 @@ export function AiChatPanel({ open, onOpenChange }: AiChatPanelProps) {
   )
 }
 
-/**
- * Individual message bubble component
- */
 function MessageBubble({
   message,
   onExecute,
@@ -327,9 +308,6 @@ function MessageBubble({
   )
 }
 
-/**
- * Command preview card
- */
 function CommandCard({ command }: { command: CommandEnvelope }) {
   return (
     <Card className='py-3'>
@@ -345,9 +323,6 @@ function CommandCard({ command }: { command: CommandEnvelope }) {
   )
 }
 
-/**
- * Execution result card
- */
 function ResultCard({ result }: { result: CommandResult }) {
   const isSuccess = result.status === 'success'
 
@@ -368,9 +343,6 @@ function ResultCard({ result }: { result: CommandResult }) {
   )
 }
 
-/**
- * Format command type for display
- */
 function formatCommandType(type: string): string {
   return type
     .replace(/([A-Z])/g, ' $1')
@@ -378,9 +350,6 @@ function formatCommandType(type: string): string {
     .trim()
 }
 
-/**
- * Format command summary from payload
- */
 function formatCommandSummary(command: CommandEnvelope): string {
   const { type, payload } = command
 

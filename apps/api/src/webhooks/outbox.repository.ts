@@ -3,18 +3,6 @@ import type { Database } from '@/database/db'
 import { webhookOutbox } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
 
-/**
- * Transactional webhook outbox repository.
- *
- * H1 durability: the command engine writes one row here in the SAME db.batch()
- * as the processed command + audit rows (see engine recordCommand). A crash
- * between DB commit and queue.sendBatch leaves a 'pending' row that
- * outbox-relay replays — the webhook is never lost.
- *
- * All methods are mock-driver tolerant: missing chain methods (limit, orderBy,
- * onConflictDoNothing, update) fall back to JS-side equivalents or safe no-ops,
- * following the ttl.service / commands.repository patterns.
- */
 
 export type OutboxEntry = {
   eventId: string
@@ -47,10 +35,6 @@ export function outboxInsertValues(entry: OutboxEntry, now = new Date().toISOStr
 }
 
 export const outboxRepository = {
-  /**
-   * Enqueue an event. Double-enqueue of the same eventId is a no-op
-   * (UNIQUE on event_id) so retries of the same command never duplicate rows.
-   */
   async enqueue(db: Database, entry: OutboxEntry): Promise<void> {
     const values = outboxInsertValues(entry)
     try {
@@ -68,12 +52,6 @@ export const outboxRepository = {
     }
   },
 
-  /**
-   * Claim up to `limit` pending rows, oldest first. Rows with a future
-   * nextAttemptAt are skipped. Pass staleOnlyMs to only claim rows created
-   * before now-staleOnlyMs (opportunistic orphan replay without touching
-   * fresh rows the producer listener is about to send).
-   */
   async claimPending(
     db: Database,
     limit = 20,
@@ -98,7 +76,6 @@ export const outboxRepository = {
       all?: () => Promise<OutboxRow[]>
     } & PromiseLike<OutboxRow[]>
 
-    // Full chain (real D1 + capable mocks): ordered + limited in SQL.
     if (typeof chain.orderBy === 'function') {
       const ordered = chain.orderBy(asc(webhookOutbox.createdAt)) as unknown as {
         limit?: (n: number) => unknown
@@ -114,12 +91,10 @@ export const outboxRepository = {
       if (typeof ordered.all === 'function') return (await ordered.all()).slice(0, limit)
       return ((await ordered) as OutboxRow[]).slice(0, limit)
     }
-    // Legacy mock drivers without orderBy: JS-side cap.
     if (typeof chain.all === 'function') return (await chain.all()).slice(0, limit)
     return ((await chain) as OutboxRow[]).slice(0, limit)
   },
 
-  /** Mark a row sent after successful queue.sendBatch. */
   async markSent(db: Database, eventId: string): Promise<void> {
     await applyOutboxUpdate(db, eventId, {
       status: 'sent',
@@ -127,7 +102,6 @@ export const outboxRepository = {
     })
   },
 
-  /** Leave a row pending with a +60s-style backoff after a failed relay. */
   async markFailed(db: Database, eventId: string, nextAttemptAt: string): Promise<void> {
     await applyOutboxUpdate(db, eventId, {
       status: 'pending',

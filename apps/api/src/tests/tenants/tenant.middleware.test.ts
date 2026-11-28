@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 import type { TenantContext } from '../../tenants/tenant-context'
 
-// Mock modules using Bun's mock.module (must be before dynamic imports)
 const mockEnv: { DB: Record<string, never>; SUPER_ADMIN_EMAILS?: string } = {
   DB: {},
   SUPER_ADMIN_EMAILS: undefined,
@@ -52,8 +51,6 @@ mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new MockElysia({ name: 'better-auth' }),
 }))
 
-// Cache-busted import: @/app (loaded by app/main tests) binds the real
-// tenant.middleware; a plain import would reuse that copy with real deps.
 const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
 const { clearTenantIsolateCache, setTenantIsolateCacheEnabled } = await import('../../tenants/tenant-cache')
 
@@ -468,17 +465,14 @@ describe('Tenant Middleware', () => {
           id: tenant?.tenant.id,
         }))
 
-      // Request 1: cold cache -> hits D1
       const res1 = await app.handle(new Request('http://localhost/test/isolate-test'))
       expect(res1.status).toBe(200)
       expect(mockFindBySlug).toHaveBeenCalledTimes(1)
 
-      // Request 2: new Request instance (warm isolate) -> hits isolate cache, skips D1!
       const res2 = await app.handle(new Request('http://localhost/test/isolate-test'))
       expect(res2.status).toBe(200)
       expect(mockFindBySlug).toHaveBeenCalledTimes(1)
 
-      // Invalidation clears isolate cache -> next request hits D1 again
       clearTenantIsolateCache('isolate-test')
       const res3 = await app.handle(new Request('http://localhost/test/isolate-test'))
       expect(res3.status).toBe(200)
@@ -494,17 +488,14 @@ describe('Tenant Middleware', () => {
           id: tenant?.tenant.id,
         }))
 
-      // Request 1: not found -> hits D1
       const res1 = await app.handle(new Request('http://localhost/test/nonexistent-tenant'))
       expect(res1.status).toBe(404)
       expect(mockFindBySlug).toHaveBeenCalledTimes(1)
 
-      // Request 2: new Request -> negatively cached in isolate, skips D1!
       const res2 = await app.handle(new Request('http://localhost/test/nonexistent-tenant'))
       expect(res2.status).toBe(404)
       expect(mockFindBySlug).toHaveBeenCalledTimes(1)
 
-      // Clearing isolate cache for that slug (as tenantsService.create does) immediately unblocks resolution
       clearTenantIsolateCache('nonexistent-tenant')
       mockFindBySlug.mockResolvedValueOnce({
         id: 'newly-created-id',

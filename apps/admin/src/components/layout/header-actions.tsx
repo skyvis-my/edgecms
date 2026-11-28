@@ -7,16 +7,6 @@ import { Button } from '@/components/ui/button'
 import { AiChatPanel } from '@/features/ai/components/ai-chat-panel'
 import { SyncStatusIndicator } from '@/features/sync/components/sync-status-indicator'
 
-/**
- * Standard header actions for authenticated pages
- *
- * Includes:
- * - Sync status indicator
- * - AI chat toggle
- * - Theme switch
- * - Config drawer
- * - Profile dropdown
- */
 export function HeaderActions() {
   const [aiChatOpen, setAiChatOpen] = useState(false)
 

@@ -120,7 +120,6 @@ describe('Scheduling handlers schedule-intent wiring', () => {
       publishAt: '2026-10-20T00:00:00.000Z',
     })
 
-    // Command still succeeds (best-effort notify); sweeper replays the intent.
     expect(result.success).toBe(true)
     expect(mockIntents.upsertIntent).toHaveBeenCalledTimes(1)
     expect(mockIntents.markDone).not.toHaveBeenCalled()

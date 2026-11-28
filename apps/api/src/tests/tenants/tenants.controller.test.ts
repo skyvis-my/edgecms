@@ -40,9 +40,6 @@ const mockService = {
   addUserToTenant: vi.fn(),
   removeUserFromTenant: vi.fn(),
   updateUserRole: vi.fn(),
-  // Stand-in for the real createForActor: ask the host policy, then create.
-  // The service-level behavior (owner membership, events) is covered in
-  // tenants.service.test.ts.
   async createForActor(
     db: unknown,
     input: unknown,

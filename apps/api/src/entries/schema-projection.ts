@@ -1,11 +1,3 @@
-/**
- * Dynamic Content Modeling: Expand-Contract Virtual Read Projection
- *
- * Projects raw entry record data against the collection schema fields:
- * - If field is missing and `renamedFrom` exists in raw record, projects value from `renamedFrom`.
- * - If field is missing and `defaultValue` is defined, projects `defaultValue`.
- * - Preserves existing values without overwriting.
- */
 export function projectEntryDataWithSchema(
   rawRecord: Record<string, unknown> | null | undefined,
   fields: Array<{

@@ -22,10 +22,6 @@ export type CoreApiRoutesOptions = {
   scopedPluginRoutesController: AnyElysia
 }
 
-/**
- * Composable plugin bundling the core EdgeCMS controllers.
- * Used for both global routes and tenant-scoped route groups.
- */
 export function createCoreApiRoutes(options: CoreApiRoutesOptions) {
   return new Elysia({ name: 'core-api-routes' })
     .use(publicController)

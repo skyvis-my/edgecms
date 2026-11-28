@@ -130,7 +130,6 @@ describe('SectionBuilder Field Renderer', () => {
       />
     )
 
-    // Move first block down
     const moveDownButtons = screen.getAllByLabelText('Move section down')
     fireEvent.click(moveDownButtons[0]!)
 
@@ -334,7 +333,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Add item
     fireEvent.click(screen.getByText('Add Feature'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([
@@ -344,7 +342,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Remove item
     fireEvent.click(screen.getByLabelText('Remove feature item'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ items: [] })])
@@ -450,7 +447,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Add image
     fireEvent.click(screen.getByText('Add Image'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([
@@ -460,7 +456,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Remove image
     fireEvent.click(screen.getByLabelText('Remove gallery image'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ images: [] })])
@@ -568,7 +563,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Add question
     fireEvent.click(screen.getByText('Add Question'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([
@@ -580,7 +574,6 @@ describe('SectionBuilder Field Renderer', () => {
       ])
     )
 
-    // Remove question
     fireEvent.click(screen.getByLabelText('Remove question'))
     expect(onChange).toHaveBeenCalledWith(
       expect.arrayContaining([expect.objectContaining({ items: [] })])
@@ -602,10 +595,8 @@ describe('SectionBuilder Field Renderer', () => {
       />
     )
     expect(screen.getByPlaceholderText('Hero main headline')).toBeDefined()
-    // Collapse
     fireEvent.click(screen.getByLabelText('Collapse section'))
     expect(screen.queryByPlaceholderText('Hero main headline')).toBeNull()
-    // Expand again
     fireEvent.click(screen.getByLabelText('Expand section'))
     expect(screen.getByPlaceholderText('Hero main headline')).toBeDefined()
   })

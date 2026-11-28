@@ -47,7 +47,6 @@ describe('slugify', () => {
   })
 
   it('strips unicode/international characters (non-word chars)', () => {
-    // The regex [^\w\s-] removes non-ASCII word characters
     expect(slugify('cafe')).toBe('cafe')
   })
 

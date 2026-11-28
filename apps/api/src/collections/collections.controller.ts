@@ -4,25 +4,10 @@ import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-r
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { collectionsService } from './collections.service'
 
-/**
- * ElysiaJS controller for collection CRUD endpoints.
- *
- * All routes are protected with `{ auth: true }` and return responses
- * in the standard API envelope format.
- *
- * Note: These endpoints provide direct CRUD access for internal use and reads.
- * For admin mutations with versioning and audit logging, prefer using the
- * command endpoint at POST /api/admin/commands.
- *
- * Registered under `/api/admin/collections` in the main app.
- */
 export const collectionsController = new Elysia({ prefix: '/api/admin/collections' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET / — List all collections.
-   */
   .get('/', { auth: true }, async ({ db, set, tenantCtx }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
@@ -31,9 +16,6 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
     return toServiceResponse(set, await collectionsService.findAll(db, tenantCtx?.tenant.id))
   })
 
-  /**
-   * GET /:collectionIdOrSlug — Get a collection by ID or slug.
-   */
   .get('/:collectionIdOrSlug', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
@@ -50,9 +32,6 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
     )
   })
 
-  /**
-   * POST / — Create a new collection.
-   */
   .post('/', {
     auth: true,
     body: t.Object({
@@ -87,9 +66,6 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
     )
   })
 
-  /**
-   * PUT /:collectionId — Update a collection by ID.
-   */
   .put('/:collectionId', {
     auth: true,
     body: t.Object({
@@ -130,9 +106,6 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
     )
   })
 
-  /**
-   * DELETE /:collectionId — Delete a collection by ID.
-   */
   .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     return toServiceResponse(
       set,

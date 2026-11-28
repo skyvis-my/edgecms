@@ -1,7 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { AuthenticatedLayout } from './authenticated-layout'
 
-// Mock all the provider dependencies to keep the test isolated
 vi.mock('@tanstack/react-router', () => {
   return {
     Outlet: () => <div data-testid='outlet'>Outlet Content</div>,

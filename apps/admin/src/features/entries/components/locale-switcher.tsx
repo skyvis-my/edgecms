@@ -10,11 +10,6 @@ type LocaleSwitcherProps = {
   missingLocales?: Record<string, string[]>
 }
 
-/**
- * Locale switcher component for entry forms
- * Displays tabs for switching between supported locales
- * Shows visual indicators for missing translations
- */
 export function LocaleSwitcher({
   locales,
   defaultLocale,

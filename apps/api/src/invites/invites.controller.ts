@@ -9,24 +9,14 @@ import { toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { MAX_INVITE_TTL_HOURS, inviteSignUpPath, invitesService } from './invites.service'
 
-/**
- * Super-admin endpoints for single-use sign-up invites (PRD HS-01).
- * Registered under `/api/admin/invites`. Invites only matter when
- * `SIGNUP_POLICY=invite-only`.
- */
 export const invitesController = new Elysia({ prefix: '/api/admin/invites' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /** GET / — List the most recent invites (token hashes are never returned). */
   .get('/', superAdminRoute, async ({ db, set }) => {
     return toServiceResponse(set, await invitesService.list(db))
   })
 
-  /**
-   * POST / — Create an invite. The token is returned once; when an email
-   * sender is configured the invite link is also emailed.
-   */
   .post(
     '/',
     {
@@ -60,7 +50,6 @@ export const invitesController = new Elysia({ prefix: '/api/admin/invites' })
     }
   )
 
-  /** DELETE /:inviteId — Revoke an unused invite. */
   .delete(
     '/:inviteId',
     {

@@ -45,13 +45,9 @@ export function parseCorsAllowedOrigins(raw: string | undefined, defaults: strin
   return new Set(parsed.length > 0 ? parsed : defaults)
 }
 
-// CORS preflight values are part of the security header contract; retained for tests and reuse.
-// fallow-ignore-next-line unused-export
 export const CORS_ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS'
-// fallow-ignore-next-line unused-export
 export const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 export const CORS_EXPOSED_HEADERS = 'x-d1-session'
-// fallow-ignore-next-line unused-export
 export const CORS_MAX_AGE_SECONDS = '86400'
 export const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
 
@@ -60,7 +56,6 @@ const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
   ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
   : undefined
-// Module-private defaults for resolveAllowedCorsOrigin; the exported startup CORS/HSTS surfaces live in src/app.ts.
 const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
   typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
   ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
@@ -140,13 +135,10 @@ const TENANT_ADMIN_CORS_REGEX = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
 const TENANT_PUBLIC_CORS_REGEX = /^\/api\/tenants\/[^/]+\/api\/public(?:\/|$)/
 const TENANT_GRAPHQL_CORS_REGEX = /^\/api\/tenants\/[^/]+\/api\/graphql(?:\/|$)/
 
-// Exact-only admin paths: `/api/me/anything` must NOT be classified as an admin surface.
 const ADMIN_CORS_EXACT_PATHS = ['/api/me', '/api/csrf', '/api/docs']
-// Root-plus-nested admin surfaces.
 const ADMIN_CORS_NESTED_PATHS = ['/api/bootstrap', '/api/auth', '/api/admin']
 const PUBLIC_CORS_NESTED_PATHS = ['/api/public', '/api/graphql']
 
-/** Matches an exact surface path or any path nested beneath it. */
 function matchesNestedCorsPath(pathname: string, paths: readonly string[]): boolean {
   return paths.some((path) => pathname === path || pathname.startsWith(`${path}/`))
 }

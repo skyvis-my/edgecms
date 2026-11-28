@@ -5,7 +5,6 @@ import { signupInvites } from '@/database/schema'
 export type SignupInviteRow = typeof signupInvites.$inferSelect
 type SignupInviteInsert = typeof signupInvites.$inferInsert
 
-/** Data access for single-use sign-up invites. */
 export const invitesRepository = {
   async create(db: Database, data: SignupInviteInsert): Promise<SignupInviteRow> {
     const rows = await db.insert(signupInvites).values(data).returning()
@@ -37,11 +36,6 @@ export const invitesRepository = {
       .all()
   },
 
-  /**
-   * Atomically marks a usable invite as used. Returns the row only for the one
-   * caller that wins; a reused, revoked, expired or foreign-email invite returns
-   * undefined.
-   */
   async consume(
     db: Database,
     input: { tokenHash: string; email: string; now: number }
@@ -69,7 +63,6 @@ export const invitesRepository = {
       .where(and(eq(signupInvites.id, id), isNull(signupInvites.usedBy)))
   },
 
-  /** Revokes an unused invite. Returns false when it was already used or revoked. */
   async revoke(db: Database, id: string, now: number): Promise<boolean> {
     const rows = await db
       .update(signupInvites)

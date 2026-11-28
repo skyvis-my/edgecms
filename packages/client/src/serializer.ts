@@ -163,9 +163,6 @@ function renderNode(node: TipTapNode, options?: RenderHtmlOptions): string {
   }
 }
 
-/**
- * Sanitizes arbitrary raw HTML strings by stripping script/iframe tags, event handlers, and javascript: URLs.
- */
 export function sanitizeHtmlString(rawHtml: string): string {
   if (!rawHtml) return ''
   return rawHtml
@@ -179,9 +176,6 @@ export function sanitizeHtmlString(rawHtml: string): string {
     .replace(/(\b(?:href|src)\s*=\s*['"])\s*(?:javascript|vbscript|data):[^'"]*(['"])/gi, '$1#$2')
 }
 
-/**
- * Converts a TipTap / ProseMirror JSON AST (or string representation) into semantic, accessible HTML.
- */
 export function renderContentToHtml(
   content: unknown,
   options?: RenderHtmlOptions
@@ -197,10 +191,8 @@ export function renderContentToHtml(
           return renderNode(parsed as TipTapNode, options)
         }
       } catch {
-        // Fall back to plain string
       }
     }
-    // Return sanitized HTML string
     return sanitizeHtmlString(trimmed)
   }
 

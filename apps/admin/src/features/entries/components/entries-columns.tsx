@@ -22,14 +22,10 @@ function toDisplayString(value: unknown): string {
   return String(value)
 }
 
-/**
- * Dynamically generate columns based on collection fields
- */
 export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<Entry>[] {
   const collectionFields = collection.fields ?? []
   const baseColumns: ColumnDef<Entry>[] = [createSelectColumn<Entry>()]
 
-  // Add dynamic field columns (limit to first 3 fields)
   const fieldsToShow = collectionFields.slice(0, 3)
 
   const fieldColumns: ColumnDef<Entry>[] = fieldsToShow.map((field, index) => ({

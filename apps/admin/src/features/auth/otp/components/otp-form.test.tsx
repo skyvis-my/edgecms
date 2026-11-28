@@ -26,7 +26,6 @@ vi.mock('sonner', () => ({
   },
 }))
 
-// input-otp measures layout with elementFromPoint, which JSDOM does not implement.
 beforeAll(() => {
   document.elementFromPoint ??= () => null
 })

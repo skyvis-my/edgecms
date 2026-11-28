@@ -13,29 +13,6 @@ import { type Auth, createAuthForEnv } from './auth'
 import { getSessionForRequest } from './session-cache'
 import { getCachedFastActor } from '@/tenants/tenant-cache'
 
-/**
- * Elysia plugin that integrates better-auth with the CMS Worker.
- *
- * This plugin:
- * 1. Mounts better-auth's request handler at /api/auth/* to serve
- *    sign-up, sign-in, sign-out, and session endpoints.
- * 2. Provides an `auth` macro for route-level session validation.
- *    When `{ auth: true }` is set on a route, the macro resolves
- *    the current session and user from request headers and exposes
- *    them as `user` and `session` on the route context. If no valid
- *    session exists, a 401 response is returned automatically.
- *
- * @example
- * ```ts
- * import { betterAuthPlugin } from '@/auth/auth.middleware'
- *
- * const app = new Elysia()
- *   .use(betterAuthPlugin)
- *   .get('/api/protected', ({ user }) => ({ message: `Hello ${user.name}` }), {
- *     auth: true,
- *   })
- * ```
- */
 export const handleBetterAuth = (request: Request) => {
   const typedEnv = env as unknown as Env
   const url = getRequestUrl(request)
@@ -73,7 +50,6 @@ async function userIdFromResponseBody(response: Response): Promise<string | null
   }
 }
 
-/** HS-12: record sign-in, sign-up and sign-out outcomes in the global audit chain. */
 async function handleAuditedAuthRequest(
   auth: Auth,
   request: Request,
@@ -88,7 +64,6 @@ async function handleAuditedAuthRequest(
   if (action !== 'auth.sign_out' && response.status < 400) {
     const cookie = cookieHeaderFromResponse(response)
     userId = cookie ? await resolveSessionUserId(auth, new Headers({ cookie })) : null
-    // Sign-up with email verification returns the new user without a session.
     userId ??= await userIdFromResponseBody(response)
   }
   await recordAuthAuditEvent({
@@ -106,9 +81,6 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
   .macro({
     auth: {
       async derive({ status, request }) {
-        // Stateless fast path: a verified FastPathActor cached on this Request
-        // by the api-security guard synthesizes { user, session } with zero D1.
-        // /api/me always uses the session source of truth.
         const pathname = getRequestUrl(request).pathname
         if (pathname !== '/api/me') {
           const cached = getCachedFastActor(request)

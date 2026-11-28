@@ -7,9 +7,7 @@ import {
 } from 'graphql'
 
 export interface D1GuardOptions {
-  /** Maximum allowed query depth (default: 3) */
   maxDepth?: number
-  /** Maximum allowed node complexity / field count (default: 50) */
   maxComplexity?: number
 }
 
@@ -23,11 +21,6 @@ export interface GuardValidationResult {
 const DEFAULT_MAX_DEPTH = 3
 const DEFAULT_MAX_COMPLEXITY = 50
 
-/**
- * Traverses a GraphQL Document AST to calculate maximum query depth
- * and field node complexity, protecting Cloudflare D1 from SQLite
- * recursion and CPU starvation.
- */
 export function validateD1Guards(
   document: DocumentNode,
   options: D1GuardOptions = {}
@@ -35,7 +28,6 @@ export function validateD1Guards(
   const maxDepthAllowed = options.maxDepth ?? DEFAULT_MAX_DEPTH
   const maxComplexityAllowed = options.maxComplexity ?? DEFAULT_MAX_COMPLEXITY
 
-  // Extract fragments map
   const fragments = new Map<string, FragmentDefinitionNode>()
   const operations: OperationDefinitionNode[] = []
 
@@ -95,7 +87,6 @@ function calculateDepth(
 
   for (const selection of selectionSet.selections) {
     if (selection.kind === Kind.FIELD) {
-      // Ignore meta and introspection fields (__typename, __schema, __type, etc.)
       if (selection.name.value.startsWith('__')) {
         continue
       }
@@ -173,7 +164,6 @@ function calculateComplexity(
           ) {
             const val = Number.parseInt(arg.value.value, 10)
             if (val > 1) {
-              // Add a proportional complexity penalty capped at 10
               multiplier = Math.min(10, val)
             }
           }

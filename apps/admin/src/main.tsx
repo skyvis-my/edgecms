@@ -11,9 +11,7 @@ import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
-// Generated Routes
 import { routeTree } from './routeTree.gen'
-// Styles
 import './styles/index.css'
 
 const isApiStatusError = (error: unknown, status: number) =>
@@ -48,7 +46,6 @@ const queryClient = new QueryClient({
     onError: (error) => {
       if (isApiStatusError(error, 401)) {
         toast.error('Session expired!')
-        // Sign out via better-auth to clear session cookie
         signOut().then(() => {
           const redirect = `${router.history.location.href}`
           router.navigate({ to: '/sign-in', search: { redirect } })
@@ -56,7 +53,6 @@ const queryClient = new QueryClient({
       }
       if (isApiStatusError(error, 500)) {
         toast.error('Internal Server Error!')
-        // Only navigate to error page in production to avoid disrupting HMR in development
         if (import.meta.env.PROD) {
           router.navigate({ to: '/500' })
         }
@@ -75,12 +71,10 @@ const queryClient = new QueryClient({
   }),
 })
 
-// Create a new router instance
 const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: 'intent',
-  // Avoid repeated network churn when users hover/focus the same links frequently.
   defaultPreloadStaleTime: 30_000,
 })
 
@@ -91,14 +85,12 @@ if (
   enableNavigationViewTransitions(router)
 }
 
-// Register the router instance for type safety
 declare module '@tanstack/react-router' {
   interface Register {
     router: typeof router
   }
 }
 
-// Render the app
 const rootElement = document.getElementById('root') as HTMLElement
 if (!rootElement.innerHTML) {
   const root = ReactDOM.createRoot(rootElement)

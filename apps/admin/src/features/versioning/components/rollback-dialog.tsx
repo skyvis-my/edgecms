@@ -25,9 +25,6 @@ type RollbackDialogProps = {
   onClose: () => void
 }
 
-/**
- * Confirmation dialog for rolling back to a previous version
- */
 export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProps) {
   const rollbackMutation = useRollback()
   const { data: versionData } = useVersion(entryId, version?.id || '')

@@ -7,7 +7,6 @@ const mockCreateAuthorized = vi.fn()
 vi.mock('@/tenants/tenants.service', () => ({
   tenantsService: {
     findUserTenants: (...args: unknown[]) => mockFindUserTenants(...args),
-    // Mirrors the real authorizeCreation contract: ask the host policy once.
     authorizeCreation: async (
       actor: TenantCreationActor,
       host: ReturnType<typeof resolveHostPolicies>

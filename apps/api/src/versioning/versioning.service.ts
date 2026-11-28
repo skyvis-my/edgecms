@@ -11,7 +11,6 @@ import type { ServiceResult } from '@/shared/types/result'
 import { retentionService } from './retention.service'
 import { versioningRepository } from './versioning.repository'
 
-/** Diff entry for version comparison. */
 interface VersionDiffEntry {
   field: string
   before: unknown
@@ -19,10 +18,8 @@ interface VersionDiffEntry {
   action: 'add' | 'update' | 'remove'
 }
 
-/** Single row in a version listing. Excludes the large `data` JSON snapshot. */
 type VersionListItem = Omit<EntryVersionRow, 'data'> & Partial<Pick<EntryVersionRow, 'data'>>
 
-/** Paginated version list result. */
 interface VersionListResult {
   versions: VersionListItem[]
   total: number
@@ -31,7 +28,6 @@ interface VersionListResult {
   latestDiff: VersionDiffEntry[]
 }
 
-/** Classify a changed field as an added, removed, or updated value. */
 function diffAction(
   beforeValue: unknown,
   afterValue: unknown
@@ -69,11 +65,6 @@ function computeFieldDiff(
   return diffs
 }
 
-/**
- * Diff of the two newest snapshots. On page 1 the page rows are already the
- * newest, so fetch full payloads only for them; other pages fetch the two
- * newest separately. `db` is narrowed to the real-Drizzle shape by the caller.
- */
 async function computeLatestDiff(
   db: Database,
   entryId: string,
@@ -108,7 +99,6 @@ async function computeLatestDiff(
     : []
 }
 
-/** Project a historical snapshot through the collection schema, falling back to raw data. */
 async function restoreDataForCollection(
   db: Database,
   entry: EntryRow,
@@ -122,12 +112,10 @@ async function restoreDataForCollection(
       return projectEntryDataWithSchema(restoredData, collection.fields)
     }
   } catch {
-    // Fall back to original targetVersion.data if collection lookup is unavailable
   }
   return restoredData
 }
 
-/** Non-blocking changelog write for a completed rollback — never fails the rollback. */
 async function recordRollbackChange(
   db: Database,
   entryId: string,
@@ -159,19 +147,7 @@ async function recordRollbackChange(
   }
 }
 
-/**
- * Business logic layer for version management.
- *
- * Provides version browsing, diff comparison, and rollback functionality.
- */
 export const versioningService = {
-  /**
-   * List all versions for an entry with pagination.
-   *
-   * @param db - Database connection
-   * @param entryId - Entry ID to list versions for
-   * @param options - Pagination options
-   */
   async listVersions(
     db: Database,
     entryId: string,
@@ -181,7 +157,6 @@ export const versioningService = {
     const perPage = Math.min(100, Math.max(1, options.limit ?? 20))
     const offset = (page - 1) * perPage
 
-    // Verify entry exists
     const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
@@ -190,8 +165,6 @@ export const versioningService = {
       }
     }
 
-    // Optimized SQL path: COUNT + projected page (excludes the large `data`
-    // JSON blob) + a 2-row fetch for latestDiff. Used with a real Drizzle DB.
     if (db && typeof (db as unknown as { select?: unknown }).select === 'function') {
       const [countResult, versions] = await Promise.all([
         db
@@ -222,11 +195,9 @@ export const versioningService = {
       }
     }
 
-    // Fallback for mocked DBs (unit tests): paginate in memory.
     const allVersions = await versioningRepository.findVersions(db, entryId)
     const total = allVersions.length
 
-    // Apply pagination
     const versions = allVersions.slice(offset, offset + perPage)
     const latestDiff =
       allVersions.length >= 2
@@ -239,19 +210,11 @@ export const versioningService = {
     }
   },
 
-  /**
-   * Get a single version by entry ID and version ID.
-   *
-   * @param db - Database connection
-   * @param entryId - Entry ID
-   * @param versionId - Version ID to retrieve
-   */
   async getVersion(
     db: Database,
     entryId: string,
     versionId: string
   ): Promise<ServiceResult<EntryVersionRow>> {
-    // Verify entry exists
     const entry = await versioningRepository.findEntryById(db, entryId)
     if (!entry) {
       return {
@@ -260,7 +223,6 @@ export const versioningService = {
       }
     }
 
-    // Optimized SQL path: single indexed lookup scoped to (id, entryId).
     if (db && typeof (db as unknown as { select?: unknown }).select === 'function') {
       const rows = await db
         .select()
@@ -280,7 +242,6 @@ export const versioningService = {
       return { success: true, data: version }
     }
 
-    // Fallback for mocked DBs: direct indexed lookup by version ID with fallback for custom mocks
     let version: EntryVersionRow | undefined
     if (typeof versioningRepository.findVersionById === 'function') {
       const v = await versioningRepository.findVersionById(db, versionId)
@@ -305,21 +266,12 @@ export const versioningService = {
     return { success: true, data: version }
   },
 
-  /**
-   * Compute field-level diff between two versions.
-   *
-   * @param db - Database connection
-   * @param entryId - Entry ID
-   * @param versionId1 - First version ID (older)
-   * @param versionId2 - Second version ID (newer)
-   */
   async diffVersions(
     db: Database,
     entryId: string,
     versionId1: string,
     versionId2: string
   ): Promise<ServiceResult<VersionDiffEntry[]>> {
-    // Fetch both versions in parallel (independent indexed lookups).
     const [version1Result, version2Result] = await Promise.all([
       versioningService.getVersion(db, entryId, versionId1),
       versioningService.getVersion(db, entryId, versionId2),
@@ -337,17 +289,6 @@ export const versioningService = {
     return { success: true, data: computeFieldDiff(version1.data || {}, version2.data || {}) }
   },
 
-  /**
-   * Rollback an entry to a previous version.
-   *
-   * Creates a NEW version with data from the specified historical version,
-   * and updates the entry's current data. Does NOT delete intermediate versions.
-   *
-   * @param db - Database connection
-   * @param entryId - Entry ID to rollback
-   * @param versionId - Version ID to rollback to
-   * @param userId - User performing the rollback
-   */
   async rollback(
     db: Database,
     entryId: string,
@@ -355,7 +296,6 @@ export const versioningService = {
     userId?: string,
     tenantScope?: string | null
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
-    // Fetch target version + current entry in parallel (independent reads).
     const [versionResult, entry] = await Promise.all([
       versioningService.getVersion(db, entryId, versionId),
       versioningRepository.findEntryById(db, entryId),
@@ -378,8 +318,6 @@ export const versioningService = {
 
     const restoredData = await restoreDataForCollection(db, entry, targetVersion)
 
-    // Prefer atomic batch (entry update + version row) on real D1; mocks without
-    // batch use the sequential path below with revert on failure.
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     if (hasBatch) {
       try {
@@ -417,12 +355,9 @@ export const versioningService = {
           )
           return { success: true, data: { entry: batchUpdated, newVersion: batchVersion } }
         }
-        // Batch driver returned no rows (mock) — fall through to sequential path.
       } catch {
-        // Fall through to sequential path.
       }
     }
-    // Update entry with expected version check first
     const updateFn =
       typeof versioningRepository.updateWithExpectedVersion === 'function'
         ? () =>
@@ -447,7 +382,6 @@ export const versioningService = {
       }
     }
 
-    // Create new version record with the rolled-back data
     let newVersion
     try {
       newVersion = await versioningRepository.createVersion(db, {
@@ -459,7 +393,6 @@ export const versioningService = {
         createdAt: now,
       })
     } catch (createErr) {
-      // Revert entry to prevent desynchronization
       await versioningRepository.updateEntry(db, entryId, {
         data: entry.data || {},
         version: entry.version,
@@ -468,7 +401,6 @@ export const versioningService = {
       throw createErr
     }
 
-    // Write changelog entry (non-blocking — never fail the rollback)
     await recordRollbackChange(db, entryId, updated, versionId, tenantScope, now)
 
     scheduleDeferredWork(

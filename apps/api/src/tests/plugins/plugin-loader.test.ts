@@ -3,7 +3,6 @@ import { Type, createSchema } from '@/shared/schemas/typebox'
 import { Elysia } from 'elysia'
 import type { TrustedPluginDefinition } from '../../plugins/trusted-plugin-catalog'
 
-// Use cache-busted dynamic imports to avoid mock pollution from other test files
 const {
   createLoadedPluginRoutesController,
   getLoadedPluginAiTools,

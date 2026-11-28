@@ -46,9 +46,6 @@ async function executeGraphQLQuery(options: {
 
 export const graphqlController = new Elysia({ prefix: '/api/graphql' })
   .use(withTenantBindings)
-  /**
-   * GET /api/graphql — GraphiQL interactive playground or query execution.
-   */
   .get('/', {
     query: t.Object({
       query: t.Optional(t.String()),
@@ -59,11 +56,9 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     const acceptHeader = request.headers.get('accept') || ''
     const queryString = query.query
 
-    // Resolve endpoint URL for GraphiQL
     const url = new URL(request.url)
     const endpoint = url.pathname
 
-    // If client explicitly requests application/json without a query string, return 400
     if (!queryString && acceptHeader.includes('application/json') && !acceptHeader.includes('text/html')) {
       set.status = 400
       return {
@@ -71,7 +66,6 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       }
     }
 
-    // If text/html requested or no query given, render GraphiQL HTML
     if (!queryString || acceptHeader.includes('text/html')) {
       set.headers['Content-Type'] = 'text/html; charset=utf-8'
       return renderGraphiQLHtml({
@@ -80,7 +74,6 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       })
     }
 
-    // Execute GET query
     const tenantId = tenantCtx?.tenant.id || 'global'
 
     try {
@@ -114,9 +107,6 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     }
   })
 
-  /**
-   * POST /api/graphql — Execute GraphQL queries with D1 guard enforcement.
-   */
   .post('/', {
     body: t.Object({
       query: t.String(),

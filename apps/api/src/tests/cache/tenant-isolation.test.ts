@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-// Use cache-busted dynamic imports to avoid mock pollution from other test files
 const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
 
-// Mock snapshotService at module level so invalidateByTags picks it up
 const mockGetSnapshotKeysByTag = vi.fn().mockResolvedValue([])
 mock.module('../../cache/snapshot.service', () => ({
   snapshotService: {
@@ -16,8 +14,6 @@ mock.module('../../cache/snapshot.service', () => ({
   },
 }))
 
-// Also re-mock kv.service with a real-like implementation, since invalidation.service.test.ts
-// may have previously replaced it with a minimal mock that lacks required methods
 mock.module('../../cache/kv.service', () => ({
   kvService: {
     async getCurrentVersion(kv: KVNamespace, collectionSlug: string, locale: string, tenantScope?: string) {
@@ -49,14 +45,7 @@ mock.module('../../cache/kv.service', () => ({
 
 const { invalidateByTags } = await import(`../../cache/invalidation.service?bypass=${Date.now()}`)
 
-/**
- * Test suite for cache tenant isolation.
- *
- * Verifies that KV keys, snapshot metadata, and invalidation are properly
- * scoped to tenants using tenant slug prefixes.
- */
 
-// Mock KV namespace
 function createMockKV(): KVNamespace {
   const storage = new Map<string, string>()
 
@@ -87,7 +76,6 @@ describe('KV Service Tenant Isolation', () => {
       const collectionSlug = 'articles'
       const locale = 'en'
 
-      // Store a versioned key for tenant
       await mockKV.put(`${tenantSlug}:version:${collectionSlug}:${locale}`, '3')
 
       const version = await kvService.getCurrentVersion(mockKV, collectionSlug, locale, tenantSlug)
@@ -100,7 +88,6 @@ describe('KV Service Tenant Isolation', () => {
       const collectionSlug = 'articles'
       const locale = 'en'
 
-      // Store a versioned key without tenant
       await mockKV.put(`version:${collectionSlug}:${locale}`, '5')
 
       const version = await kvService.getCurrentVersion(mockKV, collectionSlug, locale)
@@ -126,7 +113,6 @@ describe('KV Service Tenant Isolation', () => {
       const collectionSlug = 'articles'
       const locale = 'en'
 
-      // Set initial version
       await mockKV.put(`${tenantSlug}:version:${collectionSlug}:${locale}`, '2')
 
       const newVersion = await kvService.incrementVersion(
@@ -147,7 +133,6 @@ describe('KV Service Tenant Isolation', () => {
       const collectionSlug = 'articles'
       const locale = 'en'
 
-      // Set initial version
       await mockKV.put(`version:${collectionSlug}:${locale}`, '4')
 
       const newVersion = await kvService.incrementVersion(mockKV, collectionSlug, locale)
@@ -185,10 +170,8 @@ describe('KV Service Tenant Isolation', () => {
       const tenant1 = 'acme'
       const tenant2 = 'globex'
 
-      // Set version 3 for tenant1
       await mockKV.put(`${tenant1}:version:${collectionSlug}:${locale}`, '3')
 
-      // Set version 7 for tenant2
       await mockKV.put(`${tenant2}:version:${collectionSlug}:${locale}`, '7')
 
       const version1 = await kvService.getCurrentVersion(mockKV, collectionSlug, locale, tenant1)
@@ -214,8 +197,6 @@ describe('KV Service Tenant Isolation', () => {
 
 describe('Snapshot Service Tenant Isolation', () => {
   it('includes tenant id in list snapshot metadata', async () => {
-    // This is a unit test for the snapshot structure only
-    // We don't need to mock the full DB and entry resolution
     const tenantId = 'tenant-acme'
 
     const snapshot = {
@@ -281,7 +262,6 @@ describe('Invalidation Service Tenant Isolation', () => {
       const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
-      // Should have incremented the tenant-scoped version
       expect(mockKV.put).toHaveBeenCalledWith('acme:version:articles:en', '2')
       expect(result.invalidatedKeys).toContain('acme:v1:snapshot:articles:en:list')
     })
@@ -294,7 +274,6 @@ describe('Invalidation Service Tenant Isolation', () => {
       const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
-      // Should have incremented the single-tenant version
       expect(mockKV.put).toHaveBeenCalledWith('version:articles:en', '2')
       expect(result.invalidatedKeys).toContain('v1:snapshot:articles:en:list')
     })
@@ -308,11 +287,9 @@ describe('Invalidation Service Tenant Isolation', () => {
       const mockDB = {} as Database
       const result = await invalidateByTags(mockDB, mockKV, ['collection:col-1'])
 
-      // Should increment version for both tenants separately
       expect(mockKV.put).toHaveBeenCalledWith('acme:version:articles:en', '2')
       expect(mockKV.put).toHaveBeenCalledWith('globex:version:articles:en', '2')
 
-      // Both keys should be invalidated
       expect(result.invalidatedKeys).toContain('acme:v1:snapshot:articles:en:list')
       expect(result.invalidatedKeys).toContain('globex:v1:snapshot:articles:en:list')
     })
@@ -321,15 +298,7 @@ describe('Invalidation Service Tenant Isolation', () => {
 
 describe('Sync Tenant Isolation', () => {
   it('sync is inherently tenant-scoped via DB-per-tenant', () => {
-    // Sync controller uses resolveTenantBindings() to get tenant-scoped DB
-    // Each tenant has its own D1 database, so change_log is already isolated
-    // The sync /pull and /push endpoints query the tenant's DB via the resolved binding
 
-    // This test documents the verification:
-    // 1. Sync controller resolves tenant context via hasTenantContext()
-    // 2. Sync controller calls resolveTenantBindings() to get tenant's DB
-    // 3. change_log queries run against tenant's isolated D1 database
-    // 4. No code changes needed — sync is already tenant-scoped
 
     expect(true).toBe(true) // Verification documented
   })

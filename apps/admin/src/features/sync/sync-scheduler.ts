@@ -6,9 +6,6 @@ import { sync } from './sync-engine'
 import { useSyncStore } from './sync-store'
 import { logger } from '@/lib/logger'
 
-/**
- * Sync scheduler state
- */
 let syncInterval: ReturnType<typeof setInterval> | null = null
 let syncEventSource: EventSource | null = null
 let syncEventReconnectTimeout: ReturnType<typeof setTimeout> | null = null
@@ -103,13 +100,9 @@ function startSyncEventStream() {
   }
 }
 
-/**
- * Execute a sync operation with error handling and state updates
- */
 async function executeSyncWithStateUpdates(): Promise<void> {
   const store = useSyncStore.getState()
 
-  // Don't sync if already syncing or offline
   if (store.status === 'syncing' || store.status === 'offline') {
     return
   }
@@ -120,19 +113,15 @@ async function executeSyncWithStateUpdates(): Promise<void> {
 
     const summary = await sync()
 
-    // Update last sync time
     const syncState = await db.syncState.get('global')
     if (syncState?.lastSyncAt) {
       store.setLastSyncAt(syncState.lastSyncAt)
     }
 
-    // Refresh counts
     await store.refreshCounts()
 
-    // Reset status to idle
     store.setStatus('idle')
 
-    // Reset backoff on successful sync
     currentBackoffDelay = 1000
 
     logger.info('Sync completed:', summary)
@@ -141,19 +130,11 @@ async function executeSyncWithStateUpdates(): Promise<void> {
     store.setStatus('error')
     store.setError(error instanceof Error ? error.message : 'Unknown sync error')
 
-    // Apply exponential backoff
     currentBackoffDelay = Math.min(currentBackoffDelay * 2, MAX_BACKOFF_DELAY)
   }
 }
 
-/**
- * Trigger a manual sync operation
- *
- * Debounced to prevent rapid repeated syncs. Will wait for backoff delay
- * if previous sync failed.
- */
 export async function triggerSync(): Promise<void> {
-  // If there's an active backoff (after error), wait before syncing
   if (currentBackoffDelay > 1000) {
     logger.info(`Sync delayed by backoff: ${currentBackoffDelay}ms`)
     await new Promise((resolve) => setTimeout(resolve, currentBackoffDelay))
@@ -162,9 +143,6 @@ export async function triggerSync(): Promise<void> {
   await executeSyncWithStateUpdates()
 }
 
-/**
- * Handle online event - trigger sync when connection is restored
- */
 function handleOnline() {
   const store = useSyncStore.getState()
   logger.info('Network connection restored')
@@ -172,7 +150,6 @@ function handleOnline() {
   currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
   startSyncEventStream()
 
-  // Trigger sync after a short delay to allow connection to stabilize
   setTimeout(() => {
     triggerSync().catch((error) => {
       logger.error('Auto-sync on reconnect failed:', error)
@@ -180,9 +157,6 @@ function handleOnline() {
   }, 1000)
 }
 
-/**
- * Handle offline event - update status
- */
 function handleOffline() {
   const store = useSyncStore.getState()
   logger.info('Network connection lost')
@@ -193,15 +167,7 @@ function handleOffline() {
   clearSyncEventDebounceTimeout()
 }
 
-/**
- * Start the sync scheduler
- *
- * - Registers online/offline event listeners
- * - Starts periodic background sync
- * - Sets initial online/offline status
- */
 export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): void {
-  // Prevent double-start
   if (syncInterval !== null) {
     logger.warn('Sync scheduler already started')
     return
@@ -209,23 +175,19 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
 
   logger.info(`Starting sync scheduler with interval: ${intervalMs}ms`)
 
-  // Set initial online/offline status
   const store = useSyncStore.getState()
   if (!navigator.onLine) {
     store.setStatus('offline')
   }
   void store.refreshCounts()
 
-  // Register online/offline listeners
   if (!isOnlineListenerAttached) {
     window.addEventListener('online', handleOnline)
     window.addEventListener('offline', handleOffline)
     isOnlineListenerAttached = true
   }
 
-  // Start periodic sync
   syncInterval = setInterval(() => {
-    // Only sync if online
     if (navigator.onLine) {
       executeSyncWithStateUpdates().catch((error) => {
         logger.error('Periodic sync failed:', error)
@@ -237,7 +199,6 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
     startSyncEventStream()
   }
 
-  // Trigger initial sync if online
   if (navigator.onLine) {
     clearInitialSyncTimeout()
     initialSyncTimeout = setTimeout(() => {
@@ -249,16 +210,9 @@ export function startSyncScheduler(intervalMs: number = DEFAULT_SYNC_INTERVAL): 
   }
 }
 
-/**
- * Stop the sync scheduler
- *
- * - Clears the periodic sync interval
- * - Removes online/offline event listeners
- */
 export function stopSyncScheduler(): void {
   logger.info('Stopping sync scheduler')
 
-  // Clear interval
   if (syncInterval !== null) {
     clearInterval(syncInterval)
     syncInterval = null
@@ -269,14 +223,12 @@ export function stopSyncScheduler(): void {
   clearSyncEventDebounceTimeout()
   clearInitialSyncTimeout()
 
-  // Remove event listeners
   if (isOnlineListenerAttached) {
     window.removeEventListener('online', handleOnline)
     window.removeEventListener('offline', handleOffline)
     isOnlineListenerAttached = false
   }
 
-  // Reset backoff
   currentBackoffDelay = 1000
   currentSseReconnectDelay = SSE_INITIAL_RECONNECT_DELAY
 }

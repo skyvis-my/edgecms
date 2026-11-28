@@ -1,11 +1,5 @@
 import type { Route } from '@playwright/test'
 
-/**
- * Shared fixtures for the admin Playwright e2e specs (comprehensive-e2e,
- * prd-smoke, visual-chrome). These types, constants and helpers were
- * byte-identical across the three specs; per-spec mock state, command
- * handling and route setups intentionally diverge and stay in each spec.
- */
 
 export type Tenant = {
   id: string

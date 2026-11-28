@@ -1,7 +1,3 @@
-/**
- * Test helpers that drive a real better-auth handler over HTTP-shaped
- * requests, keeping cookies between calls like a browser would.
- */
 
 export const TEST_ORIGIN = 'http://localhost:8787'
 
@@ -79,7 +75,6 @@ function base32Decode(input: string): Uint8Array<ArrayBuffer> {
   return new Uint8Array(out)
 }
 
-/** RFC 6238 TOTP (SHA-1, 6 digits, 30 s) for the secret in an otpauth URI. */
 export async function totpFromUri(totpURI: string, at = Date.now()): Promise<string> {
   const secret = new URL(totpURI).searchParams.get('secret')
   if (!secret) throw new Error('totpURI has no secret')

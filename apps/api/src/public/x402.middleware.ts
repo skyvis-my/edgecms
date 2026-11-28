@@ -91,9 +91,6 @@ async function verifySignature(secret: string, data: string, signatureB64: strin
   }
 }
 
-/**
- * Creates an L402 / x402 challenge for an unauthenticated request to a monetized resource.
- */
 export async function createL402Challenge(
   secret: string,
   resource: string,
@@ -123,9 +120,6 @@ export async function createL402Challenge(
   }
 }
 
-/**
- * Creates a valid settlement proof token for a given challenge.
- */
 export async function createSettlementToken(
   secret: string,
   challengeId: string,
@@ -142,9 +136,6 @@ export async function createSettlementToken(
   return `${payloadB64}.${sig}`
 }
 
-/**
- * Verifies an incoming settlement token from Authorization: L402 <token> or X-402-Token.
- */
 export async function verifyL402Token(
   secret: string,
   token: string,
@@ -156,10 +147,8 @@ export async function verifyL402Token(
     return { valid: false, settled: false, reason: 'missing_token' }
   }
 
-  // Handle "L402 <token>" format if full header string was passed
   const cleanToken = token.startsWith('L402 ') ? token.slice(5).trim() : token.trim()
 
-  // First check if token is stored in KV settlement cache
   if (kv) {
     try {
       const kvSettlement = await kv.get(`x402:settled:${cleanToken}`)
@@ -167,7 +156,6 @@ export async function verifyL402Token(
         return { valid: true, settled: true, challengeId: kvSettlement }
       }
     } catch {
-      // Fall through to cryptographic verification
     }
   }
 
@@ -195,20 +183,14 @@ export async function verifyL402Token(
   }
 }
 
-/**
- * Validate the decoded token payload's expiration and resource binding, and
- * return the settled result on success. Pure so verifyL402Token stays shallow.
- */
 function evaluateTokenClaims(
   data: { exp?: unknown; res?: unknown; cid?: string; id?: string },
   expectedResource: string
 ): VerificationResult {
-  // Check expiration if present
   if (data.exp && typeof data.exp === 'number' && Date.now() > data.exp) {
     return { valid: false, settled: false, reason: 'token_expired' }
   }
 
-  // Check resource binding
   if (data.res && expectedResource && data.res !== expectedResource) {
     return { valid: false, settled: false, reason: 'resource_mismatch' }
   }
@@ -220,9 +202,6 @@ function evaluateTokenClaims(
   }
 }
 
-/**
- * Minimal request context required for the x402 gate middleware.
- */
 export type X402Context = {
   request: Request
   set: {
@@ -231,17 +210,12 @@ export type X402Context = {
   }
 }
 
-/**
- * Determines whether a request targets a monetized collection or resource.
- */
 export function isMonetizedRequest(request: Request, collectionSlug?: string): boolean {
   const url = new URL(request.url)
 
-  // Explicit opt-in via header or query parameter
   if (request.headers.get('x-402-require') === 'true') return true
   if (url.searchParams.get('paywall') === 'true' || url.searchParams.get('x402') === 'true') return true
 
-  // Monetized slug patterns (e.g. premium-*, paywalled-*, paid-*)
   if (collectionSlug) {
     if (
       collectionSlug.startsWith('premium-') ||
@@ -255,10 +229,6 @@ export function isMonetizedRequest(request: Request, collectionSlug?: string): b
   return false
 }
 
-/**
- * Evaluates x402 micropayments access for an Elysia request context.
- * Returns null if allowed (or settled), or returns a 402 Response object if payment is required.
- */
 export async function handleX402Gate(
   ctx: X402Context,
   options: {
@@ -277,7 +247,6 @@ export async function handleX402Gate(
 
   assertX402Secret(options.secret)
 
-  // Check for payment token in headers
   const authHeader = request.headers.get('authorization')
   const x402TokenHeader = request.headers.get('x-402-token')
 
@@ -302,7 +271,6 @@ export async function handleX402Gate(
     }
   }
 
-  // Payment required: generate challenge and return HTTP 402
   const challenge = await createL402Challenge(options.secret, resource, {
     price: options.price,
     currency: options.currency,

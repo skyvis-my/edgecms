@@ -5,17 +5,12 @@ import type { ServiceResult } from '@/shared/utils/service-response'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { invitesRepository, type SignupInviteRow } from './invites.repository'
 
-// Invite role allow-list is security-relevant (tenant role granted on signup); retained for contract callers.
-// fallow-ignore-next-line unused-export
 export const INVITE_TENANT_ROLES = ['owner', 'admin', 'member'] as const
 type InviteTenantRole = (typeof INVITE_TENANT_ROLES)[number]
 
-// Invite TTL default is part of the invite security policy; retained for callers and tests.
-// fallow-ignore-next-line unused-export
 export const DEFAULT_INVITE_TTL_HOURS = 72
 export const MAX_INVITE_TTL_HOURS = 24 * 30
 
-/** Invite fields safe to return to admins; never includes the token hash. */
 type SignupInviteView = {
   id: string
   email: string
@@ -38,7 +33,6 @@ type CreateInviteInput = {
   createdBy?: string
 }
 
-/** Admin sign-up path that accepts an invite token. */
 export function inviteSignUpPath(token: string): string {
   return `/sign-up?invite=${encodeURIComponent(token)}`
 }
@@ -53,9 +47,6 @@ function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-/** SHA-256 of the invite token, hex encoded. Tokens are never stored. */
-// Invite token hashing is security-relevant; retained for tests and verification callers.
-// fallow-ignore-next-line unused-export
 export async function hashInviteToken(token: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token))
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
@@ -88,10 +79,6 @@ function toView(row: SignupInviteRow, now = Date.now()): SignupInviteView {
   }
 }
 
-/**
- * Single-use sign-up invites for the `invite-only` signup policy (PRD HS-01).
- * An invite is bound to one email and can grant membership of one tenant.
- */
 export const invitesService = {
   async create(
     db: Database,
@@ -120,8 +107,6 @@ export const invitesService = {
 
     let tenantId: string | null = null
     if (input.tenantSlug) {
-      // Repository, not tenantsService: this module is imported by the auth
-      // config and must stay free of Worker-only dependencies.
       const tenant =
         (await tenantsRepository.findBySlug(db, input.tenantSlug)) ??
         (await tenantsRepository.findById(db, input.tenantSlug))
@@ -149,10 +134,6 @@ export const invitesService = {
     return { success: true, data: { invite: toView(row, now), token } }
   },
 
-  /**
-   * Emails the invite link when the host configured a sender. Returns whether
-   * it was sent; a failing sender never fails invite creation.
-   */
   async sendInviteEmail(input: {
     sender: AuthEmailSender | undefined
     invite: SignupInviteView
@@ -196,7 +177,6 @@ export const invitesService = {
     return { success: true, data: { id } }
   },
 
-  /** Read-only check used to reject sign-up early with a clear error. */
   async isUsable(db: Database, input: { token: string; email: string }): Promise<boolean> {
     const row = await invitesRepository.findByTokenHash(db, await hashInviteToken(input.token))
     return Boolean(
@@ -208,7 +188,6 @@ export const invitesService = {
     )
   },
 
-  /** Atomically consumes the invite; only one concurrent caller can win. */
   async consume(
     db: Database,
     input: { token: string; email: string }
@@ -220,7 +199,6 @@ export const invitesService = {
     })
   },
 
-  /** Links a consumed invite to the new user and grants its tenant membership. */
   async complete(db: Database, input: { token: string; userId: string }): Promise<void> {
     const row = await invitesRepository.findByTokenHash(db, await hashInviteToken(input.token))
     if (!row || row.usedAt === null || row.usedBy !== null || row.revoked) return

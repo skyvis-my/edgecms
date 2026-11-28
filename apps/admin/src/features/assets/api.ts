@@ -76,7 +76,6 @@ export type SearchAssetsInput = {
 
 export function useSemanticAssetSearch(input: SearchAssetsInput, enabled = true) {
   const normalizedQuery = input.query.trim()
-  // Debounce keystrokes (300ms) so a query fires only after typing pauses.
   const [debouncedQuery, setDebouncedQuery] = useState(normalizedQuery)
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(normalizedQuery), 300)

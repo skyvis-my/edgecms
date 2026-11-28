@@ -70,7 +70,6 @@ describe('HS-07 per-tenant rate limits', () => {
       },
     })
 
-    // Another tenant keeps the framework policy and its own budget.
     for (let i = 0; i < 5; i++) {
       expect((await read(app, '/api/tenants/globex/api/public/articles')).status).toBe(200)
     }
@@ -88,7 +87,6 @@ describe('HS-07 per-tenant rate limits', () => {
     expect(((await blocked.json()) as { error: { details: { scope: string } } }).error.details.scope).toBe(
       'tenant'
     )
-    // Exhausting acme leaves globex untouched.
     expect((await read(app, '/api/tenants/globex/api/public/articles', '198.51.100.4')).status).toBe(200)
   })
 

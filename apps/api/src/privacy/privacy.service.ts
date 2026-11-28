@@ -5,7 +5,6 @@ import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/utils/service-response'
 import { privacyRepository } from './privacy.repository'
 
-/** Per-category cap so one export stays inside Worker memory and time limits. */
 const PRIVACY_EXPORT_LIMIT = 5000
 
 type PrivacyRequester = { kind: 'self' | 'super_admin'; actorId: string }
@@ -20,7 +19,6 @@ function fail(code: PrivacyError['code'], message: string): ServiceResult<never,
   return { success: false, error: { code, message } }
 }
 
-/** Repositories are queried with limit + 1 so `truncated` is exact. */
 function capped<T>(rows: T[]) {
   return {
     items: rows.slice(0, PRIVACY_EXPORT_LIMIT),
@@ -29,11 +27,6 @@ function capped<T>(rows: T[]) {
 }
 
 export const privacyService = {
-  /**
-   * HS-13 export: everything EdgeCMS stores about one user, without secrets
-   * (no password hashes, OAuth tokens or session tokens). Authored content is
-   * listed by reference; the content itself belongs to the tenant.
-   */
   async exportUserData(
     db: Database,
     userId: string,
@@ -102,12 +95,6 @@ export const privacyService = {
     }
   },
 
-  /**
-   * HS-13 deletion: pseudonymize authored-by references, then delete the
-   * account, sessions, linked accounts, memberships and verification rows.
-   * Tenant content is never deleted. Ends with a receipt in the global audit
-   * chain that names only the pseudonym.
-   */
   async deleteUserData(
     db: Database,
     userId: string,
@@ -129,21 +116,17 @@ export const privacyService = {
 
     const memberships = await privacyRepository.listMemberships(db, userId)
     const pseudonym = newPseudonym()
-    // One D1 batch (atomic): a failure leaves nothing half-deleted.
     const { pseudonymized: first, deleted } = await privacyRepository.pseudonymizeAndDelete(
       db,
       userId,
       pseudonym,
       found.email
     )
-    // Second pass catches references written while the account was being deleted.
     const second = await privacyRepository.pseudonymizeReferences(db, userId, pseudonym)
     const pseudonymized = Object.fromEntries(
       Object.entries(first).map(([key, count]) => [key, count + second[key as keyof typeof second]])
     ) as typeof first
 
-    // Invalidate cached tenant tokens; existing access tokens and the
-    // 5-minute session cookie cache expire on their own.
     await Promise.all(
       memberships.map((m) => bumpAuthRevision(options.kv, userId, m.tenantId).catch(() => 0))
     )

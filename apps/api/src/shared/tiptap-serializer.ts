@@ -1,12 +1,3 @@
-/**
- * TipTap / ProseMirror AST Machine Translation Delimiter-Shielding Serializer
- *
- * Converts TipTap rich text into a unified sentence-preserving text string with
- * protected unicode tokens: `⟦m:0⟧inner text⟦/m:0⟧`
- *
- * Allows LLMs and machine translation engines to translate the sentence as a unified
- * grammatical unit while preserving bold, italic, code, links, and mark structures.
- */
 
 export interface TipTapNode {
   type: string
@@ -24,9 +15,6 @@ export interface ShieldedSerializationResult {
   marksMap: Record<number, Array<{ type: string; attrs?: Record<string, unknown> }>>
 }
 
-/**
- * Serializes a TipTap block (e.g. paragraph or full document) into shielded text.
- */
 export function serializeTipTapWithShielding(node: TipTapNode | null | undefined): ShieldedSerializationResult {
   const marksMap: Record<number, Array<{ type: string; attrs?: Record<string, unknown> }>> = {}
   let markCounter = 0
@@ -61,15 +49,11 @@ export function serializeTipTapWithShielding(node: TipTapNode | null | undefined
   }
 }
 
-/**
- * Reconstructs TipTap inline nodes from shielded translated text.
- */
 export function reconstructTipTapNodesFromShielded(
   shieldedText: string,
   marksMap: Record<number, Array<{ type: string; attrs?: Record<string, unknown> }>>
 ): TipTapNode[] {
   const nodes: TipTapNode[] = []
-  // Matches `⟦m:(\d+)⟧(.*?)⟦/m:\1⟧` or plain text segments
   const tokenRegex = /⟦m:(\d+)⟧([\s\S]*?)⟦\/m:\1⟧/g
 
   let lastIndex = 0

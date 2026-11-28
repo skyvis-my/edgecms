@@ -1,10 +1,3 @@
-/**
- * Webhook queue consumer for EdgeCMS.
- *
- * Processes batches of webhook delivery messages from Cloudflare Queues,
- * delivers HTTP POST requests with HMAC signatures, tracks delivery attempts,
- * and implements exponential backoff retry logic.
- */
 
 import { drizzle } from 'drizzle-orm/d1'
 import { and, eq, inArray } from 'drizzle-orm'
@@ -65,11 +58,6 @@ type DeliveryValues = {
   createdAt: string
 }
 
-/**
- * H2 dedup: find an existing delivery row for (eventId, webhookId).
- * Fail-open (undefined) on mock drivers that cannot serve the query —
- * delivery then proceeds and the insert path still dedups via UNIQUE.
- */
 async function findExistingDelivery(
   orm: ReturnType<typeof drizzle>,
   eventId: string,
@@ -90,11 +78,6 @@ async function findExistingDelivery(
   }
 }
 
-/**
- * H2 dedup: insert a delivery row, collapsing queue at-least-once
- * redelivery into an update of the existing (eventId, webhookId) row
- * instead of inflating retry accounting with duplicate rows.
- */
 async function recordDelivery(
   orm: ReturnType<typeof drizzle>,
   values: DeliveryValues
@@ -105,7 +88,6 @@ async function recordDelivery(
   } catch (err) {
     if (!isUniqueConstraintViolation(err)) throw err
   }
-  // UNIQUE hit: update the existing row (race or redelivery).
   try {
     const updateFn = (orm as unknown as { update?: unknown }).update
     if (typeof updateFn !== 'function') return
@@ -141,19 +123,9 @@ async function recordDelivery(
     }
     await chain
   } catch {
-    // Best-effort dedup update; the row already exists.
   }
 }
 
-/**
- * Deliver a webhook HTTP POST request.
- *
- * Makes an HTTP POST request to the webhook URL with the event payload,
- * HMAC signature, and custom headers. Enforces the configured timeout.
- *
- * @param message - The webhook queue message
- * @returns Promise resolving to { success, status, body }
- */
 async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   success: boolean
   status: number
@@ -170,7 +142,6 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       }
     }
 
-    // Build headers
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'EdgeCMS-Webhooks/1.0',
@@ -178,7 +149,6 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       ...message.webhookHeaders,
     }
 
-    // Make HTTP POST request with timeout
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), message.timeout * 1000)
     let response: Response
@@ -193,7 +163,6 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       clearTimeout(timeoutId)
     }
 
-    // Read response body (limit to 10KB to avoid memory issues)
     const bodyText = await response.text()
     const truncatedBody = bodyText.slice(0, 10240)
 
@@ -203,7 +172,6 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       body: truncatedBody,
     }
   } catch (error) {
-    // Handle fetch errors (network errors, timeouts, etc.)
     const errorMessage = error instanceof Error ? error.message : 'Unknown error'
     return {
       success: false,
@@ -213,36 +181,12 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   }
 }
 
-/**
- * Cloudflare Queue consumer handler for webhook delivery.
- *
- * Processes batches of webhook delivery messages, attempts delivery,
- * records results in the webhook_deliveries table, and implements
- * retry logic with exponential backoff.
- *
- * @param batch - Batch of messages from Cloudflare Queue
- * @param env - Cloudflare Worker environment bindings
- *
- * @example
- * ```typescript
- * // In worker main.ts:
- * export default {
- *   async queue(batch, env) {
- *     await handleQueue(batch, env)
- *   }
- * }
- * ```
- */
-// Queue-consumer entry: behaviour pinned by queue-consumer.test.ts / queue-consumer-dedup.test.ts.
-// Deliberately not split this pass — retry/outbox close-out ordering is the delivery guarantee (P5 hold).
-// fallow-ignore-next-line complexity
 export async function handleQueue(
   batch: MessageBatch<WebhookQueueMessage>,
   env: Env
 ): Promise<void> {
   const orm = drizzle(env.DB)
 
-  // Batch-level caches to avoid N-queries multiplier on webhook definitions and idempotency records
   const webhookCache = new Map<string, Promise<typeof webhooks.$inferSelect | undefined>>()
   const deliveryCache = new Map<string, Promise<DeliveryRow | undefined>>()
 
@@ -267,7 +211,6 @@ export async function handleQueue(
     return pending
   }
 
-  // Prefetch unique webhooks across the batch in a single query when multiple webhooks are present
   const uniqueWebhookIds = Array.from(
     new Set(batch.messages.map((m) => m.body.webhookId).filter(Boolean))
   )
@@ -284,11 +227,9 @@ export async function handleQueue(
         }
       }
     } catch {
-      // Best-effort prefetch; getWebhook will fall back on demand
     }
   }
 
-  // Prefetch existing deliveries in bulk to avoid individual findExistingDelivery SELECT queries
   const uniqueEventIds = Array.from(
     new Set(batch.messages.map((m) => m.body.eventPayload?.id).filter(Boolean))
   )
@@ -320,7 +261,6 @@ export async function handleQueue(
         }
       }
     } catch {
-      // Best-effort prefetch; getExistingDelivery will fall back on demand
     }
   }
 
@@ -337,13 +277,10 @@ export async function handleQueue(
     return pending
   }
 
-  // Per-message delivery closure; same hold as handleQueue (pinned by queue-consumer tests).
-  // fallow-ignore-next-line complexity
   await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, async (msg) => {
     const message = msg.body
 
     try {
-      // Defense-in-depth: re-validate webhook existence and tenant scope before delivery.
       const webhook = await getWebhook(message.webhookId)
       const eventScope = resolveEventTenantScope(message.eventPayload)
       if (eventScope === null) {
@@ -392,8 +329,6 @@ export async function handleQueue(
         timeout: clampWebhookTimeoutSeconds(webhook.retryTimeout),
       }
 
-      // H2 dedup (idempotency key = eventId): queue at-least-once redelivery
-      // of an already-delivered (event, webhook) pair acks without re-POST.
       const existingDelivery = await getExistingDelivery(
         message.eventPayload.id,
         message.webhookId
@@ -408,14 +343,11 @@ export async function handleQueue(
         return
       }
 
-      // Attempt delivery
       const result = await deliverWebhook(effectiveMessage)
 
-      // Calculate current attempt number (0-based to 1-based)
       const currentAttempt = (msg.attempts || 0) + 1
 
       if (result.success) {
-        // Delivery succeeded — record as 'delivered'
         const deliveryRow: DeliveryValues = {
           id: crypto.randomUUID(),
           webhookId: message.webhookId,
@@ -436,16 +368,12 @@ export async function handleQueue(
           Promise.resolve(deliveryRow as unknown as DeliveryRow)
         )
 
-        // Acknowledge the message to remove it from the queue
         msg.ack()
       } else {
-        // Delivery failed
         if (currentAttempt < effectiveMessage.maxRetries) {
-          // Retry with exponential backoff
           const delaySeconds = calculateJitteredBackoffDelay(currentAttempt)
           const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
 
-          // Record the failed attempt
           const failedRow: DeliveryValues = {
             id: crypto.randomUUID(),
             webhookId: message.webhookId,
@@ -466,10 +394,8 @@ export async function handleQueue(
             Promise.resolve(failedRow as unknown as DeliveryRow)
           )
 
-          // Retry the message using Cloudflare Queue's native retry mechanism
           msg.retry({ delaySeconds })
         } else {
-          // Max retries exhausted — mark as 'failed'
           const deadRow: DeliveryValues = {
             id: crypto.randomUUID(),
             webhookId: message.webhookId,
@@ -490,7 +416,6 @@ export async function handleQueue(
             Promise.resolve(deadRow as unknown as DeliveryRow)
           )
 
-          // Acknowledge to prevent infinite retry
           msg.ack()
 
           logger.error('webhook_delivery_exhausted', {
@@ -502,12 +427,10 @@ export async function handleQueue(
         }
       }
     } catch (error) {
-      // Unexpected error during processing
       logger.error('webhook_queue_processing_failed', {
         error: error instanceof Error ? error.message : String(error),
       })
 
-      // Retry the message to prevent data loss
       msg.retry()
     }
   })

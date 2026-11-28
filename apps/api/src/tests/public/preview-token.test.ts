@@ -23,7 +23,6 @@ describe('Preview Token Generator & Verifier', () => {
     expect(res.exp).toBeGreaterThan(Math.floor(Date.now() / 1000))
     expect(res.expiresAt).toBeDefined()
 
-    // Verify it with verifyPreviewToken
     const verification = await verifyPreviewToken(res.token, secret, {
       expectedTenantSlug: 'test-tenant',
     })
@@ -56,7 +55,6 @@ describe('Preview Token Generator & Verifier', () => {
       secret,
     })
 
-    // Simulate future time
     const futureTime = res.exp + 10
     const verification = await verifyPreviewToken(res.token, secret, {
       nowSeconds: futureTime,

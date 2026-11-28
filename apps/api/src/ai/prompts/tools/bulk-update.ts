@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { entryStatus, id } from '@/shared/schemas'
 
-/**
- * AI tool for bulk updating multiple entries.
- *
- * This tool allows the AI to apply the same updates to multiple entries at once.
- * Useful for batch operations like "archive old content" or "update product categories".
- */
 export const bulkUpdateTool = {
   name: 'bulkUpdate',
   description:

@@ -2,12 +2,8 @@ import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
 import { tenantsRepository } from './tenants.repository'
 
-/**
- * Cloudflare API v4 base URL.
- */
 const CF_API_BASE = 'https://api.cloudflare.com/client/v4'
 
-/** 404 / not-found from CF API means the resource is already gone — treat as success. */
 function isNotFoundError(data: CloudflareApiResponse, httpStatus: number): boolean {
   if (httpStatus === 404) return true
   return (data.errors ?? []).some(
@@ -15,9 +11,6 @@ function isNotFoundError(data: CloudflareApiResponse, httpStatus: number): boole
   )
 }
 
-/**
- * Cloudflare API response structure.
- */
 interface CloudflareApiResponse<T = unknown> {
   success: boolean
   errors: Array<{ code: number; message: string }>
@@ -25,18 +18,12 @@ interface CloudflareApiResponse<T = unknown> {
   result: T
 }
 
-/**
- * Tenant resource IDs returned after provisioning.
- */
 export interface TenantResources {
   d1DatabaseId: string
   kvNamespaceId: string
   r2BucketName: string
 }
 
-/**
- * Create headers for Cloudflare API requests.
- */
 function createHeaders(apiToken: string): HeadersInit {
   return {
     Authorization: `Bearer ${apiToken}`,
@@ -44,14 +31,6 @@ function createHeaders(apiToken: string): HeadersInit {
   }
 }
 
-/**
- * Provision a D1 database for a tenant.
- *
- * @param accountId - Cloudflare account ID
- * @param tenantSlug - Tenant slug for resource naming
- * @param apiToken - Cloudflare API token with D1 create permission
- * @returns D1 database ID
- */
 export async function provisionD1(
   accountId: string,
   tenantSlug: string,
@@ -74,14 +53,6 @@ export async function provisionD1(
   return data.result.uuid
 }
 
-/**
- * Provision a KV namespace for a tenant.
- *
- * @param accountId - Cloudflare account ID
- * @param tenantSlug - Tenant slug for resource naming
- * @param apiToken - Cloudflare API token with KV create permission
- * @returns KV namespace ID
- */
 export async function provisionKV(
   accountId: string,
   tenantSlug: string,
@@ -104,14 +75,6 @@ export async function provisionKV(
   return data.result.id
 }
 
-/**
- * Provision an R2 bucket for a tenant.
- *
- * @param accountId - Cloudflare account ID
- * @param tenantSlug - Tenant slug for resource naming
- * @param apiToken - Cloudflare API token with R2 create permission
- * @returns R2 bucket name
- */
 export async function provisionR2(
   accountId: string,
   tenantSlug: string,
@@ -135,20 +98,6 @@ export async function provisionR2(
   return data.result.name
 }
 
-/**
- * Run migrations against a newly provisioned D1 database.
- *
- * Executes the provided SQL statements sequentially via the Cloudflare D1 HTTP API.
- * Each migration statement is tracked in a `_migrations` table for idempotency.
- *
- * NOTE: In production, migrations should be pre-compiled into the Worker bundle
- * or managed via Wrangler CLI. This runtime approach is for automated provisioning.
- *
- * @param accountId - Cloudflare account ID
- * @param databaseId - D1 database ID
- * @param apiToken - Cloudflare API token with D1 query permission
- * @param migrations - Array of {name, sql} migration entries to execute
- */
 export async function runTenantMigrations(
   accountId: string,
   databaseId: string,
@@ -157,7 +106,6 @@ export async function runTenantMigrations(
 ): Promise<void> {
   const queryUrl = `${CF_API_BASE}/accounts/${accountId}/d1/database/${databaseId}/query`
 
-  // Create migrations tracking table
   const trackingDDL =
     'CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL)'
   const trackingResponse = await fetch(queryUrl, {
@@ -172,7 +120,6 @@ export async function runTenantMigrations(
   }
 
   for (const migration of migrations) {
-    // Check if migration was already applied
     const checkResponse = await fetch(queryUrl, {
       method: 'POST',
       headers: createHeaders(apiToken),
@@ -188,7 +135,6 @@ export async function runTenantMigrations(
       continue // Already applied
     }
 
-    // Execute migration SQL
     const response = await fetch(queryUrl, {
       method: 'POST',
       headers: createHeaders(apiToken),
@@ -200,7 +146,6 @@ export async function runTenantMigrations(
       throw new Error(`Failed to execute migration ${migration.name}: ${errorMsg}`)
     }
 
-    // Record migration as applied
     const recordResponse = await fetch(queryUrl, {
       method: 'POST',
       headers: createHeaders(apiToken),
@@ -217,26 +162,6 @@ export async function runTenantMigrations(
   }
 }
 
-/**
- * Provision all Cloudflare resources for a tenant.
- *
- * Orchestrates D1, KV, and R2 provisioning, runs database migrations,
- * stores resource IDs in the tenant_resources table, and returns the IDs.
- *
- * If any step fails after resources have been created, attempts cleanup
- * of already-created resources to avoid orphaned resources.
- *
- * @param db - Database connection
- * @param accountId - Cloudflare account ID
- * @param tenantSlug - Tenant slug
- * @param tenantId - Tenant ID for storing resource IDs
- * @param apiToken - Cloudflare API token
- * @param migrations - Optional array of migration entries to apply to the new D1 database
- * @returns Resource IDs
- */
-// Tenant provisioning (isolated D1/KV/R2 + migrations) is an isolation release-gate path;
-// step ordering pinned by provisioning.service.test.ts. Deliberately unsplit this pass (P5 hold).
-// fallow-ignore-next-line complexity
 export async function provisionTenant(
   db: Database,
   accountId: string,
@@ -250,19 +175,14 @@ export async function provisionTenant(
   let r2BucketName: string | undefined
 
   try {
-    // Step 1: Provision D1 database
     d1DatabaseId = await provisionD1(accountId, tenantSlug, apiToken)
 
-    // Step 2: Provision KV namespace
     kvNamespaceId = await provisionKV(accountId, tenantSlug, apiToken)
 
-    // Step 3: Provision R2 bucket
     r2BucketName = await provisionR2(accountId, tenantSlug, apiToken)
 
-    // Step 4: Run database migrations
     await runTenantMigrations(accountId, d1DatabaseId, apiToken, migrations)
 
-    // Step 5: Store resource IDs in database
     await tenantsRepository.setResources(db, tenantId, {
       d1DatabaseId,
       kvNamespaceId,
@@ -277,7 +197,6 @@ export async function provisionTenant(
       r2BucketName,
     }
   } catch (error) {
-    // Attempt cleanup of already-created resources
     logger.error('provisioning_failed_attempting_cleanup', { error: error instanceof Error ? error.message : String(error) })
 
     if (d1DatabaseId) {
@@ -308,13 +227,6 @@ export async function provisionTenant(
   }
 }
 
-/**
- * Delete a D1 database.
- *
- * @param accountId - Cloudflare account ID
- * @param databaseId - D1 database ID
- * @param apiToken - Cloudflare API token with D1 delete permission
- */
 export async function deprovisionD1(
   accountId: string,
   databaseId: string,
@@ -330,20 +242,11 @@ export async function deprovisionD1(
 
   if (!data.success) {
     const errorMsg = data.errors?.[0]?.message || 'Unknown error'
-    // Idempotent delete: already-gone resources (404) count as success so
-    // retries never get stuck half-deprovisioned.
     if (isNotFoundError(data, response.status)) return
     throw new Error(`Failed to deprovision D1 database: ${errorMsg}`)
   }
 }
 
-/**
- * Delete a KV namespace.
- *
- * @param accountId - Cloudflare account ID
- * @param namespaceId - KV namespace ID
- * @param apiToken - Cloudflare API token with KV delete permission
- */
 export async function deprovisionKV(
   accountId: string,
   namespaceId: string,
@@ -364,13 +267,6 @@ export async function deprovisionKV(
   }
 }
 
-/**
- * Delete an R2 bucket.
- *
- * @param accountId - Cloudflare account ID
- * @param bucketName - R2 bucket name
- * @param apiToken - Cloudflare API token with R2 delete permission
- */
 export async function deprovisionR2(
   accountId: string,
   bucketName: string,
@@ -391,18 +287,6 @@ export async function deprovisionR2(
   }
 }
 
-/**
- * Deprovision all Cloudflare resources for a tenant.
- *
- * Orchestrates deletion of D1, KV, and R2 resources, and removes
- * the tenant_resources database record.
- *
- * @param db - Database connection
- * @param accountId - Cloudflare account ID
- * @param tenantSlug - Tenant slug
- * @param tenantId - Tenant ID
- * @param apiToken - Cloudflare API token
- */
 export async function deprovisionTenant(
   db: Database,
   accountId: string,
@@ -410,7 +294,6 @@ export async function deprovisionTenant(
   tenantId: string,
   apiToken: string
 ): Promise<void> {
-  // Get current resource IDs
   const resources = await tenantsRepository.getResources(db, tenantId)
 
   if (!resources) {
@@ -419,7 +302,6 @@ export async function deprovisionTenant(
 
   const errors: Error[] = []
 
-  // Delete D1 database
   if (resources.d1DatabaseId) {
     try {
       await deprovisionD1(accountId, resources.d1DatabaseId, apiToken)
@@ -428,7 +310,6 @@ export async function deprovisionTenant(
     }
   }
 
-  // Delete KV namespace
   if (resources.kvNamespaceId) {
     try {
       await deprovisionKV(accountId, resources.kvNamespaceId, apiToken)
@@ -437,7 +318,6 @@ export async function deprovisionTenant(
     }
   }
 
-  // Delete R2 bucket
   if (resources.r2BucketName) {
     try {
       await deprovisionR2(accountId, resources.r2BucketName, apiToken)
@@ -446,13 +326,11 @@ export async function deprovisionTenant(
     }
   }
 
-  // If any deletions failed, throw a combined error
   if (errors.length > 0) {
     throw new Error(
       `Failed to deprovision some resources: ${errors.map((e) => e.message).join('; ')}`
     )
   }
 
-  // Remove tenant_resources record to allow re-provisioning
   await tenantsRepository.deleteResources(db, tenantId)
 }

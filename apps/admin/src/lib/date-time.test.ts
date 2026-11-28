@@ -8,9 +8,7 @@ describe('toBrowserDateTime', () => {
   })
 
   it('formats an ISO string to yyyy-MM-dd HH:mm:ss', () => {
-    // Use a fixed UTC string and compare with local formatting
     const result = toBrowserDateTime('2024-01-01T00:00:00.000Z')
-    // The result depends on local timezone, but format should match
     expect(result).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/)
   })
 

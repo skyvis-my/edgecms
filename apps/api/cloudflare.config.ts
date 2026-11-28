@@ -1,9 +1,5 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 
-/**
- * Wrangler environments are selected through ctx.mode and the cf --mode flag.
- * @see https://developers.cloudflare.com/workers/wrangler/environments/
- */
 
 
 export default defineConfig((ctx) => {
@@ -56,17 +52,6 @@ export default defineConfig((ctx) => {
 						}),
 						ASSETS: bindings.assets(),
 					},
-					/**
-					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `env.staging.d1_databases.0` require manual migration.
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
 				},
 			};
 		}
@@ -118,17 +103,6 @@ export default defineConfig((ctx) => {
 						}),
 						ASSETS: bindings.assets(),
 					},
-					/**
-					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `env.production.d1_databases.0` require manual migration.
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
 				},
 			};
 		}
@@ -179,17 +153,6 @@ export default defineConfig((ctx) => {
 						}),
 						ASSETS: bindings.assets(),
 					},
-					/**
-					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `d1_databases.0` require manual migration.
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
 				},
 			};
 		}

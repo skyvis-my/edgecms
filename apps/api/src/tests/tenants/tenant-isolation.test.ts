@@ -80,12 +80,6 @@ describe('tenant repository isolation', () => {
   })
 })
 
-/**
- * BOLA hardening proof against a real SQLite database: tenant-scoped reads
- * must never return rows owned by another tenant, and unscoped (missing
- * tenant) reads must fall back to the 'global' scope instead of leaking
- * every tenant's rows.
- */
 describe('tenant isolation against real SQLite', () => {
   const db = createSeededSqliteDb() as unknown as Database
 

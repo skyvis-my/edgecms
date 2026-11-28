@@ -384,7 +384,6 @@ describe('publicController', () => {
   })
 
   it('GET /singleton/:collectionSlug validates singleton preconditions', async () => {
-    // Test 1: Missing collection
     kvService.getSnapshot.mockResolvedValue(null)
     publicRepository.findCollectionBySlug.mockResolvedValueOnce(null)
     const missingCollection = await app.handle(
@@ -392,7 +391,6 @@ describe('publicController', () => {
     )
     expect(missingCollection.status).toBe(404)
 
-    // Test 2: Not a singleton - the singleton endpoint returns 400
     kvService.getSnapshot.mockResolvedValue(null)
     publicRepository.findCollectionBySlug.mockResolvedValueOnce({
       id: 'c1',
@@ -404,7 +402,6 @@ describe('publicController', () => {
     )
     expect(notSingleton.status).toBe(400)
 
-    // Test 3: No published entry
     kvService.getSnapshot.mockResolvedValue(null)
     publicRepository.findCollectionBySlug.mockResolvedValueOnce({
       id: 'c1',
@@ -469,7 +466,6 @@ describe('publicController', () => {
 
     const response = await app.handle(new Request('http://localhost/api/public/singleton/posts'))
     expect(response.status).toBe(200)
-    // Verify the singleton endpoint uses findFirstVisibleEntryForCollection for prefetch
     expect(publicRepository.findFirstVisibleEntryForCollection).toHaveBeenCalledWith(mockDb, 'c1')
   })
 
@@ -595,7 +591,6 @@ describe('publicController', () => {
       size: 1024,
     } as unknown as R2ObjectBody)
 
-    // Full GET request
     const response = await app.handle(
       new Request('http://localhost/api/public/assets/photo-1')
     )
@@ -603,7 +598,6 @@ describe('publicController', () => {
     expect(response.headers.get('cache-tag')).toBe('t:global:a:photo-1')
     expect(response.headers.get('etag')).toBe('"asset-etag-abc"')
 
-    // Conditional GET matching ETag
     const notModifiedResponse = await app.handle(
       new Request('http://localhost/api/public/assets/photo-1', {
         headers: { 'if-none-match': '"asset-etag-abc"' },
@@ -684,7 +678,6 @@ describe('publicController', () => {
       },
     })
 
-    // 304 conditional revalidation
     const conditionalRes = await app.handle(
       new Request('http://localhost/api/public/assets/a1/md.webp', {
         headers: { 'if-none-match': '"pre-rendered-etag"' },
@@ -695,7 +688,6 @@ describe('publicController', () => {
     expect(conditionalRes.headers.get('etag')).toBe('"pre-rendered-etag"')
     expect(conditionalRes.headers.get('content-type')).toBeNull()
 
-    // 416 unsatisfiable range
     const rangeRes = await app.handle(
       new Request('http://localhost/api/public/assets/a1/md.webp', {
         headers: { range: 'bytes=900-1000' },
@@ -705,7 +697,6 @@ describe('publicController', () => {
     expect(rangeRes.headers.get('content-range')).toBe('bytes */800')
     expect(rangeRes.headers.get('content-type')).toBeNull()
 
-    // Unknown range unit ignored (returns 200)
     const unknownUnitRes = await app.handle(
       new Request('http://localhost/api/public/assets/a1/md.webp', {
         headers: { range: 'items=0-10' },
@@ -713,7 +704,6 @@ describe('publicController', () => {
     )
     expect(unknownUnitRes.status).toBe(200)
 
-    // Mismatched If-Range ignored (returns 200)
     const mismatchedIfRangeRes = await app.handle(
       new Request('http://localhost/api/public/assets/a1/md.webp', {
         headers: {
@@ -745,7 +735,6 @@ describe('publicController', () => {
     expect(json.tenantSlug).toBe('acme-corp')
     expect(json.exp).toBeGreaterThan(Math.floor(Date.now() / 1000))
 
-    // Verify token via verification endpoint
     const verifyResponse = await app.handle(
       new Request('http://localhost/api/public/preview-token/verify', {
         method: 'POST',
@@ -767,7 +756,6 @@ describe('publicController', () => {
     const snapshotPayload = { entries: [{ id: 'e1' }], generatedAt: '2026-10-25T00:00:00.000Z' }
     kvService.getSnapshot.mockResolvedValue(snapshotPayload)
 
-    // 1. Initial request receives 200 OK and ETag header
     const initialRes = await app.handle(
       new Request('http://localhost/api/public/posts', {
         headers: { Accept: 'application/json' },
@@ -778,7 +766,6 @@ describe('publicController', () => {
     expect(etag).toBeDefined()
     expect(etag).toMatch(/^W\/"[a-f0-9]+"$/)
 
-    // 2. Conditional request with matching If-None-Match receives 304 Not Modified
     const notModifiedRes = await app.handle(
       new Request('http://localhost/api/public/posts', {
         headers: {
@@ -793,7 +780,6 @@ describe('publicController', () => {
     const text = await notModifiedRes.text()
     expect(text).toBe('')
 
-    // 3. Conditional request with mismatched If-None-Match receives 200 OK
     const mismatchedRes = await app.handle(
       new Request('http://localhost/api/public/posts', {
         headers: {
@@ -804,7 +790,6 @@ describe('publicController', () => {
     )
     expect(mismatchedRes.status).toBe(200)
 
-    // 4. Conditional request with comma-separated list containing matching ETag receives 304
     const multiMatchRes = await app.handle(
       new Request('http://localhost/api/public/posts', {
         headers: {
@@ -815,7 +800,6 @@ describe('publicController', () => {
     )
     expect(multiMatchRes.status).toBe(304)
 
-    // 5. Conditional request with wildcard * or W/"*" receives 304
     const wildcardRes = await app.handle(
       new Request('http://localhost/api/public/posts', {
         headers: {

@@ -7,13 +7,11 @@ const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)))
 const repoRoot = dirname(dirname(packageRoot))
 const distDir = join(packageRoot, 'dist')
 
-// 1. Clean and recreate dist directory
 if (existsSync(distDir)) {
   rmSync(distDir, { recursive: true, force: true })
 }
 mkdirSync(distDir, { recursive: true })
 
-// 2. Bundle with Bun targeting Node
 if (typeof globalThis.Bun !== 'undefined') {
   const bundleResult = await Bun.build({
     entrypoints: [join(packageRoot, 'src', 'index.ts')],
@@ -51,7 +49,6 @@ if (typeof globalThis.Bun !== 'undefined') {
   }
 }
 
-// 3. Ensure executable shebang and permissions
 const outFile = join(distDir, 'index.js')
 let code = readFileSync(outFile, 'utf8')
 if (!code.startsWith('#!/usr/bin/env node')) {
@@ -64,7 +61,6 @@ if (!code.startsWith('#!/usr/bin/env node')) {
 }
 chmodSync(outFile, 0o755)
 
-// 4. Emit type declarations via tsc
 const tsconfigBuildPath = join(packageRoot, 'tsconfig.build.json')
 writeFileSync(
   tsconfigBuildPath,
@@ -120,7 +116,6 @@ try {
   rmSync(tsconfigBuildPath, { force: true })
 }
 
-// 5. Strip shebang from declaration file if emitted
 const dtsFile = join(distDir, 'index.d.ts')
 if (existsSync(dtsFile)) {
   let dtsContent = readFileSync(dtsFile, 'utf8')
@@ -130,7 +125,6 @@ if (existsSync(dtsFile)) {
   }
 }
 
-// 6. Ensure bundled templates exist if building in repo context
 const repoTemplateDir = join(repoRoot, 'templates', 'starter')
 const bundledTemplateDir = join(packageRoot, 'templates', 'starter')
 if (existsSync(repoTemplateDir) && !existsSync(bundledTemplateDir)) {

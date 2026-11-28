@@ -44,10 +44,6 @@ type PublishActionsProps = {
   disabled?: boolean
 }
 
-/**
- * PublishActions component displays action buttons based on entry status
- * and handles publish/unpublish/schedule operations with confirmations
- */
 export function PublishActions({
   entryId,
   currentStatus,
@@ -66,7 +62,6 @@ export function PublishActions({
       onSuccess?.()
     } catch (error) {
       logger.error(`${action} error:`, error)
-      // Error toast is already handled by useExecuteCommand
     } finally {
       setConfirmAction(null)
     }

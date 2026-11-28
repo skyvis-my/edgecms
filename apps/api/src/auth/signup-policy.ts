@@ -5,9 +5,6 @@ import { usersRepository } from '@/users/users.repository'
 import type { SignupPolicy } from './auth-policies'
 import { isListedSuperAdminEmail } from './super-admin'
 
-/** Header alternative to the `inviteToken` sign-up body field. */
-// Header name is part of the sign-up invite contract; retained for callers and tests.
-// fallow-ignore-next-line unused-export
 export const INVITE_TOKEN_HEADER = 'x-edgecms-invite-token'
 
 const MAX_INVITE_TOKEN_LENGTH = 256
@@ -37,7 +34,6 @@ function normalizeInviteToken(raw: string | undefined): string | undefined {
   return token
 }
 
-/** Reads an invite token from the sign-up body (`inviteToken`) or header. */
 export function readInviteToken(ctx: HookContext): string | undefined {
   const fromBody = inviteTokenFromBody(ctx?.body)
   const raw = typeof fromBody === 'string' ? fromBody : inviteTokenFromHeaders(ctx)
@@ -48,12 +44,6 @@ function rejectSignup(code: string, message: string): never {
   throw new APIError('FORBIDDEN', { code, message })
 }
 
-/**
- * An address in SUPER_ADMIN_EMAILS can be registered only when its ownership
- * is proven: an email sender is configured (so the account must verify
- * before it can sign in) or the identity provider already verified it.
- * Without this, anyone could claim a listed address before its owner does.
- */
 export function enforceSuperAdminEmailSignup(input: {
   email: string
   superAdminEmails: string[]
@@ -68,17 +58,6 @@ export function enforceSuperAdminEmailSignup(input: {
   )
 }
 
-/**
- * Enforces the signup policy for one new account (PRD HS-01).
- *
- * `check` validates without side effects (early, clear error on the sign-up
- * endpoint). `consume` is authoritative: it runs right before the user row is
- * written, for every account creation path (email and social), and atomically
- * uses up the invite so it cannot be replayed.
- *
- * The first account of an empty deployment is always allowed so operators can
- * bootstrap a fresh install under `disabled` or `invite-only`.
- */
 export async function enforceSignupPolicy(
   db: Database,
   input: {

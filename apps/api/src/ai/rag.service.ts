@@ -16,14 +16,9 @@ type RagSearchResult = {
   score: number
 }
 
-/**
- * Recursively extracts plain text from entry data values, including
- * TipTap / ProseMirror JSON AST and nested fields.
- */
 export function extractTextFromContent(value: unknown): string {
   if (!value) return ''
   if (typeof value === 'string') {
-    // Strip simple HTML tags if string contains HTML
     return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
   }
   if (typeof value === 'number' || typeof value === 'boolean') {
@@ -34,7 +29,6 @@ export function extractTextFromContent(value: unknown): string {
   }
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>
-    // TipTap / ProseMirror node
     if (obj.text && typeof obj.text === 'string') {
       return obj.text
     }
@@ -46,9 +40,6 @@ export function extractTextFromContent(value: unknown): string {
   return ''
 }
 
-/**
- * Builds a deterministic mock embedding for tests / environments without Workers AI.
- */
 function createDeterministicEmbedding(text: string): number[] {
   const vector = Array.from({ length: EMBEDDING_DIMENSION }, () => 0)
   for (let i = 0; i < text.length; i++) {
@@ -56,14 +47,10 @@ function createDeterministicEmbedding(text: string): number[] {
     const idx = (charCode * 31 + i) % EMBEDDING_DIMENSION
     vector[idx] = ((vector[idx] ?? 0) + (charCode / 255)) % 1
   }
-  // Normalize vector
   const magnitude = Math.sqrt(vector.reduce((sum, val) => sum + val * val, 0)) || 1
   return vector.map((val) => Number((val / magnitude).toFixed(6)))
 }
 
-/**
- * Computes cosine similarity between two numeric vectors.
- */
 function cosineSimilarity(a: number[], b: number[]): number {
   if (a.length !== b.length || a.length === 0) return 0
   let dotProduct = 0
@@ -82,7 +69,6 @@ function cosineSimilarity(a: number[], b: number[]): number {
 
 type AiBindingRun = { run: (model: string, args: unknown) => Promise<unknown> }
 
-/** Attempts an embedding through the native Cloudflare Workers AI hypervisor binding. */
 async function embeddingFromAiBinding(aiBinding: AiBindingRun, text: string): Promise<number[] | null> {
   try {
     const res = (await aiBinding.run(EMBEDDING_MODEL, {
@@ -93,12 +79,10 @@ async function embeddingFromAiBinding(aiBinding: AiBindingRun, text: string): Pr
       return vec
     }
   } catch {
-    // Fall through to outbound fetch or deterministic fallback
   }
   return null
 }
 
-/** Attempts an embedding through the outbound Cloudflare AI REST API. */
 async function embeddingFromCloudflareApi(
   env: Env,
   accountId: string,
@@ -125,24 +109,17 @@ async function embeddingFromCloudflareApi(
       }
     }
   } catch {
-    // Fall through to deterministic fallback
   }
   return null
 }
 
-/**
- * Computes embedding for text using native Cloudflare Workers AI hypervisor binding,
- * outbound Cloudflare AI API, or deterministic fallback.
- */
 export async function getEmbedding(env: Env | undefined, text: string): Promise<number[]> {
-  // 1. Native Cloudflare Workers AI hypervisor binding (12ms-20ms edge SLA)
   const aiBinding = (env as unknown as { AI?: AiBindingRun })?.AI
   if (aiBinding && typeof aiBinding.run === 'function') {
     const vec = await embeddingFromAiBinding(aiBinding, text)
     if (vec) return vec
   }
 
-  // 2. Outbound Cloudflare API fetch
   if (env?.CF_API_TOKEN && env?.CLOUDFLARE_ACCOUNT_ID) {
     const vec = await embeddingFromCloudflareApi(env, env.CLOUDFLARE_ACCOUNT_ID, env.CF_API_TOKEN, text)
     if (vec) return vec
@@ -151,11 +128,6 @@ export async function getEmbedding(env: Env | undefined, text: string): Promise<
   return createDeterministicEmbedding(text)
 }
 
-/**
- * Reciprocal Rank Fusion (RRF)
- * Combines BM25 lexical rank with Vector semantic rank:
- * RRF(d) = (w1 / (k + rank_lexical(d))) + (w2 / (k + rank_vector(d)))
- */
 export function computeReciprocalRankFusion<T extends { entryId: string }>(
   lexicalResults: T[],
   vectorResults: T[],
@@ -187,10 +159,6 @@ export function computeReciprocalRankFusion<T extends { entryId: string }>(
     .sort((a, b) => b.rrfScore - a.rrfScore)
 }
 
-/**
- * Vectorize semantic search. Returns null when the binding is unavailable,
- * yields no matches, or fails, so the caller falls back to database ranking.
- */
 async function searchVectorizeIndex(params: {
   env: Env | undefined
   queryVector: number[]
@@ -240,7 +208,6 @@ async function searchVectorizeIndex(params: {
   }
 }
 
-/** Resolves an entry's collection slug via cache, repository lookup, or collection-id fallback. */
 async function resolveEntryCollectionSlug(
   db: Database,
   entry: { collectionId: string },
@@ -257,17 +224,12 @@ async function resolveEntryCollectionSlug(
       slug = col?.slug
     }
   } catch {
-    // Ignore collection lookup failure
   }
   slug = slug || entry.collectionId || ''
   if (slug) slugMap.set(entry.collectionId, slug)
   return slug
 }
 
-/**
- * Resolves the collection id to filter fallback ranking by.
- * Returns null when the slug matches no collection, undefined when no filter applies.
- */
 async function resolveFilterCollectionId(
   db: Database,
   collectionSlug: string | undefined,
@@ -281,14 +243,10 @@ async function resolveFilterCollectionId(
       return targetCol.id
     }
   } catch {
-    // Fall through
   }
   return undefined
 }
 
-/**
- * Resilient fallback: Query published entries from database and rank by embedding similarity.
- */
 async function searchDatabaseFallback(params: {
   db: Database
   queryVector: number[]
@@ -346,9 +304,6 @@ async function searchDatabaseFallback(params: {
 }
 
 export const ragService = {
-  /**
-   * Indexes a published entry's content into Vectorize for semantic retrieval.
-   */
   async indexPublishedEntry(
     db: Database,
     env: Env | undefined,
@@ -356,7 +311,6 @@ export const ragService = {
     tenantId?: string
   ): Promise<boolean> {
     try {
-      // HS-14: published content is not embedded for tenants with AI turned off.
       if (!(await isTenantAiEnabled({ db, workerEnv: env, tenantId }))) {
         return false
       }
@@ -377,7 +331,6 @@ export const ragService = {
       const vector = await getEmbedding(env, fullText)
       const vectorId = `content:${tenantId ?? 'global'}:${entryId}`
 
-      // If Vectorize binding is available, upsert vector with metadata
       const vectorize = env?.ASSET_VECTORS as unknown as {
         upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
       } | undefined
@@ -408,9 +361,6 @@ export const ragService = {
     }
   },
 
-  /**
-   * Removes an unpublished or deleted entry from Vectorize index.
-   */
   async removePublishedEntry(
     env: Env | undefined,
     entryId: string,
@@ -435,9 +385,6 @@ export const ragService = {
     return false
   },
 
-  /**
-   * Searches content semantically across published entries using natural language queries.
-   */
   async searchRag(params: {
     db: Database
     env: Env | undefined
@@ -453,7 +400,6 @@ export const ragService = {
 
     const queryVector = await getEmbedding(env, cleanQuery)
 
-    // 1. If Vectorize binding is available, perform vector similarity search
     const vectorResults = await searchVectorizeIndex({
       env,
       queryVector,
@@ -463,7 +409,6 @@ export const ragService = {
     })
     if (vectorResults) return vectorResults
 
-    // 2. Resilient fallback: rank published entries from the database by embedding similarity
     return searchDatabaseFallback({ db, queryVector, tenantId, collectionSlug, limit })
   },
 }

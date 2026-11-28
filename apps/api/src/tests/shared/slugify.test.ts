@@ -125,7 +125,6 @@ describe('slugify', () => {
 
     it('removes emoji characters', () => {
       const result = slugify('hello world')
-      // Emojis should be removed as they are non a-z0-9
       expect(result).toBe('hello-world')
     })
 
@@ -138,7 +137,6 @@ describe('slugify', () => {
     })
 
     it('removes accented vowels', () => {
-      // accented chars become empty, producing hyphens
       const result = slugify('resume')
       expect(result).toBe('resume')
     })
@@ -164,9 +162,7 @@ describe('slugify', () => {
     })
 
     it('strips diacritical marks from latin-range characters', () => {
-      // The regex [^a-z0-9] strips accented characters entirely
       const result = slugify('\u00e9l\u00e8ve')
-      // e-accent chars are non a-z, so stripped; 'l' and 've' remain
       expect(result).toBe('l-ve')
     })
 

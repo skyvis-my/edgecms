@@ -1,14 +1,5 @@
 import { resolveApiBasePath } from './api-base-path'
 
-/**
- * Short-lived RBAC access-token manager for the admin SPA.
- *
- * The API mints stateless tokens (`GET /api/auth/access-token`) that let the
- * security guard skip session + membership D1 reads. This module:
- * - caches one token per tenant (plus a global token) with proactive refresh,
- * - deduplicates in-flight mints,
- * - never throws: token failures fall back to cookie-session requests.
- */
 
 const REFRESH_MARGIN_MS = 60_000
 const FALLBACK_TTL_MS = 9 * 60_000
@@ -22,7 +13,6 @@ function keyFor(tenantSlug: string | null): string {
   return tenantSlug ?? ''
 }
 
-/** Test-only reset for the module-level cache. */
 export function __resetAccessTokenCacheForTests(): void {
   tokenCache.clear()
   inflight.clear()
@@ -67,20 +57,12 @@ function isFresh(entry: CachedToken, now: number = Date.now()): boolean {
   return entry.expiresAtMs - REFRESH_MARGIN_MS > now
 }
 
-/**
- * Sync read for the request hot path. Returns the token only when it is
- * fresh enough to use; otherwise null (no fetch here, by design).
- */
 export function getCachedAccessToken(tenantSlug: string | null): string | null {
   const entry = tokenCache.get(keyFor(tenantSlug))
   if (!entry || !isFresh(entry)) return null
   return entry.token
 }
 
-/**
- * Ensure a fresh token, deduplicating concurrent mints.
- * Resolves null when minting fails — callers fall back to cookies.
- */
 export function ensureAccessToken(
   tenantSlug: string | null,
   options?: { force?: boolean }
@@ -105,10 +87,6 @@ export function ensureAccessToken(
   return run
 }
 
-/**
- * Fire-and-forget refresh when a cached token exists but is near expiry.
- * No-op when nothing is cached, so idle pages and tests stay quiet.
- */
 export function refreshAccessTokenIfExpiring(tenantSlug: string | null): void {
   const key = keyFor(tenantSlug)
   const entry = tokenCache.get(key)
@@ -117,7 +95,6 @@ export function refreshAccessTokenIfExpiring(tenantSlug: string | null): void {
   void ensureAccessToken(tenantSlug, { force: true }).catch(() => {})
 }
 
-/** Drop cached tokens: all on sign-out, or one scope on tenant switch. */
 export function clearAccessTokens(tenantSlug?: string | null): void {
   if (tenantSlug === undefined) {
     tokenCache.clear()

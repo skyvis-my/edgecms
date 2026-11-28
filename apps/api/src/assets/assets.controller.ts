@@ -82,13 +82,11 @@ function parseOptionalString(value: string | null | undefined): string | undefin
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-/** Trimmed non-empty string from a multipart field (only when it is a string). */
 function optionalStringField(body: Record<string, unknown> | null, key: string): string | undefined {
   const value = body?.[key]
   return parseOptionalString(typeof value === 'string' ? value : undefined)
 }
 
-/** Numeric multipart field: already-number wins, numeric string parses. */
 function numberField(value: unknown): number | undefined {
   return typeof value === 'number' ? value : parseOptionalNumber(typeof value === 'string' ? value : undefined)
 }
@@ -135,7 +133,6 @@ function isUploadSizeExceededError(error: unknown): boolean {
   return error instanceof Error && error.message.includes('Asset upload exceeds maximum size')
 }
 
-/** 413/400 envelope for failures while normalizing the upload payload. */
 function uploadInputErrorResponse(
   error: unknown,
   maxUploadBytes: number,
@@ -153,7 +150,6 @@ function uploadInputErrorResponse(
   )
 }
 
-/** 413/415/5xx envelope for failures from assetsService.upload itself. */
 function uploadFailureResponse(
   error: unknown,
   params: {
@@ -211,7 +207,6 @@ async function normalizeUploadInput(ctx: {
   return normalizeMultipartUpload(ctx)
 }
 
-/** Multipart branch of normalizeUploadInput: file field + text metadata. */
 async function normalizeMultipartUpload(ctx: {
   body: unknown
   request: Request
@@ -261,7 +256,6 @@ function getDeferredWorkScheduler(ctx: unknown) {
     : undefined
 }
 
-/** HS-05: deleted assets stop counting toward stored media bytes. */
 function recordDeletedBytes(
   ctx: { request: Request },
   tenantCtx: TenantContext | undefined,
@@ -327,7 +321,6 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         maxUploadDimension,
         allowedMimeTypes
       )
-      // Meter what was stored, the same measure deletes subtract.
       if (tenantCtx?.tenant && asset) {
         hostRuntime.usage.record(ctx, {
           tenantId: tenantCtx.tenant.id,

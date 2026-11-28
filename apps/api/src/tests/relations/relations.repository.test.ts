@@ -274,15 +274,7 @@ describe('relationsRepository', () => {
   })
 })
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
-/**
- * Recursively check whether a drizzle WHERE condition references the
- * relations tenantId column. Drizzle conditions are SQL objects holding
- * `queryChunks`; columns carry a `name` and a `table` reference.
- */
 function mentionsTenant(node: unknown, seen: Set<unknown> = new Set()): boolean {
   if (!node || typeof node !== 'object' || seen.has(node)) return false
   seen.add(node)

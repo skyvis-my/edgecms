@@ -26,7 +26,6 @@ describe('super-admin helpers', () => {
     const env = { SUPER_ADMIN_EMAILS: 'admin@example.com' }
     expect(isSuperAdminUser({ email: 'admin@example.com', emailVerified: false }, env)).toBe(false)
     expect(isSuperAdminUser({ email: 'admin@example.com', emailVerified: true }, env)).toBe(true)
-    // The superadmin role is assigned by admins, not self-asserted, so it needs no email check.
     expect(isSuperAdminUser({ email: 'x@example.com', role: 'superadmin' }, env)).toBe(true)
   })
 

@@ -5,27 +5,10 @@ import { entriesService } from './entries.service'
 import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
 import { toServiceResponse, createErrorEnvelope } from '@/shared/utils/service-response'
 
-/**
- * ElysiaJS controller for entry CRUD endpoints.
- *
- * All routes are protected with `{ auth: true }` and return responses
- * in the standard API envelope format.
- *
- * Note: These endpoints provide direct CRUD access for internal use and reads.
- * For admin mutations with versioning and audit logging, prefer using the
- * command endpoint at POST /api/admin/commands.
- *
- * Registered under `/api/admin/entries` in the main app.
- */
 export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET / — List entries with optional filtering.
-   * Query params: collectionId, status, page, perPage, populate, depth, locale
-   * Filter params: filter[field][operator]=value, sort=-field1,field2
-   */
   .get('/', {
     auth: true,
     query: t.Object({
@@ -50,7 +33,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
-    // Parse filter and sort params from query string
     const allQueryParams = query as Record<string, string | undefined>
     const { filters, sort, errors } = parsePublicFilters(allQueryParams)
 
@@ -97,12 +79,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     }
   })
 
-  /**
-   * GET /batch — Get multiple entries by ID in a single request.
-   * Query params: ids (comma-separated entry IDs, max 50)
-   *
-   * Must be registered before /:entryId to avoid route shadowing.
-   */
   .get('/batch', {
     auth: true,
     query: t.Object({
@@ -122,10 +98,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     return toServiceResponse(set, result)
   })
 
-  /**
-   * POST /:entryId/duplicate — Duplicate an entry by ID.
-   * Creates a copy with draft status and a new slug ending in -copy.
-   */
   .post('/:entryId/duplicate', { auth: true }, async ({ db, params, user, set, tenantCtx }) => {
     const result = await entriesService.duplicate(
       db,
@@ -136,10 +108,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
-  /**
-   * GET /:entryId — Get an entry by ID.
-   * Optional query params: populate (comma-separated field names), depth (1-3), locale
-   */
   .get('/:entryId', {
     auth: true,
     query: t.Object({
@@ -163,9 +131,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     )
   })
 
-  /**
-   * POST / — Create a new entry.
-   */
   .post('/', {
     auth: true,
     body: t.Object({
@@ -179,9 +144,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
-  /**
-   * PUT /:entryId — Update an entry by ID.
-   */
   .put('/:entryId', {
     auth: true,
     body: t.Object({
@@ -201,9 +163,6 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     return toServiceResponse(set, result)
   })
 
-  /**
-   * DELETE /:entryId — Delete an entry by ID.
-   */
   .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await entriesService.deleteById(db, params.entryId, tenantCtx?.tenant.id)
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })

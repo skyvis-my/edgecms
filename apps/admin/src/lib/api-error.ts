@@ -77,7 +77,6 @@ export function toApiClientError(
 export type LimitErrorInfo = {
   kind: 'quota' | 'rate'
   dimension?: string
-  /** Absolute http(s) URL from the host; anything else is dropped. */
   upgradeUrl?: string
   retryAfterSeconds?: number
 }
@@ -92,7 +91,6 @@ function safeHttpUrl(value: unknown): string | undefined {
   }
 }
 
-/** Quota (402 `QUOTA_EXCEEDED`) or rate (429 `RATE_LIMITED`) details from the API (HS-06/07). */
 export function getLimitErrorInfo(error: unknown): LimitErrorInfo | undefined {
   if (!(error instanceof ApiClientError)) return undefined
   const kind =

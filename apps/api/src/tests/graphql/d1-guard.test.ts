@@ -4,8 +4,6 @@ import { validateD1Guards } from '@/graphql/d1-guard'
 
 describe('D1 Guard (Depth and Complexity Limits)', () => {
   it('allows query with depth <= 3', () => {
-    // Depth 1: posts
-    // Depth 2: id, title, slug
     const query = `
       query GetPosts {
         posts {
@@ -22,9 +20,6 @@ describe('D1 Guard (Depth and Complexity Limits)', () => {
   })
 
   it('allows query with depth exactly 3', () => {
-    // Depth 1: posts
-    // Depth 2: author
-    // Depth 3: name
     const query = `
       query GetPostsWithAuthor {
         posts {
@@ -41,10 +36,6 @@ describe('D1 Guard (Depth and Complexity Limits)', () => {
   })
 
   it('rejects query with depth 4 (> 3)', () => {
-    // Depth 1: posts
-    // Depth 2: author
-    // Depth 3: profile
-    // Depth 4: bio
     const query = `
       query DeepQuery {
         posts {
@@ -86,7 +77,6 @@ describe('D1 Guard (Depth and Complexity Limits)', () => {
   })
 
   it('rejects queries exceeding node complexity limit', () => {
-    // Generates a query with many fields
     const fields = Array.from({ length: 60 }, (_, i) => `f${i}: field`).join('\n')
     const query = `
       query BigQuery {

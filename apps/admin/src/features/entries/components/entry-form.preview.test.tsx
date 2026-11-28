@@ -98,11 +98,9 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
     const toggleBtn = screen.getByTestId('live-preview-toggle')
     fireEvent.click(toggleBtn)
 
-    // Split-screen pane is now visible
     expect(screen.getByTestId('live-preview-pane')).toBeDefined()
     expect(toggleBtn.textContent).toContain('Hide Preview')
 
-    // Fetched ephemeral preview token and updated badge
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith(
         '/api/tenants/acme-test/public/preview-token',
@@ -111,7 +109,6 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       expect(screen.getByText('Token Signed')).toBeDefined()
     })
 
-    // Iframe is rendered
     const iframe = screen.getByTestId('live-preview-iframe') as HTMLIFrameElement
     expect(iframe).toBeDefined()
     expect(iframe.src).toContain('http://localhost:3000/preview')
@@ -133,13 +130,11 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
     expect(tabletBtn).toBeDefined()
     expect(mobileBtn).toBeDefined()
 
-    // Switch to Mobile
     fireEvent.click(mobileBtn)
     const iframe = screen.getByTestId('live-preview-iframe')
     const container = iframe.parentElement
     expect(container?.className).toContain('w-[375px]')
 
-    // Switch to Tablet
     fireEvent.click(tabletBtn)
     expect(container?.className).toContain('w-[768px]')
   })
@@ -159,30 +154,25 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       writable: true,
     })
 
-    // Simulate iframe onload triggering ready
     await act(async () => {
       fireEvent.load(iframe)
     })
 
-    // Wait for initial handshake
     await waitFor(() => {
       expect(postMessageMock).toHaveBeenCalled()
     })
 
-    // Clear and type into title field
     postMessageMock.mockClear()
     const titleInput = screen.getByTestId('field-title')
     await act(async () => {
       fireEvent.change(titleInput, { target: { value: 'My Real-Time Draft Title' } })
     })
 
-    // Wait for slug auto-generation state update to flush
     await waitFor(() => {
       const slugInput = document.getElementById('entry-slug') as HTMLInputElement
       expect(slugInput?.value).toBe('my-real-time-draft-title')
     })
 
-    // Verify draft data streamed directly to iframe without saving to database
     await waitFor(() => {
       expect(postMessageMock).toHaveBeenCalled()
       const calls = postMessageMock.mock.calls
@@ -208,7 +198,6 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       writable: true,
     })
 
-    // Simulate iframe sending ready event
     await act(async () => {
       window.dispatchEvent(
         new MessageEvent('message', {

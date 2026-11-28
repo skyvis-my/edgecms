@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-// Mock the entries repository before importing
 const mockEntriesRepository = {
   findById: mock(),
   findVersions: mock(),
@@ -28,9 +27,6 @@ describe('versioningRepository', () => {
     vi.restoreAllMocks()
   })
 
-  // ==========================================================================
-  // findEntryById
-  // ==========================================================================
   describe('findEntryById', () => {
     it('delegates to entriesRepository.findById', async () => {
       const entry = {
@@ -58,9 +54,6 @@ describe('versioningRepository', () => {
     })
   })
 
-  // ==========================================================================
-  // findVersions
-  // ==========================================================================
   describe('findVersions', () => {
     it('delegates to entriesRepository.findVersions', async () => {
       const versions = [
@@ -86,9 +79,6 @@ describe('versioningRepository', () => {
     })
   })
 
-  // ==========================================================================
-  // createVersion
-  // ==========================================================================
   describe('createVersion', () => {
     it('delegates to entriesRepository.createVersion with data', async () => {
       const versionData = {
@@ -124,9 +114,6 @@ describe('versioningRepository', () => {
     })
   })
 
-  // ==========================================================================
-  // updateEntry
-  // ==========================================================================
   describe('updateEntry', () => {
     it('delegates to entriesRepository.update', async () => {
       const updatedEntry = {

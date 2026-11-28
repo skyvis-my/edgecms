@@ -15,7 +15,6 @@ describe('Domain 2: Edge-Native Search & Reciprocal Rank Fusion (RRF)', () => {
 
     const blended = computeReciprocalRankFusion(lexicalResults, vectorResults, 60)
 
-    // e2 appears in both lexical (#2) and vector (#1), so its blended score should be highest!
     expect(blended[0]?.entryId).toBe('e2')
     expect(blended[0]?.rrfScore).toBeGreaterThan(blended[1]?.rrfScore ?? 0)
     expect(blended).toHaveLength(3)

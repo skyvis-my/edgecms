@@ -15,15 +15,9 @@ function downloadJson(data: unknown, filename: string) {
   link.href = url
   link.download = filename
   link.click()
-  // Revoking synchronously can cancel the download in some browsers.
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-/**
- * HS-13: self-service export and deletion of the signed-in user's personal data.
- * Deletion removes the account and pseudonymizes authored-by references;
- * tenant content stays with the tenant.
- */
 export function PersonalDataSection() {
   const [exporting, setExporting] = useState(false)
   const [open, setOpen] = useState(false)
@@ -45,8 +39,6 @@ export function PersonalDataSection() {
   async function handleDelete() {
     setDeleting(true)
     try {
-      // The server deletes every session and clears the session cookies, so no
-      // sign-out call is needed (it would reuse the cached session cookie).
       await edenPost('/me/data-deletion', { confirm: CONFIRM_WORD })
       window.location.assign('/sign-in')
     } catch (err) {

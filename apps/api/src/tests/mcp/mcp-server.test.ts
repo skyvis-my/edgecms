@@ -32,7 +32,6 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
-/** Request messages always get a reply; narrow away the notification `null`. */
 async function processMcpMessage(...args: Parameters<typeof rawProcessMcpMessage>) {
   const response = await rawProcessMcpMessage(...args)
   if (!response) throw new Error('expected a JSON-RPC response')
@@ -51,7 +50,6 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
       source: 'ai',
     },
     tenantScope: 'tenant-smoke',
-    // HS-14: the tenant's AI switch is on for these tool tests.
     env: { DB: aiSwitchD1(true) } as unknown as Env,
   }
 
@@ -210,7 +208,6 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
   })
 
   it('successfully executes staged mutation when preview receipt is verified', async () => {
-    // 1. Stage a command with preview
     mockExecuteCommand.mockResolvedValueOnce({
       commandId: 'cmd-dry-1',
       type: 'createEntry',
@@ -239,7 +236,6 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     const previewData = JSON.parse(previewFirstItem.text)
     const receiptId = previewData.previewReceipt
 
-    // 2. Execute with previewReceipt
     mockExecuteCommand.mockResolvedValueOnce({
       commandId: 'cmd-exec-1',
       type: 'createEntry',
@@ -269,7 +265,6 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
     expect(execData.status).toBe('success')
     expect(execData.commandId).toBe('cmd-exec-1')
 
-    // 3. Replay attempt should be rejected
     const replayRes = await processMcpMessage(ctx, {
       jsonrpc: '2.0',
       id: 8,

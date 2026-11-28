@@ -23,21 +23,10 @@ function resolveWebhookDestinationPolicy(workerEnv: { WEBHOOK_ALLOWED_HOSTS?: st
   }
 }
 
-/**
- * ElysiaJS controller for webhook CRUD endpoints.
- *
- * All routes are protected with `{ auth: true }` and return responses
- * in the standard API envelope format.
- *
- * Registered under `/api/admin/webhooks` in the main app.
- */
 export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET / — List all webhooks.
-   */
   .get('/', { auth: true }, async ({ db, tenantCtx }) => {
     const result = await webhooksService.findAll(db, tenantCtx?.tenant.id)
     if (!result.success) {
@@ -49,9 +38,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     }
   })
 
-  /**
-   * POST / — Create a new webhook.
-   */
   .post('/', {
     auth: true,
     body: t.Object({
@@ -74,9 +60,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return toServiceResponse(set, result, { successStatus: 201, defaultErrorStatus: 400 })
   })
 
-  /**
-   * GET /signing — Return webhook signature header documentation.
-   */
   .get('/signing', { auth: true }, async () => {
     return {
       success: true as const,
@@ -89,9 +72,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     }
   })
 
-  /**
-   * GET /:webhookId — Get a webhook by ID.
-   */
   .get('/:webhookId', { auth: true }, async ({ db, params, tenantCtx }) => {
     const result = await webhooksService.findById(db, params.webhookId, tenantCtx?.tenant.id)
     if (!result.success) {
@@ -100,9 +80,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return { success: true as const, data: redactWebhookSecret(result.data) }
   })
 
-  /**
-   * PUT /:webhookId — Update a webhook by ID.
-   */
   .put('/:webhookId', {
     auth: true,
     body: t.Object({
@@ -129,9 +106,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return { success: true as const, data: redactWebhookSecret(result.data) }
   })
 
-  /**
-   * DELETE /:webhookId — Delete a webhook by ID.
-   */
   .delete('/:webhookId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await webhooksService.deleteById(
       db,
@@ -141,9 +115,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })
 
-  /**
-   * POST /:webhookId/test — Send a test delivery to the webhook.
-   */
   .post('/:webhookId/test', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     const result = await webhooksService.testDelivery(
       db,
@@ -153,9 +124,6 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return toServiceResponse(set, result, { defaultErrorStatus: 500 })
   })
 
-  /**
-   * GET /:webhookId/deliveries — List delivery logs for a webhook (paginated).
-   */
   .get('/:webhookId/deliveries', {
     auth: true,
     query: t.Object({

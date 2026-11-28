@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for deleting an entry.
- *
- * This tool allows the AI to permanently remove entries from collections.
- * Use with caution — this operation cannot be undone.
- */
 export const deleteEntryTool = {
   name: 'deleteEntry',
   description:

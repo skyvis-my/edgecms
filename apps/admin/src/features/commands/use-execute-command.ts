@@ -8,9 +8,6 @@ import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
 import { logger } from '@/lib/logger'
 
-/**
- * Command execution response from the API
- */
 export type CommandResult = {
   commandId: string
   type: string
@@ -20,9 +17,6 @@ export type CommandResult = {
   executedAt: string
 }
 
-/**
- * Diff entry structure from the backend
- */
 export type DiffEntry = {
   field: string
   before: unknown
@@ -30,14 +24,6 @@ export type DiffEntry = {
   action: 'add' | 'update' | 'remove'
 }
 
-/**
- * Hook to execute a command via the commands endpoint
- *
- * Posts the command envelope to `/api/admin/commands` and handles:
- * - Success responses
- * - Version conflict errors (409)
- * - General errors
- */
 export function useExecuteCommand() {
   return useMutation({
     mutationFn: async (envelope: CommandEnvelope): Promise<CommandResult> => {
@@ -72,7 +58,6 @@ export function useExecuteCommand() {
       }
     },
     onError: (error: Error) => {
-      // Check if this is a version conflict error
       if (error instanceof ApiClientError && error.status === 409) {
         toast.error('This entry was modified by someone else. Please refresh and try again.')
       } else {
@@ -82,12 +67,6 @@ export function useExecuteCommand() {
   })
 }
 
-/**
- * Hook to execute a dry-run command (preview changes without executing)
- *
- * Sets `dryRun: true` on the envelope and returns diff entries instead
- * of executing the command.
- */
 export function useDryRunCommand() {
   return useMutation({
     mutationFn: async (envelope: CommandEnvelope): Promise<DiffEntry[]> => {

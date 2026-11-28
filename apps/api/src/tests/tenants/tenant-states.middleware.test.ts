@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia, t } from 'elysia'
 
-// HS-04 tenant states through the real tenant middleware.
 const mockEnv: { DB: Record<string, never>; SUPER_ADMIN_EMAILS?: string } = {
   DB: {},
   SUPER_ADMIN_EMAILS: 'root@example.com',
@@ -181,8 +180,6 @@ describe('isPublicReadRequest', () => {
 })
 
 describe('tenant resolution with route params schemas', () => {
-  // A route `params` schema drops `tenantSlug` from the group prefix before the
-  // middleware's derive runs, so the slug must come from the request path.
   const schemaApp = new Elysia().group('/api/tenants/:tenantSlug', (group) =>
     group.use(tenantMiddleware).use(
       new Elysia({ prefix: '/api/public', normalize: 'typebox' }).get(

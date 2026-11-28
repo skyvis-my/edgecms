@@ -9,15 +9,10 @@ type AuditUser = { id: string; email?: string | null; emailVerified?: boolean | 
 
 const TENANT_AUDIT_ROLES = new Set(['owner', 'admin'])
 
-/**
- * The audit ledger lives in the main (control-plane) D1 so one scope's chain
- * never splits across tenant-dedicated databases.
- */
 export function getAuditDb(workerEnv: Pick<Env, 'DB'> | undefined, fallback: Database): Database {
   return workerEnv?.DB ? createDb(workerEnv.DB) : fallback
 }
 
-/** Super-admin by role or a verified SUPER_ADMIN_EMAILS address. Fails closed (no dev-mode bypass). */
 export function isSuperAdminUser(user: AuditUser | undefined, workerEnv: Partial<Env>): boolean {
   if (!user) return false
   if (hasSuperAdminRole(user.role)) return true
@@ -32,11 +27,6 @@ export type AuditScopeAccess =
   | { allowed: true; scope: string }
   | { allowed: false; status: 401 | 403; code: 'UNAUTHORIZED' | 'FORBIDDEN'; message: string }
 
-/**
- * Who may read a chain: tenant owners/admins (and super-admins) for a tenant
- * scope; only super-admins for the global scope. The scope always comes from
- * the resolved tenant context, never from request input.
- */
 export async function resolveAuditScopeAccess(input: {
   user: AuditUser | undefined
   tenantCtx: TenantContext | undefined
@@ -49,7 +39,6 @@ export async function resolveAuditScopeAccess(input: {
   }
   const superAdmin = isSuperAdminUser(user, workerEnv)
 
-  // No resolved tenant: only super-admins may read, and they read the global chain.
   if (!tenantCtx?.tenant) {
     return superAdmin
       ? { allowed: true, scope: AUDIT_GLOBAL_SCOPE }

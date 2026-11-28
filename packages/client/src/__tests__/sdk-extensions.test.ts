@@ -41,7 +41,6 @@ describe('@edgecms/client extensions', () => {
   describe('uploadAssetDirect()', () => {
     it('executes 3-step direct R2 upload flow', async () => {
       const mockFetch = vi.fn()
-        // Step 1: intent
         .mockResolvedValueOnce({
           ok: true,
           json: async () => ({
@@ -51,12 +50,10 @@ describe('@edgecms/client extensions', () => {
             uploadId: 'up_456',
           }),
         })
-        // Step 2: R2 PUT
         .mockResolvedValueOnce({
           ok: true,
           status: 200,
         })
-        // Step 3: complete
         .mockResolvedValueOnce({
           ok: true,
           json: async () => ({
@@ -83,12 +80,9 @@ describe('@edgecms/client extensions', () => {
 
       expect((asset as any).id).toBe('asset_123')
       expect(mockFetch).toHaveBeenCalledTimes(3)
-      // Check Step 1 intent
       expect(mockFetch.mock.calls[0][0]).toBe('https://cms.example.com/api/admin/assets/direct-upload-intent')
-      // Check Step 2 direct PUT
       expect(mockFetch.mock.calls[1][0]).toBe('https://r2.cloudflarestorage.com/bucket/upload-signed-url')
       expect(mockFetch.mock.calls[1][1].method).toBe('PUT')
-      // Check Step 3 confirmation
       expect(mockFetch.mock.calls[2][0]).toBe('https://cms.example.com/api/admin/assets/direct-upload-complete')
     })
   })
@@ -153,7 +147,6 @@ describe('@edgecms/client extensions', () => {
       })
       expect(isValid).toBe(true)
 
-      // Expired timestamp
       const expiredHeader = `t=${now - 300},v1=${sigHex}`
       const isExpiredValid = await verifyWebhookSignature({
         payload,

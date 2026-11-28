@@ -49,9 +49,6 @@ export type StageWordPressResult = {
   }
 }
 
-/**
- * Decodes standard HTML and XML entities.
- */
 export function decodeXmlEntities(str: string): string {
   return str
     .replace(/&amp;/g, '&')
@@ -74,9 +71,6 @@ function cleanSlug(text: string): string {
   return slug || `wp-post-${Date.now()}`
 }
 
-/**
- * Maps a closing inline tag to the mark type it removes, or null when the tag carries no mark.
- */
 function closingMarkType(tagName: string): string | null {
   if (tagName === 'strong' || tagName === 'b') return 'bold'
   if (tagName === 'em' || tagName === 'i') return 'italic'
@@ -85,9 +79,6 @@ function closingMarkType(tagName: string): string | null {
   return null
 }
 
-/**
- * Pushes the mark carried by an opening inline tag onto the active mark stack.
- */
 function applyOpeningMark(activeMarks: TipTapMark[], tagName: string, fullTag: string): void {
   if (tagName === 'strong' || tagName === 'b') {
     if (!activeMarks.some((m) => m.type === 'bold')) {
@@ -122,9 +113,6 @@ function pushInlineTextNode(nodes: TipTapNode[], rawText: string, activeMarks: T
   })
 }
 
-/**
- * Removes the mark carried by a closing inline tag from the active mark stack.
- */
 function popClosingMark(activeMarks: TipTapMark[], tagName: string): void {
   const markType = closingMarkType(tagName)
   if (!markType) return
@@ -132,18 +120,13 @@ function popClosingMark(activeMarks: TipTapMark[], tagName: string): void {
   if (idx !== -1) activeMarks.splice(idx, 1)
 }
 
-/**
- * Parses inline HTML string into TipTap text nodes with marks (bold, italic, code, link).
- */
 export function parseInlineContent(html: string): TipTapNode[] {
   if (!html) return []
 
-  // Strip XML/HTML comments so Gutenberg markers never leak into user-visible text
   const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '')
   if (!cleanHtml) return []
 
   const nodes: TipTapNode[] = []
-  // Tokenize tags and text
   const tagRegex = /(<\/?([a-zA-Z0-9]+)(?:\s+[^>]*)?>)/g
   let lastIndex = 0
   const activeMarks: TipTapMark[] = []
@@ -159,7 +142,6 @@ export function parseInlineContent(html: string): TipTapNode[] {
     if (fullTag.startsWith('</')) {
       popClosingMark(activeMarks, tagName)
     } else {
-      // Opening tag
       applyOpeningMark(activeMarks, tagName, fullTag)
     }
 
@@ -172,10 +154,6 @@ export function parseInlineContent(html: string): TipTapNode[] {
   return nodes
 }
 
-/**
- * Returns nested Gutenberg or classic-HTML nodes for container/unknown blocks,
- * or null when the content matches neither pattern.
- */
 function nestedOrClassicNodes(trimmedHtml: string): TipTapNode[] | null {
   if (/<!--\s*wp:/i.test(trimmedHtml)) {
     return gutenbergToTipTap(trimmedHtml).content
@@ -184,7 +162,6 @@ function nestedOrClassicNodes(trimmedHtml: string): TipTapNode[] | null {
   return classic.length > 0 ? classic : null
 }
 
-/** Collects TipTap listItem nodes from the <li> elements in the given HTML. */
 function collectListItems(html: string): TipTapNode[] {
   const listItems: TipTapNode[] = []
   const liRegex = /<li(?:\s+[^>]*)?>([\s\S]*?)<\/li>/gi
@@ -331,7 +308,6 @@ const PARAGRAPH_BLOCK_HANDLER: GutenbergBlockHandler = (_attrs, html) => parsePa
 const QUOTE_BLOCK_HANDLER: GutenbergBlockHandler = (_attrs, html) => parseQuoteBlock(html)
 const SEPARATOR_BLOCK_HANDLER: GutenbergBlockHandler = () => ({ type: 'horizontalRule' })
 
-/** Maps Gutenberg block names (including legacy non-prefixed aliases) to their TipTap builders. */
 const GUTENBERG_BLOCK_HANDLERS = new Map<string, GutenbergBlockHandler>([
   ['core/group', GROUP_BLOCK_HANDLER],
   ['group', GROUP_BLOCK_HANDLER],
@@ -357,9 +333,6 @@ const GUTENBERG_BLOCK_HANDLERS = new Map<string, GutenbergBlockHandler>([
   ['separator', SEPARATOR_BLOCK_HANDLER],
 ])
 
-/**
- * Parses a single Gutenberg block by block name, attributes JSON, and raw inner HTML.
- */
 function parseGutenbergBlock(
   blockName: string,
   attrsJson: string | undefined,
@@ -380,9 +353,6 @@ function parseGutenbergBlock(
   return handler(attrs, trimmedHtml)
 }
 
-/**
- * Builds the TipTap block nodes (0 or 1) contributed by a single classic-HTML tag.
- */
 function classicTextBlockNodes(rawTag: string, inner: string): TipTapNode[] {
   const levelMatch = /^h([1-6])$/.exec(rawTag)
   const content = parseInlineContent(inner)
@@ -433,9 +403,6 @@ function classicBlockNodes(rawTag: string, inner: string, fullTag: string): TipT
   return []
 }
 
-/**
- * Parses raw HTML into TipTap nodes when content does not use Gutenberg block comments.
- */
 function parseClassicHtml(html: string): TipTapNode[] {
   const nodes: TipTapNode[] = []
   const blockRegex =
@@ -449,7 +416,6 @@ function parseClassicHtml(html: string): TipTapNode[] {
     nodes.push(...classicBlockNodes(rawTag, inner, match[0]))
   }
 
-  // If no HTML blocks found, split raw text by double newlines
   if (nodes.length === 0) {
     const paragraphs = html.split(/\n\s*\n/)
     for (const p of paragraphs) {
@@ -464,9 +430,6 @@ function parseClassicHtml(html: string): TipTapNode[] {
   return nodes
 }
 
-/**
- * Converts WordPress content (Gutenberg blocks or classic HTML) into a TipTap ProseMirror JSON AST.
- */
 export function gutenbergToTipTap(contentHtml: string): TipTapDoc {
   if (!contentHtml || !contentHtml.trim()) {
     return { type: 'doc', content: [] }
@@ -481,7 +444,6 @@ export function gutenbergToTipTap(contentHtml: string): TipTapDoc {
   }
 
   const nodes: TipTapNode[] = []
-  // Matches block start: <!-- wp:name {json}? --> or self-closing <!-- wp:name {json}? /-->
   const blockRegex =
     /<!--\s*wp:([\w/-]+)(?:\s+({[\s\S]*?}))?\s*(\/-->|-->)([\s\S]*?)(?:<!--\s*\/wp:\1\s*-->|$)/gi
 
@@ -505,9 +467,6 @@ export function gutenbergToTipTap(contentHtml: string): TipTapDoc {
   return { type: 'doc', content: nodes }
 }
 
-/**
- * Extracts inner content of an XML tag, handling CDATA blocks.
- */
 function extractXmlTagContent(xml: string, tagName: string): string {
   const regex = new RegExp(`<(?:[a-zA-Z0-9]+:)?${tagName}(?:\\s+[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9]+:)?${tagName}>`, 'i')
   const match = regex.exec(xml)
@@ -521,9 +480,6 @@ function extractXmlTagContent(xml: string, tagName: string): string {
   return decodeXmlEntities(content)
 }
 
-/**
- * Extracts all matching category/tag terms from an item XML chunk.
- */
 function extractCategoriesAndTags(itemXml: string): { categories: string[]; tags: string[] } {
   const categories: string[] = []
   const tags: string[] = []
@@ -550,9 +506,6 @@ function extractCategoriesAndTags(itemXml: string): { categories: string[]; tags
   return { categories, tags }
 }
 
-/**
- * Parses WordPress WXR XML export into structured post items with TipTap AST docs.
- */
 export function parseWordPressWxr(wxrXml: string): WordPressPostItem[] {
   if (!wxrXml || !wxrXml.trim()) return []
 
@@ -593,9 +546,6 @@ export function parseWordPressWxr(wxrXml: string): WordPressPostItem[] {
   return items
 }
 
-/**
- * Converts a WordPress WXR XML export into staged EdgeCMS createEntry CommandEnvelopes.
- */
 export function stageWordPressImportCommands(
   wxrXml: string,
   collectionId: string,

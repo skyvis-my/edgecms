@@ -46,7 +46,6 @@ async function enqueueHttpMutationCommand(request: {
     createdAt: new Date().toISOString(),
   })
 
-  // Refresh pending count in the sync store
   const store = useSyncStore.getState()
   await store.refreshCounts()
 }

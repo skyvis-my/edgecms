@@ -1,10 +1,8 @@
 import { describe, expect, it, vi } from 'bun:test'
 import { render, screen } from '@testing-library/react'
 
-// Dynamic import to bypass cache from other tests
 const { Header } = await import(`./header?bypass=${Date.now()}`)
 
-// Mock SidebarTrigger to avoid context issues and conflicts with other tests
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarTrigger: ({ className }: { className?: string }) => (
     <button type='button' data-testid='sidebar-trigger' className={className}>
@@ -14,7 +12,6 @@ vi.mock('@/components/ui/sidebar', () => ({
   useSidebar: () => ({ state: 'expanded', toggleSidebar: vi.fn() }),
 }))
 
-// Mock Separator
 vi.mock('@/components/ui/separator', () => ({
   Separator: ({ className }: { className?: string }) => (
     <div data-testid='separator' className={className} />

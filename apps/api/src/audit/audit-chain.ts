@@ -1,15 +1,3 @@
-/**
- * Pure hash-chain helpers for the audit events ledger (HS-12).
- *
- * Hash algorithm (documented in docs/public/operations-security.md so auditors
- * can re-verify an export offline):
- *
- *   hash = sha256hex(prevHash + '\n' + canonicalJson(hashedFields(event)))
- *
- * `canonicalJson` sorts object keys recursively. Personal identifiers enter the
- * hash only through `actorDigest` / `targetDigest`, so replacing `actorId` or
- * `targetId` with a pseudonym (HS-13) keeps every hash valid.
- */
 
 export const AUDIT_GENESIS_HASH = '0'.repeat(64)
 export const AUDIT_PSEUDONYM_PREFIX = 'deleted-user:'
@@ -65,7 +53,6 @@ const SECRET_KEY_FRAGMENTS = [
   'email',
 ]
 
-/** Keys whose values must never reach the ledger (normalized: lowercase, no separators). */
 function isSecretKey(key: string): boolean {
   const normalized = key.toLowerCase().replace(/[-_\s]/g, '')
   return (
@@ -88,28 +75,21 @@ export function canonicalJson(value: unknown): string {
   return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`
 }
 
-/** SHA-256 hex digest — the chain hash primitive behind every `computeAuditHash` call. */
 async function sha256Hex(input: string): Promise<string> {
   const bytes = new TextEncoder().encode(input)
   const digest = await crypto.subtle.digest('SHA-256', bytes)
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-/** Digest committed to the chain for a personal identifier. */
 export async function subjectDigest(id: string | null | undefined): Promise<string | null> {
   if (!id) return null
   return sha256Hex(`edgecms-audit-subject:${id}`)
 }
 
-/** Whether an identifier was already pseudonymised by HS-13 (skips digest checks). */
 function isPseudonym(id: string | null | undefined): boolean {
   return typeof id === 'string' && id.startsWith(AUDIT_PSEUDONYM_PREFIX)
 }
 
-/**
- * Recursively replace values under secret-looking keys with `[redacted]`.
- * Applied when events are written and again when they are exported.
- */
 export function redactAuditMetadata(value: unknown, depth = 0): unknown {
   if (depth > 8) return '[truncated]'
   if (Array.isArray(value)) return value.map((item) => redactAuditMetadata(item, depth + 1))
@@ -142,10 +122,6 @@ export async function computeAuditHash(event: Omit<AuditChainEvent, 'hash'>): Pr
   return sha256Hex(`${event.prevHash}\n${canonicalJson(hashedFields(event))}`)
 }
 
-/**
- * Incremental verifier: push events of one scope in ascending `seq` order.
- * Works page by page so large chains never need to be held in memory.
- */
 export function createAuditChainVerifier(scope: string) {
   let checked = 0
   let firstSeq: number | null = null
@@ -158,7 +134,6 @@ export function createAuditChainVerifier(scope: string) {
     if (!failure) failure = { seq, reason }
   }
 
-  /** Linkage checks that do not need hashing: scope, genesis, sequence, prev-hash. */
   const checkLinkage = (event: AuditChainEvent): boolean => {
     if (event.scope !== scope) {
       fail(event.seq, 'scope_mismatch')
@@ -184,7 +159,6 @@ export function createAuditChainVerifier(scope: string) {
     return true
   }
 
-  /** Confirm one personal identifier's committed digest, unless pseudonymised. */
   const checkSubjectDigest = async (
     id: string | null,
     digest: string | null,
@@ -197,7 +171,6 @@ export function createAuditChainVerifier(scope: string) {
     return false
   }
 
-  /** Recompute the row hash and confirm both subject digests match. */
   const checkIntegrity = async (event: AuditChainEvent): Promise<boolean> => {
     if ((await computeAuditHash(event)) !== event.hash) {
       fail(event.seq, 'hash_mismatch')
@@ -240,8 +213,6 @@ export function createAuditChainVerifier(scope: string) {
     },
 
     result(): AuditChainVerification {
-      // A chain whose oldest events were removed by retention must carry a
-      // prune record (inside the chain) naming exactly the removed tail.
       if (!failure && firstSeq !== null && firstSeq > 1) {
         if (pruneRecords.get(firstSeq - 1) !== firstPrevHash) {
           fail(firstSeq, 'missing_prune_record')

@@ -1302,7 +1302,6 @@ describe('API in-process benchmark contract', () => {
         await runBenchmarkCaseWithRetry(app, {
           ...testCase,
           budgetMs: medianBudgetMs,
-          // p95 is reported, not gated: in-process tails are GC noise.
           p95BudgetMs: Number.POSITIVE_INFINITY,
         })
       )

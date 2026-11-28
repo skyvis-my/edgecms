@@ -77,7 +77,6 @@ describe('kvService.getOrSet', () => {
       return { computed: 42 }
     }
 
-    // Launch 10 concurrent getOrSet calls for the same key
     const results = await Promise.all(
       Array.from({ length: 10 }, () =>
         kvService.getOrSet(mockKv, 'stampede-key', slowFactory, 300)
@@ -102,7 +101,6 @@ describe('kvService.getOrSet', () => {
       put: async () => {},
     } as unknown as KVNamespace
 
-    // Launch 10 concurrent getSnapshot calls for the same uncached key
     const results = await Promise.all(
       Array.from({ length: 10 }, () =>
         kvService.getSnapshot(mockKv, 'concurrent-snapshot-key')
@@ -127,7 +125,6 @@ describe('kvService.getOrSet', () => {
       put: async () => {},
     } as unknown as KVNamespace
 
-    // Launch 10 concurrent getCurrentVersion calls
     const versions = await Promise.all(
       Array.from({ length: 10 }, () =>
         kvService.getCurrentVersion(mockKv, 'articles', 'en', 'tenant-1')

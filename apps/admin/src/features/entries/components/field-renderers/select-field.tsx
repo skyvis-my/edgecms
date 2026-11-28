@@ -20,7 +20,6 @@ export function SelectField({
   const multiple = field.options?.multiple as boolean | undefined
 
   if (multiple) {
-    // For multiple select, render checkboxes
     const selectedValues = ((currentValue as string[]) ?? []) as string[]
 
     const toggleValue = (value: string) => {

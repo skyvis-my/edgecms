@@ -82,25 +82,20 @@ describe('getCachedCorsOrigin', () => {
   })
 
   it('evicts oldest entry when cache reaches maximum capacity (LRU)', async () => {
-    // Fill cache with 500 entries
     for (let i = 0; i < 500; i++) {
       await getCachedCorsOrigin(`tenant-${i}`, () => Promise.resolve(`https://t${i}.com`))
     }
 
-    // Access tenant-0 to promote it to MRU
     const resolver0 = mock(() => Promise.resolve('https://promoted.com' as string | null))
     const res0 = await getCachedCorsOrigin('tenant-0', resolver0)
     expect(res0).toBe('https://t0.com')
     expect(resolver0).not.toHaveBeenCalled()
 
-    // Add entry 501, which should evict tenant-1 (oldest non-accessed) instead of tenant-0
     await getCachedCorsOrigin('tenant-500', () => Promise.resolve('https://t500.com'))
 
-    // tenant-0 should still be cached
     await getCachedCorsOrigin('tenant-0', resolver0)
     expect(resolver0).not.toHaveBeenCalled()
 
-    // tenant-1 should have been evicted and require calling resolver
     const resolver1 = mock(() => Promise.resolve('https://refetched-t1.com' as string | null))
     const res1 = await getCachedCorsOrigin('tenant-1', resolver1)
     expect(res1).toBe('https://refetched-t1.com')

@@ -20,9 +20,6 @@ type RelationFieldProps = {
   onChange: (value: string | string[]) => void
 }
 
-/**
- * Relation field component combining picker and display
- */
 export function RelationField({
   field,
   entryId,
@@ -30,27 +27,22 @@ export function RelationField({
   value,
   onChange,
 }: RelationFieldProps) {
-  // Extract targetCollectionId and relationType from field.options
   const targetCollectionId = field.options?.targetCollectionId as string | undefined
   const relationType = (field.options?.relationType as RelationType) || 'one-to-many'
 
-  // State for locally tracking relations before entry is saved
   const [localEntryIds, setLocalEntryIds] = useState<string[]>(() => {
     if (!value) return []
     return Array.isArray(value) ? value : [value]
   })
 
-  // Fetch existing relations if editing an existing entry
   const { data: existingRelations = [] } = useEntryRelations(
     entryId || '',
     entryId ? field.name : undefined
   )
 
-  // Mutations
   const linkMutation = useLinkRelation()
   const unlinkMutation = useUnlinkRelation()
 
-  // Sync local state with form value on mount/change
   useEffect(() => {
     if (value !== undefined) {
       const ids = Array.isArray(value) ? value : value ? [value] : []
@@ -58,7 +50,6 @@ export function RelationField({
     }
   }, [value])
 
-  // Validate field configuration
   if (!targetCollectionId) {
     return (
       <Alert variant='destructive'>
@@ -69,17 +60,13 @@ export function RelationField({
     )
   }
 
-  // Handle selecting an entry
   const handleSelect = async (targetEntryId: string) => {
-    // For one-to-one, replace the current selection
     if (relationType === 'one-to-one') {
       const newIds = [targetEntryId]
       setLocalEntryIds(newIds)
       onChange(targetEntryId)
 
-      // If editing existing entry, update the relation
       if (entryId) {
-        // Unlink existing relations first
         for (const relation of existingRelations) {
           await unlinkMutation.mutateAsync({
             sourceEntryId: entryId,
@@ -87,7 +74,6 @@ export function RelationField({
             fieldName: field.name,
           })
         }
-        // Link new relation
         try {
           await linkMutation.mutateAsync({
             sourceEntryId: entryId,
@@ -105,7 +91,6 @@ export function RelationField({
         }
       }
     } else {
-      // For one-to-many / many-to-many, add to the list if not already present
       if (localEntryIds.includes(targetEntryId)) {
         toast.info('Entry already linked')
         return
@@ -115,7 +100,6 @@ export function RelationField({
       setLocalEntryIds(newIds)
       onChange(newIds)
 
-      // If editing existing entry, create the relation
       if (entryId) {
         try {
           await linkMutation.mutateAsync({
@@ -136,13 +120,11 @@ export function RelationField({
     }
   }
 
-  // Handle unlinking an entry
   const handleUnlink = async (targetEntryId: string) => {
     const newIds = localEntryIds.filter((id) => id !== targetEntryId)
     setLocalEntryIds(newIds)
     onChange(relationType === 'one-to-one' ? '' : newIds)
 
-    // If editing existing entry, remove the relation
     if (entryId) {
       try {
         await unlinkMutation.mutateAsync({
@@ -158,16 +140,13 @@ export function RelationField({
     }
   }
 
-  // Handle reordering (for existing entries with saved relations)
   const handleReorder = async (entryIds: string[]) => {
     if (!entryId) return
 
     setLocalEntryIds(entryIds)
     onChange(entryIds)
 
-    // Update sortOrder for each relation
     try {
-      // Unlink all existing relations
       for (const relation of existingRelations) {
         await unlinkMutation.mutateAsync({
           sourceEntryId: entryId,
@@ -176,7 +155,6 @@ export function RelationField({
         })
       }
 
-      // Re-link with new sort order
       for (let i = 0; i < entryIds.length; i++) {
         await linkMutation.mutateAsync({
           sourceEntryId: entryId,
@@ -205,14 +183,12 @@ export function RelationField({
       />
 
       {entryId ? (
-        // For existing entries, show saved relations
         <RelatedEntriesDisplay
           relations={existingRelations}
           onUnlink={handleUnlink}
           onReorder={relationType !== 'one-to-one' ? handleReorder : undefined}
         />
       ) : (
-        // For new entries, show local state as simple list
         localEntryIds.length > 0 && (
           <div className='space-y-2'>
             {localEntryIds.map((entryId) => (

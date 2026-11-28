@@ -39,7 +39,6 @@ function toIsoDate(value: Date | string | number | null | undefined): string {
   return typeof value === 'string' ? isoFromTimestamp(Date.parse(value)) : EPOCH_ISO
 }
 
-/** Normalized role aliases for the admin user listing. */
 const ADMIN_ROLE_ALIASES: ReadonlyMap<string, AdminUser['role']> = new Map<string, AdminUser['role']>([
   ['owner', 'admin'],
   ['admin', 'admin'],

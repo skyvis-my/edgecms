@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
 
-// Quickstart proof: the smoke-seeded admin signs in and opens the seeded collection's entry list.
 test.skip(process.env.E2E_LIVE_PERSISTED !== '1', 'Requires E2E_LIVE_PERSISTED=1')
 
 function getEnvOrDefault(name: string, fallback: string) {

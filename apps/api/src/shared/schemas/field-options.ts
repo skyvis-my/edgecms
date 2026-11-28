@@ -1,16 +1,6 @@
-// fallow-ignore-file unused-type
-// Retained intentionally: internal mirror of the published @edgecms/schemas contract surface; routes validate through feature-local schemas.
 import { Type, createSchema } from './typebox'
 
-/**
- * Field options schemas for structured field configuration.
- *
- * These schemas define the type-specific options that can be applied
- * to different field types in collection definitions.
- */
 
-/** Show when condition for conditional field display */
-// fallow-ignore-next-line unused-export
 export const showWhenCondition = createSchema(
   Type.Object({
     operator: Type.Union([

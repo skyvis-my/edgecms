@@ -68,7 +68,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
     it('enforces content:read capability', async () => {
       const contentReader = vi.fn().mockResolvedValue({ id: 'entry-1', title: 'Hello' })
 
-      // 1. Without content:read capability
       const unprivilegedSandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'unprivileged-plugin',
         capabilities: [],
@@ -79,7 +78,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       await expect(unprivilegedScope.readContent('posts', 'entry-1')).rejects.toThrow(PluginCapabilityError)
       expect(contentReader).not.toHaveBeenCalled()
 
-      // 2. With content:read capability
       const privilegedSandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'content-reader-plugin',
         capabilities: ['content:read'],
@@ -101,7 +99,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
         timestamp: new Date().toISOString(),
       }
 
-      // 1. Without content:write
       const readOnlySandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'readonly-plugin',
         capabilities: ['content:read'],
@@ -109,7 +106,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       })
       await expect(readOnlySandbox.createScope().emitCommand(testCmd)).rejects.toThrow(PluginCapabilityError)
 
-      // 2. With content:write
       const writeSandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'writer-plugin',
         capabilities: ['content:write'],
@@ -131,11 +127,9 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       })
       const scope = sandbox.createScope()
 
-      // media:read succeeds
       const media = await scope.readMedia('asset-1')
       expect(media).toEqual({ id: 'asset-1' })
 
-      // media:write fails
       await expect(
         scope.writeMedia('file.png', new Uint8Array([1, 2, 3]), 'image/png')
       ).rejects.toThrow(PluginCapabilityError)
@@ -144,7 +138,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
     it('enforces network:fetch capability and blocks SSRF targets', async () => {
       const mockFetch = vi.fn().mockResolvedValue(new Response('OK'))
 
-      // 1. Without network:fetch
       const offlineSandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'offline-plugin',
         capabilities: [],
@@ -154,7 +147,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
         PluginCapabilityError
       )
 
-      // 2. With network:fetch but targeting loopback / private IP (SSRF)
       const onlineSandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'online-plugin',
         capabilities: ['network:fetch'],
@@ -190,7 +182,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
         /Access to private or local network address/
       )
 
-      // 3. Legitimate external fetch succeeds
       const response = await onlineScope.safeFetch('https://api.weather.com/v1/forecast')
       expect(response.status).toBe(200)
       expect(mockFetch).toHaveBeenCalled()
@@ -203,7 +194,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
         timeoutMs: 50,
       })
 
-      // Fast hook succeeds
       await sandbox.runHook(async (_ctx, scope) => {
         expect(scope.pluginName).toBe('timeout-plugin')
       }, {
@@ -212,7 +202,6 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
         method: 'GET',
       })
 
-      // Hanging hook times out
       await expect(
         sandbox.runHook(async () => {
           await new Promise((resolve) => setTimeout(resolve, 200))

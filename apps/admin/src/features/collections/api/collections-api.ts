@@ -13,17 +13,11 @@ import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/s
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
 
-/**
- * Query key factory for collections
- */
 export const collectionsKeys = {
   all: ['collections'] as const,
   detail: (id: string) => ['collections', id] as const,
 }
 
-/**
- * Type definitions matching the API schemas
- */
 export type FieldType = AllFieldType
 export { FIELD_TYPES }
 
@@ -111,9 +105,6 @@ const deleteCollectionMutationDescriptor: OfflineMutationDescriptor<string> = {
   path: (id) => `/admin/collections/${id}`,
 }
 
-/**
- * Hook to fetch all collections
- */
 export function useCollections(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: collectionsKeys.all,
@@ -123,9 +114,6 @@ export function useCollections(options?: { enabled?: boolean }) {
   })
 }
 
-/**
- * Hook to fetch a single collection by ID
- */
 export function useCollection(id: string) {
   return useQuery({
     queryKey: collectionsKeys.detail(id),
@@ -135,15 +123,11 @@ export function useCollection(id: string) {
   })
 }
 
-/**
- * Hook to fetch a collection by identifier (ID or slug)
- */
 export function useCollectionByIdentifier(identifier: string) {
   const queryClient = useQueryClient()
   return useQuery({
     queryKey: [...collectionsKeys.detail(identifier), 'by-identifier'],
     queryFn: async () => {
-      // Reuse the already-fetched collections list before hitting the network.
       const cachedList = queryClient.getQueryData<CollectionDefinition[]>(collectionsKeys.all)
       const cachedMatch = cachedList?.find(
         (collection) => collection.id === identifier || collection.slug === identifier
@@ -164,9 +148,6 @@ export function useCollectionByIdentifier(identifier: string) {
   })
 }
 
-/**
- * Hook to create a new collection
- */
 export function useCreateCollection() {
   return useOfflineMutation<
     CollectionDefinition,
@@ -196,9 +177,6 @@ export function useCreateCollection() {
   })
 }
 
-/**
- * Hook to update an existing collection
- */
 export function useUpdateCollection() {
   return useOfflineMutation<
     CollectionDefinition,
@@ -262,9 +240,6 @@ export function useUpdateCollection() {
   })
 }
 
-/**
- * Hook to delete a collection
- */
 export function useDeleteCollection() {
   return useOfflineMutation<void, string, { previousCollections: CollectionDefinition[] }>({
     descriptor: deleteCollectionMutationDescriptor,

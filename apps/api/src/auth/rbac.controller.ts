@@ -61,27 +61,15 @@ async function findRoleWithPermissions(
   return { role: foundRole, permissions: permissionsResult.data }
 }
 
-/**
- * ElysiaJS controller for RBAC admin endpoints.
- *
- * All routes are tenant-scoped under /api/tenants/:tenantSlug/api/admin/roles
- * and require tenant admin access.
- */
 export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
 
-  /**
-   * GET / — List all roles for the current tenant.
-   */
   .get('/', { auth: true }, async ({ db, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     return toServiceResponse(set, await rbacService.getRolesForTenant(db, tenantCtx.tenant.id))
   })
 
-  /**
-   * GET /:roleId — Get a role by ID with its permissions.
-   */
   .get('/:roleId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await findRoleWithPermissions(db, tenantCtx.tenant.id, params.roleId, set)
@@ -92,9 +80,6 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     }
   })
 
-  /**
-   * POST / — Create a custom role.
-   */
   .post('/', {
     auth: true,
     body: t.Object({
@@ -118,9 +103,6 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
-  /**
-   * PUT /:roleId — Update a role.
-   */
   .put('/:roleId', {
     auth: true,
     body: t.Object({
@@ -136,9 +118,6 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     return toServiceResponse(set, result)
   })
 
-  /**
-   * DELETE /:roleId — Delete a custom role.
-   */
   .delete('/:roleId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await rbacService.deleteCustomRole(db, tenantCtx.tenant.id, params.roleId)
@@ -148,9 +127,6 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     return toServiceResponse(set, result, { defaultErrorStatus: 403 })
   })
 
-  /**
-   * GET /:roleId/permissions — List permissions for a role.
-   */
   .get('/:roleId/permissions', { auth: true }, async ({ db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await findRoleWithPermissions(db, tenantCtx.tenant.id, params.roleId, set)

@@ -512,7 +512,6 @@ test.beforeEach(async ({ page }) => {
       localStorage.setItem('edgecms:auth-session-cache', JSON.stringify(session))
       localStorage.setItem('edgecms:active-tenant', 'acme')
     } catch {
-      // Ignored if context denies localStorage access (e.g. offline document)
     }
   }, SESSION_CACHE)
 

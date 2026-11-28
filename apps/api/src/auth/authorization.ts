@@ -265,7 +265,6 @@ export function createAuthorizationAbility(
     can('read', 'TenantAdminApi')
   }
 
-  // Apply custom permissions from database
   if (customPermissions && customPermissions.length > 0) {
     for (const perm of customPermissions) {
       const subject = mapDbSubjectToAuthorizationSubject(perm.subject)
@@ -279,7 +278,6 @@ export function createAuthorizationAbility(
   return build()
 }
 
-/** Direct database permission subject -> authorization subject. */
 const DB_SUBJECT_EXACT_MAP: ReadonlyMap<string, AuthorizationSubject> = new Map<string, AuthorizationSubject>([
   ['TenantAdminApi', 'TenantAdminApi'],
   ['GlobalAdminApi', 'GlobalAdminApi'],
@@ -293,11 +291,6 @@ const DB_SUBJECT_EXACT_MAP: ReadonlyMap<string, AuthorizationSubject> = new Map<
   ['*:*', 'collection:*'],
 ])
 
-/**
- * Prefix rules, evaluated in order after the exact map. `webhooks:` and
- * `collection:*` must stay ahead of the `collection:` wildcard so a wildcard
- * grant does not collapse into the plain `collection` subject.
- */
 const DB_SUBJECT_PREFIX_MAP: ReadonlyArray<readonly [string, AuthorizationSubject]> = [
   ['webhooks:', 'TenantAdminWebhooks'],
   ['collection:*', 'collection:*'],
@@ -308,7 +301,6 @@ const DB_SUBJECT_PREFIX_MAP: ReadonlyArray<readonly [string, AuthorizationSubjec
   ['settings:', 'settings'],
 ]
 
-/** Map database permission subject to authorization subject. */
 function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSubject | null {
   const exactSubject = DB_SUBJECT_EXACT_MAP.get(dbSubject)
   if (exactSubject !== undefined) return exactSubject
@@ -316,7 +308,6 @@ function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSub
   return prefixed?.[1] ?? null
 }
 
-/** Direct database permission action -> authorization action. */
 const DB_ACTION_MAP: ReadonlyMap<string, AuthorizationAction> = new Map<string, AuthorizationAction>([
   ['manage', 'manage'],
   ['*', 'manage'],
@@ -328,7 +319,6 @@ const DB_ACTION_MAP: ReadonlyMap<string, AuthorizationAction> = new Map<string, 
   ['publish', 'mutate'],
 ])
 
-/** Map database permission action to authorization action. */
 function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
   return DB_ACTION_MAP.get(dbAction) ?? null
 }

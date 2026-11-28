@@ -27,7 +27,6 @@ describe('scheduler.service', () => {
     getCalls = []
     const namespace = {
       idFromName: vi.fn(() => ({ name: 'default' })),
-      // Fresh stub per get() call so tests can assert no stub reuse.
       get: vi.fn(() => {
         const impl = fetchImpls.shift() as (() => Response | Promise<Response>) | unknown
         const stub = {
@@ -56,7 +55,6 @@ describe('scheduler.service', () => {
     expect(url).toBe('http://internal/add')
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body as string)).toMatchObject({ entryId: 'e1', transitionType: 'publish' })
-    // Tail-latency bound present.
     expect(init.signal).toBeInstanceOf(AbortSignal)
   })
 
@@ -121,7 +119,6 @@ describe('scheduler.service', () => {
           JSON.stringify({ queue: [{ entryId: 'e1', transitionType: 'publish', scheduledAt: 's' }] })
         ),
     ]
-    // Fresh env mock state: reset call log.
     await expect(getQueue(env, { maxAttempts: 1 })).resolves.toEqual([
       { entryId: 'e1', transitionType: 'publish', scheduledAt: 's' },
     ])

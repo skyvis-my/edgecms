@@ -52,10 +52,8 @@ export function getRateLimitKey(
   return `${tenantScope}:${identity}:${method.toUpperCase()}:${normalizedPath}`
 }
 
-/** Rate-limit surfaces; hosts set per-tenant policies per category (HS-07). */
 export type RateLimitCategory = 'auth' | 'ai_command' | 'admin_mutation' | 'public_read' | 'default'
 
-/** Framework policies, used when no host policy applies. */
 export const DEFAULT_RATE_LIMIT_POLICIES: Readonly<Record<RateLimitCategory, RateLimitPolicy>> = {
   auth: AUTH_POLICY,
   ai_command: AI_COMMAND_POLICY,
@@ -70,7 +68,6 @@ const AI_COMMAND_PATHS = ['/api/admin/ai/command', '/api/admin/ai/workflow']
 
 export function getRateLimitCategory(pathname: string, method: string): RateLimitCategory {
   const isSafeMethod = SAFE_METHODS.has(method.toUpperCase())
-  // `/api/auth` (and nested) plus the exact `/api/csrf` endpoint share the auth budget.
   if (
     pathname === AUTH_RATE_LIMIT_ROOT ||
     pathname.startsWith(`${AUTH_RATE_LIMIT_ROOT}/`) ||
@@ -94,21 +91,10 @@ export function getRateLimitPolicy(pathname: string, method: string): RateLimitP
   return DEFAULT_RATE_LIMIT_POLICIES[getRateLimitCategory(pathname, method)]
 }
 
-/**
- * Bucket shared by every caller of one tenant in one category (HS-07
- * `tenantLimit`), so a tenant's total is capped without touching other tenants.
- */
 export function getTenantRateLimitKey(tenantSlug: string, category: RateLimitCategory): string {
   return `tenant-total:${tenantSlug}:${category}`
 }
 
-/**
- * Fast synchronous check against local isolate memory (L1).
- * Returns a RateLimitResult if the key has already exhausted its limit in this window,
- * or null if the key is within limit or has no L1 record.
- */
-// Rate-limit L1 pre-check; retained for limiter callers/tests (consumeRateLimitDistributed inlines the same logic).
-// fallow-ignore-next-line unused-export
 export function checkRateLimitL1(
   key: string,
   limit: number,
@@ -150,7 +136,6 @@ export async function consumeRateLimitDistributed(
     now?: number
     windowMs?: number
     limit?: number
-    /** Request/handler context carrying `waitUntil`: KV persists detach via scheduleDeferredWork. */
     source?: unknown
   }
 ): Promise<RateLimitResult> {
@@ -164,8 +149,6 @@ export async function consumeRateLimitDistributed(
     return consumeRateLimit(key, now, windowMs, limit)
   }
 
-  // L1 short-circuit: if local isolate already recorded limit exhaustion in this window,
-  // reject immediately to avoid redundant KV read latency.
   const l1Bucket = buckets.get(key)
   if (l1Bucket && now < l1Bucket.resetAt && l1Bucket.count >= limit) {
     return { allowed: false, remaining: 0, resetAt: l1Bucket.resetAt }
@@ -182,7 +165,6 @@ export async function consumeRateLimitDistributed(
   const persistCounter = (state: string, ttlSeconds: number): void => {
     const write = kv.put(kvKey, state, { expirationTtl: ttlSeconds })
     if (source !== undefined) {
-      // Non-blocking: isolate L1 is already in sync; KV write follows via waitUntil.
       scheduleDeferredWork(source, write as Promise<unknown>, 'rate-limit-persist')
       return
     }
@@ -237,7 +219,6 @@ export async function consumeRateLimitDistributed(
       resetAt: existingResetAt,
     }
   } catch {
-    // Fail-open to in-memory limiter when distributed backend is unavailable.
     return consumeRateLimit(key, now, windowMs, limit)
   }
 }

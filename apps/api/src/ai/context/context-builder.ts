@@ -1,16 +1,3 @@
-/**
- * Context Builder
- *
- * Builds rich context packs for AI prompts by gathering relevant data
- * from the database (collections, entries, relations) and formatting it
- * for inclusion in system prompts or user messages.
- *
- * This allows the AI to understand:
- * - What collections are available
- * - What fields each collection has
- * - Current entry data (when editing)
- * - Available relations and their constraints
- */
 
 export interface Collection {
   id: string
@@ -71,18 +58,6 @@ export interface DbContextBuilderOptions extends ContextBuilderOptions {
   db: Database
 }
 
-/**
- * Build a context pack for AI prompts.
- *
- * This is a factory function that creates a structured context object.
- * In a real implementation, this would fetch data from the database.
- * For now, it provides the structure that the AI can use.
- *
- * @param options - Context configuration
- * @returns Structured context pack for AI consumption
- */
-// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/context/context-builder.test.ts.
-// fallow-ignore-next-line unused-export
 export function buildContextPack(options: ContextBuilderOptions): ContextPack {
   const { collections = [], entryId: _entryId, collectionSlug, locale = 'en', tenant } = options
 
@@ -92,11 +67,9 @@ export function buildContextPack(options: ContextBuilderOptions): ContextPack {
     tenant,
   }
 
-  // If we're working with a specific collection, add relation info
   if (collectionSlug) {
     const collection = collections.find((c) => c.slug === collectionSlug)
     if (collection) {
-      // Extract relation fields from the collection schema
       const relationFields = collection.fields.filter(
         (field) => field.type === 'relation' || field.type === 'reference'
       )
@@ -115,12 +88,6 @@ export function buildContextPack(options: ContextBuilderOptions): ContextPack {
     }
   }
 
-  // Note: In a real implementation, if entryId is provided, this would:
-  // 1. Fetch the entry from the database
-  // 2. Fetch related entries via relations
-  // 3. Add them to contextPack.currentEntry and contextPack.relatedEntries
-  //
-  // For now, we provide the structure so the calling code can populate it.
 
   return contextPack
 }
@@ -151,7 +118,6 @@ export async function buildContextPackFromDb(
     return base
   }
 
-  // Ensure optional collection context can be inferred from entry data if omitted.
   if (!collectionSlug) {
     const entryCollection = collections.find((c) => c.id === entry.collectionId)
     if (entryCollection?.slug) {
@@ -179,16 +145,6 @@ export async function buildContextPackFromDb(
   }
 }
 
-/**
- * Format a context pack into a human-readable string for AI consumption.
- *
- * This is useful for adding context to user messages or system prompts.
- *
- * @param contextPack - The context pack to format
- * @returns Formatted context string
- */
-// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/context/context-builder.test.ts.
-// fallow-ignore-next-line unused-export
 export function formatContextPack(contextPack: ContextPack): string {
   const sections: string[] = []
 

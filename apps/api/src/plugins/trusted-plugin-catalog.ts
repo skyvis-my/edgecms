@@ -112,7 +112,6 @@ function parsePreviewRevalidationDryRun(body: unknown) {
   }
 }
 
-// Only plugins listed here are allowed to register runtime hooks.
 const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
   'audit-trace': {
     metadata: {
@@ -153,9 +152,6 @@ const trustedPluginCatalog: Record<string, TrustedPluginDefinition> = {
     },
     hooks: {
       beforeCommand: async (_ctx) => {
-        // Auto-generate slug from title if missing on createEntry
-        // Note: This is a placeholder - actual slug generation would need
-        // access to the command payload via a different mechanism
       },
     },
     aiTools: [pluginGenerateSeoMetadataTool],

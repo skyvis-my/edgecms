@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-// Cache-busted import (dynamic so TS skips resolution): imports.service.test
-// partial-mocks this module, and a plain import would reuse that mock copy.
 const { aiImportsRepository } = await import(
   `../../ai/imports.repository?unmocked=${Date.now()}`
 )

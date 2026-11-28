@@ -6,8 +6,6 @@ import { assetsRepository, type AssetUsageSummary } from '@/assets/assets.reposi
 import { sweepScheduleIntents, type ScheduleSweepResult } from '@/scheduling/schedule-intents.repository'
 import { webhooksRepository, type WebhookStatusSummary } from '@/webhooks/webhooks.repository'
 
-// Re-export removed: no module imports WebhookStatusSummary from system.service
-// (verified repo-wide); the type stays available from webhooks.repository.
 
 export const systemService = {
   async getStats(db: Database, tenantId?: string) {
@@ -56,19 +54,10 @@ export const systemService = {
     }
   },
 
-  /**
-   * Reconcile open schedule intents against the scheduler DO queue.
-   * Drains lost notify/cancel calls (see sweepScheduleIntents).
-   */
   async sweepSchedules(db: Database, env: Env): Promise<ScheduleSweepResult> {
     return sweepScheduleIntents(db, env, { limit: 50 })
   },
 
-  /**
-   * Dashboard composite: stats + webhook status breakdown + asset usage in ONE
-   * authenticated request (3 parallel D1 queries, 1 auth tax) instead of
-   * one round-trip per widget.
-   */
   async getDashboardSummary(
     db: Database,
     tenantId?: string

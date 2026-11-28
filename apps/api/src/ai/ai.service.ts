@@ -27,20 +27,7 @@ import {
   verifyPreviewReceipt,
 } from './preview-receipt.service'
 
-/**
- * AI Service for Command Generation
- *
- * Orchestrates the AI workflow to convert natural language into structured commands:
- * 1. Build context pack from collection schemas and optional entry data
- * 2. Generate system prompt with context
- * 3. Convert ArkType tool schemas to Zod for AI SDK
- * 4. Select appropriate model (uses 'mid' tier for command generation)
- * 5. Call Vercel AI SDK generateText() with tools
- * 6. Parse AI tool calls into validated command envelopes
- * 7. Return commands with natural language explanation
- */
 
-/** Token usage of one model call, by router tier (AI-04). */
 export type AiTokenUsage = { tier: string; inputTokens: number; outputTokens: number }
 export type AiUsageListener = (usage: AiTokenUsage) => void
 
@@ -55,7 +42,6 @@ export interface GenerateCommandsOptions {
     tenantSlug?: string
     requestIntent?: string
     routeClass?: string
-    /** HS-05: called with token usage after each model call. Must not throw. */
     onUsage?: AiUsageListener
   }
   hookContext?: {
@@ -169,27 +155,12 @@ function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
   return [...toolsByName.values()]
 }
 
-/**
- * Generate structured commands from natural language input.
- *
- * Uses AI to interpret user intent and produce validated command envelopes
- * that can be executed through the command engine.
- *
- * @param options - Configuration including prompt, optional context, and environment
- * @returns Commands array and explanation of what the AI will do
- * @throws Error if AI provider is not configured or generation fails
- */
-// Consumed via cache-busting dynamic import by apps/api/src/tests/ai/ai.service.test.ts.
-// AI command generation pipeline (context pack, provider calls, validation, tier retry): intentionally
-// kept as one flow; refactoring risks changing execution semantics.
-// fallow-ignore-next-line unused-export, complexity
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
   const { prompt, context, metadata, hookContext, env, db } = options
   await runBeforeAiHookSafely(resolveAiPluginContext({ prompt, metadata, hookContext }))
 
-  // Step 1: Build context pack
   const contextPack = await aiRepository.buildContextPack(db, {
     collectionSlug: context?.collectionSlug,
     entryId: context?.entryId,
@@ -197,14 +168,12 @@ export async function generateCommands(
     locale: 'en',
   })
 
-  // Step 2: Build system prompt with context
   const systemPrompt = buildSystemPrompt({
     collections: contextPack.collections,
     currentLocale: contextPack.locale,
     tenantContext: contextPack.tenant,
   })
 
-  // Step 3: Convert ArkType tool schemas to Zod
   const runtimeToolDefinitions = buildRuntimeAiTools()
   const runtimeToolDefinitionByName = new Map(
     runtimeToolDefinitions.map((toolDef) => [toolDef.name, toolDef] as const)
@@ -218,11 +187,9 @@ export async function generateCommands(
     })
   }
 
-  // Step 4: Select model tier based on inferred request complexity.
   const tier = inferTierForPrompt(prompt)
   const model = getModel(tier, env, metadata)
 
-  // Step 5: Call Vercel AI SDK generateText() with tools
   const result = await generateText({
     model,
     system: systemPrompt,
@@ -239,7 +206,6 @@ export async function generateCommands(
         outputTokens: usage?.outputTokens ?? 0,
       })
     } catch {
-      // Metering never fails the AI call.
     }
   }
 
@@ -256,16 +222,13 @@ export async function generateCommands(
     timestamp: new Date().toISOString(),
   })
 
-  // Step 6: Parse AI tool calls into command envelopes
   const commands: CommandEnvelope[] = []
   const now = new Date().toISOString()
 
-  // Extract tool calls from all steps (if present)
   if (result.steps) {
     for (const step of result.steps) {
       if (step.toolCalls) {
         for (const toolCall of step.toolCalls) {
-          // Validate that the tool call corresponds to a known command type
           const toolDefinition = runtimeToolDefinitionByName.get(toolCall.toolName)
           if (!toolDefinition) {
             throw new Error(`Unknown tool call: ${toolCall.toolName}`)
@@ -274,7 +237,6 @@ export async function generateCommands(
           const toolCallArgs =
             'args' in toolCall ? (toolCall as { args: unknown }).args : undefined
 
-          // Validate the tool arguments against the tool schema/validator
           if (typeof toolDefinition.parameters === 'function') {
             const validationResult = (toolDefinition.parameters as (data: unknown) => unknown)(toolCallArgs)
             if (validationResult instanceof SchemaError) {
@@ -316,7 +278,6 @@ export async function generateCommands(
     }
   }
 
-  // Step 7: Extract explanation from AI response text
   const explanation = result.text || 'Commands generated successfully.'
 
   return {
@@ -325,9 +286,6 @@ export async function generateCommands(
   }
 }
 
-// AI command execution pipeline (permission checks, command validation, transactional apply):
-// high-stakes surface kept as one reviewed flow.
-// fallow-ignore-next-line complexity
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string
@@ -343,7 +301,6 @@ export async function executeGeneratedCommands(options: {
   kv: KVNamespace
   metadata?: GenerateCommandsOptions['metadata']
   hookContext?: GenerateCommandsOptions['hookContext']
-  /** HS-05/HS-06 hooks applied to each executed command. */
   commandHooks?: CommandHostHooks
 }): Promise<ExecuteGeneratedCommandsResult> {
   const { prompt, previewReceipt, context, dryRun, enforcePreviewReceipt, userId, env, db, kv, metadata, hookContext } = options
@@ -352,8 +309,6 @@ export async function executeGeneratedCommands(options: {
     throw new Error('Execution of AI commands requires a previewReceipt from a prior dryRun')
   }
 
-  // When previewReceipt is provided for execution, verify the immutable receipt
-  // and execute the exact reviewed commands without re-prompting the LLM.
   if (previewReceipt) {
     const verification = await verifyPreviewReceipt({
       receiptId: previewReceipt,
@@ -392,8 +347,6 @@ export async function executeGeneratedCommands(options: {
 
     const results: CommandResult[] = []
     for (const envelope of receiptCommands) {
-      // In multi-command execution, strip previewReceipt on individual commands
-      // so executeCommand does not consume the batch receipt prematurely on command 1.
       const envelopeToRun =
         receiptCommands.length > 1
           ? { ...envelope, previewReceipt: undefined }

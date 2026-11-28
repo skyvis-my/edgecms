@@ -14,9 +14,6 @@ import type {
 
 const TOP_LEVEL_FILTER_FIELDS = new Set(['slug', 'createdAt', 'updatedAt', 'status'])
 
-/**
- * Builds URLSearchParams for collection list queries, properly serializing structured filters.
- */
 export function buildQueryParams(
   options?: CollectionListOptions,
   defaultLocale?: string
@@ -36,22 +33,17 @@ export function buildQueryParams(
     for (const [key, value] of Object.entries(options.filter)) {
       if (value === undefined || value === null) continue
 
-      // If the key is already a full filter expression (e.g. "filter[data.field][eq]")
       if (key.startsWith('filter[')) {
         const serialized = Array.isArray(value) ? value.join(',') : String(value)
         queryParams.set(key, serialized)
         continue
       }
 
-      // Determine field path:
-      // Preserves 'data.*' or allowed top-level fields (slug, createdAt, updatedAt, status).
-      // Custom fields default to 'data.<field>'.
       const fieldPath =
         key.startsWith('data.') || TOP_LEVEL_FILTER_FIELDS.has(key)
           ? key
           : `data.${key}`
 
-      // Check if value is a nested operator object (e.g. { eq: 'foo', gt: 10, in: ['a', 'b'] })
       if (typeof value === 'object' && !Array.isArray(value)) {
         for (const [op, opValue] of Object.entries(value)) {
           if (opValue === undefined || opValue === null) continue
@@ -61,7 +53,6 @@ export function buildQueryParams(
           queryParams.set(`filter[${fieldPath}][${op}]`, serializedValue)
         }
       } else {
-        // Plain scalar or array value: defaults to [eq] operator
         const serializedValue = Array.isArray(value)
           ? value.join(',')
           : String(value)
@@ -275,7 +266,6 @@ export class EdgeCmsClient {
           ? options.file.byteLength
           : 0
 
-    // Step 1: Request presigned intent
     const intentUrl = `${this.baseUrl}/api/admin/assets/direct-upload-intent`
     const intentRes = await this.fetch(intentUrl, {
       method: 'POST',
@@ -300,7 +290,6 @@ export class EdgeCmsClient {
       uploadId: string
     }
 
-    // Step 2: Upload directly to R2 presigned URL
     const uploadRes = await this.fetch(intent.uploadUrl, {
       method: 'PUT',
       headers: {
@@ -312,7 +301,6 @@ export class EdgeCmsClient {
       throw new Error(`EdgeCMS R2 direct upload failed (${uploadRes.status}): ${await uploadRes.text()}`)
     }
 
-    // Step 3: Confirm complete
     const completeUrl = `${this.baseUrl}/api/admin/assets/direct-upload-complete`
     const completeRes = await this.fetch(completeUrl, {
       method: 'POST',

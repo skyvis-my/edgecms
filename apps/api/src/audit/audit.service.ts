@@ -12,12 +12,7 @@ import {
 } from './audit-chain'
 import { auditRepository } from './audit.repository'
 
-/** HS-12: audit events are kept for at least one year. */
 export const MIN_AUDIT_RETENTION_DAYS = 365
-/**
- * Retention is checked when an event lands on a multiple of this seq, or when
- * the previous event is older than a day (so quiet chains are pruned too).
- */
 export const AUDIT_RETENTION_CHECK_INTERVAL = 100
 const QUIET_CHAIN_CHECK_MS = 86_400_000
 const MAX_APPEND_ATTEMPTS = 10
@@ -47,15 +42,10 @@ type AuditEventInput = {
 }
 
 type AppendOptions = {
-  /** Retention in days; values below the 365-day minimum are raised to it. */
   retentionDays?: number
   now?: () => Date
 }
 
-/**
- * Parse `AUDIT_RETENTION_DAYS`. Missing, invalid or too-small values fall
- * back to the 365-day minimum so a misconfiguration never shortens retention.
- */
 export function resolveAuditRetentionDays(raw: string | number | undefined): number {
   const parsed = typeof raw === 'number' ? raw : Number.parseInt(raw ?? '', 10)
   if (!Number.isFinite(parsed) || parsed < MIN_AUDIT_RETENTION_DAYS) {
@@ -64,7 +54,6 @@ export function resolveAuditRetentionDays(raw: string | number | undefined): num
   return Math.floor(parsed)
 }
 
-/** Constraint signatures that mean "another writer took this seq". */
 const UNIQUE_VIOLATION_RE = /UNIQUE constraint failed|SQLITE_CONSTRAINT/i
 const MAX_CAUSE_DEPTH = 4
 
@@ -115,17 +104,12 @@ async function appendOnce(
       await auditRepository.insert(db, row)
       return { row, previousAt: head?.occurredAt ?? null }
     } catch (err) {
-      // A concurrent writer took this seq; re-read the head and re-link.
       if (attempt >= MAX_APPEND_ATTEMPTS || !isUniqueViolation(err)) throw err
     }
   }
 }
 
 export const auditService = {
-  /**
-   * Append one event to its scope's chain. Throws on failure; callers on a
-   * request path that must not fail use `recordSafely`.
-   */
   async append(
     db: Database,
     input: AuditEventInput,
@@ -146,7 +130,6 @@ export const auditService = {
     return row
   },
 
-  /** Append without ever throwing; logs and returns null on failure. */
   async recordSafely(
     db: Database,
     input: AuditEventInput,
@@ -164,11 +147,6 @@ export const auditService = {
     }
   },
 
-  /**
-   * Remove events older than the retention window. The removal is itself
-   * recorded in the chain first (seq and hash of the last removed event), so
-   * `verify` can tell retention pruning apart from tampering.
-   */
   async enforceRetention(
     db: Database,
     scope: string,
@@ -201,7 +179,6 @@ export const auditService = {
     return { prunedThroughSeq: latestExpired.seq }
   },
 
-  /** One page of a scope's chain for export, oldest first, re-redacted. */
   async exportPage(db: Database, scope: string, afterSeq: number, limit: number) {
     const pageSize = Math.min(Math.max(1, Math.floor(limit)), MAX_EXPORT_PAGE_SIZE)
     const rows = await auditRepository.listPage(db, scope, Math.max(0, afterSeq), pageSize)
@@ -218,7 +195,6 @@ export const auditService = {
     }
   },
 
-  /** Verify a scope's whole chain page by page. */
   async verify(db: Database, scope: string): Promise<AuditChainVerification> {
     const verifier = createAuditChainVerifier(scope)
     let afterSeq = 0

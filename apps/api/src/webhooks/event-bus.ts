@@ -1,27 +1,5 @@
-/**
- * Event bus for webhook delivery in EdgeCMS.
- *
- * Provides a type-safe event emitter that fires after successful command execution.
- * Events use dot-notation naming (e.g., entry.created, entry.updated) and include
- * before/after state for auditing and webhook delivery.
- */
 
-// ============================================================================
-// Event Types
-// ============================================================================
 
-/**
- * Event type discriminant — identifies which event occurred.
- *
- * Naming convention: {entity}.{action}
- * - Entry lifecycle: entry.created, entry.updated, entry.deleted
- * - Entry publishing: entry.published, entry.unpublished, entry.scheduled
- * - Entry bulk: entry.bulk_updated
- * - Relations: relation.linked, relation.unlinked
- * - Collections: collection.created, collection.updated, collection.deleted
- * - Tenants (HS-08, global scope): tenant.created, tenant.activated,
- *   tenant.suspended, tenant.deleted, tenant.limit_reached (HS-06)
- */
 import { logger } from '@/observability/logger'
 
 export type EventType =
@@ -43,16 +21,6 @@ export type EventType =
   | 'tenant.deleted'
   | 'tenant.limit_reached'
 
-/**
- * Webhook event payload structure.
- *
- * Every event emitted by the event bus follows this shape.
- *
- * @property id - Unique event ID (UUID v4)
- * @property event - Dot-notation event type (e.g., "entry.created")
- * @property timestamp - ISO 8601 timestamp of when the event occurred
- * @property data - Event payload with before/after state
- */
 export interface WebhookEvent {
   id: string
   event: EventType
@@ -64,24 +32,9 @@ export interface WebhookEvent {
   }
 }
 
-/**
- * Event listener callback signature.
- *
- * Listeners receive the full event payload and can perform async operations
- * (e.g., queueing webhook deliveries, triggering side effects).
- */
 type EventListener = (event: WebhookEvent) => void | Promise<void>
 
-// ============================================================================
-// Event Bus Implementation
-// ============================================================================
 
-/**
- * Event bus instance.
- *
- * Manages event listeners and dispatches events to registered callbacks.
- * This is a singleton pattern — only one event bus exists per worker instance.
- */
 class EventBus {
   private listeners: Map<EventType, EventListener[]> = new Map()
 
@@ -97,29 +50,11 @@ class EventBus {
     ).then(() => undefined)
   }
 
-  /**
-   * Register an event listener.
-   *
-   * @param eventType - The event type to listen for (e.g., "entry.created")
-   * @param callback - The function to invoke when the event is emitted
-   *
-   * @example
-   * eventBus.on('entry.created', async (event) => {
-   *   console.log('New entry created:', event.data.after)
-   *   await queueWebhookDelivery(event)
-   * })
-   */
   on(eventType: EventType, callback: EventListener): void {
     const existing = this.listeners.get(eventType) || []
     this.listeners.set(eventType, [...existing, callback])
   }
 
-  /**
-   * Remove an event listener.
-   *
-   * @param eventType - The event type to stop listening for
-   * @param callback - The callback to remove
-   */
   off(eventType: EventType, callback: EventListener): void {
     const existing = this.listeners.get(eventType) || []
     this.listeners.set(
@@ -128,11 +63,6 @@ class EventBus {
     )
   }
 
-  /**
-   * Remove all listeners for a specific event type.
-   *
-   * @param eventType - The event type to clear listeners for
-   */
   removeAllListeners(eventType?: EventType): void {
     if (eventType) {
       this.listeners.delete(eventType)
@@ -141,21 +71,6 @@ class EventBus {
     }
   }
 
-  /**
-   * Emit an event to all registered listeners.
-   *
-   * Constructs a WebhookEvent with a unique ID and timestamp, then invokes
-   * all registered callbacks for the event type.
-   *
-   * @param eventType - The event type to emit
-   * @param data - Event payload with before/after state
-   *
-   * @example
-   * eventBus.emit('entry.created', {
-   *   after: { id: 'abc123', collectionId: 'col1', data: { title: 'New Post' } },
-   *   metadata: { userId: 'user1', source: 'admin' }
-   * })
-   */
   async emit(
     eventType: EventType,
     data: {
@@ -198,20 +113,5 @@ class EventBus {
   }
 }
 
-// ============================================================================
-// Singleton Export
-// ============================================================================
 
-/**
- * Global event bus instance.
- *
- * Import this instance to register listeners or emit events.
- *
- * @example
- * import { eventBus } from '@/webhooks/event-bus'
- *
- * eventBus.on('entry.created', async (event) => {
- *   await notifyWebhooks(event)
- * })
- */
 export const eventBus = new EventBus()

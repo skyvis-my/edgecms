@@ -22,8 +22,6 @@ describe('webhooksRepository', () => {
       updatedAt: '2024-01-01T00:00:00.000Z',
     }
 
-    // Select queue: findAll, findById, findDeliveries (update/deleteById are
-    // single-statement tenant-scoped writes with no guard select).
     const db = createDbMock({
       selectResults: [[webhook], [webhook], [{ id: 'd1' }], [{ id: 'd1' }]],
       returningResults: [[webhook], [webhook], [{ id: 'w1' }], [{ id: 'd1' }], [{ id: 'd1' }]],

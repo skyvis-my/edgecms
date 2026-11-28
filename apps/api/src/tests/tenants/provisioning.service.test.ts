@@ -11,7 +11,6 @@ import {
   runTenantMigrations,
 } from '../../tenants/provisioning.service'
 
-// Mock the repository module
 vi.mock('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
     setResources: vi.fn(),
@@ -29,7 +28,6 @@ const mockRepo = tenantsRepository as unknown as {
   deleteResources: ReturnType<typeof vi.fn>
 }
 
-// Mock global fetch
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch
 
@@ -200,49 +198,39 @@ describe('runTenantMigrations', () => {
       { name: '0002_add_users', sql: 'CREATE TABLE bar (id TEXT);' },
     ]
 
-    // Mock: create tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], messages: [], result: [] }),
     })
-    // Mock: check if migration 0001 is applied (not found)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
     })
-    // Mock: execute migration 0001
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], messages: [], result: [] }),
     })
-    // Mock: record migration 0001
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], messages: [], result: [] }),
     })
-    // Mock: check if migration 0002 is applied (not found)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
     })
-    // Mock: execute migration 0002
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], messages: [], result: [] }),
     })
-    // Mock: record migration 0002
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], messages: [], result: [] }),
     })
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', migrations)
 
-    // 1 tracking table + 2 * (check + execute + record) = 7
     expect(mockFetch).toHaveBeenCalledTimes(7)
   })
 
   it('skips already-applied migrations', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo (id TEXT);' }]
 
-    // Mock: create tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [] }),
     })
-    // Mock: check if migration is applied (found)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({
         success: true,
@@ -253,22 +241,18 @@ describe('runTenantMigrations', () => {
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', migrations)
 
-    // Only 2 calls: create tracking + check (no execute or record)
     expect(mockFetch).toHaveBeenCalledTimes(2)
   })
 
   it('throws error when migration execution fails', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo (id TEXT);' }]
 
-    // Mock: create tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [] }),
     })
-    // Mock: check if migration is applied (not found)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
     })
-    // Mock: execute migration (failure)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({
         success: false,
@@ -283,14 +267,12 @@ describe('runTenantMigrations', () => {
   })
 
   it('does nothing when no migrations are provided', async () => {
-    // Mock: create tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [] }),
     })
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', [])
 
-    // Only 1 call for tracking table creation
     expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 })
@@ -303,15 +285,12 @@ describe('provisionTenant', () => {
   })
 
   it('provisions all resources and stores IDs successfully', async () => {
-    // Mock D1 provisioning
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
     })
-    // Mock KV provisioning
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, result: { id: 'kv-id-456' }, errors: [] }),
     })
-    // Mock R2 provisioning
     mockFetch.mockResolvedValueOnce({
       json: async () => ({
         success: true,
@@ -319,7 +298,6 @@ describe('provisionTenant', () => {
         errors: [],
       }),
     })
-    // Mock: create migrations tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [] }),
     })
@@ -357,12 +335,10 @@ describe('provisionTenant', () => {
   })
 
   it('attempts cleanup when KV provisioning fails', async () => {
-    // Mock D1 provisioning success
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
     })
 
-    // Mock KV provisioning failure
     mockFetch.mockResolvedValueOnce({
       json: async () => ({
         success: false,
@@ -370,7 +346,6 @@ describe('provisionTenant', () => {
       }),
     })
 
-    // Mock D1 cleanup (deprovision)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [] }),
     })
@@ -379,14 +354,12 @@ describe('provisionTenant', () => {
       provisionTenant(db, 'account-123', 'test-tenant', 'tenant-id-123', 'test-token')
     ).rejects.toThrow('Failed to provision KV namespace: KV creation failed')
 
-    // Verify cleanup was attempted (3rd call is D1 deletion)
     expect(mockFetch).toHaveBeenCalledTimes(3)
   })
 
   it('attempts cleanup of all resources when migration fails', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo;' }]
 
-    // Mock D1, KV, R2 provisioning success
     mockFetch
       .mockResolvedValueOnce({
         json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
@@ -402,15 +375,12 @@ describe('provisionTenant', () => {
         }),
       })
 
-    // Mock: create tracking table
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [] }),
     })
-    // Mock: check if migration is applied (not found)
     mockFetch.mockResolvedValueOnce({
       json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
     })
-    // Mock migration failure
     mockFetch.mockResolvedValueOnce({
       json: async () => ({
         success: false,
@@ -418,7 +388,6 @@ describe('provisionTenant', () => {
       }),
     })
 
-    // Mock cleanup (D1, KV, R2 deletions)
     mockFetch
       .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
       .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
@@ -428,7 +397,6 @@ describe('provisionTenant', () => {
       provisionTenant(db, 'account-123', 'test-tenant', 'tenant-id-123', 'test-token', migrations)
     ).rejects.toThrow('Failed to execute migration')
 
-    // 3 provisions + 1 tracking + 1 check + 1 migrate + 3 cleanups = 9
     expect(mockFetch).toHaveBeenCalledTimes(9)
   })
 })
@@ -539,7 +507,6 @@ describe('deprovisionTenant', () => {
     })
     mockRepo.deleteResources.mockResolvedValue(true)
 
-    // Mock D1, KV, R2 deletions
     mockFetch
       .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
       .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
@@ -570,7 +537,6 @@ describe('deprovisionTenant', () => {
       updatedAt: '2024-01-01T00:00:00.000Z',
     })
 
-    // Mock D1 deletion success, KV failure, R2 success
     mockFetch
       .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
       .mockResolvedValueOnce({

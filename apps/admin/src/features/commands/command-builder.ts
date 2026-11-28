@@ -1,10 +1,3 @@
-/**
- * Command envelope and builder utilities for the admin command system.
- *
- * These functions construct typed command envelopes that are sent to the
- * `/api/admin/commands` endpoint. The server validates and executes them,
- * returning either the result or a diff for dry-run previews.
- */
 
 export type CommandType =
   | 'createEntry'
@@ -25,7 +18,6 @@ export type CommandActor = {
   source: 'admin' | 'ai' | 'sync' | 'scheduler'
 }
 
-/** Build the actor field for command envelopes. Server resolves userId from session. */
 function adminActor(): CommandActor {
   return { source: 'admin' }
 }
@@ -40,9 +32,6 @@ export type CommandEnvelope = {
   timestamp: string
 }
 
-/**
- * Build a createEntry command envelope
- */
 export function buildCreateEntryCommand(
   collectionId: string,
   data: Record<string, unknown>,
@@ -62,9 +51,6 @@ export function buildCreateEntryCommand(
   }
 }
 
-/**
- * Build an updateEntry command envelope
- */
 export function buildUpdateEntryCommand(
   entryId: string,
   data?: Record<string, unknown>,
@@ -86,9 +72,6 @@ export function buildUpdateEntryCommand(
   }
 }
 
-/**
- * Build a deleteEntry command envelope
- */
 export function buildDeleteEntryCommand(entryId: string): CommandEnvelope {
   return {
     type: 'deleteEntry',
@@ -100,9 +83,6 @@ export function buildDeleteEntryCommand(entryId: string): CommandEnvelope {
   }
 }
 
-/**
- * Build a linkRelation command envelope
- */
 export function buildLinkRelationCommand(params: {
   sourceEntryId: string
   targetEntryId: string
@@ -128,9 +108,6 @@ export function buildLinkRelationCommand(params: {
   }
 }
 
-/**
- * Build an unlinkRelation command envelope
- */
 export function buildUnlinkRelationCommand(
   sourceEntryId: string,
   targetEntryId: string,
@@ -148,9 +125,6 @@ export function buildUnlinkRelationCommand(
   }
 }
 
-/**
- * Build a publishNow command envelope
- */
 export function buildPublishNowCommand(entryId: string): CommandEnvelope {
   return {
     type: 'publishNow',
@@ -162,9 +136,6 @@ export function buildPublishNowCommand(entryId: string): CommandEnvelope {
   }
 }
 
-/**
- * Build an unpublishNow command envelope
- */
 export function buildUnpublishNowCommand(entryId: string): CommandEnvelope {
   return {
     type: 'unpublishNow',
@@ -176,9 +147,6 @@ export function buildUnpublishNowCommand(entryId: string): CommandEnvelope {
   }
 }
 
-/**
- * Build a schedulePublish command envelope
- */
 export function buildSchedulePublishCommand(entryId: string, publishAt: string): CommandEnvelope {
   return {
     type: 'schedulePublish',
@@ -191,9 +159,6 @@ export function buildSchedulePublishCommand(entryId: string, publishAt: string):
   }
 }
 
-/**
- * Build a scheduleUnpublish command envelope
- */
 export function buildScheduleUnpublishCommand(
   entryId: string,
   unpublishAt: string
@@ -209,9 +174,6 @@ export function buildScheduleUnpublishCommand(
   }
 }
 
-/**
- * Build a cancelSchedule command envelope
- */
 export function buildCancelScheduleCommand(entryId: string): CommandEnvelope {
   return {
     type: 'cancelSchedule',

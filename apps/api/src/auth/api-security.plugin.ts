@@ -122,13 +122,9 @@ function unsupportedContentTypeMessage(pathname: string): string {
 export type ApiSecurityGuardOptions = {
   hstsHeader?: string | null
   resolveAllowedCorsOrigin: (request: Request, pathname: string) => Promise<string | null>
-  /** HS-07: per-tenant rate-limit policies from the host; framework policies when absent. */
   resolveTenantRateLimit?: TenantRateLimitResolver
 }
 
-/**
- * Elysia plugin for API security, CORS, rate limiting, and RBAC authorization.
- */
 export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
   const { hstsHeader, resolveAllowedCorsOrigin, resolveTenantRateLimit } = options
 
@@ -176,8 +172,6 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const method = ctx.request.method
       const tenantSlug = extractTenantSlug(pathname)
       const typedEnv = env as Env
-      // A deployment MCP key on the tenant MCP endpoint is not a user: skip the
-      // user RBAC guard here; the MCP controller verifies the key itself.
       const isMcpKeyRequest =
         method === 'POST' &&
         TENANT_MCP_PATH.test(pathname) &&
@@ -202,10 +196,6 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         }
       }
 
-      // Stateless fast path: valid RBAC claims skip session + membership D1 reads.
-      // Session-auth endpoints (/api/me) always use the session source of truth.
-      // A stale token is rejected with TOKEN_STALE (never silently downgraded
-      // to DB) so demotions take effect and the client refreshes promptly.
       let fastActor: FastPathActor | undefined
       if (accessClaims && shouldCheckAuthorization && !isSessionAuthPath(pathname)) {
         try {
@@ -316,7 +306,6 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         const db = actorId && tenantSlug ? createDb(typedEnv.DB) : undefined
 
         if (fastActor && tenantSlug && !tenantId) {
-          // Global-only token on a tenant route: fall back to DB for membership.
           fastCustomRole = undefined
           tenantId = undefined
           tenantRole = undefined
@@ -360,10 +349,6 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
 
         let authorization = authorizeApiRequest({ pathname, method, principal })
         if (!authorization.allowed && authorization.code === 'FORBIDDEN' && tenantId && db) {
-          // DB permissions are additive grants over role abilities. A deny from
-          // role claims alone may still be allowed by a custom grant, so fetch
-          // once and re-evaluate. Custom role names always need this lookup;
-          // the common allow case stays at zero D1 reads.
           const roleForPerms = fastCustomRole ?? (!fastActor ? tenantRole : undefined)
           if (roleForPerms) {
             const permissionsResult = await rbacService.getEffectivePermissions(
@@ -386,9 +371,6 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           return createErrorEnvelope(authorization.code, authorization.message)
         }
 
-        // HS-11: deployment-wide MFA requirement for super-admins on every
-        // authorization-checked route. Per-tenant MFA is enforced in the
-        // tenant middleware, which has the tenant row.
         const superAdminMissingMfa = isSuperAdminMissingMfa(
           {
             email: actorEmail,

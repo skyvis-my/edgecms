@@ -49,11 +49,6 @@ class SqliteD1Statement {
   }
 }
 
-/**
- * Minimal D1Database backed by in-memory bun:sqlite with every migration in
- * `drizzle/migrations` applied. For integration tests that need real SQL
- * (for example a real better-auth instance), not a Workers runtime.
- */
 export function createSqliteD1(): { d1: D1Database; sqlite: Database } {
   const sqlite = new Database(':memory:')
   sqlite.exec('PRAGMA foreign_keys = ON')

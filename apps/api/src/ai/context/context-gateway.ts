@@ -64,9 +64,6 @@ async function sha256(input: string): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-// Allow-listed context-tool dispatch (fetch/search/database variants share citation + failure handling);
-// consumed by the AI import analysis path, kept as one reviewed dispatcher.
-// fallow-ignore-next-line complexity
 export async function runContextTool(db: Database, call: ContextToolCall): Promise<ContextCitation[]> {
   if (!TOOL_ALLOWLIST.has(call.tool)) {
     throw new Error(`Context tool is not allowed: ${call.tool}`)
@@ -122,7 +119,6 @@ export async function runContextTool(db: Database, call: ContextToolCall): Promi
     if (call.tool === 'cms.searchEntries' || call.tool === 'rag.search') {
       const query = String(call.input.query ?? '').trim()
       const collectionId = call.input.collectionId ? String(call.input.collectionId) : undefined
-      // Guard unindexed LIKE %...% scans on entries.data: require min length.
       if (query && query.length < 2) {
         citations = []
       } else {

@@ -31,17 +31,7 @@ async function generateHmacSha256(payload: string, secret: string): Promise<stri
     .join('')
 }
 
-/**
- * Service for triggering on-demand CDN cache invalidation and frontend revalidation.
- */
 export const cdnPurgeService = {
-  /**
-   * Purge Cloudflare CDN edge cache by Cache-Tags using Cloudflare API v4.
-   *
-   * @param env - Cloudflare Worker environment bindings
-   * @param tags - Array of Cache-Tags to purge (e.g. ['collection:posts', 'entry:post-1'])
-   * @param fetchImpl - Optional fetch implementation for testing
-   */
   async purgeCloudflareCacheTags(
     env: Partial<Env> | undefined,
     tags: string[],
@@ -109,15 +99,6 @@ export const cdnPurgeService = {
     }
   },
 
-  /**
-   * Dispatch an on-demand revalidation webhook directly to a frontend framework
-   * (Next.js / Astro ISR endpoint).
-   *
-   * @param revalidateUrl - Target revalidation webhook URL
-   * @param payload - Payload containing tags, paths, and event info
-   * @param secret - Optional revalidation secret token (sent via Bearer, header token, and HMAC SHA-256)
-   * @param fetchImpl - Optional fetch implementation for testing
-   */
   async dispatchFrontendRevalidation(
     revalidateUrl: string | undefined,
     payload: {

@@ -4,7 +4,6 @@ import type { EntryRow } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import type { CommandContext } from '../../../commands/engine'
 
-// Mock the dependencies
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {
     findById: vi.fn(),
@@ -39,7 +38,6 @@ import { logger } from '@/observability/logger'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 import * as schedulerService from '@/scheduling/scheduler.service'
 
-// Import handlers with cache bypass after mocks are configured.
 const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = await import(
   `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
 )
@@ -85,7 +83,6 @@ describe('Scheduling Handlers', () => {
       env: mockEnv,
     }
 
-    // Reset mocks
     vi.clearAllMocks()
     mockCollectionsRepository.findById.mockResolvedValue({
       id: 'col-1',
@@ -103,7 +100,6 @@ describe('Scheduling Handlers', () => {
       const entryId = 'entry-123'
       const publishAt = '2026-12-31T23:59:59Z'
 
-      // Mock entry lookup — entry is in draft status
       const mockEntry: EntryRow = {
         id: entryId,
         collectionId: 'col-1',
@@ -122,16 +118,13 @@ describe('Scheduling Handlers', () => {
         data: mockEntry,
       })
 
-      // Mock lifecycle validation
       mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
 
-      // Mock update
       mockEntriesService.update.mockResolvedValue({
         success: true,
         data: { ...mockEntry, status: 'scheduled', publishAt, version: 2 },
       })
 
-      // Mock scheduler notification
       mockSchedulerService.notifySchedule.mockResolvedValue(undefined)
 
       const result = await handleSchedulePublish(ctx, { entryId, publishAt })
@@ -187,7 +180,6 @@ describe('Scheduling Handlers', () => {
         data: mockEntry,
       })
 
-      // Mock lifecycle validation (invalid transition)
       mockLifecycleService.validateTransition.mockReturnValue({
         valid: false,
         error: "Cannot transition from 'archived' to 'scheduled'",
@@ -239,7 +231,6 @@ describe('Scheduling Handlers', () => {
         data: mockEntry,
       })
 
-      // Mock lifecycle validation
       mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
 
       mockEntriesService.update.mockResolvedValue({
@@ -247,7 +238,6 @@ describe('Scheduling Handlers', () => {
         data: { ...mockEntry, status: 'scheduled', publishAt, version: 2 },
       })
 
-      // Scheduler notification fails
       mockSchedulerService.notifySchedule.mockRejectedValue(new Error('DO unavailable'))
 
       const result = await handleSchedulePublish(ctx, { entryId, publishAt })
@@ -376,7 +366,6 @@ describe('Scheduling Handlers', () => {
         data: mockEntry,
       })
 
-      // Mock lifecycle validation
       mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
 
       mockEntriesService.update.mockResolvedValue({
@@ -441,7 +430,6 @@ describe('Scheduling Handlers', () => {
       expect(result.auditEntries?.[0].changes).toMatchObject({
         publishAt: null,
         unpublishAt: null,
-        // status should NOT be set (stays published)
       })
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,

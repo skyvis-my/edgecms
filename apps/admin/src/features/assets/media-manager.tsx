@@ -421,7 +421,6 @@ export function MediaManager({
       try {
         window.localStorage.setItem('edgecms:media-manager:folders', JSON.stringify(folders))
       } catch {
-        // storage disabled or quota exceeded
       }
     }
   }, [])

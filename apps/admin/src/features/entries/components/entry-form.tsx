@@ -98,11 +98,9 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   }, [entry?.id, entry?.publishAt, entry?.unpublishAt])
 
-  // Track latest known version to avoid 409 conflicts between background autosave and manual save
   const currentVersionRef = useRef(entry?.version ?? 1)
   const [hasConflict, setHasConflict] = useState(false)
 
-  // Track active locale for editing
   const [activeLocale, setActiveLocale] = useState(collection.defaultLocale)
 
   const [activeTab, setActiveTab] = useState<'content' | 'history' | 'diff'>('content')
@@ -128,12 +126,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         })
       : undefined
 
-  // Check if collection has any localizable fields
   const hasLocalizableFields = useMemo(
     () => collection.fields.some((field) => field.localizable),
     [collection.fields]
   )
-  // Build dynamic schema based on collection fields
   const entryFormSchema = useMemo(
     () => buildEntryFormSchema(collection.fields),
     [collection.fields]
@@ -180,7 +176,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   }, [entry?.id, entry?.version, isDirty])
 
-  // Live Draft Preview & Real-Time PostMessage Streaming State
   const tenantSlug = useTenantStore((s) => s.tenantSlug) || 'default'
   const [showLivePreview, setShowLivePreview] = useState(false)
   const [previewTargetUrl, setPreviewTargetUrl] = useState('http://localhost:3000/preview')
@@ -261,14 +256,12 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     })
   }, [getValues, activeLocale, collection.slug, previewToken])
 
-  // Stream draft JSON AST immediately whenever form inputs or TipTap rich text change
   useEffect(() => {
     if (showLivePreview) {
       streamDraftUpdate()
     }
   }, [watchedFormValues, showLivePreview, streamDraftUpdate])
 
-  // Bi-directional postMessage listener for iframe handshake
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (event.data?.type === EDGECMS_PREVIEW_READY_TYPE) {
@@ -294,7 +287,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     name: firstTextFieldName ? (`data.${firstTextFieldName}` as const) : ('data' as const),
   })
 
-  // Auto-generate slug from watched title/name/first text field only.
   useEffect(() => {
     if (mode === 'create' && !currentSlug?.trim()) {
       const titleField = titleCandidate ?? nameCandidate
@@ -327,7 +319,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     collection.defaultLocale,
   ])
 
-  // Detect missing translations
   const missingLocales = useMemo(() => {
     if (!data || !hasLocalizableFields) return {}
 
@@ -433,7 +424,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   })
 
-  // 30-second periodic background draft auto-save loop (C-06)
   useEffect(() => {
     if (mode !== 'edit' || !entry) return
     const interval = setInterval(async () => {

@@ -2,10 +2,6 @@ import { createDb, type Database } from '@/database/db'
 import type { Env } from '@/env'
 import { aiAccessRepository } from './ai-settings.repository'
 
-/**
- * HS-14: where tenant content goes when AI features are enabled. Shown in the
- * admin next to the switch; keep in sync with `ai/providers` and `rag.service`.
- */
 export const AI_CONTENT_PROVIDERS = [
   {
     id: 'qwen',
@@ -34,11 +30,6 @@ export const AI_DISABLED_CODE = 'AI_DISABLED'
 export const AI_DISABLED_MESSAGE =
   'AI features are turned off for this tenant. A tenant owner or admin can enable them in Settings → AI.'
 
-/**
- * Whether AI may process this tenant's content. Requests without a tenant
- * (single-tenant deployments on global routes) have no switch to read and
- * keep their behavior. An unknown tenant fails closed.
- */
 export async function isTenantAiEnabled(input: {
   db?: Database
   workerEnv?: Partial<Pick<Env, 'DB'>>
@@ -51,7 +42,6 @@ export async function isTenantAiEnabled(input: {
   try {
     return (await aiAccessRepository.findAiEnabled(db, tenantId)) === true
   } catch (error) {
-    // Database not migrated to 0033 yet: keep the pre-switch behavior.
     const message = error instanceof Error ? error.message.toLowerCase() : ''
     return message.includes('no such column') && message.includes('aienabled')
   }

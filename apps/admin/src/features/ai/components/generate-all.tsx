@@ -29,9 +29,6 @@ type GenerateAllProps = {
   entryId?: string
 }
 
-/**
- * Generate All button that triggers AI suggestions for all empty fields
- */
 export function GenerateAll({
   collectionSlug,
   fields,
@@ -43,7 +40,6 @@ export function GenerateAll({
   const [showDialog, setShowDialog] = useState(false)
   const aiCommandMutation = useAiCommand()
 
-  // Find empty fields
   const emptyFields = fields.filter((field) => {
     const value = currentValues[field.name]
     if (value === null || value === undefined || value === '') return true
@@ -70,7 +66,6 @@ export function GenerateAll({
         dryRun: true,
       })
 
-      // Extract suggested values from AI response
       const updateCommand = response.commands.find(
         (cmd) => cmd.type === 'updateEntry' || cmd.type === 'createEntry'
       )

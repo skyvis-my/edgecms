@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { expectNotFound, expectServiceFailure } from '../../../test-utils/service-result-assertions'
 
-// Mock the repository modules before importing the service
 mock.module('../../versioning/versioning.repository', () => ({
   versioningRepository: {
     findEntryById: mock(),
@@ -23,7 +22,6 @@ const { versioningService } = await import(
 
 import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
-// Import after mocking
 import { versioningRepository } from '../../versioning/versioning.repository'
 import { commandsRepository } from '../../commands/commands.repository'
 
@@ -42,7 +40,6 @@ describe('versioningService', () => {
   const db = {} as Database
 
   beforeEach(() => {
-    // Clear mocks
     Object.values(mockRepo).forEach((m) => {
       m.mockClear()
     })
@@ -50,7 +47,6 @@ describe('versioningService', () => {
       m.mockClear()
     })
 
-    // Default: changelog writes succeed
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
 
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
@@ -373,7 +369,6 @@ describe('versioningService', () => {
 
       await versioningService.rollback(db, 'entry1', 'v2')
 
-      // Verify no delete operations occurred (only create and update)
       expect(mockRepo.createVersion).toHaveBeenCalledTimes(1)
       expect(mockRepo.updateEntry).toHaveBeenCalledTimes(1)
     })
@@ -410,9 +405,6 @@ describe('versioningService', () => {
       expectServiceFailure(result, 'ROLLBACK_FAILED')
     })
 
-    // ========================================================================
-    // Changelog entry tests
-    // ========================================================================
 
     it('writes a changelog entry when an entry is rolled back', async () => {
       const entry = makeEntry({
@@ -602,7 +594,6 @@ describe('versioningService', () => {
 
       const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
 
-      // Rollback should still succeed even though changelog failed
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
         'rollback_changelog_write_failed',
@@ -616,9 +607,6 @@ describe('versioningService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {

@@ -3,28 +3,14 @@ import { logger } from '@/observability/logger'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import type { TenantEventPublisher } from './tenant-events'
 
-/**
- * Limit policy (HS-06).
- *
- * The host's `TenantLimits` provider is asked before commands, entry
- * creation, uploads, AI calls and tenant creation. A denial becomes
- * `402 QUOTA_EXCEEDED` (quota) or `429 RATE_LIMITED` (rate) with the
- * dimension and the host's upgrade URL, and emits `tenant.limit_reached`.
- */
 
 export type LimitDimension =
-  /** One top-level command (`amount` 1). */
   | 'commands'
-  /** One new entry from `createEntry` (`amount` 1). */
   | 'entries'
-  /** Media storage; `amount` is the upload size in bytes. */
   | 'media_bytes'
-  /** AI tokens. `amount` is 0: the cost is unknown before the call, so deny when no budget is left. */
   | 'ai_tokens'
-  /** A new tenant (`amount` 1). `tenant` is absent; `actor` is set. */
   | 'tenants'
 
-/** Tenant fields passed to the provider, including the tenant-row media limits (MD-05). */
 export interface LimitTenant {
   id: string
   slug: string
@@ -43,35 +29,21 @@ export interface LimitCheck {
 
 export interface LimitDenial {
   allowed: false
-  /** `quota` → 402 QUOTA_EXCEEDED, `rate` → 429 RATE_LIMITED. Default `quota`. */
   kind?: 'quota' | 'rate'
   message?: string
   limit?: number
   used?: number
-  /** Absolute http(s) URL the admin links to. Other values are dropped. */
   upgradeUrl?: string
-  /** Sent as `Retry-After` for rate denials. */
   retryAfterSeconds?: number
-  /**
-   * Period the limit belongs to (for example a billing month, `2026-10`).
-   * `tenant.limit_reached` fires once per tenant, dimension and period.
-   * Default: the UTC day.
-   */
   period?: string
 }
 
-/** `true` allows; `false` is a quota denial without details. */
 export type LimitDecision = boolean | { allowed: true } | LimitDenial
 
 export interface TenantLimits {
   check(input: LimitCheck): LimitDecision | Promise<LimitDecision>
 }
 
-/**
- * Default provider: allows everything. The tenant-row media limits (size,
- * dimension, file type) stay enforced by the upload path itself (413/415),
- * with or without a host, and are passed to custom providers in `tenant`.
- */
 export const defaultTenantLimits: TenantLimits = { check: () => true }
 
 export interface LimitExceeded {
@@ -88,7 +60,6 @@ export interface LimitExceeded {
   }
 }
 
-/** Keep only absolute http(s) URLs so the admin never renders a script URL. */
 export function sanitizeUpgradeUrl(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length === 0 || value.length > 2048) return undefined
   try {
@@ -132,7 +103,6 @@ export function toLimitExceeded(dimension: LimitDimension, denial: LimitDenial):
   }
 }
 
-/** Set the HTTP status (and `Retry-After`) and return the error envelope. */
 export function respondLimitExceeded(
   set: { status?: unknown; headers: Record<string, unknown> },
   exceeded: LimitExceeded
@@ -144,16 +114,13 @@ export function respondLimitExceeded(
   return createErrorEnvelope(exceeded.code, exceeded.message, exceeded.details)
 }
 
-/** Checks limits for one app instance and reports crossings. */
 export interface LimitEnforcer {
-  /** `null` when allowed. `source` carries `waitUntil` for the crossing event. */
   check(source: unknown, input: LimitCheck): Promise<LimitExceeded | null>
 }
 
 export interface LimitEnforcerOptions {
   limits?: TenantLimits
   events?: Pick<TenantEventPublisher, 'publish'>
-  /** KV used to emit `tenant.limit_reached` once across isolates. */
   kv?: () => KVNamespace | undefined
 }
 
@@ -172,7 +139,6 @@ export function createLimitEnforcer(options: LimitEnforcerOptions = {}): LimitEn
   if (!limits || limits === defaultTenantLimits) {
     return { check: async () => null }
   }
-  // Crossings already reported by this instance; KV dedupes across isolates.
   const seen = new Set<string>()
 
   const reportCrossing = async (input: LimitCheck, denial: LimitDenial, exceeded: LimitExceeded) => {
@@ -207,7 +173,6 @@ export function createLimitEnforcer(options: LimitEnforcerOptions = {}): LimitEn
       try {
         denial = normalizeDecision(await limits.check(input))
       } catch (err) {
-        // Fail open: a broken limits provider must not take the CMS down.
         logger.error('host_limits_check_failed', {
           dimension: input.dimension,
           tenantId: input.tenant?.id,
@@ -223,7 +188,6 @@ export function createLimitEnforcer(options: LimitEnforcerOptions = {}): LimitEn
   }
 }
 
-/** Build the provider's tenant view from a tenant row or tenant context. */
 export function toLimitTenant(tenant: LimitTenant): LimitTenant {
   return {
     id: tenant.id,

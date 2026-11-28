@@ -34,7 +34,6 @@ export const auditRepository = {
       .limit(limit)
   },
 
-  /** Newest event strictly older than `cutoff` (ISO timestamp). */
   async findLatestBefore(
     db: Database,
     scope: string,

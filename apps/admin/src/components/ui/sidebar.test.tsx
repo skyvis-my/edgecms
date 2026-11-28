@@ -114,15 +114,12 @@ describe('sidebar components', () => {
 
       expect(screen.getByTestId('open').textContent).toBe('true')
 
-      // Meta + b
       fireEvent.keyDown(window, { key: 'b', metaKey: true })
       expect(screen.getByTestId('open').textContent).toBe('false')
 
-      // Ctrl + b
       fireEvent.keyDown(window, { key: 'b', ctrlKey: true })
       expect(screen.getByTestId('open').textContent).toBe('true')
 
-      // Unrelated key or no modifier should not toggle
       fireEvent.keyDown(window, { key: 'b' })
       expect(screen.getByTestId('open').textContent).toBe('true')
       fireEvent.keyDown(window, { key: 'c', metaKey: true })
@@ -177,7 +174,6 @@ describe('sidebar components', () => {
         </SidebarProvider>
       )
 
-      // Open mobile sheet
       fireEvent.click(screen.getByTestId('open-mobile-btn'))
       expect(screen.getByText('Mobile Nav Items')).toBeInTheDocument()
       const mobileSheet = screen.getByText('Mobile Nav Items').closest('[data-mobile="true"]')

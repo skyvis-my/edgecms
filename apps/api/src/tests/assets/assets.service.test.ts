@@ -344,7 +344,6 @@ describe('assetsService', () => {
 
     expect(r2.delete).not.toHaveBeenCalled()
     expect(mockRepo.softDeleteByIds).toHaveBeenCalledWith(db, ['a1'], 'global')
-    // HS-05: stored bytes (original + variants) leave the media_bytes total.
     expect(result).toEqual({ deletedIds: ['a1'], deletedBytes: 1200 })
   })
 
@@ -385,7 +384,6 @@ describe('assetsService', () => {
     ).mock.calls.map(([key]) => key)
     expect(deletedKeys).toContain('tenants/t1/assets/a1/photo.jpg')
     expect(deletedKeys).toContain('tenants/t1/assets/a1/thumb.webp')
-    // A live asset hard-deleted directly leaves media_bytes here.
     expect(result).toEqual({ deletedIds: ['a1'], r2Failures: [], deletedBytes: 550 })
   })
 
@@ -429,7 +427,6 @@ describe('assetsService', () => {
       ['a1', 'other-tenant-id'],
       't1'
     )
-    // Repository tenant scoping drops the foreign id; only scoped rows reach delete + R2.
     expect(mockRepo.deleteByIds).toHaveBeenCalledWith(db, ['a1'], 't1')
     const deletedKeys = (
       r2.delete as unknown as ReturnType<typeof vi.fn>

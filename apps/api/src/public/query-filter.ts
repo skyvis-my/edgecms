@@ -11,7 +11,6 @@ const MAX_FILTERS = 10
 
 const FILTER_KEY_REGEX = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/
 const DATA_FIELD_REGEX = /^data\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
-// Perf guard: LIKE '%...%' scans are expensive — cap value length and IN list size.
 const MAX_VALUE_LEN = 100
 const MAX_IN_VALUES = 50
 
@@ -32,7 +31,6 @@ export type ParsedPublicQuery = {
   errors: string[]
 }
 
-/** Parse the `sort` query param into ordered sorts, pushing errors to `errors`. */
 function parseSortParam(
   query: Record<string, string | undefined>,
   errors: string[]
@@ -46,8 +44,6 @@ function parseSortParam(
     if (!sortField) continue
     const isDesc = sortField.startsWith('-')
     const field = isDesc ? sortField.slice(1) : sortField
-    // Note: data.* sorts force temp-btree scans (kept allowed for compat;
-    // callers should prefer indexed top-level sorts). No error here.
     if (isAllowedSortField(field)) {
       sort.push({ field, order: isDesc ? 'desc' : 'asc' })
     } else {
@@ -59,11 +55,6 @@ function parseSortParam(
   return sort
 }
 
-/**
- * Normalize and validate a single `filter[field][operator]=value` entry. Pushes a
- * validation error and returns null when the filter is rejected; otherwise returns
- * the parsed filter.
- */
 function parseFilterEntry(
   field: string,
   rawOperator: string,
@@ -86,10 +77,6 @@ function parseFilterEntry(
     )
     return null
   }
-  // Note: data.* JSON extracts cannot use indexes; abuse is bounded by
-  // MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS. Expensive shapes
-  // (contains LIKE scans, JSON sorts) are additionally gated per collection
-  // via enforceSearchAllowlist (see below) on the public read path.
 
   const isInOperator = operatorStr === 'in' || operatorStr === 'not_in'
   const value = isInOperator
@@ -103,13 +90,10 @@ function parseFilterEntry(
     errors.push(`Filter "${field}" with operator "${operatorStr}" must include at least one value`)
     return null
   }
-  // Cap IN lists to avoid oversized SQL.
   if (isInOperator && (value as string[]).length > MAX_IN_VALUES) {
     errors.push(`Filter "${field}" accepts at most ${MAX_IN_VALUES} values`)
     return null
   }
-  // Disallow long contains values (esp. on data.* JSON extracts which can't use indexes);
-  // fall back guidance: use eq or shorten the value.
   if (operatorStr === 'contains' && typeof rawValue === 'string' && rawValue.length > MAX_VALUE_LEN) {
     errors.push(
       `Filter "${field}" with operator "contains" exceeds max length ${MAX_VALUE_LEN}; use "eq" or a shorter value`
@@ -157,22 +141,10 @@ export type EnforcedPublicQuery = {
   errors: string[]
 }
 
-/** Top-level segment of a `data.a.b.c` path (the declared field name). */
 function dataRootField(field: string): string {
   return field.slice(5).split('.')[0] ?? ''
 }
 
-/**
- * Enforce a collection's `searchFields` allowlist on the expensive query
- * shapes: `contains` (LIKE `%…%` full scan) and `data.*` sorts (temp-btree
- * scans over json_extract).
- *
- * - `searchFields == null` (never configured): passthrough for compat.
- * - Otherwise only allowlisted root fields may use `contains` or be sorted.
- *   Rejected filters/sorts are dropped and reported in `errors`.
- * - All other operators on `data.*` (eq, in, …) stay allowed; abuse is still
- *   bounded by MAX_VALUE_LEN / MAX_IN_VALUES / MAX_FILTERS.
- */
 export function enforceSearchAllowlist(
   filters: ParsedFilter[],
   sort: ParsedSort[],
@@ -237,7 +209,6 @@ export function buildDrizzleConditions(filters: ParsedFilter[]): SQL[] {
   return conditions
 }
 
-/** Build one ORDER BY term for a parsed sort, or null when it maps to no column. */
 function buildSingleSortClause(s: ParsedSort): SQL | null {
   if (s.field.startsWith('data.')) {
     const jsonPath = `$.${s.field.slice(5)}`
@@ -296,7 +267,6 @@ function applyOperator(
     case 'lte':
       return sql`${column} <= ${v as string}`
     case 'contains': {
-      // Truncate defensive cap (parse already rejects > MAX_VALUE_LEN).
       const needle = String(v).slice(0, MAX_VALUE_LEN)
       return sql`${column} LIKE ${'%' + needle + '%'}`
     }

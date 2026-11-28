@@ -1,7 +1,3 @@
-/**
- * Cloudflare Worker environment bindings.
- * These correspond to wrangler bindings used by the API worker.
- */
 export interface Env {
   DB: D1Database
   CACHE: KVNamespace
@@ -26,11 +22,9 @@ export interface Env {
   AI_GATEWAY_ROUTE_ID?: string
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
   ENABLE_AI_IMPORT_REVIEW?: string
-  /** HS-12: audit event retention in days (minimum and default 365). */
   AUDIT_RETENTION_DAYS?: string
   EDGE_PLUGINS_JSON?: string
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
-  /** Opt-in: mirror metric counters to KV (one write per increment). */
   EDGE_METRICS_KV_SINK?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string

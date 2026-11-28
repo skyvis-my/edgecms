@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { TenantContext } from '../../tenants/tenant-context'
 
-// Mock the tenants repository for verifyTenantMembership
 vi.mock('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
     findTenantUser: vi.fn(),
   },
 }))
 
-// Use cache-busted dynamic import to avoid mock pollution from other test files
 const { hasTenantContext, resolveTenantBindings, verifyTenantMembership } = await import(
   `../../tenants/tenant-context?bypass=${Date.now()}`
 )
@@ -29,9 +27,7 @@ describe('resolveTenantBindings', () => {
   it('falls back to static env bindings when no tenant context', () => {
     const bindings = resolveTenantBindings(undefined, mockEnv)
 
-    // Should return a db instance (wrapping the static D1)
     expect(bindings.db).toBeDefined()
-    // KV and R2 should be the static env bindings
     expect(bindings.kv).toBe(mockKV)
     expect(bindings.r2).toBe(mockR2)
   })
@@ -54,7 +50,6 @@ describe('resolveTenantBindings', () => {
 
     const bindings = resolveTenantBindings(tenantContext, mockEnv)
 
-    // Currently falls back to static env (provisioning not wired up yet)
     expect(bindings.db).toBeDefined()
     expect(bindings.kv).toBe(mockKV)
     expect(bindings.r2).toBe(mockR2)
@@ -76,7 +71,6 @@ describe('resolveTenantBindings', () => {
 
     const bindings = resolveTenantBindings(tenantContext, mockEnv)
 
-    // Should still return valid bindings (fallback to static)
     expect(bindings.db).toBeDefined()
     expect(bindings.kv).toBe(mockKV)
     expect(bindings.r2).toBe(mockR2)
@@ -127,7 +121,6 @@ describe('hasTenantContext', () => {
     const ctx = {
       tenant: {
         tenant: { id: 'test' },
-        // Missing resources
       },
     }
     expect(hasTenantContext(ctx)).toBe(false)
@@ -137,7 +130,6 @@ describe('hasTenantContext', () => {
     const ctx = {
       tenant: {
         resources: { mode: 'shared' },
-        // Missing inner tenant
       },
     }
     expect(hasTenantContext(ctx)).toBe(false)
@@ -215,13 +207,6 @@ describe('verifyTenantMembership', () => {
 })
 
 describe('Controller binding resolution pattern', () => {
-  /**
-   * These tests verify the pattern used by controllers:
-   * 1. Check if tenant context is available (hasTenantContext)
-   * 2. If yes, extract tenant context
-   * 3. Pass to resolveTenantBindings with env
-   * 4. Get back db/kv/r2 bindings
-   */
 
   const mockD1 = {} as D1Database
   const mockKV = {} as KVNamespace
@@ -229,7 +214,6 @@ describe('Controller binding resolution pattern', () => {
   const mockEnv = { DB: mockD1, CACHE: mockKV, MEDIA: mockR2 }
 
   it('resolves correctly for non-tenant route (no tenant context)', () => {
-    // Simulates a request to /api/admin/collections (no tenant middleware)
     const ctx = { params: {}, query: {} }
 
     const tenantCtx = hasTenantContext(ctx) ? (ctx as unknown as { tenant: TenantContext }).tenant : undefined
@@ -241,7 +225,6 @@ describe('Controller binding resolution pattern', () => {
   })
 
   it('resolves correctly for tenant-scoped route (with tenant context)', () => {
-    // Simulates a request to /api/tenants/acme-corp/admin/collections
     const ctx = {
       params: { tenantSlug: 'acme-corp' },
       query: {},
@@ -261,14 +244,12 @@ describe('Controller binding resolution pattern', () => {
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const bindings = resolveTenantBindings(tenantCtx, mockEnv)
 
-    // Should return resolved bindings (currently falls back to static env)
     expect(bindings.db).toBeDefined()
     expect(bindings.kv).toBe(mockKV)
     expect(bindings.r2).toBe(mockR2)
   })
 
   it('handles tenant context where middleware sets tenant to undefined', () => {
-    // Edge case: middleware runs but sets tenant = undefined (no tenantSlug param)
     const ctx: {
       params: Record<string, string>
       query: Record<string, string>
@@ -279,7 +260,6 @@ describe('Controller binding resolution pattern', () => {
       tenant: undefined,
     }
 
-    // hasTenantContext should return false for this
     expect(hasTenantContext(ctx)).toBe(false)
 
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
@@ -298,7 +278,6 @@ describe('Membership verification integration', () => {
   })
 
   it('authorized user can proceed with tenant-scoped operations', async () => {
-    // User is a member with admin role
     mockRepo.findTenantUser.mockResolvedValue({
       tenantId: 'tenant-1',
       userId: 'user-1',
@@ -312,7 +291,6 @@ describe('Membership verification integration', () => {
   })
 
   it('unauthorized user is rejected from tenant-scoped operations', async () => {
-    // User is NOT a member
     mockRepo.findTenantUser.mockResolvedValue(undefined)
 
     const role = await verifyTenantMembership(db, 'unauthorized-user', 'tenant-1')
@@ -322,7 +300,6 @@ describe('Membership verification integration', () => {
   it('membership check with correct tenant and user IDs', async () => {
     mockRepo.findTenantUser.mockResolvedValue(undefined)
 
-    // Simulate a controller checking membership
     const tenantContext: TenantContext = {
       tenant: {
         id: 'tenant-abc',

@@ -7,9 +7,6 @@ import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet } from '@/lib/eden-client'
 import { entriesKeys } from './entries-api'
 
-/**
- * Query key factory for relations
- */
 export const relationsKeys = {
   all: ['relations'] as const,
   byEntry: (entryId: string) => [...relationsKeys.all, entryId] as const,
@@ -17,9 +14,6 @@ export const relationsKeys = {
     [...relationsKeys.all, entryId, fieldName] as const,
 }
 
-/**
- * Type definitions for relations
- */
 export type RelationType = 'one-to-one' | 'one-to-many' | 'many-to-many'
 
 export type Relation = {
@@ -51,9 +45,6 @@ type UnlinkRelationInput = {
   fieldName: string
 }
 
-/**
- * Hook to fetch relations for a specific entry
- */
 export function useEntryRelations(entryId: string, fieldName?: string) {
   return useQuery({
     queryKey: fieldName
@@ -69,9 +60,6 @@ export function useEntryRelations(entryId: string, fieldName?: string) {
   })
 }
 
-/**
- * Hook to link two entries via a relation using the command system
- */
 export function useLinkRelation() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -92,17 +80,12 @@ export function useLinkRelation() {
       return result.data as Relation
     },
     onSuccess: (data) => {
-      // Invalidate relations queries for the source entry
       queryClient.invalidateQueries({ queryKey: relationsKeys.byEntry(data.sourceEntryId) })
-      // Also invalidate the entry details in case it has populated relations
       queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.sourceEntryId) })
     },
   })
 }
 
-/**
- * Hook to unlink two entries by removing a relation using the command system
- */
 export function useUnlinkRelation() {
   const queryClient = useQueryClient()
   const executeCommand = useExecuteCommand()
@@ -119,9 +102,7 @@ export function useUnlinkRelation() {
       return input
     },
     onSuccess: (data) => {
-      // Invalidate relations queries for the source entry
       queryClient.invalidateQueries({ queryKey: relationsKeys.byEntry(data.sourceEntryId) })
-      // Also invalidate the entry details
       queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.sourceEntryId) })
     },
   })

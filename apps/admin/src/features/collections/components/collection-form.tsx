@@ -94,7 +94,6 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
   const { register, control, handleSubmit, watch, setValue, formState } = form
   const { errors, isSubmitting } = formState
 
-  // Auto-generate slug from name
   const name = watch('name')
   const currentValues = watch()
   const configExport = generateCollectionConfigExport({
@@ -142,7 +141,6 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
       }
       navigate({ to: collectionsPath })
     } catch (error) {
-      // Error is handled by the mutation's error handler
       logger.error('Form submission error:', error)
     }
   }

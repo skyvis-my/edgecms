@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for unlinking two entries.
- *
- * This tool allows the AI to remove relationships between entries.
- * The relationship is identified by the source entry, target entry, and field name.
- */
 export const unlinkRelationTool = {
   name: 'unlinkRelation',
   description:

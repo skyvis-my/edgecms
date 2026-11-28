@@ -90,7 +90,6 @@ function parseBlocks(value: unknown): SectionBlock[] {
         return parseBlocks(parsed)
       }
     } catch {
-      // Return empty array on parse failure
     }
   }
   return []
@@ -221,7 +220,6 @@ export function SectionBuilder({
             const Icon = info.icon
             const isExpanded = expandedIds.has(block.id)
 
-            // Block summary title
             let blockTitle = ''
             if ('heading' in block && block.heading) blockTitle = block.heading
             else if ('title' in block && block.title) blockTitle = block.title
@@ -403,9 +401,6 @@ export function SectionBuilder({
   )
 }
 
-/* ========================================================================= */
-/* BLOCK SPECIFIC SUB-EDITORS                                                */
-/* ========================================================================= */
 
 function HeroBlockEditor({
   block,

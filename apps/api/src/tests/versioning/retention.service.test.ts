@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 const { retentionService } = await import(`../../versioning/retention.service?bypass=${Date.now()}`)
 
-// Mock the database and repository
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
@@ -19,7 +18,6 @@ const mockRepo = entriesRepository as unknown as {
   findVersions: ReturnType<typeof vi.fn>
 }
 
-// Mock Drizzle operations
 const mockDelete = vi.fn().mockReturnValue({
   where: vi.fn().mockResolvedValue(undefined),
 })
@@ -57,7 +55,6 @@ describe('retentionService', () => {
       const now = new Date()
       const entry = makeEntry({ id: 'entry1', version: 60 })
 
-      // Create 60 versions
       const versions: EntryVersionRow[] = []
       for (let i = 60; i >= 1; i--) {
         versions.push(
@@ -76,9 +73,6 @@ describe('retentionService', () => {
         maxVersions: 50,
       })
 
-      // Should delete 10 oldest versions (v1 through v10)
-      // Current version (v60) is never deleted, so we have 59 non-current versions
-      // Keeping 50 means deleting 9 oldest (59 - 50 = 9)
       expect(result.deleted).toBe(9)
       expect(result.kept).toBe(60 - 9)
       expect(mockDelete).toHaveBeenCalledTimes(1)
@@ -122,7 +116,6 @@ describe('retentionService', () => {
         maxAgeDays: 90,
       })
 
-      // Current version (v1) is never deleted despite being > 90 days old
       expect(result.deleted).toBe(0)
       expect(result.kept).toBe(1)
       expect(mockDelete).not.toHaveBeenCalled()
@@ -135,7 +128,6 @@ describe('retentionService', () => {
 
       const entry = makeEntry({ id: 'entry1', version: 15 })
 
-      // Create 15 versions: 5 old, 10 recent
       const versions: EntryVersionRow[] = []
       for (let i = 15; i >= 11; i--) {
         versions.push(
@@ -164,12 +156,6 @@ describe('retentionService', () => {
         maxAgeDays: 90,
       })
 
-      // Old versions: v1-v10 (10 versions, all > 90 days)
-      // Recent versions: v11-v15 (5 versions, all < 90 days, v15 is current)
-      // Non-current versions: 14 total
-      // Keep-N policy: keep 8 newest non-current → delete 6 oldest
-      // Time-based: delete all 10 old versions
-      // Combined: delete all old (10) which covers the keep-N requirement
       expect(result.deleted).toBe(10)
       expect(result.kept).toBe(5)
     })
@@ -215,8 +201,6 @@ describe('retentionService', () => {
         maxAgeDays: 30,
       })
 
-      // Current is v6, so 5 non-current versions
-      // Keep 3 → delete 2 oldest
       expect(result.deleted).toBe(2)
       expect(result.kept).toBe(4)
     })
@@ -277,9 +261,6 @@ describe('retentionService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {

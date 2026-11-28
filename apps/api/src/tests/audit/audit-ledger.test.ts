@@ -153,7 +153,6 @@ describe('auditService against real SQLite', () => {
         { now: () => new Date(start + i * 30 * DAY) }
       )
     }
-    // 400 days after the first event: events 1-2 (day 0, 30) are past 365 days.
     const pruned = await auditService.enforceRetention(db, 'tenant-a', {
       now: () => new Date(start + 400 * DAY),
     })

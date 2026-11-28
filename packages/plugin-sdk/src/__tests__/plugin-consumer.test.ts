@@ -66,7 +66,6 @@ describe('F11 — Plugin SDK Consumer Contract', () => {
     const consumerDir = makeTempDir()
     const sdkPackageRoot = join(import.meta.dir, '..', '..')
 
-    // Write external consumer plugin package.json
     writeFileSync(
       join(consumerDir, 'package.json'),
       JSON.stringify(
@@ -82,7 +81,6 @@ describe('F11 — Plugin SDK Consumer Contract', () => {
       ),
     )
 
-    // Write tsconfig.json
     writeFileSync(
       join(consumerDir, 'tsconfig.json'),
       JSON.stringify(
@@ -105,7 +103,6 @@ describe('F11 — Plugin SDK Consumer Contract', () => {
       ),
     )
 
-    // Write consumer plugin author file
     writeFileSync(
       join(consumerDir, 'plugin.ts'),
       `

@@ -55,7 +55,6 @@ function parseInitialContent(val: unknown): string | JSONContent {
           return parsed as JSONContent
         }
       } catch {
-        // Fall back to treating as html
       }
     }
     return val
@@ -158,7 +157,6 @@ export function RichTextEditor({
     },
   })
 
-  // Synchronize external value changes (e.g. async fetch from TanStack Query)
   useEffect(() => {
     if (!editor || editor.isDestroyed) return
     const nextParsed = parseInitialContent(value)

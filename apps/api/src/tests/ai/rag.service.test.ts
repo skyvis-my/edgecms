@@ -76,12 +76,10 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     it('produces deterministic 768-dimensional normalized embeddings for fallback', async () => {
       const vector = await getEmbedding(undefined, 'EdgeCMS Cloudflare Workers')
       expect(vector).toHaveLength(768)
-      // Magnitude check
       const magnitude = Math.sqrt(vector.reduce((sum, v) => sum + v * v, 0))
       expect(magnitude).toBeGreaterThan(0.99)
       expect(magnitude).toBeLessThan(1.01)
 
-      // Deterministic identical text produces identical embedding
       const vector2 = await getEmbedding(undefined, 'EdgeCMS Cloudflare Workers')
       expect(vector).toEqual(vector2)
     })
@@ -137,7 +135,6 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(upsertArgs[0]!.metadata.title).toBe('Building Edge CMS')
       expect(upsertArgs[0]!.metadata.collectionSlug).toBe('articles')
 
-      // HS-14: the same entry is not embedded while the tenant's AI switch is off.
       mockUpsert.mockClear()
       const offEnv = { ...mockEnv, DB: aiSwitchD1(false) } as unknown as Env
       const offResult = await ragService.indexPublishedEntry(mockDb, offEnv, 'entry-published', 'tenant-1')

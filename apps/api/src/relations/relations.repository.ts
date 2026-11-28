@@ -2,21 +2,11 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { relations } from '@/database/schema/relations.schema'
 
-/** Row type inferred from the relations table. */
 export type RelationRow = typeof relations.$inferSelect
 
-/** Insert type inferred from the relations table. */
 type RelationInsert = typeof relations.$inferInsert
 
-/**
- * Data access layer for the relations table.
- *
- * Every method receives a Drizzle DB instance as its first argument
- * (dependency injection) so callers can pass in the request-scoped
- * database connection created from the D1 binding.
- */
 export const relationsRepository = {
-  /** Create a new relation link. */
   async link(db: Database, data: RelationInsert): Promise<RelationRow> {
     const rows = await db.insert(relations).values(data).returning()
     if (!rows[0]) {
@@ -25,7 +15,6 @@ export const relationsRepository = {
     return rows[0]
   },
 
-  /** Delete a relation by its primary key. */
   async unlink(db: Database, id: string, tenantId?: string): Promise<boolean> {
     const conditions = [eq(relations.id, id)]
     if (tenantId) {
@@ -38,7 +27,6 @@ export const relationsRepository = {
     return rows.length > 0
   },
 
-  /** Delete a relation by source entry, target entry, and field name. */
   async unlinkByEntries(
     db: Database,
     sourceEntryId: string,
@@ -61,7 +49,6 @@ export const relationsRepository = {
     return rows.length > 0
   },
 
-  /** Find all relations where the given entry is the source, optionally filtered by field. */
   async findBySourceEntry(
     db: Database,
     sourceEntryId: string,
@@ -83,7 +70,6 @@ export const relationsRepository = {
       .limit(100)
   },
 
-  /** Find all relations where source entry is in the given list of IDs, optionally filtered by field. */
   async findBySourceEntries(
     db: Database,
     sourceEntryIds: string[],
@@ -108,7 +94,6 @@ export const relationsRepository = {
       .limit(100)
   },
 
-  /** Find all relations where the given entry is the target (reverse lookup). */
   async findByTargetEntry(
     db: Database,
     targetEntryId: string,
@@ -121,7 +106,6 @@ export const relationsRepository = {
     return db.select().from(relations).where(and(...conditions)).limit(100)
   },
 
-  /** Find relations for a specific source entry and field. */
   async findBySourceEntryAndField(
     db: Database,
     sourceEntryId: string,
@@ -143,7 +127,6 @@ export const relationsRepository = {
       .limit(100)
   },
 
-  /** Count relations for a specific source entry and field (for cardinality checks). */
   async countBySourceEntryAndField(
     db: Database,
     sourceEntryId: string,

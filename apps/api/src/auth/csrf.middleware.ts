@@ -30,7 +30,6 @@ export function requiresCsrf(pathname: string, method: string): boolean {
   return (
     pathname.startsWith('/api/admin/') ||
     pathname.includes('/admin/') ||
-    // HS-13: self-service account deletion
     pathname.startsWith('/api/me/')
   )
 }

@@ -2,11 +2,6 @@ import { useQuery } from '@tanstack/react-query'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
 
-/**
- * Query key factory for versions
- */
-// Consumed only via the cache-busting dynamic import at apps/admin/src/features/versioning/versioning-api.test.tsx:120 (`./api?bypass=${Date.now()}`), which fallow cannot resolve.
-// fallow-ignore-next-line unused-export
 export const versionsKeys = {
   all: ['versions'] as const,
   lists: () => [...versionsKeys.all, 'list'] as const,
@@ -17,9 +12,6 @@ export const versionsKeys = {
   diff: (entryId: string, v1: string, v2: string) => ['diff', entryId, v1, v2] as const,
 }
 
-/**
- * Type definitions for version history
- */
 export type EntryVersion = {
   id: string
   entryId: string
@@ -56,9 +48,6 @@ const rollbackDescriptor: OfflineMutationDescriptor<{ entryId: string; versionId
   path: ({ entryId, versionId }) => `/admin/entries/${entryId}/versions/${versionId}/rollback`,
 }
 
-/**
- * Hook to fetch version history for an entry
- */
 export function useVersions(entryId: string, page = 1) {
   return useQuery({
     queryKey: versionsKeys.list(entryId, page),
@@ -70,9 +59,6 @@ export function useVersions(entryId: string, page = 1) {
   })
 }
 
-/**
- * Hook to fetch a single version
- */
 export function useVersion(entryId: string, versionId: string) {
   return useQuery({
     queryKey: versionsKeys.detail(entryId, versionId),
@@ -84,9 +70,6 @@ export function useVersion(entryId: string, versionId: string) {
   })
 }
 
-/**
- * Hook to fetch diff between two versions
- */
 export function useVersionDiff(entryId: string, v1: string, v2: string) {
   return useQuery({
     queryKey: versionsKeys.diff(entryId, v1, v2),
@@ -101,9 +84,6 @@ export function useVersionDiff(entryId: string, v1: string, v2: string) {
   })
 }
 
-/**
- * Hook to rollback to a specific version
- */
 export function useRollback() {
   return useOfflineMutation<EntryVersion, { entryId: string; versionId: string }>({
     descriptor: rollbackDescriptor,

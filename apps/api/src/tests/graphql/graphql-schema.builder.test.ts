@@ -150,12 +150,10 @@ describe('graphql-schema.builder', () => {
       expect(schema1).toBeDefined()
       expect(mockCollectionsRepo.findAll).toHaveBeenCalledTimes(1)
 
-      // Second call uses cache
       const schema2 = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       expect(schema2).toBe(schema1)
       expect(mockCollectionsRepo.findAll).toHaveBeenCalledTimes(1)
 
-      // Clearing cache re-fetches
       clearGraphQLSchemaCache('tenant-1')
       await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       expect(mockCollectionsRepo.findAll).toHaveBeenCalledTimes(2)
@@ -232,7 +230,6 @@ describe('graphql-schema.builder', () => {
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
 
-      // Test list query
       const listRes = await execute({
         schema,
         document: parse('{ articles { id headline body } }'),
@@ -240,7 +237,6 @@ describe('graphql-schema.builder', () => {
       expect(listRes.errors).toBeUndefined()
       expect(listRes.data?.articles).toHaveLength(1)
 
-      // Test single entry by slug query
       const singleRes = await execute({
         schema,
         document: parse('{ article(slug: "first-article") { id headline } }'),
@@ -248,7 +244,6 @@ describe('graphql-schema.builder', () => {
       expect(singleRes.errors).toBeUndefined()
       expect(singleRes.data?.article).toEqual({ id: 'art-1', headline: 'Breaking News' })
 
-      // Test single entry by id query
       const idRes = await execute({
         schema,
         document: parse('{ article(id: "art-1") { id headline } }'),

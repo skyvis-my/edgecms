@@ -167,7 +167,6 @@ function isCompatibleVersion(actualVersion: string, expectedRange: string | unde
   const actual = parseSemver(actualVersion)
   const expected = parseSemver(expectedRange)
   if (!actual || !expected) return true
-  // Match major versions for semantic compatibility
   return actual[0] === expected[0]
 }
 
@@ -240,14 +239,12 @@ function checkCyclicDependencies(
 }
 
 function checkVersionRanges(manifest: PluginManifest): AdmissionFailure | null {
-  // 3. Incompatible Core
   if (manifest.coreVersionRange && !isCompatibleVersion(API_VERSION, manifest.coreVersionRange)) {
     return {
       rejectionCode: 'INCOMPATIBLE_CORE',
       reason: `Plugin requires EdgeCMS core ${manifest.coreVersionRange}, but current version is ${API_VERSION}`,
     }
   }
-  // 4. Incompatible SDK
   if (
     manifest.sdkVersionRange &&
     !isCompatibleVersion(PLUGIN_SDK_VERSION, manifest.sdkVersionRange)
@@ -314,17 +311,11 @@ function checkCapabilities(manifest: PluginManifest): AdmissionFailure | null {
 }
 
 const ADMISSION_CHECKS: AdmissionCheck[] = [
-  // 1. Duplicate Route Ownership
   { name: 'duplicate-ownership', run: checkDuplicateRouteOwnership },
-  // 2. Cyclic Dependencies
   { name: 'cyclic-dependency', run: checkCyclicDependencies },
-  // 3+4. Core/SDK version compatibility
   { name: 'version-ranges', run: (m) => checkVersionRanges(m) },
-  // 5. Missing Dependencies
   { name: 'missing-dependency', run: checkMissingDependencies },
-  // 6. Missing Required Cloudflare Bindings
   { name: 'required-bindings', run: checkRequiredBindings },
-  // 7. Unauthorized / Invalid Capabilities
   { name: 'capabilities', run: (m) => checkCapabilities(m) },
 ]
 
@@ -403,7 +394,6 @@ function createDefaultRegistry(): PluginRegistry {
     try {
       return new (pluginRegistry.constructor as new () => PluginRegistry)()
     } catch {
-      // fallback
     }
   }
   return pluginRegistry
@@ -432,7 +422,6 @@ function isDisabledManifest(manifest: PluginManifest, enabled: boolean): boolean
   return enabled === false || manifest.enabled === false
 }
 
-/** Build the disabled-plugin metadata row for a manifest that was not loaded. */
 function buildDisabledPluginMetadata(
   manifest: PluginManifest,
   trustedPlugin: TrustedPluginDefinition | undefined
@@ -460,7 +449,6 @@ function buildDisabledPluginMetadata(
   }
 }
 
-/** Build the blocked-plugin metadata row after an admission rejection. */
 function buildBlockedPluginMetadata(
   manifest: PluginManifest,
   admissionFailure: AdmissionFailure
@@ -481,7 +469,6 @@ function buildBlockedPluginMetadata(
   }
 }
 
-/** Register a trusted plugin's hooks, AI tools (sandboxed) and custom fields. */
 function registerPluginHooksToolsAndFields(
   registry: PluginRegistry,
   state: PluginLoadState,
@@ -508,11 +495,6 @@ function registerPluginHooksToolsAndFields(
   }
 }
 
-/**
- * Probe a trusted plugin's route factories and keep only routes sandboxed to
- * the plugin's own `/api/admin/plugins/{name}` namespace. Returns the loaded
- * route names plus the ones blocked for path violations.
- */
 function collectSandboxedPluginRoutes(
   state: PluginLoadState,
   pluginName: string,
@@ -557,7 +539,6 @@ function collectSandboxedPluginRoutes(
   return { loadedRouteNames, loadedAdminRouteNames, blockedRouteNames }
 }
 
-/** Build the loaded-plugin metadata row, including block-reason aggregation. */
 function buildLoadedPluginMetadata(
   manifest: PluginManifest,
   trustedPlugin: TrustedPluginDefinition,
@@ -671,7 +652,6 @@ export class PluginRuntime {
     return app
   }
 
-  /** Shared per-manifest load pipeline used by both sync and async loaders. */
   private processManifest(
     state: PluginLoadState,
     manifest: PluginManifest,

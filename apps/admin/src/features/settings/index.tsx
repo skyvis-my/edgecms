@@ -39,7 +39,6 @@ export function Settings() {
       href: `${settingsBasePath}/display`,
       icon: <Monitor size={18} />,
     },
-    // HS-14: the AI switch is per tenant, so it only exists inside a tenant.
     ...(tenantSlug
       ? [{ title: 'AI', href: `${settingsBasePath}/ai`, icon: <Sparkles size={18} /> }]
       : []),

@@ -1,9 +1,3 @@
-/**
- * Tests for the outbox relay (H1 recovery) + producer outbox close-out.
- *
- * H1: a sendBatch failure leaves the row pending with backoff; a later relay
- * with a working queue drains it and marks it sent.
- */
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
 import { createMockQueue } from '../../../test-utils'

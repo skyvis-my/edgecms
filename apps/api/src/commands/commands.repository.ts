@@ -43,12 +43,8 @@ export const commandsRepository = {
     })
 
     if (typeof (insertBuilder as unknown as { onConflictDoUpdate?: unknown }).onConflictDoUpdate === 'function') {
-      // Pending->terminal guard: only allow overwriting a 'pending' reservation.
-      // Drizzle sqlite onConflictDoUpdate has no WHERE support, so enforce in code:
-      // never overwrite a terminal (success/failed/dry_run) outcome with another terminal state.
       const existing = await this.findById(db, commandId).catch(() => null)
       if (existing && existing.status !== 'pending' && status !== existing.status) {
-        // Keep the first terminal outcome (idempotent replay returns it via checkIdempotency).
         return
       }
       await (insertBuilder as unknown as { onConflictDoUpdate: (args: unknown) => Promise<unknown> }).onConflictDoUpdate({

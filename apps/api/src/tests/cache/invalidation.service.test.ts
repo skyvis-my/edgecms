@@ -85,7 +85,6 @@ describe('invalidation.service', () => {
 
       const result = await invalidateByTags(db, kv, ['collection:c1', 'entry:e1'])
 
-      // Should deduplicate collection+locale pairs
       expect(mockKvService.incrementVersion).toHaveBeenCalledTimes(1)
       expect(result.invalidatedKeys).toHaveLength(2)
     })
@@ -106,7 +105,6 @@ describe('invalidation.service', () => {
 
       const result = await invalidateByTags(db, kv, ['collection:c1'])
 
-      // No parseable key, so no version increment
       expect(mockKvService.incrementVersion).not.toHaveBeenCalled()
       expect(result.invalidatedKeys).toEqual([])
     })

@@ -8,7 +8,6 @@ import type { EntryRow } from '../../entries/entries.repository'
 
 type EntryStatus = (typeof entryStatuses)[number]
 
-// Mock dependencies
 vi.mock('../../entries/entries.repository', () => ({
   entriesRepository: {
     findAll: vi.fn(),
@@ -651,7 +650,6 @@ describe('entriesService', () => {
         expect(result.data.version).toBe(2)
       }
 
-      // Verify version snapshot was created
       expect(mockEntriesRepo.createVersion).toHaveBeenCalledWith(
         db,
         expect.objectContaining({
@@ -661,7 +659,6 @@ describe('entriesService', () => {
         })
       )
 
-      // Verify update was called with incremented version
       expect(mockEntriesRepo.update).toHaveBeenCalledWith(
         db,
         'e1',
@@ -933,9 +930,6 @@ describe('entriesService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
   return {

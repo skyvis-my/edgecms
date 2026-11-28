@@ -133,7 +133,6 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
       ? {
           name: tenant.name,
           slug: tenant.slug,
-          // Legacy `inactive` behaves like `disabled` (HS-04); show it as such.
           status: (tenant.status as string) === 'inactive' ? 'disabled' : tenant.status,
           localeCatalog: tenant.localeCatalog?.length ? tenant.localeCatalog : ['en'],
           targetUrl: tenant.targetUrl ?? '',
@@ -173,7 +172,6 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
   const { register, handleSubmit, watch, setValue, formState } = form
   const { errors, isSubmitting } = formState
 
-  // Auto-generate slug from name
   const name = watch('name')
   useEffect(() => {
     if (mode === 'create' && name) {

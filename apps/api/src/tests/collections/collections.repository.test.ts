@@ -5,10 +5,6 @@ const { collectionsRepository } = await import(
   `../../collections/collections.repository?bypass=${Date.now()}`
 )
 
-// Since Drizzle compiles queries to SQL and calls D1 under the hood,
-// we mock the entire repository module at the service level.
-// For repository tests, we verify the functions exist and handle return types.
-// The actual SQL is tested by Drizzle internals; we verify the repository API contract.
 
 vi.mock('@/database/db', () => ({
   createDb: vi.fn(),
@@ -19,7 +15,6 @@ describe('collectionsRepository', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    // Create a mock database object with chainable query builder methods
     _db = createMockDrizzleDb()
   })
 
@@ -158,9 +153,6 @@ describe('collectionsRepository', () => {
   })
 })
 
-// ============================================================================
-// Test Helpers
-// ============================================================================
 
 function makeCollectionRow(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -177,15 +169,6 @@ function makeCollectionRow(overrides: Partial<Record<string, unknown>> = {}) {
   }
 }
 
-/**
- * Creates a mock Drizzle-like DB with chainable query builders.
- * This mock supports the common patterns used in repositories:
- *   db.select().from(table).where(cond).limit(n) -> Promise<rows>
- *   db.insert(table).values(data).returning() -> Promise<rows>
- *   db.update(table).set(data).where(cond).returning() -> Promise<rows>
- *   db.delete(table).where(cond).returning(opts) -> Promise<rows>
- *   db.select().from(table).all() -> Promise<rows>
- */
 function createChainableDb(opts: {
   selectResult?: unknown[]
   allResult?: unknown[]
@@ -195,8 +178,6 @@ function createChainableDb(opts: {
   const allResult = opts.allResult ?? []
   const returningResult = opts.returningResult ?? []
 
-  // Select chain resolves as a thenable (Promise-like) using Object.assign
-  // to avoid the noThenProperty lint rule.
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
@@ -207,7 +188,6 @@ function createChainableDb(opts: {
   }
   const selectChain = Object.assign(Promise.resolve(selectResult), selectChainBase)
 
-  // Insert/Update/Delete chain
   const returningPromise = Object.assign(Promise.resolve(returningResult), {})
   const mutationChain = {
     values: vi.fn().mockReturnThis(),

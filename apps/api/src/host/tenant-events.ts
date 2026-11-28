@@ -25,10 +25,6 @@ export interface TenantEventPublisher {
   ): Promise<void>
 }
 
-/**
- * Lifecycle event emitted when a tenant moves from `previousStatus` to
- * `nextStatus`, or null when the transition has no event (HS-08).
- */
 export function tenantStatusTransitionEvent(
   previousStatus: string,
   nextStatus: string
@@ -39,18 +35,6 @@ export function tenantStatusTransitionEvent(
   return null
 }
 
-/**
- * Publishes tenant lifecycle events (HS-08) to the webhook event bus and the
- * host's `onTenantEvent` listener. One publisher per app instance.
- *
- * Webhook scope is `global`: lifecycle events are operator events, so only
- * global webhooks (subscribable by super-admins) receive them, never a
- * tenant's. Both deliveries are awaited so they finish inside the request:
- * these events have no outbox row for the relay to replay, and lifecycle
- * changes are rare admin operations. Hosts should keep `onTenantEvent` fast
- * (enqueue work rather than call slow APIs). Failures are logged and never
- * fail the committed change.
- */
 export function createTenantEventPublisher(
   host: Pick<ResolvedHostPolicies, 'onTenantEvent'>,
   bus: EventBusLike = defaultEventBus
@@ -76,7 +60,6 @@ export function createTenantEventPublisher(
               ...(details.limit && { limit: details.limit }),
             },
           },
-          // Await webhook enqueueing so the Worker does not drop it after the response.
           { mode: 'sync' }
         )
       } catch (err) {

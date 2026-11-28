@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for immediately publishing an entry.
- *
- * This tool transitions an entry to the 'published' status, making it
- * visible in the public API. Use when the user wants content to go live immediately.
- */
 export const publishNowTool = {
   name: 'publishNow',
   description:

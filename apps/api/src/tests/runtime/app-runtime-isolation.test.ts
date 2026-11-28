@@ -66,23 +66,18 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     const appA = createApp({ metricSink: sinkA })
     const appB = createApp({ metricSink: sinkB })
 
-    // Request to App A
     const resA = await appA.handle(new Request('http://localhost/api/health'))
     expect(resA.status).toBe(200)
 
-    // Request to App B
     const resB = await appB.handle(new Request('http://localhost/api/health'))
     expect(resB.status).toBe(200)
 
-    // Verify App A received http_requests_total
     const aReqs = metricsA.filter((m) => m.name === 'http_requests_total')
     expect(aReqs.length).toBeGreaterThan(0)
 
-    // Verify App B received http_requests_total
     const bReqs = metricsB.filter((m) => m.name === 'http_requests_total')
     expect(bReqs.length).toBeGreaterThan(0)
 
-    // Verify App B's sink invocation did not replace or leak into App A's recorded events
     expect(metricsA.every((m) => m.name === 'http_requests_total')).toBe(true)
     expect(metricsB.every((m) => m.name === 'http_requests_total')).toBe(true)
   })
@@ -97,25 +92,21 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     const appA = createApp({ pluginRuntime: runtimeA })
     const appB = createApp({ pluginRuntime: runtimeB })
 
-    // App A serves preview-revalidation health
     const resA = await appA.handle(
       new Request('http://localhost/api/admin/plugins/preview-revalidation/health')
     )
     expect(resA.status).toBe(200)
 
-    // App A does NOT serve App B's seo-metadata health
     const resA_BRoute = await appA.handle(
       new Request('http://localhost/api/admin/plugins/seo-metadata/health')
     )
     expect(resA_BRoute.status).toBe(404)
 
-    // App B serves seo-metadata health
     const resB = await appB.handle(
       new Request('http://localhost/api/admin/plugins/seo-metadata/health')
     )
     expect(resB.status).toBe(200)
 
-    // App B does NOT serve App A's preview-revalidation health
     const resB_ARoute = await appB.handle(
       new Request('http://localhost/api/admin/plugins/preview-revalidation/health')
     )
@@ -123,7 +114,6 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
   })
 
   it('bootstrapApp performs environment validation and plugin loading on demand', async () => {
-    // Fails if secret too short
     await expect(
       bootstrapApp({
         env: {
@@ -132,7 +122,6 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
       })
     ).rejects.toThrow('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
 
-    // Succeeds with valid configuration
     const runtime = createPluginRuntime()
     const store = new Map<string, string>()
     const kv = {
@@ -177,13 +166,11 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
 
     const app = createApp()
 
-    // 404 route
     const resNotFound = await app.handle(new Request('http://localhost/api/missing-page-404'))
     expect(resNotFound.status).toBe(404)
     const errBody = (await resNotFound.json()) as { error: { code: string } }
     expect(errBody.error.code).toBe('NOT_FOUND')
 
-    // 415 Unsupported Media Type
     const res415 = await app.handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
@@ -193,7 +180,6 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     )
     expect(res415.status).toBe(415)
 
-    // CORS preflight OPTIONS
     const resCors = await app.handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'OPTIONS',
@@ -205,7 +191,6 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     )
     expect(resCors.status).toBe(204)
 
-    // Security headers
     const resHealth = await app.handle(new Request('http://localhost/api/health'))
     expect(resHealth.headers.get('x-content-type-options')).toBe('nosniff')
     expect(resHealth.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'")

@@ -416,15 +416,12 @@ describe('API contract export & core bootstrapper', () => {
       const firstSet = getParsedOrigins('https://example.com')
       expect(firstSet.has('https://example.com')).toBe(true)
 
-      // Cache hit
       const secondSet = getParsedOrigins('https://example.com')
       expect(secondSet).toBe(firstSet)
 
-      // Matching origin check
       expect(matchesConfiguredCorsOrigin('https://example.com, https://test.com', 'https://test.com/')).toBe(true)
       expect(matchesConfiguredCorsOrigin('https://example.com', 'https://not-allowed.com')).toBe(false)
 
-      // Eviction test: fill past 500 keys
       for (let i = 0; i <= 505; i++) {
         getParsedOrigins(`https://sub-${i}.example.com`)
       }
@@ -495,7 +492,6 @@ describe('API contract export & core bootstrapper', () => {
 
       expect(waitUntil).toHaveBeenCalled()
 
-      // Calling again should be idempotent (hasWarmedCache = true)
       waitUntil.mockClear()
       warmPublicCacheInBackground(
         {

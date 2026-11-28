@@ -49,13 +49,6 @@ type SuperAdminDenial = {
   }
 }
 
-/**
- * Super-admin check shared by the guard and the HS-02 tenant creation actor.
- *
- * Checks either the authenticated user's superadmin role or email configured
- * in SUPER_ADMIN_EMAILS. If neither is present, access is denied unless
- * explicitly enabled by SUPER_ADMIN_DEV_MODE=true.
- */
 function evaluateSuperAdmin(
   user: { email: string; role?: unknown } | undefined
 ): SuperAdminDenial | null {
@@ -71,7 +64,6 @@ function evaluateSuperAdmin(
     return null
   }
 
-  // Fail closed unless dev mode is explicitly enabled (handled by isSuperAdminUser).
   if (parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS).length === 0) {
     return {
       status: 403,
@@ -91,7 +83,6 @@ function evaluateSuperAdmin(
   }
 }
 
-/** Super-admin authorization guard configuration. */
 export const superAdminRoute = {
   auth: true as const,
   beforeHandle({
@@ -110,24 +101,11 @@ export const superAdminRoute = {
 }
 
 export type TenantsControllerOptions = {
-  /** Host policies for this app instance (defaults keep today's behavior). */
   host?: ResolvedHostPolicies
-  /** Lifecycle event publisher for this app instance (HS-08). */
   events?: TenantEventPublisher
-  /** Limit checks for this app instance (HS-06). Default: allow. */
   limits?: LimitEnforcer
 }
 
-/**
- * ElysiaJS controller for tenant CRUD endpoints.
- *
- * All routes are protected with super-admin guards and return responses
- * in the standard API envelope format, except `POST /`, which asks the
- * host's `canCreateTenant` policy (HS-02; default: super-admins only).
- *
- * These endpoints provide global tenant management for super-admins.
- * Registered under `/api/admin/tenants` in the main app.
- */
 export function createTenantsController(options: TenantsControllerOptions = {}) {
   const host = options.host ?? resolveHostPolicies()
   const events = options.events ?? createTenantEventPublisher(host)
@@ -136,17 +114,11 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
     .use(betterAuthPlugin)
     .use(withTenantBindings)
 
-    /**
-     * GET / — List all tenants.
-     */
     .get('/', superAdminRoute, async ({ db, set }) => {
       const result = await tenantsService.findAll(db)
       return toServiceResponse(set, result)
     })
 
-    /**
-     * GET /:tenantSlug — Get a tenant by ID or slug with user details.
-     */
     .get('/:tenantSlug', {
       ...superAdminRoute,
       params: t.Object({
@@ -157,9 +129,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, result)
     })
 
-    /**
-     * POST / — Create a new tenant.
-     */
     .post('/', {
       auth: true,
       body: t.Object({
@@ -191,9 +160,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, result, { successStatus: 201 })
     })
 
-    /**
-     * PUT /:tenantSlug — Update a tenant by ID or slug.
-     */
     .put('/:tenantSlug', {
       ...superAdminRoute,
       params: t.Object({
@@ -227,15 +193,11 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
         actorId: user.id,
       })
       if (result.success && body.requireMfa !== undefined) {
-        // Access tokens minted under the old MFA setting must be re-minted.
         await bumpPermissionRevision((env as unknown as Env).CACHE, resolved.tenantId)
       }
       return toServiceResponse(set, result)
     })
 
-    /**
-     * DELETE /:tenantSlug — Delete a tenant by ID or slug.
-     */
     .delete('/:tenantSlug', {
       ...superAdminRoute,
       params: t.Object({
@@ -251,9 +213,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, result)
     })
 
-    /**
-     * GET /:tenantSlug/users — Get all users in a tenant.
-     */
     .get('/:tenantSlug/users', {
       ...superAdminRoute,
       params: t.Object({
@@ -266,9 +225,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, users)
     })
 
-    /**
-     * POST /:tenantSlug/users — Add a user to a tenant.
-     */
     .post('/:tenantSlug/users', {
       ...superAdminRoute,
       params: t.Object({
@@ -288,9 +244,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, result, { successStatus: 201 })
     })
 
-    /**
-     * DELETE /:tenantSlug/users/:userId — Remove a user from a tenant.
-     */
     .delete('/:tenantSlug/users/:userId', {
       ...superAdminRoute,
       params: t.Object({
@@ -307,9 +260,6 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       return toServiceResponse(set, result)
     })
 
-    /**
-     * PUT /:tenantSlug/users/:userId — Update a user's role in a tenant.
-     */
     .put('/:tenantSlug/users/:userId', {
       ...superAdminRoute,
       params: t.Object({
@@ -330,8 +280,4 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
     })
 }
 
-/** Controller with default host policies (backward compatible). */
-// Kept exported: consumed by tenants.controller.test.ts through a cache-busting
-// `tenants.controller?bypass=` dynamic import that fallow cannot resolve.
-// fallow-ignore-next-line unused-export
 export const tenantsController = createTenantsController()

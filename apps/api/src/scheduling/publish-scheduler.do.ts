@@ -1,10 +1,3 @@
-/**
- * Publish Scheduler Durable Object
- *
- * Implements alarm-based exact-time publish/unpublish transitions.
- * Maintains a sorted queue of pending transitions and uses Durable Object alarms
- * to fire at precise timestamps rather than polling with cron.
- */
 
 import { drizzle } from 'drizzle-orm/d1'
 import { executeCommand } from '@/commands/engine'
@@ -12,9 +5,6 @@ import type { Env } from '@/env'
 import { kvService } from '@/cache/kv.service'
 import { logger } from '@/observability/logger'
 
-/**
- * A single pending transition in the queue.
- */
 export type PendingTransition = {
   entryId: string
   transitionType: 'publish' | 'unpublish'
@@ -24,41 +14,23 @@ export type PendingTransition = {
   tenantScope?: string
 }
 
-/**
- * Storage key for the pending transitions queue in DO storage.
- */
 const QUEUE_STORAGE_KEY = 'pending_transitions'
 
-/**
- * PublishScheduler Durable Object
- *
- * Manages a sorted queue of pending publish/unpublish transitions.
- * Uses DO alarms to process transitions at their exact scheduled time.
- */
 export class PublishScheduler {
   constructor(
     private state: DurableObjectState,
     private env: Env
   ) {}
 
-  /**
-   * Get the current pending transitions queue from storage.
-   */
   private async getQueue(): Promise<PendingTransition[]> {
     const queue = await this.state.storage.get<PendingTransition[]>(QUEUE_STORAGE_KEY)
     return queue || []
   }
 
-  /**
-   * Save the pending transitions queue to storage.
-   */
   private async saveQueue(queue: PendingTransition[]): Promise<void> {
     await this.state.storage.put(QUEUE_STORAGE_KEY, queue)
   }
 
-  /**
-   * Sort the queue by scheduledAt timestamp (earliest first).
-   */
   private sortQueue(queue: PendingTransition[]): PendingTransition[] {
     return queue.sort((a, b) => {
       const timeA = new Date(a.scheduledAt).getTime()
@@ -67,18 +39,12 @@ export class PublishScheduler {
     })
   }
 
-  /**
-   * Schedule the next alarm for the earliest pending transition.
-   * If the queue is empty, deletes any existing alarm.
-   */
   private async scheduleNextAlarm(queue: PendingTransition[]): Promise<void> {
     if (queue.length === 0) {
-      // No pending transitions, delete alarm
       await this.state.storage.deleteAlarm()
       return
     }
 
-    // Get the earliest pending transition
     const earliest = queue[0]
     if (!earliest) {
       return
@@ -86,18 +52,9 @@ export class PublishScheduler {
 
     const scheduledTime = new Date(earliest.scheduledAt).getTime()
 
-    // Set alarm for the scheduled time
     await this.state.storage.setAlarm(scheduledTime)
   }
 
-  /**
-   * Add a pending transition to the queue.
-   * Re-schedules the alarm if this transition is the new earliest.
-   *
-   * @param entryId - The entry ID to transition
-   * @param transitionType - 'publish' or 'unpublish'
-   * @param scheduledAt - ISO 8601 timestamp when transition should occur
-   */
   async addPendingTransition(
     entryId: string,
     transitionType: 'publish' | 'unpublish',
@@ -106,12 +63,10 @@ export class PublishScheduler {
   ): Promise<void> {
     const queue = await this.getQueue()
 
-    // Remove any existing transition for this entry+type (replace behavior)
     const filteredQueue = queue.filter(
       (t) => !(t.entryId === entryId && t.transitionType === transitionType)
     )
 
-    // Add the new transition
     filteredQueue.push({
       entryId,
       transitionType,
@@ -121,52 +76,32 @@ export class PublishScheduler {
       tenantScope: metadata?.tenantScope,
     })
 
-    // Sort by scheduled time
     const sortedQueue = this.sortQueue(filteredQueue)
 
-    // Save the updated queue
     await this.saveQueue(sortedQueue)
 
-    // Re-schedule alarm for the earliest pending transition
     await this.scheduleNextAlarm(sortedQueue)
   }
 
-  /**
-   * Remove a pending transition from the queue.
-   * Used when a scheduled transition is cancelled.
-   *
-   * @param entryId - The entry ID
-   * @param transitionType - 'publish' or 'unpublish'
-   */
   async removePendingTransition(
     entryId: string,
     transitionType: 'publish' | 'unpublish'
   ): Promise<void> {
     const queue = await this.getQueue()
 
-    // Filter out the matching transition
     const filteredQueue = queue.filter(
       (t) => !(t.entryId === entryId && t.transitionType === transitionType)
     )
 
-    // Save the updated queue
     await this.saveQueue(filteredQueue)
 
-    // Re-schedule alarm for the new earliest pending transition
     await this.scheduleNextAlarm(filteredQueue)
   }
 
-  /**
-   * Alarm handler - fires when a scheduled transition is due.
-   *
-   * Processes all due transitions (where scheduledAt <= now),
-   * then chains the alarm for the next pending transition.
-   */
   async alarm(): Promise<void> {
     const now = new Date()
     const queue = await this.getQueue()
 
-    // Find all due transitions (scheduledAt <= now)
     const dueTransitions: PendingTransition[] = []
     const remainingTransitions: PendingTransition[] = []
 
@@ -179,12 +114,10 @@ export class PublishScheduler {
       }
     }
 
-    // Process each due transition
     for (const transition of dueTransitions) {
       try {
         await this.executeTransition(transition)
       } catch (err) {
-        // Log error but continue processing other transitions
         logger.error('scheduler_transition_failed', {
           transitionType: transition.transitionType,
           entryId: transition.entryId,
@@ -193,23 +126,16 @@ export class PublishScheduler {
       }
     }
 
-    // Save the remaining queue (without processed transitions)
     await this.saveQueue(remainingTransitions)
 
-    // Chain alarm for the next pending transition
     await this.scheduleNextAlarm(remainingTransitions)
   }
 
-  /**
-   * Execute a single transition via the command engine.
-   */
   private async executeTransition(transition: PendingTransition): Promise<void> {
     const db = drizzle(this.env.DB)
 
-    // Build the command based on transition type
     const commandType = transition.transitionType === 'publish' ? 'publishNow' : 'unpublishNow'
 
-    // Execute the command via the command engine
     await executeCommand(
       {
         db,
@@ -219,7 +145,6 @@ export class PublishScheduler {
         },
         kv: this.env.CACHE,
         env: this.env,
-        // Thread tenant scope + sync channel from the queued transition.
         tenantScope: transition.tenantScope,
         syncChannel: transition.tenantScope ?? 'global',
       },
@@ -233,7 +158,6 @@ export class PublishScheduler {
           source: 'scheduler',
         },
         timestamp: new Date().toISOString(),
-        // Idempotency: same entry+time+type retries collapse to one execution.
         idempotencyKey: `sched_${transition.entryId}_${transition.scheduledAt}_${transition.transitionType}`,
       }
     )
@@ -253,10 +177,6 @@ export class PublishScheduler {
     }
   }
 
-  /**
-   * Fetch handler for HTTP requests to the DO.
-   * Used by the scheduler service to add/remove transitions.
-   */
   async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url)
 

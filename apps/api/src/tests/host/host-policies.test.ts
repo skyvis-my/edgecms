@@ -33,7 +33,6 @@ describe('host policies', () => {
       allowed: true,
       initialStatus: 'pending',
     })
-    // Anything other than a known initial status falls back to active.
     expect(await decide({ allowed: true, initialStatus: 'suspended' })).toEqual({
       allowed: true,
       initialStatus: 'active',

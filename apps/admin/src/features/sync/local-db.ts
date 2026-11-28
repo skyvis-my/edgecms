@@ -1,9 +1,6 @@
 import Dexie, { type Table } from 'dexie'
 import { logger } from '@/lib/logger'
 
-/**
- * Field definition structure matching the API collections schema
- */
 interface FieldDefinition {
   name: string
   type: string
@@ -12,9 +9,6 @@ interface FieldDefinition {
   options?: Record<string, unknown>
 }
 
-/**
- * Local collection structure mirroring the server schema
- */
 interface LocalCollection {
   id: string
   name: string
@@ -27,9 +21,6 @@ interface LocalCollection {
   updatedAt: string
 }
 
-/**
- * Local entry structure mirroring the server schema
- */
 interface LocalEntry {
   id: string
   collectionId: string
@@ -61,9 +52,6 @@ interface LocalSchemaSnapshot {
   createdAt: string
 }
 
-/**
- * Local relation structure mirroring the server schema
- */
 interface LocalRelation {
   id: string
   sourceEntryId: string
@@ -77,9 +65,6 @@ interface LocalRelation {
   updatedAt: string
 }
 
-/**
- * Command queue item for offline command storage and sync
- */
 export interface CommandQueueItem {
   id?: number // Auto-incremented by Dexie
   envelope: Record<string, unknown> // Command envelope
@@ -91,9 +76,6 @@ export interface CommandQueueItem {
   serverState?: Record<string, unknown> // For conflict resolution
 }
 
-/**
- * Sync state tracking for collections and global sync cursor
- */
 interface SyncState {
   id: string // 'global' or collection-specific key
   cursor: number
@@ -112,12 +94,6 @@ interface MediaQueueItem {
   error?: string
 }
 
-/**
- * EdgeCMS IndexedDB database for offline-first data storage
- *
- * Stores collections, entries, relations, command queue, and sync state.
- * Enables offline editing with eventual consistency sync.
- */
 class EdgeCMSDatabase extends Dexie {
   collections!: Table<LocalCollection, string>
   entries!: Table<LocalEntry, string>
@@ -131,7 +107,6 @@ class EdgeCMSDatabase extends Dexie {
   constructor() {
     super('edgecms')
 
-    // Version 1 schema with indexes for efficient querying
     this.version(1).stores({
       collections: 'id, slug',
       entries: 'id, collectionId, slug, status, [collectionId+status]',
@@ -199,18 +174,12 @@ class EdgeCMSDatabase extends Dexie {
   }
 }
 
-// Singleton database instance
 const db = new EdgeCMSDatabase()
 
-/**
- * Initialize the database with default sync state if needed
- */
 async function initializeDatabase(): Promise<void> {
-  // Check if global sync state exists
   const globalState = await db.syncState.get('global')
 
   if (!globalState) {
-    // Create initial sync state
     await db.syncState.put({
       id: 'global',
       cursor: 0,
@@ -220,10 +189,8 @@ async function initializeDatabase(): Promise<void> {
   }
 }
 
-// Initialize database on module load
 initializeDatabase().catch((err) => {
   logger.error('Failed to initialize EdgeCMS database:', err)
 })
 
-// Export the singleton instance and types
 export { db }

@@ -12,10 +12,6 @@ type TenantBindingsContext = {
   r2: R2Bucket
 }
 
-/**
- * Elysia plugin that resolves worker environment bindings and tenant-scoped DB/KV/R2.
- * Injects `{ workerEnv, tenantCtx, db, kv, r2 }` into request context.
- */
 export const withTenantBindings = new Elysia({ name: 'with-tenant-bindings' })
   .derive('plugin', (ctx): TenantBindingsContext => {
     const workerEnv = env as unknown as Env

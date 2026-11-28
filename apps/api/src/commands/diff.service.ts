@@ -1,11 +1,6 @@
 import { entriesRepository } from '@/entries/entries.repository'
 import type { CommandContext } from './engine'
 
-/**
- * A single field-level diff entry.
- *
- * Describes the change to one field in a command's affected entity.
- */
 export type DiffEntry = {
   field: string
   before: unknown
@@ -13,17 +8,6 @@ export type DiffEntry = {
   action: 'add' | 'update' | 'remove'
 }
 
-/**
- * Compute field-level diffs for a command without executing mutations.
- *
- * This function simulates the command's effects by fetching current state
- * and comparing it with the proposed changes. It does NOT modify the database.
- *
- * @param ctx - Command execution context with DB connection
- * @param commandType - The command type discriminant
- * @param payload - Command-specific payload
- * @returns Array of field-level diff entries
- */
 export async function computeDiff(
   ctx: CommandContext,
   commandType: string,
@@ -53,11 +37,6 @@ export async function computeDiff(
   }
 }
 
-/**
- * Compute diff for createEntry command.
- *
- * All fields in the data payload are 'add' diffs (before: null).
- */
 async function computeCreateEntryDiff(
   _ctx: CommandContext,
   payload: Record<string, unknown>
@@ -74,7 +53,6 @@ async function computeCreateEntryDiff(
 
   const diffs: DiffEntry[] = []
 
-  // Status is always added
   diffs.push({
     field: 'status',
     before: null,
@@ -82,7 +60,6 @@ async function computeCreateEntryDiff(
     action: 'add',
   })
 
-  // Slug if provided (or will be auto-generated)
   if (slug) {
     diffs.push({
       field: 'slug',
@@ -92,7 +69,6 @@ async function computeCreateEntryDiff(
     })
   }
 
-  // Each field in data is an 'add' diff
   for (const [fieldName, value] of Object.entries(data)) {
     diffs.push({
       field: fieldName,
@@ -105,11 +81,6 @@ async function computeCreateEntryDiff(
   return diffs
 }
 
-/**
- * Compute diff for updateEntry command.
- *
- * Fetches the current entry and compares each field in the payload.
- */
 async function computeUpdateEntryDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -123,13 +94,11 @@ async function computeUpdateEntryDiff(
 
   const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
   if (!existing) {
-    // Entry not found - return empty diff (command will fail on execution)
     return []
   }
 
   const diffs: DiffEntry[] = []
 
-  // Check slug change
   if (slug !== undefined && slug !== existing.slug) {
     diffs.push({
       field: 'slug',
@@ -139,7 +108,6 @@ async function computeUpdateEntryDiff(
     })
   }
 
-  // Check status change
   if (status !== undefined && status !== existing.status) {
     diffs.push({
       field: 'status',
@@ -149,12 +117,10 @@ async function computeUpdateEntryDiff(
     })
   }
 
-  // Check data field changes
   if (data) {
     for (const [fieldName, newValue] of Object.entries(data)) {
       const oldValue = existing.data[fieldName]
 
-      // Simple equality check (deep equality would be more robust but adds complexity)
       if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) {
         const action = oldValue === undefined ? 'add' : 'update'
         diffs.push({
@@ -170,11 +136,6 @@ async function computeUpdateEntryDiff(
   return diffs
 }
 
-/**
- * Compute diff for deleteEntry command.
- *
- * All fields are 'remove' diffs (after: null).
- */
 async function computeDeleteEntryDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -188,7 +149,6 @@ async function computeDeleteEntryDiff(
 
   const diffs: DiffEntry[] = []
 
-  // Status removed
   diffs.push({
     field: 'status',
     before: existing.status,
@@ -196,7 +156,6 @@ async function computeDeleteEntryDiff(
     action: 'remove',
   })
 
-  // Slug removed
   diffs.push({
     field: 'slug',
     before: existing.slug,
@@ -204,7 +163,6 @@ async function computeDeleteEntryDiff(
     action: 'remove',
   })
 
-  // All data fields removed
   for (const [fieldName, value] of Object.entries(existing.data)) {
     diffs.push({
       field: fieldName,
@@ -217,12 +175,6 @@ async function computeDeleteEntryDiff(
   return diffs
 }
 
-/**
- * Compute diff for bulkUpdate command.
- *
- * Fetches all target entries and computes diffs for each.
- * Returns a combined list of diffs with field names prefixed by entry ID.
- */
 async function computeBulkUpdateDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -240,7 +192,6 @@ async function computeBulkUpdateDiff(
       ...updates,
     })
 
-    // Prefix field names with entry ID for disambiguation
     for (const diff of entryDiffs) {
       allDiffs.push({
         ...diff,
@@ -252,12 +203,6 @@ async function computeBulkUpdateDiff(
   return allDiffs
 }
 
-/**
- * Compute diff for updateSingleton command.
- *
- * Finds the singleton entry and computes an update diff.
- * If no entry exists, computes a create diff.
- */
 async function computeUpdateSingletonDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -267,7 +212,6 @@ async function computeUpdateSingletonDiff(
     data: Record<string, unknown>
   }
 
-  // Find existing singleton entry
   const listResult = await entriesRepository.findAll(ctx.db, {
     collectionId,
     tenantId: ctx.tenantScope,
@@ -278,14 +222,12 @@ async function computeUpdateSingletonDiff(
   const existing = listResult.rows[0]
 
   if (existing) {
-    // Singleton exists - compute update diff
     return computeUpdateEntryDiff(ctx, {
       entryId: existing.id,
       data,
     })
   }
 
-  // No singleton exists - compute create diff
   return computeCreateEntryDiff(ctx, {
     collectionId,
     data,
@@ -293,11 +235,6 @@ async function computeUpdateSingletonDiff(
   })
 }
 
-/**
- * Compute diff for linkRelation command.
- *
- * Returns a single 'add' diff for the relation.
- */
 async function computeLinkRelationDiff(
   _ctx: CommandContext,
   payload: Record<string, unknown>
@@ -317,11 +254,6 @@ async function computeLinkRelationDiff(
   ]
 }
 
-/**
- * Compute diff for unlinkRelation command.
- *
- * Returns a single 'remove' diff for the relation.
- */
 async function computeUnlinkRelationDiff(
   _ctx: CommandContext,
   payload: Record<string, unknown>
@@ -341,11 +273,6 @@ async function computeUnlinkRelationDiff(
   ]
 }
 
-/**
- * Compute diff for publishNow command.
- *
- * Returns a single 'update' diff for the status field.
- */
 async function computePublishNowDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
@@ -367,11 +294,6 @@ async function computePublishNowDiff(
   ]
 }
 
-/**
- * Compute diff for unpublishNow command.
- *
- * Returns a single 'update' diff for the status field.
- */
 async function computeUnpublishNowDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>

@@ -17,7 +17,6 @@ import { DeliveryLog } from './delivery-log'
 import { WebhookForm } from './webhook-form'
 import { WebhookList } from './webhook-list'
 
-// Mock dependencies
 vi.mock('./api', () => ({
   useWebhooks: vi.fn(),
   useWebhook: vi.fn(),

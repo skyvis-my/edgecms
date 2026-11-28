@@ -4,9 +4,6 @@ import type { CommandEnvelope } from '@/features/commands/command-builder'
 import type { CommandResult } from '@/features/commands/use-execute-command'
 import { edenGet, edenPatch, edenPost, edenPostMultipart } from '@/lib/eden-client'
 
-/**
- * Request payload for AI command generation
- */
 type AiCommandRequest = {
   prompt: string
   context?: {
@@ -16,9 +13,6 @@ type AiCommandRequest = {
   dryRun?: boolean
 }
 
-/**
- * Response from AI command generation
- */
 export type AiCommandResponse = {
   commands: CommandEnvelope[]
   explanation: string
@@ -31,14 +25,6 @@ export type AiWorkflowStep = {
   status: 'pending' | 'running' | 'completed' | 'failed'
 }
 
-/**
- * Hook to generate commands from natural language prompt
- *
- * Posts to `/api/admin/ai/command` and returns:
- * - commands: Array of command envelopes to preview/execute
- * - explanation: Human-readable explanation of what the AI understood
- * - results: (Optional) If dryRun=false, the execution results
- */
 export function useAiCommand() {
   return useMutation({
     mutationFn: async (request: AiCommandRequest): Promise<AiCommandResponse> => {

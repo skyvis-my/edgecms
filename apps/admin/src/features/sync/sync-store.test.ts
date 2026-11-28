@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
-// Mock the local-db module so Dexie is never actually instantiated
 vi.mock('./local-db', () => ({
   db: {
     commandQueue: {
@@ -23,7 +22,6 @@ const { useSyncStore } = await import(`./sync-store?bypass=${Date.now()}`)
 
 describe('SyncStore', () => {
   beforeEach(() => {
-    // Reset the store to its initial state before each test
     useSyncStore.setState({
       status: 'idle',
       lastSyncAt: null,
@@ -149,10 +147,8 @@ describe('SyncStore', () => {
         throw new Error('DB error')
       })
 
-      // Should not throw
       await useSyncStore.getState().refreshCounts()
 
-      // Counts should remain at previous values
       expect(useSyncStore.getState().pendingCount).toBe(0)
       expect(useSyncStore.getState().conflictCount).toBe(0)
     })

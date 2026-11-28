@@ -37,8 +37,6 @@ export async function warmPublicCache(params: WarmCacheParams): Promise<WarmCach
   let warmed = 0
   let failed = 0
 
-  // Chunked parallel warming (concurrency 5) — avoids serial per-collection latency
-  // while bounding simultaneous D1/KV pressure.
   const CHUNK = 5
   for (let i = 0; i < collections.length; i += CHUNK) {
     const chunk = collections.slice(i, i + CHUNK)

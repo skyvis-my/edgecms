@@ -4,16 +4,9 @@ import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
 
-/**
- * Handle publishNow command.
- *
- * Updates an entry's status to 'published', recording the state transition
- * in the audit log.
- */
 export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  // Fetch current entry to validate lifecycle transition
   const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
@@ -21,13 +14,11 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
 
   const currentStatus = entryResult.data.status
 
-  // Validate lifecycle transition to 'published'
   const transition = validateTransition(currentStatus, 'published')
   if (!transition.valid) {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
-  // Capture before-state for webhook events
   const before = entryResult.data as unknown as Record<string, unknown>
 
   const result = await entriesService.update(
@@ -43,8 +34,6 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
-  // Non-blocking content RAG embedding indexing: deferred via `waitUntil`
-  // when available so embedding latency never delays the publish response.
   scheduleDeferredWork(
     ctx,
     ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope),
@@ -66,16 +55,9 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   }
 }
 
-/**
- * Handle unpublishNow command.
- *
- * Updates an entry's status to 'draft', recording the state transition
- * in the audit log.
- */
 export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  // Fetch current entry to validate lifecycle transition
   const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   if (!entryResult.success) {
     return { success: false, error: entryResult.error }
@@ -83,13 +65,11 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
 
   const currentStatus = entryResult.data.status
 
-  // Validate lifecycle transition to 'draft'
   const transition = validateTransition(currentStatus, 'draft')
   if (!transition.valid) {
     return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
   }
 
-  // Capture before-state for webhook events
   const before = entryResult.data as unknown as Record<string, unknown>
 
   const result = await entriesService.update(

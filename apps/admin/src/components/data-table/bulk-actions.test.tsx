@@ -61,27 +61,21 @@ describe('DataTableBulkActions', () => {
     const buttons = toolbar.querySelectorAll('button')
     expect(buttons.length).toBe(3) // Clear selection + 2 children
 
-    // Focus first button
     buttons[0]!.focus()
     expect(document.activeElement).toBe(buttons[0]!)
 
-    // ArrowRight navigates to next
     fireEvent.keyDown(toolbar, { key: 'ArrowRight' })
     expect(document.activeElement).toBe(buttons[1]!)
 
-    // ArrowLeft navigates to previous
     fireEvent.keyDown(toolbar, { key: 'ArrowLeft' })
     expect(document.activeElement).toBe(buttons[0]!)
 
-    // End navigates to last
     fireEvent.keyDown(toolbar, { key: 'End' })
     expect(document.activeElement).toBe(buttons[2]!)
 
-    // Home navigates to first
     fireEvent.keyDown(toolbar, { key: 'Home' })
     expect(document.activeElement).toBe(buttons[0]!)
 
-    // Escape clears selection
     fireEvent.keyDown(toolbar, { key: 'Escape' })
     expect(resetRowSelection).toHaveBeenCalledTimes(1)
   })

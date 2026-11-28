@@ -34,7 +34,6 @@ afterEach(() => {
 
 describe('F08 — Packed consumer runtime qualification', () => {
   it('serves valid HTTP requests through packaged createApp entrypoint', async () => {
-    // Import from built dist
     const runtime = await import('../../dist/index.js')
     expect(typeof runtime.createApp).toBe('function')
     expect(typeof runtime.bootstrapApp).toBe('function')
@@ -52,7 +51,6 @@ describe('F08 — Packed consumer runtime qualification', () => {
     const runtime = await import('../../dist/index.js')
     const app = runtime.createApp()
 
-    // Send unsupported content type to an API endpoint
     const response = await app.handle(
       new Request('http://localhost/api/health', {
         method: 'POST',
@@ -71,19 +69,15 @@ describe('F08 — Packed consumer runtime qualification', () => {
   })
 
   it('preserves Eden Treaty route type contract with compile-time checks', async () => {
-    // Contract verification: treaty<App> can be initialized and has typed endpoints
     const client = treaty<App>('http://localhost:8787')
     expect(typeof client.api.health.get).toBe('function')
     expect(typeof client.api.admin.collections.get).toBe('function')
   })
 
-  // Spawns a full tsc typecheck in a temp consumer project: slow CI runners
-  // exceed bun's 5s default test timeout, so allow 60s explicitly.
   it('typechecks a consumer project importing from @edgecms/runtime outside the monorepo', () => {
     const consumerDir = makeTempDir()
     const packageRoot = join(import.meta.dir, '..', '..')
 
-    // Write consumer package.json
     writeFileSync(
       join(consumerDir, 'package.json'),
       JSON.stringify(
@@ -100,7 +94,6 @@ describe('F08 — Packed consumer runtime qualification', () => {
       ),
     )
 
-    // Write consumer tsconfig.json
     writeFileSync(
       join(consumerDir, 'tsconfig.json'),
       JSON.stringify(
@@ -144,7 +137,6 @@ describe('F08 — Packed consumer runtime qualification', () => {
       ),
     )
 
-    // Write consumer worker file that imports from @edgecms/runtime
     writeFileSync(
       join(consumerDir, 'consumer.ts'),
       `
@@ -162,7 +154,6 @@ export default {
 `,
     )
 
-    // Typecheck consumer project using bunx tsc
     const result = spawnSync('bunx', ['tsc', '-p', join(consumerDir, 'tsconfig.json')], {
       cwd: consumerDir,
       encoding: 'utf8',

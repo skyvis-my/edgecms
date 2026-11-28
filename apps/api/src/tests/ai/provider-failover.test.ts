@@ -1,12 +1,5 @@
 import { describe, expect, it } from 'bun:test'
 
-/**
- * AI Provider Failover Tests
- * 
- * The failover logic is implemented via a Proxy wrapper in the registry.
- * Full integration testing requires actual API keys and is done at runtime.
- * These tests verify the basic registry functionality.
- */
 
 describe('AI Provider Registry', () => {
   it('throws error when no provider is configured', async () => {
@@ -39,7 +32,6 @@ describe('AI Provider Registry', () => {
   it('exports ModelTier type variants', async () => {
     const registry = await import(`../../ai/providers/registry?bypass=${Date.now()}`)
     
-    // Verify the module exports the expected types/functions
     expect(registry.getModel).toBeDefined()
     expect(registry.hasAIProvider).toBeDefined()
     expect(registry.getPrimaryProvider).toBeDefined()

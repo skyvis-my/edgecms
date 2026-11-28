@@ -1,12 +1,6 @@
 import { Type, createSchema } from '@/shared/schemas/typebox'
 import { id } from '@/shared/schemas'
 
-/**
- * AI tool for immediately unpublishing an entry.
- *
- * This tool transitions an entry from 'published' to 'draft' status,
- * removing it from the public API. Use when content needs to be taken down.
- */
 export const unpublishNowTool = {
   name: 'unpublishNow',
   description:

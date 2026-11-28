@@ -64,8 +64,6 @@ if (typeof window !== 'undefined') {
   window.addEventListener(TENANT_SWITCH_EVENT, (event) => {
     const detail = (event as CustomEvent<{ slug: string | null }>).detail
     cachedTenantSlug = detail?.slug ?? null
-    // Drop the previous scope's token; the next request mints lazily and the
-    // authenticated layout prefetches. Never the old tenant's token.
     clearAccessTokens()
   })
   window.addEventListener('storage', (event) => {

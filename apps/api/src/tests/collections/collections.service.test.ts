@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 
-// Mock the repository modules before importing the service
 mock.module('../../collections/collections.repository', () => ({
   collectionsRepository: {
     findAll: mock(),
@@ -36,7 +35,6 @@ const { collectionsService } = await import(
 )
 
 import type { Database } from '@/database/db'
-// Import after mocking
 import { collectionsRepository } from '../../collections/collections.repository'
 import { commandsRepository } from '../../commands/commands.repository'
 
@@ -60,7 +58,6 @@ describe('collectionsService', () => {
   let mockDbInsertValues: ReturnType<typeof mock>
 
   beforeEach(() => {
-    // Clear mocks
     Object.values(mockRepo).forEach((m) => {
       m.mockClear()
     })
@@ -68,11 +65,9 @@ describe('collectionsService', () => {
       m.mockClear()
     })
 
-    // Default: changelog writes succeed
     mockCommandsRepo.insertChangeLogEntries.mockResolvedValue(undefined)
     mockRepo.findAll.mockResolvedValue([])
 
-    // Default: schema snapshots mocks
     mockFindLatestSnapshot.mockReset()
     mockCreateSnapshot.mockReset()
     mockFindLatestSnapshot.mockResolvedValue(undefined)
@@ -145,7 +140,6 @@ describe('collectionsService', () => {
 
       const result = await collectionsService.findByIdOrSlug(db, 'blog-posts')
       expect(result).toEqual({ success: true, data: row })
-      // Slug-shaped input resolves slug-first (single query on hit).
       expect(mockRepo.findBySlug).toHaveBeenCalledWith(db, 'blog-posts')
       expect(mockRepo.findById).not.toHaveBeenCalled()
     })
@@ -439,9 +433,6 @@ describe('collectionsService', () => {
     })
   })
 
-  // ==========================================================================
-  // Changelog entry tests
-  // ==========================================================================
 
   describe('changelog entries', () => {
     it('writes a changelog entry when a collection is created', async () => {
@@ -584,7 +575,6 @@ describe('collectionsService', () => {
         fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
       })
 
-      // Mutation should still succeed even though changelog failed
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
         'collection_changelog_write_failed',
@@ -715,9 +705,6 @@ describe('collectionsService', () => {
   })
 })
 
-// ============================================================================
-// Helpers
-// ============================================================================
 
 function makeRow(overrides: Partial<Record<string, unknown>> = {}) {
   return {

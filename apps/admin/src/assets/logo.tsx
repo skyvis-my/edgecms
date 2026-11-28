@@ -1,7 +1,6 @@
 import type { SVGProps } from 'react'
 import { cn } from '@/lib/utils'
 
-// EdgeCMS mark: a frame, the vermilion edge, and the reader.
 export function Logo({ className, ...props }: SVGProps<SVGSVGElement>) {
   return (
     <svg

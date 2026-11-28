@@ -2,11 +2,6 @@ import type { ColumnDef } from '@tanstack/react-table'
 import { Checkbox } from '@/components/ui/checkbox'
 import { cn } from '@/lib/utils'
 
-/**
- * Row-selection checkbox column shared by the admin data tables
- * (collections, entries, users, webhooks). Keeps the select-all /
- * select-row accessible names identical across tables.
- */
 export function createSelectColumn<T>(): ColumnDef<T> {
   return {
     id: 'select',

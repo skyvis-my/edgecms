@@ -23,10 +23,6 @@ function commandReferences(payload: unknown): Record<string, unknown> {
   return refs
 }
 
-/**
- * Append one `command.executed` event for an executed (non dry-run) command
- * or transaction. Never throws: the mutation has already committed.
- */
 export async function recordCommandAuditEvent(input: {
   db: Database
   env?: Env
@@ -59,12 +55,10 @@ export async function recordCommandAuditEvent(input: {
 
 export type AuthAuditAction = 'auth.sign_in' | 'auth.sign_up' | 'auth.sign_out'
 
-/** Map a Better Auth endpoint to the audit action it represents, if any. */
 export function classifyAuthAuditAction(pathname: string, method: string): AuthAuditAction | null {
   const path = pathname.replace(/^\/api\/auth/, '').replace(/\/+$/, '')
   if (path.startsWith('/callback/')) return 'auth.sign_in'
   if (method !== 'POST') return null
-  // Social sign-in only starts the OAuth redirect; the callback records the outcome.
   if (path === '/sign-in/social') return null
   if (path.startsWith('/sign-in/')) return 'auth.sign_in'
   if (path.startsWith('/sign-up/')) return 'auth.sign_up'
@@ -77,7 +71,6 @@ function authProvider(pathname: string): string | undefined {
   return match?.[1]
 }
 
-/** `Cookie` header value built from a response's `Set-Cookie` headers. */
 export function cookieHeaderFromResponse(response: Response): string | null {
   const headers = response.headers as Headers & { getSetCookie?: () => string[] }
   const values =
@@ -90,7 +83,6 @@ export function cookieHeaderFromResponse(response: Response): string | null {
   return pairs.length > 0 ? pairs.join('; ') : null
 }
 
-/** Whether an auth response actually established/ended a session for a known user. */
 function authAttemptSucceeded(response: Response, userId: string | null): boolean {
   if (response.status >= 400) return false
   const location = response.headers.get('location') ?? ''
@@ -99,18 +91,12 @@ function authAttemptSucceeded(response: Response, userId: string | null): boolea
   return !redirectedWithError && Boolean(userId)
 }
 
-/**
- * Record a sign-in, sign-up or sign-out in the global chain. Only the user id
- * is stored: no email, IP or user agent. Failed attempts are recorded without
- * an identity. Never throws.
- */
 export async function recordAuthAuditEvent(input: {
   db: Database
   env?: Env
   action: AuthAuditAction
   pathname: string
   response: Response
-  /** User id for the session the response created (sign-in/up) or ended (sign-out). */
   userId: string | null
 }): Promise<void> {
   const succeeded = authAttemptSucceeded(input.response, input.userId)
@@ -129,7 +115,6 @@ export async function recordAuthAuditEvent(input: {
       metadata: {
         ...(provider ? { provider } : {}),
         status: input.response.status,
-        // false for a 2xx that created no session (e.g. a pending second factor).
         identityResolved: Boolean(input.userId),
       },
     },

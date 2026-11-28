@@ -5,7 +5,6 @@ import { webhooksRepository } from '../../webhooks/webhooks.repository'
 
 const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
 
-// Mock the repository
 vi.mock('../../webhooks/webhooks.repository', () => ({
   webhooksRepository: {
     findAll: vi.fn(),
@@ -18,7 +17,6 @@ vi.mock('../../webhooks/webhooks.repository', () => ({
   },
 }))
 
-// Mock fetch for test delivery
 const mockWebhooksRepository = webhooksRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
@@ -37,7 +35,6 @@ describe('webhooksService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
-    // Reset crypto.randomUUID to generate predictable IDs for testing
     vi.spyOn(crypto, 'randomUUID').mockReturnValue(
       'test-uuid-123' as `${string}-${string}-${string}-${string}-${string}`
     )

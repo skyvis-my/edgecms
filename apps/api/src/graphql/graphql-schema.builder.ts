@@ -18,9 +18,6 @@ import { entriesRepository } from '@/entries/entries.repository'
 import { flattenLocaleFields } from '@/shared/locale'
 import { API_VERSION } from '@/version'
 
-/**
- * Custom GraphQLJSON scalar supporting arbitrary JSON objects/values.
- */
 export const GraphQLJSON: GraphQLScalarType = new GraphQLScalarType({
   name: 'JSON',
   description: 'The `JSON` scalar type represents arbitrary JSON data values.',
@@ -55,9 +52,6 @@ export const GraphQLJSON: GraphQLScalarType = new GraphQLScalarType({
   },
 })
 
-/**
- * Sanitizes a string into a valid GraphQL type name (PascalCase).
- */
 export function toGraphQLTypeName(slug: string): string {
   const cleaned = slug.replace(/[^a-zA-Z0-9_]/g, '_')
   const parts = cleaned.split('_').filter(Boolean)
@@ -69,9 +63,6 @@ export function toGraphQLTypeName(slug: string): string {
   return result
 }
 
-/**
- * Sanitizes a string into a valid GraphQL field name (camelCase).
- */
 export function toGraphQLFieldName(name: string): string {
   const cleaned = name.replace(/[^a-zA-Z0-9_]/g, '_')
   const parts = cleaned.split('_').filter(Boolean)
@@ -116,7 +107,6 @@ const CollectionMetaType = new GraphQLObjectType({
   },
 })
 
-// In-memory cache for dynamic GraphQL schemas
 const schemaCache = new Map<string, { schema: GraphQLSchema; cachedAt: number }>()
 const SCHEMA_CACHE_TTL_MS = 60_000
 
@@ -128,9 +118,6 @@ export function clearGraphQLSchemaCache(tenantId?: string): void {
   }
 }
 
-/**
- * Dynamically builds a GraphQL schema from collection definitions in D1.
- */
 export async function buildDynamicGraphQLSchema(
   db: Database,
   tenantId = 'global'
@@ -156,7 +143,6 @@ export async function buildDynamicGraphQLSchema(
   for (const col of collections) {
     const typeName = toGraphQLTypeName(col.slug)
 
-    // Build fields map for entry type
     const entryFields: Record<string, GraphQLFieldConfig<unknown, unknown>> = {
       id: { type: new GraphQLNonNull(GraphQLString) },
       slug: { type: GraphQLString },
@@ -168,7 +154,6 @@ export async function buildDynamicGraphQLSchema(
       data: { type: GraphQLJSON },
     }
 
-    // Add explicit schema fields
     if (Array.isArray(col.fields)) {
       for (const field of col.fields) {
         const fieldKey = toGraphQLFieldName(field.name)
@@ -205,7 +190,6 @@ export async function buildDynamicGraphQLSchema(
     }
 
     if (col.singleton) {
-      // Singleton query: siteSettings(locale: String)
       assignUniqueQueryField(toGraphQLFieldName(col.slug), {
         type: EntryType,
         args: {
@@ -241,7 +225,6 @@ export async function buildDynamicGraphQLSchema(
         singularFieldName = `${baseName}Item`
       }
 
-      // List query: posts(locale: String, page: Int, perPage: Int)
       assignUniqueQueryField(pluralFieldName, {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(EntryType))),
         args: {
@@ -272,7 +255,6 @@ export async function buildDynamicGraphQLSchema(
         },
       })
 
-      // Single item query: post(id: String, slug: String, locale: String)
       assignUniqueQueryField(singularFieldName, {
         type: EntryType,
         args: {

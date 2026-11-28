@@ -18,7 +18,6 @@ const actorUserId = sql`json_extract(${processedCommands.actor}, '$.userId')`
 
 type BatchableDb = { batch: (queries: unknown[]) => Promise<unknown[]> }
 
-/** Run named statements, atomically through D1 `batch()` when the driver has it. */
 async function runStatements(
   db: Database,
   statements: Record<string, PromiseLike<unknown>>
@@ -35,7 +34,6 @@ async function runStatements(
   return Object.fromEntries(entries.map(([key], index) => [key, changesOf(results[index])]))
 }
 
-/** Rows-changed count across D1 (`meta.changes`) and bun:sqlite (`changes`) results. */
 function changesOf(result: unknown): number {
   const value = result as { changes?: unknown; meta?: { changes?: unknown } } | undefined
   const changes = value?.meta?.changes ?? value?.changes
@@ -65,7 +63,6 @@ export const privacyRepository = {
     return rows[0] ?? null
   },
 
-  /** Linked sign-in methods without tokens or password hashes. */
   listAccounts(db: Database, userId: string) {
     return db
       .select({
@@ -79,7 +76,6 @@ export const privacyRepository = {
       .where(eq(account.userId, userId))
   },
 
-  /** Sessions without their bearer token. */
   listSessions(db: Database, userId: string) {
     return db
       .select({
@@ -181,7 +177,6 @@ export const privacyRepository = {
       .limit(limit)
   },
 
-  /** Tenants where this user is the only owner (deleting them would orphan the tenant). */
   async findSoleOwnedTenants(db: Database, userId: string): Promise<string[]> {
     const ownedByUser = db
       .select({ tenantId: tenantUsers.tenantId })
@@ -196,10 +191,6 @@ export const privacyRepository = {
     return rows.map((row) => row.tenantId)
   },
 
-  /**
-   * Replace the user id with a pseudonym in authored-by references (content
-   * metadata, command log, audit ledger). Content fields are never touched.
-   */
   pseudonymizeStatements(db: Database, userId: string, pseudonym: string) {
     return {
       entryVersions: db
@@ -226,13 +217,11 @@ export const privacyRepository = {
     }
   },
 
-  /** Account rows to delete. The user row goes last. */
   deleteStatements(db: Database, userId: string, email: string) {
     return {
       sessions: db.delete(session).where(eq(session.userId, userId)),
       accounts: db.delete(account).where(eq(account.userId, userId)),
       memberships: db.delete(tenantUsers).where(eq(tenantUsers.userId, userId)),
-      // Email verification rows are keyed by email; password-reset rows hold the user id.
       verifications: db
         .delete(verification)
         .where(or(eq(verification.identifier, email), eq(verification.value, userId))),
@@ -249,7 +238,6 @@ export const privacyRepository = {
     return (await runStatements(db, statements)) as PseudonymizationCounts
   },
 
-  /** Pseudonymize and delete in one D1 batch (atomic); sequential on drivers without batch. */
   async pseudonymizeAndDelete(
     db: Database,
     userId: string,

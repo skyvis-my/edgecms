@@ -11,7 +11,6 @@ mock.module('@/relations/relations.service', () => ({
 
 import { relationsService } from '@/relations/relations.service'
 
-// Dynamic import to bypass cache/mock from other tests
 const { handleLinkRelation, handleUnlinkRelation } = await import(
   `../../../commands/handlers/relation-handlers?bypass=${Date.now()}`
 )

@@ -53,13 +53,9 @@ function buildBaseSlug(user: OnboardingUser): string {
 }
 
 export type OnboardingTenantDeps = {
-  /** Host policies for this app instance (HS-02). Defaults keep self-serve onboarding. */
   host?: Pick<ResolvedHostPolicies, 'canCreateTenant'>
-  /** Lifecycle event publisher for this app instance (HS-08). */
   events?: TenantEventPublisher
-  /** Whether the user is a super-admin; passed to the host policy. */
   isSuperAdmin?: boolean
-  /** HS-06 tenant quota for this app instance (default: allow). */
   limits?: LimitEnforcer
 }
 
@@ -98,7 +94,6 @@ export async function ensureUserHasOnboardingTenant(
 
   for (let index = 0; index < 20; index++) {
     const slug = index === 0 ? baseSlug : `${baseSlug}-${index + 1}`
-    // The user is added as owner in the same write as the tenant.
     const created = await tenantsService.createAuthorized(
       db,
       { name, slug },

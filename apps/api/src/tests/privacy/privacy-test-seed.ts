@@ -5,10 +5,6 @@ import { createMigratedTestDb } from '../audit/audit-test-db'
 const NOW = '2026-01-01T00:00:00.000Z'
 const EPOCH = 1767225600
 
-/**
- * Two tenants, three users. alice co-owns t1 with bob and authored content,
- * commands and audit events; carol is the only owner of t2.
- */
 export async function createPrivacyFixture(): Promise<{
   db: Database
   sqlite: ReturnType<typeof createMigratedTestDb>['sqlite']
