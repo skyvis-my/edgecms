@@ -14,6 +14,17 @@
     // Wrangler reads these through its own config loader, never through a module graph.
     "apps/api/wrangler.config.ts",
     "apps/api/cloudflare.config.ts",
+    // `bun run hosting:build|serve|migrate` shell into the driver, which then hands Bun.build
+    // its entrypoints as `join(root, 'src/hosting/server.ts')` path strings. No import edge
+    // exists from either direction, so all three must be declared or the whole self-hosted
+    // binding tree (18 files) reads as unreachable.
+    "apps/api/scripts/build-hosting.ts",
+    "apps/api/src/hosting/server.ts",
+    "apps/api/src/hosting/migrate.ts",
+    // Bun.build swaps `cloudflare:workers` onto this shim through the plugin named at
+    // build-hosting.ts:26, so the specifier is never written in source and the file has no
+    // importer. Deleting it breaks the self-host bundle, not just the graph.
+    "apps/api/src/hosting/shims/cloudflare-workers.ts",
     // `examples/` ships copy-paste material for plugin and delivery consumers, so
     // nothing in-repo imports it and it is deliberately not a bun workspace. It stays
     // an entry point (rather than being pushed into `ignorePatterns`) on purpose: the
@@ -49,6 +60,13 @@
 
   // Dependencies fallow can neither observe being used nor observe being declared.
   "ignoreDependencies": [
+    // apps/api/src/hosting/bindings/redis-kv.ts:116 resolves it as
+    // `(await (Function('return import("redis")')() as Promise<unknown>))` — the Function wrap is
+    // deliberate, it keeps `redis` out of the Workers bundle graph so the optionalDependency is
+    // only required when CACHE_DRIVER=redis on a multi-replica self-host. A static `import('redis')`
+    // would make Bun try to resolve it for the Cloudflare build too. No static edge is possible,
+    // so `fallow fix` would strip the dep and break the documented compose path.
+    "redis",
     // `@edgecms/runtime` re-exports the EdgeCMS app factory and Eden contract types from
     // `edgecms-api/*`, which is the private `apps/api` workspace. It can never become a
     // real dependency of a publishable package:
