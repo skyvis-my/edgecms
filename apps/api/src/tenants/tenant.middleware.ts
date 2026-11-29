@@ -5,7 +5,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { getSessionForRequest } from '@/auth/session-cache'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
-import type { Env } from '@/env'
+import { isDevEnvironment, type Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
@@ -145,6 +145,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   const auth = createAuth(typedEnv.DB, {
     secret: typedEnv.BETTER_AUTH_SECRET,
     baseURL: getRequestUrl(request).origin,
+    allowDevOrigins: isDevEnvironment(typedEnv),
     entra: {
       clientId: typedEnv.ENTRA_CLIENT_ID,
       clientSecret: typedEnv.ENTRA_CLIENT_SECRET,

@@ -47,6 +47,17 @@ export interface WebhookQueueMessage {
   tenantId: string | 'global'
   /** Validate/sign the message and record a delivery without performing outbound fetch. */
   dryRun?: boolean
+  /**
+   * Stable correlation identity for this delivery, set by the producer at
+   * enqueue time. Cloudflare Queue msg.retry() redelivers the SAME body, so
+   * every attempt of one delivery shares this id and receivers can correlate
+   * retries. It anchors on the originating HTTP request's id when event
+   * metadata carries one (metadata.requestId), otherwise on the stable event
+   * id (which equals the command's outboxEventId for command events).
+   * Optional only for backward compatibility with in-flight legacy messages.
+   * Never carries secrets or auth headers.
+   */
+  correlationId?: string
 }
 
 const SUBSCRIPTION_CACHE_TTL_MS = 30_000
@@ -92,6 +103,29 @@ function normalizeQueueMaxRetries(value: number): number {
   return Math.min(QUEUE_MAX_RETRIES, Math.max(1, Math.trunc(value)))
 }
 
+/**
+ * Resolve the stable correlation identity for a delivery at enqueue time.
+ *
+ * Priority:
+ * 1. metadata.requestId — the originating HTTP request's id, when the emit
+ *    site propagates it. NOTE: the command engine does NOT propagate it
+ *    today (deriveWebhookEvent only carries commandId/actor/syncChannel/
+ *    outboxEventId), so in practice this branch is inert until engine.ts
+ *    threads it through (tracked as a cross-agent follow-up).
+ * 2. event.id — the stable event id (equals the command's outboxEventId for
+ *    command events), which links the delivery back to the originating
+ *    request's committed command/outbox row.
+ *
+ * Queue message bodies are immutable across msg.retry(), so a producer-set
+ * id is shared by every retry of the same delivery.
+ */
+function resolveCorrelationId(event: WebhookEvent): string {
+  const metadata = event.data.metadata as { requestId?: unknown } | undefined
+  const requestId = typeof metadata?.requestId === 'string' ? metadata.requestId.trim() : ''
+  if (requestId && requestId.length <= 64) return requestId
+  return event.id
+}
+
 export function invalidateWebhookSubscriptionCache(): void {
   invalidateSubscriptionCacheRef?.()
 }
@@ -122,6 +156,8 @@ export function toQueueMessages(
     // webhookSecret / webhookHeaders intentionally omitted: secrets and
     // auth headers must not persist in queue bodies. The consumer re-reads
     // them from the webhooks table (D1) before each delivery attempt.
+    // correlationId carries only a non-secret trace identity.
+    correlationId: resolveCorrelationId(event),
     maxRetries: normalizeQueueMaxRetries(webhook.retryMaxRetries),
     timeout: webhook.retryTimeout,
     tenantId: eventScope,

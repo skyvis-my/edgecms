@@ -18,6 +18,7 @@ vi.mock('../../assets/assets.repository', () => ({
 }))
 
 import { assetsRepository } from '../../assets/assets.repository'
+import { r2GcRepository } from '../../assets/r2-gc.repository'
 
 const { assetsService } = await import(`../../assets/assets.service?bypass=${Date.now()}`)
 
@@ -383,6 +384,42 @@ describe('assetsService', () => {
     expect(deletedKeys).toContain('tenants/t1/assets/a1/photo.jpg')
     expect(deletedKeys).toContain('tenants/t1/assets/a1/thumb.webp')
     expect(result).toEqual({ deletedIds: ['a1'], r2Failures: [] })
+  })
+
+  it('hardDelete passes tenantScope to the durable GC marks (no key-only blast)', async () => {
+    // Round-2 DEFECT 4 close-out: the durable branch finalises rows under
+    // their tenant predicate. Reverting the service to the legacy 2-arg
+    // calls makes these three assertions fail.
+    mockRepo.findByIdsIncludingDeleted.mockResolvedValueOnce([
+      {
+        id: 'a1',
+        tenantId: 't1',
+        originalKey: 'tenants/t1/assets/a1/photo.jpg',
+        variants: [{ objectKey: 'tenants/t1/assets/a1/thumb.webp' }],
+      },
+    ])
+    mockRepo.deleteByIds.mockResolvedValueOnce(['a1'])
+    const enqueueSpy = vi.spyOn(r2GcRepository, 'enqueueKeys').mockResolvedValue(true)
+    const sentSpy = vi.spyOn(r2GcRepository, 'markSentByKey').mockResolvedValue(undefined)
+    const failedSpy = vi.spyOn(r2GcRepository, 'markFailedByKey').mockResolvedValue(undefined)
+    const deleteMock = r2.delete as unknown as ReturnType<typeof vi.fn>
+    deleteMock.mockRejectedValueOnce(new Error('R2 boom')) // photo fails
+    deleteMock.mockResolvedValueOnce(undefined) // thumb succeeds
+
+    try {
+      const result = await assetsService.hardDelete(db, r2, ['a1'], 't1')
+      expect(enqueueSpy).toHaveBeenCalledWith(db, 't1', [
+        'tenants/t1/assets/a1/photo.jpg',
+        'tenants/t1/assets/a1/thumb.webp',
+      ])
+      expect(sentSpy).toHaveBeenCalledWith(db, 'tenants/t1/assets/a1/thumb.webp', 't1')
+      expect(failedSpy).toHaveBeenCalledWith(db, 'tenants/t1/assets/a1/photo.jpg', 't1')
+      expect(result.r2Failures).toEqual(['tenants/t1/assets/a1/photo.jpg'])
+    } finally {
+      enqueueSpy.mockRestore()
+      sentSpy.mockRestore()
+      failedSpy.mockRestore()
+    }
   })
 
   it('hardDelete lists R2 failures without throwing after DB commit', async () => {

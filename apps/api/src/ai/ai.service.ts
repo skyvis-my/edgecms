@@ -310,6 +310,50 @@ export async function generateCommands(
   }
 }
 
+/**
+ * Server-owned actor for AI-originated envelopes (R2-INT-ACTOR).
+ *
+ * `actor.source` decides whether the engine authorizes the command at all:
+ * `authorizeCommandExecution` (commands/engine.ts:293-296) only RBAC-checks
+ * sources in EXECUTOR_GATED_SOURCES = {'admin','ai'} and returns
+ * `{ allowed: true }` for anything else. 'sync' and 'scheduler' are valid
+ * members of `commandEnvelope.actor.source`
+ * (packages/schemas/src/commands.ts:146-166), so a model-claimed machine
+ * source passes both the tool-arg validator here and the shared schema — only
+ * the server can own this field. The actor is therefore rebuilt from scratch;
+ * the incoming `actor` is never spread.
+ */
+function serverAiActor(userId: string): CommandEnvelope['actor'] {
+  return { userId, source: 'ai' }
+}
+
+/**
+ * Rebuild an envelope so its actor — and, for `transaction`, the actors of the
+ * sub-envelopes inside `payload.commands` — are the server's.
+ *
+ * The `transaction` AI tool validates model output against the full
+ * `commandEnvelope` schema (prompts/tools/transaction.ts:16-20), so the model
+ * emits complete sub-envelopes including their own `actor`. Left untouched
+ * those claims are (a) hashed into the preview receipt and (b) rejected by the
+ * engine, which normalizes sub-actors to the parent and fails the receipt hash
+ * (engine.ts:1280-1345). Normalizing here keeps staged receipts executable.
+ */
+function withServerActor(command: CommandEnvelope, userId: string): CommandEnvelope {
+  const actor = serverAiActor(userId)
+  const payload = command.payload as { commands?: unknown } | undefined
+  if (command.type !== 'transaction' || !Array.isArray(payload?.commands)) {
+    return { ...command, actor }
+  }
+  return {
+    ...command,
+    actor,
+    payload: {
+      ...payload,
+      commands: (payload.commands as CommandEnvelope[]).map((sub) => ({ ...sub, actor })),
+    },
+  }
+}
+
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string
@@ -353,7 +397,14 @@ export async function executeGeneratedCommands(options: {
       )
     }
 
-    const receiptCommands = verification.receipt.commands
+    // A receipt binds userId and tenant scope (verifyPreviewReceipt) but not
+    // `actor.source`, so the replayed envelopes are re-owned here: whatever
+    // source was staged when the preview was minted must not decide whether the
+    // engine RBAC-gates the command. Receipts minted by this service already
+    // carry the server actor, so this is a no-op for the normal flow.
+    const receiptCommands = verification.receipt.commands.map((cmd) =>
+      withServerActor(cmd, userId)
+    )
     const explanation =
       verification.receipt.explanation ?? 'Executed reviewed preview receipt.'
 
@@ -429,13 +480,12 @@ export async function executeGeneratedCommands(options: {
     db,
   })
 
-  const enrichedCommands: CommandEnvelope[] = commands.map((cmd) => ({
-    ...cmd,
-    actor: {
-      ...cmd.actor,
-      userId,
-    },
-  }))
+  // Model-generated output is never trusted to describe who is calling:
+  // `actor` is rebuilt from the authenticated userId (server-controlled) with
+  // source 'ai', including sub-envelopes carried inside a transaction payload.
+  const enrichedCommands: CommandEnvelope[] = commands.map((cmd) =>
+    withServerActor(cmd, userId)
+  )
 
   const receipt = await createPreviewReceipt({
     commands: enrichedCommands,

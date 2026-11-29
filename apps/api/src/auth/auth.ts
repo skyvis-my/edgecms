@@ -36,6 +36,7 @@ const activeAuthMaps = new Set<Map<string, any>>()
 function buildOptionsKey(options?: {
   secret?: string
   baseURL?: string
+  allowDevOrigins?: boolean
   entra?: {
     clientId?: string
     clientSecret?: string
@@ -49,6 +50,7 @@ function buildOptionsKey(options?: {
   return [
     options?.secret ?? '',
     options?.baseURL ?? '',
+    options?.allowDevOrigins ? 'dev-origins' : 'prod-origins',
     options?.entra?.clientId ?? '',
     options?.entra?.clientSecret ?? '',
     options?.entra?.tenantId ?? '',
@@ -69,6 +71,7 @@ export function createAuth(
   options?: {
     secret?: string
     baseURL?: string
+    allowDevOrigins?: boolean
     entra?: {
       clientId?: string
       clientSecret?: string
@@ -94,10 +97,11 @@ export function createAuth(
   }
 
   const db = drizzle(d1, { schema })
-  const trustedOrigins = Array.from(
-    new Set(
-      [
-        options?.baseURL,
+  // Localhost origins are development conveniences. Trusting them unconditionally
+  // lets any local process mint cross-site auth requests against staging and
+  // production, so they are opt-in: callers pass isDevEnvironment(env).
+  const devOrigins = options?.allowDevOrigins
+    ? [
         'http://localhost:5173',
         'http://127.0.0.1:5173',
         'http://localhost:4173',
@@ -105,6 +109,10 @@ export function createAuth(
         'http://localhost:8787',
         'http://127.0.0.1:8787',
       ]
+    : []
+  const trustedOrigins = Array.from(
+    new Set(
+      [options?.baseURL, ...devOrigins]
         .filter((origin): origin is string => Boolean(origin))
         .map((origin) => origin.replace(/\/$/, ''))
     )

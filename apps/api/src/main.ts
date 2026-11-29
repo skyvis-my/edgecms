@@ -1,6 +1,11 @@
 import { createApp, warmPublicCacheInBackground } from './app'
 import { ensureWorkerBootstrapped } from './runtime/bootstrap'
-import { sweepsForCron, type SweepName } from './runtime/cron-sweeps'
+import {
+  RETENTION_PRUNE_BUDGET,
+  RETENTION_PRUNE_LIGHT,
+  sweepsForCron,
+  type SweepName,
+} from './runtime/cron-sweeps'
 import { handleQueue } from '@/webhooks/queue-consumer'
 import type { WebhookQueueMessage } from '@/webhooks/queue-producer'
 import { buildMessagesForEvent } from '@/webhooks/queue-producer'
@@ -9,6 +14,7 @@ import { createDb } from '@/database/db'
 import { logger } from '@/observability/logger'
 import { sweepScheduleIntents } from '@/scheduling/schedule-intents.repository'
 import { relayOutbox } from '@/webhooks/outbox-relay'
+import { DEAD_DELIVERIES_QUEUE_NAME } from '@/webhooks/dead-letter.repository'
 import { assetsService } from '@/assets/assets.service'
 import { sweepCacheTags } from '@/cache/snapshot.service'
 import type { Env } from './env'
@@ -70,6 +76,102 @@ Object.defineProperty(worker, 'fetch', {
 export default worker
 
 /**
+ * Drain the bounded retention prune to convergence (round-2 Finding 3, High).
+ *
+ * outboxRepository.pruneSent and pruneFailedDeadDeliveries each delete at most `limit` rows per
+ * call and clamp `limit` to 1000, so one call per day capped total removal at 500 + 500 rows no
+ * matter how much had accumulated: above that write rate webhook_outbox and dead_deliveries grew
+ * forever while the cron logged `cron_sweep_ok`. This loops the same bounded call until a pass
+ * removes nothing, or RETENTION_PRUNE_BUDGET's iteration/deadline runs out, then logs the residual
+ * backlog so the operator can see the size of what is left.
+ *
+ * Caller-side only: relayOutbox already returns `pruned: { outbox, deadDeliveries }`, so no
+ * repository change was needed. Two degradations are handled explicitly:
+ *  - a pass that reports no `pruned` field at all (relayOutbox returns early when the queue binding
+ *    is unset) stops the loop after one pass and is reported as `inconclusive` rather than spinning;
+ *  - the backlog COUNT only runs on the non-converged path, and any failure there is swallowed into
+ *    `backlog: null` — observability must never turn a successful prune into a failed sweep.
+ * Only the first pass relays; later passes pass limit 0 so draining cannot multiply queue.send
+ * subrequests. The five-minute `webhook_outbox` sweep owns relay throughput.
+ */
+async function drainRetentionPrune(
+  db: ReturnType<typeof createDb>,
+  env: Env
+): Promise<Record<string, unknown>> {
+  const startedAt = Date.now()
+  const budget = RETENTION_PRUNE_BUDGET
+  let passes = 0
+  let outbox = 0
+  let deadDeliveries = 0
+  let converged = false
+  let inconclusive = false
+
+  while (passes < budget.maxPasses) {
+    const result = await relayOutbox(
+      db,
+      env.WEBHOOK_QUEUE,
+      (event) => buildMessagesForEvent(db, event),
+      {
+        limit: passes === 0 ? budget.relayLimit : 0,
+        staleOnlyMs: 60_000,
+        prune: { olderThanDays: budget.olderThanDays, limit: budget.pruneLimit },
+      }
+    )
+    passes += 1
+    const pruned = result?.pruned
+    if (!pruned) {
+      inconclusive = true
+      break
+    }
+    outbox += pruned.outbox
+    deadDeliveries += pruned.deadDeliveries
+    if (pruned.outbox === 0 && pruned.deadDeliveries === 0) {
+      converged = true
+      break
+    }
+    if (Date.now() - startedAt >= budget.deadlineMs) break
+  }
+
+  const summary: Record<string, unknown> = {
+    passes,
+    pruned: { outbox, deadDeliveries },
+    converged,
+    inconclusive,
+    elapsedMs: Date.now() - startedAt,
+    capacityRows: budget.maxPasses * budget.pruneLimit,
+  }
+
+  if (!converged && !inconclusive) {
+    // Budget ran out with rows still eligible: measure what is left.
+    try {
+      const cutoffMs = Date.now() - budget.olderThanDays * 86_400_000
+      const [outboxRow, deadRow] = await Promise.all([
+        env.DB.prepare(
+          "SELECT COUNT(*) AS n FROM webhook_outbox WHERE status = 'sent' AND created_at <= ?"
+        )
+          .bind(new Date(cutoffMs).toISOString())
+          .first<{ n: number | string }>(),
+        env.DB.prepare(
+          'SELECT COUNT(*) AS n FROM dead_deliveries WHERE queue = ? AND created_at <= ?'
+        )
+          .bind(DEAD_DELIVERIES_QUEUE_NAME, cutoffMs)
+          .first<{ n: number | string }>(),
+      ])
+      summary.backlog = {
+        webhookOutbox: Number(outboxRow?.n ?? -1),
+        deadDeliveries: Number(deadRow?.n ?? -1),
+      }
+    } catch (error) {
+      summary.backlog = null
+      summary.backlogError = error instanceof Error ? error.message : String(error)
+    }
+    logger.warn('cron_retention_prune_incomplete', { ...summary, cronBudget: budget })
+  }
+
+  return summary
+}
+
+/**
  * Cron recovery sweeps (see [env.*.triggers] in wrangler.toml and the dispatch
  * plan in runtime/cron-sweeps.ts). Each invocation runs only the sweeps mapped
  * to its cron expression, sequentially; each sweep is isolated so one failing
@@ -104,12 +206,16 @@ async function handleScheduled(
     asset_gc: () =>
       assetsService.gcSoftDeleted(db, env.MEDIA, { limit: 50 }, env, (promise) => ctx.waitUntil(promise)),
     cache_tags: () => sweepCacheTags(db),
-    retention_prune: () =>
+    retention_prune_light: () =>
       relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), {
-        limit: 50,
+        limit: RETENTION_PRUNE_LIGHT.relayLimit,
         staleOnlyMs: 60_000,
-        prune: { olderThanDays: 30, limit: 500 },
+        prune: {
+          olderThanDays: RETENTION_PRUNE_LIGHT.olderThanDays,
+          limit: RETENTION_PRUNE_LIGHT.pruneLimit,
+        },
       }),
+    retention_prune: () => drainRetentionPrune(db, env),
   }
 
   const { sweeps, known } = sweepsForCron(cron)

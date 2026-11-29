@@ -44,9 +44,35 @@ export function getAnalyticsEngineBinding(): AnalyticsEngineBinding | undefined 
 const MAX_DELTA_TRACKED_SERIES = 2000
 
 /**
+ * Insert/update a baseline keeping the map bounded with LRU-ish eviction.
+ * Map insertion order is the recency order: callers re-insert touched keys,
+ * so deleting the first key evicts the least-recently-written series and
+ * keeps hot series resident. (The previous `clear()` wiped every baseline at
+ * once, so the next write for every still-live series emitted its FULL
+ * cumulative counter as a delta — silently inflating every such metric.)
+ */
+function setBounded(lastValues: Map<string, number>, key: string, value: number): void {
+  if (!lastValues.has(key) && lastValues.size >= MAX_DELTA_TRACKED_SERIES) {
+    const oldest = lastValues.keys().next().value
+    if (oldest !== undefined) lastValues.delete(oldest)
+  }
+  lastValues.set(key, value)
+}
+
+/**
  * MetricSink that writes counter DELTAS to Analytics Engine. The registry
  * emits cumulative counter values, so the sink tracks the last emitted value
  * per series and writes only the increment (safe for global sum aggregation).
+ *
+ * Baseline rules (no fabricated or dropped counts):
+ * - First observation of a series (new OR re-inserted after eviction) only
+ *   records a baseline and emits NOTHING: the cumulative value is not a
+ *   delta, and an evicted series' counter kept growing while untracked, so
+ *   emitting `value - 0` would inject the full lifetime count.
+ * - `value < previous` means the registry re-baselined the series (eviction
+ *   in metrics.ts restarts the count). Reset the baseline to the new value
+ *   instead of returning without an update: keeping the stale high baseline
+ *   would make every subsequent delta negative and DROP real increments.
  */
 export function createAnalyticsEngineSink(
   dataset?: AnalyticsEngineBinding
@@ -55,21 +81,25 @@ export function createAnalyticsEngineSink(
   if (!binding) return undefined
   const lastValues = new Map<string, number>()
   return (name: string, labels: Record<string, string>, value: number) => {
+    if (!Number.isFinite(value)) return
     const key = `${name}|${Object.entries(labels)
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, v]) => `${k}=${v}`)
       .join(',')}`
-    const previous = lastValues.get(key) ?? 0
-    const delta = value - previous
-    if (!Number.isFinite(delta) || delta <= 0) return
-    if (!lastValues.has(key) && lastValues.size >= MAX_DELTA_TRACKED_SERIES) {
-      lastValues.clear()
+    const previous = lastValues.get(key)
+    if (previous === undefined || value < previous) {
+      // New, evicted, or re-baselined series: record the baseline only.
+      setBounded(lastValues, key, value)
+      return
     }
+    if (value === previous) return
+    // Re-insert at the MRU end so eviction under the cap removes cold series.
+    lastValues.delete(key)
     lastValues.set(key, value)
     try {
       binding.writeDataPoint({
         blobs: [name, labels.method ?? '', labels.path ?? '', labels.status ?? ''],
-        doubles: [delta, 1],
+        doubles: [value - previous, 1],
         indexes: [name],
       })
     } catch {

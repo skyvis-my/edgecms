@@ -63,6 +63,25 @@ export type CommandContext = {
    * can gate mutations. Absent for internal/trusted callers.
    */
   actorRole?: string
+  /**
+   * R2-D3: true when the request boundary resolved the principal as a
+   * super admin via the configured SUPER_ADMIN_EMAILS allowlist — the same
+   * signal auth/api-security.plugin.ts grants on (isSuperAdminEmail +
+   * parseSuperAdminEmails from auth/super-admin.ts). Set only by boundaries
+   * that have the actor email; the engine honors it so boundary and
+   * executor-side RBAC never disagree for email-configured super admins
+   * whose persisted DB role is 'viewer'/null.
+   */
+  actorSuperAdminByEmail?: boolean
+  /**
+   * R2-D4: explicit opt-in for internal harness contexts whose database
+   * cannot resolve actor identity at all (DO replay/test doubles). Replaces
+   * the previous implicit `typeof db.select === 'function'` capability
+   * probe: without this flag, a context with no boundary role and an
+   * unresolvable persisted role FAILS CLOSED (execution denied). Real
+   * request boundaries must not set this.
+   */
+  trustedInternal?: boolean
   tenantScope?: string
   kv?: KVNamespace
   env?: Env
@@ -220,8 +239,16 @@ const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai'])
 
 const BUILTIN_EXECUTOR_ROLES = new Set(['viewer', 'editor', 'admin', 'owner', 'member'])
 
-function buildExecutorPrincipal(actorId: string, role: string | undefined): AuthorizationPrincipal {
-  if (role && hasSuperAdminRole(role)) {
+function buildExecutorPrincipal(
+  actorId: string,
+  role: string | undefined,
+  superAdminByEmail = false
+): AuthorizationPrincipal {
+  // R2-D3: the email-allowlist grant is the same signal the HTTP boundary
+  // (auth/api-security.plugin.ts) evaluates; here it is resolved at the
+  // boundary via isSuperAdminEmail/parseSuperAdminEmails and threaded
+  // through ctx.actorSuperAdminByEmail so both layers agree.
+  if (superAdminByEmail || (role && hasSuperAdminRole(role))) {
     return { actorId, isSuperAdmin: true }
   }
   switch (role) {
@@ -247,15 +274,17 @@ function buildExecutorPrincipal(actorId: string, role: string | undefined): Auth
  * boundary. Every registered command type is a mutation, so the principal
  * must hold `mutate` on the admin API ability (global or tenant).
  *
- * Role resolution order:
+ * Decision order for gated sources:
  * 1. ctx.actorRole resolved at the request boundary (e.g. MCP controller).
- * 2. Persisted user role (mirrors auth/rbac resolveFallbackRole: persisted
+ * 2. ctx.actorSuperAdminByEmail: the same SUPER_ADMIN_EMAILS signal the
+ *    HTTP boundary grants on (auth/api-security.plugin.ts).
+ * 3. Persisted user role (mirrors auth/rbac resolveFallbackRole: persisted
  *    role, then first-user bootstrap admin).
  *
  * Fail-closed: an unresolvable role or a failing role lookup denies the
- * command. Contexts whose database cannot answer queries at all (non-Drizzle
- * internal harnesses, e.g. DO replay/test doubles) carry no persisted
- * identity and are treated as trusted system flows.
+ * command. Harness contexts whose database cannot resolve identity at all
+ * (DO replay/test doubles) must opt in explicitly via ctx.trustedInternal;
+ * trust is never inferred from the absence of a db.select capability.
  */
 async function authorizeCommandExecution(
   ctx: CommandContext,
@@ -268,8 +297,8 @@ async function authorizeCommandExecution(
   }
 
   let role: string | undefined = ctx.actorRole
-  if (role === undefined) {
-    if (typeof (ctx.db as unknown as { select?: unknown }).select !== 'function') {
+  if (role === undefined && ctx.actorSuperAdminByEmail !== true) {
+    if (ctx.trustedInternal === true) {
       return { allowed: true }
     }
     try {
@@ -286,9 +315,15 @@ async function authorizeCommandExecution(
     }
   }
 
-  const principal = buildExecutorPrincipal(userId, role)
+  const principal = buildExecutorPrincipal(userId, role, ctx.actorSuperAdminByEmail === true)
   let customPermissions: DbPermission[] | undefined
-  if (role && !BUILTIN_EXECUTOR_ROLES.has(role) && !hasSuperAdminRole(role) && ctx.tenantScope) {
+  if (
+    role &&
+    ctx.actorSuperAdminByEmail !== true &&
+    !BUILTIN_EXECUTOR_ROLES.has(role) &&
+    !hasSuperAdminRole(role) &&
+    ctx.tenantScope
+  ) {
     try {
       const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, role)
       if (perms.success) customPermissions = perms.data
@@ -308,9 +343,16 @@ async function authorizeCommandExecution(
 }
 
 /**
- * Build (and best-effort audit) a FORBIDDEN result for a denied envelope.
- * Uses a fresh commandId — never the idempotency slot — so a later retry by
- * a principal whose role was upgraded is not poisoned by the cached denial.
+ * Build (and best-effort audit) a FORBIDDEN result for a denied TOP-LEVEL
+ * envelope. Uses a fresh commandId — never the idempotency slot — so a
+ * later retry by a principal whose role was upgraded is not poisoned by
+ * the cached denial. This is safe only because executeCommand runs this
+ * gate BEFORE any 'pending' reservation exists (the reservation happens
+ * inside executeSingleCommand/handleTransaction). Transaction sub-envelope
+ * denials occur AFTER handleTransaction reserved the transactionId slot, so
+ * that path must NOT use this helper: it terminalizes the reservation via
+ * its own failTransaction path instead (leaving the slot 'pending' sticks
+ * every retry at CONCURRENT_REQUEST).
  */
 async function forbiddenCommandResult(
   ctx: CommandContext,
@@ -617,7 +659,8 @@ function deriveWebhookEvent(
   handlerResult: CommandHandlerResult,
   syncChannel: string | undefined,
   cacheTags: string[],
-  outboxEventId?: string
+  outboxEventId?: string,
+  requestId?: string
 ): {
   eventType: EventType
   metadata: Record<string, unknown>
@@ -686,6 +729,10 @@ function deriveWebhookEvent(
       actor: envelope.actor,
       syncChannel: normalizedSyncChannel,
       ...(outboxEventId ? { outboxEventId } : {}),
+      // The queue producer prefers metadata.requestId for the delivery
+      // correlationId, so this is what links a webhook back to the HTTP
+      // request that caused it instead of to the outbox row.
+      ...(requestId ? { requestId } : {}),
       ...(revalidateInfo ? { revalidate: revalidateInfo } : {}),
     },
     before: handlerResult.before ?? null,
@@ -776,7 +823,8 @@ async function handlePostExecution(
       handlerResult,
       ctx.syncChannel,
       cacheTags,
-      opts?.outboxEventId
+      opts?.outboxEventId,
+      ctx.requestMeta?.requestId
     )
     if (derived) {
       const revalidateInfo = (derived.metadata.revalidate as
@@ -1021,7 +1069,8 @@ async function executeSingleCommand(
           handlerResult,
           ctx.syncChannel,
           tags,
-          outboxEventId
+          outboxEventId,
+          ctx.requestMeta?.requestId
         )
         if (derived) {
           outboxEntries = [
@@ -1166,82 +1215,135 @@ async function handleTransaction(
     }
   }
 
-  const payload = envelope.payload as { commands?: CommandEnvelope[] }
-
-  if (!payload.commands || !Array.isArray(payload.commands) || payload.commands.length === 0) {
-    return finalize({
-      commandId: transactionId,
-      type: 'transaction',
-      status: 'failed',
-      error: {
-        code: 'VALIDATION_ERROR',
-        message: 'Transaction payload must contain a non-empty "commands" array',
-      },
-      executedAt: new Date().toISOString(),
-    })
-  }
-
-  for (const [index, subEnvelope] of payload.commands.entries()) {
-    if (subEnvelope.type === 'transaction') {
-      return finalize({
-        commandId: transactionId,
-        type: 'transaction',
-        status: 'failed',
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Nested transaction at index ${index} is not supported`,
-        },
-        executedAt: new Date().toISOString(),
-      })
-    }
-    if (!handlers[subEnvelope.type]) {
-      return finalize({
-        commandId: transactionId,
-        type: 'transaction',
-        status: 'failed',
-        error: {
-          code: 'VALIDATION_ERROR',
-          message: `Unknown command type '${subEnvelope.type}' at index ${index}`,
-        },
-        executedAt: new Date().toISOString(),
-      })
-    }
-    // Sub-commands execute via executeSingleCommand (bypassing the
-    // executeCommand gate), so authorize each sub-envelope here as well.
-    const subAuthorization = await authorizeCommandExecution(ctx, subEnvelope)
-    if (!subAuthorization.allowed) {
-      return finalize(
-        await forbiddenCommandResult(ctx, subEnvelope, subAuthorization.message)
-      )
-    }
-  }
-
-  // Verify preview receipt if supplied for transaction
-  const receiptCheck = await verifyReceiptSafely(envelope, payload.commands, ctx, ctx.tenantScope ?? tenantScope)
-  if (!receiptCheck.valid) {
+  // R2-D2: every early return after the 'pending' reservation above must
+  // terminalize the reserved slot, otherwise the key sticks at
+  // CONCURRENT_REQUEST forever (checkIdempotency reports any still-pending
+  // row as an in-flight request). Writing the terminal failure into the
+  // slot means a retry observes the stored outcome instead of a jam.
+  const failTransaction = async (error: {
+    code: string
+    message: string
+  }): Promise<CommandResult> => {
     const errorResult: CommandResult = {
       commandId: transactionId,
       type: 'transaction',
       status: 'failed',
-      error: {
-        code: 'INVALID_PREVIEW_RECEIPT',
-        message: receiptCheck.message ?? 'Preview receipt verification failed',
-      },
+      error,
       executedAt: new Date().toISOString(),
     }
-    await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, {
-      error: errorResult.error,
-    })
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+    try {
+      await recordCommand(ctx.db, transactionId, envelope, 'failed', tenantScope, { error })
+    } catch {
+      // Audit of the failure is best-effort; never mask the outcome.
+    }
+    incrementMetric('command_runs_total', { type: 'transaction', status: 'failed' })
     return finalize(errorResult)
+  }
+
+  const payload = envelope.payload as { commands?: unknown }
+  const rawCommands = payload.commands
+
+  if (!Array.isArray(rawCommands) || rawCommands.length === 0) {
+    return failTransaction({
+      code: 'VALIDATION_ERROR',
+      message: 'Transaction payload must contain a non-empty "commands" array',
+    })
+  }
+
+  // R2-D1: validate sub-envelope shape BEFORE executing anything, and
+  // normalize every sub-envelope's actor to the PARENT envelope's actor.
+  // Sub-envelope actors are caller-controlled JSON (the HTTP body declares
+  // payload as a free-form record and the engine receives raw objects from
+  // MCP/DO callers too), so a sub claiming an internal machine source
+  // ('sync'/'scheduler') or a foreign userId must neither bypass the
+  // executor gate nor poison processed_commands audit attribution.
+  const commands: CommandEnvelope[] = []
+  for (const [index, entry] of (rawCommands as unknown[]).entries()) {
+    const candidate = entry as Partial<CommandEnvelope> | null
+    if (
+      !candidate ||
+      typeof candidate !== 'object' ||
+      Array.isArray(candidate) ||
+      typeof candidate.type !== 'string' ||
+      typeof candidate.payload !== 'object' ||
+      candidate.payload === null
+    ) {
+      return failTransaction({
+        code: 'VALIDATION_ERROR',
+        message: `Invalid command envelope at index ${index}`,
+      })
+    }
+    if (candidate.type === 'transaction') {
+      return failTransaction({
+        code: 'VALIDATION_ERROR',
+        message: `Nested transaction at index ${index} is not supported`,
+      })
+    }
+    if (!handlers[candidate.type]) {
+      return failTransaction({
+        code: 'VALIDATION_ERROR',
+        message: `Unknown command type '${candidate.type}' at index ${index}`,
+      })
+    }
+    const claimedActor = candidate.actor as { userId?: unknown; source?: unknown } | undefined
+    if (claimedActor !== undefined) {
+      if (
+        typeof claimedActor !== 'object' ||
+        claimedActor === null ||
+        typeof claimedActor.userId !== 'string' ||
+        typeof claimedActor.source !== 'string'
+      ) {
+        return failTransaction({
+          code: 'VALIDATION_ERROR',
+          message: `Invalid actor on command envelope at index ${index}`,
+        })
+      }
+      if (
+        claimedActor.userId !== envelope.actor?.userId ||
+        claimedActor.source !== envelope.actor?.source
+      ) {
+        // Identity-spoofing attempt (e.g. { userId: 'system', source: 'sync' }
+        // to dodge executor RBAC). The engine never executes a sub-command
+        // under an identity other than the parent transaction's actor.
+        return failTransaction({
+          code: 'FORBIDDEN',
+          message: `Transaction sub-command at index ${index} claims actor '${claimedActor.userId}/${claimedActor.source}' which does not match the transaction actor`,
+        })
+      }
+    }
+    commands.push({ ...candidate, actor: envelope.actor } as CommandEnvelope)
+  }
+
+  // Sub-commands execute via executeSingleCommand (bypassing the
+  // executeCommand top-level gate), so authorize each normalized
+  // sub-envelope here as well. After normalization the actor is always the
+  // parent's, so this is defense in depth for the gate order, not the
+  // spoof defense itself (that is the mismatch denial above).
+  for (const subEnvelope of commands) {
+    const subAuthorization = await authorizeCommandExecution(ctx, subEnvelope)
+    if (!subAuthorization.allowed) {
+      return failTransaction({ code: 'FORBIDDEN', message: subAuthorization.message })
+    }
+  }
+
+  // Verify preview receipt if supplied for transaction (against the
+  // normalized sub-commands; normalization is a no-op for legitimately
+  // staged receipts, whose sub actors already match the parent).
+  const receiptCheck = await verifyReceiptSafely(envelope, commands, ctx, ctx.tenantScope ?? tenantScope)
+  if (!receiptCheck.valid) {
+    return failTransaction({
+      code: 'INVALID_PREVIEW_RECEIPT',
+      message: receiptCheck.message ?? 'Preview receipt verification failed',
+    })
   }
 
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
-  for (const subEnvelope of payload.commands) {
+  for (const subEnvelope of commands) {
     // Attach the transaction ID to each sub-command and clear previewReceipt
-    // so individual commands do not prematurely consume the transaction receipt
+    // so individual commands do not prematurely consume the transaction
+    // receipt. The actor is already the normalized parent actor (R2-D1).
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       transactionId,
@@ -1270,7 +1372,7 @@ async function handleTransaction(
       tenantScope,
       {
         subResults: subResults as unknown as Record<string, unknown>[],
-        totalCommands: payload.commands.length,
+        totalCommands: commands.length,
         completedCommands: subResults.filter((r) => r.status === 'success').length,
         failedCommands: subResults.filter((r) => r.status === 'failed').length,
       }
@@ -1297,7 +1399,7 @@ async function handleTransaction(
     status: status as 'success' | 'failed',
     data: {
       subResults: subResults as unknown as Record<string, unknown>[],
-      totalCommands: payload.commands.length,
+      totalCommands: commands.length,
       completedCommands: subResults.filter((r) => r.status === 'success').length,
       failedCommands: subResults.filter((r) => r.status === 'failed').length,
     },

@@ -4,6 +4,7 @@ import { kvService } from '@/cache/kv.service'
 import { snapshotService } from '@/cache/snapshot.service'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
+import { incrementMetric } from '@/observability/metrics'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 
@@ -119,7 +120,23 @@ type PublicSnapshotResult = PublicResult<{ payload: unknown; cache: PublicCacheM
 
 // Singleflight: concurrent requests for the same versioned snapshot share one
 // generation pipeline instead of stampeding D1 + KV writes.
+//
+// Bounded (DEFECT 5): entries only live while a generation is in flight, but a
+// scanner hitting distinct uncached param combinations can still create one
+// pending entry per distinct key per isolate. The map is capped; past the cap
+// new requests FAIL OPEN to a direct (undeduplicated) generation instead of
+// growing memory or queueing unbounded D1 work. Singleflight semantics for the
+// common case are unchanged.
+const MAX_INFLIGHT_SNAPSHOT_REQUESTS = 100
 const inflightSnapshotRequests = new Map<string, Promise<PublicSnapshotResult>>()
+
+/** Observability/test hook: pending singleflight generations in this isolate. */
+export function getInflightSnapshotRequestCount(): number {
+  return inflightSnapshotRequests.size
+}
+
+/** Observability/test hook: the hard cap applied to the singleflight map. */
+export const INFLIGHT_SNAPSHOT_REQUEST_CAP = MAX_INFLIGHT_SNAPSHOT_REQUESTS
 
 function dedupeSnapshotRequest(
   key: string,
@@ -127,6 +144,10 @@ function dedupeSnapshotRequest(
 ): Promise<PublicSnapshotResult> {
   const existing = inflightSnapshotRequests.get(key)
   if (existing) return existing
+  if (inflightSnapshotRequests.size >= MAX_INFLIGHT_SNAPSHOT_REQUESTS) {
+    incrementMetric('public_inflight_dedupe_overflow_total', {})
+    return factory()
+  }
   const pending = factory().finally(() => {
     if (inflightSnapshotRequests.get(key) === pending) inflightSnapshotRequests.delete(key)
   })

@@ -122,6 +122,36 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
 
+  release-gate:
+    name: Release Readiness Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    # Run the release readiness gate on PRs (and manual dispatches) so
+    # version/migration/deploy-config drift is caught BEFORE merge. The deploy
+    # workflows run `bun run check:release` in their own jobs, so this is
+    # scoped to pull_request/workflow_dispatch to avoid double-running when
+    # ci.yml is called from them.
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check release readiness
+        # ADVISORY until the owner-gated pre-existing FAIL is resolved
+        # (apps/api/wrangler.toml LOCAL_DATABASE_ID / LOCAL_KV_NAMESPACE_ID
+        # placeholders need real Cloudflare provisioning). Once that check is
+        # green locally, REMOVE this continue-on-error to make the gate hard.
+        continue-on-error: true
+        run: bun run check:release
+
   build:
     name: Build
     runs-on: ubuntu-latest

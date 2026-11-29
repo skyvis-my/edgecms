@@ -67,6 +67,12 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
  * sweep: sent webhook_outbox rows and webhook dead_deliveries older than
  * olderThanDays (default 30), at most limit rows each (default 500).
  * Pruning is opt-in so existing callers keep their exact result shape.
+ *
+ * opts.prune.tenantId is enforced by BOTH prunes: when set, only rows
+ * scoped to that tenant (webhook_outbox.tenant_scope / dead_deliveries
+ * tenant) are deleted. When omitted the sweep is an EXPLICIT cross-tenant
+ * system prune — correct for the maintenance cron, wrong for any caller
+ * holding a tenant boundary.
  */
 export async function relayOutbox(
   db: Database,

@@ -8,7 +8,13 @@
  * - H3: wrangler.toml staging/production triggers stay in sync with the plan.
  */
 import { describe, expect, it } from 'bun:test'
-import { CRON_SWEEPS, SWEEP_NAMES, sweepsForCron } from './cron-sweeps'
+import {
+  CRON_SWEEPS,
+  RETENTION_PRUNE_BUDGET,
+  RETENTION_PRUNE_LIGHT,
+  SWEEP_NAMES,
+  sweepsForCron,
+} from './cron-sweeps'
 
 describe('sweepsForCron', () => {
   it('dispatches the 5-minute cron to schedule intents + webhook outbox only', () => {
@@ -22,8 +28,11 @@ describe('sweepsForCron', () => {
     expect(sweepsForCron('*/15 * * * *')).toEqual({ sweeps: ['asset_gc'], known: true })
   })
 
-  it('dispatches the 30-minute cron to cache tags only', () => {
-    expect(sweepsForCron('*/30 * * * *')).toEqual({ sweeps: ['cache_tags'], known: true })
+  it('dispatches the 30-minute cron to cache tags plus the light retention prune', () => {
+    expect(sweepsForCron('*/30 * * * *')).toEqual({
+      sweeps: ['cache_tags', 'retention_prune_light'],
+      known: true,
+    })
   })
 
   it('dispatches the daily retention cron to the webhook/outbox prune only', () => {
@@ -39,6 +48,38 @@ describe('sweepsForCron', () => {
   it('covers every sweep exactly once across the plan', () => {
     const planned = Object.values(CRON_SWEEPS).flat()
     expect([...planned].sort()).toEqual([...SWEEP_NAMES].sort())
+  })
+})
+
+/**
+ * Round-2 Finding 3 (High): the daily prune used to remove at most 500 webhook_outbox +
+ * 500 dead_deliveries rows per DAY because outbox.repository.ts clamps `limit` to 1000 and the
+ * sweep called it once. These assert the dispatch plan now carries a drain budget with a real
+ * ceiling instead of a single bounded call.
+ */
+describe('retention prune budgets', () => {
+  const OUTBOX_ROW_CAP = 1000 // outbox.repository.ts pruneSent Math.min(1000, ...)
+
+  it('daily budget drains to convergence with an explicit iteration and time ceiling', () => {
+    expect(RETENTION_PRUNE_BUDGET.maxPasses).toBeGreaterThan(1)
+    expect(RETENTION_PRUNE_BUDGET.deadlineMs).toBeGreaterThan(0)
+    expect(RETENTION_PRUNE_BUDGET.pruneLimit).toBeLessThanOrEqual(OUTBOX_ROW_CAP)
+    expect(RETENTION_PRUNE_BUDGET.relayLimit).toBeGreaterThan(0)
+    // 40x the old 500-rows-per-day ceiling, and reachable inside the clamp.
+    expect(RETENTION_PRUNE_BUDGET.maxPasses * RETENTION_PRUNE_BUDGET.pruneLimit).toBe(20_000)
+  })
+
+  it('intra-day prune is a single unlooped pass that does not relay', () => {
+    expect(RETENTION_PRUNE_LIGHT.relayLimit).toBe(0)
+    expect(RETENTION_PRUNE_LIGHT.pruneLimit).toBeLessThanOrEqual(OUTBOX_ROW_CAP)
+    expect(RETENTION_PRUNE_LIGHT.olderThanDays).toBe(RETENTION_PRUNE_BUDGET.olderThanDays)
+  })
+
+  it('combined cadence keeps more than the old 500 rows/day per table', () => {
+    const daily = RETENTION_PRUNE_BUDGET.maxPasses * RETENTION_PRUNE_BUDGET.pruneLimit
+    // */30 => 48 runs/day.
+    const light = 48 * RETENTION_PRUNE_LIGHT.pruneLimit
+    expect(daily + light).toBeGreaterThan(500)
   })
 })
 

@@ -2,6 +2,12 @@ name: Deploy Staging
 
 on:
   workflow_dispatch:
+    inputs:
+      allow_destructive_migrations:
+        description: "Allow non-additive D1 migrations (DROP/DELETE/UPDATE-without-WHERE/RENAME/TRUNCATE). Normally blocked by the classifier."
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -33,10 +39,56 @@ jobs:
     name: CI
     uses: ./.github/workflows/ci.yml
 
+  backup:
+    name: D1 Backup (Staging)
+    runs-on: ubuntu-latest
+    needs: ci
+    if: ${{ vars.STAGING_URL != '' }}
+    timeout-minutes: 20
+    # Staging auto-deploys on every push to main; back up before the deploy
+    # job can apply migrations. Same gating/secrets as the deploy job.
+    # NOTE (owner): a full staging data dump becomes a downloadable artifact;
+    # export size/cost grows with DB size.
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_URL }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Export staging D1 database (remote snapshot)
+        working-directory: apps/api
+        # `wrangler d1 exports save` does not exist in the pinned wrangler
+        # (^4.148); `wrangler d1 export` writes a .sql dump. -y skips the
+        # interactive confirmation.
+        run: |
+          bunx wrangler d1 export DB --env staging --remote -y \
+            --output "$GITHUB_WORKSPACE/staging-d1-backup.sql"
+          test -s "$GITHUB_WORKSPACE/staging-d1-backup.sql"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Upload staging D1 backup
+        # No continue-on-error: a failed backup blocks the deploy job
+        # (deploy `needs: [ci, backup]`), which is where migrations apply.
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-d1-backup
+          path: staging-d1-backup.sql
+          retention-days: 30
+          if-no-files-found: error
+
   deploy:
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    needs: ci
+    needs: [ci, backup]
     if: ${{ vars.STAGING_URL != '' }}
     timeout-minutes: 30
     environment:
@@ -57,6 +109,57 @@ jobs:
 
       - name: Build deploy artifacts
         run: bun run build
+
+      - name: Preview pending D1 migrations (dry-run, no writes)
+        working-directory: apps/api
+        run: |
+          bunx wrangler d1 execute DB --env staging --remote --json \
+            --command "SELECT name FROM d1_migrations ORDER BY id" \
+            > ../../applied-migrations.json 2> ../../applied-migrations.err || {
+            if grep -qi "no such table" ../../applied-migrations.err; then
+              echo '[{"results":[]}]' > ../../applied-migrations.json
+            else
+              cat ../../applied-migrations.err >&2
+              exit 1
+            fi
+          }
+          node <<'NODE'
+          const fs = require('node:fs')
+          const raw = JSON.parse(fs.readFileSync('../../applied-migrations.json', 'utf8'))
+          const rows = (Array.isArray(raw) ? raw : [raw]).flatMap((r) => r.results ?? [])
+          const applied = new Set(rows.map((r) => r.name))
+          const files = fs.readdirSync('drizzle/migrations').filter((f) => f.endsWith('.sql')).sort()
+          const pending = files.filter((f) => !applied.has(f)).map((name) => ({ name, status: 'Pending' }))
+          fs.writeFileSync('../../pending-migrations.json', JSON.stringify(pending, null, 2))
+          console.log(`Applied migrations: ${applied.size}; pending: ${pending.length}`)
+          for (const p of pending) console.log(`PENDING ${p.name}`)
+          NODE
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Classify pending migrations (auto-apply only if additive)
+        # Same unit-tested classifier as deploy-production (scripts/classify-migrations.ts).
+        # Staging auto-applies on every push to main, so a destructive pending
+        # migration must NOT reach the apply step without an explicit override.
+        env:
+          EDGECMS_ALLOW_DESTRUCTIVE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_destructive_migrations && 'true' || 'false' }}
+        run: |
+          bun scripts/classify-migrations.ts \
+            --pending pending-migrations.json \
+            --migrations-dir apps/api/drizzle/migrations \
+            --out migration-classification.json
+
+      - name: Upload migration preview
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: staging-migration-preview
+          path: |
+            applied-migrations.json
+            pending-migrations.json
+            migration-classification.json
+          retention-days: 7
 
       - name: Apply D1 migrations
         working-directory: apps/api

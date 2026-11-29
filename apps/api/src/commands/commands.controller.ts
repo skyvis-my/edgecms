@@ -4,6 +4,7 @@ import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
@@ -125,6 +126,17 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       elysiaCtx.request.headers.get('idempotency-key') ||
       (body as { idempotencyKey?: string }).idempotencyKey
   
+    // R2-D3: mirror the boundary super-admin email grant
+    // (auth/api-security.plugin.ts) so the engine-side gate agrees with the
+    // HTTP gate for email-configured super admins whose persisted DB role is
+    // viewer/null. Same helpers, same env allowlist — no second source of
+    // truth.
+    const userEmail = (user as { email?: unknown } | undefined)?.email
+    const actorSuperAdminByEmail = isSuperAdminEmail(
+      typeof userEmail === 'string' ? userEmail : null,
+      parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS)
+    )
+
     // Build command envelope — override actor.userId with authenticated user
     // for security, and force actor.source server-side ('admin'): callers
     // must not be able to impersonate internal sources to bypass the
@@ -150,6 +162,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
     const ctx: CommandContext = {
       db,
       actor: envelope.actor,
+      actorSuperAdminByEmail,
       tenantScope: tenantCtx?.tenant.id,
       kv,
       env: workerEnv,

@@ -13,10 +13,24 @@
 -- cache_tags has no FK to collections: tenant is derived from id-based tags
 -- (collection:<id> / entry:<id>, see generateCacheTags); unmatched tags stay NULL.
 -- Residual rows beyond 10000 per table remain NULL (documented, non-blocking).
-
-ALTER TABLE "entries" ADD COLUMN "tenant_id" TEXT;
-ALTER TABLE "entry_versions" ADD COLUMN "tenant_id" TEXT;
-ALTER TABLE "cache_tags" ADD COLUMN "tenant_id" TEXT;
+--
+-- RE-ENTRANCY (round-2 Finding 1, High). The three `ALTER TABLE ... ADD COLUMN` statements that
+-- used to open this file now live in their own one-statement migrations, 0033_01 / 0033_02 /
+-- 0033_03, which sort before this file. This file contains ONLY idempotent statements:
+--   * every backfill UPDATE is guarded by `WHERE "tenant_id" IS NULL`, so re-running it after a
+--     mid-file abort re-processes only whatever is still NULL and cannot corrupt a finished row;
+--   * the three convergence UPDATEs are likewise `WHERE "tenant_id" IS NULL`;
+--   * the indexes use `CREATE INDEX IF NOT EXISTS`.
+-- Consequence: if any statement below fails (D1 per-query duration limit, aborted request), the
+-- filename is not recorded in `d1_migrations` and the retry re-runs this file from the top and
+-- converges — it no longer dies on `duplicate column name: tenant_id` and therefore no longer
+-- blocks 0034 and every later migration on all future deploys.
+--
+-- Do NOT re-add an `ALTER TABLE ... ADD COLUMN` here, and do NOT add one to any multi-statement
+-- file: SQLite has no conditional DDL, so an unguarded ALTER is only re-entrant when it is the
+-- single statement in its own file.
+--
+-- Prerequisite: entries/entry_versions/cache_tags each have a tenant_id column (0033_01..0033_03).
 
 -- entries: 20 batches
 UPDATE "entries" SET "tenant_id" = (SELECT "c"."tenantId" FROM "collections" "c" WHERE "c"."id" = "entries"."collectionId") WHERE "tenant_id" IS NULL AND rowid IN (SELECT rowid FROM "entries" WHERE "tenant_id" IS NULL LIMIT 500);

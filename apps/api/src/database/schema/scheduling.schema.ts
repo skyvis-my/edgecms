@@ -49,5 +49,7 @@ export const scheduleIntents = sqliteTable(
       table.transitionType
     ),
     index('schedule_intents_status_next_attempt_idx').on(table.status, table.nextAttemptAt),
+    // 0038_queue_hot_path_indexes.sql — claimPending ORDER BY created_at.
+    index('schedule_intents_status_created_idx').on(table.status, table.createdAt),
   ]
 )

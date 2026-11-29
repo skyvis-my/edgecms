@@ -16,7 +16,7 @@ describe('cdnPurgeService', () => {
       expect(mockFetch).not.toHaveBeenCalled()
     })
 
-    it('skips gracefully when CF_API_TOKEN or CLOUDFLARE_ZONE_ID is missing', async () => {
+    it('skips without throwing when CF_API_TOKEN or CLOUDFLARE_ZONE_ID is missing', async () => {
       const mockFetch = vi.fn()
       const result = await cdnPurgeService.purgeCloudflareCacheTags(
         {},
@@ -24,7 +24,16 @@ describe('cdnPurgeService', () => {
         mockFetch as unknown as typeof fetch
       )
 
-      expect(result.success).toBe(true)
+      // Unconfigured credentials are LOUD, not silently successful: `success`
+      // now means "every requested tag was purged", so a skip reports false
+      // while staying non-throwing and naming the reason.
+      expect(result.success).toBe(false)
+      expect(result.outcome).toBe('skipped')
+      expect(result.skipped).toBe(true)
+      expect(result.reason).toBe('missing_cf_api_token_and_zone_id')
+      expect(result.tagsPurged).toEqual([])
+      expect(result.tagsRequested).toBe(2)
+      expect(result.requests).toBe(0)
       expect(mockFetch).not.toHaveBeenCalled()
     })
 

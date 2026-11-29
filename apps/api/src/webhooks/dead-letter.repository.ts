@@ -16,6 +16,28 @@ import type { WebhookQueueMessage } from './queue-producer'
 
 export const DEAD_DELIVERIES_QUEUE_NAME = 'webhook-delivery'
 
+/**
+ * Explicit dead-letter scope. Fail-closed tenancy: redrive/list callers must
+ * state what they mean — either one tenant's rows or an explicit all-tenants
+ * system operation. A missing scope throws instead of silently matching every
+ * tenant (the old `?2 IS NULL` "no filter when null" predicate shape).
+ */
+export type DeadLetterScope = { tenantId: string } | { allTenants: true }
+
+function resolveDeadLetterScope(scope: DeadLetterScope | undefined): string | 'all' {
+  if (!scope || typeof scope !== 'object') {
+    throw new Error(
+      'dead-letter scope required: pass { tenantId } or explicit { allTenants: true }'
+    )
+  }
+  if ('allTenants' in scope && scope.allTenants === true) return 'all'
+  const tenantId = (scope as { tenantId?: unknown }).tenantId
+  if (typeof tenantId !== 'string' || tenantId.length === 0) {
+    throw new Error('dead-letter tenant scope must be a non-empty tenantId')
+  }
+  return tenantId
+}
+
 export type DeadDeliveryRow = {
   id: string
   queue: string
@@ -40,9 +62,15 @@ export async function recordDeadDelivery(
 ): Promise<boolean> {
   if (!db || typeof db.prepare !== 'function') return false
   try {
+    // Materialize the owning tenant into the indexed tenant_id column
+    // (0037_dead_deliveries_tenant_id.sql). The payload stays the redrive
+    // source of truth; tenant_id exists so tenant scoping is indexable and
+    // survives any future payload-shape drift.
+    const payloadTenant = (input.payload as { tenantId?: unknown } | null)?.tenantId
+    const tenantId = typeof payloadTenant === 'string' && payloadTenant.length > 0 ? payloadTenant : null
     await db
       .prepare(
-        'INSERT INTO dead_deliveries (id, queue, payload, error, attempts, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)'
+        'INSERT INTO dead_deliveries (id, queue, payload, error, attempts, created_at, tenant_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)'
       )
       .bind(
         crypto.randomUUID(),
@@ -50,7 +78,8 @@ export async function recordDeadDelivery(
         JSON.stringify(input.payload),
         input.error ?? null,
         input.attempts ?? null,
-        Date.now()
+        Date.now(),
+        tenantId
       )
       .run()
     return true
@@ -62,18 +91,30 @@ export async function recordDeadDelivery(
   }
 }
 
-/** List dead deliveries oldest first (admin redrive preview). */
+/**
+ * List dead deliveries oldest first (admin redrive preview).
+ * `scope` is REQUIRED (fail closed): { tenantId } lists one tenant's rows,
+ * { allTenants: true } is an explicit cross-tenant system read.
+ * Tenant matching prefers the indexed tenant_id column and falls back to
+ * json_extract(payload,'$.tenantId') for legacy rows written before the
+ * 0037 migration backfill.
+ */
 export async function listDeadDeliveries(
   db: D1Database,
-  limit = 50,
-  tenantId?: string
+  limit: number,
+  scope: DeadLetterScope
 ): Promise<DeadDeliveryRow[]> {
+  const resolvedScope = resolveDeadLetterScope(scope)
   const capped = Math.min(200, Math.max(1, Math.trunc(limit) || 50))
+  const tenantPredicate =
+    resolvedScope === 'all'
+      ? ''
+      : 'WHERE COALESCE(tenant_id, json_extract(payload, \'$.tenantId\')) = ?2'
   const result = await db
     .prepare(
-      'SELECT id, queue, payload, error, attempts, created_at FROM dead_deliveries WHERE (?2 IS NULL OR json_extract(payload, \'$.tenantId\') = ?2) ORDER BY created_at ASC LIMIT ?1'
+      `SELECT id, queue, payload, error, attempts, created_at FROM dead_deliveries ${tenantPredicate} ORDER BY created_at ASC LIMIT ?1`
     )
-    .bind(capped, tenantId ?? null)
+    .bind(capped, ...(resolvedScope === 'all' ? [] : [resolvedScope]))
     .all<DeadDeliveryRow>()
   return result.results ?? []
 }
@@ -85,12 +126,18 @@ async function deleteDeadDelivery(db: D1Database, id: string): Promise<void> {
 /**
  * Re-enqueue dead deliveries onto the webhook queue and remove the rows.
  * Per-row failures are contained: a row that fails to send stays dead.
+ *
+ * `opts.scope` is REQUIRED (fail closed). Tenant-scoped redrives can only
+ * touch that tenant's rows; a cross-tenant redrive must pass the explicit
+ * { allTenants: true } marker (callers must additionally prove a genuinely
+ * global principal — see webhooks.controller). `opts.limit` is clamped to
+ * 1..200 (default 50) so one request cannot flood the queue.
  */
 export async function redriveDeadDeliveries(
   env: Pick<Env, 'DB' | 'WEBHOOK_QUEUE'>,
-  opts: { limit?: number; tenantId?: string } = {}
+  opts: { limit?: number; scope: DeadLetterScope }
 ): Promise<{ redriven: number; failed: number }> {
-  const rows = await listDeadDeliveries(env.DB, opts.limit ?? 50, opts.tenantId)
+  const rows = await listDeadDeliveries(env.DB, opts.limit ?? 50, opts.scope)
   let redriven = 0
   let failed = 0
   for (const row of rows) {
@@ -113,10 +160,11 @@ export async function redriveDeadDeliveries(
 /**
  * Bounded pruning of webhook dead deliveries older than `olderThanDays`.
  * Deletes at most `limit` rows per call (oldest first) so a sweep can never
- * issue an unbounded DELETE. Tenant scoping uses the same json_extract
- * predicate as listDeadDeliveries: pass tenantId to prune only that tenant's
- * rows; omit only for system-wide sweeps. Best-effort: returns 0 on drivers
- * that cannot serve the query.
+ * issue an unbounded DELETE. Tenant scoping prefers the indexed tenant_id
+ * column with a json_extract(payload,'$.tenantId') fallback for legacy rows:
+ * pass tenantId to prune only that tenant's rows; omit ONLY for explicit
+ * system-wide sweeps (cron) — same convention as the outbox prune.
+ * Best-effort: returns 0 on drivers that cannot serve the query.
  */
 export async function pruneFailedDeadDeliveries(
   db: Database,
@@ -131,7 +179,9 @@ export async function pruneFailedDeadDeliveries(
       eq(deadDeliveries.queue, DEAD_DELIVERIES_QUEUE_NAME),
       lt(deadDeliveries.createdAt, cutoff),
       ...(opts.tenantId !== undefined
-        ? [sql`json_extract(${deadDeliveries.payload}, '$.tenantId') = ${opts.tenantId}`]
+        ? [
+            sql`COALESCE(${deadDeliveries.tenantId}, json_extract(${deadDeliveries.payload}, '$.tenantId')) = ${opts.tenantId}`,
+          ]
         : []),
     ]
     const staleRows = db

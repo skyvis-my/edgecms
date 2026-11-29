@@ -243,6 +243,23 @@ check_package_version "apps/admin/package.json" "$ROOT_VERSION"
 check_package_version "apps/api/package.json" "$ROOT_VERSION"
 check_package_version "packages/schemas/package.json" "$ROOT_VERSION"
 
+# Every publishable npm package (the SAME list scripts/publish-packages.ts and
+# its --check-tag release gate read) must move in lockstep with the root
+# version; drift silently publishes old code on tag releases. The list is
+# imported from the script directory (source of truth), while versions are
+# verified under $REPO_ROOT.
+PUBLISHABLE_DIRS="$(
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  bun -e 'try { const m = await import("file://" + process.argv[1]); console.log((m.PUBLISHABLE_PACKAGES ?? []).map((p) => p.dir).join("\n")); } catch { process.exit(1); }' "$SCRIPT_DIR/publish-packages.ts" || true
+)"
+if [ -z "$PUBLISHABLE_DIRS" ]; then
+  fail "publishable package list readable" "could not import PUBLISHABLE_PACKAGES from scripts/publish-packages.ts"
+else
+  while IFS= read -r publishable_dir; do
+    [ -n "$publishable_dir" ] && check_package_version "$publishable_dir/package.json" "$ROOT_VERSION"
+  done <<< "$PUBLISHABLE_DIRS"
+fi
+
 if [ -f "$API_VERSION_FILE" ]; then
   API_VERSION="$(sed -n "s/.*API_VERSION = '\\([^']*\\)'.*/\\1/p" "$API_VERSION_FILE" | head -n 1)"
   if [ "$API_VERSION" = "$ROOT_VERSION" ]; then
@@ -296,12 +313,40 @@ check_env_database_id_parity "staging" ".github/workflows/deploy-staging.yml" "S
 check_env_database_id_parity "$PRODUCTION_ENV" ".github/workflows/deploy-production.yml" "PRODUCTION_DATABASE_ID"
 
 if [ -f "$API_PACKAGE_JSON" ]; then
-  DEPLOY_PRODUCTION_SCRIPT="$(json_script "$API_PACKAGE_JSON" "deploy:production")"
-  if [[ "$DEPLOY_PRODUCTION_SCRIPT" == *"--mode ${PRODUCTION_ENV}"* || "$DEPLOY_PRODUCTION_SCRIPT" == *"--env ${PRODUCTION_ENV}"* ]]; then
-    pass "apps/api deploy:production targets env: $PRODUCTION_ENV"
-  else
-    fail "apps/api deploy:production targets env: $PRODUCTION_ENV" "got ${DEPLOY_PRODUCTION_SCRIPT:-<missing>}"
-  fi
+  # Tool-aware environment selection, proven against the pinned CLIs
+  # (cf 1.0.0-beta.14 delegates to wrangler ^4.148):
+  #   - `cf deploy --mode <env>` is the ONLY supported way to pick a wrangler
+  #     [env.X] block through the cf CLI; `cf deploy --env <env>` is rejected
+  #     (exit 1), and a bogus --mode value SILENTLY falls back to top-level
+  #     bindings (a staging deploy would hit production resources).
+  #   - bare `wrangler deploy` uses `--env <env>`.
+  # So the required flag depends on which tool the script invokes.
+  for deploy_script_name in deploy:staging deploy:production; do
+    if [ "$deploy_script_name" = "deploy:production" ]; then
+      expect_env="$PRODUCTION_ENV"
+    else
+      expect_env="staging"
+    fi
+    DEPLOY_SCRIPT="$(json_script "$API_PACKAGE_JSON" "$deploy_script_name")"
+    if [[ "$DEPLOY_SCRIPT" == *"cf deploy"* ]]; then
+      if [[ "$DEPLOY_SCRIPT" == *"--mode ${expect_env}"* && "$DEPLOY_SCRIPT" != *"--mode ${expect_env}[A-Za-z0-9_-]"* ]]; then
+        pass "apps/api ${deploy_script_name} targets env: ${expect_env}"
+      else
+        fail "apps/api ${deploy_script_name} targets env: ${expect_env}" \
+          "cf deploy must select the environment with --mode ${expect_env} (cf CLI rejects --env; an unknown or missing --mode silently resolves TOP-LEVEL bindings): got ${DEPLOY_SCRIPT:-<missing>}"
+      fi
+    elif [[ "$DEPLOY_SCRIPT" == *"wrangler deploy"* ]]; then
+      if [[ "$DEPLOY_SCRIPT" == *"--env ${expect_env}"* && "$DEPLOY_SCRIPT" != *"--env ${expect_env}[A-Za-z0-9_-]"* ]]; then
+        pass "apps/api ${deploy_script_name} targets env: ${expect_env}"
+      else
+        fail "apps/api ${deploy_script_name} targets env: ${expect_env}" \
+          "wrangler deploy must select the environment with --env ${expect_env}: got ${DEPLOY_SCRIPT:-<missing>}"
+      fi
+    else
+      fail "apps/api ${deploy_script_name} targets env: ${expect_env}" \
+        "expected 'cf deploy --mode ${expect_env}' or 'wrangler deploy --env ${expect_env}': got ${DEPLOY_SCRIPT:-<missing>}"
+    fi
+  done
 else
   fail "apps/api/package.json exists" "missing file: apps/api/package.json"
 fi

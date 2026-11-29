@@ -733,19 +733,21 @@ describe('Main API app (Elysia integration)', () => {
     expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
-  it('rejects invalid HSTS max-age configuration', async () => {
+  it('boots with invalid HSTS max-age configuration and omits the header', async () => {
+    // Corrected contract: a malformed HSTS_* value must not be a module-scope
+    // throw (that bricks the worker). It degrades to no Strict-Transport-Security.
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '-1'
-    await expect(importApp()).rejects.toThrow(
-      'HSTS_MAX_AGE_SECONDS must be a non-negative integer'
-    )
+    const app = await importApp()
+    const response = await app.handle(new Request('https://localhost/api/health'))
+    expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
-  it('rejects HSTS preload without includeSubDomains and long max-age', async () => {
+  it('boots with HSTS preload lacking includeSubDomains and omits the header', async () => {
     mockWorkerEnv.HSTS_MAX_AGE_SECONDS = '300'
     mockWorkerEnv.HSTS_PRELOAD = 'true'
-    await expect(importApp()).rejects.toThrow(
-      'HSTS_PRELOAD requires HSTS_INCLUDE_SUBDOMAINS=true and HSTS_MAX_AGE_SECONDS >= 31536000'
-    )
+    const app = await importApp()
+    const response = await app.handle(new Request('https://localhost/api/health'))
+    expect(response.headers.get('strict-transport-security')).toBeNull()
   })
 
   it('uses per-user rate-limit buckets for authenticated reads', async () => {

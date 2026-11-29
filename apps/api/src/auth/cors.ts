@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers'
-import type { Env } from '@/env'
+import { isDevEnvironment, type Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { createDb } from '@/database/db'
 import { tenantsService } from '@/tenants/tenants.service'
 import { getCachedCorsOrigin } from '@/tenants/cors-cache'
@@ -49,20 +50,111 @@ export const CORS_ALLOWED_HEADERS = 'Content-Type,Authorization,X-CSRF-Token'
 export const CORS_MAX_AGE_SECONDS = '86400'
 export const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
 
+/**
+ * Dev-only admin origin seed. `http://localhost:5173` is the Vite admin dev
+ * server; seeding it into a *credentialed* allow-list in a deployed environment
+ * hands any local application on the victim's machine a token endpoint plus
+ * `/api/admin/*` read access, so it must never apply outside dev/test.
+ */
+export const DEV_ADMIN_CORS_DEFAULT_ORIGINS = ['http://localhost:5173'] as const
+
+/**
+ * Default (unconfigured) admin allow-list.
+ *
+ * Fails closed two ways:
+ * - Scheme: a plain `http://` BASE_URL seed is dropped outside dev, and the
+ *   localhost seed only exists when `isDevEnvironment` says so.
+ * - Deployed environments with no explicit config end up with NO credentialed
+ *   admin origins rather than a localhost hole.
+ *
+ * Throws with `normalizeConfiguredOrigin` for malformed BASE_URL — callers that
+ * must not throw use the `buildSafe*` wrappers below.
+ */
+export function buildAdminCorsDefaultOrigins(config: Partial<Env>): string[] {
+  const baseUrlOrigin = config.BASE_URL ? normalizeConfiguredOrigin(config.BASE_URL) : undefined
+  const securedBaseUrlSeed =
+    baseUrlOrigin && new URL(baseUrlOrigin).protocol === 'https:' ? [baseUrlOrigin] : []
+  if (isDevEnvironment(config)) {
+    return [...DEV_ADMIN_CORS_DEFAULT_ORIGINS, ...(baseUrlOrigin ? [baseUrlOrigin] : [])]
+  }
+  return securedBaseUrlSeed
+}
+
+/** Admin allow-list resolution that throws on malformed configuration. */
+export function buildAdminCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  return parseCorsAllowedOrigins(
+    config.ADMIN_CORS_ALLOWED_ORIGINS ?? config.CORS_ALLOWED_ORIGINS,
+    buildAdminCorsDefaultOrigins(config)
+  )
+}
+
+/** Public allow-list resolution that throws on malformed configuration. */
+export function buildPublicCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  return parseCorsAllowedOrigins(config.PUBLIC_CORS_ALLOWED_ORIGINS, [])
+}
+
+function describeCorsVariables(config: Partial<Env>, surface: 'admin' | 'public'): string {
+  const names: string[] = []
+  if (surface === 'admin') {
+    names.push(config.ADMIN_CORS_ALLOWED_ORIGINS !== undefined ? 'ADMIN_CORS_ALLOWED_ORIGINS' : 'CORS_ALLOWED_ORIGINS')
+    if (config.BASE_URL) names.push('BASE_URL')
+  } else {
+    names.push('PUBLIC_CORS_ALLOWED_ORIGINS')
+  }
+  return names.join(', ')
+}
+
+function logCorsConfigError(surface: 'admin' | 'public', variables: string, err: unknown): void {
+  logger.error(`cors_${surface}_allow_list_invalid`, {
+    variables,
+    error: err instanceof Error ? err.message : String(err),
+    fallback: 'empty allow-list',
+  })
+}
+
+/**
+ * Import/boot-safe admin allow-list: one bad value must not become a top-level
+ * module throw (that would fail the whole worker to boot). Malformed config is
+ * logged and degrades to an empty allow-list, i.e. no credentialed admin origin.
+ */
+export function buildSafeAdminCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  try {
+    return buildAdminCorsAllowedOrigins(config)
+  } catch (err) {
+    logCorsConfigError('admin', describeCorsVariables(config, 'admin'), err)
+    return new Set<string>()
+  }
+}
+
+/** Import/boot-safe public allow-list; see `buildSafeAdminCorsAllowedOrigins`. */
+export function buildSafePublicCorsAllowedOrigins(config: Partial<Env>): Set<string> {
+  try {
+    return buildPublicCorsAllowedOrigins(config)
+  } catch (err) {
+    logCorsConfigError('public', describeCorsVariables(config, 'public'), err)
+    return new Set<string>()
+  }
+}
+
+/** Import/boot-safe HSTS header; malformed HSTS_* disables the header instead of throwing. */
+export function buildSafeHstsHeader(config: Partial<Env>): string | undefined {
+  try {
+    return buildHstsHeader(config)
+  } catch (err) {
+    logger.error('hsts_configuration_invalid', {
+      variables: 'HSTS_MAX_AGE_SECONDS, HSTS_INCLUDE_SUBDOMAINS, HSTS_PRELOAD',
+      error: err instanceof Error ? err.message : String(err),
+      fallback: 'Strict-Transport-Security omitted',
+    })
+    return undefined
+  }
+}
+
 const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
-const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
-  ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
-  : undefined
-export const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
-)
-export const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
-  []
-)
-export const startupHstsHeader = buildHstsHeader(typedStartupEnv)
+export const startupAdminCorsAllowedOrigins = buildSafeAdminCorsAllowedOrigins(typedStartupEnv)
+export const startupPublicCorsAllowedOrigins = buildSafePublicCorsAllowedOrigins(typedStartupEnv)
+export const startupHstsHeader = buildSafeHstsHeader(typedStartupEnv)
 
 export function normalizeOrigin(origin: string): string {
   const trimmed = origin.trim()

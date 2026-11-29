@@ -1,9 +1,50 @@
 import { desc, eq, inArray } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entryVersions } from '@/database/schema'
+import { logger } from '@/observability/logger'
 import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
 
 type VersionMetadata = Pick<EntryVersionRow, 'id' | 'version' | 'createdAt'>
+
+/**
+ * Rows retention must never delete.
+ *
+ * Fails CLOSED. The old guard was `allVersions.find(v => v.version === entry.version)`
+ * followed by `v.id !== currentRow?.id`; when that lookup missed, the predicate was
+ * true for EVERY row and the entry's whole history became prunable — silent,
+ * permanent version loss. A miss is reachable because a D1 batch is not guaranteed
+ * atomic (entries.service.ts concedes it): the entry update can be applied while the
+ * snapshot insert is rejected, leaving `entry.version` ahead of every version row.
+ *
+ * So: protect the row matching `entry.version` when it exists, and when it does not,
+ * protect the newest snapshot instead and log the anomaly so it is observable.
+ */
+function resolveProtectedIds(
+  allVersions: VersionMetadata[],
+  entryVersion: number,
+  entryId: string
+): Set<string> {
+  const protectedIds = new Set<string>()
+  const currentRow = allVersions.find((v) => v.version === entryVersion)
+  if (currentRow) {
+    protectedIds.add(currentRow.id)
+    return protectedIds
+  }
+
+  const highest = allVersions.reduce<VersionMetadata | undefined>(
+    (acc, v) => (!acc || v.version > acc.version ? v : acc),
+    undefined
+  )
+  logger.warn('retention_current_version_row_missing', {
+    entryId,
+    entryVersion,
+    highestVersion: highest?.version ?? null,
+    versionRows: allVersions.length,
+    reason: 'no entry_versions row matches entries.version; keeping the newest snapshot (fail closed)',
+  })
+  if (highest) protectedIds.add(highest.id)
+  return protectedIds
+}
 
 async function loadVersionMetadataForRetention(
   db: Database,
@@ -54,7 +95,9 @@ export interface RetentionResult {
  * - Keep-N: Maximum 50 versions per entry (configurable)
  * - Time-based: Delete versions older than 90 days (configurable)
  *
- * NEVER deletes the current (latest) version regardless of policies.
+ * NEVER deletes the current (latest) version regardless of policies. When no
+ * version row matches `entries.version`, the guard fails CLOSED: the newest
+ * snapshot is kept and `retention_current_version_row_missing` is logged.
  */
 export const retentionService = {
   /**
@@ -99,9 +142,10 @@ export const retentionService = {
       return { deleted: 0, kept: 0, reason: 'No versions to clean up' }
     }
 
-    // Identify the current version (matches entry.version)
-    const currentVersion = allVersions.find((v) => v.version === entry.version)
-    const versionsToConsider = allVersions.filter((v) => v.id !== currentVersion?.id)
+    // Identify the current version (matches entry.version); when no row matches,
+    // fail closed on the newest snapshot instead of pruning the whole history.
+    const protectedIds = resolveProtectedIds(allVersions, entry.version, entryId)
+    const versionsToConsider = allVersions.filter((v) => !protectedIds.has(v.id))
 
     // Apply time-based policy: mark old versions for deletion
     const now = new Date()
@@ -170,9 +214,10 @@ export const retentionService = {
       return { toDelete: [], toKeep: [] }
     }
 
-    // Identify current version (never delete)
-    const currentVersion = allVersions.find((v) => v.version === entry.version)
-    const versionsToConsider = allVersions.filter((v) => v.id !== currentVersion?.id)
+    // Identify current version (never delete); fail closed on the newest snapshot
+    // when no row matches entry.version (same guard as enforceRetention).
+    const protectedIds = resolveProtectedIds(allVersions, entry.version, entryId)
+    const versionsToConsider = allVersions.filter((v) => !protectedIds.has(v.id))
 
     // Apply time-based policy
     const now = new Date()

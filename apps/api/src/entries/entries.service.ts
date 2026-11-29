@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
+import { logger } from '@/observability/logger'
 import { relationsResolver } from '@/relations/relations.resolver'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { flattenLocaleFields } from '@/shared/locale'
@@ -15,6 +16,52 @@ import { type PublishingEffectsOptions, runPublishingEffects } from './publishin
 
 /** Valid entry status values. */
 const VALID_STATUSES = entryStatuses
+
+/**
+ * Flatten a driver error (and its `cause` chain) into one matchable string.
+ *
+ * Drizzle 0.45 wraps driver failures in DrizzleQueryError whose `message` is only
+ * "Failed query: <sql>\nparams: <params>" — the SQLite/D1 text ("UNIQUE constraint
+ * failed: …") lives on `cause`. Matching `err.message` alone made every constraint
+ * classification below dead code, so a raced constraint surfaced as a 500 instead of
+ * the documented 409.
+ */
+function collectErrorText(err: unknown): string {
+  const parts: string[] = []
+  const seen = new Set<unknown>()
+  let current: unknown = err
+  while (current && !seen.has(current) && parts.length < 6) {
+    seen.add(current)
+    if (current instanceof Error) {
+      parts.push(current.name, current.message)
+      current = (current as { cause?: unknown }).cause
+    } else {
+      parts.push(String(current))
+      break
+    }
+  }
+  return parts.join(' ')
+}
+
+/** True when the error is a (entryId, version) snapshot uniqueness violation. */
+function isSnapshotUniqueViolation(errorText: string): boolean {
+  return /entry_versions/i.test(errorText) && /unique|constraint/i.test(errorText)
+}
+
+/** True when the error is the entries slug uniqueness violation. */
+function isSlugUniqueViolation(errorText: string): boolean {
+  return /unique|UNIQUE/.test(errorText) && !/entry_versions/i.test(errorText)
+}
+
+/** Best-effort removal of a snapshot row this call created (never throws). */
+async function deleteSnapshotByIdQuietly(db: Database, snapshotId: string): Promise<void> {
+  try {
+    await db.delete(entryVersions).where(eq(entryVersions.id, snapshotId))
+  } catch {
+    // Orphan cleanup is best-effort; retention's fail-closed guard is the backstop.
+    logger.warn('entry_snapshot_orphan_cleanup_failed', { snapshotId })
+  }
+}
 
 /** Input for creating an entry. */
 export interface CreateEntryInput {
@@ -886,15 +933,30 @@ export const entriesService = {
 
     const now = new Date().toISOString()
     const newVersion = existing.version + 1
+    const snapshotId = crypto.randomUUID()
 
     // ATM-06: D1 has no interactive transactions. When db.batch() is
     // available, persist the entry update + version snapshot atomically.
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     if (hasBatch) {
       try {
+        // CONCURRENCY: `optimisticVersion` is optional, so two overlapping saves
+        // used to read the same `existing.version`, both compute the same
+        // `existing.version + 1`, and both try to insert that (entryId, version)
+        // snapshot -> entry_versions_entry_version_unique violation. The loser's
+        // write was dropped and reported as a bogus DUPLICATE_SLUG (or a 500 once
+        // Drizzle wraps the driver error, hiding the constraint text in `cause`).
+        // Letting SQLite assign the next version (`version = version + 1`) makes
+        // every concurrent save land on its own version, so the snapshot key is
+        // unique by construction while callers that omit optimisticVersion keep the
+        // documented behavior: "Without optimisticVersion the last write wins"
+        // (docs/public/commands.md:67). CAS callers are NOT weakened: their WHERE
+        // pins entries.version = optimisticVersion, so the increment is exactly
+        // optimisticVersion + 1 and a mismatch still returns VERSION_CONFLICT.
+        const versionExpr = sql`${entries.version} + 1`
         const setPayload = {
           ...input,
-          version: newVersion,
+          version: versionExpr,
           updatedAt: now,
         }
         const updateBuilder =
@@ -905,35 +967,37 @@ export const entriesService = {
                 .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
                 .returning()
             : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
-        const snapshotId = crypto.randomUUID()
+        // Snapshot the version the DATABASE wrote (post-update state), not this
+        // request's stale in-memory number: retention's never-delete-current guard
+        // and rollback provenance both match entry.version against version rows, so
+        // the row must carry the version the update produced. The statement is built
+        // in the same batch as the update, so the number is read back from the row.
+        // DO NOTHING (never DO UPDATE) keeps an existing history row from being
+        // overwritten when the update leg did not apply; the miss path below still
+        // deletes the row this call created.
+        const writtenVersion = sql`(SELECT ${entries.version} FROM ${entries} WHERE ${entries.id} = ${id})`
         const versionBuilder = db
           .insert(entryVersions)
           .values({
             id: snapshotId,
             entryId: id,
             tenantId: tenantId ?? null,
-            // Snapshot the WRITTEN version (post-update state), matching the
-            // rollback path. Retention's never-delete-current guard matches
-            // entry.version against version rows, so the row must carry the
-            // new version number or update-only entries lose the guard.
-            version: newVersion,
+            version: writtenVersion as unknown as number,
             data: (input.data ?? existing.data) as Record<string, unknown>,
             createdBy: userId ?? null,
             createdAt: now,
           })
+          .onConflictDoNothing({ target: [entryVersions.entryId, entryVersions.version] })
           .returning()
-        const [updatedRows] = (await db.batch([updateBuilder, versionBuilder])) as unknown as [
+        const [updatedRows, snapshotRows] = (await db.batch([updateBuilder, versionBuilder])) as unknown as [
           EntryRow[],
+          Array<{ id: string }>,
         ]
         const updated = updatedRows[0]
         if (!updated) {
-          // The batch already inserted the snapshot row; remove the orphan so
-          // a failed CAS/missing entry never leaves a phantom version behind.
-          try {
-            await db.delete(entryVersions).where(eq(entryVersions.id, snapshotId))
-          } catch {
-            // Best-effort orphan cleanup.
-          }
+          // The batch may already have inserted the snapshot row; remove the orphan
+          // so a failed CAS/missing entry never leaves a phantom version behind.
+          await deleteSnapshotByIdQuietly(db, snapshotId)
           if (optimisticVersion !== undefined) {
             return {
               success: false,
@@ -947,6 +1011,16 @@ export const entriesService = {
             success: false,
             error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
           }
+        }
+        if (snapshotRows.length === 0) {
+          // The snapshot was skipped because a row already exists at the version the
+          // DB wrote — only reachable from the legacy partial-batch state. The write
+          // stands (last write wins) and retention still sees a row at entries.version.
+          logger.warn('entry_snapshot_version_preexisting', {
+            entryId: id,
+            writtenVersion: updated.version,
+            staleReadVersion: existing.version,
+          })
         }
         scheduleDeferredWork(
           undefined,
@@ -966,8 +1040,29 @@ export const entriesService = {
         })
         return { success: true, data: updated }
       } catch (err) {
+        const errorText = collectErrorText(err)
+        // A rejected batch is not guaranteed to be atomic on D1: the snapshot insert
+        // may have applied even though the update leg failed. Remove this call's row
+        // first so a failed update never orphans a snapshot.
+        await deleteSnapshotByIdQuietly(db, snapshotId)
+        // UNIQUE on the snapshot means another writer claimed that (entryId, version)
+        // first — a concurrency signal, not a slug conflict and not a 500.
+        if (isSnapshotUniqueViolation(errorText)) {
+          logger.warn('entry_snapshot_version_conflict', {
+            entryId: id,
+            staleVersion: newVersion,
+            error: errorText.slice(0, 240),
+          })
+          return {
+            success: false,
+            error: {
+              code: 'VERSION_CONFLICT',
+              message: `Concurrent update already wrote version ${newVersion} for entry '${id}'`,
+            },
+          }
+        }
         // UNIQUE race on slug change: map constraint violation to DUPLICATE_SLUG, not 500.
-        if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+        if (isSlugUniqueViolation(errorText)) {
           return {
             success: false,
             error: {
@@ -979,7 +1074,7 @@ export const entriesService = {
         // Fall through to sequential path only for mock drivers whose batch
         // stub does not support returning payloads (no batch on real D1 fallback needed).
         const isRealD1 = typeof (db as unknown as { batch?: unknown }).batch === 'function'
-        if (isRealD1 && !(err instanceof Error && /batch/i.test(err.message))) {
+        if (isRealD1 && !/batch/i.test(errorText)) {
           throw err
         }
       }
@@ -1001,7 +1096,22 @@ export const entriesService = {
               updatedAt: now,
             }, tenantId)
     } catch (err) {
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+      const errorText = collectErrorText(err)
+      if (isSnapshotUniqueViolation(errorText)) {
+        logger.warn('entry_snapshot_version_conflict', {
+          entryId: id,
+          staleVersion: newVersion,
+          error: errorText.slice(0, 240),
+        })
+        return {
+          success: false,
+          error: {
+            code: 'VERSION_CONFLICT',
+            message: `Concurrent update already wrote version ${newVersion} for entry '${id}'`,
+          },
+        }
+      }
+      if (isSlugUniqueViolation(errorText)) {
         return {
           success: false,
           error: {
@@ -1030,17 +1140,57 @@ export const entriesService = {
     }
 
     // Create version snapshot of the written (post-update) state only after a
-    // successful update. Labeled with the new version so retention's
-    // never-delete-current guard and rollback provenance stay consistent.
-    await entriesRepository.createVersion(db, {
-      id: crypto.randomUUID(),
-      entryId: id,
-      tenantId: tenantId ?? null,
-      version: newVersion,
-      data: updated.data,
-      createdBy: userId ?? null,
-      createdAt: now,
-    })
+    // successful update. Label it with the version the row now carries
+    // (`updated.version`, falling back to the computed one) rather than the stale
+    // in-memory number, so retention's never-delete-current guard and rollback
+    // provenance stay consistent. A snapshot insert that still collides on
+    // (entryId, version) is a concurrency signal, never a 500.
+    const snapshotVersion =
+      typeof updated.version === 'number' && Number.isFinite(updated.version)
+        ? updated.version
+        : newVersion
+    try {
+      await entriesRepository.createVersion(db, {
+        id: crypto.randomUUID(),
+        entryId: id,
+        tenantId: tenantId ?? null,
+        version: snapshotVersion,
+        data: updated.data,
+        createdBy: userId ?? null,
+        createdAt: now,
+      })
+    } catch (err) {
+      const errorText = collectErrorText(err)
+      if (!isSnapshotUniqueViolation(errorText)) {
+        if (isSlugUniqueViolation(errorText)) {
+          return {
+            success: false,
+            error: {
+              code: 'DUPLICATE_SLUG',
+              message: 'Slug already exists in this collection',
+            },
+          }
+        }
+        throw err
+      }
+      logger.warn('entry_snapshot_version_conflict', {
+        entryId: id,
+        version: snapshotVersion,
+        error: errorText.slice(0, 240),
+      })
+      if (optimisticVersion !== undefined) {
+        return {
+          success: false,
+          error: {
+            code: 'VERSION_CONFLICT',
+            message: `Version snapshot ${snapshotVersion} for entry '${id}' already exists`,
+          },
+        }
+      }
+      // CAS-less caller: the entry write is committed and a version row already
+      // exists at that version, so honor the documented last-write-wins contract
+      // instead of failing the request.
+    }
 
     scheduleDeferredWork(
       undefined,

@@ -19,8 +19,12 @@ describe('usersService', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockFindForAdminListing.mockResolvedValue([])
   })
 
+  // Restated for the corrected listing contract: findAdminUsers now returns
+  // { users, page, perPage } and forwards a clamped limit/offset window to the
+  // repository instead of relying on the repo's implicit 100-row join dump.
   it('maps rows into admin users and de-duplicates by user id', async () => {
     mockFindForAdminListing.mockResolvedValue([
       {
@@ -49,8 +53,8 @@ describe('usersService', () => {
       superAdminEmails: [],
     })
 
-    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, 'tenant-1')
-    expect(result).toEqual([
+    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, 'tenant-1', { limit: 100, offset: 0 })
+    expect(result.users).toEqual([
       expect.objectContaining({
         id: 'u1',
         firstName: 'Jane',
@@ -79,6 +83,33 @@ describe('usersService', () => {
       superAdminEmails: ['root@example.com'],
     })
 
-    expect(result[0]?.role).toBe('superadmin')
+    expect(result.users[0]?.role).toBe('superadmin')
+  })
+
+  it('translates page/perPage into the repository offset window', async () => {
+    const usersService = await loadUsersService()
+    const result = await usersService.findAdminUsers(db, {
+      superAdminEmails: [],
+      page: 3,
+      perPage: 25,
+    })
+
+    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, undefined, { limit: 25, offset: 50 })
+    expect(result.page).toBe(3)
+    expect(result.perPage).toBe(25)
+  })
+
+  it('clamps perPage to 100 and page*perPage to the 10000 window', async () => {
+    const usersService = await loadUsersService()
+    const result = await usersService.findAdminUsers(db, {
+      superAdminEmails: [],
+      page: 1_000_000,
+      perPage: 500,
+    })
+
+    // perPage → 100, maxPage → 100 → offset 9900
+    expect(result.perPage).toBe(100)
+    expect(result.page).toBe(100)
+    expect(mockFindForAdminListing).toHaveBeenCalledWith(db, undefined, { limit: 100, offset: 9900 })
   })
 })

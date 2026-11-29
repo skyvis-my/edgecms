@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 import type { CommandContext } from '@/commands/engine'
+import { processedCommands } from '@/database/schema'
 
 // Mock handler modules so the engine runs without a real database.
 mock.module('@/commands/handlers/entry-handlers', () => ({
@@ -125,6 +126,79 @@ function envelope(overrides: Partial<CommandEnvelope> = {}): CommandEnvelope {
   }
 }
 
+/**
+ * Mock db double backed by an in-memory processed_commands store so the
+ * engine idempotency reserve -> terminalize -> cached-replay flow actually
+ * observes persisted rows across executeCommand calls. makeRoleDb's select
+ * mock throws for fieldless queries (commandsRepository.findById), which
+ * makes checkIdempotency treat every slot as absent — unusable for
+ * terminalization assertions.
+ */
+function makeProcessedStoreDb(opts: { rolesByUser?: Record<string, string> } = {}) {
+  const rows = new Map<string, Record<string, unknown>>()
+  const db = {
+    select: vi.fn((fields?: Record<string, unknown>) => {
+      if (fields && 'role' in fields) {
+        // usersRepository.findRoleById (single-role table supported)
+        const roles = opts.rolesByUser ?? {}
+        const userIds = Object.keys(roles)
+        const chain: Record<string, unknown> = {
+          from: () => chain,
+          where: () => chain,
+          orderBy: () => chain,
+          limit: async () =>
+            userIds.length === 1 && roles[userIds[0]!] ? [{ role: roles[userIds[0]!] }] : [],
+        }
+        return chain
+      }
+      // fieldless select = commandsRepository.findById(processedCommands)
+      let matchId: string | undefined
+      const chain: Record<string, unknown> = {
+        from: () => chain,
+        where: (predicate: unknown) => {
+          const bound = (predicate as { queryChunks?: unknown[] })?.queryChunks
+          if (Array.isArray(bound)) {
+            for (const chunk of bound) {
+              const value = (chunk as { value?: unknown })?.value
+              if (typeof value === 'string' && rows.has(value)) matchId = value
+            }
+          }
+          return chain
+        },
+        limit: async () => {
+          const row = matchId ? rows.get(matchId) : undefined
+          return row ? [row] : []
+        },
+      }
+      return chain
+    }),
+    insert: vi.fn((table: unknown) => ({
+      values: (v: Record<string, unknown>) => {
+        const tracked = table === processedCommands
+        const key = String(v.id ?? '')
+        if (tracked) rows.set(key, { ...v })
+        // Real drizzle insert builders are thenable; a decorated Promise keeps
+        // `await builder` and `builder.onConflictDoUpdate(...)` working without
+        // a hand-rolled thenable (oxlint unicorn/no-thenable).
+        const builder = Promise.resolve([]) as Promise<unknown> & {
+          onConflictDoUpdate?: (args: {
+            target: unknown
+            set: Record<string, unknown>
+          }) => Promise<unknown[]>
+        }
+        if (tracked) {
+          builder.onConflictDoUpdate = async ({ set }) => {
+            rows.set(key, { ...v, ...rows.get(key), ...set })
+            return []
+          }
+        }
+        return builder
+      },
+    })),
+  } as unknown as Database
+  return { db, rows }
+}
+
 describe('executor-side RBAC in executeCommand', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -224,14 +298,26 @@ describe('executor-side RBAC in executeCommand', () => {
       expect(result.status).toBe('success')
     })
 
-    it('treats non-queryable database harnesses as trusted internal flows', async () => {
+    it('denies a non-queryable db harness unless the context explicitly opts in as trustedInternal', async () => {
+      // R2-D4: the old behavior inferred trust from a missing db.select
+      // capability probe. The exemption is now explicit: contexts without a
+      // resolvable role are denied unless ctx.trustedInternal === true.
       const insertValues = vi.fn().mockReturnThis()
-      const ctx: CommandContext = {
+      const harnessCtx: CommandContext = {
         db: { insert: vi.fn().mockReturnValue({ values: insertValues }) } as unknown as Database,
         actor: { userId: 'user1', source: 'admin' },
       }
-      const result = await executeCommand(ctx, envelope())
-      expect(result.status).toBe('success')
+      const denied = await executeCommand(harnessCtx, envelope())
+      expect(denied.status).toBe('failed')
+      expect(denied.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      const trusted = await executeCommand(
+        { ...harnessCtx, trustedInternal: true },
+        envelope()
+      )
+      expect(trusted.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -342,6 +428,128 @@ describe('executor-side RBAC in executeCommand', () => {
           },
         })
       )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('R2 transaction sub-envelope actor integrity', () => {
+    const editorCtx = (db: Database): CommandContext => ({
+      db,
+      actor: { userId: 'user1', source: 'admin' },
+      actorRole: 'editor',
+    })
+
+    // R2-D1 (flagship): the sub-envelope actor must not be caller-controlled.
+    // Pre-fix the sub claimed { userId: 'system', source: 'sync' }, the
+    // sub-envelope gate skipped it as an internal machine source, and the
+    // mutation executed while the audit row was attributed to 'system'.
+    it('denies a transaction whose sub-command claims a machine actor (source sync) under an editor parent', async () => {
+      const ctx = editorCtx(makeRoleDb({ rolesByUser: { user1: 'editor' } }))
+      const result = await executeCommand(
+        ctx,
+        envelope({
+          type: 'transaction',
+          payload: {
+            commands: [envelope({ actor: { userId: 'system', source: 'sync' } })],
+          },
+        })
+      )
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('rejects sub-envelope entries that are not valid command envelopes with VALIDATION_ERROR', async () => {
+      const ctx = editorCtx(makeRoleDb({}))
+      const result = await executeCommand(
+        ctx,
+        envelope({
+          type: 'transaction',
+          payload: {
+            // No payload object: not a valid command envelope.
+            commands: [{ type: 'createEntry', actor: { userId: 'user1', source: 'admin' } }],
+          },
+        })
+      )
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('normalizes sub-envelope identity to the parent actor for execution and audit rows', async () => {
+      const { db, rows } = makeProcessedStoreDb()
+      const ctx = editorCtx(db)
+      const result = await executeCommand(
+        ctx,
+        envelope({
+          type: 'transaction',
+          payload: {
+            // Sub carries no actor: normalization must fill the parent's.
+            commands: [{ type: 'createEntry', payload: { collectionId: 'c1' } }],
+          },
+        })
+      )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+      const subRow = [...rows.values()].find((r) => r.commandType === 'createEntry')
+      expect(subRow).toBeDefined()
+      expect(subRow?.actor).toEqual({ userId: 'user1', source: 'admin' })
+    })
+
+    // R2-D2: the transaction path reserves the idempotency slot as 'pending'
+    // before the sub-envelope gate. Every early return must terminalize it,
+    // or the key sticks at CONCURRENT_REQUEST forever.
+    it('terminalizes the reserved slot after a denied transaction; the retry is not CONCURRENT_REQUEST', async () => {
+      const { db, rows } = makeProcessedStoreDb()
+      const ctx = editorCtx(db)
+      const txEnvelope = envelope({
+        type: 'transaction',
+        idempotencyKey: 'tx-key-1',
+        payload: {
+          commands: [envelope({ actor: { userId: 'system', source: 'sync' } })],
+        },
+      })
+      const first = await executeCommand(ctx, txEnvelope)
+      expect(first.status).toBe('failed')
+      expect(first.error?.code).toBe('FORBIDDEN')
+      expect(rows.get('idem_tx-key-1')?.status).toBe('failed')
+
+      const second = await executeCommand(ctx, txEnvelope)
+      expect(second.status).toBe('failed')
+      expect(second.error?.code).toBe('FORBIDDEN')
+      expect(second.error?.code).not.toBe('CONCURRENT_REQUEST')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('terminalizes the reserved slot after a transaction validation failure', async () => {
+      const { db, rows } = makeProcessedStoreDb()
+      const ctx = editorCtx(db)
+      const txEnvelope = envelope({
+        type: 'transaction',
+        idempotencyKey: 'tx-key-2',
+        payload: { commands: [] },
+      })
+      const first = await executeCommand(ctx, txEnvelope)
+      expect(first.status).toBe('failed')
+      expect(first.error?.code).toBe('VALIDATION_ERROR')
+      expect(rows.get('idem_tx-key-2')?.status).toBe('failed')
+
+      const second = await executeCommand(ctx, txEnvelope)
+      expect(second.status).toBe('failed')
+      expect(second.error?.code).toBe('VALIDATION_ERROR')
+      expect(second.error?.code).not.toBe('CONCURRENT_REQUEST')
+    })
+
+    // R2-D3: the HTTP boundary (api-security.plugin.ts) grants on
+    // isSuperAdminByEmail; the engine must honor the same signal.
+    it('grants an email-configured super admin whose persisted role is viewer', async () => {
+      const ctx: CommandContext = {
+        db: makeRoleDb({ rolesByUser: { user1: 'viewer' } }),
+        actor: { userId: 'user1', source: 'admin' },
+        actorSuperAdminByEmail: true,
+      }
+      const result = await executeCommand(ctx, envelope())
       expect(result.status).toBe('success')
       expect(mockCreateEntry).toHaveBeenCalledTimes(1)
     })

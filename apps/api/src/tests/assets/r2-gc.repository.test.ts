@@ -12,9 +12,24 @@ function chainableSelect(rows: unknown[]) {
 }
 
 function chainableUpdate() {
-  const where = vi.fn(async () => undefined)
+  // where() is declared with its real (condition) parameter so tests can
+  // assert on the recorded WHERE tree (calls[n][0]) with a typed tuple.
+  const where = vi.fn(async (_cond: unknown) => undefined)
   const set = vi.fn(() => ({ where }))
   return { update: vi.fn(() => ({ set })), set, where }
+}
+
+/**
+ * True when the WHERE tree references the tenant_id column (real drizzle
+ * SQL trees expose queryChunks; column nodes carry name 'tenant_id').
+ */
+function mentionsTenantColumn(node: unknown): boolean {
+  if (!node || typeof node !== 'object') return false
+  const n = node as Record<string, unknown>
+  if (n.name === 'tenant_id') return true
+  if (Array.isArray(n.queryChunks) && n.queryChunks.some(mentionsTenantColumn)) return true
+  if (Array.isArray(n.conditions) && n.conditions.some(mentionsTenantColumn)) return true
+  return false
 }
 
 describe('r2GcRepository', () => {
@@ -75,7 +90,7 @@ describe('r2GcRepository', () => {
     expect(claimed).toEqual([])
   })
 
-  it('markSentByKey and markFailedByKey update by object key', async () => {
+  it('markSentByKey/markFailedByKey update by object key, scoped when tenantId is passed', async () => {
     const { update, set, where } = chainableUpdate()
     const db = { update }
 
@@ -85,22 +100,29 @@ describe('r2GcRepository', () => {
       expect.objectContaining({ status: 'sent', nextAttemptAt: null })
     )
     expect(where).toHaveBeenCalledTimes(1)
+    // Legacy 2-arg call: key-only predicate (documented fallback).
+    expect(mentionsTenantColumn(where.mock.calls[0]?.[0])).toBe(false)
 
     await r2GcRepository.markFailedByKey(db as unknown as Database, 'k2')
     expect(set).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'pending', nextAttemptAt: expect.any(String) })
     )
+    expect(mentionsTenantColumn(where.mock.calls[1]?.[0])).toBe(false)
+
+    // Scoped call: the WHERE tree must carry the tenant_id predicate.
+    await r2GcRepository.markSentByKey(db as unknown as Database, 'k1', 't1')
+    expect(mentionsTenantColumn(where.mock.calls[2]?.[0])).toBe(true)
   })
 })
 
 describe('sweepR2GcOutbox', () => {
-  it('deletes claimed keys and marks them sent', async () => {
+  it('deletes claimed keys and marks them sent, passing each row tenantId to the UPDATE', async () => {
     const rows = [
-      { id: 'a', objectKey: 'k1', status: 'pending' },
-      { id: 'b', objectKey: 'k2', status: 'pending' },
+      { id: 'a', tenantId: 't1', objectKey: 'k1', status: 'pending' },
+      { id: 'b', tenantId: 't2', objectKey: 'k1', status: 'pending' },
     ]
     const { select } = chainableSelect(rows)
-    const { update } = chainableUpdate()
+    const { update, where } = chainableUpdate()
     const db = { select, update }
     const r2 = { delete: vi.fn(async () => undefined) }
 
@@ -111,6 +133,10 @@ describe('sweepR2GcOutbox', () => {
 
     expect(result).toEqual({ deleted: 2, failed: 0 })
     expect(r2.delete).toHaveBeenCalledTimes(2)
+    // The sweep marks rows under their OWN tenant predicate — same key,
+    // two tenants, two scoped UPDATEs (never one key-only blast).
+    expect(where).toHaveBeenCalledTimes(2)
+    expect(where.mock.calls.every((c) => mentionsTenantColumn(c[0]))).toBe(true)
   })
 
   it('marks failed keys for retry and reports counts', async () => {

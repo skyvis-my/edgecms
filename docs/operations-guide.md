@@ -154,6 +154,67 @@ cd apps/api
 bun run db:migrate:remote -- --env production
 ```
 
+#### Automated CI Backup (required, non-skippable)
+
+Both `deploy-staging.yml` and `deploy-production.yml` now run a dedicated
+`backup` job before the job that applies migrations:
+
+```bash
+bunx wrangler d1 export DB --env <staging|production> --remote -y \
+  --output "$GITHUB_WORKSPACE/<env>-d1-backup.sql"
+test -s "$GITHUB_WORKSPACE/<env>-d1-backup.sql"
+```
+
+The upload uses `if-no-files-found: error` and the migration/deploy job declares
+`needs: [ci, backup]`, so a failed or empty export **blocks the deploy** instead
+of warning. Cost note: this uploads a full data dump as an artifact on every
+deploy (retention 30 days) and runs a remote export each time — keep the repo
+private.
+
+`wrangler d1 exports save` is not a command in the pinned wrangler (`^4.148`);
+`wrangler d1 export` is the supported spelling.
+
+### Migration Classification Gate
+
+Before either workflow applies anything, it lists pending migrations from the
+live `d1_migrations` table (filename is the identity) and runs them through the
+unit-tested classifier:
+
+```bash
+bun scripts/classify-migrations.ts \
+  --pending pending-migrations.json \
+  --migrations-dir apps/api/drizzle/migrations \
+  --out migration-classification.json
+```
+
+Verdicts: exit `0` all additive (auto-apply), `1` at least one destructive
+(halt), `2` input error or unparseable SQL (halt, fail closed). A file is
+destructive when it contains `TRUNCATE`, any `DELETE`, `UPDATE` without `WHERE`,
+any leading `DROP`, `ALTER TABLE ... DROP|RENAME`, or a `CREATE UNIQUE INDEX`
+targeting a table the file does not create. All four SQLite identifier forms
+(bare, `"double"`, `[bracket]`, `` `backtick` ``) are understood, and this repo's
+own migrations use backticks, so plain-regex scanning of raw text is not a
+substitute. `UPDATE ... WHERE` is reported as `review`, not blocked.
+
+Override path when a destructive migration is intentional (guarded table
+rebuilds such as `0036_r2_gc_tenant_unique.sql` / `0037_dead_deliveries_tenant_id.sql`):
+dispatch the workflow with `allow_destructive_migrations=true`. The environment
+approval gate (`production` / `staging`) still has to be approved by a reviewer,
+so the override is a two-person action, not a self-service bypass.
+
+### Schema Hotfix Without `db:generate`
+
+`bun run --filter edgecms-api db:generate` is **still intentionally blocked** by
+`apps/api/drizzle/check-migration-journal.mjs` until an owner reconciles the
+snapshot chain (snapshots stop at `0025`) and decides what to do about the
+duplicate `0006_*` / `0033_*` numeric prefixes. The journal itself is now
+re-baselined to describe every file on disk in filename order
+(`bun scripts/rebase-migration-journal.ts`, idempotent), so drift is no longer
+the blocker — the snapshot gap is. Ship urgent schema changes as a hand-written
+`drizzle/migrations/00NN_<name>.sql` plus a journal entry appended by
+`rebase-migration-journal.ts`; the deploy workflows apply by filename and never
+read the journal.
+
 ## Rate Limit Tuning
 
 EdgeCMS uses Cloudflare's rate limiting capabilities. Adjust thresholds based on observed traffic patterns.

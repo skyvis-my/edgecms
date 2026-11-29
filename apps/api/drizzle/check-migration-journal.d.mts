@@ -1,1 +1,5 @@
-export function checkMigrationJournal(migrationsDir: string): { ok: boolean; errors: string[] }
+export function checkMigrationJournal(migrationsDir: string): {
+  ok: boolean
+  errors: string[]
+  warnings: string[]
+}

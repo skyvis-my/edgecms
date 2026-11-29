@@ -61,12 +61,33 @@ function resolveAdminUserRole(
   return globalRole ?? tenantRole
 }
 
+/**
+ * Clamp listing pagination using the repo-wide window convention
+ * (see entries.service / public.controller): perPage <= 100 and
+ * page * perPage <= 10000 to stop unbounded OFFSET scans.
+ */
+export function clampAdminUserPage(
+  page?: number,
+  perPage?: number
+): { page: number; perPage: number } {
+  const rawPerPage = Number.isFinite(perPage) ? Math.floor(perPage as number) : 100
+  const clampedPerPage = Math.min(100, Math.max(1, rawPerPage || 100))
+  const maxPage = Math.max(1, Math.floor(10000 / clampedPerPage))
+  const rawPage = Number.isFinite(page) ? Math.floor(page as number) : 1
+  const clampedPage = Math.min(Math.max(1, rawPage || 1), maxPage)
+  return { page: clampedPage, perPage: clampedPerPage }
+}
+
 export const usersService = {
   async findAdminUsers(
     db: Database,
-    options: { tenantId?: string; superAdminEmails: string[] }
-  ): Promise<AdminUser[]> {
-    const rows = await usersRepository.findForAdminListing(db, options.tenantId)
+    options: { tenantId?: string; superAdminEmails: string[]; page?: number; perPage?: number }
+  ): Promise<{ users: AdminUser[]; page: number; perPage: number }> {
+    const { page, perPage } = clampAdminUserPage(options.page, options.perPage)
+    const rows = await usersRepository.findForAdminListing(db, options.tenantId, {
+      limit: perPage,
+      offset: (page - 1) * perPage,
+    })
     const seen = new Set<string>()
     const users: AdminUser[] = []
 
@@ -92,6 +113,6 @@ export const usersService = {
       })
     }
 
-    return users
+    return { users, page, perPage }
   },
 }

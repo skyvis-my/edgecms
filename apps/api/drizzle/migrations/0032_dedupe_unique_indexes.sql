@@ -17,12 +17,79 @@
 --   wrangler d1 execute <db> --file drizzle/migrations/0032_dedupe_unique_indexes.sql
 -- then re-run migrations apply. On databases where 0025/0026 applied cleanly
 -- this file is an idempotent no-op (dedupe deletes nothing, IF NOT EXISTS).
+--
+-- ROUND-2 FINDING 2 (High) — data-loss caveat, read before trusting a green deploy:
+-- Sections 1a/1b below were added because the `DELETE FROM "roles"` in section 1 used to run with no
+-- re-parenting, and permissions.role_id cascades from roles (0021_add_rbac_tables.sql:17). Any
+-- environment where THIS FILE ALREADY RAN therefore lost the custom grants attached to duplicate
+-- role rows, and forward-only SQL cannot bring them back: applied migrations are tracked by
+-- FILENAME (`SELECT name FROM d1_migrations`, .github/workflows/deploy-production.yml:68-85 and
+-- wrangler's own getUnappliedMigrations), so editing this file does not schedule a re-apply there.
+-- Recovering those grants needs a D1 backup / point-in-time restore and is OWNER-GATED — do not try
+-- to do it from a migration. This edit protects and repairs only environments where 0032 is pending.
+--
+-- The OPERATIONAL NOTE above is also why 1a/1b must stay replay-safe: `wrangler d1 execute --file`
+-- runs a file WITHOUT recording it in d1_migrations, so migrations apply runs it a second time.
+-- After the roles DELETE there are no loser role ids, so 1a matches zero rows and 1b matches zero
+-- rows; the replay is a no-op.
 
 -- ---------------------------------------------------------------------------
 -- 1. Dedupe (keep MIN(rowid) per conflict key)
 -- ---------------------------------------------------------------------------
 DELETE FROM "account" WHERE rowid NOT IN (SELECT MIN(rowid) FROM "account" GROUP BY "providerId", "accountId");
 DELETE FROM "schema_snapshots" WHERE rowid NOT IN (SELECT MIN(rowid) FROM "schema_snapshots" GROUP BY "tenant_id", "schema_version");
+
+-- 1a. Re-parent RBAC grants BEFORE dropping duplicate roles (round-2 Finding 2, High).
+-- 0021_add_rbac_tables.sql:17 declares
+--   permissions.role_id text NOT NULL REFERENCES roles(id) ON DELETE CASCADE
+-- and D1 runs with foreign_keys ON, so the bare `DELETE FROM "roles"` below did not merge a
+-- duplicate role's grants into the survivor — it destroyed them. Re-point the grants at the group
+-- survivor first, then collapse the pairs the merge duplicated.
+-- Group key is ("tenant_id", "name") and survivor is MIN(rowid) — identical to the DELETE below, so
+-- every re-parented grant lands on the row that survives.
+-- Written as correlated subqueries rather than `UPDATE ... FROM` so it runs on every SQLite in the
+-- test harnesses, not just >= 3.33.
+-- Re-entrant: once the roles DELETE has run there are no loser role ids left, so both statements
+-- below match zero rows on a replay.
+UPDATE "permissions" SET "role_id" = (
+  SELECT "k"."id" FROM "roles" AS "l"
+  JOIN "roles" AS "k" ON "k"."tenant_id" = "l"."tenant_id" AND "k"."name" = "l"."name"
+   AND "k"."rowid" = (SELECT MIN("g"."rowid") FROM "roles" AS "g"
+                      WHERE "g"."tenant_id" = "l"."tenant_id" AND "g"."name" = "l"."name")
+  WHERE "l"."id" = "permissions"."role_id"
+)
+WHERE "permissions"."role_id" IN (
+  SELECT "l2"."id" FROM "roles" AS "l2"
+  WHERE "l2"."rowid" <> (SELECT MIN("g2"."rowid") FROM "roles" AS "g2"
+                         WHERE "g2"."tenant_id" = "l2"."tenant_id" AND "g2"."name" = "l2"."name")
+);
+
+-- 1b. Collapse grants the merge duplicated. There is no UNIQUE index on permissions (only the
+-- non-unique permissions_role_id_idx), so nothing errors without this — but a survivor holding the
+-- same (subject, action, conditions) twice would double-feed the ability builder and would violate
+-- a unique index the moment one is added. Keeps the earliest grant per key, same rule as everywhere
+-- else in this file.
+-- The role scope is repeated in the outer WHERE on purpose. Writing this as
+-- `WHERE rowid NOT IN (SELECT MIN(rowid) FROM permissions WHERE <scope> GROUP BY ...)` would delete
+-- EVERY permission row outside the scope: the subquery yields no rows for them, so NOT IN is true.
+-- That exact mistake was caught by the replay test, so the outer scope is load-bearing — do not
+-- "simplify" it away.
+DELETE FROM "permissions"
+ WHERE "role_id" IN (
+   SELECT "k"."id" FROM "roles" AS "k"
+   WHERE "k"."rowid" IN (SELECT MIN("g3"."rowid") FROM "roles" AS "g3"
+                         GROUP BY "g3"."tenant_id", "g3"."name" HAVING COUNT(*) > 1)
+ )
+ AND rowid NOT IN (
+   SELECT MIN("p"."rowid") FROM "permissions" AS "p"
+   WHERE "p"."role_id" IN (
+     SELECT "k2"."id" FROM "roles" AS "k2"
+     WHERE "k2"."rowid" IN (SELECT MIN("g4"."rowid") FROM "roles" AS "g4"
+                            GROUP BY "g4"."tenant_id", "g4"."name" HAVING COUNT(*) > 1)
+   )
+   GROUP BY "p"."role_id", "p"."subject", "p"."action", COALESCE("p"."conditions", '')
+ );
+
 DELETE FROM "roles" WHERE rowid NOT IN (SELECT MIN(rowid) FROM "roles" GROUP BY "tenant_id", "name");
 -- Partial unique: only one-to-one rows participate in the conflict key.
 DELETE FROM "relations" WHERE "relationType" = 'one-to-one' AND rowid NOT IN (SELECT MIN(rowid) FROM "relations" WHERE "relationType" = 'one-to-one' GROUP BY "sourceEntryId", "fieldName");

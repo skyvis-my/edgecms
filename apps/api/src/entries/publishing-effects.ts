@@ -99,6 +99,59 @@ async function removeEntryVectorsBestEffort(
 }
 
 /**
+ * Resolve the collection slug used to build revalidation paths.
+ *
+ * `collectionsRepository.findById` is fail-closed: it THROWS when the tenant
+ * scope is missing rather than defaulting to 'global'. Callers reach this
+ * function without a tenant whenever a mutation ran without tenant scope, so
+ * the two failure modes have to be told apart instead of being swallowed
+ * together:
+ *   - no tenant scope  -> never attempt the lookup (an explicit 'global'
+ *     widening could resolve a same-id collection belonging to another tenant);
+ *   - collection row absent for this tenant -> a genuine data problem.
+ *
+ * Either way this stays best-effort: slug resolution never fails the committed
+ * write, and the normal tenant-scoped path behaves exactly as before.
+ */
+async function resolveCollectionSlug(
+  db: Database,
+  collectionId: string,
+  tenantId: string | undefined,
+  entryId: string
+): Promise<string | undefined> {
+  const tenantScope = tenantId?.trim()
+  if (!tenantScope) {
+    logger.warn('rest_revalidation_scope_missing', {
+      entryId,
+      collectionId,
+      reason: 'no tenant scope on this mutation; skipping collection lookup instead of defaulting to global',
+    })
+    return undefined
+  }
+  try {
+    const collection = await collectionsRepository.findById(db, collectionId, tenantScope)
+    if (!collection) {
+      logger.warn('rest_revalidation_collection_missing', {
+        entryId,
+        collectionId,
+        tenantId: tenantScope,
+        reason: 'collection row not found for this tenant',
+      })
+      return undefined
+    }
+    return collection.slug || undefined
+  } catch (err) {
+    logger.warn('rest_revalidation_collection_lookup_failed', {
+      entryId,
+      collectionId,
+      tenantId: tenantScope,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return undefined
+  }
+}
+
+/**
  * Run publishing side effects for a successful REST mutation.
  * Never throws; returns immediately when no effects context was supplied
  * (command path — the engine owns side effects there).
@@ -106,6 +159,11 @@ async function removeEntryVectorsBestEffort(
 export async function runPublishingEffects(input: PublishingEffectsInput): Promise<void> {
   const { db, effects, action, entryId, collectionId, before, after, tenantId } = input
   if (!effects) return
+
+  // Resolved up front for the revalidation metadata in step 3. This is a scoped
+  // read that never throws, so it cannot affect the write that already committed.
+  const collectionSlug =
+    input.collectionSlug || (await resolveCollectionSlug(db, collectionId, tenantId, entryId))
 
   try {
     // 1. Record change log for sync/audit (full row for upsert semantics,
@@ -160,15 +218,6 @@ export async function runPublishingEffects(input: PublishingEffectsInput): Promi
 
     // 3. Emit webhook event (non-blocking) with revalidation metadata.
     try {
-      let collectionSlug = input.collectionSlug
-      if (!collectionSlug) {
-        try {
-          const collection = await collectionsRepository.findById(db, collectionId, tenantId)
-          collectionSlug = collection?.slug
-        } catch {
-          // Best-effort slug resolution for revalidation paths.
-        }
-      }
       const row = after ?? before
       const entrySlug = typeof row?.slug === 'string' ? row.slug : undefined
       const paths: string[] = []

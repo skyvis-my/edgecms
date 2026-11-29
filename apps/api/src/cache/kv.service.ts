@@ -11,10 +11,157 @@ const memorySnapshotCache = new LRUMemoryCache({ maxSizeBytes: MEMORY_CACHE_MAX_
 /** Short-TTL L1 for collection/locale version counters (avoids a KV read per request). */
 const VERSION_CACHE_TTL_SECONDS = 10
 
+/**
+ * Per-isolate high-water mark for version counters.
+ *
+ * The KV version counter has no atomic increment: readers cache it in a 10s L1
+ * and writers used to `put(current + 1)` from whatever they had cached, so a
+ * stale isolate could publish `v6` on top of KV's `v7` and RESURRECT the
+ * invalidated `v6:` snapshot keys (stale public reads forever). This map holds
+ * the highest version this isolate has ever observed or written; every read is
+ * clamped up to it and every write is computed as `max(kv, highWater) + 1`, so
+ * a value derived from a stale L1 read can never be written back.
+ *
+ * Bounded LRU (insertion order) so a slug/locale flood cannot grow it forever;
+ * eviction only loses the local guard, CAS still covers the cross-isolate case.
+ */
+const VERSION_HIGH_WATER_MAX_ENTRIES = 2000
+const versionHighWater = new Map<string, number>()
+
+/** Version keys whose binding rejected a `cas` option (fall back to plain puts). */
+const casRejectedBindings = new WeakSet<object>()
+
+/** Bound on read-modify-write attempts per incrementVersion call. */
+const VERSION_INCREMENT_MAX_ATTEMPTS = 3
+
+/**
+ * `cas` is not declared in the pinned @cloudflare/workers-types
+ * (KVNamespacePutOptions in 4.20260702.1 has only expiration/expirationTtl/
+ * metadata, and getWithMetadata exposes `metadata`, not `metadatas`). The
+ * runtime does support it, so the binding is narrowed through this local
+ * structural type instead of `any`, and every path is feature-detected:
+ * a binding without getWithMetadata, without a cas token, or one that throws
+ * on the option degrades to a plain put guarded by the monotonic write above.
+ */
+type KvCasToken = string | number
+type KvPutOptionsWithCas = KVNamespacePutOptions & { cas?: KvCasToken }
+type CasAwareKvBinding = {
+  get(key: string): Promise<string | null>
+  put(key: string, value: string, options?: KvPutOptionsWithCas): Promise<void>
+  getWithMetadata?(
+    key: string,
+    options?: { cacheTtl?: number }
+  ): Promise<
+    | {
+        value?: unknown
+        metadata?: unknown
+        metadatas?: unknown
+      }
+    | undefined
+    | null
+  >
+}
+type VersionRecord = { version: number; cas?: KvCasToken }
+
 function versionCacheKey(collectionSlug: string, locale: string, tenantScope?: string): string {
   return tenantScope
     ? `__ver:${tenantScope}:${collectionSlug}:${locale}`
     : `__ver:global:${collectionSlug}:${locale}`
+}
+
+function versionKey(collectionSlug: string, locale: string, tenantScope?: string): string {
+  return tenantScope
+    ? `${tenantScope}:version:${collectionSlug}:${locale}`
+    : `version:${collectionSlug}:${locale}`
+}
+
+function toVersionNumber(raw: string | null | undefined): number {
+  const parsed = raw ? Number.parseInt(raw, 10) : 1
+  return Number.isInteger(parsed) && parsed >= 1 ? parsed : 1
+}
+
+/** Monotonic per-isolate observation of a version counter. Never lowers it. */
+function rememberObservedVersion(cacheKey: string, version: number): void {
+  const known = versionHighWater.get(cacheKey)
+  if (known !== undefined && known >= version) return
+  versionHighWater.delete(cacheKey)
+  versionHighWater.set(cacheKey, version)
+  while (versionHighWater.size > VERSION_HIGH_WATER_MAX_ENTRIES) {
+    const oldest = versionHighWater.keys().next().value as string | undefined
+    if (oldest === undefined) break
+    versionHighWater.delete(oldest)
+  }
+}
+
+function observedVersion(cacheKey: string): number {
+  return versionHighWater.get(cacheKey) ?? 1
+}
+
+/** Cache a version in the short-TTL L1, never below the isolate high-water. */
+function writeVersionL1(cacheKey: string, version: number): void {
+  const value = Math.max(version, observedVersion(cacheKey))
+  memorySnapshotCache.setFrozen(cacheKey, value, VERSION_CACHE_TTL_SECONDS, 16)
+}
+
+function extractCasToken(record: { metadata?: unknown; metadatas?: unknown }): KvCasToken | undefined {
+  for (const bag of [record.metadatas, record.metadata]) {
+    if (!bag || typeof bag !== 'object') continue
+    const cas = (bag as { cas?: unknown }).cas
+    if (typeof cas === 'string' || typeof cas === 'number') return cas
+  }
+  return undefined
+}
+
+function errorMessage(err: unknown): string {
+  if (err instanceof Error) return `${err.name}: ${err.message}`
+  return String(err)
+}
+
+/**
+ * A CAS rejection surfaces as an exception carrying `cause.reason =
+ * 'notCompatible'` (Cloudflare KV); message matching is the fallback for
+ * bindings that only surface text.
+ */
+function isCasConflictError(err: unknown): boolean {
+  const cause = (err as { cause?: unknown } | null)?.cause
+  if (cause && typeof cause === 'object') {
+    const bag = cause as { reason?: unknown; name?: unknown }
+    const reason = String(bag.reason ?? bag.name ?? '')
+    if (/notcompatible/i.test(reason)) return true
+  }
+  return /compare[- ]and[- ]swap|notCompatible|\bcas\b/i.test(errorMessage(err))
+}
+
+/** Errors that mean "this binding does not implement the cas option". */
+function isCasUnsupportedError(err: unknown): boolean {
+  if (isCasConflictError(err)) return false
+  return /not of type|could not be converted|unsupported|no such propert|unknown propert|invalid (option|argument|input|value)/i.test(
+    errorMessage(err)
+  )
+}
+
+/**
+ * Authoritative version read for the WRITE path.
+ *
+ * Deliberately bypasses the 10s L1: an increment must never be computed from a
+ * cached counter. `getWithMetadata` supplies the cas token when the binding
+ * exposes one; a null-object/legacy binding that answers with a null value
+ * (see test-utils/mock-env.ts) falls back to `get` so the counter can still
+ * never regress to 1.
+ */
+async function readVersionRecord(kv: KVNamespace, key: string): Promise<VersionRecord> {
+  const binding = kv as unknown as CasAwareKvBinding
+  if (typeof binding.getWithMetadata === 'function' && !casRejectedBindings.has(binding)) {
+    const record = await binding.getWithMetadata(key)
+    if (record && typeof record.value === 'string') {
+      return { version: toVersionNumber(record.value), cas: extractCasToken(record) }
+    }
+    if (record !== undefined && record !== null) {
+      const fallback = await binding.get(key)
+      return { version: toVersionNumber(fallback) }
+    }
+  }
+  return { version: toVersionNumber(await binding.get(key)) }
 }
 
 function writeFrozenMemorySnapshot(
@@ -55,6 +202,12 @@ function readMemorySnapshot(key: string): unknown | null {
 export const kvService = {
   __resetInMemorySnapshotCacheForTests() {
     memorySnapshotCache.clear()
+    versionHighWater.clear()
+  },
+
+  /** Test/observability hook: the isolate's monotonic high-water for a scope. */
+  __getVersionHighWaterForTests(collectionSlug: string, locale: string, tenantScope?: string) {
+    return versionHighWater.get(versionCacheKey(collectionSlug, locale, tenantScope)) ?? null
   },
 
   getMemoryCacheStats() {
@@ -65,6 +218,11 @@ export const kvService = {
    * Get the current version number for a collection + locale combination.
    *
    * If no version exists yet, returns 1 (the initial version).
+   *
+   * Serves the 10s L1 for hot-path reads, but the answer is clamped to this
+   * isolate's high-water mark: after an increment the cached lower value can
+   * never be handed back to a reader (which would re-request an already
+   * invalidated `v{n}:` key and re-cache it).
    *
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
@@ -79,18 +237,19 @@ export const kvService = {
     tenantScope?: string
   ): Promise<number> {
     const cacheKey = versionCacheKey(collectionSlug, locale, tenantScope)
+    const known = observedVersion(cacheKey)
     const cached = memorySnapshotCache.getFrozen(cacheKey)
     if (typeof cached === 'number' && Number.isInteger(cached) && cached >= 1) {
-      return cached
+      if (cached >= known) return cached
+      // Stale L1 below what this isolate already knows: correct it, don't serve it.
+      writeVersionL1(cacheKey, cached)
+      return known
     }
-    const versionKey = tenantScope
-      ? `${tenantScope}:version:${collectionSlug}:${locale}`
-      : `version:${collectionSlug}:${locale}`
-    const versionStr = await kv.get(versionKey)
-    const version = versionStr ? Number.parseInt(versionStr, 10) : 1
-    const normalized = Number.isInteger(version) && version >= 1 ? version : 1
-    memorySnapshotCache.setFrozen(cacheKey, normalized, VERSION_CACHE_TTL_SECONDS, 16)
-    return normalized
+    const record = await readVersionRecord(kv, versionKey(collectionSlug, locale, tenantScope))
+    const version = Math.max(record.version, known)
+    rememberObservedVersion(cacheKey, version)
+    writeVersionL1(cacheKey, version)
+    return version
   },
 
   /**
@@ -98,6 +257,21 @@ export const kvService = {
    *
    * This invalidates all snapshots associated with this collection/locale by
    * making their versioned keys stale. The next read will request a higher version.
+   *
+   * Monotonic by construction (DEFECT 1): the next value is computed from a
+   * fresh authoritative KV read (never the L1) clamped up to the isolate
+   * high-water mark, and the write is issued with KV compare-and-swap when the
+   * binding exposes a cas token, retried up to
+   * {@link VERSION_INCREMENT_MAX_ATTEMPTS} times on conflict. A peer isolate
+   * holding a stale L1 therefore cannot publish a lower counter and resurrect
+   * invalidated snapshot keys; worst case it loses the CAS race, re-reads, and
+   * bumps higher.
+   *
+   * Residual risk (documented): KV has no atomic increment. If a binding cannot
+   * do CAS, two isolates reading the same fresh value can still both write
+   * `n+1` — the counter does not regress, but one invalidation collapses into
+   * the other. Reads are eventually consistent, so a bump by a peer may not be
+   * visible here immediately even with CAS.
    *
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
@@ -111,25 +285,57 @@ export const kvService = {
     locale: string,
     tenantScope?: string
   ): Promise<number> {
-    const currentVersion = await this.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
-    const newVersion = currentVersion + 1
-    const versionKey = tenantScope
-      ? `${tenantScope}:version:${collectionSlug}:${locale}`
-      : `version:${collectionSlug}:${locale}`
+    const cacheKey = versionCacheKey(collectionSlug, locale, tenantScope)
+    const key = versionKey(collectionSlug, locale, tenantScope)
+    const binding = kv as unknown as CasAwareKvBinding
+    let lastError: unknown
 
-    // Store the new version number (no TTL — version counters persist indefinitely).
-    // This is intentional: versioning IS the invalidation mechanism (readers
-    // always request the current version, so stale versioned snapshot keys age
-    // out via their own TTLs). Expiring a version key would reset it to 1 and
-    // resurrect stale snapshots — worse than the few bytes of counter storage.
-    await kv.put(versionKey, newVersion.toString())
-    memorySnapshotCache.setFrozen(
-      versionCacheKey(collectionSlug, locale, tenantScope),
-      newVersion,
-      VERSION_CACHE_TTL_SECONDS,
-      16
-    )
-    return newVersion
+    for (let attempt = 1; attempt <= VERSION_INCREMENT_MAX_ATTEMPTS; attempt++) {
+      const record = await readVersionRecord(kv, key)
+      // Guard holds even when the KV read itself is stale (eventual
+      // consistency) or L1-cached: next is always above anything seen here.
+      const baseline = Math.max(record.version, observedVersion(cacheKey))
+      const newVersion = baseline + 1
+      rememberObservedVersion(cacheKey, baseline)
+
+      // Last attempt is the documented-safe fallback: no CAS option at all.
+      const useCas = attempt < VERSION_INCREMENT_MAX_ATTEMPTS && record.cas !== undefined
+      try {
+        if (useCas) {
+          await binding.put(key, newVersion.toString(), { cas: record.cas })
+        } else {
+          await binding.put(key, newVersion.toString())
+        }
+        // Store the new version number (no TTL — version counters persist
+        // indefinitely). This is intentional: versioning IS the invalidation
+        // mechanism (readers always request the current version, so stale
+        // versioned snapshot keys age out via their own TTLs). Expiring a
+        // version key would reset it to 1 and resurrect stale snapshots —
+        // worse than the few bytes of counter storage.
+        rememberObservedVersion(cacheKey, newVersion)
+        writeVersionL1(cacheKey, newVersion)
+        return newVersion
+      } catch (err) {
+        lastError = err
+        const message = errorMessage(err)
+        if (useCas && isCasUnsupportedError(err)) {
+          // Binding/runtime does not implement the cas option: stop trying it.
+          casRejectedBindings.add(binding)
+          incrementMetric('cache_version_increment_retries_total', { reason: 'cas_unsupported' })
+          continue
+        }
+        incrementMetric('cache_version_increment_retries_total', {
+          reason: useCas ? 'cas_conflict' : 'kv_put_failed',
+        })
+        logger.warn('cache_version_increment_retry', {
+          tuple: key,
+          attempt,
+          error: message,
+        })
+      }
+    }
+
+    throw lastError instanceof Error ? lastError : new Error(String(lastError))
   },
 
   /**

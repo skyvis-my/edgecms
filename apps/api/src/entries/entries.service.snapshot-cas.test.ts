@@ -28,6 +28,7 @@ vi.mock('./publishing-effects', () => ({
 }))
 
 const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
+import { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -86,6 +87,7 @@ function makeBatchDb(opts: {
   updatedRows: unknown[]
   versionRows?: unknown[]
   captureInsert?: (values: Record<string, unknown>) => void
+  captureConflictTarget?: (target: unknown) => void
   captureDelete?: () => void
 }) {
   const chain = {
@@ -94,6 +96,10 @@ function makeBatchDb(opts: {
     returning: () => chain,
     values: (v: Record<string, unknown>) => {
       opts.captureInsert?.(v)
+      return chain
+    },
+    onConflictDoNothing: (config: { target?: unknown } = {}) => {
+      opts.captureConflictTarget?.(config.target)
       return chain
     },
   }
@@ -109,12 +115,16 @@ function makeBatchDb(opts: {
 }
 
 describe('snapshot version semantics (atomic batch path)', () => {
-  it('inserts the snapshot at the new version with post-update data', async () => {
+  it('derives the snapshot version from the row the database wrote and inserts it collision-safely', async () => {
     let inserted: Record<string, unknown> | undefined
+    let conflictTarget: unknown
     const db = makeBatchDb({
       updatedRows: [makeEntry({ version: 2, data: { title: 'new' } })],
       captureInsert: (v) => {
         inserted = v
+      },
+      captureConflictTarget: (t) => {
+        conflictTarget = t
       },
     })
     repo.findById!.mockResolvedValue(makeEntry({ version: 1 }))
@@ -122,7 +132,11 @@ describe('snapshot version semantics (atomic batch path)', () => {
     const result = await entriesService.update(db, 'e1', { data: { title: 'new' } }, 'u1', undefined, 't1')
     expect(result.success).toBe(true)
     expect(inserted).toBeDefined()
-    expect(inserted!.version).toBe(2)
+    // The snapshot version is a SQL expression evaluated against the committed row,
+    // not a JS number derived from the pre-read `existing.version + 1`, so two
+    // concurrent saves cannot both label a snapshot with the same version.
+    expect(inserted!.version).toBeInstanceOf(SQL)
+    expect(conflictTarget).toBeDefined()
     expect(inserted!.data).toEqual({ title: 'new' })
   })
 

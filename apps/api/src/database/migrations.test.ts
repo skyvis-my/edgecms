@@ -69,7 +69,10 @@ describe('migration chain', () => {
     const db = freshDb()
     for (const f of migrationFiles()) apply(db, f)
 
-    // dead_deliveries contract (jobs agent writes these exact columns via raw SQL)
+    // dead_deliveries contract (jobs agent writes these exact columns via raw
+    // SQL; tenant_id added by 0037 as a nullable materialization of
+    // payload.tenantId for indexable tenant scoping — legacy raw inserts
+    // without it must keep working).
     const cols = db
       .query(`PRAGMA table_info('dead_deliveries')`)
       .all() as Array<{ name: string; type: string; notnull: number }>
@@ -80,6 +83,7 @@ describe('migration chain', () => {
       'error',
       'attempts',
       'created_at',
+      'tenant_id',
     ])
     expect(cols.map((c) => c.type)).toEqual([
       'TEXT',
@@ -88,10 +92,12 @@ describe('migration chain', () => {
       'TEXT',
       'INTEGER',
       'INTEGER',
+      'TEXT',
     ])
     expect(cols.find((c) => c.name === 'created_at')?.notnull).toBe(1)
     expect(cols.find((c) => c.name === 'error')?.notnull).toBe(0)
     expect(cols.find((c) => c.name === 'attempts')?.notnull).toBe(0)
+    expect(cols.find((c) => c.name === 'tenant_id')?.notnull).toBe(0)
     // raw insert with exactly the contracted columns works
     db.run(
       `INSERT INTO dead_deliveries (id, queue, payload, error, attempts, created_at)
@@ -297,6 +303,10 @@ describe('0033 tenant columns + bounded backfill', () => {
     })
     insertMany()
 
+    // 0033_01..03 add the columns (one ALTER per file, round-2 Finding 1); 0033 backfills them.
+    apply(db, '0033_01_tenant_column_entries.sql')
+    apply(db, '0033_02_tenant_column_entry_versions.sql')
+    apply(db, '0033_03_tenant_column_cache_tags.sql')
     apply(db, '0033_tenant_columns_backfill.sql')
     apply(db, '0034_dead_deliveries.sql')
 

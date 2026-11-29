@@ -1,4 +1,4 @@
-import { eq, inArray, like, lt, or, type SQL } from 'drizzle-orm'
+import { and, eq, gt, inArray, like, or, sql, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
@@ -122,6 +122,45 @@ function isEntryVisibleAtRequestTime(
   }
 
   return true
+}
+
+/** Matches a `v{n}` key segment (version prefix), never a tenant id. */
+const VERSION_SCOPE_RE = /^v\d+$/
+
+/**
+ * Sentinel cache scope used by the public read path when no tenant context is
+ * present (`public.service.ts` GLOBAL_CACHE_SCOPE). It is NOT a tenant id, so
+ * rows written under it must stay NULL in `cache_tags.tenant_id`.
+ */
+const GLOBAL_TENANT_SCOPE_SENTINEL = 'global'
+
+function normalizeCacheTagTenantScope(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed === GLOBAL_TENANT_SCOPE_SENTINEL) return null
+  return trimmed
+}
+
+/**
+ * Derive the tenant scope from a snapshot BASE key.
+ *
+ * Keys are written as `{tenantScope}:snapshot:{collection}:{locale}:…` by the
+ * public cache path and as `snapshot:…` by legacy/unscoped callers. Only the
+ * tenant-shaped form yields a scope; anything else returns NULL so the row is
+ * explicitly "unknown scope" instead of a guessed tenant. No DB lookups here:
+ * this runs on the snapshot-write hot path.
+ */
+function deriveTenantScope(snapshotKey: string): string | null {
+  if (typeof snapshotKey !== 'string' || snapshotKey.length === 0) return null
+  const firstSeparator = snapshotKey.indexOf(':')
+  if (firstSeparator <= 0) return null
+  const prefix = snapshotKey.slice(0, firstSeparator)
+  const rest = snapshotKey.slice(firstSeparator + 1)
+  if (!rest.startsWith('snapshot:')) return null
+  if (prefix === 'snapshot') return null
+  // `{tenant}:v3:snapshot:…` is a versioned legacy key, not a tenant prefix.
+  if (VERSION_SCOPE_RE.test(prefix)) return null
+  return normalizeCacheTagTenantScope(prefix)
 }
 
 /**
@@ -401,18 +440,42 @@ export const snapshotService = {
    * storing tags against them orphans rows on each version bump; base keys
    * let re-stores replace the prior rows in place.
    *
+   * `tenant_id` is populated for every row written (DEFECT 3): callers pass
+   * keys shaped `{tenantScope}:snapshot:...`, where tenantScope is either a
+   * real tenant id or the literal 'global' sentinel. An explicit
+   * `options.tenantId` wins; otherwise the scope is derived from the key
+   * prefix. Genuinely unscoped rows (unrecognized key shape, legacy
+   * `snapshot:...` keys, 'global' scope) stay NULL — they must not masquerade
+   * as a tenant's rows. Backward compatibility: rows written before this fix
+   * (and the 0033 backfill's unmatched tail, which it stamped 'global') are
+   * NULL-or-'global', so any tenant-scoped purge MUST keep matching on tags
+   * too; no reader may assume tenant_id is fully populated.
+   *
    * @param db - Database instance
    * @param snapshotKey - Stable base KV key of the snapshot (no version prefix)
    * @param tags - Array of cache tag strings to associate with this snapshot
+   * @param options.tenantId - Tenant scope when the caller already knows it
    */
-  async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
+  async storeCacheTags(
+    db: Database,
+    snapshotKey: string,
+    tags: string[],
+    options?: { tenantId?: string | null }
+  ): Promise<void> {
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     const now = new Date().toISOString()
+    // An explicit option always wins — including an explicit "unscoped" signal
+    // ('global'/''/null), which must fall to NULL instead of re-deriving a
+    // tenant from the key prefix.
+    const explicit = options?.tenantId
+    const tenantId =
+      explicit === undefined ? deriveTenantScope(snapshotKey) : normalizeCacheTagTenantScope(explicit)
     const rows = tags.map((tag) => ({
       id: crypto.randomUUID(),
       tag,
       snapshotKey,
       createdAt: now,
+      tenantId,
     }))
     const deleteBuilder = db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
     if (rows.length === 0) {
@@ -475,6 +538,20 @@ export const snapshotService = {
 /** Matches legacy versioned keys: `v1:snapshot:...` or `tenant:v1:snapshot:...`. */
 const VERSIONED_KEY_RE = /^(?:[^:]+:)?v\d+:/
 
+/** Rows removed per DELETE statement in the tag sweep (bounded by SQLite variable limits). */
+export const CACHE_TAG_SWEEP_CHUNK_SIZE = 200
+/** Candidate rows read per scan batch while hunting legacy versioned-key rows. */
+export const CACHE_TAG_SWEEP_SCAN_BATCH_SIZE = 500
+/** Hard per-run deletion budget: the cron must never drain the table unboundedly. */
+export const CACHE_TAG_SWEEP_MAX_DELETIONS = 5000
+/** Cap on scan batches per run so a table full of near-miss keys cannot spin. */
+export const CACHE_TAG_SWEEP_MAX_SCAN_BATCHES = 10
+
+function clampPositive(value: number | undefined, fallback: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return fallback
+  return Math.min(Math.floor(value), max)
+}
+
 function resultChanges(result: unknown): number | undefined {
   const candidate = result as
     | { meta?: { changes?: unknown }; changes?: unknown }
@@ -485,46 +562,137 @@ function resultChanges(result: unknown): number | undefined {
   return undefined
 }
 
+export interface CacheTagSweepOptions {
+  /** Age threshold for stale rows (floor 3600s). */
+  maxAgeSeconds?: number
+  /** Rows deleted per DELETE statement. */
+  chunkSize?: number
+  /** Candidate rows read per legacy scan batch. */
+  scanBatchSize?: number
+  /** Total rows this run may delete before it stops and reports `truncated`. */
+  maxDeletions?: number
+  /** Legacy scan batches allowed before the run stops. */
+  maxScanBatches?: number
+}
+
+export interface CacheTagSweepResult {
+  /** Rows deleted by this run (aged + legacy). */
+  deleted: number
+  agedDeleted: number
+  legacyDeleted: number
+  /** Legacy candidate rows inspected. */
+  scanned: number
+  /** True when the run stopped on a budget/cap with work possibly remaining. */
+  truncated: boolean
+}
+
 /**
  * Prune orphaned cache_tags rows. Intended for a periodic (cron) trigger.
  *
  * Two classes of orphans are removed:
- * 1. Legacy rows stored against VERSIONED keys (`v{n}:` prefix). Tags are now
- *    stored against stable base keys, so versioned-key rows can never be
- *    replaced by a re-store and would accumulate forever.
- * 2. Rows older than maxAgeSeconds (default 24h). KV snapshots expire at
+ * 1. Rows older than maxAgeSeconds (default 24h). KV snapshots expire at
  *    <= 3600s, so a tag row that has not been refreshed within the window no
  *    longer points at a live snapshot.
+ * 2. Legacy rows stored against VERSIONED keys (`v{n}:` prefix). Tags are now
+ *    stored against stable base keys, so versioned-key rows can never be
+ *    replaced by a re-store and would accumulate forever.
+ *
+ * Bounded by construction (DEFECT 2): every DELETE carries a LIMIT-ed
+ * `id IN (SELECT … LIMIT n)` subquery or an explicit id chunk, the legacy scan
+ * pages with an `id` keyset cursor instead of materializing the whole match
+ * set, and the whole run stops once `maxDeletions` rows have gone. Remaining
+ * backlog is picked up by the next cron tick (`truncated: true` reports it).
+ * The aged DELETE and the scan ORDER BY both ride the
+ * `cache_tags_created_at_idx` / primary-key indexes added in 0035.
  *
  * @param db - Database instance
- * @param options.maxAgeSeconds - Age threshold for stale rows (min 3600)
- * @returns Number of rows deleted (best-effort when the driver reports no change count)
+ * @returns Deleted counts plus truncation state (counts are best-effort when
+ *          the driver reports no change count)
  */
 export async function sweepCacheTags(
   db: Database,
-  options?: { maxAgeSeconds?: number }
-): Promise<{ deleted: number }> {
+  options?: CacheTagSweepOptions
+): Promise<CacheTagSweepResult> {
   const maxAgeSeconds = Math.max(3600, options?.maxAgeSeconds ?? 86400)
+  const chunkSize = clampPositive(options?.chunkSize, CACHE_TAG_SWEEP_CHUNK_SIZE, 1000)
+  const scanBatchSize = clampPositive(
+    options?.scanBatchSize,
+    CACHE_TAG_SWEEP_SCAN_BATCH_SIZE,
+    2000
+  )
+  const maxScanBatches = clampPositive(
+    options?.maxScanBatches,
+    CACHE_TAG_SWEEP_MAX_SCAN_BATCHES,
+    500
+  )
   const cutoff = new Date(Date.now() - maxAgeSeconds * 1000).toISOString()
-  let deleted = 0
+  let budget = clampPositive(options?.maxDeletions, CACHE_TAG_SWEEP_MAX_DELETIONS, 200_000)
+  let agedDeleted = 0
+  let legacyDeleted = 0
+  let scanned = 0
+  let truncated = false
 
-  // 1. Age-based prune of rows that can no longer map to live KV snapshots.
-  const agedResult = await db.delete(cacheTags).where(lt(cacheTags.createdAt, cutoff))
-  deleted += resultChanges(agedResult) ?? 0
-
-  // 2. Legacy versioned-key rows (orphaned by the base-key storage scheme).
-  const candidates = await db
-    .select({ id: cacheTags.id, snapshotKey: cacheTags.snapshotKey })
-    .from(cacheTags)
-    .where(or(like(cacheTags.snapshotKey, 'v%'), like(cacheTags.snapshotKey, '%:v%')))
-  const orphanIds = candidates
-    .filter((row) => VERSIONED_KEY_RE.test(row.snapshotKey))
-    .map((row) => row.id)
-  for (let i = 0; i < orphanIds.length; i += 50) {
-    const chunk = orphanIds.slice(i, i + 50)
-    const result = await db.delete(cacheTags).where(inArray(cacheTags.id, chunk))
-    deleted += resultChanges(result) ?? chunk.length
+  // 1. Age-based prune, LIMIT-ed chunks of the created_at index range.
+  while (budget > 0) {
+    const take = Math.min(chunkSize, budget)
+    const result = await db
+      .delete(cacheTags)
+      .where(
+        sql`${cacheTags.id} IN (SELECT ${cacheTags.id} FROM ${cacheTags} WHERE ${cacheTags.createdAt} < ${cutoff} ORDER BY ${cacheTags.createdAt} ASC LIMIT ${take})`
+      )
+    const changed = resultChanges(result) ?? 0
+    agedDeleted += changed
+    budget -= changed
+    if (changed < take) break
+    if (budget === 0) truncated = true
   }
 
-  return { deleted }
+  // 2. Legacy versioned-key rows, paged by id keyset cursor with a bounded
+  //    number of scan batches. Non-matching candidates stay in place; the
+  //    cursor moves past them so each run makes forward progress.
+  if (budget > 0) {
+    let cursor = ''
+    for (let batch = 0; batch < maxScanBatches && budget > 0; batch++) {
+      const rows = await db
+        .select({ id: cacheTags.id, snapshotKey: cacheTags.snapshotKey })
+        .from(cacheTags)
+        .where(
+          and(
+            gt(cacheTags.id, cursor),
+            or(like(cacheTags.snapshotKey, 'v%'), like(cacheTags.snapshotKey, '%:v%'))
+          )
+        )
+        .orderBy(cacheTags.id)
+        .limit(scanBatchSize)
+      if (rows.length === 0) break
+      const lastRow = rows[rows.length - 1]
+      if (lastRow) cursor = lastRow.id
+      scanned += rows.length
+
+      const orphanIds = rows
+        .filter((row) => VERSIONED_KEY_RE.test(row.snapshotKey))
+        .map((row) => row.id)
+      let deletedFromBatch = 0
+      for (let i = 0; i < orphanIds.length && budget > 0; i += chunkSize) {
+        const room = Math.min(chunkSize, budget)
+        const chunk = orphanIds.slice(i, i + room)
+        const result = await db.delete(cacheTags).where(inArray(cacheTags.id, chunk))
+        legacyDeleted += resultChanges(result) ?? chunk.length
+        budget -= chunk.length
+        deletedFromBatch += chunk.length
+      }
+      // Orphans we could not remove because the run budget ran out.
+      if (deletedFromBatch < orphanIds.length) truncated = true
+      // Scan cap reached with a full batch still outstanding.
+      if (rows.length === scanBatchSize && batch === maxScanBatches - 1) truncated = true
+    }
+  }
+
+  return {
+    deleted: agedDeleted + legacyDeleted,
+    agedDeleted,
+    legacyDeleted,
+    scanned,
+    truncated,
+  }
 }

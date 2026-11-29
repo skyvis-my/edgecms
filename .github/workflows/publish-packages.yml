@@ -8,6 +8,11 @@ on:
         required: true
         type: boolean
         default: true
+      allow_existing:
+        description: "Pass --allow-existing: skip packages whose exact version is already published (recovery re-run after a partial publish)"
+        required: false
+        type: boolean
+        default: false
   release:
     types: [published]
 
@@ -54,12 +59,22 @@ jobs:
         run: bun run check:package
 
       - name: Publish packages
-        run: |
-          if [ "${{ github.event_name == 'release' || inputs.dry_run == false }}" = "true" ]; then
-            bun run publish:packages
-          else
-            bun run publish:packages:dry-run
-          fi
         env:
+          DO_PUBLISH: ${{ github.event_name == 'release' || inputs.dry_run == false }}
+          ALLOW_EXISTING: ${{ inputs.allow_existing == true }}
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          flags=""
+          if [ "$ALLOW_EXISTING" = "true" ]; then
+            flags="--allow-existing"
+          fi
+          # --allow-existing (scripts/publish-packages.ts) tolerates npm
+          # "cannot publish over previously published versions" for packages
+          # that already went out in a partial run; without it a recovery
+          # re-run after a failed publish is blocked on the published ones.
+          if [ "$DO_PUBLISH" = "true" ]; then
+            bun run publish:packages $flags
+          else
+            bun run publish:packages:dry-run $flags
+          fi

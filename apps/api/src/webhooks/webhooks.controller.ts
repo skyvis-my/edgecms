@@ -4,7 +4,7 @@ import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/a
 import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { parseAllowedWebhookHosts } from './webhook-destination-policy'
-import { redriveDeadDeliveries } from './dead-letter.repository'
+import { redriveDeadDeliveries, type DeadLetterScope } from './dead-letter.repository'
 import { webhooksService } from './webhooks.service'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 
@@ -92,6 +92,20 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
    * POST /dead-letter/redrive — Re-enqueue exhausted webhook deliveries.
    * Admin-only operational endpoint: reads dead_deliveries rows, re-sends
    * them to the webhook queue, and deletes rows that were re-enqueued.
+   *
+   * Tenant contract (fail closed):
+   * - On the tenant mount (/api/tenants/:tenantSlug/...), the redrive is
+   *   ALWAYS scoped to that resolved tenant. A tenant-scoped principal can
+   *   never trigger a cross-tenant redrive, and a global admin acting under
+   *   a tenant mount only touches that tenant's rows.
+   * - On the global mount (no tenant context), a cross-tenant redrive is an
+   *   explicit { allTenants: true } system operation, allowed only for a
+   *   genuinely global principal (global user-table role 'admin' / superadmin,
+   *   or a configured super-admin email — the same GlobalAdminApi notion as
+   *   src/auth/authorization.ts).
+   * - The repository throws on a missing scope, so `undefined` can no longer
+   *   be conflated with "no tenant filter".
+   * - `limit` is clamped in the repository to 1..200 (default 50).
    */
   .post('/dead-letter/redrive', {
     auth: true,
@@ -110,10 +124,16 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       set.status = 500
       return createErrorEnvelope('INTERNAL_ERROR', 'Webhook queue binding unavailable')
     }
+    // Explicit scope: tenant mount ⇒ that tenant only; global mount ⇒ the
+    // isWebhookAdmin gate above already proves a global principal, and even
+    // then the all-tenant sweep must be stated explicitly (never implied by
+    // a missing tenantId).
+    const tenantId = tenantCtx?.tenant.id
+    const scope: DeadLetterScope = tenantId !== undefined ? { tenantId } : { allTenants: true }
     try {
       const result = await redriveDeadDeliveries(env, {
         limit: body?.limit,
-        tenantId: tenantCtx?.tenant.id,
+        scope,
       })
       return { success: true as const, data: result }
     } catch {

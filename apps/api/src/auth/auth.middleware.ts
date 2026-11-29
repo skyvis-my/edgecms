@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers'
 import { Elysia } from 'elysia'
-import type { Env } from '@/env'
+import { isDevEnvironment, type Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createAuth } from './auth'
 import { getSessionForRequest } from './session-cache'
@@ -36,6 +36,7 @@ export const handleBetterAuth = (request: Request) => {
   const auth = createAuth(typedEnv.DB, {
     secret: typedEnv.BETTER_AUTH_SECRET,
     baseURL,
+    allowDevOrigins: isDevEnvironment(typedEnv),
     entra: {
       clientId: typedEnv.ENTRA_CLIENT_ID,
       clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
@@ -91,6 +92,7 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
         const auth = createAuth(typedEnv.DB, {
           secret: typedEnv.BETTER_AUTH_SECRET,
           baseURL,
+          allowDevOrigins: isDevEnvironment(typedEnv),
           entra: {
             clientId: typedEnv.ENTRA_CLIENT_ID,
             clientSecret: typedEnv.ENTRA_CLIENT_SECRET,

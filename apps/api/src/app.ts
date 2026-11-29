@@ -66,10 +66,13 @@ import { tenantsController } from '@/tenants/tenants.controller'
 import { usersRepository } from '@/users/users.repository'
 import { API_VERSION } from '@/version'
 import {
+  buildAdminCorsAllowedOrigins,
   buildHstsHeader,
-  normalizeConfiguredOrigin,
-  parseCorsAllowedOrigins,
+  buildPublicCorsAllowedOrigins,
   resolveAllowedCorsOrigin as resolveAllowedCorsOriginBase,
+  startupAdminCorsAllowedOrigins,
+  startupHstsHeader,
+  startupPublicCorsAllowedOrigins,
   type MutableHeaders,
 } from '@/auth/cors'
 import { createApiSecurityGuardPlugin } from '@/auth/api-security.plugin'
@@ -93,33 +96,35 @@ export {
   toResponseHeaders,
 } from '@/auth/cors'
 
-const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
-
-const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
-  ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
-  : undefined
-export const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
-)
-export const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
-  typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
-  []
-)
-export const startupHstsHeader = buildHstsHeader(typedStartupEnv)
+/**
+ * Boot-time CORS/HSTS snapshots are resolved (and validated) once inside
+ * `@/auth/cors`, where a malformed value degrades to an empty allow-list instead
+ * of throwing at module scope and preventing the worker from booting. Re-exported
+ * here so existing importers keep the same surface.
+ */
+export {
+  startupAdminCorsAllowedOrigins,
+  startupPublicCorsAllowedOrigins,
+  startupHstsHeader,
+}
 
 export async function resolveAllowedCorsOrigin(request: Request, pathname: string): Promise<string | null> {
   // Read the live request env instead of the import-time snapshot so CORS/BASE_URL
-  // configuration changes apply without an isolate restart.
+  // configuration changes apply without an isolate restart. A malformed live value
+  // must not 500 every request: fall back to the validated startup snapshot.
   const liveEnv = ((env as Partial<Env> | undefined) ?? {}) as Partial<Env>
-  const baseUrlOrigin = liveEnv.BASE_URL
-    ? normalizeConfiguredOrigin(liveEnv.BASE_URL)
-    : undefined
-  const adminOrigins = parseCorsAllowedOrigins(
-    liveEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? liveEnv.CORS_ALLOWED_ORIGINS,
-    ['http://localhost:5173', ...(baseUrlOrigin ? [baseUrlOrigin] : [])]
-  )
-  const publicOrigins = parseCorsAllowedOrigins(liveEnv.PUBLIC_CORS_ALLOWED_ORIGINS, [])
+  let adminOrigins = startupAdminCorsAllowedOrigins
+  let publicOrigins = startupPublicCorsAllowedOrigins
+  try {
+    adminOrigins = buildAdminCorsAllowedOrigins(liveEnv)
+    publicOrigins = buildPublicCorsAllowedOrigins(liveEnv)
+  } catch (err) {
+    logger.error('cors_live_configuration_invalid', {
+      variables: 'ADMIN_CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGINS, PUBLIC_CORS_ALLOWED_ORIGINS, BASE_URL',
+      error: err instanceof Error ? err.message : String(err),
+      fallback: 'startup allow-list snapshot',
+    })
+  }
   return resolveAllowedCorsOriginBase(request, pathname, {
     adminOrigins,
     publicOrigins,

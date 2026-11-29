@@ -44,5 +44,8 @@ export const cacheTags = sqliteTable(
     index('cache_tags_snapshot_key_idx').on(table.snapshotKey),
     // Direct tenant filtering (0033).
     index('cache_tags_tenant_idx').on(table.tenantId),
+    // Age-based prune in sweepCacheTags (cron). Without this the sweep full
+    // scans cache_tags every 30 minutes (added by migration 0035).
+    index('cache_tags_created_at_idx').on(table.createdAt),
   ]
 )

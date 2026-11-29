@@ -4,16 +4,22 @@ import { Elysia } from 'elysia'
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
+let mockUserEmail: string | undefined
 
 vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
+  env: {
+    DB: mockDb,
+    CACHE: mockKv,
+    MEDIA: {} as R2Bucket,
+    SUPER_ADMIN_EMAILS: 'root@example.com',
+  },
 }))
 
 vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
       derive() {
-        return { user: { id: 'auth-user-1' } }
+        return { user: { id: 'auth-user-1', email: mockUserEmail } }
       },
     },
   }),
@@ -39,6 +45,7 @@ describe('commandsController server-owned actor', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    mockUserEmail = undefined
     mockExecuteCommand.mockResolvedValue({
       status: 'success',
       type: 'updateEntry',
@@ -95,5 +102,24 @@ describe('commandsController server-owned actor', () => {
     })
     const response = await post(baseBody)
     expect(response.status).toBe(403)
+  })
+
+  // R2-D3: the engine must see the same email super-admin signal the HTTP
+  // boundary used (auth/api-security.plugin.ts), so the controller threads
+  // isSuperAdminEmail(user.email, SUPER_ADMIN_EMAILS) into the context.
+  it('threads the boundary super-admin email signal into the engine context', async () => {
+    mockUserEmail = 'root@example.com'
+    const response = await post(baseBody)
+    expect(response.status).toBe(200)
+    const [engineCtx] = mockExecuteCommand.mock.calls[0]!
+    expect(engineCtx.actorSuperAdminByEmail).toBe(true)
+  })
+
+  it('marks non-configured emails as not super-admin for the engine context', async () => {
+    mockUserEmail = 'someone@example.com'
+    const response = await post(baseBody)
+    expect(response.status).toBe(200)
+    const [engineCtx] = mockExecuteCommand.mock.calls[0]!
+    expect(engineCtx.actorSuperAdminByEmail).toBe(false)
   })
 })

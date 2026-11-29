@@ -61,7 +61,7 @@ describe('usersController tenant scoping', () => {
     vi.clearAllMocks()
     mockEnv.SUPER_ADMIN_EMAILS = undefined
     mockUser = { id: 'user-1', email: 'member@example.com', name: 'Member' }
-    mockFindAdminUsers.mockResolvedValue([])
+    mockFindAdminUsers.mockResolvedValue({ users: [], page: 1, perPage: 100 })
     mockHasTenantContext.mockReturnValue(false)
     mockFindBySlug.mockResolvedValue(activeTenant)
     mockFindTenantUser.mockResolvedValue({ role: 'member' })
@@ -76,10 +76,10 @@ describe('usersController tenant scoping', () => {
       new Request('http://localhost/api/tenants/acme/api/admin/users')
     )
     expect(response.status).toBe(200)
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: 'tenant-acme',
       superAdminEmails: [],
-    })
+    }))
   })
 
   it('fails closed with 403 on tenant routes without a resolved tenant context', async () => {
@@ -106,10 +106,10 @@ describe('usersController tenant scoping', () => {
     expect(response.status).toBe(200)
     expect(mockFindBySlug).toHaveBeenCalledWith(expect.anything(), 'acme')
     expect(mockFindTenantUser).toHaveBeenCalledWith(expect.anything(), 'tenant-acme', 'user-1')
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: 'tenant-acme',
       superAdminEmails: [],
-    })
+    }))
   })
 
   it('rejects cross-tenant ?tenant= scope for non-members with 403', async () => {
@@ -136,10 +136,10 @@ describe('usersController tenant scoping', () => {
     )
     expect(response.status).toBe(200)
     expect(mockFindTenantUser).not.toHaveBeenCalled()
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: 'tenant-acme',
       superAdminEmails: ['root@example.com'],
-    })
+    }))
   })
 
   it('lets super-admin role scope any tenant without membership', async () => {
@@ -188,10 +188,10 @@ describe('usersController tenant scoping', () => {
     const response = await app.handle(new Request('http://localhost/api/admin/users'))
     expect(response.status).toBe(200)
     expect(mockFindBySlug).not.toHaveBeenCalled()
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: undefined,
       superAdminEmails: ['root@example.com'],
-    })
+    }))
   })
 
   it('rejects an explicit scope that mismatches the middleware tenant', async () => {
@@ -215,9 +215,9 @@ describe('usersController tenant scoping', () => {
       new Request('http://localhost/api/tenants/acme/api/admin/users?tenant=acme')
     )
     expect(response.status).toBe(200)
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: 'tenant-acme',
       superAdminEmails: [],
-    })
+    }))
   })
 })

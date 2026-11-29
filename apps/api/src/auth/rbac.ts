@@ -1,4 +1,5 @@
 import { createDb } from '@/database/db'
+import { isDevEnvironment } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { usersRepository } from '@/users/users.repository'
@@ -74,6 +75,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
     const { env } = await import('cloudflare:workers')
     const typedEnv = env as {
       DB: D1Database
+      ENVIRONMENT?: string
       BETTER_AUTH_SECRET?: string
       ENTRA_CLIENT_ID?: string
       ENTRA_CLIENT_SECRET?: string
@@ -84,6 +86,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
     const auth = createAuth(typedEnv.DB, {
       secret: typedEnv.BETTER_AUTH_SECRET,
       baseURL: getRequestUrl(request).origin,
+      allowDevOrigins: isDevEnvironment(typedEnv),
       entra: {
         clientId: typedEnv.ENTRA_CLIENT_ID,
         clientSecret: typedEnv.ENTRA_CLIENT_SECRET,

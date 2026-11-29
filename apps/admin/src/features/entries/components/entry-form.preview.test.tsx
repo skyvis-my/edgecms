@@ -1,6 +1,6 @@
 import '../../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, expect, it, vi, beforeEach } from 'bun:test'
+import { afterAll, afterEach, describe, expect, it, vi, beforeEach } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EntryForm } from './entry-form'
 import { EDGECMS_PREVIEW_MESSAGE_TYPE, EDGECMS_PREVIEW_READY_TYPE } from '@edgecms/client'
@@ -62,6 +62,9 @@ const mockCollection = {
 
 describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
   let queryClient: QueryClient
+  // Captured before the first beforeEach replaces fetch; restored in afterAll so
+  // this file cannot leak a mock fetch into later cases or other files.
+  const originalFetch = globalThis.fetch
 
   beforeEach(() => {
     cleanup()
@@ -72,6 +75,19 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       ok: true,
       json: async () => ({ token: 'mock-signed-hmac-token-123' }),
     }) as unknown as typeof globalThis.fetch
+  })
+
+  afterEach(() => {
+    // Unmount here, not only in the next beforeEach: sibling files query the same
+    // `live-preview-iframe` / `live-preview-pane` testids in the shared jsdom
+    // document, so leftovers turn ordering into "multiple elements" failures, and
+    // the component keeps a window message listener attached until it unmounts.
+    cleanup()
+    queryClient.clear()
+  })
+
+  afterAll(() => {
+    globalThis.fetch = originalFetch
   })
 
   function renderForm() {

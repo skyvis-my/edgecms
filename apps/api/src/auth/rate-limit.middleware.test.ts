@@ -25,9 +25,13 @@ afterEach(() => __resetRateLimitState())
 
 describe('MCP rate limit policy (regression)', () => {
   it('applies an AI-command-comparable policy to /api/mcp instead of the default', () => {
-    expect(getRateLimitPolicy('/api/mcp', 'POST')).toEqual({ windowMs: 60_000, limit: 20 })
-    expect(getRateLimitPolicy('/api/mcp', 'GET')).toEqual({ windowMs: 60_000, limit: 20 })
-    expect(getRateLimitPolicy('/api/mcp/tools', 'POST')).toEqual({ windowMs: 60_000, limit: 20 })
+    expect(getRateLimitPolicy('/api/mcp', 'POST')).toEqual({
+      windowMs: 60_000,
+      limit: 20,
+      failureMode: 'bounded',
+    })
+    expect(getRateLimitPolicy('/api/mcp', 'GET').limit).toBe(20)
+    expect(getRateLimitPolicy('/api/mcp/tools', 'POST').limit).toBe(20)
     expect(getRateLimitPolicy('/api/admin/ai/command', 'POST')).toEqual(
       getRateLimitPolicy('/api/mcp', 'POST')
     )
@@ -55,7 +59,7 @@ describe('short-TTL L1 memory bucket for safe public paths (regression)', () => 
     expect(calls.get).toBe(2)
   })
 
-  it('enforces the limit from L1 without extra KV gets', async () => {
+  it('enforces the limit from L1 without per-request KV gets', async () => {
     const { kv, calls } = createCountingKV()
     const key = 'global:ip:1.2.3.4:GET:/api/public'
     const opts = { kv, windowMs: 60_000, limit: 2, l1TtlMs: 5_000 }
@@ -66,7 +70,10 @@ describe('short-TTL L1 memory bucket for safe public paths (regression)', () => 
 
     expect(second.allowed).toBe(true)
     expect(third.allowed).toBe(false)
-    expect(calls.get).toBe(1)
+    // One blocking read for the cold sync, plus exactly one DETACHED merge
+    // read for the boundary (limit-reaching) persist so other isolates learn
+    // the ceiling promptly. Non-boundary L1 increments never read.
+    expect(calls.get).toBe(2)
   })
 
   it('keeps distributed KV limiting for unsafe methods (no l1TtlMs)', async () => {

@@ -40,14 +40,20 @@ describe('rate limit middleware', () => {
     expect(getRateLimitPolicy('/api/auth/sign-in/email', 'POST')).toEqual({
       windowMs: 60_000,
       limit: 30,
+      failureMode: 'bounded',
     })
-    expect(getRateLimitPolicy('/api/csrf', 'GET')).toEqual({ windowMs: 60_000, limit: 30 })
+    expect(getRateLimitPolicy('/api/csrf', 'GET')).toEqual({
+      windowMs: 60_000,
+      limit: 30,
+      failureMode: 'bounded',
+    })
   })
 
   it('uses route-specific policies for expensive and public surfaces', () => {
     expect(getRateLimitPolicy('/api/admin/ai/command', 'POST')).toEqual({
       windowMs: 60_000,
       limit: 20,
+      failureMode: 'bounded',
     })
     expect(getRateLimitPolicy('/api/admin/entries', 'POST')).toEqual({ windowMs: 60_000, limit: 60 })
     expect(getRateLimitPolicy('/api/public/articles', 'GET')).toEqual({

@@ -57,15 +57,17 @@ export const assetVariants = sqliteTable(
  * here BEFORE attempting the R2 deletes. Each key is marked sent after a
  * successful r2.delete, or left pending with a backoff for the sweeper
  * (see sweepR2GcOutbox, invoked by gcSoftDeleted / POST /gc). R2 deletes
- * are idempotent, so crash-replayed rows are safe. objectKey is UNIQUE so
- * double-enqueue collapses.
+ * are idempotent, so crash-replayed rows are safe. Uniqueness is
+ * (tenant_id, object_key) — a key enqueued by two tenants keeps two GC
+ * rows (0036 replaced the old column-level UNIQUE(object_key), which
+ * silently dropped the second tenant's row).
  */
 export const r2GcOutbox = sqliteTable(
   'r2_gc_outbox',
   {
     id: text('id').primaryKey(),
     tenantId: text('tenant_id').notNull().default('global'),
-    objectKey: text('object_key').notNull().unique(),
+    objectKey: text('object_key').notNull(),
     status: text('status').notNull().default('pending'),
     attempts: integer('attempts').notNull().default(0),
     nextAttemptAt: text('next_attempt_at'),
@@ -73,5 +75,6 @@ export const r2GcOutbox = sqliteTable(
   },
   (table) => [
     index('r2_gc_outbox_status_next_attempt_idx').on(table.status, table.nextAttemptAt),
+    uniqueIndex('r2_gc_outbox_tenant_object_unique').on(table.tenantId, table.objectKey),
   ]
 )

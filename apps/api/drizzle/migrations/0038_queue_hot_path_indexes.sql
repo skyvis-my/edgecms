@@ -1,0 +1,32 @@
+-- Round-2 Finding 4 (Medium): hot-queue ordering indexes.
+--
+-- Both indexes below exist because the hot claim path SORTS by a column its index does not cover,
+-- so the whole pending set is read and sorted on every call:
+--
+--   * webhook_outbox: outbox.repository.ts claimPending filters status='pending' and
+--     `ORDER BY created_at ASC LIMIT n`; pruneSent filters status='sent' AND created_at <= cutoff,
+--     `ORDER BY created_at ASC LIMIT n`. The only existing index
+--     (webhook_outbox_status_next_attempt_idx, 0027_webhook_outbox.sql:16) is (status,
+--     next_attempt_at) and cannot serve either ORDER BY. commands/engine.ts calls relayOutbox once
+--     per write request, so this is a per-mutation full scan + sort of the pending set.
+--   * schedule_intents: schedule-intents.repository.ts claimPending filters
+--     status IN ('pending','cancelled') and `ORDER BY created_at ASC LIMIT n`; the only existing
+--     index (schedule_intents_status_next_attempt_idx, 0031_schedule_intents.sql:15) is
+--     (status, next_attempt_at).
+--
+-- (status, created_at) lets SQLite seek the status prefix and read rows already in created_at
+-- order, turning the sort into a bounded index scan.
+--
+-- CAVEAT worth knowing: for `status IN (...)` SQLite may still sort unless it elects the OR/UNION
+-- index path. That is a planner decision, not a correctness issue — the index is used for the
+-- status='pending'/status='sent' equality forms (pruneSent, and the dominant claim case) either
+-- way. Verify with EXPLAIN QUERY PLAN against real data before adding anything further.
+--
+-- Additive and idempotent by construction: CREATE INDEX IF NOT EXISTS only. No DELETE / UPDATE /
+-- DROP TABLE|COLUMN|INDEX / ALTER, so the destructive classifier in
+-- .github/workflows/deploy-production.yml:105 keeps it auto-appliable.
+-- Mirrored in Drizzle schema: src/database/schema/webhooks.schema.ts and
+-- src/database/schema/scheduling.schema.ts, so src/tests/database/migration-drift.test.ts stays green.
+
+CREATE INDEX IF NOT EXISTS "webhook_outbox_status_created_idx" ON "webhook_outbox" ("status", "created_at");
+CREATE INDEX IF NOT EXISTS "schedule_intents_status_created_idx" ON "schedule_intents" ("status", "created_at");

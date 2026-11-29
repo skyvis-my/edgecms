@@ -3,10 +3,304 @@
   "dialect": "sqlite",
   "entries": [
     {
+      "idx": 0,
+      "version": "6",
+      "when": 1770389226000,
+      "tag": "0000_nebulous_moonstone",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1770389226000,
+      "tag": "0001_stiff_ultimatum",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1770397005000,
+      "tag": "0002_certain_captain_midlands",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1770397005000,
+      "tag": "0003_sparkling_thunderbolts",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1770397005000,
+      "tag": "0004_bright_stingray",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1770397005000,
+      "tag": "0005_supreme_black_panther",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1770456113000,
+      "tag": "0006_blue_manta",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1770425058000,
+      "tag": "0006_stormy_warbird",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1770425058000,
+      "tag": "0007_giant_loa",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1770425058000,
+      "tag": "0008_handy_captain_midlands",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1770456113000,
+      "tag": "0009_tan_assets",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1770456113000,
+      "tag": "0010_tenant_locale_catalog",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1770478479000,
+      "tag": "0011_tenant_target_and_cors",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1770478479000,
+      "tag": "0012_global_user_roles",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1770527394000,
+      "tag": "0013_collections_tenant_slug_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1770527394000,
+      "tag": "0014_perf_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1770552724000,
+      "tag": "0015_tenant_scope_hardening",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1771460559000,
+      "tag": "0016_add_schema_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1771460559000,
+      "tag": "0017_extend_assets_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "6",
+      "when": 1771460559000,
+      "tag": "0018_assets_soft_delete",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1771460559000,
+      "tag": "0019_assets_created_by",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1772366305000,
+      "tag": "0020_add_collection_display_metadata",
+      "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1772366305000,
+      "tag": "0021_add_rbac_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1780532710000,
+      "tag": "0022_ai_import_suggestions",
+      "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "6",
+      "when": 1780532710000,
+      "tag": "0023_tenant_media_upload_cap",
+      "breakpoints": true
+    },
+    {
       "idx": 25,
+      "version": "6",
+      "when": 1780532710000,
+      "tag": "0024_tenant_media_allowed_mime_types",
+      "breakpoints": true
+    },
+    {
+      "idx": 26,
       "version": "6",
       "when": 1791949841192,
       "tag": "0025_perf_and_atomic_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "6",
+      "when": 1791959044000,
+      "tag": "0026_perf_index_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "6",
+      "when": 1791959044000,
+      "tag": "0027_webhook_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "6",
+      "when": 1791959044000,
+      "tag": "0028_relations_tenant",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "6",
+      "when": 1791961380000,
+      "tag": "0029_audit_index_fixes",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "6",
+      "when": 1791961380000,
+      "tag": "0030_r2_gc_outbox",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1791961380000,
+      "tag": "0031_schedule_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1795949690000,
+      "tag": "0032_dedupe_unique_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1795959783791,
+      "tag": "0033_01_tenant_column_entries",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1795959787772,
+      "tag": "0033_02_tenant_column_entry_versions",
+      "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1795959791997,
+      "tag": "0033_03_tenant_column_cache_tags",
+      "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "6",
+      "when": 1795949690000,
+      "tag": "0033_tenant_columns_backfill",
+      "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1795949690000,
+      "tag": "0034_dead_deliveries",
+      "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1795959509774,
+      "tag": "0035_cache_tags_created_at_idx",
+      "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "6",
+      "when": 1795960250979,
+      "tag": "0036_r2_gc_tenant_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1795959989485,
+      "tag": "0037_dead_deliveries_tenant_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1795959837076,
+      "tag": "0038_queue_hot_path_indexes",
       "breakpoints": true
     }
   ]

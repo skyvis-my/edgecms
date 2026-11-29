@@ -21,7 +21,12 @@ import { usersService } from './users.service'
  *   authorized here (membership required, super-admins exempt). Unknown or
  *   inactive tenants fail closed (404/403).
  * - No tenant scope = global listing, reserved for super-admins/global admins
- *   by the RBAC guard upstream.
+ *   by the RBAC guard upstream. The global listing shows one row per user with
+ *   no tenant role (roles are per-tenant; there is no single tenant context).
+ * - Pagination: optional `?page`/`?perPage` (perPage <= 100, page*perPage <=
+ *   10000, mirroring the entries/public listing caps). Default perPage 100
+ *   preserves the historical single-window behavior; the rest of the listing
+ *   is reachable via subsequent pages instead of being silently truncated.
  */
 export const usersController = new Elysia({ prefix: '/api/admin/users' })
   .use(betterAuthPlugin)
@@ -32,6 +37,8 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
       auth: true,
       query: t.Object({
         tenant: t.Optional(t.String()),
+        page: t.Optional(t.String()),
+        perPage: t.Optional(t.String()),
       }),
     },
     async ({ db, tenantCtx, workerEnv, user, query, params, set }) => {
@@ -89,14 +96,22 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
         }
       }
 
-      const users = await usersService.findAdminUsers(db, {
+      const rawPage = query.page ? Number(query.page) : undefined
+      const rawPerPage = query.perPage ? Number(query.perPage) : undefined
+      const { users, page, perPage } = await usersService.findAdminUsers(db, {
         tenantId,
         superAdminEmails,
+        page: rawPage !== undefined && Number.isFinite(rawPage) ? Math.floor(rawPage) : undefined,
+        perPage:
+          rawPerPage !== undefined && Number.isFinite(rawPerPage)
+            ? Math.floor(rawPerPage)
+            : undefined,
       })
 
       return {
         success: true as const,
         data: users,
+        pagination: { page, perPage },
       }
     }
   )

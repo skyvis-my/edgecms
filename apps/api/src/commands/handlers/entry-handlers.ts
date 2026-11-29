@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm'
 import { entries, entryVersions } from '@/database/schema'
 import { entriesService } from '@/entries/entries.service'
 import type { EntryRow } from '@/entries/entries.repository'
+import { logger } from '@/observability/logger'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
 import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
@@ -290,8 +291,18 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
           .values({
             id: crypto.randomUUID(),
             entryId: row.id,
-            version: row.version,
-            data: row.data,
+            // R2-SNAP-BATCH: label the snapshot with the version the UPDATE leg
+            // above leaves the entry at (`row.version + 1`), and with the payload
+            // that row now carries. Both other snapshot writers do the same:
+            // entries.service.ts:978-990 reads the written version back from the
+            // row and pairs it with `input.data ?? existing.data`;
+            // versioning.service.ts:316,342 uses `entry.version + 1` with the
+            // restored data. Labeling it `row.version` re-inserted a version the
+            // previous save already snapshotted, which violates
+            // entry_versions_entry_version_unique on every bulk/AI update and
+            // silently forced the sequential fallback below.
+            version: row.version + 1,
+            data: (updates.data ?? row.data) as Record<string, unknown>,
             createdBy: ctx.actor.userId ?? null,
             createdAt: now,
           })
@@ -319,9 +330,19 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
             errors.push({ entryId: row.id, error: { code: 'NOT_FOUND', message: `Entry '${row.id}' not found` } })
           }
         })
-      } catch {
-        // Batch chunk failed (e.g. mock driver): fall back to per-entry
-        // service updates for this chunk to preserve partial-success semantics.
+      } catch (batchErr) {
+        // Batch chunk failed: fall back to per-entry service updates for this
+        // chunk to preserve partial-success semantics. This used to be the
+        // NORMAL path for every bulk/AI update — the snapshot insert below
+        // labeled rows with the pre-update version, which collides with the
+        // snapshot the single-entry writers already leave at the entry's
+        // current version (entry_versions_entry_version_unique). A silent
+        // fallback hides that (and any other batch failure) as 2N sequential
+        // writes, so the reason is now logged.
+        logger.warn('bulk_update_batch_fallback', {
+          chunkSize: chunk.length,
+          error: batchErr instanceof Error ? batchErr.message : String(batchErr),
+        })
         for (const row of chunk) {
           const result = await entriesService.update(
             ctx.db,

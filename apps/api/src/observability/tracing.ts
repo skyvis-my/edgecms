@@ -20,15 +20,44 @@ export function getOrCreateRequestId(request: Request): string {
 const UUID_SHAPE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const TRACE_ID_SHAPE_RE = /^[0-9a-f]{32}$/i
 
+// W3C trace-context: an all-zero trace-id or span-id is invalid and must never
+// be propagated. A caller can deliberately send `00-0<31>-0<15>-00` (the null
+// traceparent); if echoed back, every such request collapses into ONE shared
+// trace id / x-request-id and cross-contaminates logs, audit rows and any
+// downstream correlation.
+function isAllZeroId(value: string): boolean {
+  const hex = value.toLowerCase().replace(/[^0-9a-f]/g, '')
+  return hex.length > 0 && /^0+$/.test(hex)
+}
+
 export function isValidInboundRequestId(value: string): boolean {
-  return value.length <= 64 && (UUID_SHAPE_RE.test(value) || TRACE_ID_SHAPE_RE.test(value))
+  return (
+    value.length <= 64 &&
+    (UUID_SHAPE_RE.test(value) || TRACE_ID_SHAPE_RE.test(value)) &&
+    // Same all-zero rule as traceparent: an all-zero id is not a usable
+    // correlation identity, so it must not be echoed into response headers.
+    !isAllZeroId(value)
+  )
+}
+
+/**
+ * Validate an inbound traceparent for propagation: it must match the W3C
+ * version-00 shape AND carry a non-zero trace-id and span-id. Mirrors the
+ * isValidInboundRequestId decision for the traceparent header.
+ */
+export function isValidInboundTraceparent(value: string): boolean {
+  const match = value.match(TRACEPARENT_REGEX)
+  if (!match) return false
+  return !isAllZeroId(match[1] as string) && !isAllZeroId(match[2] as string)
 }
 
 function deriveRequestId(request: Request): string {
   const traceparent = request.headers.get('traceparent')
-  if (traceparent) {
-    const match = traceparent.match(TRACEPARENT_REGEX)
-    const traceId = match?.[1]
+  // A conforming inbound trace must still propagate (that is the point of
+  // traceparent); only invalid shapes — malformed or all-zero ids — are
+  // rejected, in which case we mint a fresh ID instead.
+  if (traceparent && isValidInboundTraceparent(traceparent)) {
+    const traceId = traceparent.match(TRACEPARENT_REGEX)?.[1]
     if (traceId) {
       return traceId
     }
@@ -75,13 +104,13 @@ export function buildTraceparent(requestId: string): string {
     hex = fnv1aHex(requestId)
   }
   let traceId = hex.padEnd(32, '0').slice(0, 32)
-  if (/^0+$/.test(traceId)) {
+  if (isAllZeroId(traceId)) {
     const hash = fnv1aHex(requestId)
     traceId = (hash + hash + hash + hash).slice(0, 32)
-    if (/^0+$/.test(traceId)) traceId = `${traceId.slice(0, 31)}1`
+    if (isAllZeroId(traceId)) traceId = `${traceId.slice(0, 31)}1`
   }
   let spanId = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-  if (/^0+$/.test(spanId)) spanId = `${spanId.slice(0, 15)}1`
+  if (isAllZeroId(spanId)) spanId = `${spanId.slice(0, 15)}1`
   return `00-${traceId}-${spanId}-01`
 }
 

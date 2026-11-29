@@ -19,6 +19,8 @@ async function createFixture(options?: {
   apiPackageVersion?: string
   schemasVersion?: string
   rootScripts?: Record<string, string>
+  apiScripts?: Record<string, string>
+  packageVersions?: Record<string, string>
 }) {
   const root = await mkdtemp(path.join(tmpdir(), 'edgecms-release-check-'))
   const version = '0.1.0'
@@ -51,7 +53,10 @@ async function createFixture(options?: {
       {
         name: 'edgecms-api',
         version: options?.apiPackageVersion ?? version,
-        scripts: { 'deploy:production': 'wrangler deploy --env production' },
+        scripts: options?.apiScripts ?? {
+          'deploy:production': 'wrangler deploy --env production',
+          'deploy:staging': 'wrangler deploy --env staging',
+        },
       },
       null,
       2
@@ -66,6 +71,20 @@ async function createFixture(options?: {
       2
     )
   )
+  // Mirrors scripts/publish-packages.ts PUBLISHABLE_PACKAGES (the release gate
+  // loops this list; keep the fixture in sync when the list changes).
+  for (const [dir, pkgName] of [
+    ['packages/create-app', 'create-edgecms-app'],
+    ['packages/plugin-sdk', '@edgecms/plugin-sdk'],
+    ['packages/runtime', '@edgecms/runtime'],
+    ['packages/client', '@edgecms/client'],
+  ] as const) {
+    await writeFixtureFile(
+      root,
+      `${dir}/package.json`,
+      JSON.stringify({ name: pkgName, version: options?.packageVersions?.[dir] ?? version }, null, 2)
+    )
+  }
   await writeFixtureFile(
     root,
     'apps/api/src/version.ts',
@@ -184,20 +203,12 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('passes when production deploy script targets --mode production (cf CLI)', async () => {
-    const fixtureRoot = await createFixture()
-    await writeFixtureFile(
-      fixtureRoot,
-      'apps/api/package.json',
-      JSON.stringify(
-        {
-          name: 'edgecms-api',
-          version: '0.1.0',
-          scripts: { 'deploy:production': 'bun run build:worker && cf deploy --mode production' },
-        },
-        null,
-        2
-      )
-    )
+    const fixtureRoot = await createFixture({
+      apiScripts: {
+        'deploy:production': 'bun run build:worker && cf deploy --mode production',
+        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+      },
+    })
     createdRoots.push(fixtureRoot)
 
     const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
@@ -211,6 +222,76 @@ describe('check-release-readiness.sh', () => {
 
     expect(exitCode).toBe(0)
     expect(stdout).toContain('[PASS] apps/api deploy:production targets env: production')
+    expect(stdout).toContain('[PASS] apps/api deploy:staging targets env: staging')
+    expect(stdout).toContain('[PASS] packages/client/package.json version: 0.1.0')
+    expect(stdout).toContain('[PASS] packages/runtime/package.json version: 0.1.0')
+  })
+
+  it('fails when cf deploy is pointed at an env via --env (cf CLI rejects it)', async () => {
+    const fixtureRoot = await createFixture({
+      apiScripts: {
+        'deploy:production': 'bun run build:worker && cf deploy --env production',
+        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+      },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] apps/api deploy:production targets env: production')
+    expect(stdout).toContain('--mode production')
+  })
+
+  it('fails when the deploy tool is neither cf nor wrangler', async () => {
+    const fixtureRoot = await createFixture({
+      apiScripts: {
+        'deploy:production': 'bun run build:worker && worker-deploy publish',
+        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+      },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] apps/api deploy:production targets env: production')
+    expect(stdout).toContain('expected')
+  })
+
+  it('fails when a publishable package version drifts from root', async () => {
+    const fixtureRoot = await createFixture({
+      packageVersions: { 'packages/runtime': '0.0.9' },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] packages/runtime/package.json version matches root package.json')
+    expect(stdout).toContain('expected 0.1.0, got 0.0.9')
+    expect(stdout).toContain('[PASS] packages/client/package.json version: 0.1.0')
   })
 
   it('fails when wrangler.toml still contains placeholder resource IDs', async () => {

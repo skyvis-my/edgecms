@@ -88,7 +88,15 @@ describe('engine webhook outbox (H1)', () => {
       auditEntries: [],
     })
     const { db, builders, batches } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    // trustedInternal: the engine (src/commands/engine.ts:84/:301) now fails
+    // closed when a database cannot resolve actor identity; this file's
+    // batch-only fake db is exactly the documented test-double case. The
+    // outbox write path (what these tests assert) is independent of RBAC.
+    const ctx: CommandContext = {
+      db,
+      actor: { userId: 'user1', source: 'admin' },
+      trustedInternal: true,
+    }
 
     const result = await executeCommand(ctx, {
       type: 'createEntry',
@@ -121,7 +129,15 @@ describe('engine webhook outbox (H1)', () => {
       auditEntries: [],
     })
     const { db, builders } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    // trustedInternal: the engine (src/commands/engine.ts:84/:301) now fails
+    // closed when a database cannot resolve actor identity; this file's
+    // batch-only fake db is exactly the documented test-double case. The
+    // outbox write path (what these tests assert) is independent of RBAC.
+    const ctx: CommandContext = {
+      db,
+      actor: { userId: 'user1', source: 'admin' },
+      trustedInternal: true,
+    }
 
     await executeCommand(ctx, {
       type: 'createEntry',
@@ -147,7 +163,15 @@ describe('engine webhook outbox (H1)', () => {
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
     const { db, builders, batches } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    // trustedInternal: the engine (src/commands/engine.ts:84/:301) now fails
+    // closed when a database cannot resolve actor identity; this file's
+    // batch-only fake db is exactly the documented test-double case. The
+    // outbox write path (what these tests assert) is independent of RBAC.
+    const ctx: CommandContext = {
+      db,
+      actor: { userId: 'user1', source: 'admin' },
+      trustedInternal: true,
+    }
 
     const result = await executeCommand(ctx, {
       type: 'createEntry',

@@ -1,4 +1,4 @@
-import { and, count, eq } from 'drizzle-orm'
+import { and, count, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { tenantUsers, user } from '@/database/schema'
 
@@ -18,8 +18,8 @@ export const usersRepository = {
     tenantId?: string,
     options: { limit?: number; offset?: number } = {}
   ): Promise<AdminUserListingRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
-    const offset = Math.max(0, options.offset ?? 0)
+    const limit = Math.min(100, Math.max(1, Math.floor(options.limit ?? 100) || 100))
+    const offset = Math.max(0, Math.floor(options.offset ?? 0) || 0)
     const selection = {
       id: user.id,
       name: user.name,
@@ -40,15 +40,22 @@ export const usersRepository = {
           tenantUsers,
           and(eq(tenantUsers.userId, user.id), eq(tenantUsers.tenantId, tenantId))
         )
+        .orderBy(user.createdAt)
         .limit(limit)
         .offset(offset)
         .all()
     }
 
+    // Global scope (tenantId === undefined): do NOT join tenant_users at all.
+    // An unscoped membership join multiplies rows per membership (silently
+    // truncating the listing at the LIMIT window and letting one tenant's
+    // users crowd out another tenant's) and attributes a tenantRole derived
+    // from an arbitrary tenant. There is no single tenant context here, so
+    // the honest tenantRole is NULL; visibility of all users is preserved.
     return db
-      .select(selection)
+      .select({ ...selection, tenantRole: sql<string | null>`NULL` })
       .from(user)
-      .leftJoin(tenantUsers, eq(tenantUsers.userId, user.id))
+      .orderBy(user.createdAt)
       .limit(limit)
       .offset(offset)
       .all()

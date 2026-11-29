@@ -128,5 +128,7 @@ export const webhookOutbox = sqliteTable(
   (table) => [
     uniqueIndex('webhook_outbox_event_id_unique').on(table.eventId),
     index('webhook_outbox_status_next_attempt_idx').on(table.status, table.nextAttemptAt),
+    // 0038_queue_hot_path_indexes.sql — claimPending/pruneSent ORDER BY created_at.
+    index('webhook_outbox_status_created_idx').on(table.status, table.createdAt),
   ]
 )

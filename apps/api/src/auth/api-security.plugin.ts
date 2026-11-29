@@ -257,6 +257,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             kv: typedEnv.CACHE,
             windowMs: rateLimitPolicy.windowMs,
             limit: rateLimitPolicy.limit,
+            failureMode: rateLimitPolicy.failureMode,
             source: ctx,
             l1TtlMs: isSafePublicRequest ? PUBLIC_SAFE_L1_TTL_MS : undefined,
           }

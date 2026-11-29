@@ -1,20 +1,25 @@
 /**
- * Cron handler regression (round-2 blocker: handleScheduled had zero tests, so
- * a silently broken sweep was undetectable by CI).
+ * Cron handler regression (round-1 runtime gates fix #2; round-2 Finding 3 update).
  * Hypotheses:
  * - H1: a given cron runs exactly its planned sweeps and nothing else.
  * - H2: one throwing sweep does not stop the remaining sweeps of that trigger.
- * - H3: the retention cron passes bounded prune options to the relay.
+ * - H3: the retention cron drains the bounded prune to convergence instead of
+ *   issuing one 500-row call per day, and stops safely when a pass cannot be
+ *   measured (no WEBHOOK_QUEUE binding / degraded driver).
  * - H4: every invocation bootstraps the worker before touching bindings.
+ * - H5: draining never turns into extra queue.send work — only the first pass relays.
  */
 import { beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { Env } from '@/env'
 
 type SweepCall = { sweep: string; opts?: unknown }
+type RelayResult = { pruned?: { outbox: number; deadDeliveries: number } }
 
 const sweepCalls: SweepCall[] = []
 let bootstrapCalls = 0
 let failFirstSweep = false
+/** Scripted relayOutbox returns for the current test; null = return undefined (unmeasurable). */
+let relayScript: RelayResult[] | null = null
 
 const mockWorkerEnv = {
   DB: {},
@@ -41,6 +46,8 @@ mock.module('@/runtime/bootstrap', () => ({
     bootstrapCalls += 1
   },
 }))
+// DB.prepare is intentionally absent: the non-converged backlog COUNT must degrade, not throw out
+// of the sweep. Tests that reach it prove the swallow.
 mock.module('@/database/db', () => ({ ...dbModule, createDb: () => ({}) }))
 mock.module('@/scheduling/schedule-intents.repository', () => ({
   ...intentsModule,
@@ -53,6 +60,10 @@ mock.module('@/webhooks/outbox-relay', () => ({
   ...relayModule,
   relayOutbox: async (_db: unknown, _queue: unknown, _build: unknown, opts?: unknown) => {
     sweepCalls.push({ sweep: 'webhook_outbox', opts })
+    if (!relayScript) return undefined
+    // Exhausted script means "nothing left to delete", so a correct loop terminates naturally
+    // and a runaway loop is bounded by the caller's own maxPasses.
+    return relayScript.shift() ?? { pruned: { outbox: 0, deadDeliveries: 0 } }
   },
 }))
 mock.module('@/cache/snapshot.service', () => ({
@@ -91,7 +102,13 @@ beforeEach(() => {
   sweepCalls.length = 0
   bootstrapCalls = 0
   failFirstSweep = false
+  relayScript = null
 })
+
+const pruneOf = (call: SweepCall | undefined) =>
+  (call?.opts as { prune?: { olderThanDays?: number; limit?: number } } | undefined)?.prune
+const limitOf = (call: SweepCall | undefined) =>
+  (call?.opts as { limit?: number } | undefined)?.limit
 
 describe('worker.scheduled', () => {
   it('runs only the sweeps planned for the 5-minute trigger', async () => {
@@ -106,7 +123,16 @@ describe('worker.scheduled', () => {
     await scheduled({ cron: '*/5 * * * *' }, mockWorkerEnv, executionCtx)
     const outbox = sweepCalls.find((call) => call.sweep === 'webhook_outbox')
     expect(outbox?.opts).toMatchObject({ limit: 50, staleOnlyMs: 60_000 })
-    expect((outbox?.opts as { prune?: unknown }).prune).toBeUndefined()
+    expect(pruneOf(outbox)).toBeUndefined()
+  })
+
+  it('runs the light single-pass prune on the 30-minute trigger, without relaying', async () => {
+    const scheduled = await getScheduled()
+    await scheduled({ cron: '*/30 * * * *' }, mockWorkerEnv, executionCtx)
+    expect(sweepCalls.map((call) => call.sweep)).toEqual(['cache_tags', 'webhook_outbox'])
+    const light = sweepCalls[1]
+    expect(limitOf(light)).toBe(0)
+    expect(pruneOf(light)).toEqual({ olderThanDays: 30, limit: 1000 })
   })
 
   it('passes bounded retention pruning on the daily trigger', async () => {
@@ -115,7 +141,8 @@ describe('worker.scheduled', () => {
     expect(sweepCalls.map((call) => call.sweep)).toEqual(['webhook_outbox'])
     expect(sweepCalls[0]?.opts).toMatchObject({
       staleOnlyMs: 60_000,
-      prune: { olderThanDays: 30, limit: 500 },
+      limit: 50,
+      prune: { olderThanDays: 30, limit: 1000 },
     })
   })
 
@@ -123,16 +150,60 @@ describe('worker.scheduled', () => {
     failFirstSweep = true
     const scheduled = await getScheduled()
     await scheduled({ cron: '* * * * *' }, mockWorkerEnv, executionCtx)
-    // retention_prune reuses the relay, hence the second webhook_outbox entry.
+    // retention_prune_light and retention_prune both reuse the relay, hence 3 webhook_outbox rows.
     expect(sweepCalls.map((call) => call.sweep)).toEqual([
       'schedule_intents',
       'webhook_outbox',
       'asset_gc',
       'cache_tags',
       'webhook_outbox',
+      'webhook_outbox',
     ])
     expect(sweepCalls[sweepCalls.length - 1]?.opts).toMatchObject({
-      prune: { olderThanDays: 30, limit: 500 },
+      limit: 50,
+      prune: { olderThanDays: 30, limit: 1000 },
     })
+  })
+
+  it('drains the retention prune until a pass removes nothing', async () => {
+    relayScript = [
+      { pruned: { outbox: 1000, deadDeliveries: 1000 } },
+      { pruned: { outbox: 1000, deadDeliveries: 40 } },
+      { pruned: { outbox: 300, deadDeliveries: 0 } },
+      { pruned: { outbox: 0, deadDeliveries: 0 } },
+    ]
+    const scheduled = await getScheduled()
+    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    // One call per pass, and no extra pass after the zero-row pass.
+    expect(sweepCalls).toHaveLength(4)
+    expect(sweepCalls.map((call) => call.sweep)).toEqual([
+      'webhook_outbox',
+      'webhook_outbox',
+      'webhook_outbox',
+      'webhook_outbox',
+    ])
+    // H5: only the first pass relays.
+    expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0, 0])
+    expect(pruneOf(sweepCalls[1])).toEqual({ olderThanDays: 30, limit: 1000 })
+  })
+
+  it('stops after one pass when the prune result is unmeasurable, and never throws', async () => {
+    relayScript = [{}]
+    const scheduled = await getScheduled()
+    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    expect(sweepCalls).toHaveLength(1)
+  })
+
+  it('bounds the drain at maxPasses even when rows never run out', async () => {
+    // Script never yields a zero pass; the budget must stop the loop. The backlog COUNT then hits
+    // the un-mocked env.DB ({}), which must be swallowed rather than failing the sweep.
+    relayScript = Array.from({ length: 100 }, () => ({
+      pruned: { outbox: 1000, deadDeliveries: 1000 },
+    }))
+    const scheduled = await getScheduled()
+    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    expect(sweepCalls.length).toBeGreaterThan(1)
+    expect(sweepCalls.length).toBeLessThanOrEqual(20)
+    expect(sweepCalls.every((call) => call.sweep === 'webhook_outbox')).toBe(true)
   })
 })

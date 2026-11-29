@@ -1,0 +1,14 @@
+-- Cache-tag sweep indexing (round 2, cache integrity).
+--
+-- sweepCacheTags() prunes rows with `createdAt < cutoff` on a 30-minute cron.
+-- cache_tags had no index covering createdAt (0004 created the table with
+-- `tag` + `snapshotKey` indexes only; 0025/0032 reworked the tag index and
+-- 0033 added `cache_tags_tenant_idx`), so every sweep full scanned the table.
+-- This index makes both the age prune and the bounded legacy-row scan
+-- index-driven.
+--
+-- Idempotent and re-entrant by construction: `IF NOT EXISTS` makes a rerun (or
+-- a partially applied replay after a crash) a no-op, and the statement touches
+-- no data. Mirrored in src/database/schema/cache.schema.ts so the schema ->
+-- migrated-DB drift test stays honest.
+CREATE INDEX IF NOT EXISTS "cache_tags_created_at_idx" ON "cache_tags" ("createdAt");

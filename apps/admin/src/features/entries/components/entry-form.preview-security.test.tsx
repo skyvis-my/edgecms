@@ -1,7 +1,7 @@
 import '../../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { describe, expect, it, vi, beforeEach } from 'bun:test'
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
+import { act, cleanup, fireEvent, render, waitFor, within } from '@testing-library/react'
 
 // Mirror of @edgecms/client's preview bridge contract (the real bridge is
 // covered by packages/client/src/__tests__/preview.test.ts). The serializer is
@@ -76,6 +76,17 @@ const mockCollection = {
 const PREVIEW_ORIGIN = 'http://localhost:3000'
 const EDGECMS_PREVIEW_READY_TYPE = 'EDGECMS_PREVIEW_READY'
 
+// Per-file unique + monotonic cache-bust token: `${Date.now()}` alone can repeat
+// inside one millisecond and hand back the *previous* module instance, so a case
+// would silently exercise another case's module state.
+const FILE_TOKEN = `entry-form-preview-security-${process.pid}-${Math.random().toString(36).slice(2)}`
+let bypassSeq = 0
+
+function freshEntryFormModule(): Promise<typeof import('./entry-form')> {
+  bypassSeq += 1
+  return import(`./entry-form?bypass=${FILE_TOKEN}-${bypassSeq}`)
+}
+
 function dispatchReady(options: { origin: string; source: unknown }) {
   const event = new MessageEvent('message', {
     data: { type: EDGECMS_PREVIEW_READY_TYPE },
@@ -85,8 +96,38 @@ function dispatchReady(options: { origin: string; source: unknown }) {
   window.dispatchEvent(event)
 }
 
+/**
+ * Flush timers/microtasks for a bounded window. A negative security assertion must
+ * not be evaluated synchronously after a dispatch: a *late* postMessage would make
+ * `not.toHaveBeenCalled()` pass vacuously (i.e. a false green on the very thing
+ * this file exists to guard).
+ */
+async function settle(
+  pendingMs = 20,
+  rounds = 3
+): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, pendingMs))
+    })
+  }
+}
+
+/**
+ * Assert nothing was posted, but only after the settling window, so a late
+ * (still-incorrect) delivery fails the case. `postMessageMock` is the vi.fn()
+ * installed as the mocked iframe contentWindow's postMessage.
+ */
+async function expectNoPostMessage(postMessageMock: unknown): Promise<void> {
+  await settle()
+  expect(postMessageMock).not.toHaveBeenCalled()
+}
+
 describe('EntryForm preview postMessage security', () => {
   let queryClient: QueryClient
+  // Captured before the first beforeEach replaces fetch; restored in afterAll so
+  // this file cannot leak a mock fetch into later cases or files.
+  const originalFetch = globalThis.fetch
 
   beforeEach(() => {
     cleanup()
@@ -97,8 +138,21 @@ describe('EntryForm preview postMessage security', () => {
     }) as unknown as typeof globalThis.fetch
   })
 
+  afterEach(() => {
+    // Unmount here, not only in the next beforeEach: sibling files render the same
+    // `live-preview-iframe` testid into the shared jsdom document, so leftovers turn
+    // test ordering into "multiple elements" failures, and the component keeps its
+    // window message listener attached until it unmounts.
+    cleanup()
+    queryClient.clear()
+  })
+
+  afterAll(() => {
+    globalThis.fetch = originalFetch
+  })
+
   async function renderForm() {
-    const { EntryForm } = await import(`./entry-form?bypass=${Date.now()}`)
+    const { EntryForm } = await freshEntryFormModule()
     return render(
       <QueryClientProvider client={queryClient}>
         <EntryForm collection={mockCollection} mode='create' />
@@ -107,18 +161,29 @@ describe('EntryForm preview postMessage security', () => {
   }
 
   async function openPreviewWithMockedWindow() {
-    await renderForm()
-    fireEvent.click(screen.getByTestId('live-preview-toggle'))
+    const { container } = await renderForm()
+    // Scope every query to this render: a leaked sibling tree must not be able to
+    // satisfy (or "multiple elements"-break) an assertion, and must not be the
+    // element we drive events against.
+    const root = within(container)
+    fireEvent.click(root.getByTestId('live-preview-toggle'))
     await waitFor(() => {
-      expect(screen.getByText('Token Signed')).toBeDefined()
+      expect(root.getByText('Token Signed')).toBeDefined()
     })
-    const iframe = screen.getByTestId('live-preview-iframe') as HTMLIFrameElement
+    const iframe = root.getByTestId('live-preview-iframe') as HTMLIFrameElement
     const postMessageMock = vi.fn()
     Object.defineProperty(iframe, 'contentWindow', {
       value: { postMessage: postMessageMock },
       writable: true,
     })
-    return { iframe, postMessageMock }
+    // Drain first, then reset: signing the token legitimately streams the draft to
+    // the still-valid preview origin, and that post races with mockClear() when a
+    // case starts observing immediately. Settling here means a negative assertion
+    // only ever observes deliveries caused by the events the case dispatches.
+    await settle()
+    postMessageMock.mockClear()
+    expect(postMessageMock).not.toHaveBeenCalled()
+    return { container, root, iframe, postMessageMock }
   }
 
   it('pins postMessage targetOrigin to the preview URL origin (never *)', async () => {
@@ -129,6 +194,7 @@ describe('EntryForm preview postMessage security', () => {
     await waitFor(() => {
       expect(postMessageMock).toHaveBeenCalled()
     })
+    expect(postMessageMock.mock.calls.length).toBeGreaterThan(0)
     for (const call of postMessageMock.mock.calls) {
       expect(call[1]).toBe(PREVIEW_ORIGIN)
       expect(call[1]).not.toBe('*')
@@ -136,20 +202,20 @@ describe('EntryForm preview postMessage security', () => {
   })
 
   it('rejects EDGECMS_PREVIEW_READY from a wrong origin', async () => {
-    const { iframe, postMessageMock } = await openPreviewWithMockedWindow()
+    const { iframe, postMessageMock, root } = await openPreviewWithMockedWindow()
     postMessageMock.mockClear()
 
     await act(async () => {
       dispatchReady({ origin: 'http://evil.com', source: iframe.contentWindow })
     })
 
-    expect(postMessageMock).not.toHaveBeenCalled()
-    expect(screen.queryByText('Streaming Real-Time')).toBeNull()
-    expect(screen.getByText('Bridge Active')).toBeDefined()
+    await expectNoPostMessage(postMessageMock)
+    expect(root.queryByText('Streaming Real-Time')).toBeNull()
+    expect(root.getByText('Bridge Active')).toBeDefined()
   })
 
   it('rejects EDGECMS_PREVIEW_READY with matching origin but wrong/missing source window', async () => {
-    const { postMessageMock } = await openPreviewWithMockedWindow()
+    const { postMessageMock, root } = await openPreviewWithMockedWindow()
     postMessageMock.mockClear()
 
     await act(async () => {
@@ -157,12 +223,12 @@ describe('EntryForm preview postMessage security', () => {
       dispatchReady({ origin: PREVIEW_ORIGIN, source: { postMessage: vi.fn() } })
     })
 
-    expect(postMessageMock).not.toHaveBeenCalled()
-    expect(screen.queryByText('Streaming Real-Time')).toBeNull()
+    await expectNoPostMessage(postMessageMock)
+    expect(root.queryByText('Streaming Real-Time')).toBeNull()
   })
 
   it('accepts EDGECMS_PREVIEW_READY only from pinned origin AND the embedded iframe window', async () => {
-    const { iframe, postMessageMock } = await openPreviewWithMockedWindow()
+    const { iframe, postMessageMock, root } = await openPreviewWithMockedWindow()
     postMessageMock.mockClear()
 
     await act(async () => {
@@ -171,16 +237,17 @@ describe('EntryForm preview postMessage security', () => {
 
     await waitFor(() => {
       expect(postMessageMock).toHaveBeenCalled()
-      expect(screen.getByText('Streaming Real-Time')).toBeDefined()
+      expect(root.getByText('Streaming Real-Time')).toBeDefined()
     })
     expect(postMessageMock.mock.calls[0]![1]).toBe(PREVIEW_ORIGIN)
   })
 
   it('does not stream or load the iframe for non-http(s) preview target URLs', async () => {
-    const { iframe, postMessageMock } = await openPreviewWithMockedWindow()
+    const { iframe, postMessageMock, container } = await openPreviewWithMockedWindow()
     postMessageMock.mockClear()
 
-    const urlInput = document.getElementById('preview-target-url') as HTMLInputElement
+    const urlInput = container.querySelector('#preview-target-url') as HTMLInputElement
+    expect(urlInput).not.toBeNull()
     await act(async () => {
       fireEvent.change(urlInput, { target: { value: 'javascript:alert(1)' } })
     })
@@ -193,11 +260,11 @@ describe('EntryForm preview postMessage security', () => {
       dispatchReady({ origin: PREVIEW_ORIGIN, source: iframe.contentWindow })
     })
 
-    expect(postMessageMock).not.toHaveBeenCalled()
+    await expectNoPostMessage(postMessageMock)
   })
 
   it('getPreviewTargetOrigin validates http(s) only', async () => {
-    const { getPreviewTargetOrigin } = await import(`./entry-form?bypass=${Date.now()}`)
+    const { getPreviewTargetOrigin } = await freshEntryFormModule()
     expect(getPreviewTargetOrigin('http://localhost:3000/preview')).toBe(PREVIEW_ORIGIN)
     expect(getPreviewTargetOrigin('https://preview.example.com/x')).toBe('https://preview.example.com')
     expect(getPreviewTargetOrigin('javascript:alert(1)')).toBeNull()

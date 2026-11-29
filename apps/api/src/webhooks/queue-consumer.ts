@@ -11,6 +11,7 @@ import { and, eq } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { buildTraceparent, isValidInboundRequestId } from '@/observability/tracing'
 import {
   canDeliver,
   resolveEventTenantScope,
@@ -147,39 +148,38 @@ async function recordDelivery(
 }
 
 /**
- * Build outbound trace headers (traceparent + x-request-id) so webhook
- * receivers can correlate deliveries with the originating request trace.
- * Defensive: prefers observability/tracing's buildTraceparent helper when
- * present (landing concurrently), falls back to createTraceparentHeader,
- * and degrades to x-request-id only if the module cannot be loaded.
+ * Build outbound trace headers (traceparent + x-request-id +
+ * x-webhook-delivery-id) for one delivery attempt.
+ *
+ * Correlation contract:
+ * - `x-request-id` carries the STABLE delivery correlationId embedded in the
+ *   queue message by the producer at enqueue time. Cloudflare Queue
+ *   msg.retry() redelivers the same body, so every attempt of one delivery
+ *   shares this id, and it links back to the originating request's committed
+ *   event (event id == command outboxEventId for command events). Legacy
+ *   in-flight messages without the field fall back to the stable event id;
+ *   only a malformed/missing event id degrades to a per-attempt id.
+ * - `traceparent` derives its trace id deterministically from the same
+ *   correlation id (stable across retries), while its span id is fresh per
+ *   attempt — standard W3C child-span semantics for repeated deliveries.
+ * - `x-webhook-delivery-id` is the per-attempt deliveryAttemptId: distinct
+ *   from the stable correlation identity above.
+ *
+ * Naming honesty: the originating HTTP request's trace id is NOT available
+ * at enqueue time (the command engine does not propagate ctx.requestMeta
+ * into event metadata), so correlation anchors on the event/command id
+ * rather than the inbound request trace.
  */
-async function buildOutboundTraceHeaders(): Promise<Record<string, string>> {
-  const requestId = crypto.randomUUID()
-  const headers: Record<string, string> = { 'x-request-id': requestId }
-  try {
-    const tracing = (await import('@/observability/tracing')) as {
-      buildTraceparent?: (traceId?: string) => string
-      createTraceparentHeader?: (traceId: string) => string
-    }
-    const traceId = requestId.replace(/-/g, '')
-    let traceparent: string | undefined
-    if (typeof tracing.buildTraceparent === 'function') {
-      try {
-        traceparent = tracing.buildTraceparent(traceId)
-      } catch {
-        traceparent = undefined
-      }
-    }
-    if (!traceparent && typeof tracing.createTraceparentHeader === 'function') {
-      traceparent = tracing.createTraceparentHeader(traceId)
-    }
-    if (typeof traceparent === 'string' && traceparent.length > 0) {
-      headers.traceparent = traceparent
-    }
-  } catch {
-    // Tracing module unavailable — deliver with x-request-id only.
+function buildOutboundTraceHeaders(message: WebhookQueueMessage): Record<string, string> {
+  const candidate = (message.correlationId ?? message.eventPayload?.id ?? '').trim()
+  const correlationId = isValidInboundRequestId(candidate) ? candidate : undefined
+  const deliveryAttemptId = crypto.randomUUID()
+  const stableCorrelationId = correlationId ?? deliveryAttemptId
+  return {
+    'x-request-id': stableCorrelationId,
+    'x-webhook-delivery-id': deliveryAttemptId,
+    traceparent: buildTraceparent(stableCorrelationId),
   }
-  return headers
 }
 
 /**
@@ -207,9 +207,10 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       }
     }
 
-    // Build headers. Trace headers propagate the delivery correlation id;
-    // signing headers and webhook-configured headers keep precedence.
-    const traceHeaders = await buildOutboundTraceHeaders()
+    // Build headers. Trace headers propagate the delivery correlation id
+    // (stable across retries via the queue message body); signing headers and
+    // webhook-configured headers keep precedence.
+    const traceHeaders = buildOutboundTraceHeaders(message)
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'EdgeCMS-Webhooks/1.0',

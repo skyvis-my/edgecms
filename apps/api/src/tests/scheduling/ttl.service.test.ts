@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { computeDynamicTTL } = await import(`../../scheduling/ttl.service?bypass=${Date.now()}`)
+const { computeDynamicTTL, computeBoundedTTL } = await import(
+  `../../scheduling/ttl.service?bypass=${Date.now()}`
+)
 
 describe('TTL Service', () => {
   const testCollectionId = 'test-collection-id'
@@ -20,14 +22,26 @@ describe('TTL Service', () => {
     expect(ttl).toBe(3600)
   })
 
-  it('returns minimum TTL of 60 seconds when transition is imminent', async () => {
-    // Create entry with publish_at in 30 seconds (below minimum)
+  it('honors an imminent transition below the 60s floor instead of serving stale', async () => {
+    // Create entry with publish_at in 30 seconds (below the anti-thrash floor).
+    // The old behavior returned 60, serving the entry stale for up to 30s
+    // after the transition; the TTL must now expire before the transition.
     const now = new Date()
     const publishAt = new Date(now.getTime() + 30 * 1000).toISOString()
 
     const mockDb = createChainableDb([{ publishAt, unpublishAt: null }])
     const ttl = await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 1800)
-    expect(ttl).toBe(60) // Capped at minimum
+    expect(ttl).toBeGreaterThanOrEqual(25)
+    expect(ttl).toBeLessThanOrEqual(30)
+  })
+
+  it('applies a 5s absolute minimum for sub-5s transitions (no zero TTL thrash)', async () => {
+    const now = new Date()
+    const publishAt = new Date(now.getTime() + 2 * 1000).toISOString()
+
+    const mockDb = createChainableDb([{ publishAt, unpublishAt: null }])
+    const ttl = await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 1800)
+    expect(ttl).toBe(5)
   })
 
   it('returns computed TTL when transition is within default TTL window', async () => {
@@ -134,6 +148,29 @@ describe('TTL Service', () => {
     await computeDynamicTTL(mockDb as unknown as Database, testCollectionId, 1800)
 
     expect(containsLiteral(whereCalls[0], 'scheduled')).toBe(false)
+  })
+})
+
+describe('computeBoundedTTL', () => {
+  it('keeps the 60s anti-thrash floor when the transition is farther than the floor', () => {
+    expect(computeBoundedTTL(60, 1800)).toBe(60)
+    expect(computeBoundedTTL(59, 1800)).toBe(59) // imminent: floor yields
+    expect(computeBoundedTTL(300, 1800)).toBe(300)
+  })
+
+  it('clamps absurd or negative time-to-transition to the 5s hard minimum', () => {
+    expect(computeBoundedTTL(0, 1800)).toBe(5)
+    expect(computeBoundedTTL(-30, 1800)).toBe(5) // clock skew must not zero the TTL
+  })
+
+  it('applies default/max bounds when no transition is pending', () => {
+    expect(computeBoundedTTL(null, 1800)).toBe(1800)
+    expect(computeBoundedTTL(null, 7200)).toBe(3600)
+  })
+
+  it('never exceeds maxTTL even for default or far transitions', () => {
+    expect(computeBoundedTTL(7200, 5000)).toBe(3600) // default capped
+    expect(computeBoundedTTL(30, 1800, 60, 10)).toBe(10) // max below imminent cap
   })
 })
 

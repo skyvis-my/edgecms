@@ -91,6 +91,16 @@ describe('executeCommand', () => {
         insert: mockInsert,
       } as unknown as Database,
       actor: { userId: 'user1', source: 'admin' },
+      // R2 contract: engine authorization no longer infers trust from the
+      // harness db's capabilities (`typeof db.select === 'function'`); internal
+      // test contexts must opt in explicitly (commands/engine.ts:286-302).
+      // Without it the executor gate's fail-closed role lookup denies every
+      // command before it reaches the engine mechanics these tests cover
+      // (observed without the flag: 37 fails, 14x Received: "FORBIDDEN").
+      // Fixture flag only — no production assertion changes: RBAC is still
+      // exercised against a queryable db in commands/engine.rbac.test.ts, where
+      // the ABSENCE of this flag is asserted to DENY.
+      trustedInternal: true,
     }
   })
 

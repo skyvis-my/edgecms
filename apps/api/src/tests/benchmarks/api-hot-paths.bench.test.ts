@@ -14,6 +14,13 @@ import {
 } from './api-route-manifest'
 import { runBenchmarkCase, type BenchmarkCase } from './benchmark-harness'
 
+// Rate-limit buckets key on the authenticated actor (`user:<id>` wins over the
+// client IP in getRateLimitKey) and normalizePathForRateLimit collapses every
+// /api/admin/<resource>/** subroute into one bucket, so ~50 requests per case
+// would 429 a later case that shares a route class. Each case runs under its own
+// actor id; the limiter still executes on every request.
+let benchActorId = 'bench-user-1'
+
 const mockSession = {
   user: {
     id: 'bench-user-1',
@@ -28,7 +35,10 @@ const mockSession = {
 }
 
 const mockAuthHandler = vi.fn(() => new Response('Not Found', { status: 404 }))
-const mockGetSession = vi.fn(async () => mockSession)
+const mockGetSession = vi.fn(async () => ({
+  ...mockSession,
+  user: { ...mockSession.user, id: benchActorId },
+}))
 const mockPublicService = {
   getCollectionList: vi.fn(async () => ({
     success: true,
@@ -739,7 +749,7 @@ describe('API in-process benchmark contract', () => {
         request: () => new Request('http://localhost/api/me'),
         assertResponse: (_response, body) => {
           const parsed = parseJsonBody(body) as { id?: unknown }
-          expect(parsed.id).toBe('bench-user-1')
+          expect(parsed.id).toBe(benchActorId)
         },
       },
       {
@@ -1280,10 +1290,12 @@ describe('API in-process benchmark contract', () => {
     const summaries = []
     let caseIndex = 0
     for (const testCase of cases) {
-      // Isolate benchmark requests from the shared anonymous rate-limit
-      // bucket (unique reserved-range client IP per request); the limiter
-      // has dedicated suites — here it would 429 the hot-path sample loop.
+      // Isolate benchmark requests from the shared rate-limit bucket: a unique
+      // reserved-range client IP plus a unique actor id per case, so warmup and
+      // sampling never consume another case's budget. The limiter has dedicated
+      // suites — here it would 429 the hot-path sample loop.
       const idx = caseIndex++
+      benchActorId = `bench-user-${idx + 1}`
       const isolatedCase: BenchmarkCase = {
         ...testCase,
         request: (iteration: number) => {

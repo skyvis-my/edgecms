@@ -524,9 +524,12 @@ export const assetsService = {
         keysToDelete.map(async (key) => {
           try {
             await r2.delete(key)
-            await r2GcRepository.markSentByKey(db, key)
+            // Tenant-predicate-scoped mark: this path just enqueued under
+            // tenantScope, so the finalisation must not match other tenants'
+            // rows on a shared key (0036 made (tenant, key) the dedup unit).
+            await r2GcRepository.markSentByKey(db, key, tenantScope)
           } catch (err) {
-            await r2GcRepository.markFailedByKey(db, key)
+            await r2GcRepository.markFailedByKey(db, key, tenantScope)
             throw err
           }
         })

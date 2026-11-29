@@ -5,6 +5,7 @@ import {
   createTraceparentHeader,
   getOrCreateRequestId,
   isValidInboundRequestId,
+  isValidInboundTraceparent,
 } from './tracing'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -99,5 +100,76 @@ describe('inbound x-request-id validation', () => {
       },
     })
     expect(getOrCreateRequestId(request)).toBe(traceId)
+  })
+})
+
+describe('W3C all-zero traceparent rejection (null traceparent must not collapse traces)', () => {
+  const NULL_TRACEPARENT = '00-00000000000000000000000000000000-0000000000000000-00'
+  const ALL_ZERO_SPAN_TRACEPARENT = '00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01'
+
+  it('two genuinely separate requests sending the null traceparent get DIFFERENT ids', () => {
+    const first = new Request('http://localhost/a', {
+      headers: { traceparent: NULL_TRACEPARENT },
+    })
+    const second = new Request('http://localhost/b', {
+      headers: { traceparent: NULL_TRACEPARENT },
+    })
+    const id1 = getOrCreateRequestId(first)
+    const id2 = getOrCreateRequestId(second)
+    expect(id1).not.toBe(id2)
+    for (const id of [id1, id2]) {
+      expect(id).toMatch(UUID_RE)
+      expect(id).not.toBe('0'.repeat(32))
+      expect(id).not.toBe('00000000-0000-0000-0000-000000000000')
+      // The minted id also yields distinct outbound traceparents downstream.
+      expect(buildTraceparent(id).split('-')[1]).not.toBe('0'.repeat(32))
+    }
+    // And the collapse must not reproduce across repeated calls per request.
+    expect(getOrCreateRequestId(first)).toBe(id1)
+    expect(getOrCreateRequestId(second)).toBe(id2)
+  })
+
+  it('a conforming upstream traceparent still propagates unchanged', () => {
+    const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
+    const request = new Request('http://localhost/', {
+      headers: { traceparent: `00-${traceId}-00f067e047910b95-01` },
+    })
+    expect(getOrCreateRequestId(request)).toBe(traceId)
+    expect(isValidInboundTraceparent(`00-${traceId}-00f067e047910b95-01`)).toBe(true)
+  })
+
+  it('rejects null traceparent and all-zero span-id traceparents', () => {
+    expect(isValidInboundTraceparent(NULL_TRACEPARENT)).toBe(false)
+    expect(isValidInboundTraceparent(ALL_ZERO_SPAN_TRACEPARENT)).toBe(false)
+    expect(isValidInboundTraceparent('invalid')).toBe(false)
+    // All-zero span id with a real trace id must NOT echo the trace id either:
+    // W3C treats the whole traceparent as invalid.
+    const request = new Request('http://localhost/', {
+      headers: { traceparent: ALL_ZERO_SPAN_TRACEPARENT },
+    })
+    const id = getOrCreateRequestId(request)
+    expect(id).toMatch(UUID_RE)
+    expect(id).not.toBe('4bf92f3577b34da6a3ce929d0e0e4736')
+  })
+
+  it('mints fresh ids even when a null traceparent arrives with an all-zero x-request-id', () => {
+    const first = new Request('http://localhost/', {
+      headers: {
+        traceparent: NULL_TRACEPARENT,
+        'x-request-id': '00000000000000000000000000000000',
+      },
+    })
+    const second = new Request('http://localhost/', {
+      headers: { 'x-request-id': '00000000-0000-0000-0000-000000000000' },
+    })
+    const id1 = getOrCreateRequestId(first)
+    const id2 = getOrCreateRequestId(second)
+    expect(id1).toMatch(UUID_RE)
+    expect(id1).not.toBe('0'.repeat(32))
+    expect(id2).toMatch(UUID_RE)
+    expect(id2).not.toBe('00000000-0000-0000-0000-000000000000')
+    expect(id1).not.toBe(id2)
+    expect(isValidInboundRequestId('0'.repeat(32))).toBe(false)
+    expect(isValidInboundRequestId('00000000-0000-0000-0000-000000000000')).toBe(false)
   })
 })

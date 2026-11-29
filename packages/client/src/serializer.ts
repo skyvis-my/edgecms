@@ -217,39 +217,286 @@ function isSafeRawUrl(rawUrl: string): boolean {
   return scheme === 'http' || scheme === 'https' || scheme === 'mailto' || scheme === 'tel'
 }
 
+const RAW_HTML_BLOCKED_TAGS = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'link', 'meta', 'base',
+  'form', 'input', 'button', 'textarea', 'select', 'option', 'frame', 'frameset', 'applet',
+])
+
+/** Tags whose entire element (start tag, content, end tag) is removed when closed. */
+const RAW_HTML_BLOCKED_ELEMENTS = new Set(['script', 'style', 'iframe', 'object'])
+
+const RAW_HTML_BLOCKED_ATTRS = new Set([
+  'style', 'srcset', 'srcdoc', 'formaction', 'xlink:href', 'ping', 'background',
+])
+
+const RAW_HTML_URL_ATTRS = new Set(['href', 'src'])
+
+type RawHtmlAttr = { name: string; value: string; hasValue: boolean }
+
+type RawHtmlTag = {
+  /** Index just after the tag's terminating `>` (or html.length when unterminated). */
+  end: number
+  terminated: boolean
+  closing: boolean
+  name: string
+  attrs: RawHtmlAttr[]
+}
+
+function isHtmlWhitespace(ch: string | undefined): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\f' || ch === '\r'
+}
+
+/**
+ * Scans one start/end tag beginning at `start` (the `<`), following the WHATWG
+ * HTML tokenizer rules for attribute boundaries: names terminate at whitespace,
+ * `/`, `>`, or `=`; a new attribute may start immediately after a previous value's
+ * closing quote or after a `/`; unquoted values end at whitespace or `>`; quoted
+ * values swallow `>`. Returns null when `<` does not open a tag (per spec, a `<`
+ * not followed by a letter is literal text).
+ */
+function readRawHtmlTag(html: string, start: number): RawHtmlTag | null {
+  const n = html.length
+  let i = start + 1
+  let closing = false
+  if (html[i] === '/') {
+    closing = true
+    i += 1
+  }
+  if (!/[a-zA-Z]/.test(html[i] ?? '')) return null
+
+  let name = ''
+  while (
+    i < n &&
+    !isHtmlWhitespace(html[i]) &&
+    html[i] !== '/' &&
+    html[i] !== '>' &&
+    html[i] !== '='
+  ) {
+    name += html[i]
+    i += 1
+  }
+
+  const attrs: RawHtmlAttr[] = []
+  let terminated = false
+  while (i < n) {
+    while (i < n && isHtmlWhitespace(html[i])) i += 1
+    if (i >= n) break
+    if (html[i] === '>') {
+      i += 1
+      terminated = true
+      break
+    }
+    if (html[i] === '/') {
+      i += 1
+      continue
+    }
+
+    let attrName = ''
+    while (
+      i < n &&
+      !isHtmlWhitespace(html[i]) &&
+      html[i] !== '/' &&
+      html[i] !== '>' &&
+      html[i] !== '='
+    ) {
+      attrName += html[i]
+      i += 1
+    }
+
+    let k = i
+    while (k < n && isHtmlWhitespace(html[k])) k += 1
+    let value = ''
+    let hasValue = false
+
+    if (html[k] === '=') {
+      k += 1
+      while (k < n && isHtmlWhitespace(html[k])) k += 1
+      hasValue = true
+      const quote = html[k]
+      if (quote === '"' || quote === "'") {
+        k += 1
+        while (k < n && html[k] !== quote) {
+          value += html[k]
+          k += 1
+        }
+        if (k < n) k += 1
+        i = k
+        attrs.push({ name: attrName, value, hasValue })
+      } else if (quote === '>' || quote === undefined) {
+        attrs.push({ name: attrName, value: '', hasValue: true })
+        i = quote === '>' ? k + 1 : k
+        if (quote === '>') {
+          terminated = true
+          break
+        }
+      } else {
+        while (k < n && !isHtmlWhitespace(html[k]) && html[k] !== '>') {
+          value += html[k]
+          k += 1
+        }
+        if (html[k] === '>') {
+          k += 1
+          terminated = true
+        }
+        i = k
+        attrs.push({ name: attrName, value, hasValue })
+        if (terminated) break
+      }
+    } else if (html[k] === '>') {
+      attrs.push({ name: attrName, value: '', hasValue: true })
+      i = k + 1
+      terminated = true
+      break
+    } else {
+      attrs.push({ name: attrName, value, hasValue })
+      i = k > i ? k : i
+    }
+  }
+
+  return { end: i, terminated, closing, name, attrs }
+}
+
+function escapeRawHtmlNamePart(value: string): string {
+  return value.replace(/</g, '&lt;').replace(/"/g, '&quot;')
+}
+
+function escapeRawHtmlValue(value: string): string {
+  return value.replace(/</g, '&lt;').replace(/"/g, '&quot;')
+}
+
+/** Finds the end (index after `>`) of `</tagName ...>` starting from `from`, quote-aware. */
+function findRawHtmlElementEnd(html: string, from: number, tagName: string): number {
+  const closeRe = new RegExp('</' + tagName + '[\\s/>]', 'i')
+  const rest = html.slice(from)
+  const match = closeRe.exec(rest)
+  if (!match) return -1
+  const tag = readRawHtmlTag(html, from + match.index)
+  if (!tag || !tag.terminated) return html.length
+  return tag.end
+}
+
+/**
+ * Single-pass tag sanitizer: parses tags with browser attribute-boundary rules,
+ * removes blocked tags (and whole blocked elements), drops event-handler and
+ * dangerous attributes, and neutralizes non-allowlisted href/src schemes.
+ * Clean, well-formed tags are emitted byte-identical; only tags that need a
+ * change (or contain `<`/quote artifacts in names) are rebuilt with quoted,
+ * escaped values so removals can never splice a new live tag together.
+ */
+function sanitizeRawHtmlTags(html: string): string {
+  let out = ''
+  let i = 0
+  const n = html.length
+
+  while (i < n) {
+    const lt = html.indexOf('<', i)
+    if (lt === -1) {
+      out += html.slice(i)
+      break
+    }
+    out += html.slice(i, lt)
+    i = lt
+
+    if (html.startsWith('<!--', i)) {
+      const end = html.indexOf('-->', i + 4)
+      const stop = end === -1 ? n : end + 3
+      out += html.slice(i, stop)
+      i = stop
+      continue
+    }
+    if (html[i + 1] === '!' || html[i + 1] === '?') {
+      const gt = html.indexOf('>', i + 2)
+      const stop = gt === -1 ? n : gt + 1
+      out += html.slice(i, stop)
+      i = stop
+      continue
+    }
+
+    const tag = readRawHtmlTag(html, i)
+    if (!tag) {
+      out += '<'
+      i += 1
+      continue
+    }
+
+    const lowerName = tag.name.toLowerCase()
+    if (RAW_HTML_BLOCKED_TAGS.has(lowerName)) {
+      if (!tag.closing && RAW_HTML_BLOCKED_ELEMENTS.has(lowerName)) {
+        const elemEnd = findRawHtmlElementEnd(html, tag.end, lowerName)
+        if (elemEnd !== -1) {
+          i = elemEnd
+          continue
+        }
+      }
+      i = tag.end
+      continue
+    }
+
+    if (!tag.terminated) {
+      // Browsers discard an unterminated tag (and everything after its `<`);
+      // dropping it here matches that and prevents quote-revival on concatenation.
+      i = n
+      continue
+    }
+
+    let changed = false
+    const kept: RawHtmlAttr[] = []
+    for (const attr of tag.attrs) {
+      const lowerAttr = attr.name.toLowerCase()
+      if (/^on[a-z]+$/.test(lowerAttr)) {
+        changed = true
+        continue
+      }
+      if (RAW_HTML_BLOCKED_ATTRS.has(lowerAttr)) {
+        changed = true
+        continue
+      }
+      if (lowerAttr === '' || lowerAttr.startsWith('=') || lowerAttr.includes('"') || lowerAttr.includes('<')) {
+        changed = true
+        continue
+      }
+      if (RAW_HTML_URL_ATTRS.has(lowerAttr) && attr.hasValue && !isSafeRawUrl(attr.value)) {
+        kept.push({ name: attr.name, value: '#', hasValue: true })
+        changed = true
+        continue
+      }
+      kept.push(attr)
+    }
+
+    const original = html.slice(i, tag.end)
+    if (!changed && !tag.name.includes('<')) {
+      out += original
+    } else {
+      let rebuilt = '<' + (tag.closing ? '/' : '') + escapeRawHtmlNamePart(tag.name)
+      for (const attr of kept) {
+        rebuilt += ' ' + escapeRawHtmlNamePart(attr.name)
+        if (attr.hasValue) rebuilt += '="' + escapeRawHtmlValue(attr.value) + '"'
+      }
+      rebuilt += '>'
+      out += rebuilt
+    }
+    i = tag.end
+  }
+
+  return out
+}
+
 /**
  * Sanitizes arbitrary raw HTML strings. Defense-in-depth only: callers rendering
  * untrusted HTML must still isolate it (e.g. a sandboxed iframe without
- * allow-same-origin). Strips script/iframe/form tags, event handlers, dangerous
- * attributes (style, srcset, formaction, srcdoc, xlink:href, ...) and neutralizes
- * non-allowlisted URL schemes, including entity-encoded variants.
+ * allow-same-origin). Parses tags with browser attribute-boundary rules
+ * (whitespace, `/`, and post-closing-quote adjacency all start attributes) and
+ * removes script/iframe/form tags (whole script/style/iframe/object elements are
+ * dropped), event-handler attributes (on*), dangerous attributes (style, srcset,
+ * srcdoc, formaction, xlink:href, ping, background), and neutralizes
+ * non-allowlisted URL schemes in href/src, including entity-encoded variants.
+ * Because rules apply per parsed attribute (not per regex match on the raw
+ * string), separator tricks such as `<img/onerror=...>` or
+ * `<a href="x"onclick=...>` are caught.
  */
 export function sanitizeHtmlString(rawHtml: string): string {
   if (!rawHtml) return ''
-  return rawHtml
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
-    .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
-    .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
-    .replace(/<embed\b[^>]*>/gi, '')
-    .replace(
-      /<\/?(?:script|style|iframe|object|embed|svg|math|link|meta|base|form|input|button|textarea|select|option|frame|frameset|applet)\b[^>]*>/gi,
-      ''
-    )
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(
-      /\s+(?:style|srcset|srcdoc|formaction|xlink:href|ping|background)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
-      ''
-    )
-    .replace(
-      /(\s(?:href|src)\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/gi,
-      (_match, prefix: string, value: string) => {
-        const unquoted =
-          value.startsWith('"') || value.startsWith("'") ? value.slice(1, -1) : value
-        if (!isSafeRawUrl(unquoted)) return `${prefix}"#"`
-        return `${prefix}"${unquoted.replace(/"/g, '&quot;')}"`
-      }
-    )
+  return sanitizeRawHtmlTags(rawHtml)
 }
 
 /**

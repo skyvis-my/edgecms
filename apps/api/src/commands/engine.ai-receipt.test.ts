@@ -81,6 +81,11 @@ describe('engine mandatory preview receipt for AI-originated commands', () => {
     ctx = {
       db: { insert: mockInsert } as unknown as Database,
       actor: { userId: 'user1', source: 'ai' },
+      // R2-D4: this suite exercises preview-receipt behavior, not RBAC. The
+      // insert-only test double cannot resolve actor identity, so the flow
+      // must OPT IN explicitly (the engine no longer infers trust from a
+      // missing db.select).
+      trustedInternal: true,
     }
   })
 

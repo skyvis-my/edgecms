@@ -102,7 +102,10 @@ describe('dead-letter queue persistence (real D1 + mock queue)', () => {
       attempts: 5,
     })
     expect(ok).toBe(true)
-    const rows = await listDeadDeliveries(harness.db)
+    // RESTATED for the fail-closed scope contract (DEFECT 2/5): reads now
+    // REQUIRE an explicit scope; this payload has no tenant, so the smoke
+    // test opts into the explicit cross-tenant system read.
+    const rows = await listDeadDeliveries(harness.db, 50, { allTenants: true })
     expect(rows).toHaveLength(1)
     expect(rows[0]!.queue).toBe('webhook-delivery')
     expect(rows[0]!.error).toBe('exhausted retries')
@@ -113,9 +116,12 @@ describe('dead-letter queue persistence (real D1 + mock queue)', () => {
   it('redriveDeadDeliveries re-enqueues onto the queue and deletes the rows', async () => {
     await recordDeadDelivery(harness.db, { payload: { eventId: 'd1' }, error: 'x', attempts: 3 })
     await recordDeadDelivery(harness.db, { payload: { eventId: 'd2' }, error: 'y', attempts: 4 })
-    const result = await redriveDeadDeliveries({ DB: harness.db, WEBHOOK_QUEUE: queue })
+    const result = await redriveDeadDeliveries(
+      { DB: harness.db, WEBHOOK_QUEUE: queue },
+      { limit: 50, scope: { allTenants: true } }
+    )
     expect(result).toEqual({ redriven: 2, failed: 0 })
     expect(queue.send).toHaveBeenCalledTimes(2)
-    expect(await listDeadDeliveries(harness.db)).toEqual([])
+    expect(await listDeadDeliveries(harness.db, 50, { allTenants: true })).toEqual([])
   })
 })

@@ -4,7 +4,7 @@ import { createAuth } from '@/auth/auth'
 import { getSessionForRequest } from '@/auth/session-cache'
 import type { CommandContext } from '@/commands/engine'
 import type { Database } from '@/database/db'
-import type { Env } from '@/env'
+import { isDevEnvironment, type Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
@@ -97,6 +97,7 @@ async function resolveMcpAuth(
     const auth = createAuth(workerEnv.DB, {
       secret: workerEnv.BETTER_AUTH_SECRET,
       baseURL,
+      allowDevOrigins: isDevEnvironment(workerEnv),
       entra: {
         clientId: workerEnv.ENTRA_CLIENT_ID,
         clientSecret: workerEnv.ENTRA_CLIENT_SECRET,
@@ -226,27 +227,31 @@ async function handleMcpRequest(ctx: McpRequestContext) {
       extractTenantSlug(requestPathname),
       clientIp
     )
-    for (let i = 0; i < unitsToCharge; i++) {
-      const rate = await consumeRateLimitDistributed(rateLimitKey, {
-        kv,
-        windowMs: mcpPolicy.windowMs,
-        limit: mcpPolicy.limit,
-        source: ctx,
-        // After the first KV-synced decision, remaining units of this batch
-        // decide from the L1 bucket (persisted via waitUntil) so a 25-message
-        // batch stays at one blocking KV read.
-        l1TtlMs: mcpPolicy.windowMs,
-      })
-      if (!rate.allowed) {
-        set.status = 429
-        return {
-          jsonrpc: '2.0',
-          id: firstMessageId,
-          error: {
-            code: -32000,
-            message: 'Rate limited: MCP message budget exceeded for this window',
-          },
-        }
+    // Charge the whole batch in ONE atomic multi-unit decision: the batch
+    // costs N tokens (one per message), not 1 token per batch — but it is
+    // consumed as a single `cost=N` charge instead of N sequential calls.
+    // That keeps a 25-message batch at one KV read and at most one coalesced
+    // CAS write on the key (previously up to 24 read-modify-writes amplified
+    // the same key and raced each other), and a charge that would exceed the
+    // window budget is rejected wholesale without consuming.
+    const rate = await consumeRateLimitDistributed(rateLimitKey, {
+      kv,
+      windowMs: mcpPolicy.windowMs,
+      limit: mcpPolicy.limit,
+      cost: unitsToCharge,
+      failureMode: mcpPolicy.failureMode,
+      source: ctx,
+      l1TtlMs: mcpPolicy.windowMs,
+    })
+    if (!rate.allowed) {
+      set.status = 429
+      return {
+        jsonrpc: '2.0',
+        id: firstMessageId,
+        error: {
+          code: -32000,
+          message: 'Rate limited: MCP message budget exceeded for this window',
+        },
       }
     }
   }

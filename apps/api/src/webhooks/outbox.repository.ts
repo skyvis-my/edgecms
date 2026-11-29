@@ -203,20 +203,31 @@ export const outboxRepository = {
    * Deletes at most `limit` rows per call (oldest first) so a sweep can
    * never issue an unbounded DELETE. Best-effort: returns 0 on drivers
    * that cannot serve the query.
+   *
+   * `tenantId` is honored, not ignored: when set, ONLY rows whose
+   * tenant_scope equals it are pruned. When omitted the call is an
+   * EXPLICIT global/system prune across all tenants (the retention cron
+   * depends on this); it is never an accident — callers that hold a
+   * tenant boundary must pass tenantId.
    */
   async pruneSent(
     db: Database,
-    opts: { olderThanDays?: number; limit?: number } = {}
+    opts: { olderThanDays?: number; limit?: number; tenantId?: string } = {}
   ): Promise<number> {
     const days = Math.min(365, Math.max(1, Math.floor(opts.olderThanDays ?? 30) || 30))
     const limit = Math.min(1000, Math.max(1, Math.floor(opts.limit ?? 500) || 500))
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
     if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
     try {
+      const conditions = [
+        eq(webhookOutbox.status, 'sent'),
+        lte(webhookOutbox.createdAt, cutoff),
+        ...(opts.tenantId !== undefined ? [eq(webhookOutbox.tenantScope, opts.tenantId)] : []),
+      ]
       const staleRows = db
         .select({ id: webhookOutbox.id })
         .from(webhookOutbox)
-        .where(and(eq(webhookOutbox.status, 'sent'), lte(webhookOutbox.createdAt, cutoff)))
+        .where(and(...conditions))
         .orderBy(asc(webhookOutbox.createdAt))
         .limit(limit)
       const deleted = (await db

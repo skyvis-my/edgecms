@@ -3,6 +3,9 @@
  *
  * - Only SENT webhook_outbox rows older than the cutoff are pruned;
  *   pending/leased rows and fresh sent rows survive.
+ * - pruneSent HONORS opts.tenantId (webhook_outbox.tenant_scope): a scoped
+ *   prune never touches other tenants' rows; omitting tenantId is the
+ *   explicit system-wide prune used by the retention cron.
  * - dead_deliveries pruning keeps the json_extract tenant scoping and the
  *   webhook-delivery queue filter.
  * - Each prune call is bounded by `limit` (oldest first).
@@ -29,12 +32,17 @@ afterEach(() => {
   harness?.close()
 })
 
-async function seedOutbox(eventId: string, status: string, createdAt: string) {
+async function seedOutbox(
+  eventId: string,
+  status: string,
+  createdAt: string,
+  tenantScope = 'global'
+) {
   await outboxRepository.enqueue(db, {
     eventId,
     eventType: 'entry.created',
     payload: {},
-    tenantScope: 'global',
+    tenantScope,
   })
   await harness.execute(
     'UPDATE webhook_outbox SET status = ?1, created_at = ?2 WHERE event_id = ?3',
@@ -80,6 +88,32 @@ describe('outbox sent-row pruning', () => {
 
     expect(pruned).toBe(2)
     expect(await outboxIds()).toEqual(['c-old'])
+  })
+
+  it('a tenant-scoped prune deletes ONLY that tenant_scope rows', async () => {
+    await seedOutbox('acme-old', 'sent', OLD, 'tenant-acme')
+    await seedOutbox('other-old', 'sent', '2020-01-02T00:00:00.000Z', 'tenant-other')
+    await seedOutbox('global-old', 'sent', '2020-01-03T00:00:00.000Z', 'global')
+    // Same event shape in two tenants must not be conflated.
+    await seedOutbox('acme-fresh', 'sent', new Date().toISOString(), 'tenant-acme')
+
+    const pruned = await outboxRepository.pruneSent(db, {
+      olderThanDays: 30,
+      tenantId: 'tenant-acme',
+    })
+
+    expect(pruned).toBe(1)
+    expect(await outboxIds()).toEqual(['acme-fresh', 'global-old', 'other-old'])
+  })
+
+  it('omitting tenantId is the explicit global sweep — prunes every tenant', async () => {
+    await seedOutbox('acme-old', 'sent', OLD, 'tenant-acme')
+    await seedOutbox('other-old', 'sent', '2020-01-02T00:00:00.000Z', 'tenant-other')
+
+    const pruned = await outboxRepository.pruneSent(db, { olderThanDays: 30 })
+
+    expect(pruned).toBe(2)
+    expect(await outboxIds()).toEqual([])
   })
 })
 
@@ -147,5 +181,22 @@ describe('relayOutbox sweep wiring', () => {
     const result = await relayOutbox(db, queue as never, async () => [])
     expect(result).toEqual({ relayed: 0, pending: 0 })
     expect(await outboxIds()).toEqual(['old-sent'])
+  })
+
+  it('prune.tenantId is enforced end-to-end: scoped sweep touches only that tenant', async () => {
+    await seedOutbox('acme-old', 'sent', OLD, 'tenant-acme')
+    await seedOutbox('other-old', 'sent', '2020-01-02T00:00:00.000Z', 'tenant-other')
+    const oldMs = Date.now() - 40 * 24 * 60 * 60 * 1000
+    await seedDead('d-acme', oldMs, 'tenant-acme')
+    await seedDead('d-other', oldMs, 'tenant-other')
+
+    const queue = { sendBatch: vi.fn().mockResolvedValue(undefined) }
+    const result = await relayOutbox(db, queue as never, async () => [], {
+      prune: { olderThanDays: 30, limit: 100, tenantId: 'tenant-acme' },
+    })
+
+    expect(result.pruned).toEqual({ outbox: 1, deadDeliveries: 1 })
+    expect(await outboxIds()).toEqual(['other-old'])
+    expect(await deadIds()).toEqual(['d-other'])
   })
 })

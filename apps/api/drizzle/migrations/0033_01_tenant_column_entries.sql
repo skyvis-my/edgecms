@@ -1,0 +1,27 @@
+-- Split out of 0033_tenant_columns_backfill.sql (round-2 Finding 1, High).
+--
+-- WHY THIS FILE CONTAINS EXACTLY ONE STATEMENT:
+-- SQLite has no conditional DDL (no `ADD COLUMN IF NOT EXISTS`, no EXECUTE, and triggers may not
+-- contain DDL), so `ALTER TABLE ... ADD COLUMN` can never be made re-entrant by writing it
+-- differently. What CAN be made re-entrant is the *file*: a single SQLite statement is atomic, so
+-- this migration either applies completely (and `wrangler d1 migrations apply` records its name in
+-- `d1_migrations`, so it never runs again) or it does not apply at all (the name is not recorded and
+-- the retry starts from a database with no `tenant_id` column). Either way a retry can never hit
+-- `duplicate column name`.
+--
+-- When this ALTER shared a file with ~90 further statements, an abort anywhere in that file (D1
+-- per-query duration limit, a 30s timeout on a later backfill UPDATE) persisted the column while
+-- leaving the file unrecorded — the retry then died on statement 1 forever, blocking 0034 and every
+-- later migration on every subsequent deploy.
+--
+-- IF THIS FILE FAILS WITH `duplicate column name: tenant_id` the column already exists (an
+-- environment where the pre-split 0033_tenant_columns_backfill.sql ran in full). It is a no-op
+-- there. Skip it by recording it as applied — do NOT delete the file, or the next environment
+-- re-runs it:
+--   wrangler d1 execute <db> --remote --command \
+--     "INSERT INTO d1_migrations (name) VALUES ('0033_01_tenant_column_entries.sql');"
+--
+-- Intentionally nullable: rows outside the bounded backfill window stay NULL and are filled by
+-- application writes (see 0033_tenant_columns_backfill.sql).
+
+ALTER TABLE "entries" ADD COLUMN "tenant_id" TEXT;

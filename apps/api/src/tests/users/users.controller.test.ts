@@ -36,7 +36,7 @@ describe('usersController', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockEnv.SUPER_ADMIN_EMAILS = undefined
-    mockFindAdminUsers.mockResolvedValue([{ id: 'u1', role: 'viewer' }])
+    mockFindAdminUsers.mockResolvedValue({ users: [{ id: 'u1', role: 'viewer' }], page: 1, perPage: 100 })
     mockHasTenantContext.mockReturnValue(false)
   })
 
@@ -52,10 +52,10 @@ describe('usersController', () => {
     const usersController = await loadUsersController()
     const app = new Elysia().use(usersController)
     await app.handle(new Request('http://localhost/api/admin/users'))
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: undefined,
       superAdminEmails: ['admin@example.com'],
-    })
+    }))
   })
 
   it('forwards tenant id to service when tenant context exists', async () => {
@@ -70,9 +70,9 @@ describe('usersController', () => {
 
     const response = await app.handle(new Request('http://localhost/api/admin/users'))
     expect(response.status).toBe(200)
-    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), {
+    expect(mockFindAdminUsers).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       tenantId: 'tenant-acme',
       superAdminEmails: [],
-    })
+    }))
   })
 })
