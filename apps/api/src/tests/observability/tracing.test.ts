@@ -22,7 +22,7 @@ describe('tracing', () => {
     })
 
     it('falls back to x-request-id when traceparent is missing', () => {
-      const requestId = 'custom-request-id-123'
+      const requestId = '4bf92f35-77b3-4da6-a3ce-929d0e0e4736'
       const request = new Request('http://localhost/', {
         headers: { 'x-request-id': requestId },
       })
@@ -30,6 +30,19 @@ describe('tracing', () => {
       const extracted = getOrCreateRequestId(request)
 
       expect(extracted).toBe(requestId)
+    })
+
+    it('mints a fresh id for a non-conforming x-request-id', () => {
+      // Inbound ids are attacker-controlled, so only UUID/32-hex shapes are
+      // echoed back; anything else is replaced to keep logs and trace ids clean.
+      const request = new Request('http://localhost/', {
+        headers: { 'x-request-id': 'custom-request-id-123' },
+      })
+
+      const extracted = getOrCreateRequestId(request)
+
+      expect(extracted).not.toBe('custom-request-id-123')
+      expect(extracted).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
     })
 
     it('falls back to generated UUID when both headers are missing', () => {

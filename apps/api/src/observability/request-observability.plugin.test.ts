@@ -4,13 +4,15 @@ import { Elysia } from 'elysia'
 mock.module('cloudflare:workers', () => ({ env: {} }))
 
 const { createMetricsRegistry } = await import('./metrics')
-const { createRequestObservabilityPlugin } = await import('./request-observability.plugin')
+const { createRequestObservabilityPlugin, normalizePathLabel } = await import(
+  './request-observability.plugin'
+)
 
 function buildTestApp(registry = createMetricsRegistry()) {
   const app = new Elysia()
     .use(createRequestObservabilityPlugin({ metricsRegistry: registry }))
     .get('/probe', () => ({ ok: true }))
-    .get('/boom', () => {
+    .get('/upload', () => {
       throw new Error('kaboom')
     })
   return { app, registry }
@@ -36,11 +38,11 @@ describe('request observability plugin', () => {
 
   it('records duration histogram on the error path too', async () => {
     const { app, registry } = buildTestApp()
-    const res = await app.handle(new Request('http://localhost/boom'))
+    const res = await app.handle(new Request('http://localhost/upload'))
     expect(res.status).toBe(500)
     const series = registry
       .histogramSnapshot()
-      .get('http_request_duration_seconds|method=GET,path=/boom,status=500')
+      .get('http_request_duration_seconds|method=GET,path=/upload,status=500')
     expect(series?.count).toBe(1)
   })
 
@@ -61,7 +63,7 @@ describe('request observability plugin', () => {
   it('response x-request-id matches the requestId in structured logs (error path)', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     const { app } = buildTestApp()
-    const res = await app.handle(new Request('http://localhost/boom'))
+    const res = await app.handle(new Request('http://localhost/upload'))
     const headerId = res.headers.get('x-request-id')
     expect(headerId).toBeTruthy()
 
@@ -100,5 +102,101 @@ describe('request observability plugin', () => {
     hstsValue = 'max-age=200'
     const second = await app.handle(new Request('https://localhost/probe'))
     expect(second.headers.get('strict-transport-security')).toBe('max-age=200')
+  })
+
+  it('includes durationMs in request_completed logs', async () => {
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { app } = buildTestApp()
+    await app.handle(new Request('http://localhost/probe'))
+    const logged = spy.mock.calls
+      .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+      .find((entry) => entry.message === 'request_completed')
+    spy.mockRestore()
+    expect(typeof logged?.durationMs).toBe('number')
+    expect(logged?.durationMs as number).toBeGreaterThanOrEqual(0)
+  })
+
+  it('includes durationMs in request_failed logs', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { app } = buildTestApp()
+    await app.handle(new Request('http://localhost/upload'))
+    const logged = spy.mock.calls
+      .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+      .find((entry) => entry.message === 'request_failed')
+    spy.mockRestore()
+    expect(typeof logged?.durationMs).toBe('number')
+  })
+
+  it('bounds metric series under a 1000-slug anonymous flood (route-template labels)', async () => {
+    const registry = createMetricsRegistry()
+    const app = new Elysia()
+      .use(createRequestObservabilityPlugin({ metricsRegistry: registry }))
+      .get('/api/public/:collectionSlug/:entryIdOrSlug', () => ({ ok: true }))
+
+    for (let i = 0; i < 1000; i++) {
+      const res = await app.handle(
+        new Request(`http://localhost/api/public/collection-${i}/entry-slug-${i}`)
+      )
+      expect(res.status).toBe(200)
+    }
+
+    const counterKeys = [...registry.snapshot().keys()].filter((key) =>
+      key.startsWith('http_requests_total|')
+    )
+    expect(counterKeys).toEqual([
+      'http_requests_total|method=GET,path=/api/public/:collectionSlug/:entryIdOrSlug,status=200',
+    ])
+    expect(registry.histogramSnapshot().size).toBe(1)
+    expect(
+      registry.get('http_requests_total', {
+        method: 'GET',
+        path: '/api/public/:collectionSlug/:entryIdOrSlug',
+        status: '200',
+      })
+    ).toBe(1000)
+  })
+
+  it('collapses unknown segments so a 404 slug flood cannot poison labels', async () => {
+    const registry = createMetricsRegistry()
+    const app = new Elysia()
+      .use(createRequestObservabilityPlugin({ metricsRegistry: registry }))
+      .get('/probe', () => ({ ok: true }))
+
+    for (let i = 0; i < 300; i++) {
+      await app.handle(
+        new Request(`http://localhost/api/public/random-slug-${i}/entry-${i}`)
+      )
+    }
+
+    const counterKeys = [...registry.snapshot().keys()].filter((key) =>
+      key.startsWith('http_requests_total|')
+    )
+    expect(counterKeys).toEqual([
+      'http_requests_total|method=GET,path=/api/public/:param/:param,status=404',
+    ])
+  })
+})
+
+describe('normalizePathLabel cardinality bounds', () => {
+  it('keeps known static segments and collapses unknown ones', () => {
+    expect(normalizePathLabel('/api/health')).toBe('/api/health')
+    expect(normalizePathLabel('/api/public/my-collection/my-entry')).toBe(
+      '/api/public/:param/:param'
+    )
+    expect(
+      normalizePathLabel('/api/admin/entries/123e4567-e89b-12d3-a456-426614174000')
+    ).toBe('/api/admin/entries/:id')
+    expect(normalizePathLabel('/api/admin/entries/42')).toBe('/api/admin/entries/:id')
+  })
+
+  it('caps label length and depth', () => {
+    const longSegment = 'a'.repeat(500)
+    const label = normalizePathLabel(`/api/${longSegment}`)
+    expect(label.length).toBeLessThanOrEqual(160)
+
+    const deep = `/api/${Array.from({ length: 40 }, () => 'health').join('/')}`
+    const deepLabel = normalizePathLabel(deep)
+    expect(deepLabel.split('/').length).toBeLessThanOrEqual(14)
+    expect(deepLabel.endsWith('/:rest')).toBe(true)
   })
 })

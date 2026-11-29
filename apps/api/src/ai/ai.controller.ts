@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { getCommandExecutionCtx } from '@/commands/commands.controller'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
 import { aiImportsController, isAiImportReviewEnabled, aiImportReviewDisabled } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
@@ -72,6 +73,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         db,
         kv,
         env: workerEnv,
+        executionCtx: getCommandExecutionCtx(elysiaCtx),
         context: body.context,
         metadata: {
           tenantId: tenantCtx?.tenant.id,

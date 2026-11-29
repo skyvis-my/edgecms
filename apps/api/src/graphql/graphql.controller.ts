@@ -5,6 +5,7 @@ import { validateRequestJwt } from '@/auth/jwt'
 import { resolveActorSessionDetails } from '@/auth/rbac'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import { logger } from '@/observability/logger'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { validateD1Guards } from './d1-guard'
 import { renderGraphiQLHtml } from './graphiql-playground'
@@ -184,7 +185,11 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       if (err instanceof GraphQLError) {
         return { errors: [{ message: err.message }] }
       }
-      console.error('[graphql] request failed', err)
+      // Structured, redacted single-line JSON log (never raw console.* with
+      // multi-argument error objects that Logpush cannot parse).
+      logger.error('graphql_request_failed', {
+        error: err instanceof Error ? err : { message: String(err) },
+      })
       return { errors: [{ message: 'Invalid GraphQL request.' }] }
     }
   })
@@ -226,7 +231,11 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       if (err instanceof GraphQLError) {
         return { errors: [{ message: err.message }] }
       }
-      console.error('[graphql] request failed', err)
+      // Structured, redacted single-line JSON log (never raw console.* with
+      // multi-argument error objects that Logpush cannot parse).
+      logger.error('graphql_request_failed', {
+        error: err instanceof Error ? err : { message: String(err) },
+      })
       return { errors: [{ message: 'Invalid GraphQL request.' }] }
     }
   })

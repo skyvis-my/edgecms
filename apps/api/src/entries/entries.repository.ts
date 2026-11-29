@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
@@ -377,7 +377,12 @@ export const entriesRepository = {
   ): Promise<string[]> {
     const escaped = slugPrefix.replace(/[%_\\]/g, (c) => `\\${c}`)
     const tenantScope = resolveTenantScope(tenantId)
-    const conds = [eq(entries.collectionId, collectionId), like(entries.slug, `${escaped}%`)]
+    // ESCAPE '\' is required: without it SQLite treats % and _ as wildcards
+    // even when backslash-prefixed, so escaped prefixes would over-match.
+    const conds = [
+      eq(entries.collectionId, collectionId),
+      sql`${entries.slug} LIKE ${`${escaped}%`} ESCAPE '\\'`,
+    ]
     const rows = await db
       .select({ slug: entries.slug })
       .from(entries)

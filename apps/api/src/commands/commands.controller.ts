@@ -17,7 +17,7 @@ import { createErrorEnvelope } from '@/shared/utils/service-response'
  * exposes `waitUntil` on the request context on Workers; absent in tests and
  * non-worker runtimes (engine falls back to detached execution).
  */
-function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
+export function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | undefined {
   const waitUntil = (elysiaCtx as { waitUntil?: unknown }).waitUntil
   if (typeof waitUntil !== 'function') return undefined
   const fn = waitUntil as (promise: Promise<unknown>) => void
@@ -35,6 +35,7 @@ const COMMAND_ERROR_STATUS_MAP: Record<string, number> = {
   INVALID_STATUS_TRANSITION: 400,
   INVALID_PREVIEW_RECEIPT: 400,
   UNAUTHORIZED: 403,
+  FORBIDDEN: 403,
 }
 
 export function initializeWebhookProducerIfNeeded(
@@ -71,7 +72,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
    * proper versioning, audit logging, and command replay.
    *
    * Security: The authenticated user's ID overrides the actor.userId from
-   * the request body to prevent impersonation.
+   * the request body to prevent impersonation, and actor.source is forced
+   * to 'admin' server-side so callers cannot pose as internal sources.
+   * The engine additionally enforces executor-side RBAC on the envelope.
    *
    * Error handling maps engine failures to HTTP status codes:
    * - VERSION_CONFLICT → 409
@@ -99,14 +102,11 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         t.Literal('transaction'),
       ]),
       payload: t.Record(t.String(), t.Unknown()),
+      // actor.source is server-owned: this endpoint always executes as the
+      // authenticated admin session ('admin'). Any client-supplied source
+      // (e.g. 'sync'/'scheduler' to dodge executor RBAC, or 'ai') is ignored.
       actor: t.Object({
         userId: t.String({ minLength: 1 }),
-        source: t.Union([
-          t.Literal('admin'),
-          t.Literal('ai'),
-          t.Literal('sync'),
-          t.Literal('scheduler'),
-        ]),
       }),
       optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
       transactionId: t.Optional(t.String({ minLength: 1 })),
@@ -125,13 +125,16 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       elysiaCtx.request.headers.get('idempotency-key') ||
       (body as { idempotencyKey?: string }).idempotencyKey
   
-    // Build command envelope — override actor.userId with authenticated user for security
+    // Build command envelope — override actor.userId with authenticated user
+    // for security, and force actor.source server-side ('admin'): callers
+    // must not be able to impersonate internal sources to bypass the
+    // executor-side RBAC gate in the engine.
     const envelope: CommandEnvelope = {
       type: body.type as CommandEnvelope['type'],
       payload: body.payload,
       actor: {
         userId: user.id,
-        source: body.actor.source as 'admin' | 'ai' | 'sync' | 'scheduler',
+        source: 'admin',
       },
       optimisticVersion: body.optimisticVersion,
       // transactionId is engine-internal (transaction sub-command receipt

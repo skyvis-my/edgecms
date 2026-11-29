@@ -695,13 +695,14 @@ describe('entriesService', () => {
         expect(result.data.version).toBe(2)
       }
 
-      // Verify version snapshot was created
+      // Verify version snapshot records the post-update state, labeled with the
+      // new version so retention and rollback provenance stay consistent.
       expect(mockEntriesRepo.createVersion).toHaveBeenCalledWith(
         db,
         expect.objectContaining({
           entryId: 'e1',
-          version: 1,
-          data: existing.data,
+          version: 2,
+          data: updated.data,
         })
       )
 

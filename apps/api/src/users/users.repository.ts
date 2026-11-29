@@ -30,7 +30,9 @@ export const usersRepository = {
       tenantRole: tenantUsers.role,
     }
 
-    if (tenantId) {
+    // Fail closed: any defined tenantId (even an empty string) must scope the
+    // listing via innerJoin; only an explicit undefined means global scope.
+    if (tenantId !== undefined) {
       return db
         .select(selection)
         .from(user)

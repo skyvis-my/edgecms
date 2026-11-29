@@ -88,7 +88,16 @@ export const relationsRepository = {
       .limit(100)
   },
 
-  /** Find all relations where source entry is in the given list of IDs, optionally filtered by field. */
+  /**
+   * Find all relations where source entry is in the given list of IDs, optionally filtered by field.
+   *
+   * Queries are partitioned PER SOURCE so a shared LIMIT can never starve
+   * later entries: each source gets its own bounded query (100 relations,
+   * ordered by sortOrder). Sources are capped at 100 and queries run with
+   * bounded concurrency (8), so the total stays bounded at 100 x 100 = 10,000
+   * rows max. Results are concatenated in source order; per-source sortOrder
+   * is preserved (the resolver groups by source anyway).
+   */
   async findBySourceEntries(
     db: Database,
     sourceEntryIds: string[],
@@ -98,19 +107,31 @@ export const relationsRepository = {
     if (sourceEntryIds.length === 0) return []
     const cappedIds = [...new Set(sourceEntryIds)].slice(0, 100)
     if (cappedIds.length === 0) return []
-    const conditions = [inArray(relations.sourceEntryId, cappedIds)]
-    if (fieldNames && fieldNames.length > 0) {
-      conditions.push(inArray(relations.fieldName, fieldNames))
+
+    const querySource = (sourceEntryId: string): Promise<RelationRow[]> => {
+      const conditions = [eq(relations.sourceEntryId, sourceEntryId)]
+      if (fieldNames && fieldNames.length > 0) {
+        conditions.push(inArray(relations.fieldName, fieldNames))
+      }
+      if (tenantId) {
+        conditions.push(eq(relations.tenantId, tenantId))
+      }
+      return db
+        .select()
+        .from(relations)
+        .where(and(...conditions))
+        .orderBy(relations.sortOrder)
+        .limit(100)
     }
-    if (tenantId) {
-      conditions.push(eq(relations.tenantId, tenantId))
+
+    const CONCURRENCY = 8
+    const results: RelationRow[] = []
+    for (let i = 0; i < cappedIds.length; i += CONCURRENCY) {
+      const chunk = cappedIds.slice(i, i + CONCURRENCY)
+      const rows = await Promise.all(chunk.map(querySource))
+      for (const list of rows) results.push(...list)
     }
-    return db
-      .select()
-      .from(relations)
-      .where(and(...conditions))
-      .orderBy(relations.sortOrder)
-      .limit(100)
+    return results
   },
 
   /** Find all relations where the given entry is the target (reverse lookup). */

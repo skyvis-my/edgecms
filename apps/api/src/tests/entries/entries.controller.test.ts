@@ -167,7 +167,8 @@ describe('entriesController', () => {
       expect.anything(),
       expect.objectContaining({ collectionId: 'c1' }),
       'u1',
-      't1'
+      't1',
+      expect.objectContaining({ userId: 'u1' })
     )
 
     mockedEntriesService.create.mockResolvedValueOnce({
@@ -201,7 +202,8 @@ describe('entriesController', () => {
       expect.objectContaining({ status: 'draft' }),
       'u1',
       undefined,
-      't1'
+      't1',
+      expect.objectContaining({ userId: 'u1' })
     )
 
     mockedEntriesService.deleteById.mockResolvedValueOnce({
@@ -212,7 +214,12 @@ describe('entriesController', () => {
       new Request('http://localhost/api/admin/entries/e1', { method: 'DELETE' })
     )
     expect(del404.status).toBe(404)
-    expect(mockedEntriesService.deleteById).toHaveBeenCalledWith(expect.anything(), 'e1', 't1')
+    expect(mockedEntriesService.deleteById).toHaveBeenCalledWith(
+      expect.anything(),
+      'e1',
+      't1',
+      expect.anything()
+    )
   })
 
   it('POST/PUT/DELETE return 400 TENANT_REQUIRED without tenant context', async () => {

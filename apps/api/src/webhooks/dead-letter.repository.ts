@@ -7,6 +7,9 @@
  * Admins can re-enqueue dead rows via the redrive endpoint.
  */
 
+import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm'
+import type { Database } from '@/database/db'
+import { deadDeliveries } from '@/database/schema/dead-deliveries.schema'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { WebhookQueueMessage } from './queue-producer'
@@ -105,4 +108,47 @@ export async function redriveDeadDeliveries(
     }
   }
   return { redriven, failed }
+}
+
+/**
+ * Bounded pruning of webhook dead deliveries older than `olderThanDays`.
+ * Deletes at most `limit` rows per call (oldest first) so a sweep can never
+ * issue an unbounded DELETE. Tenant scoping uses the same json_extract
+ * predicate as listDeadDeliveries: pass tenantId to prune only that tenant's
+ * rows; omit only for system-wide sweeps. Best-effort: returns 0 on drivers
+ * that cannot serve the query.
+ */
+export async function pruneFailedDeadDeliveries(
+  db: Database,
+  opts: { olderThanDays?: number; limit?: number; tenantId?: string } = {}
+): Promise<number> {
+  const days = Math.min(365, Math.max(1, Math.floor(opts.olderThanDays ?? 30) || 30))
+  const limit = Math.min(1000, Math.max(1, Math.floor(opts.limit ?? 500) || 500))
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000
+  if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
+  try {
+    const conditions = [
+      eq(deadDeliveries.queue, DEAD_DELIVERIES_QUEUE_NAME),
+      lt(deadDeliveries.createdAt, cutoff),
+      ...(opts.tenantId !== undefined
+        ? [sql`json_extract(${deadDeliveries.payload}, '$.tenantId') = ${opts.tenantId}`]
+        : []),
+    ]
+    const staleRows = db
+      .select({ id: deadDeliveries.id })
+      .from(deadDeliveries)
+      .where(and(...conditions))
+      .orderBy(asc(deadDeliveries.createdAt))
+      .limit(limit)
+    const deleted = (await db
+      .delete(deadDeliveries)
+      .where(inArray(deadDeliveries.id, staleRows))
+      .returning({ id: deadDeliveries.id })) as Array<{ id: string }>
+    return Array.isArray(deleted) ? deleted.length : 0
+  } catch (err) {
+    logger.warn('dead_delivery_prune_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return 0
+  }
 }

@@ -42,11 +42,25 @@ function transitionBackoffMs(retryCount: number): number {
   return Math.min(TRANSITION_MAX_BACKOFF_MS, TRANSITION_BASE_BACKOFF_MS * 2 ** (retryCount - 1))
 }
 
+/**
+ * Parse a scheduledAt value to epoch millis, or null when invalid.
+ * Rejects non-strings, unparseable dates (NaN), and out-of-range overflow
+ * (e.g. year > 275760) BEFORE they can poison the alarm computation: a NaN
+ * due time would otherwise silence the whole partition's alarm chain.
+ */
+export function parseScheduledAtMs(value: unknown): number | null {
+  if (typeof value !== 'string' || value.length === 0) return null
+  const ms = new Date(value).getTime()
+  return Number.isFinite(ms) ? ms : null
+}
+
 /** Effective due time: a failed transition is gated by its retry backoff. */
 function effectiveDueTime(transition: PendingTransition): number {
-  const scheduled = new Date(transition.scheduledAt).getTime()
+  const scheduled = parseScheduledAtMs(transition.scheduledAt)
+  if (scheduled === null) return Number.NaN
   if (!transition.nextRetryAt) return scheduled
-  return Math.max(scheduled, new Date(transition.nextRetryAt).getTime())
+  const retry = parseScheduledAtMs(transition.nextRetryAt)
+  return retry === null ? scheduled : Math.max(scheduled, retry)
 }
 
 /**
@@ -99,11 +113,26 @@ export class PublishScheduler {
     }
 
     // Alarm at the earliest effective due time (retry backoff included).
+    // Invalid (NaN) due times are skipped with an explicit log — one poisoned
+    // transition must never silence the alarm for the whole partition.
     let earliest = Number.POSITIVE_INFINITY
     for (const transition of queue) {
-      earliest = Math.min(earliest, effectiveDueTime(transition))
+      const due = effectiveDueTime(transition)
+      if (!Number.isFinite(due)) {
+        logger.error('scheduler_alarm_invalid_transition', {
+          entryId: transition.entryId,
+          transitionType: transition.transitionType,
+          scheduledAt: transition.scheduledAt,
+        })
+        continue
+      }
+      earliest = Math.min(earliest, due)
     }
-    if (!Number.isFinite(earliest)) return
+    if (!Number.isFinite(earliest)) {
+      logger.error('scheduler_alarm_no_valid_transitions', { queueSize: queue.length })
+      await this.state.storage.deleteAlarm()
+      return
+    }
 
     // Set alarm for the scheduled time
     await this.state.storage.setAlarm(earliest)
@@ -123,6 +152,16 @@ export class PublishScheduler {
     scheduledAt: string,
     metadata?: { collectionSlug?: string; locales?: string[]; tenantScope?: string }
   ): Promise<void> {
+    // Validate BEFORE touching storage: a NaN scheduledAt would poison the
+    // sorted queue and silence the partition's alarm chain.
+    if (parseScheduledAtMs(scheduledAt) === null) {
+      logger.error('scheduler_add_invalid_scheduled_at', {
+        entryId,
+        transitionType,
+        scheduledAt,
+      })
+      return
+    }
     // Serialize the read-modify-write against concurrent alarm()/remove()
     // so an in-flight alarm cannot clobber this addition (and vice versa).
     await this.state.blockConcurrencyWhile(async () => {
@@ -200,7 +239,19 @@ export class PublishScheduler {
       const remainingTransitions: PendingTransition[] = []
 
       for (const transition of queue) {
-        if (effectiveDueTime(transition) <= now.getTime()) {
+        const dueTime = effectiveDueTime(transition)
+        if (!Number.isFinite(dueTime)) {
+          // Poisoned row (invalid scheduledAt/nextRetryAt): drop with an
+          // explicit log instead of silently wedging the queue forever.
+          logger.error('scheduler_transition_invalid_dropped', {
+            entryId: transition.entryId,
+            transitionType: transition.transitionType,
+            scheduledAt: transition.scheduledAt,
+            nextRetryAt: transition.nextRetryAt,
+          })
+          continue
+        }
+        if (dueTime <= now.getTime()) {
           dueTransitions.push(transition)
         } else {
           remainingTransitions.push(transition)
@@ -311,13 +362,49 @@ export class PublishScheduler {
     const url = new URL(request.url)
 
     if (url.pathname === '/add' && request.method === 'POST') {
-      const body = (await request.json()) as {
+      let body: {
         entryId: string
         transitionType: 'publish' | 'unpublish'
         scheduledAt: string
         collectionSlug?: string
         locales?: string[]
         tenantScope?: string
+      }
+      try {
+        body = (await request.json()) as typeof body
+      } catch {
+        return new Response(JSON.stringify({ success: false, error: 'Invalid JSON body' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+
+      // Validate at the boundary: NaN / unparseable / overflow scheduledAt
+      // must be rejected, not enqueued (a NaN alarm silences the partition).
+      const invalidFields: string[] = []
+      if (!body || typeof body.entryId !== 'string' || body.entryId.length === 0) {
+        invalidFields.push('entryId')
+      }
+      if (!body || (body.transitionType !== 'publish' && body.transitionType !== 'unpublish')) {
+        invalidFields.push('transitionType')
+      }
+      if (!body || parseScheduledAtMs(body.scheduledAt) === null) {
+        invalidFields.push('scheduledAt')
+      }
+      if (invalidFields.length > 0) {
+        logger.error('scheduler_add_rejected', {
+          entryId: body?.entryId,
+          transitionType: body?.transitionType,
+          scheduledAt: body?.scheduledAt,
+          invalidFields,
+        })
+        return new Response(
+          JSON.stringify({
+            success: false,
+            error: `Invalid transition fields: ${invalidFields.join(', ')}`,
+          }),
+          { status: 400, headers: { 'Content-Type': 'application/json' } }
+        )
       }
 
       await this.addPendingTransition(body.entryId, body.transitionType, body.scheduledAt, {

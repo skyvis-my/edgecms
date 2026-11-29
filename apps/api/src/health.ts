@@ -137,3 +137,72 @@ export async function buildHealthStatus(bindings?: {
     subsystems,
   }
 }
+
+/**
+ * Probe-result cache TTL. /api/health is rate-limit-exempt, so probe cost
+ * must be bounded: at most one probe fan-out per TTL window per isolate,
+ * shared by all authenticated polls (in-flight requests are deduplicated).
+ */
+export const HEALTH_CACHE_TTL_MS = 5000
+
+let cachedHealth: { status: HealthStatus; expiresAt: number } | undefined
+let inflightProbe: Promise<HealthStatus> | undefined
+
+/** Test hook: drop cached probe results. */
+export function resetHealthCacheForTests(): void {
+  cachedHealth = undefined
+  inflightProbe = undefined
+}
+
+/** Fresh cached probe result, or undefined. Never triggers a probe. */
+export function peekCachedHealthStatus(): HealthStatus | undefined {
+  if (cachedHealth && Date.now() < cachedHealth.expiresAt) return cachedHealth.status
+  return undefined
+}
+
+/**
+ * Deep health status with a ~5s probe-result cache. Only authenticated
+ * callers should reach this path; anonymous callers must never trigger
+ * binding probes (see buildAnonymousHealthSummary).
+ */
+export async function getCachedHealthStatus(): Promise<HealthStatus> {
+  const cached = peekCachedHealthStatus()
+  if (cached) return cached
+  if (!inflightProbe) {
+    inflightProbe = buildHealthStatus()
+      .then((status) => {
+        cachedHealth = { status, expiresAt: Date.now() + HEALTH_CACHE_TTL_MS }
+        return status
+      })
+      .finally(() => {
+        inflightProbe = undefined
+      })
+  }
+  return inflightProbe
+}
+
+/**
+ * Zero-I/O health summary for anonymous callers: binding PRESENCE only
+ * (ok/missing), no D1/KV/R2 probes and no version fingerprint. Once an
+ * authenticated poll has populated the probe cache, anonymous callers see
+ * the cached real probe statuses instead (still status-only, projected by
+ * the caller).
+ */
+export function buildAnonymousHealthSummary(): HealthStatus {
+  const typedEnv = env as unknown as Partial<Env>
+  const presence: HealthStatus['subsystems'] = {
+    database: { status: typedEnv.DB ? 'ok' : 'missing' },
+    cache: { status: typedEnv.CACHE ? 'ok' : 'missing' },
+    media: { status: typedEnv.MEDIA ? 'ok' : 'missing' },
+    assets: { status: typedEnv.ASSETS ? 'ok' : 'missing' },
+    scheduler: { status: typedEnv.PUBLISH_SCHEDULER ? 'ok' : 'missing' },
+    webhooks: { status: typedEnv.WEBHOOK_QUEUE ? 'ok' : 'missing' },
+  }
+  const hasMissing = Object.values(presence).some((s) => s.status === 'missing')
+  return {
+    status: hasMissing ? 'degraded' : 'ok',
+    timestamp: new Date().toISOString(),
+    version: API_VERSION,
+    subsystems: presence,
+  }
+}

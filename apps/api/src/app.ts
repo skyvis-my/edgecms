@@ -6,12 +6,19 @@ import { betterAuthPlugin, handleBetterAuth } from '@/auth/auth.middleware'
 import {
   ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
   createAccessToken,
+  parseAccessClaims,
+  validateRequestJwt,
 } from '@/auth/jwt'
+import {
+  authorizeApiRequest,
+  type AuthorizationPrincipal,
+} from '@/auth/authorization'
+import { rbacService } from '@/auth/rbac.service'
 import {
   getAuthRevision,
   getPermissionRevision,
 } from '@/auth/auth-revision'
-import { resolveActorSessionDetails, resolveTenantRoleForActor } from '@/auth/rbac'
+import { resolveActorSessionDetails, resolveTenantRoleForActor, type TenantActorRole } from '@/auth/rbac'
 import {
   createSignedCsrfToken,
   formatCsrfCookieHeader,
@@ -23,7 +30,12 @@ import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-r
 import { collectionsRepository } from '@/collections/collections.repository'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
-import { buildHealthStatus, type HealthStatus } from '@/health'
+import {
+  buildAnonymousHealthSummary,
+  getCachedHealthStatus,
+  peekCachedHealthStatus,
+  type HealthStatus,
+} from '@/health'
 import {
   createMetricsRegistry,
   defaultMetricsRegistry,
@@ -32,6 +44,7 @@ import {
   type MetricsRegistry,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
+import { attachAnalyticsEngineSink } from '@/observability/analytics-engine'
 import { getOrCreateRequestId } from '@/observability/tracing'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import {
@@ -175,14 +188,17 @@ async function isAuthenticatedRequest(request: Request): Promise<boolean> {
 
 /**
  * Deep health (version, probe latencies, failure reasons) is only exposed to
- * authenticated callers. Anonymous callers get aggregate status + per-subsystem
- * state with no version fingerprint and no raw binding error details.
+ * authenticated callers, and only they trigger binding probes (cached ~5s so
+ * polls are cheap). /api/health is rate-limit-exempt: anonymous callers must
+ * never pay D1/KV/R2 probe cost — they get a status-only projection of the
+ * cached probe result, or a zero-I/O binding-presence summary when no probe
+ * result is cached yet.
  */
 async function buildHealthResponseForRequest(request: Request) {
-  const health = await buildHealthStatus()
   if (await isAuthenticatedRequest(request)) {
-    return health
+    return getCachedHealthStatus()
   }
+  const health = peekCachedHealthStatus() ?? buildAnonymousHealthSummary()
   const subsystems = Object.fromEntries(
     Object.entries(health.subsystems).map(([name, subsystem]) => [
       name,
@@ -212,6 +228,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
   const metricsRegistry =
     options.metricsRegistry ??
     (options.metricSink ? createMetricsRegistry(options.metricSink) : defaultMetricsRegistry)
+  // Cross-isolate aggregation: when the optional ANALYTICS binding exists,
+  // counters/durations are also exported to Workers Analytics Engine. The
+  // Prometheus scrape above remains per-isolate. No-op when unbound.
+  attachAnalyticsEngineSink(metricsRegistry)
   const pluginRt =
     options.pluginRuntime ??
     (options.pluginRegistry ? getPluginRuntimeForRegistry(options.pluginRegistry) : undefined)
@@ -400,17 +420,81 @@ export const createApp = (options: CreateAppOptions = {}) => {
           }
         })
         // Prometheus scrape endpoint — admin-only, reads the in-memory registry
-        // (replaces the removed per-increment KV metric sink).
-        .get('/api/admin/metrics', { auth: true }, ({ user, set }) => {
+        // (replaces the removed per-increment KV metric sink). Authorization uses
+        // the shared CASL gate (same as api-security.plugin) so DB custom grants
+        // are honored instead of a divergent inline role check.
+        .get('/api/admin/metrics', { auth: true }, async ({ user, set, request }) => {
           const typedEnv = env as Env
           const rawRole = (user as { role?: unknown }).role
-          const isAdmin =
-            hasSuperAdminRole(rawRole) ||
-            rawRole === 'admin' ||
-            isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
-          if (!isAdmin) {
-            set.status = 403
-            return createErrorEnvelope('FORBIDDEN', 'Admin role required')
+          let actorSessionRoleRaw: string | undefined
+          let actorUserRoleRaw: string | undefined
+          let sessionActorRole: AuthorizationPrincipal['actorRole']
+          try {
+            const actor = await resolveActorSessionDetails(request)
+            actorSessionRoleRaw = actor.actorSessionRoleRaw
+            actorUserRoleRaw = actor.actorUserRoleRaw
+            sessionActorRole = actor.actorRole
+          } catch {
+            // Session backend unavailable: fall back to the macro-resolved role.
+          }
+          const principal: AuthorizationPrincipal = {
+            actorId: user.id,
+            actorRole:
+              sessionActorRole ??
+              (rawRole === 'admin' || rawRole === 'editor' || rawRole === 'viewer'
+                ? rawRole
+                : undefined),
+            isSuperAdmin:
+              hasSuperAdminRole(rawRole) ||
+              hasSuperAdminRole(actorSessionRoleRaw) ||
+              hasSuperAdminRole(actorUserRoleRaw),
+            isSuperAdminByEmail: isSuperAdminEmail(
+              user.email,
+              parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+            ),
+          }
+          let decision = authorizeApiRequest({
+            pathname: '/api/admin/metrics',
+            method: 'GET',
+            principal,
+          })
+          if (
+            !decision.allowed &&
+            decision.code === 'FORBIDDEN' &&
+            request.headers.has('authorization')
+          ) {
+            // DB permissions are additive grants over role abilities (mirrors
+            // api-security.plugin): a role-only deny may still be allowed by a
+            // custom grant carried on the request's access token.
+            const jwtValidation = await validateRequestJwt(request, {
+              secret: typedEnv.JWT_HS256_SECRET,
+              issuer: typedEnv.JWT_ISSUER,
+              audience: typedEnv.JWT_AUDIENCE,
+              required: false,
+            })
+            const claims =
+              jwtValidation.valid && jwtValidation.payload
+                ? parseAccessClaims(jwtValidation.payload)
+                : undefined
+            if (claims?.tid && claims.trl) {
+              const permissionsResult = await rbacService.getEffectivePermissions(
+                createDb(typedEnv.DB),
+                claims.tid,
+                claims.trl
+              )
+              if (permissionsResult.success) {
+                decision = authorizeApiRequest({
+                  pathname: '/api/admin/metrics',
+                  method: 'GET',
+                  principal: { ...principal, tenantRole: claims.trl as TenantActorRole },
+                  customPermissions: permissionsResult.data,
+                })
+              }
+            }
+          }
+          if (!decision.allowed) {
+            set.status = decision.status
+            return createErrorEnvelope(decision.code, decision.message)
           }
           set.headers['Content-Type'] = 'text/plain; version=0.0.4; charset=utf-8'
           set.headers['Cache-Control'] = 'no-store'

@@ -160,8 +160,19 @@ class EventBus {
       mode?: 'async' | 'sync'
     }
   ): Promise<void> {
+    // Replay-dedup contract: command events carry metadata.outboxEventId
+    // (the UNIQUE outbox event_id). Reusing it as the live event id keeps
+    // the live delivery and any later outbox-relay replay on the SAME
+    // eventPayload.id, so the consumer's (eventId, webhookId) dedup
+    // collapses recovery duplicates instead of re-POSTing the webhook.
+    const outboxEventId = (data.metadata as { outboxEventId?: unknown } | undefined)
+      ?.outboxEventId
+    const stableId =
+      typeof outboxEventId === 'string' && outboxEventId.length > 0
+        ? outboxEventId
+        : crypto.randomUUID()
     const event: WebhookEvent = {
-      id: crypto.randomUUID(),
+      id: stableId,
       event: eventType,
       timestamp: new Date().toISOString(),
       data,

@@ -1,5 +1,7 @@
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import { eq } from 'drizzle-orm'
+import { collections, entries } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { logger } from '@/observability/logger'
@@ -111,7 +113,68 @@ export async function getEmbedding(env: Env | undefined, text: string): Promise<
   return createDeterministicEmbedding(text)
 }
 
+/**
+ * Removes an entry's vectors from Vectorize (unpublish / delete contract).
+ *
+ * Mirrors the vector id minted by `indexPublishedEntry`:
+ * `content:${tenantId ?? 'global'}:${entryId}`. Callers that know the tenant
+ * scope should pass `tenantId` explicitly (required once the entry row is
+ * already deleted). When omitted, the tenant is resolved best-effort from
+ * the entry's collection row; unresolvable scopes fall back to 'global'.
+ *
+ * Returns true when the delete was issued to Vectorize, false when the
+ * binding is unavailable or the delete failed (logged, never thrown — vector
+ * cleanup must not fail the calling mutation).
+ */
+export async function removeEntryVectors(
+  db: Database,
+  env: Env | undefined,
+  entryId: string,
+  tenantId?: string
+): Promise<boolean> {
+  const vectorize = env?.ASSET_VECTORS as unknown as {
+    deleteByIds?: (ids: string[]) => Promise<unknown>
+  } | undefined
+
+  if (!vectorize || typeof vectorize.deleteByIds !== 'function') {
+    return false
+  }
+
+  let scope = tenantId
+  if (!scope) {
+    try {
+      const rows = await db
+        .select({ tenantId: collections.tenantId })
+        .from(entries)
+        .innerJoin(collections, eq(collections.id, entries.collectionId))
+        .where(eq(entries.id, entryId))
+        .limit(1)
+      scope = rows[0]?.tenantId ?? undefined
+    } catch {
+      // Best-effort tenant resolution; fall back to the global scope below.
+    }
+  }
+
+  const vectorId = `content:${scope ?? 'global'}:${entryId}`
+  try {
+    await vectorize.deleteByIds([vectorId])
+    return true
+  } catch (err) {
+    logger.warn('rag_vector_removal_failed', {
+      entryId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return false
+  }
+}
+
 export const ragService = {
+  /**
+   * Removes an entry's vectors from Vectorize (see standalone
+   * `removeEntryVectors` — the unpublish/delete contract for publishers).
+   */
+  removeEntryVectors,
+
   /**
    * Indexes a published entry's content into Vectorize for semantic retrieval.
    */

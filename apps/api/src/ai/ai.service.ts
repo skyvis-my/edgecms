@@ -324,8 +324,14 @@ export async function executeGeneratedCommands(options: {
   kv: KVNamespace
   metadata?: GenerateCommandsOptions['metadata']
   hookContext?: GenerateCommandsOptions['hookContext']
+  /**
+   * Cloudflare execution context for deferred background work (cache purge,
+   * frontend revalidation, outbox sweep). Threaded from the controller so
+   * engine side effects run via waitUntil instead of detached execution.
+   */
+  executionCtx?: Pick<ExecutionContext, 'waitUntil'>
 }): Promise<ExecuteGeneratedCommandsResult> {
-  const { prompt, previewReceipt, context, dryRun, userId, env, db, kv, metadata, hookContext } = options
+  const { prompt, previewReceipt, context, dryRun, userId, env, db, kv, metadata, hookContext, executionCtx } = options
 
   // Fail-safe default: execution requires an explicit dryRun:false. Anything
   // else (including an omitted flag) previews only.
@@ -360,6 +366,8 @@ export async function executeGeneratedCommands(options: {
       db,
       actor: { userId, source: 'ai' },
       kv,
+      env,
+      executionCtx,
       tenantScope: metadata?.tenantId,
       requestMeta: {
         requestId: hookContext?.requestId,
@@ -453,6 +461,8 @@ export async function executeGeneratedCommands(options: {
     db,
     actor: { userId, source: 'ai' },
     kv,
+    env,
+    executionCtx,
     tenantScope: metadata?.tenantId,
     requestMeta: {
       requestId: hookContext?.requestId,

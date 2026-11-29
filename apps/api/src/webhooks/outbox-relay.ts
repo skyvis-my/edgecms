@@ -2,6 +2,7 @@ import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository, type OutboxRow } from './outbox.repository'
+import { pruneFailedDeadDeliveries } from './dead-letter.repository'
 import type { WebhookQueueMessage } from './queue-producer'
 
 /**
@@ -36,8 +37,17 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
     after?: unknown
     before?: unknown
   }
+  // Replay-dedup: reuse the ORIGINAL event id stored in the row payload
+  // (metadata.outboxEventId — the same id the live eventBus.emit used).
+  // Rebuilding a fresh id here would defeat the consumer's
+  // (eventId, webhookId) dedup and duplicate deliveries on recovery.
+  const metadata = payload.metadata as { outboxEventId?: unknown } | undefined
+  const originalId =
+    typeof metadata?.outboxEventId === 'string' && metadata.outboxEventId.length > 0
+      ? metadata.outboxEventId
+      : row.eventId
   return {
-    id: row.eventId,
+    id: originalId,
     event: payload.event ?? (row.eventType as EventType),
     timestamp: row.createdAt,
     data: {
@@ -52,13 +62,34 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
  * Claim due outbox rows and send each through the queue. Marks rows sent on
  * success; on sendBatch failure leaves the row pending with +60s backoff.
  * Never throws — per-row failures are contained.
+ *
+ * Pass opts.prune to additionally run BOUNDED retention pruning in the same
+ * sweep: sent webhook_outbox rows and webhook dead_deliveries older than
+ * olderThanDays (default 30), at most limit rows each (default 500).
+ * Pruning is opt-in so existing callers keep their exact result shape.
  */
 export async function relayOutbox(
   db: Database,
   queue?: Queue<WebhookQueueMessage> | null,
   resolveMessages?: ResolveOutboxMessages | null,
-  opts?: { limit?: number; staleOnlyMs?: number }
-): Promise<{ relayed: number; pending: number }> {
+  opts?: {
+    limit?: number
+    staleOnlyMs?: number
+    prune?: { olderThanDays?: number; limit?: number; tenantId?: string }
+  }
+): Promise<{
+  relayed: number
+  pending: number
+  pruned?: { outbox: number; deadDeliveries: number }
+}> {
+  const finalize = async (base: { relayed: number; pending: number }) => {
+    if (!opts?.prune) return base
+    const [outbox, dead] = await Promise.all([
+      outboxRepository.pruneSent(db, opts.prune),
+      pruneFailedDeadDeliveries(db, opts.prune),
+    ])
+    return { ...base, pruned: { outbox, deadDeliveries: dead } }
+  }
   if (!queue) return { relayed: 0, pending: 0 }
   let claimed: OutboxRow[]
   try {
@@ -71,7 +102,7 @@ export async function relayOutbox(
     })
     return { relayed: 0, pending: 0 }
   }
-  if (claimed.length === 0) return { relayed: 0, pending: 0 }
+  if (claimed.length === 0) return finalize({ relayed: 0, pending: 0 })
 
   let relayed = 0
   for (const row of claimed) {
@@ -100,7 +131,7 @@ export async function relayOutbox(
       }
     }
   }
-  return { relayed, pending: claimed.length - relayed }
+  return finalize({ relayed, pending: claimed.length - relayed })
 }
 
 /**

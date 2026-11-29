@@ -21,10 +21,12 @@ export function useUsers(tenantSlug?: string) {
   return useQuery({
     queryKey: usersKeys.byTenant(tenantSlug),
     queryFn: async () => {
-      // NOTE: the backend currently returns the full user list without
-      // server-side tenant filtering; tenantSlug only scopes the cache key
-      // (client-side filtering happens at the call site). The query param
-      // below future-proofs server filtering without breaking current behavior.
+      // Tenant scoping is enforced server-side: with an active tenant the
+      // eden client routes this through /tenants/:slug/admin/users (tenant
+      // middleware + membership checks), and the explicit `tenant` query
+      // param is validated by the backend (membership or super-admin) even
+      // on the global route. The list is rendered as returned — no
+      // client-side tenant filtering is applied here.
       const suffix = tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ''
       const users = await edenGet<unknown>(`/admin/users${suffix}`)
       return usersQuerySchema.parse({ users }).users

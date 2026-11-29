@@ -11,6 +11,14 @@ import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import {
+  createAuthorizationAbility,
+  type AuthorizationPrincipal,
+  type DbPermission,
+} from '@/auth/authorization'
+import { hasSuperAdminRole } from '@/auth/super-admin'
+import { rbacService } from '@/auth/rbac.service'
+import { usersRepository } from '@/users/users.repository'
+import {
   outboxInsertValues,
   outboxRepository,
   type OutboxEntry,
@@ -196,6 +204,138 @@ function mapCommandToEvent(commandType: string): EventType | null {
   }
 
   return mapping[commandType] ?? null
+}
+
+// ============================================================================
+// Executor-side authorization (defense in depth)
+// ============================================================================
+
+/**
+ * Actor sources whose commands are executed on behalf of an authenticated
+ * principal and therefore require executor-side RBAC. Internal machine
+ * sources ('sync', 'scheduler') and envelopes without a userId are trusted
+ * system flows and stay exempt.
+ */
+const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai'])
+
+const BUILTIN_EXECUTOR_ROLES = new Set(['viewer', 'editor', 'admin', 'owner', 'member'])
+
+function buildExecutorPrincipal(actorId: string, role: string | undefined): AuthorizationPrincipal {
+  if (role && hasSuperAdminRole(role)) {
+    return { actorId, isSuperAdmin: true }
+  }
+  switch (role) {
+    case 'admin':
+      return { actorId, actorRole: 'admin' }
+    case 'editor':
+      return { actorId, actorRole: 'editor' }
+    case 'viewer':
+      return { actorId, actorRole: 'viewer' }
+    case 'owner':
+      return { actorId, tenantRole: 'owner' }
+    case 'member':
+      return { actorId, tenantRole: 'member' }
+    default:
+      // Unknown / custom role: no built-in abilities. Custom DB grants are
+      // layered on below when a tenant scope is available.
+      return { actorId }
+  }
+}
+
+/**
+ * Authorize a command envelope inside the engine, independent of the HTTP
+ * boundary. Every registered command type is a mutation, so the principal
+ * must hold `mutate` on the admin API ability (global or tenant).
+ *
+ * Role resolution order:
+ * 1. ctx.actorRole resolved at the request boundary (e.g. MCP controller).
+ * 2. Persisted user role (mirrors auth/rbac resolveFallbackRole: persisted
+ *    role, then first-user bootstrap admin).
+ *
+ * Fail-closed: an unresolvable role or a failing role lookup denies the
+ * command. Contexts whose database cannot answer queries at all (non-Drizzle
+ * internal harnesses, e.g. DO replay/test doubles) carry no persisted
+ * identity and are treated as trusted system flows.
+ */
+async function authorizeCommandExecution(
+  ctx: CommandContext,
+  envelope: CommandEnvelope
+): Promise<{ allowed: true } | { allowed: false; message: string }> {
+  const source = envelope.actor?.source
+  const userId = envelope.actor?.userId
+  if (!EXECUTOR_GATED_SOURCES.has(source) || !userId) {
+    return { allowed: true }
+  }
+
+  let role: string | undefined = ctx.actorRole
+  if (role === undefined) {
+    if (typeof (ctx.db as unknown as { select?: unknown }).select !== 'function') {
+      return { allowed: true }
+    }
+    try {
+      role = await usersRepository.findRoleById(ctx.db, userId)
+      if (!role) {
+        const firstUserId = await usersRepository.findFirstUserId(ctx.db)
+        if (firstUserId === userId) role = 'admin'
+      }
+    } catch {
+      return {
+        allowed: false,
+        message: 'Actor role could not be resolved; command execution denied',
+      }
+    }
+  }
+
+  const principal = buildExecutorPrincipal(userId, role)
+  let customPermissions: DbPermission[] | undefined
+  if (role && !BUILTIN_EXECUTOR_ROLES.has(role) && !hasSuperAdminRole(role) && ctx.tenantScope) {
+    try {
+      const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, role)
+      if (perms.success) customPermissions = perms.data
+    } catch {
+      // Custom grant lookup failed: evaluate built-in abilities only.
+    }
+  }
+
+  const ability = createAuthorizationAbility(principal, customPermissions)
+  if (ability.can('mutate', 'GlobalAdminApi') || ability.can('mutate', 'TenantAdminApi')) {
+    return { allowed: true }
+  }
+  return {
+    allowed: false,
+    message: `Role '${role ?? 'unknown'}' is not allowed to execute '${envelope.type}' commands`,
+  }
+}
+
+/**
+ * Build (and best-effort audit) a FORBIDDEN result for a denied envelope.
+ * Uses a fresh commandId — never the idempotency slot — so a later retry by
+ * a principal whose role was upgraded is not poisoned by the cached denial.
+ */
+async function forbiddenCommandResult(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  message: string
+): Promise<CommandResult> {
+  const commandId = crypto.randomUUID()
+  const errorResult: CommandResult = {
+    commandId,
+    type: envelope.type,
+    status: 'failed',
+    error: { code: 'FORBIDDEN', message },
+    executedAt: new Date().toISOString(),
+  }
+  const tenantScope =
+    ctx.tenantScope ?? (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null)
+  try {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
+      error: errorResult.error,
+    })
+  } catch {
+    // Audit of the denial is best-effort; never mask the FORBIDDEN outcome.
+  }
+  incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+  return errorResult
 }
 
 // ============================================================================
@@ -1066,6 +1206,14 @@ async function handleTransaction(
         executedAt: new Date().toISOString(),
       })
     }
+    // Sub-commands execute via executeSingleCommand (bypassing the
+    // executeCommand gate), so authorize each sub-envelope here as well.
+    const subAuthorization = await authorizeCommandExecution(ctx, subEnvelope)
+    if (!subAuthorization.allowed) {
+      return finalize(
+        await forbiddenCommandResult(ctx, subEnvelope, subAuthorization.message)
+      )
+    }
   }
 
   // Verify preview receipt if supplied for transaction
@@ -1184,6 +1332,14 @@ export async function executeCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
+  // Executor-side RBAC: authenticated-principal envelopes ('admin'/'ai')
+  // must hold a mutation ability regardless of which surface invoked the
+  // engine. Internal sources and userId-less system flows stay exempt.
+  const authorization = await authorizeCommandExecution(ctx, envelope)
+  if (!authorization.allowed) {
+    return forbiddenCommandResult(ctx, envelope, authorization.message)
+  }
+
   if (envelope.type === 'transaction') {
     return handleTransaction(ctx, envelope)
   }

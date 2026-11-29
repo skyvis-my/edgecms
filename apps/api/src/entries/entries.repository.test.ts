@@ -75,6 +75,18 @@ describe('entriesRepository fail-closed tenant scope', () => {
   })
 })
 
+describe('entriesRepository findSlugsByPrefix LIKE escaping', () => {
+  it('declares ESCAPE so backslash-escaped % and _ match literally', async () => {
+    const { db, captured } = makeCaptureDb()
+    await entriesRepository.findSlugsByPrefix(db, 'c1', 'a%b_c', 't1')
+    const query = captured[0]!
+    expect(query.sql).toMatch(/like/i)
+    expect(query.sql).toMatch(/escape/i)
+    // The bound pattern keeps the backslash escapes for % and _.
+    expect(query.params).toContain('a\\%b\\_c%')
+  })
+})
+
 describe('entriesRepository page upper bound', () => {
   it('findAll clamps page so page*perPage <= 10000', async () => {
     const { db, captured } = makeCaptureDb()

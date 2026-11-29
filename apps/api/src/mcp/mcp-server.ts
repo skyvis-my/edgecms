@@ -8,6 +8,7 @@ import {
   verifyPreviewReceipt,
 } from '@/ai/preview-receipt.service'
 import { ragService } from '@/ai/rag.service'
+import { Type, createSchema, SchemaError } from '@/shared/schemas/typebox'
 import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
 export interface McpJsonRpcRequest {
@@ -55,6 +56,43 @@ function mcpRoleCanMutate(role: string): boolean {
  */
 function mcpMutationAllowed(ctx: CommandContext): boolean {
   return ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)
+}
+
+/**
+ * Command types accepted by edgecms_preview_command. 'transaction' is
+ * deliberately excluded: multi-command transactions are only built by the
+ * server from a verified multi-command receipt, never from raw MCP args.
+ */
+const MCP_PREVIEW_COMMAND_TYPES = [
+  'createEntry',
+  'updateEntry',
+  'deleteEntry',
+  'bulkUpdate',
+  'updateSingleton',
+  'linkRelation',
+  'unlinkRelation',
+  'publishNow',
+  'unpublishNow',
+  'schedulePublish',
+  'scheduleUnpublish',
+  'cancelSchedule',
+] as const
+
+/**
+ * Boundary validation for preview args (same CallableSchema pattern the AI
+ * service uses for tool-call arguments). Rejects unknown/unsupported command
+ * types and malformed payloads before anything reaches the command engine.
+ */
+const MCP_PREVIEW_ARGS_SCHEMA = createSchema(
+  Type.Object({
+    type: Type.Union(MCP_PREVIEW_COMMAND_TYPES.map((commandType) => Type.Literal(commandType))),
+    payload: Type.Record(Type.String(), Type.Unknown()),
+    optimisticVersion: Type.Optional(Type.Integer({ minimum: 1 })),
+  })
+)
+
+function invalidArgs(message: string): { content: Array<{ type: 'text'; text: string }>; isError: true } {
+  return { content: [{ type: 'text', text: message }], isError: true }
 }
 
 export const MCP_TOOLS: McpToolDefinition[] = [
@@ -117,20 +155,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       properties: {
         type: {
           type: 'string',
-          enum: [
-            'createEntry',
-            'updateEntry',
-            'deleteEntry',
-            'bulkUpdate',
-            'updateSingleton',
-            'linkRelation',
-            'unlinkRelation',
-            'publishNow',
-            'unpublishNow',
-            'schedulePublish',
-            'scheduleUnpublish',
-            'cancelSchedule',
-          ],
+          enum: [...MCP_PREVIEW_COMMAND_TYPES],
           description: 'Command type to preview',
         },
         payload: {
@@ -220,7 +245,10 @@ export async function handleMcpToolCall(
       }
 
       case 'edgecms_get_schema': {
-        const collectionSlug = args.collectionSlug as string
+        const collectionSlug = args.collectionSlug
+        if (typeof collectionSlug !== 'string' || collectionSlug.length === 0) {
+          return invalidArgs('Error: collectionSlug (non-empty string) is required for edgecms_get_schema')
+        }
         const tenantId = ctx.tenantScope ?? 'global'
         const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
         if (!collection) {
@@ -235,7 +263,10 @@ export async function handleMcpToolCall(
       }
 
       case 'edgecms_list_entries': {
-        const collectionSlug = args.collectionSlug as string
+        const collectionSlug = args.collectionSlug
+        if (typeof collectionSlug !== 'string' || collectionSlug.length === 0) {
+          return invalidArgs('Error: collectionSlug (non-empty string) is required for edgecms_list_entries')
+        }
         const tenantId = ctx.tenantScope ?? 'global'
         const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
         if (!collection) {
@@ -261,7 +292,10 @@ export async function handleMcpToolCall(
       }
 
       case 'edgecms_get_entry': {
-        const entryId = args.entryId as string
+        const entryId = args.entryId
+        if (typeof entryId !== 'string' || entryId.length === 0) {
+          return invalidArgs('Error: entryId (non-empty string) is required for edgecms_get_entry')
+        }
         const tenantId = ctx.tenantScope ?? 'global'
         const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
         if (!entry) {
@@ -276,9 +310,17 @@ export async function handleMcpToolCall(
       }
 
       case 'edgecms_preview_command': {
-        const type = args.type as CommandType
-        const payload = (args.payload as Record<string, unknown>) || {}
-        const optimisticVersion = args.optimisticVersion as number | undefined
+        // Validate args at the MCP boundary: unknown types (incl.
+        // 'transaction') and malformed payloads never reach the engine.
+        const parsedArgs = MCP_PREVIEW_ARGS_SCHEMA(args)
+        if (parsedArgs instanceof SchemaError) {
+          return invalidArgs(
+            `Invalid arguments for edgecms_preview_command: ${parsedArgs.toString()}`
+          )
+        }
+        const type = parsedArgs.type as CommandType
+        const payload = parsedArgs.payload
+        const optimisticVersion = parsedArgs.optimisticVersion
 
         const envelope: CommandEnvelope = {
           type,
@@ -327,12 +369,15 @@ export async function handleMcpToolCall(
       }
 
       case 'edgecms_execute_command': {
-        const previewReceiptId = args.previewReceipt as string
-        if (!previewReceiptId) {
-          return {
-            content: [{ type: 'text', text: 'Error: previewReceipt is required to execute a command' }],
-            isError: true,
-          }
+        const previewReceiptId = args.previewReceipt
+        if (typeof previewReceiptId !== 'string' || previewReceiptId.length === 0) {
+          return invalidArgs('Error: previewReceipt is required to execute a command')
+        }
+        if (
+          args.command !== undefined &&
+          (typeof args.command !== 'object' || args.command === null || Array.isArray(args.command))
+        ) {
+          return invalidArgs('Error: command must be an object matching the preview receipt envelope')
         }
 
         // Verify the immutable preview receipt

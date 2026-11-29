@@ -122,9 +122,18 @@ max_retries = 5
 [env.staging.vars]
 ENVIRONMENT = "staging"
 
-# Recovery sweeps (schedule intents, webhook outbox, asset GC, cache tags)
+# Analytics Engine metrics (OPTIONAL, owner-gated): Analytics Engine must be
+# available/enabled on the staging account before uncommenting, otherwise the
+# deploy fails on an unprovisioned binding. Env.ANALYTICS is optional in code.
+# [[env.staging.analytics_engine_datasets]]
+# binding = "ANALYTICS"
+# dataset = "edgecms_metrics"
+
+# Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
+#   */5  schedule intents + webhook outbox | */15 asset GC | */30 cache tags
+#   0 3  outbox + dead-letter retention prune
 [env.staging.triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]
 
 [env.production]
 name = "edgecms-api-production"
@@ -170,6 +179,15 @@ max_retries = 5
 [env.production.vars]
 ENVIRONMENT = "production"
 
-# Recovery sweeps (schedule intents, webhook outbox, asset GC, cache tags)
+# Analytics Engine metrics (OPTIONAL, owner-gated): Analytics Engine must be
+# available/enabled on the production account before uncommenting, otherwise
+# the deploy fails on an unprovisioned binding. Env.ANALYTICS is optional in code.
+# [[env.production.analytics_engine_datasets]]
+# binding = "ANALYTICS"
+# dataset = "edgecms_metrics"
+
+# Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
+#   */5  schedule intents + webhook outbox | */15 asset GC | */30 cache tags
+#   0 3  outbox + dead-letter retention prune
 [env.production.triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]

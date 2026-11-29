@@ -3,6 +3,7 @@ import * as metricsModule from './metrics'
 import {
   DROPPED_SERIES_METRIC,
   HISTOGRAM_BUCKETS_SECONDS,
+  MAX_PROMETHEUS_RENDER_CHARS,
   createMetricsRegistry,
   createRequestMetrics,
   renderPrometheusText,
@@ -144,5 +145,55 @@ describe('renderPrometheusText', () => {
 
   it('returns empty string for an empty registry', () => {
     expect(renderPrometheusText(createMetricsRegistry())).toBe('')
+  })
+
+  it('caps render size and marks truncation', () => {
+    const registry = createMetricsRegistry()
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('big_metric', { series: `${i}-${'x'.repeat(200)}` })
+    }
+    const text = renderPrometheusText(registry)
+    expect(text.length).toBeLessThanOrEqual(MAX_PROMETHEUS_RENDER_CHARS + 64)
+    expect(text).toContain('# truncated: render size cap reached')
+    expect(text.endsWith('\n')).toBe(true)
+  })
+})
+
+describe('series TTL/LRU eviction', () => {
+  it('evicts stale series at the cap so new series are not starved', () => {
+    const registry = createMetricsRegistry(undefined, { seriesTtlMs: 0 })
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('evict_metric', { series: String(i) })
+    }
+    registry.increment('evict_metric', { series: 'fresh' })
+    expect(registry.get('evict_metric', { series: 'fresh' })).toBe(1)
+    // Evictions are counted as lost series, and memory stays bounded.
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBeGreaterThan(0)
+    expect(registry.snapshot().size).toBeLessThanOrEqual(2001)
+  })
+
+  it('evicts least-recently-used first and keeps hot series', () => {
+    const registry = createMetricsRegistry(undefined, { seriesTtlMs: 0 })
+    registry.increment('hot_metric', { series: 'hot' })
+    for (let i = 0; i < 1999; i++) {
+      registry.increment('cold_metric', { series: String(i) })
+    }
+    // Touch the hot series so it is MRU; with TTL 0 everything is stale, but
+    // eviction only needs one slot, so the LRU-oldest cold series goes first.
+    registry.increment('hot_metric', { series: 'hot' })
+    registry.increment('new_metric', { series: 'new' })
+    expect(registry.get('hot_metric', { series: 'hot' })).toBe(2)
+    expect(registry.get('new_metric', { series: 'new' })).toBe(1)
+    expect(registry.get('cold_metric', { series: '0' })).toBe(0)
+  })
+
+  it('keeps drop-at-cap behavior for fresh series under the default TTL', () => {
+    const registry = createMetricsRegistry()
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('bounded_metric', { series: String(i) })
+    }
+    registry.increment('overflow_metric', { series: 'a' })
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(1)
+    expect(registry.get('overflow_metric', { series: 'a' })).toBe(0)
   })
 })

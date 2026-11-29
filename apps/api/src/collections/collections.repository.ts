@@ -1,4 +1,4 @@
-import { and, eq, like } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { collections } from '@/database/schema'
 
@@ -60,10 +60,14 @@ export const collectionsRepository = {
 
   /** Find existing slugs matching a base slug prefix. */
   async findSlugsByPrefix(db: Database, slugPrefix: string, tenantId?: string): Promise<string[]> {
-    const escapedPrefix = slugPrefix.replace(/[%_]/g, (char) => `\\${char}`)
+    const escapedPrefix = slugPrefix.replace(/[%_\\]/g, (char) => `\\${char}`)
     const pattern = `${escapedPrefix}%`
     const tenantScope = resolveTenantScope(tenantId)
-    const condition = and(eq(collections.tenantId, tenantScope), like(collections.slug, pattern))
+    // ESCAPE '\' is required so backslash-escaped %/_ match literally.
+    const condition = and(
+      eq(collections.tenantId, tenantScope),
+      sql`${collections.slug} LIKE ${pattern} ESCAPE '\\'`
+    )
     const rows = await db
       .select({ slug: collections.slug })
       .from(collections)

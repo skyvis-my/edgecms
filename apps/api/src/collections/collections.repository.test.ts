@@ -51,3 +51,14 @@ describe('collectionsRepository fail-closed tenant scope', () => {
     expect(captured[0]!.params).toContain('global')
   })
 })
+
+describe('collectionsRepository findSlugsByPrefix LIKE escaping', () => {
+  it('declares ESCAPE so backslash-escaped % and _ match literally', async () => {
+    const { db, captured } = makeCaptureDb()
+    await collectionsRepository.findSlugsByPrefix(db, 'a%b_c', 't1')
+    const query = captured[0]!
+    expect(query.sql).toMatch(/like/i)
+    expect(query.sql).toMatch(/escape/i)
+    expect(query.params).toContain('a\\%b\\_c%')
+  })
+})

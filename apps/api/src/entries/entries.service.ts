@@ -11,6 +11,7 @@ import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
 import { slugify } from '@/shared/utils/slugify'
 import { retentionService } from '@/versioning/retention.service'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
+import { type PublishingEffectsOptions, runPublishingEffects } from './publishing-effects'
 
 /** Valid entry status values. */
 const VALID_STATUSES = entryStatuses
@@ -624,7 +625,8 @@ export const entriesService = {
     db: Database,
     input: CreateEntryInput,
     _userId?: string,
-    tenantId?: string
+    tenantId?: string,
+    effects?: PublishingEffectsOptions
   ): Promise<ServiceResult<EntryRow>> {
     // Validate collection exists
     const collection = await collectionsRepository.findById(db, input.collectionId, tenantId)
@@ -738,6 +740,16 @@ export const entriesService = {
         createdAt: now,
         updatedAt: now,
       })
+      await runPublishingEffects({
+        db,
+        effects,
+        action: 'create',
+        entryId: row.id,
+        collectionId: input.collectionId,
+        collectionSlug: collection.slug,
+        after: row,
+        tenantId,
+      })
       return { success: true, data: row }
     } catch (err) {
       // UNIQUE race: slug claimed concurrently — retry once with a fresh suffix.
@@ -753,6 +765,16 @@ export const entriesService = {
             version: 1,
             createdAt: now,
             updatedAt: now,
+          })
+          await runPublishingEffects({
+            db,
+            effects,
+            action: 'create',
+            entryId: row.id,
+            collectionId: input.collectionId,
+            collectionSlug: collection.slug,
+            after: row,
+            tenantId,
           })
           return { success: true, data: row }
         } catch {
@@ -774,7 +796,8 @@ export const entriesService = {
     input: UpdateEntryInput,
     userId?: string,
     optimisticVersion?: number,
-    tenantId?: string
+    tenantId?: string,
+    effects?: PublishingEffectsOptions
   ): Promise<ServiceResult<EntryRow>> {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
@@ -882,14 +905,19 @@ export const entriesService = {
                 .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
                 .returning()
             : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
+        const snapshotId = crypto.randomUUID()
         const versionBuilder = db
           .insert(entryVersions)
           .values({
-            id: crypto.randomUUID(),
+            id: snapshotId,
             entryId: id,
             tenantId: tenantId ?? null,
-            version: existing.version,
-            data: existing.data,
+            // Snapshot the WRITTEN version (post-update state), matching the
+            // rollback path. Retention's never-delete-current guard matches
+            // entry.version against version rows, so the row must carry the
+            // new version number or update-only entries lose the guard.
+            version: newVersion,
+            data: (input.data ?? existing.data) as Record<string, unknown>,
             createdBy: userId ?? null,
             createdAt: now,
           })
@@ -899,6 +927,13 @@ export const entriesService = {
         ]
         const updated = updatedRows[0]
         if (!updated) {
+          // The batch already inserted the snapshot row; remove the orphan so
+          // a failed CAS/missing entry never leaves a phantom version behind.
+          try {
+            await db.delete(entryVersions).where(eq(entryVersions.id, snapshotId))
+          } catch {
+            // Best-effort orphan cleanup.
+          }
           if (optimisticVersion !== undefined) {
             return {
               success: false,
@@ -918,6 +953,17 @@ export const entriesService = {
           retentionService.enforceRetention(db, id, {}, tenantId),
           'version_retention'
         )
+        await runPublishingEffects({
+          db,
+          effects,
+          action: 'update',
+          entryId: id,
+          collectionId: existing.collectionId,
+          collectionSlug: collection.slug,
+          before: existing,
+          after: updated,
+          tenantId,
+        })
         return { success: true, data: updated }
       } catch (err) {
         // UNIQUE race on slug change: map constraint violation to DUPLICATE_SLUG, not 500.
@@ -983,13 +1029,15 @@ export const entriesService = {
       }
     }
 
-    // Create version snapshot of previous state only after successful update.
+    // Create version snapshot of the written (post-update) state only after a
+    // successful update. Labeled with the new version so retention's
+    // never-delete-current guard and rollback provenance stay consistent.
     await entriesRepository.createVersion(db, {
       id: crypto.randomUUID(),
       entryId: id,
       tenantId: tenantId ?? null,
-      version: existing.version,
-      data: existing.data,
+      version: newVersion,
+      data: updated.data,
       createdBy: userId ?? null,
       createdAt: now,
     })
@@ -1000,11 +1048,28 @@ export const entriesService = {
       'version_retention'
     )
 
+    await runPublishingEffects({
+      db,
+      effects,
+      action: 'update',
+      entryId: id,
+      collectionId: existing.collectionId,
+      collectionSlug: collection.slug,
+      before: existing,
+      after: updated,
+      tenantId,
+    })
+
     return { success: true, data: updated }
   },
 
   /** Delete an entry by ID. */
-  async deleteById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<{ id: string }>> {
+  async deleteById(
+    db: Database,
+    id: string,
+    tenantId?: string,
+    effects?: PublishingEffectsOptions
+  ): Promise<ServiceResult<{ id: string }>> {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
       return {
@@ -1019,6 +1084,16 @@ export const entriesService = {
         error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
       }
     }
+    await runPublishingEffects({
+      db,
+      effects,
+      action: 'delete',
+      entryId: id,
+      collectionId: existing.collectionId,
+      before: existing,
+      after: null,
+      tenantId,
+    })
     return { success: true, data: { id } }
   },
 

@@ -330,11 +330,13 @@ export const versioningService = {
             )
           )
           .returning()
-        const versionId = crypto.randomUUID()
+        // Do NOT shadow the `versionId` parameter: it identifies the SOURCE
+        // version being rolled back to and is the rollback provenance.
+        const newVersionRowId = crypto.randomUUID()
         const versionBuilder = db
           .insert(entryVersions)
           .values({
-            id: versionId,
+            id: newVersionRowId,
             entryId,
             tenantId: tenantId ?? null,
             version: newVersionNumber,
@@ -363,6 +365,8 @@ export const versioningService = {
                   action: 'update',
                   changes: {
                     ...(batchUpdated.data as Record<string, unknown>),
+                    // Provenance = the SOURCE version id (parameter), matching
+                    // the sequential path below — not the new row's id.
                     _rollbackFromVersion: versionId,
                   },
                 },

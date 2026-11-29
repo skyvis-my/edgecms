@@ -9,6 +9,12 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
 import { resolveActorSessionDetails } from '@/auth/rbac'
+import {
+  consumeRateLimitDistributed,
+  getRateLimitKey,
+  getRateLimitPolicy,
+} from '@/auth/rate-limit.middleware'
+import { extractTenantSlug } from '@/tenants/tenant-path'
 import { processMcpMessage, type McpJsonRpcRequest } from './mcp-server'
 
 const mcpKeyEncoder = new TextEncoder()
@@ -181,18 +187,71 @@ async function handleMcpRequest(ctx: McpRequestContext) {
 
   set.headers['content-type'] = 'application/json'
 
-  if (Array.isArray(body)) {
-    if (body.length > 25) {
-      set.status = 400
-      return {
-        jsonrpc: '2.0',
-        id: (body[0] as McpJsonRpcRequest)?.id ?? null,
-        error: {
-          code: -32600,
-          message: 'Batch request exceeds maximum of 25 messages',
-        },
+  const firstMessageId = Array.isArray(body)
+    ? ((body[0] as McpJsonRpcRequest)?.id ?? null)
+    : ((body as McpJsonRpcRequest)?.id ?? null)
+
+  if (Array.isArray(body) && body.length > 25) {
+    set.status = 400
+    return {
+      jsonrpc: '2.0',
+      id: firstMessageId,
+      error: {
+        code: -32600,
+        message: 'Batch request exceeds maximum of 25 messages',
+      },
+    }
+  }
+
+  // Per-message MCP cost accounting. The api-security plugin charges ONE
+  // rate-limit unit per HTTP request, and its policy branch only matches
+  // /api/mcp — /api/admin/mcp falls through to the admin-mutation policy.
+  // Charge every message here against the MCP policy budget (normalized to
+  // the /api/mcp key so both surfaces share one budget):
+  // - /api/mcp: the plugin already charged 1 unit under MCP_POLICY, so
+  //   charge messageCount - 1 additional units.
+  // - /api/admin/mcp (any tenant-prefixed admin mount): the plugin charged
+  //   a different (admin) bucket, so charge the full messageCount here.
+  const messageCount = Array.isArray(body) ? body.length : 1
+  const isAdminMcpPath =
+    requestPathname === '/api/admin/mcp' || requestPathname.endsWith('/admin/mcp')
+  const unitsToCharge = isAdminMcpPath ? messageCount : Math.max(0, messageCount - 1)
+  if (unitsToCharge > 0) {
+    const mcpPolicy = getRateLimitPolicy('/api/mcp', request.method)
+    const clientIp = request.headers.get('cf-connecting-ip') ?? undefined
+    const rateLimitKey = getRateLimitKey(
+      '/api/mcp',
+      request.method,
+      auth.actorId,
+      extractTenantSlug(requestPathname),
+      clientIp
+    )
+    for (let i = 0; i < unitsToCharge; i++) {
+      const rate = await consumeRateLimitDistributed(rateLimitKey, {
+        kv,
+        windowMs: mcpPolicy.windowMs,
+        limit: mcpPolicy.limit,
+        source: ctx,
+        // After the first KV-synced decision, remaining units of this batch
+        // decide from the L1 bucket (persisted via waitUntil) so a 25-message
+        // batch stays at one blocking KV read.
+        l1TtlMs: mcpPolicy.windowMs,
+      })
+      if (!rate.allowed) {
+        set.status = 429
+        return {
+          jsonrpc: '2.0',
+          id: firstMessageId,
+          error: {
+            code: -32000,
+            message: 'Rate limited: MCP message budget exceeded for this window',
+          },
+        }
       }
     }
+  }
+
+  if (Array.isArray(body)) {
     const results: unknown[] = []
     for (let i = 0; i < body.length; i += 5) {
       const chunk = body.slice(i, i + 5)

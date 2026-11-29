@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookOutbox } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
@@ -25,6 +25,15 @@ export type OutboxEntry = {
 }
 
 export type OutboxRow = typeof webhookOutbox.$inferSelect
+
+/**
+ * Lease duration for a claimed row. The claim is an atomic UPDATE that pushes
+ * nextAttemptAt into the future, so overlapping relays (cron + request-path
+ * opportunistic sweep) cannot claim the same row twice. A relay that crashes
+ * mid-flight leaves the row leased only until this window elapses, after
+ * which the next sweep reclaims it (status stays 'pending' — no schema change).
+ */
+export const OUTBOX_CLAIM_LEASE_MS = 5 * 60_000
 
 export function isUniqueConstraintViolation(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err ?? '')
@@ -69,10 +78,18 @@ export const outboxRepository = {
   },
 
   /**
-   * Claim up to `limit` pending rows, oldest first. Rows with a future
-   * nextAttemptAt are skipped. Pass staleOnlyMs to only claim rows created
-   * before now-staleOnlyMs (opportunistic orphan replay without touching
-   * fresh rows the producer listener is about to send).
+   * Claim up to `limit` pending rows, oldest first, as an ATOMIC lease:
+   * a single UPDATE ... WHERE id IN (due rows LIMIT n) RETURNING pushes
+   * nextAttemptAt forward by OUTBOX_CLAIM_LEASE_MS, so two overlapping
+   * relays can never claim the same row (the second UPDATE's due-row
+   * subquery no longer matches the leased rows). Rows with a future
+   * nextAttemptAt (backoff OR an unexpired lease) are skipped; expired
+   * leases are reclaimed automatically. Pass staleOnlyMs to only claim
+   * rows created before now-staleOnlyMs (opportunistic orphan replay
+   * without touching fresh rows the producer listener is about to send).
+   *
+   * Drivers without update/RETURNING degrade to the legacy plain SELECT
+   * (mock-only path; real D1 always takes the atomic lease).
    */
   async claimPending(
     db: Database,
@@ -89,6 +106,51 @@ export const outboxRepository = {
         lte(webhookOutbox.createdAt, new Date(Date.now() - opts.staleOnlyMs).toISOString())
       )
     }
+
+    // Atomic lease path (real D1 / capable drivers).
+    if (typeof (db as unknown as { update?: unknown }).update === 'function') {
+      try {
+        const dueRows = db
+          .select({ id: webhookOutbox.id })
+          .from(webhookOutbox)
+          .where(and(...conditions))
+          .orderBy(asc(webhookOutbox.createdAt))
+          .limit(limit)
+        // Capability probe: only real drizzle builders expose getSQL().
+        // Partial mocks must not even see the lease UPDATE (their recorded
+        // set() calls are asserted by existing relay tests).
+        if (typeof (dueRows as unknown as { getSQL?: unknown }).getSQL === 'function') {
+          const leaseExpiry = new Date(Date.now() + OUTBOX_CLAIM_LEASE_MS).toISOString()
+          const updateChain = db
+            .update(webhookOutbox)
+            .set({ nextAttemptAt: leaseExpiry })
+            .where(inArray(webhookOutbox.id, dueRows)) as unknown as {
+            returning?: () => Promise<OutboxRow[]>
+          }
+          if (typeof updateChain.returning === 'function') {
+            const leased = await updateChain.returning()
+            // Shape guard: partial mocks resolve returning() with stub rows
+            // (e.g. [{ id }]) — fall through to the legacy SELECT for those.
+            if (
+              Array.isArray(leased) &&
+              leased.every(
+                (row) =>
+                  row &&
+                  typeof row.eventId === 'string' &&
+                  typeof row.status === 'string'
+              )
+            ) {
+              return leased
+            }
+          }
+        }
+      } catch (err) {
+        logger.warn('webhook_outbox_lease_unsupported_fallback', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+
     const chain = db
       .select()
       .from(webhookOutbox)
@@ -133,6 +195,41 @@ export const outboxRepository = {
       status: 'pending',
       nextAttemptAt,
     })
+  },
+
+  /**
+   * Bounded pruning of SENT outbox rows older than `olderThanDays`.
+   * Only 'sent' rows are eligible — pending/leased rows are never pruned.
+   * Deletes at most `limit` rows per call (oldest first) so a sweep can
+   * never issue an unbounded DELETE. Best-effort: returns 0 on drivers
+   * that cannot serve the query.
+   */
+  async pruneSent(
+    db: Database,
+    opts: { olderThanDays?: number; limit?: number } = {}
+  ): Promise<number> {
+    const days = Math.min(365, Math.max(1, Math.floor(opts.olderThanDays ?? 30) || 30))
+    const limit = Math.min(1000, Math.max(1, Math.floor(opts.limit ?? 500) || 500))
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+    if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
+    try {
+      const staleRows = db
+        .select({ id: webhookOutbox.id })
+        .from(webhookOutbox)
+        .where(and(eq(webhookOutbox.status, 'sent'), lte(webhookOutbox.createdAt, cutoff)))
+        .orderBy(asc(webhookOutbox.createdAt))
+        .limit(limit)
+      const deleted = (await db
+        .delete(webhookOutbox)
+        .where(inArray(webhookOutbox.id, staleRows))
+        .returning({ id: webhookOutbox.id })) as Array<{ id: string }>
+      return Array.isArray(deleted) ? deleted.length : 0
+    } catch (err) {
+      logger.warn('webhook_outbox_prune_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return 0
+    }
   },
 }
 

@@ -147,6 +147,42 @@ async function recordDelivery(
 }
 
 /**
+ * Build outbound trace headers (traceparent + x-request-id) so webhook
+ * receivers can correlate deliveries with the originating request trace.
+ * Defensive: prefers observability/tracing's buildTraceparent helper when
+ * present (landing concurrently), falls back to createTraceparentHeader,
+ * and degrades to x-request-id only if the module cannot be loaded.
+ */
+async function buildOutboundTraceHeaders(): Promise<Record<string, string>> {
+  const requestId = crypto.randomUUID()
+  const headers: Record<string, string> = { 'x-request-id': requestId }
+  try {
+    const tracing = (await import('@/observability/tracing')) as {
+      buildTraceparent?: (traceId?: string) => string
+      createTraceparentHeader?: (traceId: string) => string
+    }
+    const traceId = requestId.replace(/-/g, '')
+    let traceparent: string | undefined
+    if (typeof tracing.buildTraceparent === 'function') {
+      try {
+        traceparent = tracing.buildTraceparent(traceId)
+      } catch {
+        traceparent = undefined
+      }
+    }
+    if (!traceparent && typeof tracing.createTraceparentHeader === 'function') {
+      traceparent = tracing.createTraceparentHeader(traceId)
+    }
+    if (typeof traceparent === 'string' && traceparent.length > 0) {
+      headers.traceparent = traceparent
+    }
+  } catch {
+    // Tracing module unavailable — deliver with x-request-id only.
+  }
+  return headers
+}
+
+/**
  * Deliver a webhook HTTP POST request.
  *
  * Makes an HTTP POST request to the webhook URL with the event payload,
@@ -171,10 +207,13 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       }
     }
 
-    // Build headers
+    // Build headers. Trace headers propagate the delivery correlation id;
+    // signing headers and webhook-configured headers keep precedence.
+    const traceHeaders = await buildOutboundTraceHeaders()
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'EdgeCMS-Webhooks/1.0',
+      ...traceHeaders,
       ...signingHeaders,
       ...message.webhookHeaders,
     }

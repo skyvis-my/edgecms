@@ -1,6 +1,18 @@
 const counters = new Map<string, number>()
 const MAX_METRIC_SERIES = 2000
 
+/**
+ * Idle TTL for metric series. Series untouched for longer than this are
+ * evicted (LRU-first) when the registry is at the cardinality cap, so a
+ * one-off label flood cannot permanently consume the series budget. Fresh
+ * series at the cap are still dropped (and counted) — eviction only removes
+ * stale series.
+ */
+export const METRIC_SERIES_TTL_MS = 5 * 60 * 1000
+
+/** Hard cap on Prometheus text render size (bytes-ish, chars) per scrape. */
+export const MAX_PROMETHEUS_RENDER_CHARS = 256 * 1024
+
 /** Counter tracking new metric series dropped because MAX_METRIC_SERIES was reached. */
 export const DROPPED_SERIES_METRIC = 'metrics_series_dropped_total'
 
@@ -108,11 +120,39 @@ export type HistogramSeries = {
 export class MetricsRegistry {
   private counters = new Map<string, number>()
   private histograms = new Map<string, HistogramSeries>()
+  /** LRU order: keys are re-inserted on every touch, oldest first. */
+  private lastTouched = new Map<string, number>()
   private droppedSeries = 0
   private metricSink: MetricSink | undefined
+  private readonly seriesTtlMs: number
 
-  constructor(sink?: MetricSink) {
+  constructor(sink?: MetricSink, options?: { seriesTtlMs?: number }) {
     this.metricSink = sink
+    this.seriesTtlMs = options?.seriesTtlMs ?? METRIC_SERIES_TTL_MS
+  }
+
+  /** Move a series to the MRU end and record its touch time. */
+  private touch(key: string, now: number): void {
+    this.lastTouched.delete(key)
+    this.lastTouched.set(key, now)
+  }
+
+  /**
+   * Evict up to `needed` stale (idle > TTL) series, LRU-first, to make room
+   * at the cap. Stops at the first fresh series because lastTouched is
+   * LRU-ordered. Evictions are counted in the dropped-series counter.
+   */
+  private evictStaleSeries(now: number, needed: number): void {
+    const cutoff = now - this.seriesTtlMs
+    let freed = 0
+    for (const [key, touched] of this.lastTouched) {
+      if (freed >= needed || touched > cutoff) break
+      this.counters.delete(key)
+      this.histograms.delete(key)
+      this.lastTouched.delete(key)
+      this.droppedSeries += 1
+      freed += 1
+    }
   }
 
   setSink(sink: MetricSink | undefined): void {
@@ -131,19 +171,27 @@ export class MetricsRegistry {
   add(name: string, labels: Record<string, string>, amount: number): void {
     if (!Number.isFinite(amount) || amount <= 0) return
     const key = normalizeKey(name, labels)
+    const now = Date.now()
     const existing = this.counters.get(key)
     if (existing !== undefined) {
-      const value = existing + amount
-      this.counters.set(key, value)
-      this.emitSink(name, labels, value)
+      // Re-insert to keep counters in LRU order alongside lastTouched.
+      this.counters.delete(key)
+      this.counters.set(key, existing + amount)
+      this.touch(key, now)
+      this.emitSink(name, labels, existing + amount)
       return
     }
-    // Bound long-lived isolates: drop new series past the cap and count the drop.
-    if (this.counters.size >= MAX_METRIC_SERIES) {
+    // Bound long-lived isolates: first evict stale series, then drop new
+    // series past the cap and count the drop.
+    if (this.counters.size + this.histograms.size >= MAX_METRIC_SERIES) {
+      this.evictStaleSeries(now, 1)
+    }
+    if (this.counters.size + this.histograms.size >= MAX_METRIC_SERIES) {
       this.droppedSeries += amount
       return
     }
     this.counters.set(key, amount)
+    this.touch(key, now)
     this.emitSink(name, labels, amount)
   }
 
@@ -151,8 +199,12 @@ export class MetricsRegistry {
   observe(name: string, value: number, labels: Record<string, string> = {}): void {
     if (!Number.isFinite(value) || value < 0) return
     const key = normalizeKey(name, labels)
+    const now = Date.now()
     let series = this.histograms.get(key)
     if (!series) {
+      if (this.histograms.size + this.counters.size >= MAX_METRIC_SERIES) {
+        this.evictStaleSeries(now, 1)
+      }
       if (this.histograms.size + this.counters.size >= MAX_METRIC_SERIES) {
         this.droppedSeries += 1
         return
@@ -165,7 +217,12 @@ export class MetricsRegistry {
         buckets: HISTOGRAM_BUCKETS_SECONDS.map(() => 0),
       }
       this.histograms.set(key, series)
+    } else {
+      // Re-insert to keep histograms in LRU order alongside lastTouched.
+      this.histograms.delete(key)
+      this.histograms.set(key, series)
     }
+    this.touch(key, now)
     series.count += 1
     series.sum += value
     for (let i = 0; i < HISTOGRAM_BUCKETS_SECONDS.length; i++) {
@@ -211,13 +268,17 @@ export class MetricsRegistry {
   clear(): void {
     this.counters.clear()
     this.histograms.clear()
+    this.lastTouched.clear()
     this.droppedSeries = 0
     this.metricSink = undefined
   }
 }
 
-export function createMetricsRegistry(sink?: MetricSink): MetricsRegistry {
-  return new MetricsRegistry(sink)
+export function createMetricsRegistry(
+  sink?: MetricSink,
+  options?: { seriesTtlMs?: number }
+): MetricsRegistry {
+  return new MetricsRegistry(sink, options)
 }
 
 export const defaultMetricsRegistry = createMetricsRegistry()
@@ -301,41 +362,70 @@ function formatLabels(labels: Record<string, string>, extra?: Record<string, str
 /**
  * Render the registry as Prometheus text exposition format (v0.0.4).
  * Counters come from snapshot(); histograms from histogramSnapshot().
+ *
+ * NOTE: this registry is per-isolate. A Prometheus scrape only observes the
+ * isolate that served /api/admin/metrics; cross-isolate aggregation requires
+ * the optional Workers Analytics Engine export (see analytics-engine.ts).
+ * Output is capped at MAX_PROMETHEUS_RENDER_CHARS so a large registry cannot
+ * produce an unbounded scrape response.
  */
 export function renderPrometheusText(registry: MetricsRegistry): string {
   const lines: string[] = []
+  let size = 0
+  let truncated = false
+  const push = (line: string): boolean => {
+    if (size + line.length + 1 > MAX_PROMETHEUS_RENDER_CHARS) {
+      truncated = true
+      return false
+    }
+    lines.push(line)
+    size += line.length + 1
+    return true
+  }
   const counterTypes = new Set<string>()
   const sortedCounters = [...registry.snapshot().entries()].sort(([a], [b]) =>
     a.localeCompare(b)
   )
-  for (const [key, value] of sortedCounters) {
+  counterLoop: for (const [key, value] of sortedCounters) {
     const { name, labels } = parseSeriesKey(key)
     if (!counterTypes.has(name)) {
       counterTypes.add(name)
-      lines.push(`# TYPE ${name} counter`)
+      if (!push(`# TYPE ${name} counter`)) break counterLoop
     }
-    lines.push(`${name}${formatLabels(labels)} ${value}`)
+    if (!push(`${name}${formatLabels(labels)} ${value}`)) break counterLoop
   }
   const histogramTypes = new Set<string>()
   const sortedHistograms = [...registry.histogramSnapshot().entries()].sort(([a], [b]) =>
     a.localeCompare(b)
   )
-  for (const [, series] of sortedHistograms) {
+  histogramLoop: for (const [, series] of sortedHistograms) {
+    if (truncated) break histogramLoop
     if (!histogramTypes.has(series.name)) {
       histogramTypes.add(series.name)
-      lines.push(`# TYPE ${series.name} histogram`)
+      if (!push(`# TYPE ${series.name} histogram`)) break histogramLoop
     }
     for (let i = 0; i < HISTOGRAM_BUCKETS_SECONDS.length; i++) {
       const bucketCount = series.buckets[i] ?? 0
-      lines.push(
-        `${series.name}_bucket${formatLabels(series.labels, { le: String(HISTOGRAM_BUCKETS_SECONDS[i]) })} ${bucketCount}`
-      )
+      if (
+        !push(
+          `${series.name}_bucket${formatLabels(series.labels, { le: String(HISTOGRAM_BUCKETS_SECONDS[i]) })} ${bucketCount}`
+        )
+      ) {
+        break histogramLoop
+      }
     }
-    lines.push(
-      `${series.name}_bucket${formatLabels(series.labels, { le: '+Inf' })} ${series.count}`
-    )
-    lines.push(`${series.name}_sum${formatLabels(series.labels)} ${series.sum}`)
-    lines.push(`${series.name}_count${formatLabels(series.labels)} ${series.count}`)
+    if (
+      !push(
+        `${series.name}_bucket${formatLabels(series.labels, { le: '+Inf' })} ${series.count}`
+      ) ||
+      !push(`${series.name}_sum${formatLabels(series.labels)} ${series.sum}`) ||
+      !push(`${series.name}_count${formatLabels(series.labels)} ${series.count}`)
+    ) {
+      break histogramLoop
+    }
+  }
+  if (truncated) {
+    lines.push('# truncated: render size cap reached')
   }
   return lines.length > 0 ? `${lines.join('\n')}\n` : ''
 }

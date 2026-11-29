@@ -178,12 +178,18 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       status: t.Optional(t.String()),
       data: t.Record(t.String(), t.Unknown()),
     }),
-  }, async ({ db, body, user, set, tenantCtx }) => {
+  }, async (ctx) => {
+    const { db, body, user, set, tenantCtx, workerEnv, kv } = ctx
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
-    const result = await entriesService.create(db, body, user?.id, tenantCtx.tenant.id)
+    const result = await entriesService.create(db, body, user?.id, tenantCtx.tenant.id, {
+      env: workerEnv,
+      kv,
+      deferredSource: ctx,
+      userId: user?.id,
+    })
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
@@ -196,31 +202,44 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       slug: t.Optional(t.String()),
       status: t.Optional(t.String()),
       data: t.Optional(t.Record(t.String(), t.Unknown())),
+      optimisticVersion: t.Optional(t.Number()),
     }),
-  }, async ({ db, params, body, user, set, tenantCtx }) => {
+  }, async (ctx) => {
+    const { db, params, body, user, set, tenantCtx, workerEnv, kv } = ctx
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
+    // Wire optimistic concurrency through so simultaneous saves conflict
+    // (VERSION_CONFLICT -> 409) instead of silently losing writes.
+    const { optimisticVersion, ...input } = body
     const result = await entriesService.update(
       db,
       params.entryId,
-      body,
+      input,
       user?.id,
-      undefined,
-      tenantCtx.tenant.id
+      optimisticVersion,
+      tenantCtx.tenant.id,
+      { env: workerEnv, kv, deferredSource: ctx, userId: user?.id }
     )
-    return toServiceResponse(set, result)
+    return toServiceResponse(set, result, {
+      errorStatusMap: { VERSION_CONFLICT: 409, DUPLICATE_SLUG: 409 },
+    })
   })
 
   /**
    * DELETE /:entryId — Delete an entry by ID.
    */
-  .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .delete('/:entryId', { auth: true }, async (ctx) => {
+    const { db, params, set, tenantCtx, workerEnv, kv } = ctx
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
-    const result = await entriesService.deleteById(db, params.entryId, tenantCtx.tenant.id)
+    const result = await entriesService.deleteById(db, params.entryId, tenantCtx.tenant.id, {
+      env: workerEnv,
+      kv,
+      deferredSource: ctx,
+    })
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })

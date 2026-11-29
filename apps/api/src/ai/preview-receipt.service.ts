@@ -157,6 +157,12 @@ export interface VerifyReceiptResult {
 
 /**
  * Marks a preview receipt as consumed to prevent replay attacks.
+ *
+ * KV is the cross-isolate authority: when a KV binding is available the
+ * consumed flag is persisted to KV BEFORE this function reports success
+ * (`true`). The in-memory copy is only a cache. Returns `false` when KV
+ * persistence failed (memory is still marked so same-isolate replay stays
+ * blocked, but other isolates may not observe the consumption yet).
  */
 export async function markPreviewReceiptConsumed(
   receiptId: string,
@@ -165,44 +171,50 @@ export async function markPreviewReceiptConsumed(
 ): Promise<boolean> {
   const now = new Date().toISOString()
   const memoryEntry = memoryReceiptStore.get(receiptId)
-  if (memoryEntry) {
-    memoryEntry.receipt.consumedAt = now
-  }
 
   if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
+    const kvKey = tenantId
+      ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
+      : `${RECEIPT_KEY_PREFIX}${receiptId}`
     try {
-      const kvKey = tenantId
-        ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
-        : `${RECEIPT_KEY_PREFIX}${receiptId}`
       const raw = await kv.get(kvKey)
-      if (raw) {
-        const record = JSON.parse(raw) as PreviewReceiptRecord
+      const record: PreviewReceiptRecord | null = raw
+        ? (JSON.parse(raw) as PreviewReceiptRecord)
+        : (memoryEntry?.receipt ?? null)
+      if (record) {
         record.consumedAt = now
         await kv.put(kvKey, JSON.stringify(record), { expirationTtl: 300 })
       }
     } catch {
-      // ignore
+      // KV unavailable: degrade to memory-only consumption. Cross-isolate
+      // replay protection is reduced until KV recovers; never report success.
+      if (memoryEntry) {
+        memoryEntry.receipt.consumedAt = now
+      }
+      return false
     }
+    if (memoryEntry) {
+      memoryEntry.receipt.consumedAt = now
+    }
+    return true
   }
 
+  if (memoryEntry) {
+    memoryEntry.receipt.consumedAt = now
+  }
   return true
 }
 
 /**
- * Retrieves a preview receipt from memory or KV.
+ * Retrieves a preview receipt. KV is the authority when available: a single
+ * KV get decides (so a consumption marked by another isolate is always
+ * observed); the in-memory store is only a cache / no-KV fallback.
  */
 export async function getPreviewReceipt(
   receiptId: string,
   kv?: KVNamespace,
   tenantId?: string
 ): Promise<PreviewReceiptRecord | null> {
-  // Check memory first
-  const memoryEntry = memoryReceiptStore.get(receiptId)
-  if (memoryEntry) {
-    return memoryEntry.receipt
-  }
-
-  // Check KV
   if (kv && typeof kv.get === 'function') {
     try {
       const kvKey = tenantId
@@ -211,11 +223,22 @@ export async function getPreviewReceipt(
       const raw = await kv.get(kvKey)
       if (raw) {
         const parsed = JSON.parse(raw) as PreviewReceiptRecord
+        // Refresh the local cache from the authoritative record.
+        pruneMemoryReceiptStoreIfNeeded()
+        memoryReceiptStore.set(receiptId, {
+          receipt: parsed,
+          expiresAtMs: new Date(parsed.expiresAt).getTime(),
+        })
         return parsed
       }
     } catch {
-      return null
+      // KV unavailable: fall through to the memory cache below.
     }
+  }
+
+  const memoryEntry = memoryReceiptStore.get(receiptId)
+  if (memoryEntry) {
+    return memoryEntry.receipt
   }
 
   return null

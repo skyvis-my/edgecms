@@ -1,5 +1,6 @@
 import { createApp, warmPublicCacheInBackground } from './app'
 import { ensureWorkerBootstrapped } from './runtime/bootstrap'
+import { sweepsForCron, type SweepName } from './runtime/cron-sweeps'
 import { handleQueue } from '@/webhooks/queue-consumer'
 import type { WebhookQueueMessage } from '@/webhooks/queue-producer'
 import { buildMessagesForEvent } from '@/webhooks/queue-producer'
@@ -9,6 +10,7 @@ import { logger } from '@/observability/logger'
 import { sweepScheduleIntents } from '@/scheduling/schedule-intents.repository'
 import { relayOutbox } from '@/webhooks/outbox-relay'
 import { assetsService } from '@/assets/assets.service'
+import { sweepCacheTags } from '@/cache/snapshot.service'
 import type { Env } from './env'
 
 export { ensureWorkerBootstrapped, resetWorkerBootstrapStateForTests } from './runtime/bootstrap'
@@ -27,11 +29,21 @@ const LIVE_HEALTH_HEADERS: Record<string, string> = {
 
 const appFetch = app.fetch as (request: Request, ...args: unknown[]) => Promise<Response>
 
-const worker = Object.create(app)
-worker.queue = async (batch: MessageBatch<WebhookQueueMessage>, env: Env, _ctx: ExecutionContext) => {
+/**
+ * Single queue entrypoint shared by the default export object AND the named
+ * `queue` export, so every path Wrangler might pick bootstraps the worker.
+ */
+async function queueWithBootstrap(
+  batch: MessageBatch<WebhookQueueMessage>,
+  env: Env,
+  _ctx: ExecutionContext
+): Promise<void> {
   await ensureWorkerBootstrapped(env)
-  return handleQueue(batch, env)
+  await handleQueue(batch, env)
 }
+
+const worker = Object.create(app)
+worker.queue = queueWithBootstrap
 Object.defineProperty(worker, 'fetch', {
   value: async (request: Request, ...args: [any?, any?]) => {
     const url = request.url
@@ -58,9 +70,10 @@ Object.defineProperty(worker, 'fetch', {
 export default worker
 
 /**
- * Cron recovery sweeps (see [env.*.triggers] in wrangler.toml). Each sweep is
- * isolated: one failing sweep never blocks the others, and every outcome is
- * logged for observability.
+ * Cron recovery sweeps (see [env.*.triggers] in wrangler.toml and the dispatch
+ * plan in runtime/cron-sweeps.ts). Each invocation runs only the sweeps mapped
+ * to its cron expression, sequentially; each sweep is isolated so one failing
+ * sweep never blocks the others, and every outcome is logged.
  */
 async function handleScheduled(
   controller: ScheduledController,
@@ -84,25 +97,29 @@ async function handleScheduled(
     }
   }
 
-  await runSweep('schedule_intents', () => sweepScheduleIntents(db, env, { limit: 50 }))
-  await runSweep('webhook_outbox', () =>
-    relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), { limit: 50, staleOnlyMs: 60_000 })
-  )
-  await runSweep('asset_gc', () =>
-    assetsService.gcSoftDeleted(db, env.MEDIA, { limit: 50 }, env, (promise) => ctx.waitUntil(promise))
-  )
-  // sweepCacheTags is landing concurrently in cache/snapshot.service.ts; import
-  // defensively so this worker builds and sweeps even before that export exists.
-  await runSweep('cache_tags', async () => {
-    const mod = (await import('@/cache/snapshot.service')) as {
-      sweepCacheTags?: unknown
-    }
-    if (typeof mod.sweepCacheTags !== 'function') {
-      logger.info('cron_sweep_cache_tags_unavailable', { cron })
-      return undefined
-    }
-    return (mod.sweepCacheTags as (db: unknown) => Promise<unknown>)(db)
-  })
+  const sweepFns: Record<SweepName, () => Promise<unknown>> = {
+    schedule_intents: () => sweepScheduleIntents(db, env, { limit: 50 }),
+    webhook_outbox: () =>
+      relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), { limit: 50, staleOnlyMs: 60_000 }),
+    asset_gc: () =>
+      assetsService.gcSoftDeleted(db, env.MEDIA, { limit: 50 }, env, (promise) => ctx.waitUntil(promise)),
+    cache_tags: () => sweepCacheTags(db),
+    retention_prune: () =>
+      relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), {
+        limit: 50,
+        staleOnlyMs: 60_000,
+        prune: { olderThanDays: 30, limit: 500 },
+      }),
+  }
+
+  const { sweeps, known } = sweepsForCron(cron)
+  if (!known) {
+    // Unknown/legacy trigger: recover everything rather than silently no-op.
+    logger.warn('cron_sweep_unknown_cron', { cron, fallback: 'all_sweeps' })
+  }
+  for (const name of sweeps) {
+    await runSweep(name, sweepFns[name])
+  }
 }
 
 worker.scheduled = handleScheduled
@@ -126,8 +143,8 @@ if (typeof addEventListener === 'function') {
 // Export Durable Object classes
 export { PublishScheduler } from '@/scheduling/publish-scheduler.do'
 
-// Export queue consumer handler
-export { handleQueue as queue } from '@/webhooks/queue-consumer'
+// Export queue consumer handler (bootstrapping wrapper — same fn as worker.queue)
+export { queueWithBootstrap as queue }
 
 // Backward-compatible type export for existing imports.
 export type { Env } from './env'

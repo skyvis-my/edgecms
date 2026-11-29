@@ -9,6 +9,8 @@ export interface Env {
   CACHE: KVNamespace
   MEDIA: R2Bucket
   ASSET_VECTORS?: VectorizeIndex
+  /** Optional Analytics Engine dataset (edgecms_metrics); owner-gated, see wrangler.toml template. */
+  ANALYTICS?: AnalyticsEngineDataset
   ASSETS: Fetcher
   PUBLISH_SCHEDULER: DurableObjectNamespace
   WEBHOOK_QUEUE: Queue
@@ -89,8 +91,17 @@ export const envSchema = {
  * Bindings that must be present for the worker to serve traffic in deployed
  * (non-dev) environments. Validated at boot so a misconfigured deploy fails
  * fast with a clear message instead of throwing per-request deep in handlers.
+ * WEBHOOK_QUEUE/PUBLISH_SCHEDULER are included because the cron recovery
+ * sweeps silently no-op without them (outbox relay and schedule intents).
  */
-export const REQUIRED_ENV_BINDINGS = ['DB', 'CACHE', 'MEDIA', 'ASSETS'] as const
+export const REQUIRED_ENV_BINDINGS = [
+  'DB',
+  'CACHE',
+  'MEDIA',
+  'ASSETS',
+  'WEBHOOK_QUEUE',
+  'PUBLISH_SCHEDULER',
+] as const
 
 const DEV_ENVIRONMENT_MARKERS = new Set(['development', 'dev', 'local', 'test'])
 
@@ -119,7 +130,7 @@ export function validateEnvBindings(env: Partial<Env> | undefined): void {
     throw new Error(
       `Missing required Cloudflare bindings: ${missing.join(', ')}. ` +
         `Check the [env.${env?.ENVIRONMENT ?? 'unknown'}] section of wrangler.toml ` +
-        '(d1_databases, kv_namespaces, r2_buckets, assets).'
+        '(d1_databases, kv_namespaces, r2_buckets, assets, queues.producers, durable_objects.bindings).'
     )
   }
 }

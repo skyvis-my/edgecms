@@ -1,6 +1,7 @@
 /**
  * Boot-time binding validation (runtime-deploy fix #5).
- * Deployed environments must fail fast on missing D1/KV/R2/ASSETS bindings;
+ * Deployed environments must fail fast on missing D1/KV/R2/ASSETS bindings and
+ * on missing cron-critical bindings (WEBHOOK_QUEUE/PUBLISH_SCHEDULER);
  * dev/test fixtures stay relaxed.
  */
 import { describe, expect, it } from 'bun:test'
@@ -17,6 +18,8 @@ function fullBindings(): Partial<Env> {
     CACHE: {} as KVNamespace,
     MEDIA: {} as R2Bucket,
     ASSETS: { fetch: () => Promise.resolve(new Response()) } as unknown as Fetcher,
+    WEBHOOK_QUEUE: {} as Queue,
+    PUBLISH_SCHEDULER: {} as DurableObjectNamespace,
   }
 }
 
@@ -62,7 +65,28 @@ describe('validateEnvBindings', () => {
     expect(() => validateEnvBindings(env)).toThrow(/env\.staging/)
   })
 
-  it('covers exactly the D1/KV/R2/ASSETS bindings', () => {
-    expect([...REQUIRED_ENV_BINDINGS]).toEqual(['DB', 'CACHE', 'MEDIA', 'ASSETS'])
+  it('covers exactly the D1/KV/R2/ASSETS + cron-critical sweep bindings', () => {
+    expect([...REQUIRED_ENV_BINDINGS]).toEqual([
+      'DB',
+      'CACHE',
+      'MEDIA',
+      'ASSETS',
+      'WEBHOOK_QUEUE',
+      'PUBLISH_SCHEDULER',
+    ])
+  })
+
+  it('fails fast in production when only the webhook queue binding is missing', () => {
+    const { WEBHOOK_QUEUE: _omit, ...rest } = fullBindings()
+    expect(() => validateEnvBindings({ ENVIRONMENT: 'production', ...rest })).toThrow(
+      /Missing required Cloudflare bindings: WEBHOOK_QUEUE/
+    )
+  })
+
+  it('fails fast in staging when only the publish scheduler binding is missing', () => {
+    const { PUBLISH_SCHEDULER: _omit, ...rest } = fullBindings()
+    expect(() => validateEnvBindings({ ENVIRONMENT: 'staging', ...rest })).toThrow(
+      /Missing required Cloudflare bindings: PUBLISH_SCHEDULER/
+    )
   })
 })
