@@ -130,7 +130,7 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
   ctx.cachedEntry = result.data as EntryRow
   scheduleDeferredWork(
     ctx,
-    retentionService.enforceRetention(ctx.db, entryId),
+    retentionService.enforceRetention(ctx.db, entryId, {}, ctx.tenantScope ?? 'global'),
     'version_retention'
   )
 
@@ -312,7 +312,7 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
             if (idx === 0) ctx.cachedEntry = updated
             scheduleDeferredWork(
               ctx,
-              retentionService.enforceRetention(ctx.db, row.id),
+              retentionService.enforceRetention(ctx.db, row.id, {}, ctx.tenantScope ?? 'global'),
               'version_retention'
             )
           } else {
@@ -341,7 +341,7 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
             })
             scheduleDeferredWork(
               ctx,
-              retentionService.enforceRetention(ctx.db, row.id),
+              retentionService.enforceRetention(ctx.db, row.id, {}, ctx.tenantScope ?? 'global'),
               'version_retention'
             )
           } else {
@@ -377,7 +377,7 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
         })
         scheduleDeferredWork(
           ctx,
-          retentionService.enforceRetention(ctx.db, entryId),
+          retentionService.enforceRetention(ctx.db, entryId, {}, ctx.tenantScope ?? 'global'),
           'version_retention'
         )
       } else {

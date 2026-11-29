@@ -17,7 +17,7 @@
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 
-const SCHEDULER_DO_NAME = 'default'
+const SCHEDULER_DEFAULT_DO_NAME = 'global'
 const SCHEDULER_MAX_ATTEMPTS = 3
 const SCHEDULER_BASE_BACKOFF_MS = 100
 const SCHEDULER_MAX_BACKOFF_MS = 500
@@ -28,6 +28,13 @@ export type SchedulerRequestOptions = {
   signal?: AbortSignal
   /** Override the retry budget (tests). Clamped to 1..3. */
   maxAttempts?: number
+  /**
+   * Tenant partition for the scheduler DO. Each tenant gets its own DO
+   * instance (idFromName(tenantScope)); unscoped callers use 'global'.
+   * The production DO is not yet provisioned, so renaming the default
+   * partition from 'default' to 'global' carries no state-migration risk.
+   */
+  tenantScope?: string
 }
 
 /**
@@ -94,7 +101,9 @@ async function schedulerFetch(
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
     // Fresh stub per attempt — never reuse a stub after an exception.
-    const stub = env.PUBLISH_SCHEDULER.get(env.PUBLISH_SCHEDULER.idFromName(SCHEDULER_DO_NAME))
+    // Partition per tenant so one tenant's queue cannot clobber another's.
+    const doName = opts?.tenantScope?.trim() || SCHEDULER_DEFAULT_DO_NAME
+    const stub = env.PUBLISH_SCHEDULER.get(env.PUBLISH_SCHEDULER.idFromName(doName))
     const signal = getAttemptSignal(opts?.signal)
 
     try {
@@ -181,7 +190,7 @@ export async function notifySchedule(
         tenantScope: metadata?.tenantScope,
       }),
     },
-    opts
+    { ...opts, tenantScope: metadata?.tenantScope ?? opts?.tenantScope }
   )
   // Consume the body so the DO connection can be reused.
   await response.text().catch(() => '')
@@ -195,6 +204,8 @@ export async function notifySchedule(
  * @param env - Cloudflare Worker environment bindings
  * @param entryId - The entry ID
  * @param transitionType - 'publish' or 'unpublish'
+ * @param opts - Pass `tenantScope` to target the tenant's DO partition
+ *   (must match the partition used by the original notifySchedule call).
  */
 export async function cancelSchedule(
   env: Env,

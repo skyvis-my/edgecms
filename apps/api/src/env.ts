@@ -3,6 +3,8 @@
  * These correspond to wrangler bindings used by the API worker.
  */
 export interface Env {
+  /** Deploy environment marker set via wrangler [vars] (development/staging/production). */
+  ENVIRONMENT?: string
   DB: D1Database
   CACHE: KVNamespace
   MEDIA: R2Bucket
@@ -82,3 +84,42 @@ export const envSchema = {
   EDGECMS_API_KEY: 'string',
   MCP_API_KEY: 'string',
 } as const
+
+/**
+ * Bindings that must be present for the worker to serve traffic in deployed
+ * (non-dev) environments. Validated at boot so a misconfigured deploy fails
+ * fast with a clear message instead of throwing per-request deep in handlers.
+ */
+export const REQUIRED_ENV_BINDINGS = ['DB', 'CACHE', 'MEDIA', 'ASSETS'] as const
+
+const DEV_ENVIRONMENT_MARKERS = new Set(['development', 'dev', 'local', 'test'])
+
+/**
+ * Dev/test detection for boot validation. Deployed environments set
+ * ENVIRONMENT via wrangler [vars] ("staging"/"production"); when the marker is
+ * absent (bare unit tests, local tooling) validation stays relaxed so partial
+ * env fixtures keep working.
+ */
+export function isDevEnvironment(env: Partial<Env> | undefined): boolean {
+  const marker = (env?.ENVIRONMENT ?? '').trim().toLowerCase()
+  return marker.length === 0 || DEV_ENVIRONMENT_MARKERS.has(marker)
+}
+
+/**
+ * Fail fast when required Cloudflare bindings are missing in a deployed
+ * environment. No-op in dev/test (see isDevEnvironment).
+ */
+export function validateEnvBindings(env: Partial<Env> | undefined): void {
+  if (isDevEnvironment(env)) return
+  const missing = REQUIRED_ENV_BINDINGS.filter((name) => {
+    const value = env?.[name]
+    return value === undefined || value === null
+  })
+  if (missing.length > 0) {
+    throw new Error(
+      `Missing required Cloudflare bindings: ${missing.join(', ')}. ` +
+        `Check the [env.${env?.ENVIRONMENT ?? 'unknown'}] section of wrangler.toml ` +
+        '(d1_databases, kv_namespaces, r2_buckets, assets).'
+    )
+  }
+}

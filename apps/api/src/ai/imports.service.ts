@@ -8,6 +8,7 @@ import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
+import { createPreviewReceipt, markPreviewReceiptConsumed } from './preview-receipt.service'
 import {
   stageWordPressImportCommands,
   parseWordPressWxr,
@@ -184,11 +185,11 @@ export const aiImportService = {
     for (const locale of input.targetLocales ?? []) assertLocale(locale)
 
     if (input.targetCollectionSlug) {
-      const collection = await collectionsRepository.findBySlug(db, input.targetCollectionSlug, tenantId)
+      const collection = await collectionsRepository.findBySlug(db, input.targetCollectionSlug, tenantScope(tenantId))
       if (!collection) throw new Error('Target collection was not found')
     }
     if (input.targetEntryId) {
-      const entry = await entriesRepository.findById(db, input.targetEntryId, tenantId)
+      const entry = await entriesRepository.findById(db, input.targetEntryId, tenantScope(tenantId))
       if (!entry) throw new Error('Target entry was not found')
     }
 
@@ -317,7 +318,7 @@ export const aiImportService = {
     })
 
     const collection = batch.targetCollectionSlug
-      ? await collectionsRepository.findBySlug(db, batch.targetCollectionSlug, tenantId)
+      ? await collectionsRepository.findBySlug(db, batch.targetCollectionSlug, tenantScope(tenantId))
       : undefined
     if (!collection) throw new Error('Target collection was not found')
 
@@ -442,7 +443,7 @@ export const aiImportService = {
     if (!suggestion) throw new Error('Suggestion was not found')
     if (suggestion.status === 'warning') throw new Error('Warning suggestions cannot be accepted')
     if (input.editedValue !== undefined && suggestion.targetCollectionSlug) {
-      const collection = await collectionsRepository.findBySlug(db, suggestion.targetCollectionSlug, tenantId)
+      const collection = await collectionsRepository.findBySlug(db, suggestion.targetCollectionSlug, tenantScope(tenantId))
       if (!collection) throw new Error('Target collection was not found')
       const field = validateField(collection, suggestion.fieldPath)
       if (suggestion.operation === 'update_entry' && !field) {
@@ -524,13 +525,26 @@ export const aiImportService = {
       tenantScope: tenantId,
       requestMeta,
     }
+    // AI-originated executions require a verified preview receipt (engine
+    // enforcement). Mint one for the exact reviewed payload; the dryRunHash
+    // check above already guarantees the payload matches the reviewed dry run.
+    const receipt = await createPreviewReceipt({ commands, userId, tenantId, kv })
     const results: CommandResult[] = []
     for (const command of commands) {
-      const result = await executeCommand(context, command)
+      // Batch correlation via transactionId prevents premature receipt
+      // consumption on the first sub-command (mirrors ai.service execution).
+      const envelopeToRun =
+        commands.length > 1
+          ? { ...command, previewReceipt: undefined, transactionId: receipt.receiptId }
+          : { ...command, previewReceipt: receipt.receiptId }
+      const result = await executeCommand(context, envelopeToRun)
       results.push(result)
       if (result.status === 'failed') break
     }
     const failed = results.some((result) => result.status === 'failed')
+    if (!failed) {
+      await markPreviewReceiptConsumed(receipt.receiptId, kv, tenantId)
+    }
     await aiImportsRepository.updateSuggestionSet(db, suggestionSet.id, tenantId, {
       status: failed ? 'ready' : 'applied',
       commandResultJson: results,
@@ -555,7 +569,7 @@ export const aiImportService = {
       tenantId?: string
     }
   ): Promise<StageWordPressResult> {
-    const collection = await collectionsRepository.findBySlug(db, collectionSlug, options?.tenantId)
+    const collection = await collectionsRepository.findBySlug(db, collectionSlug, tenantScope(options?.tenantId))
     if (!collection) {
       throw new Error(`Target collection '${collectionSlug}' was not found`)
     }

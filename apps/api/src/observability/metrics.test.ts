@@ -1,0 +1,148 @@
+import { describe, expect, it, vi } from 'bun:test'
+import * as metricsModule from './metrics'
+import {
+  DROPPED_SERIES_METRIC,
+  HISTOGRAM_BUCKETS_SECONDS,
+  createMetricsRegistry,
+  createRequestMetrics,
+  renderPrometheusText,
+} from './metrics'
+
+describe('KV metric sink removal', () => {
+  it('no longer exports createKvMetricSink (no per-increment KV writes)', () => {
+    expect(
+      (metricsModule as unknown as Record<string, unknown>).createKvMetricSink
+    ).toBeUndefined()
+  })
+})
+
+describe('dropped-series counter', () => {
+  it('counts new series dropped past MAX_METRIC_SERIES in the registry', () => {
+    const registry = createMetricsRegistry()
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('bounded_metric', { series: String(i) })
+    }
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(0)
+
+    registry.increment('overflow_metric', { series: 'a' })
+    registry.increment('overflow_metric', { series: 'b' })
+    registry.increment('overflow_metric', { series: 'a' })
+
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(3)
+    expect(registry.get('overflow_metric', { series: 'a' })).toBe(0)
+    // Existing series keep working at the cap.
+    registry.increment('bounded_metric', { series: '0' })
+    expect(registry.get('bounded_metric', { series: '0' })).toBe(2)
+    // The drop counter is exposed in the scrape snapshot.
+    expect(registry.snapshot().get(`${DROPPED_SERIES_METRIC}|none`)).toBe(3)
+  })
+
+  it('counts drops in per-request collectors and flushes them to the sink', () => {
+    const collector = createRequestMetrics()
+    for (let i = 0; i < 2000; i++) {
+      collector.increment('bounded_metric', { series: String(i) })
+    }
+    collector.increment('overflow_metric', { series: 'a' })
+    collector.increment('overflow_metric', { series: 'b' })
+    expect(collector.droppedSeries).toBe(2)
+
+    const sink = vi.fn()
+    collector.flush(sink)
+    expect(sink).toHaveBeenCalledWith(DROPPED_SERIES_METRIC, {}, 2)
+    expect(collector.droppedSeries).toBe(0)
+  })
+
+  it('clear resets the drop counter', () => {
+    const registry = createMetricsRegistry()
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('bounded_metric', { series: String(i) })
+    }
+    registry.increment('overflow_metric')
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(1)
+    registry.clear()
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(0)
+    expect(registry.snapshot().has(`${DROPPED_SERIES_METRIC}|none`)).toBe(false)
+  })
+})
+
+describe('registry add() and histograms', () => {
+  it('add accumulates in one step with a single sink emission', () => {
+    const sink = vi.fn()
+    const registry = createMetricsRegistry(sink)
+    registry.add('batched_total', { layer: 'kv' }, 5)
+    registry.add('batched_total', { layer: 'kv' }, 3)
+    expect(registry.get('batched_total', { layer: 'kv' })).toBe(8)
+    expect(sink).toHaveBeenCalledTimes(2)
+    expect(sink).toHaveBeenLastCalledWith('batched_total', { layer: 'kv' }, 8)
+  })
+
+  it('observe records cumulative buckets, count and sum', () => {
+    const registry = createMetricsRegistry()
+    registry.observe('http_request_duration_seconds', 0.03, { method: 'GET' })
+    registry.observe('http_request_duration_seconds', 2, { method: 'GET' })
+    const series = registry
+      .histogramSnapshot()
+      .get('http_request_duration_seconds|method=GET')
+    expect(series).toBeDefined()
+    expect(series?.count).toBe(2)
+    expect(series?.sum).toBeCloseTo(2.03)
+    const le005 = HISTOGRAM_BUCKETS_SECONDS.indexOf(0.05)
+    const le1 = HISTOGRAM_BUCKETS_SECONDS.indexOf(1)
+    const le25 = HISTOGRAM_BUCKETS_SECONDS.indexOf(2.5)
+    expect(series?.buckets[le005]).toBe(1)
+    expect(series?.buckets[le1]).toBe(1)
+    expect(series?.buckets[le25]).toBe(2)
+  })
+})
+
+describe('renderPrometheusText', () => {
+  it('renders counters and histograms in Prometheus exposition format', () => {
+    const registry = createMetricsRegistry()
+    registry.increment('http_requests_total', { method: 'GET', path: '/api/health', status: '200' })
+    registry.increment('http_requests_total', { method: 'GET', path: '/api/health', status: '200' })
+    registry.observe('http_request_duration_seconds', 0.02, {
+      method: 'GET',
+      path: '/api/health',
+      status: '200',
+    })
+
+    const text = renderPrometheusText(registry)
+    expect(text).toContain('# TYPE http_requests_total counter')
+    expect(text).toContain(
+      'http_requests_total{method="GET",path="/api/health",status="200"} 2'
+    )
+    expect(text).toContain('# TYPE http_request_duration_seconds histogram')
+    expect(text).toContain(
+      'http_request_duration_seconds_bucket{le="+Inf",method="GET",path="/api/health",status="200"} 1'
+    )
+    expect(text).toContain(
+      'http_request_duration_seconds_count{method="GET",path="/api/health",status="200"} 1'
+    )
+    expect(text).toContain(
+      'http_request_duration_seconds_sum{method="GET",path="/api/health",status="200"} 0.02'
+    )
+    expect(text.endsWith('\n')).toBe(true)
+  })
+
+  it('renders the dropped-series counter and escapes label values', () => {
+    const registry = createMetricsRegistry()
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('bounded_metric', { series: String(i) })
+    }
+    registry.increment('overflow_metric')
+
+    const text = renderPrometheusText(registry)
+    expect(text).toContain('# TYPE metrics_series_dropped_total counter')
+    expect(text).toContain('metrics_series_dropped_total 1')
+
+    const escapeRegistry = createMetricsRegistry()
+    escapeRegistry.increment('label_escape_total', { note: 'a"b\\c' })
+    expect(renderPrometheusText(escapeRegistry)).toContain(
+      'label_escape_total{note="a\\"b\\\\c"} 1'
+    )
+  })
+
+  it('returns empty string for an empty registry', () => {
+    expect(renderPrometheusText(createMetricsRegistry())).toBe('')
+  })
+})

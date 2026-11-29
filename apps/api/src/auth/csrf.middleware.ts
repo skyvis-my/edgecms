@@ -30,6 +30,40 @@ export function requiresCsrf(pathname: string, method: string): boolean {
   return pathname.startsWith('/api/admin/') || pathname.includes('/admin/')
 }
 
+/**
+ * Session cookie names issued by better-auth (default and secure-prefixed).
+ * A request carrying one of these cookies is credentialed: browsers attach it
+ * automatically, so unsafe methods must pass CSRF validation regardless of path.
+ */
+const SESSION_COOKIE_NAMES = new Set([
+  'better-auth.session_token',
+  '__Secure-better-auth.session_token',
+])
+
+export function hasSessionCredentials(request: Request): boolean {
+  const cookieHeader = request.headers.get('cookie')
+  if (!cookieHeader) return false
+
+  return cookieHeader.split(';').some((part) => {
+    const name = part.trim().split('=')[0]?.trim()
+    return name !== undefined && SESSION_COOKIE_NAMES.has(name)
+  })
+}
+
+/**
+ * CSRF is required for admin-path unsafe requests (legacy path rule) AND for
+ * any unsafe-method request carrying session credentials, since the admin SPA
+ * sends credentialed unsafe requests to non-admin paths too.
+ */
+export function requiresCsrfForRequest(
+  request: Request,
+  pathname: string,
+  method: string
+): boolean {
+  if (SAFE_METHODS.has(method)) return false
+  return requiresCsrf(pathname, method) || hasSessionCredentials(request)
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   const aBytes = encoder.encode(a)
   const bBytes = encoder.encode(b)

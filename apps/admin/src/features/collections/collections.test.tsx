@@ -77,7 +77,8 @@ describe('collections api hooks', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(result.current.data).toEqual([{ id: 'c1', name: 'Posts', slug: 'posts' }])
     expect(edenGet).toHaveBeenCalledWith('/admin/collections')
-    expect(collectionsKeys.all).toEqual(['collections'])
+    // Keys are tenant-scoped (tenant-storage is mocked to 'test-tenant' above).
+    expect(collectionsKeys.all).toEqual(['tenant', 'test-tenant', 'collections'])
   })
 
   it('keeps the collection empty state action-oriented', async () => {

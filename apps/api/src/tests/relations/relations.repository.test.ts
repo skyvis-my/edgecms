@@ -55,15 +55,30 @@ describe('relationsRepository', () => {
     it('returns true when relation is deleted', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'r1' }] })
 
-      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'r1')
+      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'r1', 't1')
       expect(result).toBe(true)
+      expect(mockDb.whereArgs).toHaveLength(1)
+      expect(mentionsTenant(mockDb.whereArgs[0])).toBe(true)
     })
 
     it('returns false when relation not found', async () => {
       const mockDb = createChainableDb({ returningResult: [] })
 
-      const result = await relationsRepository.unlink(mockDb as unknown as Database, 'nonexistent')
+      const result = await relationsRepository.unlink(
+        mockDb as unknown as Database,
+        'nonexistent',
+        't1'
+      )
       expect(result).toBe(false)
+    })
+
+    it('throws when tenantId is absent (fail-closed, never delete unscoped)', async () => {
+      const mockDb = createChainableDb({ returningResult: [{ id: 'r1' }] })
+
+      await expect(
+        relationsRepository.unlink(mockDb as unknown as Database, 'r1')
+      ).rejects.toThrow(/Tenant scope is required/)
+      expect(mockDb.delete).not.toHaveBeenCalled()
     })
   })
 
@@ -75,7 +90,8 @@ describe('relationsRepository', () => {
         mockDb as unknown as Database,
         'e1',
         'e2',
-        'author'
+        'author',
+        't1'
       )
       expect(result).toBe(true)
     })
@@ -87,7 +103,8 @@ describe('relationsRepository', () => {
         mockDb as unknown as Database,
         'e1',
         'e2',
-        'missing-field'
+        'missing-field',
+        't1'
       )
       expect(result).toBe(false)
     })
@@ -107,17 +124,13 @@ describe('relationsRepository', () => {
       expect(mentionsTenant(mockDb.whereArgs[0])).toBe(true)
     })
 
-    it('omits the tenant filter when tenantId is absent (backward-compatible)', async () => {
+    it('throws when tenantId is absent (fail-closed, never delete unscoped)', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'r1' }] })
 
-      await relationsRepository.unlinkByEntries(
-        mockDb as unknown as Database,
-        'e1',
-        'e2',
-        'author'
-      )
-      expect(mockDb.whereArgs).toHaveLength(1)
-      expect(mentionsTenant(mockDb.whereArgs[0])).toBe(false)
+      await expect(
+        relationsRepository.unlinkByEntries(mockDb as unknown as Database, 'e1', 'e2', 'author')
+      ).rejects.toThrow(/Tenant scope is required/)
+      expect(mockDb.delete).not.toHaveBeenCalled()
     })
   })
 

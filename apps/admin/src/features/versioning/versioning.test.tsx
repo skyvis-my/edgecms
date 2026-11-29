@@ -11,6 +11,8 @@ vi.mock('@/lib/eden-client', () => ({
   edenPost: vi.fn(),
   edenPut: vi.fn(),
   edenDelete: vi.fn(),
+  // Required by sync-engine, pulled in via entries-api -> use-execute-command.
+  edenPostForTenant: vi.fn(),
 }))
 
 // Dynamic imports to bypass cache

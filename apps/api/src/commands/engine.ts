@@ -49,6 +49,12 @@ import {
 export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
+  /**
+   * Resolved RBAC role of the acting principal (e.g. 'viewer', 'editor',
+   * 'admin'). Set at the request boundary (MCP controller) so tool adapters
+   * can gate mutations. Absent for internal/trusted callers.
+   */
+  actorRole?: string
   tenantScope?: string
   kv?: KVNamespace
   env?: Env
@@ -417,7 +423,20 @@ async function verifyReceiptSafely(
   ctx: CommandContext,
   tenantScope: string | null
 ): Promise<{ valid: true } | { valid: false; message?: string }> {
-  if (!envelope.previewReceipt || envelope.dryRun) return { valid: true }
+  if (envelope.dryRun) return { valid: true }
+  if (!envelope.previewReceipt) {
+    // AI-originated mutations MUST carry a verified preview receipt.
+    // Transaction sub-commands are exempt: the parent transaction envelope's
+    // receipt was already verified against the full sub-command list.
+    if (envelope.actor.source === 'ai' && !envelope.transactionId) {
+      return {
+        valid: false,
+        message:
+          'AI-originated commands require a valid previewReceipt. Preview the command first (dryRun) and execute with the returned receipt.',
+      }
+    }
+    return { valid: true }
+  }
   const verification = await verifyPreviewReceipt({
     receiptId: envelope.previewReceipt,
     userId: envelope.actor.userId,
@@ -543,7 +562,7 @@ async function handlePostExecution(
   opts?: { cacheTags?: string[]; outboxEventId?: string }
 ): Promise<void> {
   // 1. Consume preview receipt upon mutation success
-  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, tenantScope)
+  await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, ctx.tenantScope ?? tenantScope)
 
   // 2. Record change log entries for sync
   if (handlerResult.auditEntries && handlerResult.auditEntries.length > 0) {
@@ -761,8 +780,11 @@ async function executeSingleCommand(
     return finalize(errorResult)
   }
 
-  // Verify preview receipt if supplied for execution
-  const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, tenantScope)
+  // Verify preview receipt if supplied for execution.
+  // Prefer the explicit tenant scope (ctx.tenantScope) over the sync-channel
+  // derivation so receipts minted under a tenant verify correctly even when
+  // no syncChannel is set (e.g. MCP command contexts).
+  const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, ctx.tenantScope ?? tenantScope)
   if (!receiptCheck.valid) {
     const errorResult: CommandResult = {
       commandId,
@@ -1047,7 +1069,7 @@ async function handleTransaction(
   }
 
   // Verify preview receipt if supplied for transaction
-  const receiptCheck = await verifyReceiptSafely(envelope, payload.commands, ctx, tenantScope)
+  const receiptCheck = await verifyReceiptSafely(envelope, payload.commands, ctx, ctx.tenantScope ?? tenantScope)
   if (!receiptCheck.valid) {
     const errorResult: CommandResult = {
       commandId: transactionId,
@@ -1118,7 +1140,7 @@ async function handleTransaction(
 
   // Consume transaction preview receipt upon overall success
   if (allSucceeded) {
-    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, tenantScope)
+    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, ctx.tenantScope ?? tenantScope)
   }
 
   return finalize({

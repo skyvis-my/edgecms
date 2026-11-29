@@ -11,7 +11,7 @@ import {
 import { requiresAuthorizationCheck, authorizeApiRequest } from './authorization'
 import { parseAccessClaims, validateRequestJwt, type AccessTokenClaims } from './jwt'
 import { resolveFastPathActor, type FastPathActor } from './access-token-guard'
-import { requiresCsrf, validateCsrfToken } from './csrf.middleware'
+import { requiresCsrf, requiresCsrfForRequest, validateCsrfToken } from './csrf.middleware'
 import {
   consumeRateLimitDistributed,
   getRateLimitKey,
@@ -39,6 +39,10 @@ import {
   setCachedFastActor,
 } from '@/tenants/tenant-cache'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+/** Freshness window for the L1 memory rate-limit bucket on safe public paths. */
+const PUBLIC_SAFE_L1_TTL_MS = 5_000
 
 function hasRequestPayload(request: Request): boolean {
   if (!['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase())) {
@@ -114,7 +118,7 @@ function unsupportedContentTypeMessage(pathname: string): string {
 }
 
 export type ApiSecurityGuardOptions = {
-  hstsHeader?: string | null
+  hstsHeader?: string | null | (() => string | null | undefined)
   resolveAllowedCorsOrigin: (request: Request, pathname: string) => Promise<string | null>
 }
 
@@ -130,8 +134,9 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const pathname = url.pathname
       const headers = set.headers as MutableHeaders
       applyApiSecurityHeaders(headers, pathname)
-      if (hstsHeader && url.protocol === 'https:') {
-        headers['Strict-Transport-Security'] = hstsHeader
+      const resolvedHstsHeader = typeof hstsHeader === 'function' ? hstsHeader() : hstsHeader
+      if (resolvedHstsHeader && url.protocol === 'https:') {
+        headers['Strict-Transport-Security'] = resolvedHstsHeader
       }
       if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
         const contentType = request.headers.get('content-type')
@@ -241,6 +246,11 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       if (shouldRateLimitRequest(pathname)) {
         const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
         const rateLimitPolicy = getRateLimitPolicy(pathname, method)
+        // Safe-method public paths (no authorization requirement) are often
+        // CDN-cacheable; a short-TTL L1 bucket avoids a blocking KV get per
+        // request. Unsafe methods and authorized surfaces keep distributed KV.
+        const isSafePublicRequest =
+          SAFE_METHODS.has(method.toUpperCase()) && !shouldCheckAuthorization
         const rate = await consumeRateLimitDistributed(
           getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
           {
@@ -248,6 +258,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             windowMs: rateLimitPolicy.windowMs,
             limit: rateLimitPolicy.limit,
             source: ctx,
+            l1TtlMs: isSafePublicRequest ? PUBLIC_SAFE_L1_TTL_MS : undefined,
           }
         )
         if (!rate.allowed) {
@@ -257,7 +268,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       }
 
       if (
-        requiresCsrf(pathname, method) &&
+        requiresCsrfForRequest(ctx.request, pathname, method) &&
         !(await validateCsrfToken(ctx.request, typedEnv.BETTER_AUTH_SECRET!))
       ) {
         ctx.set.status = 403

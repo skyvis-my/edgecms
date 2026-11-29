@@ -1,8 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { FIELD_TYPES } from '@/shared/schemas'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { collectionsService } from './collections.service'
+
+/** Only supported field types are accepted (single source of truth: FIELD_TYPES). */
+const fieldTypeSchema = t.Union(FIELD_TYPES.map((fieldType) => t.Literal(fieldType)))
 
 /**
  * ElysiaJS controller for collection CRUD endpoints.
@@ -62,7 +66,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       fields: t.Array(
         t.Object({
           name: t.String({ minLength: 1 }),
-          type: t.String({ minLength: 1 }),
+          type: fieldTypeSchema,
           required: t.Boolean(),
           localizable: t.Boolean(),
           options: t.Optional(t.Record(t.String(), t.Unknown())),
@@ -80,9 +84,13 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
     }),
   }, async ({ db, body, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(
       set,
-      await collectionsService.create(db, body, tenantCtx?.tenant.id),
+      await collectionsService.create(db, body, tenantCtx.tenant.id),
       { successStatus: 201 }
     )
   })
@@ -99,7 +107,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
         t.Array(
           t.Object({
             name: t.String({ minLength: 1 }),
-            type: t.String({ minLength: 1 }),
+            type: fieldTypeSchema,
             required: t.Boolean(),
             localizable: t.Boolean(),
             options: t.Optional(t.Record(t.String(), t.Unknown())),
@@ -119,13 +127,17 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       bypassManagedLock: t.Optional(t.Boolean()),
     }),
   }, async ({ db, params, body, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(
       set,
       await collectionsService.update(
         db,
         params.collectionId,
         body,
-        tenantCtx?.tenant.id
+        tenantCtx.tenant.id
       )
     )
   })
@@ -134,12 +146,16 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
    * DELETE /:collectionId — Delete a collection by ID.
    */
   .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     return toServiceResponse(
       set,
       await collectionsService.deleteById(
         db,
         params.collectionId,
-        tenantCtx?.tenant.id
+        tenantCtx.tenant.id
       )
     )
   })

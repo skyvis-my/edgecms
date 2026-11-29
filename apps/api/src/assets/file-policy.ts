@@ -104,7 +104,72 @@ function getExtension(filename: string) {
 }
 
 function normalizeMimeType(value: string) {
-  return value.trim().toLowerCase()
+  // Strip parameters (e.g. `image/svg+xml;charset=utf-8`) BEFORE any policy
+  // check so parameterized variants cannot evade exact-match blocklists.
+  return (value.split(';')[0] ?? '').trim().toLowerCase()
+}
+
+/**
+ * Server-side hard ceiling for media uploads. Tenant `mediaUploadMaxBytes`
+ * settings may only LOWER the effective cap, never raise it past this value.
+ */
+export const MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING = 25 * 1024 * 1024
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+
+function startsWith(bytes: Uint8Array, signature: number[], offset = 0): boolean {
+  if (bytes.byteLength < offset + signature.length) return false
+  return signature.every((byte, index) => bytes[offset + index] === byte)
+}
+
+function asciiAt(bytes: Uint8Array, offset: number, length: number): string {
+  if (bytes.byteLength < offset + length) return ''
+  let out = ''
+  for (let i = offset; i < offset + length; i++) out += String.fromCharCode(bytes[i] as number)
+  return out
+}
+
+/**
+ * Minimal magic-byte sniffer for the common raster image formats.
+ * Returns the detected MIME type, or null when no known signature matches.
+ */
+export function sniffImageMimeType(bytes: Uint8Array): string | null {
+  if (startsWith(bytes, PNG_SIGNATURE)) return 'image/png'
+  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return 'image/jpeg'
+  const gifHeader = asciiAt(bytes, 0, 6)
+  if (gifHeader === 'GIF87a' || gifHeader === 'GIF89a') return 'image/gif'
+  if (asciiAt(bytes, 0, 4) === 'RIFF' && asciiAt(bytes, 8, 4) === 'WEBP') return 'image/webp'
+  if (asciiAt(bytes, 4, 4) === 'ftyp') {
+    const brand = asciiAt(bytes, 8, 4)
+    if (brand === 'avif' || brand === 'avis') return 'image/avif'
+  }
+  return null
+}
+
+const SNIFFABLE_IMAGE_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+])
+
+const IMAGE_MIME_ALIASES: Record<string, string> = {
+  'image/jpg': 'image/jpeg',
+}
+
+/**
+ * True when the bytes are consistent with the declared image MIME type.
+ * Unknown image subtypes (tiff, heic, jpg aliases aside) are REJECTED —
+ * an unsniffable image/* declaration must not bypass content validation.
+ * SVG is rejected earlier by the dangerous-type blocklist.
+ */
+export function imageContentMatchesMimeType(bytes: Uint8Array, mimeType: string): boolean {
+  const normalized = normalizeMimeType(mimeType)
+  const canonical = IMAGE_MIME_ALIASES[normalized] ?? normalized
+  if (!canonical.startsWith('image/')) return true
+  if (!SNIFFABLE_IMAGE_MIME_TYPES.has(canonical)) return false
+  return sniffImageMimeType(bytes) === canonical
 }
 
 export function inferAssetMimeType(filename: string): string | undefined {

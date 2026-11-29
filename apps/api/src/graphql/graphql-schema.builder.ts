@@ -8,8 +8,11 @@ import {
   GraphQLScalarType,
   GraphQLSchema,
   GraphQLString,
+  GraphQLError,
   Kind,
+  type ASTVisitor,
   type GraphQLFieldConfig,
+  type ValidationContext,
   type ValueNode,
 } from 'graphql'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -125,6 +128,23 @@ export function clearGraphQLSchemaCache(tenantId?: string): void {
     schemaCache.delete(tenantId)
   } else {
     schemaCache.clear()
+  }
+}
+
+/**
+ * Validation rule that rejects introspection fields (__schema / __type).
+ * Applied for anonymous requests so the public delivery endpoint cannot be
+ * used to enumerate the schema; authenticated clients keep introspection.
+ */
+export function noIntrospectionRule(context: ValidationContext): ASTVisitor {
+  return {
+    Field(node) {
+      if (node.name.value === '__schema' || node.name.value === '__type') {
+        context.reportError(
+          new GraphQLError('GraphQL introspection requires authentication.', { nodes: node })
+        )
+      }
+    },
   }
 }
 

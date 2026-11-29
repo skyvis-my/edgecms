@@ -388,9 +388,11 @@ describe('PublishScheduler Durable Object', () => {
       // Should have attempted both executions
       expect(executeCommand).toHaveBeenCalledTimes(2)
 
-      // Should have logged the error
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'scheduler_transition_failed',
+      // Should have logged the error (single-line JSON logger output)
+      const logged = consoleSpy.mock.calls
+        .map((call) => JSON.parse(call[0] as string))
+        .find((entry) => entry.message === 'scheduler_transition_failed')
+      expect(logged).toEqual(
         expect.objectContaining({
           entryId: 'entry-1',
           error: 'Command execution failed',

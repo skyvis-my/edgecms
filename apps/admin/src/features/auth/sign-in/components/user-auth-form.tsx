@@ -33,6 +33,20 @@ interface UserAuthFormProps extends React.HTMLAttributes<HTMLFormElement> {
   redirectTo?: string
 }
 
+/**
+ * Restricts post-login redirects (and OAuth callbackURLs) to same-origin
+ * relative paths. Rejects absolute URLs, protocol-relative ("//host"),
+ * backslash ("/\host") and scheme-bearing or control-character payloads so a
+ * crafted ?redirect= search param cannot exfiltrate the session off-origin.
+ */
+export function getSafeRedirectPath(redirectTo?: string): string {
+  if (!redirectTo || typeof redirectTo !== 'string') return '/'
+  if (!redirectTo.startsWith('/')) return '/'
+  if (redirectTo.startsWith('//') || redirectTo.startsWith('/\\')) return '/'
+  if (/[\u0000-\u0020\u007f]/.test(redirectTo)) return '/'
+  return redirectTo
+}
+
 export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormProps) {
   const [isLoading, setIsLoading] = useState(false)
   const [isEntraLoading, setIsEntraLoading] = useState(false)
@@ -64,8 +78,8 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
 
     await refreshSessionAfterLogin()
     toast.success('Welcome back!')
-    // Redirect to the stored location or default to dashboard
-    const targetPath = redirectTo || '/'
+    // Redirect to the stored location or default to dashboard (same-origin only)
+    const targetPath = getSafeRedirectPath(redirectTo)
     navigate({ to: targetPath, replace: true })
   }
 
@@ -82,7 +96,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     setIsEntraLoading(true)
     const result = await socialSignIn({
       provider: 'microsoft',
-      callbackURL: redirectTo || '/',
+      callbackURL: getSafeRedirectPath(redirectTo),
     })
     setIsEntraLoading(false)
 
@@ -104,7 +118,7 @@ export function UserAuthForm({ className, redirectTo, ...props }: UserAuthFormPr
     setIsGoogleLoading(true)
     const result = await socialSignIn({
       provider: 'google',
-      callbackURL: redirectTo || '/',
+      callbackURL: getSafeRedirectPath(redirectTo),
     })
     setIsGoogleLoading(false)
 

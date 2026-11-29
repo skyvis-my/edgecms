@@ -3,6 +3,14 @@ import { toast } from 'sonner'
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import type { CommandResult } from '@/features/commands/use-execute-command'
 import { edenGet, edenPatch, edenPost, edenPostMultipart } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
+
+/**
+ * Tenant-scoped key factory for AI import batches.
+ */
+export const aiImportKeys = {
+  batch: (batchId?: string) => currentTenantQueryKey('ai-import-batch', batchId),
+}
 
 /**
  * Request payload for AI command generation
@@ -174,7 +182,7 @@ export function useUploadImportSource() {
       })
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['ai-import-batch', variables.batchId] })
+      queryClient.invalidateQueries({ queryKey: aiImportKeys.batch(variables.batchId) })
     },
     onError: (error: Error) => toast.error(`Source upload failed: ${error.message}`),
   })
@@ -186,7 +194,7 @@ export function useAnalyzeImportBatch() {
     mutationFn: async (batchId: string): Promise<{ suggestionSetId: string; status: string }> =>
       edenPost(`/admin/ai/import-batches/${batchId}/analyze`, {}),
     onSuccess: (_data, batchId) => {
-      queryClient.invalidateQueries({ queryKey: ['ai-import-batch', batchId] })
+      queryClient.invalidateQueries({ queryKey: aiImportKeys.batch(batchId) })
     },
     onError: (error: Error) => toast.error(`Analysis failed: ${error.message}`),
   })
@@ -194,7 +202,7 @@ export function useAnalyzeImportBatch() {
 
 export function useImportBatch(batchId?: string) {
   return useQuery({
-    queryKey: ['ai-import-batch', batchId],
+    queryKey: aiImportKeys.batch(batchId),
     queryFn: async (): Promise<AiImportBatchDetail> => {
       if (!batchId) throw new Error('Batch id is required')
       return edenGet(`/admin/ai/import-batches/${batchId}`)
@@ -217,7 +225,7 @@ export function useUpdateSuggestion() {
         editedValue: request.editedValue,
       }),
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['ai-import-batch', variables.batchId] })
+      queryClient.invalidateQueries({ queryKey: aiImportKeys.batch(variables.batchId) })
     },
     onError: (error: Error) => toast.error(`Suggestion update failed: ${error.message}`),
   })
@@ -231,7 +239,7 @@ export function useDryRunSuggestionSet() {
       batchId: string
     }): Promise<AiImportDryRunResponse> => edenPost(`/admin/ai/suggestion-sets/${request.suggestionSetId}/dry-run`, {}),
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['ai-import-batch', variables.batchId] })
+      queryClient.invalidateQueries({ queryKey: aiImportKeys.batch(variables.batchId) })
     },
     onError: (error: Error) => toast.error(`Dry-run failed: ${error.message}`),
   })
@@ -249,7 +257,7 @@ export function useApplySuggestionSet() {
         dryRunHash: request.dryRunHash,
       }),
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ['ai-import-batch', variables.batchId] })
+      queryClient.invalidateQueries({ queryKey: aiImportKeys.batch(variables.batchId) })
     },
     onError: (error: Error) => toast.error(`Apply failed: ${error.message}`),
   })

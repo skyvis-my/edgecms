@@ -291,17 +291,22 @@ describe('authorizeApiRequest', () => {
     expect(decision).toEqual({ allowed: true })
   })
 
-  it('exempts GraphQL endpoints from admin authorization checks', () => {
+  it('exempts only the public GraphQL delivery allowlist from admin authorization', () => {
+    // Public delivery endpoints (global + internal tenant form) stay
+    // anonymous-readable for query delivery.
     const globalGet = authorizeApiRequest({ pathname: '/api/graphql', method: 'GET', principal: {} })
     const globalPost = authorizeApiRequest({ pathname: '/api/graphql', method: 'POST', principal: {} })
-    const tenantGet = authorizeApiRequest({ pathname: '/api/tenants/acme/graphql', method: 'GET', principal: {} })
-    const tenantPost = authorizeApiRequest({ pathname: '/api/tenants/acme/graphql', method: 'POST', principal: {} })
+    const tenantApiGet = authorizeApiRequest({ pathname: '/api/tenants/acme/api/graphql', method: 'GET', principal: {} })
     const tenantApiPost = authorizeApiRequest({ pathname: '/api/tenants/acme/api/graphql', method: 'POST', principal: {} })
 
     expect(globalGet).toEqual({ allowed: true })
     expect(globalPost).toEqual({ allowed: true })
-    expect(tenantGet).toEqual({ allowed: true })
-    expect(tenantPost).toEqual({ allowed: true })
+    expect(tenantApiGet).toEqual({ allowed: true })
     expect(tenantApiPost).toEqual({ allowed: true })
+
+    // GraphQL-shaped paths outside the public-delivery allowlist are NOT
+    // exempt: admin GraphQL still requires authentication/authorization.
+    const adminGraphqlPost = authorizeApiRequest({ pathname: '/api/admin/graphql', method: 'POST', principal: {} })
+    expect(adminGraphqlPost).toMatchObject({ allowed: false, status: 401 })
   })
 })

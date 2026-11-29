@@ -1,6 +1,7 @@
 import { commandsRepository } from '@/commands/commands.repository'
 import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
+import { FIELD_TYPES } from '@/shared/schemas'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
@@ -68,7 +69,7 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
     const tenantId = tenantScope ?? 'global'
     const [latestSnapshot, collections] = await Promise.all([
       schemaSnapshotsRepository.findLatestSnapshot(db, tenantId),
-      collectionsRepository.findAll(db, tenantScope ?? undefined),
+      collectionsRepository.findAll(db, tenantScope ?? 'global'),
     ])
 
     const nextSchemaVersion = (latestSnapshot?.schemaVersion ?? 0) + 1
@@ -84,6 +85,27 @@ async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Pr
 }
 
 const SEARCH_FIELD_PATH_REGEX = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
+
+/**
+ * Validate field definitions: every type must be a supported FIELD_TYPES
+ * member and field names must be unique. Unknown types are rejected here
+ * (fail-closed) instead of being silently accepted at entry validation.
+ */
+function validateFieldDefinitions(
+  fields: Array<{ name: string; type: string }>
+): string | null {
+  const seen = new Set<string>()
+  for (const field of fields) {
+    if (!(FIELD_TYPES as readonly string[]).includes(field.type)) {
+      return `Field '${field.name}' has unsupported type '${field.type}'. Supported types: ${FIELD_TYPES.join(', ')}`
+    }
+    if (seen.has(field.name)) {
+      return `Duplicate field name '${field.name}'`
+    }
+    seen.add(field.name)
+  }
+  return null
+}
 
 /**
  * Validate a collection's searchFields allowlist: every entry must be a
@@ -218,6 +240,15 @@ export const collectionsService = {
       return {
         success: false,
         error: { code: 'VALIDATION_ERROR', message: 'Name or slug must produce a valid slug' },
+      }
+    }
+
+    // Validate field definitions (supported types, unique names)
+    const fieldDefsError = validateFieldDefinitions(input.fields)
+    if (fieldDefsError) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: fieldDefsError },
       }
     }
 
@@ -370,6 +401,17 @@ export const collectionsService = {
             code: 'MANAGED_SCHEMA_IMMUTABLE',
             message: validation.reason ?? 'Collection schema is Git-managed and locked against runtime changes',
           },
+        }
+      }
+    }
+
+    // Validate field definitions (supported types, unique names) if being updated
+    if (input.fields !== undefined) {
+      const fieldDefsError = validateFieldDefinitions(input.fields)
+      if (fieldDefsError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: fieldDefsError },
         }
       }
     }

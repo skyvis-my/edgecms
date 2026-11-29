@@ -4,6 +4,7 @@ import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
 import { relationsResolver } from '@/relations/relations.resolver'
+import { validateTransition } from '@/scheduling/lifecycle.service'
 import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
 import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
@@ -141,6 +142,15 @@ function isMissingFieldValue(field: FieldDefinitionValidation, value: unknown): 
       return false
     case 'json':
       return false
+    case 'markdown':
+    case 'select':
+    case 'email':
+    case 'url':
+    case 'slug':
+    case 'color':
+      return typeof value === 'string' && value.trim().length === 0
+    case 'array':
+      return Array.isArray(value) && value.length === 0
     default:
       return false
   }
@@ -223,8 +233,29 @@ function validateFieldValueType(
         return { valid: false, error: `Field '${field.name}' must be JSON-serializable` }
       }
 
-    default:
+    case 'markdown':
+    case 'select':
+    case 'email':
+    case 'url':
+    case 'slug':
+    case 'color':
+      if (typeof value !== 'string') {
+        return { valid: false, error: `Field '${field.name}' must be a string` }
+      }
       return { valid: true }
+
+    case 'array':
+      if (!Array.isArray(value)) {
+        return { valid: false, error: `Field '${field.name}' must be an array` }
+      }
+      return { valid: true }
+
+    default:
+      // Fail-closed: unknown field types are never silently accepted.
+      return {
+        valid: false,
+        error: `Field '${field.name}' has unsupported type '${field.type}'`,
+      }
   }
 }
 
@@ -361,9 +392,11 @@ export const entriesService = {
     }
 
     const rawPage = Math.floor(filters.page ?? 1)
-    const page = Math.max(1, Number.isFinite(rawPage) ? rawPage : 1)
     const rawPerPage = filters.perPage ?? 20
     const perPage = Math.min(100, Math.max(1, Number.isFinite(rawPerPage) ? Math.floor(rawPerPage) : 20))
+    // Upper bound: page*perPage <= 10000 to stop unbounded OFFSET scans.
+    const maxPage = Math.max(1, Math.floor(10000 / perPage))
+    const page = Math.min(Math.max(1, Number.isFinite(rawPage) ? rawPage : 1), maxPage)
     const { rows, total } = await entriesRepository.findAll(db, {
       collectionId: effectiveCollectionId,
       tenantId,
@@ -568,30 +601,15 @@ export const entriesService = {
     if (!fieldNames || fieldNames.length === 0) {
       return baseResult
     }
-    const populatedEntries =
-      typeof relationsResolver.populateMany === 'function'
-        ? await relationsResolver.populateMany(
-            db,
-            baseResult.data.entries,
-            fieldNames,
-            1,
-            maxDepth,
-            new Set(),
-            tenantId
-          )
-        : await Promise.all(
-            baseResult.data.entries.map((entry) =>
-              relationsResolver.populate(
-                db,
-                entry,
-                fieldNames,
-                maxDepth,
-                1,
-                new Set(),
-                tenantId
-              )
-            )
-          )
+    const populatedEntries = await relationsResolver.populateMany(
+      db,
+      baseResult.data.entries,
+      fieldNames,
+      1,
+      maxDepth,
+      new Set(),
+      tenantId
+    )
     return {
       success: true,
       data: {
@@ -647,6 +665,19 @@ export const entriesService = {
           code: 'VALIDATION_ERROR',
           message: `Invalid status '${status}'. Valid values: ${VALID_STATUSES.join(', ')}`,
         },
+      }
+    }
+
+    // Direct REST creation must obey the same lifecycle rules as commands:
+    // a new entry starts as draft, so any other status is a draft -> status
+    // transition and must be allowed by the state machine.
+    if (status !== 'draft') {
+      const transition = validateTransition('draft', status)
+      if (!transition.valid) {
+        return {
+          success: false,
+          error: { code: 'INVALID_TRANSITION', message: transition.error },
+        }
       }
     }
 
@@ -796,6 +827,19 @@ export const entriesService = {
       }
     }
 
+    // Enforce the publish lifecycle state machine on direct REST updates,
+    // matching the command path (commands/handlers/publishing-handlers).
+    // Same-status updates are data edits, not transitions, and are allowed.
+    if (input.status && input.status !== existing.status) {
+      const transition = validateTransition(existing.status, input.status)
+      if (!transition.valid) {
+        return {
+          success: false,
+          error: { code: 'INVALID_TRANSITION', message: transition.error },
+        }
+      }
+    }
+
     // Check slug uniqueness if changing slug
     if (input.slug && input.slug !== existing.slug) {
       const slugified = slugify(input.slug)
@@ -843,6 +887,7 @@ export const entriesService = {
           .values({
             id: crypto.randomUUID(),
             entryId: id,
+            tenantId: tenantId ?? null,
             version: existing.version,
             data: existing.data,
             createdBy: userId ?? null,
@@ -870,7 +915,7 @@ export const entriesService = {
         }
         scheduleDeferredWork(
           undefined,
-          retentionService.enforceRetention(db, id),
+          retentionService.enforceRetention(db, id, {}, tenantId),
           'version_retention'
         )
         return { success: true, data: updated }
@@ -942,6 +987,7 @@ export const entriesService = {
     await entriesRepository.createVersion(db, {
       id: crypto.randomUUID(),
       entryId: id,
+      tenantId: tenantId ?? null,
       version: existing.version,
       data: existing.data,
       createdBy: userId ?? null,
@@ -950,7 +996,7 @@ export const entriesService = {
 
     scheduleDeferredWork(
       undefined,
-      retentionService.enforceRetention(db, id),
+      retentionService.enforceRetention(db, id, {}, tenantId),
       'version_retention'
     )
 

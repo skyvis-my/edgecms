@@ -615,12 +615,19 @@ describe('collectionsService', () => {
 
       // Mutation should still succeed even though changelog failed
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'collection_changelog_write_failed',
-        expect.objectContaining({
-          error: 'DB write failed',
-        })
+      // Structured logger emits a single JSON line on console.error.
+      const errorCall = consoleSpy.mock.calls.find((call) =>
+        String(call[0]).includes('collection_changelog_write_failed')
       )
+      expect(errorCall).toBeDefined()
+      const logged = JSON.parse(String(errorCall?.[0])) as {
+        level: string
+        message: string
+        error: string
+      }
+      expect(logged.level).toBe('error')
+      expect(logged.message).toBe('collection_changelog_write_failed')
+      expect(logged.error).toBe('DB write failed')
 
       consoleSpy.mockRestore()
     })
@@ -688,12 +695,19 @@ describe('collectionsService', () => {
       })
 
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'schema_snapshot_write_failed',
-        expect.objectContaining({
-          error: 'snapshot insert failed',
-        })
+      // Structured logger emits a single JSON line on console.error.
+      const errorCall = consoleSpy.mock.calls.find((call) =>
+        String(call[0]).includes('schema_snapshot_write_failed')
       )
+      expect(errorCall).toBeDefined()
+      const logged = JSON.parse(String(errorCall?.[0])) as {
+        level: string
+        message: string
+        error: string
+      }
+      expect(logged.level).toBe('error')
+      expect(logged.message).toBe('schema_snapshot_write_failed')
+      expect(logged.error).toBe('snapshot insert failed')
       consoleSpy.mockRestore()
     })
   })

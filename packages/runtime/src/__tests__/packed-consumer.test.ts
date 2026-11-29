@@ -44,7 +44,8 @@ describe('F08 — Packed consumer runtime qualification', () => {
     expect(response.status).toBe(200)
 
     const payload = (await response.json()) as { version?: string; status?: string }
-    expect(payload.version).toBe('0.1.0')
+    // Anonymous health is status-only; version disclosure is auth-gated.
+    expect(payload.version).toBeUndefined()
     expect(typeof payload.status).toBe('string')
   })
 

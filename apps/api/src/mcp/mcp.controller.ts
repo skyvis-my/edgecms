@@ -8,17 +8,53 @@ import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
+import { resolveActorSessionDetails } from '@/auth/rbac'
 import { processMcpMessage, type McpJsonRpcRequest } from './mcp-server'
+
+const mcpKeyEncoder = new TextEncoder()
+
+/**
+ * Constant-time string comparison for static API keys (mirrors the
+ * auth/csrf.middleware pattern) so key validation does not leak the
+ * expected secret through timing side channels.
+ */
+function timingSafeEqual(a: string, b: string): boolean {
+  const aBytes = mcpKeyEncoder.encode(a)
+  const bBytes = mcpKeyEncoder.encode(b)
+  if (aBytes.byteLength !== bBytes.byteLength) return false
+  let mismatch = 0
+  for (let i = 0; i < aBytes.byteLength; i++) {
+    mismatch |= aBytes[i]! ^ bBytes[i]!
+  }
+  return mismatch === 0
+}
+
+/** Roles allowed to run MCP mutation tools (preview/execute). */
+export type McpActorRole = 'viewer' | 'editor' | 'admin' | 'owner' | 'super_admin'
+
+function asMcpRole(role: unknown): McpActorRole | undefined {
+  if (
+    role === 'viewer' ||
+    role === 'editor' ||
+    role === 'admin' ||
+    role === 'owner' ||
+    role === 'super_admin'
+  ) {
+    return role
+  }
+  return undefined
+}
 
 async function resolveMcpAuth(
   request: Request,
   headers: Record<string, string | undefined>,
   workerEnv: Env,
-  user?: { id: string }
-): Promise<{ authenticated: boolean; actorId?: string }> {
-  // 1. Session auth from betterAuthPlugin
+  user?: { id: string; role?: string }
+): Promise<{ authenticated: boolean; actorId?: string; actorRole?: McpActorRole }> {
+  // 1. Session auth from betterAuthPlugin. Unknown roles fail closed to
+  // 'viewer' (read-only tools) — never grant mutation rights by default.
   if (user?.id) {
-    return { authenticated: true, actorId: user.id }
+    return { authenticated: true, actorId: user.id, actorRole: asMcpRole(user.role) ?? 'viewer' }
   }
 
   // 2. Check X-EdgeCMS-API-Key or Bearer token header
@@ -30,11 +66,21 @@ async function resolveMcpAuth(
   if (apiKey && typeof apiKey === 'string' && apiKey.trim().length > 0) {
     const cleanKey = apiKey.trim()
     const valid =
-      (workerEnv.EDGECMS_API_KEY && cleanKey === workerEnv.EDGECMS_API_KEY) ||
-      (workerEnv.MCP_API_KEY && cleanKey === workerEnv.MCP_API_KEY)
+      (typeof workerEnv.EDGECMS_API_KEY === 'string' &&
+        workerEnv.EDGECMS_API_KEY.length > 0 &&
+        timingSafeEqual(cleanKey, workerEnv.EDGECMS_API_KEY)) ||
+      (typeof workerEnv.MCP_API_KEY === 'string' &&
+        workerEnv.MCP_API_KEY.length > 0 &&
+        timingSafeEqual(cleanKey, workerEnv.MCP_API_KEY))
 
     if (valid) {
-      return { authenticated: true, actorId: `mcp-key-${cleanKey.slice(0, 8)}` }
+      // Static keys are operator-provisioned machine secrets: full mutation
+      // rights, but still scoped to the resolved tenant by the command ctx.
+      return {
+        authenticated: true,
+        actorId: `mcp-key-${cleanKey.slice(0, 8)}`,
+        actorRole: 'admin',
+      }
     }
     return { authenticated: false }
   }
@@ -57,7 +103,20 @@ async function resolveMcpAuth(
     })
     const session = await getSessionForRequest(auth, request)
     if (session?.user?.id) {
-      return { authenticated: true, actorId: session.user.id }
+      // Prefer the role carried on the session/user; fall back to the shared
+      // RBAC resolver (persisted role + first-user bootstrap), then viewer.
+      let role =
+        asMcpRole((session.user as { role?: unknown }).role) ??
+        asMcpRole((session.session as { role?: unknown } | undefined)?.role)
+      if (!role) {
+        try {
+          const details = await resolveActorSessionDetails(request)
+          role = asMcpRole(details.actorRole)
+        } catch {
+          // Role resolution failed: fail closed to read-only.
+        }
+      }
+      return { authenticated: true, actorId: session.user.id, actorRole: role ?? 'viewer' }
     }
   } catch {
     // Session resolution failed
@@ -71,7 +130,7 @@ interface McpRequestContext {
   request: Request
   headers: Record<string, string | undefined>
   set: { status?: unknown; headers: Record<string, string> }
-  user?: { id: string }
+  user?: { id: string; role?: string }
   db: Database
   kv: KVNamespace
   workerEnv: Env
@@ -111,6 +170,7 @@ async function handleMcpRequest(ctx: McpRequestContext) {
       userId: auth.actorId,
       source: 'ai',
     },
+    actorRole: auth.actorRole ?? 'viewer',
     tenantScope: tenantCtx?.tenant.id,
     requestMeta: {
       requestId: ctx.requestId ?? crypto.randomUUID(),

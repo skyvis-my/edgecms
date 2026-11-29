@@ -48,8 +48,25 @@ function buildPublicVisibilityConditions(now: string): SQL[] {
   ]
 }
 
+/**
+ * Fail-closed tenant scope: an undefined/empty tenantId is a programming
+ * error, never an implicit 'global' read. Callers that legitimately operate
+ * on the global scope must pass 'global' explicitly.
+ */
 function resolveTenantScope(tenantId?: string): string {
-  return tenantId ?? 'global'
+  if (!tenantId) {
+    throw new Error('Tenant scope is required: pass an explicit tenantId (or "global")')
+  }
+  return tenantId
+}
+
+/** Upper bound on page*perPage to stop unbounded OFFSET scans and cache-key cardinality. */
+const MAX_PAGE_WINDOW = 10000
+
+function clampPage(page: number, perPage: number): number {
+  const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
+  const maxPage = Math.max(1, Math.floor(MAX_PAGE_WINDOW / perPage))
+  return Math.min(safePage, maxPage)
 }
 
 /**
@@ -74,10 +91,10 @@ export const entriesRepository = {
       extraConditions = [],
       orderByClause,
     } = filters
-    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
     const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
-    // Always tenant-scope admin reads. Missing tenantId falls back to the
-    // 'global' scope (never an unscoped cross-tenant read).
+    const safePage = clampPage(page, safePerPage)
+    // Always tenant-scope admin reads. A missing tenantId throws (fail-closed);
+    // global callers must pass 'global' explicitly.
     const tenantScope = resolveTenantScope(tenantId)
     const conditions = [eq(collections.tenantId, tenantScope)]
 
@@ -138,8 +155,8 @@ export const entriesRepository = {
       orderByClause,
     } = filters
 
-    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
     const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+    const safePage = clampPage(page, safePerPage)
 
     const baseConditions = [
       eq(entries.collectionId, collectionId),
@@ -217,8 +234,8 @@ export const entriesRepository = {
     if (uniqueIds.length > 100) {
       throw new Error('Maximum 100 IDs per batch request')
     }
-    // Always tenant-scope batch reads. Missing tenantId falls back to the
-    // 'global' scope (never an unscoped cross-tenant read).
+    // Always tenant-scope batch reads. A missing tenantId throws (fail-closed);
+    // global callers must pass 'global' explicitly.
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .select({ entry: entries })
@@ -247,20 +264,18 @@ export const entriesRepository = {
     tenantId?: string
   ): Promise<EntryRow | undefined> {
     // Single-statement tenant-scoped update (no read-then-write round-trip).
-    if (tenantId) {
-      const rows = await db
-        .update(entries)
-        .set(data)
-        .where(
-          and(
-            eq(entries.id, id),
-            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-          )
+    // Fail-closed: a missing tenantId throws instead of an unscoped write.
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .update(entries)
+      .set(data)
+      .where(
+        and(
+          eq(entries.id, id),
+          sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
         )
-        .returning()
-      return rows[0]
-    }
-    const rows = await db.update(entries).set(data).where(eq(entries.id, id)).returning()
+      )
+      .returning()
     return rows[0]
   },
 
@@ -275,43 +290,33 @@ export const entriesRepository = {
     data: Partial<Omit<EntryInsert, 'id'>>,
     tenantId?: string
   ): Promise<EntryRow | undefined> {
-    if (tenantId) {
-      const rows = await db
-        .update(entries)
-        .set(data)
-        .where(
-          and(
-            eq(entries.id, id),
-            eq(entries.version, expectedVersion),
-            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-          )
-        )
-        .returning()
-      return rows[0]
-    }
+    const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
       .update(entries)
       .set(data)
-      .where(and(eq(entries.id, id), eq(entries.version, expectedVersion)))
+      .where(
+        and(
+          eq(entries.id, id),
+          eq(entries.version, expectedVersion),
+          sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
+        )
+      )
       .returning()
     return rows[0]
   },
 
   /** Delete an entry by ID. Returns true if a row was deleted. */
   async deleteById(db: Database, id: string, tenantId?: string): Promise<boolean> {
-    if (tenantId) {
-      const rows = await db
-        .delete(entries)
-        .where(
-          and(
-            eq(entries.id, id),
-            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-          )
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .delete(entries)
+      .where(
+        and(
+          eq(entries.id, id),
+          sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
         )
-        .returning({ id: entries.id })
-      return rows.length > 0
-    }
-    const rows = await db.delete(entries).where(eq(entries.id, id)).returning({ id: entries.id })
+      )
+      .returning({ id: entries.id })
     return rows.length > 0
   },
 
@@ -371,20 +376,13 @@ export const entriesRepository = {
     tenantId?: string
   ): Promise<string[]> {
     const escaped = slugPrefix.replace(/[%_\\]/g, (c) => `\\${c}`)
+    const tenantScope = resolveTenantScope(tenantId)
     const conds = [eq(entries.collectionId, collectionId), like(entries.slug, `${escaped}%`)]
-    if (tenantId) {
-      const rows = await db
-        .select({ slug: entries.slug })
-        .from(entries)
-        .innerJoin(collections, eq(collections.id, entries.collectionId))
-        .where(and(...conds, eq(collections.tenantId, tenantId)))
-        .limit(100)
-      return rows.map((r) => r.slug)
-    }
     const rows = await db
       .select({ slug: entries.slug })
       .from(entries)
-      .where(and(...conds))
+      .innerJoin(collections, eq(collections.id, entries.collectionId))
+      .where(and(...conds, eq(collections.tenantId, tenantScope)))
       .limit(100)
     return rows.map((r) => r.slug)
   },

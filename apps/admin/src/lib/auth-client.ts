@@ -1,6 +1,7 @@
 import { createAuthClient } from 'better-auth/react'
 import { resolveApiBasePath } from './api-base-path'
 import { clearAccessTokens } from './access-token'
+import { clearQueryCache } from './query-client'
 import { clearCachedSession, getSessionWithLocalCache } from './session-fetch'
 import type { SessionDataShape } from './session-fetch'
 
@@ -85,6 +86,9 @@ export async function signOut() {
   const result = await authClient.signOut()
   clearCachedSession()
   clearAccessTokens()
+  // Sign-out navigates in-SPA (sign-out dialog / 401 handler), so the query
+  // cache survives unless we clear it: never show the previous user's data.
+  clearQueryCache()
   return result
 }
 

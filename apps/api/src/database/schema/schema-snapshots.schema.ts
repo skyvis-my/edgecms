@@ -4,7 +4,8 @@ export const schemaSnapshots = sqliteTable(
   'schema_snapshots',
   {
     id: text('id').primaryKey(),
-    tenantId: text('tenant_id').notNull().default('global'),
+    // Fail-closed: no Drizzle-layer default; inserts must supply tenantId.
+    tenantId: text('tenant_id').notNull(),
     schemaVersion: integer('schema_version').notNull(),
     payload: text('payload', { mode: 'json' }).$type<Record<string, unknown> | null>(),
     createdAt: text('created_at').notNull(),

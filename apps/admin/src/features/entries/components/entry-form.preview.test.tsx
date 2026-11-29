@@ -210,11 +210,12 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
 
     // Simulate iframe sending ready event
     await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: EDGECMS_PREVIEW_READY_TYPE },
-        })
-      )
+      const evt = new MessageEvent('message', {
+        data: { type: EDGECMS_PREVIEW_READY_TYPE },
+        origin: 'http://localhost:3000',
+      })
+      Object.defineProperty(evt, 'source', { value: iframe.contentWindow })
+      window.dispatchEvent(evt)
     })
 
     await waitFor(() => {

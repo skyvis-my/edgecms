@@ -1,6 +1,20 @@
 export const TRACEPARENT_REGEX = /^00-([a-f0-9]{32})-([a-f0-9]{16})-([a-f0-9]{2})$/
 
+// Memoize the minted ID per Request object so every lifecycle hook (derive,
+// onAfterHandle, onError) observes the same ID that is written to the response.
+// WeakMap keys are garbage-collected with the request; safe for concurrent
+// requests sharing an isolate (unlike shared Elysia store state).
+const mintedRequestIds = new WeakMap<Request, string>()
+
 export function getOrCreateRequestId(request: Request): string {
+  const minted = mintedRequestIds.get(request)
+  if (minted) return minted
+  const requestId = deriveRequestId(request)
+  mintedRequestIds.set(request, requestId)
+  return requestId
+}
+
+function deriveRequestId(request: Request): string {
   const traceparent = request.headers.get('traceparent')
   if (traceparent) {
     const match = traceparent.match(TRACEPARENT_REGEX)

@@ -59,16 +59,14 @@ export const relationsService = {
     }
 
     // Validate source and target entries exist (single roundtrip pair).
-    // When tenantId is provided, both lookups are tenant-scoped, so a
-    // cross-tenant target resolves to undefined and is rejected below (H2).
-    // Without tenantId, resolve the tenant from the source collection so the
-    // new row is still stamped (at most one extra lookup).
+    // All lookups are tenant-scoped: a cross-tenant target resolves to
+    // undefined and is rejected below. The source collection is always
+    // fetched so fieldName/targetCollectionId can be validated against its
+    // field definitions. A missing tenantId fails closed in the repository.
     const [sourceEntry, targetEntry, sourceCollection] = await Promise.all([
       entriesRepository.findById(db, params.sourceEntryId, tenantId),
       entriesRepository.findById(db, params.targetEntryId, tenantId),
-      tenantId
-        ? Promise.resolve(undefined)
-        : collectionsRepository.findById(db, params.sourceCollectionId),
+      collectionsRepository.findById(db, params.sourceCollectionId, tenantId),
     ])
     if (!sourceEntry) {
       return {
@@ -82,11 +80,65 @@ export const relationsService = {
         error: { code: 'NOT_FOUND', message: `Target entry '${params.targetEntryId}' not found` },
       }
     }
+    if (!sourceCollection) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: `Source collection '${params.sourceCollectionId}' not found` },
+      }
+    }
+
+    // The declared collections must match the entries' actual collections,
+    // otherwise field validation below could be bypassed with a forged id.
+    if (sourceEntry.collectionId !== params.sourceCollectionId) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Source entry '${params.sourceEntryId}' does not belong to collection '${params.sourceCollectionId}'`,
+        },
+      }
+    }
+    if (targetEntry.collectionId !== params.targetCollectionId) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Target entry '${params.targetEntryId}' does not belong to collection '${params.targetCollectionId}'`,
+        },
+      }
+    }
+
+    // fieldName must be a declared relation field on the source collection,
+    // and its configured target collection must match targetCollectionId.
+    const fieldDefs = sourceCollection.fields as Array<{
+      name: string
+      type: string
+      options?: Record<string, unknown>
+    }>
+    const fieldDef = fieldDefs.find((f) => f.name === params.fieldName)
+    if (!fieldDef || fieldDef.type !== 'relation') {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Field '${params.fieldName}' is not a relation field on collection '${params.sourceCollectionId}'`,
+        },
+      }
+    }
+    const configuredTarget = fieldDef.options?.targetCollectionId
+    if (typeof configuredTarget !== 'string' || configuredTarget !== params.targetCollectionId) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Field '${params.fieldName}' targets collection '${String(configuredTarget)}', not '${params.targetCollectionId}'`,
+        },
+      }
+    }
 
     // Tenant stamp for the new row: explicit scope wins, else inherit the
-    // source collection's tenant so pre-existing unscoped callers (global
-    // collections) still produce correctly attributed rows (H3).
-    const resolvedTenant = tenantId ?? sourceCollection?.tenantId ?? 'global'
+    // (tenant-scoped) source collection's tenant.
+    const resolvedTenant = tenantId ?? sourceCollection.tenantId
 
     // For one-to-one relations, check that the source entry doesn't already have a relation for this field
     if (params.relationType === 'one-to-one') {
@@ -163,14 +215,14 @@ export const relationsService = {
     params: UnlinkRelationInput,
     tenantId?: string
   ): Promise<ServiceResult<{ deleted: boolean }>> {
-    // Tenant guard: verify the source entry belongs to the tenant before unlinking.
-    if (tenantId) {
-      const source = await entriesRepository.findById(db, params.sourceEntryId, tenantId)
-      if (!source) {
-        return {
-          success: false,
-          error: { code: 'NOT_FOUND', message: 'Relation not found' },
-        }
+    // Tenant guard (unconditional): verify the source entry belongs to the
+    // tenant before unlinking. The repository delete is also tenant-scoped
+    // and fails closed when tenantId is missing.
+    const source = await entriesRepository.findById(db, params.sourceEntryId, tenantId)
+    if (!source) {
+      return {
+        success: false,
+        error: { code: 'NOT_FOUND', message: 'Relation not found' },
       }
     }
     const deleted = await relationsRepository.unlinkByEntries(

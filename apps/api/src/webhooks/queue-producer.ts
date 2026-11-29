@@ -26,9 +26,18 @@ export interface WebhookQueueMessage {
   eventPayload: WebhookEvent
   /** HTTP(S) URL to POST the event to. */
   webhookUrl: string
-  /** HMAC secret for signing the payload. */
-  webhookSecret: string
-  /** Custom HTTP headers to include in the request. */
+  /**
+   * HMAC secret for signing the payload.
+   * @deprecated Never populated by the producer — secrets must not ride in
+   * queue bodies. The consumer re-reads the secret from D1 at delivery time.
+   * Optional only for backward compatibility with in-flight legacy messages.
+   */
+  webhookSecret?: string
+  /**
+   * Custom HTTP headers to include in the request.
+   * @deprecated Never populated by the producer — the consumer re-reads
+   * headers from D1 at delivery time.
+   */
   webhookHeaders?: Record<string, string>
   /** Maximum number of retry attempts. */
   maxRetries: number
@@ -110,8 +119,9 @@ export function toQueueMessages(
     webhookId: webhook.id,
     eventPayload: event,
     webhookUrl: webhook.url,
-    webhookSecret: webhook.secret,
-    webhookHeaders: webhook.headers as Record<string, string> | undefined,
+    // webhookSecret / webhookHeaders intentionally omitted: secrets and
+    // auth headers must not persist in queue bodies. The consumer re-reads
+    // them from the webhooks table (D1) before each delivery attempt.
     maxRetries: normalizeQueueMaxRetries(webhook.retryMaxRetries),
     timeout: webhook.retryTimeout,
     tenantId: eventScope,

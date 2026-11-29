@@ -137,25 +137,40 @@ describe('versioningRepository', () => {
       }
       mockEntriesRepository.update.mockResolvedValue(updatedEntry)
 
-      const result = await versioningRepository.updateEntry(db, 'entry-1', {
-        data: { title: 'Updated' },
-        version: 4,
-      })
+      const result = await versioningRepository.updateEntry(
+        db,
+        'entry-1',
+        {
+          data: { title: 'Updated' },
+          version: 4,
+        },
+        't1'
+      )
 
       expect(result).toEqual(updatedEntry)
-      expect(mockEntriesRepository.update).toHaveBeenCalledWith(db, 'entry-1', {
-        data: { title: 'Updated' },
-        version: 4,
-      })
+      expect(mockEntriesRepository.update).toHaveBeenCalledWith(
+        db,
+        'entry-1',
+        {
+          data: { title: 'Updated' },
+          version: 4,
+        },
+        't1'
+      )
     })
 
     it('returns undefined when update finds no matching entry', async () => {
       mockEntriesRepository.update.mockResolvedValue(undefined)
 
-      const result = await versioningRepository.updateEntry(db, 'nonexistent', {
-        data: { title: 'nope' },
-        version: 1,
-      })
+      const result = await versioningRepository.updateEntry(
+        db,
+        'nonexistent',
+        {
+          data: { title: 'nope' },
+          version: 1,
+        },
+        't1'
+      )
 
       expect(result).toBeUndefined()
     })
@@ -163,15 +178,21 @@ describe('versioningRepository', () => {
     it('passes the correct entryId to the underlying repository', async () => {
       mockEntriesRepository.update.mockResolvedValue({})
 
-      await versioningRepository.updateEntry(db, 'my-entry-id', {
-        data: { title: 'Rollback' },
-        version: 5,
-      })
+      await versioningRepository.updateEntry(
+        db,
+        'my-entry-id',
+        {
+          data: { title: 'Rollback' },
+          version: 5,
+        },
+        't1'
+      )
 
       expect(mockEntriesRepository.update).toHaveBeenCalledWith(
         db,
         'my-entry-id',
-        expect.objectContaining({ version: 5 })
+        expect.objectContaining({ version: 5 }),
+        't1'
       )
     })
   })

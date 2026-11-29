@@ -41,7 +41,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { getCurrentTenantSlug } from '@/features/tenants/api'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import { useDeleteWebhook, type WebhookDefinition } from './api'

@@ -23,6 +23,7 @@ import { ServiceMatrixCard } from './components/service-matrix-card'
 import { TenantFleetSection } from './components/tenant-fleet-section'
 import { setCurrentTenantSlug, useTenants } from '@/features/tenants/api'
 import { edenGet } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { buildTenantAdminUrl } from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
 
@@ -152,6 +153,7 @@ function getServiceAction(status: string) {
 
 function useHealth() {
   return useQuery<HealthStatus>({
+    // Global worker health: intentionally NOT tenant-scoped.
     queryKey: ['health'],
     queryFn: async () => {
       const res = await fetch('/api/health')
@@ -167,7 +169,7 @@ function useHealth() {
 
 function useDashboardSummary() {
   return useQuery<DashboardSummary>({
-    queryKey: ['dashboard', 'summary'],
+    queryKey: currentTenantQueryKey('dashboard', 'summary'),
     queryFn: () => edenGet<DashboardSummary>('/admin/system/dashboard'),
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,

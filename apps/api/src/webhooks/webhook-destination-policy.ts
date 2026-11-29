@@ -32,32 +32,162 @@ function isAllowedHost(hostname: string, allowedHosts: string[]): boolean {
   })
 }
 
+/**
+ * Parse an IPv4 literal into a 32-bit number. Accepts dotted quad as well as
+ * non-dotted numeric forms (decimal `2130706433`, hex `0x7f000001`, octal
+ * `0177.0.0.1`, mixed radix parts) so SSRF checks cannot be bypassed with
+ * alternative IPv4 encodings. Returns null for non-IP hostnames.
+ */
+function parseIpv4Literal(host: string): number | null {
+  if (!host || host.includes(':')) return null
+  const parts = host.split('.')
+  if (parts.length === 0 || parts.length > 4) return null
+  const values: number[] = []
+  for (const part of parts) {
+    let value: number
+    if (/^0x[0-9a-f]+$/i.test(part)) {
+      value = Number.parseInt(part, 16)
+    } else if (/^0[0-7]+$/.test(part)) {
+      value = Number.parseInt(part, 8)
+    } else if (/^\d+$/.test(part)) {
+      value = Number.parseInt(part, 10)
+    } else {
+      return null
+    }
+    if (!Number.isFinite(value) || value < 0) return null
+    values.push(value)
+  }
+  // WHATWG-style combination: leading parts are octets, the last part fills
+  // the remaining bytes (e.g. `127.1` === 127.0.0.1).
+  for (let i = 0; i < values.length - 1; i++) {
+    if ((values[i] as number) > 255) return null
+  }
+  const last = values[values.length - 1] as number
+  if (last >= 256 ** (5 - values.length)) return null
+  let ip = last
+  for (let i = 0; i < values.length - 1; i++) {
+    ip += (values[i] as number) * 256 ** (3 - i)
+  }
+  return ip >>> 0
+}
+
+function ipv4InCidr(ip: number, base: string, prefixBits: number): boolean {
+  const baseIp = parseIpv4Literal(base)
+  if (baseIp === null) return false
+  const shift = 32 - prefixBits
+  return (ip >>> shift) === (baseIp >>> shift)
+}
+
+/** All private, loopback, link-local, CGNAT, documentation, multicast and reserved IPv4 ranges. */
+function isBlockedIpv4(ip: number): boolean {
+  return (
+    ipv4InCidr(ip, '0.0.0.0', 8) || // "this network" (incl. 0.0.0.0)
+    ipv4InCidr(ip, '10.0.0.0', 8) ||
+    ipv4InCidr(ip, '100.64.0.0', 10) || // CGNAT
+    ipv4InCidr(ip, '127.0.0.0', 8) ||
+    ipv4InCidr(ip, '169.254.0.0', 16) ||
+    ipv4InCidr(ip, '172.16.0.0', 12) ||
+    ipv4InCidr(ip, '192.0.0.0', 24) ||
+    ipv4InCidr(ip, '192.0.2.0', 24) || // TEST-NET-1
+    ipv4InCidr(ip, '192.88.99.0', 24) || // 6to4 relay anycast
+    ipv4InCidr(ip, '192.168.0.0', 16) ||
+    ipv4InCidr(ip, '198.18.0.0', 15) || // benchmarking
+    ipv4InCidr(ip, '198.51.100.0', 24) || // TEST-NET-2
+    ipv4InCidr(ip, '203.0.113.0', 24) || // TEST-NET-3
+    ipv4InCidr(ip, '224.0.0.0', 4) || // multicast
+    ipv4InCidr(ip, '240.0.0.0', 4) // reserved (incl. 255.255.255.255)
+  )
+}
+
+/**
+ * Expand an IPv6 literal (including `::` compression, embedded IPv4 tails and
+ * zone IDs) into eight 16-bit groups. Returns null when unparseable.
+ */
+function parseIpv6Literal(host: string): number[] | null {
+  let addr = host.split('%')[0] as string // strip zone id
+  if (!addr.includes(':')) return null
+
+  // Convert an embedded dotted IPv4 tail (::ffff:127.0.0.1) into two groups.
+  const lastColon = addr.lastIndexOf(':')
+  const tail = addr.slice(lastColon + 1)
+  if (tail.includes('.')) {
+    const v4 = parseIpv4Literal(tail)
+    if (v4 === null) return null
+    addr =
+      addr.slice(0, lastColon + 1) +
+      ((v4 >>> 16) & 0xffff).toString(16) +
+      ':' +
+      (v4 & 0xffff).toString(16)
+  }
+
+  const doubleColonCount = addr.split('::').length - 1
+  if (doubleColonCount > 1) return null
+  const parseGroups = (section: string): number[] | null => {
+    if (section === '') return []
+    const groups: number[] = []
+    for (const part of section.split(':')) {
+      if (!/^[0-9a-f]{1,4}$/i.test(part)) return null
+      groups.push(Number.parseInt(part, 16))
+    }
+    return groups
+  }
+
+  let groups: number[]
+  if (doubleColonCount === 1) {
+    const [headRaw, tailRaw] = addr.split('::') as [string, string]
+    const head = parseGroups(headRaw)
+    const tailGroups = parseGroups(tailRaw)
+    if (!head || !tailGroups) return null
+    const fill = 8 - head.length - tailGroups.length
+    if (fill < 0) return null
+    groups = [...head, ...Array(fill).fill(0), ...tailGroups]
+  } else {
+    const parsed = parseGroups(addr)
+    if (!parsed || parsed.length !== 8) return null
+    groups = parsed
+  }
+  return groups.length === 8 ? groups : null
+}
+
+function isBlockedIpv6(groups: number[]): boolean {
+  const g = groups as [number, number, number, number, number, number, number, number]
+  const embeddedIpv4 = ((g[6] as number) << 16) | (g[7] as number)
+  const firstFiveZero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0
+  // :: (unspecified) and ::1 (loopback)
+  if (g.every((group) => group === 0)) return true
+  if (firstFiveZero && g[5] === 0 && embeddedIpv4 === 1) return true
+  // IPv4-mapped ::ffff:0:0/96 — refuse the whole form, never trust the tail.
+  if (firstFiveZero && g[5] === 0xffff) return true
+  // IPv4-compatible ::a.b.c.d (deprecated) — validate the embedded address.
+  if (firstFiveZero && g[5] === 0 && embeddedIpv4 !== 0 && isBlockedIpv4(embeddedIpv4)) return true
+  if (((g[0] as number) & 0xfe00) === 0xfc00) return true // fc00::/7 ULA
+  if (((g[0] as number) & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
+  if (((g[0] as number) & 0xffc0) === 0xfec0) return true // fec0::/10 site-local (deprecated)
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true // 2001:db8::/32 documentation
+  return false
+}
+
 function isPrivateOrLocalHost(hostname: string): boolean {
   const normalizedHost = normalizeHost(hostname)
-  const isPrivateIpv4 =
-    normalizedHost.startsWith('10.') ||
-    normalizedHost.startsWith('127.') ||
-    normalizedHost.startsWith('169.254.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
-    normalizedHost.startsWith('192.168.')
-  const isIpv6LocalOrPrivate =
-    normalizedHost === '::1' ||
-    normalizedHost.startsWith('fc') ||
-    normalizedHost.startsWith('fd') ||
-    normalizedHost.startsWith('fe80:')
-  const isIpv4MappedLoopbackOrPrivate =
-    normalizedHost.startsWith('::ffff:') ||
-    normalizedHost.startsWith('::ffff:127.') ||
-    normalizedHost.startsWith('::ffff:10.') ||
-    normalizedHost.startsWith('::ffff:192.168.') ||
-    /^::ffff:172\.(1[6-9]|2\d|3[0-1])\./.test(normalizedHost) ||
-    normalizedHost.startsWith('::ffff:169.254.')
   const isLocalHost =
     normalizedHost === 'localhost' ||
+    normalizedHost.endsWith('.localhost') ||
     normalizedHost.endsWith('.local') ||
     normalizedHost.endsWith('.internal')
 
-  return isPrivateIpv4 || isIpv6LocalOrPrivate || isIpv4MappedLoopbackOrPrivate || isLocalHost
+  if (isLocalHost) return true
+
+  const ipv4 = parseIpv4Literal(normalizedHost)
+  if (ipv4 !== null) return isBlockedIpv4(ipv4)
+
+  if (normalizedHost.includes(':')) {
+    const groups = parseIpv6Literal(normalizedHost)
+    // Fail closed on unparseable IPv6 literals.
+    if (!groups) return true
+    return isBlockedIpv6(groups)
+  }
+
+  return false
 }
 
 export function parseAllowedWebhookHosts(raw: string | undefined): string[] {

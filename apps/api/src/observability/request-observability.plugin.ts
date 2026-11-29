@@ -16,7 +16,8 @@ import { API_VERSION } from '@/version'
 
 export type RequestObservabilityOptions = {
   metricsRegistry?: MetricsRegistry
-  hstsHeader?: string | null
+  /** Static header value, or a getter evaluated per request (live worker env). */
+  hstsHeader?: string | null | (() => string | null | undefined)
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -41,6 +42,7 @@ type ObservabilityCtx = {
     flush: (cb: (name: string, labels: Record<string, string>, value: number) => void) => void
   }
   requestId?: string
+  requestStartedAt?: number
   pathname?: string
   parsedUrl?: URL
 }
@@ -48,23 +50,32 @@ type ObservabilityCtx = {
 function finalizeObservability(
   ctx: ObservabilityCtx,
   metricsRegistry: MetricsRegistry,
-  hstsHeader: string | null | undefined,
+  hstsHeader: string | null | undefined | (() => string | null | undefined),
   level: 'completed' | 'failed'
 ) {
   const rawPath = ctx.pathname ?? getRequestPathname(ctx.request)
   const pathname = rawPath
   const pathLabel = normalizePathLabel(rawPath)
   const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
+  const statusLabel = String(ctx.set.status ?? (level === 'failed' ? 500 : 200))
 
-  ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
-    metricsRegistry.increment(name, labels)
+  ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, value: number) => {
+    metricsRegistry.add(name, labels, value)
   })
 
   metricsRegistry.increment('http_requests_total', {
     method: ctx.request.method,
     path: pathLabel,
-    status: String(ctx.set.status ?? 200),
+    status: statusLabel,
   })
+  if (typeof ctx.requestStartedAt === 'number') {
+    const durationSeconds = Math.max(0, (Date.now() - ctx.requestStartedAt) / 1000)
+    metricsRegistry.observe('http_request_duration_seconds', durationSeconds, {
+      method: ctx.request.method,
+      path: pathLabel,
+      status: statusLabel,
+    })
+  }
   setRequestIdHeader(ctx.set, requestId)
 
   const traceparent = createTraceparentHeader(requestId)
@@ -74,22 +85,23 @@ function finalizeObservability(
 
   applyApiSecurityHeaders(headers, pathname)
   const url = ctx.parsedUrl ?? getRequestUrl(ctx.request)
-  if (hstsHeader && url.protocol === 'https:') {
-    headers['Strict-Transport-Security'] = hstsHeader
+  const resolvedHstsHeader = typeof hstsHeader === 'function' ? hstsHeader() : hstsHeader
+  if (resolvedHstsHeader && url.protocol === 'https:') {
+    headers['Strict-Transport-Security'] = resolvedHstsHeader
   }
 
   if (level === 'failed') {
     logger.error('request_failed', {
       method: ctx.request.method,
       path: pathname,
-      status: String(ctx.set.status ?? 500),
+      status: statusLabel,
       requestId,
     })
   } else {
     logger.info('request_completed', {
       method: ctx.request.method,
       path: pathname,
-      status: String(ctx.set.status ?? 200),
+      status: statusLabel,
       requestId,
     })
   }
@@ -112,6 +124,7 @@ export function createRequestObservabilityPlugin(options: RequestObservabilityOp
       const url = getRequestUrl(request)
       return {
         requestId: getOrCreateRequestId(request),
+        requestStartedAt: Date.now(),
         requestMetrics: createRequestMetrics(),
         metrics: metricsRegistry,
         parsedUrl: url,

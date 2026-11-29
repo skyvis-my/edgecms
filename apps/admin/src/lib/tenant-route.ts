@@ -1,5 +1,5 @@
 import { redirect } from '@tanstack/react-router'
-import { getCurrentTenantSlug, setCurrentTenantSlug } from '@/features/tenants/api'
+import { getCurrentTenantSlug, setCurrentTenantSlug } from './tenant-storage'
 
 const TENANT_SLUG_PATTERN = /^[a-z0-9-]+$/
 const TENANT_CANONICAL_PATH_PREFIX = '/tenants/'

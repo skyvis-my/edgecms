@@ -7,11 +7,14 @@ import { r2GcRepository, sweepR2GcOutbox } from './r2-gc.repository'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import {
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
+  MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING,
+  imageContentMatchesMimeType,
   isAllowedAssetMimeType,
   isDangerousAssetFile,
   normalizeAllowedAssetMimeTypes,
   resolveAssetMimeType,
 } from './file-policy'
+import { imagePipeline } from './image-pipeline'
 import { buildOriginalKey, buildVariantKey } from './r2-keys'
 import { indexAssetVector, removeAssetVectors, searchAssetVectorIds } from './vector-search'
 
@@ -68,6 +71,13 @@ function estimateDecodedSize(base64: string): number {
 
 export const DEFAULT_ASSET_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
 export const DEFAULT_ASSET_UPLOAD_MAX_DIMENSION = 2048
+/** Maximum number of client-supplied variants per upload request. */
+export const MAX_ASSET_VARIANTS = 10
+/**
+ * Total decoded request budget = maxUploadBytes * multiplier (original +
+ * all variants combined), so many small variants cannot exhaust storage.
+ */
+export const ASSET_UPLOAD_TOTAL_BUDGET_MULTIPLIER = 4
 export { DEFAULT_ASSET_ALLOWED_MIME_TYPES, normalizeAllowedAssetMimeTypes }
 
 function buildUploadTooLargeMessage(maxUploadBytes: number) {
@@ -76,6 +86,24 @@ function buildUploadTooLargeMessage(maxUploadBytes: number) {
 
 function buildUploadTypeBlockedMessage(mimeType: string) {
   return `Asset upload type is not allowed: ${mimeType || 'unknown'}`
+}
+
+function buildUploadDimensionExceededMessage(maxDimension: number, label: string) {
+  return `Asset upload exceeds maximum dimension of ${maxDimension} pixels (${label})`
+}
+
+function buildInvalidImageContentMessage(mimeType: string) {
+  return `Invalid image content: bytes do not match declared type ${mimeType}`
+}
+
+function assertDimensionWithinLimit(
+  value: number | undefined | null,
+  maxDimension: number,
+  label: string
+) {
+  if (typeof value === 'number' && Number.isFinite(value) && value > maxDimension) {
+    throw new Error(buildUploadDimensionExceededMessage(maxDimension, label))
+  }
 }
 
 function scheduleAssetVectorWork(
@@ -100,7 +128,7 @@ export const assetsService = {
     createdBy?: string,
     defer?: DeferAssetVectorWork,
     maxUploadBytes = DEFAULT_ASSET_UPLOAD_MAX_BYTES,
-    _maxUploadDimension = DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
+    maxUploadDimension = DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
     allowedMimeTypes = [...DEFAULT_ASSET_ALLOWED_MIME_TYPES]
   ) {
     const tenantScope = tenantId ?? 'global'
@@ -117,20 +145,57 @@ export const assetsService = {
       throw new Error(buildUploadTypeBlockedMessage(mimeType))
     }
 
-    if (estimateDecodedSize(input.contentBase64) > maxUploadBytes) {
-      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
+    // Server-side hard ceiling: tenant settings may only lower the cap.
+    const effectiveMaxUploadBytes = Math.min(maxUploadBytes, MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING)
+    const totalRequestBudget = effectiveMaxUploadBytes * ASSET_UPLOAD_TOTAL_BUDGET_MULTIPLIER
+
+    if (estimateDecodedSize(input.contentBase64) > effectiveMaxUploadBytes) {
+      throw new Error(buildUploadTooLargeMessage(effectiveMaxUploadBytes))
+    }
+
+    const variants = input.variants ?? []
+    if (variants.length > MAX_ASSET_VARIANTS) {
+      throw new Error(`Asset upload exceeds maximum variant count of ${MAX_ASSET_VARIANTS}`)
+    }
+
+    assertDimensionWithinLimit(input.width, maxUploadDimension, 'original width')
+    assertDimensionWithinLimit(input.height, maxUploadDimension, 'original height')
+
+    let estimatedTotalBytes = estimateDecodedSize(input.contentBase64)
+    for (const variant of variants) {
+      assertDimensionWithinLimit(
+        variant.width,
+        maxUploadDimension,
+        `variant '${variant.variant}' width`
+      )
+      assertDimensionWithinLimit(
+        variant.height,
+        maxUploadDimension,
+        `variant '${variant.variant}' height`
+      )
+      if (!variant.contentBase64) continue
+      // Allowlist variant/format BEFORE any key construction or R2 write.
+      buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
+      const estimatedVariantBytes = estimateDecodedSize(variant.contentBase64)
+      if (estimatedVariantBytes > effectiveMaxUploadBytes) {
+        throw new Error(buildUploadTooLargeMessage(effectiveMaxUploadBytes))
+      }
+      estimatedTotalBytes += estimatedVariantBytes
+    }
+    if (estimatedTotalBytes > totalRequestBudget) {
+      throw new Error(buildUploadTooLargeMessage(totalRequestBudget))
     }
 
     const originalBytes = bytesFromBase64(input.contentBase64)
-    if (originalBytes.byteLength > maxUploadBytes) {
-      throw new Error(buildUploadTooLargeMessage(maxUploadBytes))
+    if (originalBytes.byteLength > effectiveMaxUploadBytes) {
+      throw new Error(buildUploadTooLargeMessage(effectiveMaxUploadBytes))
     }
 
-    await r2.put(originalKey, originalBytes, {
-      httpMetadata: { contentType: mimeType },
-    })
-
     const isImage = mimeType.startsWith('image/')
+    if (isImage && !imageContentMatchesMimeType(originalBytes, mimeType)) {
+      throw new Error(buildInvalidImageContentMessage(mimeType))
+    }
+
     const inferredWidth =
       input.width ??
       input.variants?.reduce<number | undefined>(
@@ -147,6 +212,84 @@ export const assetsService = {
     const storedWidth = inferredWidth ?? null
     const storedHeight = inferredHeight ?? null
     const storedBlurhash = input.blurhash ?? null
+
+    // Image-pipeline planning path: canonical per-variant dimension caps
+    // (PRD names scale with maxUploadDimension) used to validate client variants.
+    const plannedVariants = isImage
+      ? imagePipeline.planVariants({
+          tenantId,
+          assetId,
+          mimeType,
+          bytes: originalBytes,
+          width: storedWidth ?? undefined,
+          height: storedHeight ?? undefined,
+          maxDimension: maxUploadDimension,
+        })
+      : []
+    const plannedMaxEdgeByVariant = new Map<string, number>()
+    for (const planned of plannedVariants) {
+      const longestEdge = Math.max(planned.width ?? 0, planned.height ?? 0)
+      if (longestEdge > 0) plannedMaxEdgeByVariant.set(planned.variant, longestEdge)
+    }
+
+    const variantRows: Array<{
+      id: string
+      assetId: string
+      variant: string
+      format: string
+      width: number | null
+      height: number | null
+      fileSize: number
+      objectKey: string
+      createdAt: string
+      bytes: Uint8Array
+    }> = []
+
+    // Decode + fully validate variants BEFORE any R2 write so a rejected
+    // variant never leaves an orphaned original object or DB row.
+    let actualTotalBytes = originalBytes.byteLength
+    for (const variant of variants) {
+      if (!isImage || !variant.contentBase64) continue
+      const format = variant.format.trim().toLowerCase()
+      const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, format)
+      const variantBytes = bytesFromBase64(variant.contentBase64)
+      if (variantBytes.byteLength > effectiveMaxUploadBytes) {
+        throw new Error(buildUploadTooLargeMessage(effectiveMaxUploadBytes))
+      }
+      actualTotalBytes += variantBytes.byteLength
+      if (actualTotalBytes > totalRequestBudget) {
+        throw new Error(buildUploadTooLargeMessage(totalRequestBudget))
+      }
+      const variantMimeType = format === 'original' ? mimeType : `image/${format}`
+      if (!imageContentMatchesMimeType(variantBytes, variantMimeType)) {
+        throw new Error(buildInvalidImageContentMessage(variantMimeType))
+      }
+      const width = variant.width ?? null
+      const height = variant.height ?? null
+      const plannedMaxEdge = plannedMaxEdgeByVariant.get(variant.variant)
+      if (plannedMaxEdge !== undefined && Math.max(width ?? 0, height ?? 0) > plannedMaxEdge) {
+        throw new Error(
+          buildUploadDimensionExceededMessage(plannedMaxEdge, `variant '${variant.variant}'`)
+        )
+      }
+
+      variantRows.push({
+        id: crypto.randomUUID(),
+        assetId,
+        variant: variant.variant,
+        format,
+        width,
+        height,
+        fileSize: variantBytes.byteLength,
+        objectKey,
+        createdAt: now,
+        bytes: variantBytes,
+      })
+    }
+
+    await r2.put(originalKey, originalBytes, {
+      httpMetadata: { contentType: mimeType },
+    })
 
     // ATM: compensating R2 rollback — if the D1 insert fails after the R2
     // put, delete the orphaned object instead of leaking storage.
@@ -175,40 +318,6 @@ export const assetsService = {
         })
       })
       throw err
-    }
-
-    const variantRows: Array<{
-      id: string
-      assetId: string
-      variant: string
-      format: string
-      width: number | null
-      height: number | null
-      fileSize: number
-      objectKey: string
-      createdAt: string
-      bytes: Uint8Array
-    }> = []
-
-    for (const variant of input.variants ?? []) {
-      if (!isImage || !variant.contentBase64) continue
-      const objectKey = buildVariantKey(tenantScope, assetId, variant.variant, variant.format)
-      const variantBytes = bytesFromBase64(variant.contentBase64)
-      const width = variant.width ?? null
-      const height = variant.height ?? null
-
-      variantRows.push({
-        id: crypto.randomUUID(),
-        assetId,
-        variant: variant.variant,
-        format: variant.format,
-        width,
-        height,
-        fileSize: variantBytes.byteLength,
-        objectKey,
-        createdAt: now,
-        bytes: variantBytes,
-      })
     }
 
     const uploadedVariantKeys = variantRows.map((v) => v.objectKey)
@@ -493,8 +602,10 @@ export const assetsService = {
       r2Failures.push(...result.r2Failures)
     }
     // Drain any backlog of pending R2 deletes (crash-replayed or previously
-    // failed keys). Result shape is unchanged; swept counts are logged.
-    const swept = await sweepR2GcOutbox(db, r2, { limit: 50 })
+    // failed keys). Tenant-scoped when invoked for a specific tenant so one
+    // tenant's GC never claims another tenant's queued keys. Result shape is
+    // unchanged; swept counts are logged.
+    const swept = await sweepR2GcOutbox(db, r2, { limit: 50, tenantId: input.tenantId })
     if (swept.deleted > 0 || swept.failed > 0) {
       logger.warn('asset_gc_sweep_summary', {
         tenantId: input.tenantId ?? 'all',
@@ -667,4 +778,22 @@ export const assetsService = {
       },
     }
   },
+}
+
+/**
+ * Standalone soft-delete GC entry point for scheduled/cron wiring.
+ *
+ * Omit `input.tenantId` for a global sweep across all tenants (cron use);
+ * pass it to scope the sweep (and the R2 outbox drain) to one tenant.
+ * Delegates to `assetsService.gcSoftDeleted`; never throws for per-key R2
+ * failures (reported in `r2Failures`).
+ */
+export async function gcSoftDeletedAssets(
+  db: Database,
+  r2: R2Bucket,
+  input: { olderThanDays?: number; limit?: number; tenantId?: string } = {},
+  workerEnv?: Env,
+  defer?: DeferAssetVectorWork
+): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
+  return assetsService.gcSoftDeleted(db, r2, input, workerEnv, defer)
 }

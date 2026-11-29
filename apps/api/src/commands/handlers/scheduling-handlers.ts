@@ -285,8 +285,8 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   let schedulerSyncRequired = false
   try {
     if (ctx.env) {
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish')
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish')
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: ctx.tenantScope ?? 'global' })
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: ctx.tenantScope ?? 'global' })
       // Only done when the DO confirms: without env there is nothing to
       // confirm against, so the intents stay open for the sweeper.
       await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')

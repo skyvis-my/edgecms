@@ -2,6 +2,7 @@ import { schemaSnapshotsRepository } from '@/collections/schema-snapshots.reposi
 import type { CommandContext } from '@/commands/engine'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
+import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { syncRepository } from './sync.repository'
 
@@ -39,7 +40,8 @@ type ExecuteCommandFn = (ctx: CommandContext, envelope: CommandEnvelope) => Prom
 
 type FindEntryByIdFn = (
   db: Database,
-  id: string
+  id: string,
+  tenantScope?: string
 ) => Promise<
   | {
       version: number
@@ -138,9 +140,18 @@ export async function executeSyncPushCommands(params: {
   syncChannel: string
   executeCommandFn: ExecuteCommandFn
   findEntryByIdFn?: FindEntryByIdFn
+  /**
+   * Worker env bindings. Required for CDN revalidation and the webhook
+   * outbox relay to run for synced commands (engine reads ctx.env).
+   */
+  env?: Env
+  /** Tenant scope for tenant-scoped reads (conflict serverState lookups). */
+  tenantScope?: string
 }): Promise<SyncPushResult[]> {
-  const { commands, userId, db, kv, syncChannel, executeCommandFn } = params
+  const { commands, userId, db, kv, syncChannel, executeCommandFn, env } = params
   const findEntryByIdFn = params.findEntryByIdFn ?? entriesRepository.findById
+  // Never fall back to an unscoped read: 'global' channel means global scope.
+  const tenantScope = params.tenantScope ?? (syncChannel === 'global' ? undefined : syncChannel)
 
   const results: SyncPushResult[] = []
 
@@ -161,6 +172,8 @@ export async function executeSyncPushCommands(params: {
           db,
           actor: enrichedCommand.actor,
           kv,
+          env,
+          tenantScope,
           syncChannel,
         },
         enrichedCommand
@@ -172,7 +185,7 @@ export async function executeSyncPushCommands(params: {
             ? enrichedCommand.payload.entryId
             : undefined
 
-        const latestEntry = entryId ? await findEntryByIdFn(db, entryId) : undefined
+        const latestEntry = entryId ? await findEntryByIdFn(db, entryId, tenantScope) : undefined
         const conflictingFields = getConflictingFields(enrichedCommand.payload.data)
 
         results.push({

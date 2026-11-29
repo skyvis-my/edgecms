@@ -14,7 +14,9 @@ export const collections = sqliteTable(
   'collections',
   {
     id: text('id').primaryKey(),
-    tenantId: text('tenantId').notNull().default('global'),
+    // Fail-closed: no Drizzle-layer default. Inserts must supply tenantId
+    // explicitly (a missing tenant must never silently fall back to 'global').
+    tenantId: text('tenantId').notNull(),
     name: text('name').notNull(),
     slug: text('slug').notNull(),
     singleton: integer('singleton', { mode: 'boolean' }).notNull().default(false),

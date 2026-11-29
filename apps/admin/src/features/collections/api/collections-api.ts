@@ -10,14 +10,18 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
 
 /**
- * Query key factory for collections
+ * Query key factory for collections (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
  */
 export const collectionsKeys = {
-  all: ['collections'] as const,
-  detail: (id: string) => ['collections', id] as const,
+  get all() {
+    return currentTenantQueryKey('collections')
+  },
+  detail: (id: string) => currentTenantQueryKey('collections', id),
 }
 
 /**

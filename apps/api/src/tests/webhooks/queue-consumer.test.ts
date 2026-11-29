@@ -679,8 +679,10 @@ describe('handleQueue', () => {
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_scope_mismatch_dropped',
+    const logged = consoleWarnSpy.mock.calls
+      .map((call) => JSON.parse(call[0] as string))
+      .find((entry) => entry.message === 'webhook_delivery_scope_mismatch_dropped')
+    expect(logged).toEqual(
       expect.objectContaining({
         webhookId: 'webhook-1',
         eventId: 'event-tenant-1',
@@ -762,10 +764,10 @@ describe('handleQueue', () => {
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_malformed_scope_dropped',
-      expect.objectContaining({ eventId: 'event-malformed-1' })
-    )
+    const logged = consoleWarnSpy.mock.calls
+      .map((call) => JSON.parse(call[0] as string))
+      .find((entry) => entry.message === 'webhook_delivery_malformed_scope_dropped')
+    expect(logged).toEqual(expect.objectContaining({ eventId: 'event-malformed-1' }))
     consoleWarnSpy.mockRestore()
   })
 
@@ -801,10 +803,10 @@ describe('handleQueue', () => {
     expect(mockMessage.ack).toHaveBeenCalledTimes(1)
     expect(mockMessage.retry).not.toHaveBeenCalled()
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_malformed_scope_dropped',
-      expect.objectContaining({ eventId: 'event-malformed-2' })
-    )
+    const logged = consoleWarnSpy.mock.calls
+      .map((call) => JSON.parse(call[0] as string))
+      .find((entry) => entry.message === 'webhook_delivery_malformed_scope_dropped')
+    expect(logged).toEqual(expect.objectContaining({ eventId: 'event-malformed-2' }))
     consoleWarnSpy.mockRestore()
   })
 

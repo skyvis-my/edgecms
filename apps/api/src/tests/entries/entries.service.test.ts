@@ -353,22 +353,44 @@ describe('entriesService', () => {
       }
     })
 
-    it.each([...entryStatuses])('accepts valid create status %s', async (status: EntryStatus) => {
+    // New entries start as draft; only draft -> scheduled/published transitions
+    // (and same-status draft) are legal at create time.
+    it.each(['draft', 'scheduled', 'published'] as const)(
+      'accepts valid create status %s',
+      async (status: EntryStatus) => {
+        const collection = makeCollectionRow({ id: 'c1' })
+        mockCollectionsRepo.findById.mockResolvedValue(collection)
+        mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
+        mockEntriesRepo.create.mockResolvedValue(makeEntryRow({ id: 'mock-uuid-1234', status }))
+
+        const result = await entriesService.create(db, {
+          collectionId: 'c1',
+          status,
+          data: { title: 'Test' },
+        })
+
+        expect(result.success).toBe(true)
+        if (result.success) {
+          expect(result.data.status).toBe(status)
+        }
+      }
+    )
+
+    it('rejects create status archived (draft -> archived is not a legal transition)', async () => {
       const collection = makeCollectionRow({ id: 'c1' })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
-      mockEntriesRepo.create.mockResolvedValue(makeEntryRow({ id: 'mock-uuid-1234', status }))
 
       const result = await entriesService.create(db, {
         collectionId: 'c1',
-        status,
+        status: 'archived',
         data: { title: 'Test' },
       })
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(status)
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('INVALID_TRANSITION')
       }
+      expect(mockEntriesRepo.create).not.toHaveBeenCalled()
     })
 
     it('derives slug from title field', async () => {
@@ -734,18 +756,51 @@ describe('entriesService', () => {
       }
     })
 
-    it.each([...entryStatuses])('accepts valid update status %s', async (status: EntryStatus) => {
+    // Existing entry is draft: same-status edits and draft -> scheduled/published
+    // are allowed; draft -> archived must be rejected by the lifecycle machine.
+    it.each(['draft', 'scheduled', 'published'] as const)(
+      'accepts valid update status %s',
+      async (status: EntryStatus) => {
+        const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1 })
+        mockEntriesRepo.findById.mockResolvedValue(existing)
+        mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+        mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+        const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status })
+        mockEntriesRepo.update.mockResolvedValue(updated)
+
+        const result = await entriesService.update(db, 'e1', { status })
+        expect(result.success).toBe(true)
+        if (result.success) {
+          expect(result.data.status).toBe(status)
+        }
+      }
+    )
+
+    it('rejects draft -> archived update with INVALID_TRANSITION', async () => {
       const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1 })
       mockEntriesRepo.findById.mockResolvedValue(existing)
       mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+
+      const result = await entriesService.update(db, 'e1', { status: 'archived' })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('INVALID_TRANSITION')
+      }
+      expect(mockEntriesRepo.update).not.toHaveBeenCalled()
+    })
+
+    it('allows published -> archived update (legal lifecycle transition)', async () => {
+      const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1, status: 'published' })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
       mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
-      const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status })
+      const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status: 'archived' })
       mockEntriesRepo.update.mockResolvedValue(updated)
 
-      const result = await entriesService.update(db, 'e1', { status })
+      const result = await entriesService.update(db, 'e1', { status: 'archived' })
       expect(result.success).toBe(true)
       if (result.success) {
-        expect(result.data.status).toBe(status)
+        expect(result.data.status).toBe('archived')
       }
     })
 
@@ -999,6 +1054,7 @@ function makeEntryRow(overrides: Partial<EntryRow> = {}): EntryRow {
     status: 'draft',
     data: { title: 'Test Entry' },
     version: 1,
+    tenantId: null,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
     publishAt: null,

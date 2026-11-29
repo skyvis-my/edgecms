@@ -90,18 +90,23 @@ describe('initWebhookProducer', () => {
 
     // Verify sendBatch was called once (only webhook-1 matches)
     expect(mockQueue.sendBatch).toHaveBeenCalledTimes(1)
-    expect(mockQueue.sendBatch).toHaveBeenCalledWith([
-      {
-        body: expect.objectContaining({
-          webhookId: 'webhook-1',
-          webhookUrl: 'https://example.com/webhook1',
-          webhookSecret: 'secret-1',
-          webhookHeaders: { 'X-Custom': 'value1' },
-          maxRetries: 5,
-          timeout: 30,
-        }),
-      },
-    ])
+    const batch = (mockQueue.sendBatch as unknown as ReturnType<typeof vi.fn>).mock
+      .calls[0]![0] as Array<{ body: Record<string, unknown> }>
+    expect(batch).toHaveLength(1)
+    const firstBody = batch[0]!.body
+    expect(firstBody).toEqual(
+      expect.objectContaining({
+        webhookId: 'webhook-1',
+        webhookUrl: 'https://example.com/webhook1',
+        maxRetries: 5,
+        timeout: 30,
+        tenantId: 'global',
+      })
+    )
+    // Secrets and auth headers must NOT persist in queue bodies; the consumer
+    // re-reads them from the webhooks table (D1) before each delivery attempt.
+    expect(firstBody).not.toHaveProperty('webhookSecret')
+    expect(firstBody).not.toHaveProperty('webhookHeaders')
   })
 
   it('enqueues messages for all matching webhooks', async () => {
@@ -383,10 +388,10 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockQueue.sendBatch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_enqueue_malformed_scope_dropped',
-      expect.objectContaining({ eventType: 'entry.updated' })
-    )
+    const logged = consoleWarnSpy.mock.calls
+      .map((call) => JSON.parse(call[0] as string))
+      .find((entry) => entry.message === 'webhook_enqueue_malformed_scope_dropped')
+    expect(logged).toEqual(expect.objectContaining({ eventType: 'entry.updated' }))
     consoleWarnSpy.mockRestore()
   })
 
@@ -418,10 +423,10 @@ describe('initWebhookProducer', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(mockQueue.sendBatch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_enqueue_malformed_scope_dropped',
-      expect.objectContaining({ eventType: 'entry.updated' })
-    )
+    const logged = consoleWarnSpy.mock.calls
+      .map((call) => JSON.parse(call[0] as string))
+      .find((entry) => entry.message === 'webhook_enqueue_malformed_scope_dropped')
+    expect(logged).toEqual(expect.objectContaining({ eventType: 'entry.updated' }))
     consoleWarnSpy.mockRestore()
   })
 

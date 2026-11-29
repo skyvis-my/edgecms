@@ -5,16 +5,20 @@ import {
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { entriesKeys } from './entries-api'
 
 /**
- * Query key factory for relations
+ * Query key factory for relations (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
  */
 export const relationsKeys = {
-  all: ['relations'] as const,
-  byEntry: (entryId: string) => [...relationsKeys.all, entryId] as const,
+  get all() {
+    return currentTenantQueryKey('relations')
+  },
+  byEntry: (entryId: string) => [...relationsKeys.all, entryId],
   byEntryAndField: (entryId: string, fieldName: string) =>
-    [...relationsKeys.all, entryId, fieldName] as const,
+    [...relationsKeys.all, entryId, fieldName],
 }
 
 /**

@@ -127,11 +127,15 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
    * Creates a copy with draft status and a new slug ending in -copy.
    */
   .post('/:entryId/duplicate', { auth: true }, async ({ db, params, user, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     const result = await entriesService.duplicate(
       db,
       params.entryId,
       user?.id,
-      tenantCtx?.tenant.id
+      tenantCtx.tenant.id
     )
     return toServiceResponse(set, result, { successStatus: 201 })
   })
@@ -175,7 +179,11 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       data: t.Record(t.String(), t.Unknown()),
     }),
   }, async ({ db, body, user, set, tenantCtx }) => {
-    const result = await entriesService.create(db, body, user?.id, tenantCtx?.tenant.id)
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
+    const result = await entriesService.create(db, body, user?.id, tenantCtx.tenant.id)
     return toServiceResponse(set, result, { successStatus: 201 })
   })
 
@@ -190,13 +198,17 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       data: t.Optional(t.Record(t.String(), t.Unknown())),
     }),
   }, async ({ db, params, body, user, set, tenantCtx }) => {
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
     const result = await entriesService.update(
       db,
       params.entryId,
       body,
       user?.id,
       undefined,
-      tenantCtx?.tenant.id
+      tenantCtx.tenant.id
     )
     return toServiceResponse(set, result)
   })
@@ -205,6 +217,10 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
    * DELETE /:entryId — Delete an entry by ID.
    */
   .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
-    const result = await entriesService.deleteById(db, params.entryId, tenantCtx?.tenant.id)
+    if (!tenantCtx?.tenant) {
+      set.status = 400
+      return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
+    }
+    const result = await entriesService.deleteById(db, params.entryId, tenantCtx.tenant.id)
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })

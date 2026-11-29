@@ -150,7 +150,7 @@ async function applyOutboxUpdate(
     updateFn as (table: typeof webhookOutbox) => {
       set: (values: Record<string, unknown>) => unknown
     }
-  )(webhookOutbox).set({
+  ).call(db, webhookOutbox).set({
     ...patch,
     attempts: sql`${webhookOutbox.attempts} + 1`,
   }) as unknown as {

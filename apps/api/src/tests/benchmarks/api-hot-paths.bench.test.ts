@@ -851,7 +851,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/entries mocked admin create full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/entries', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({ collectionId: 'collection-1', data: { title: 'Hello' } }),
@@ -861,7 +861,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/entries/:entryId/duplicate mocked admin mutation full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/duplicate', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/duplicate', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({}),
@@ -871,7 +871,7 @@ describe('API in-process benchmark contract', () => {
         name: 'PUT /api/admin/entries/:entryId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1', {
             method: 'PUT',
             headers: jsonHeaders(),
             body: JSON.stringify({ data: { title: 'Updated' } }),
@@ -881,7 +881,7 @@ describe('API in-process benchmark contract', () => {
         name: 'DELETE /api/admin/entries/:entryId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1', {
             method: 'DELETE',
             headers: jsonHeaders(),
           }),
@@ -904,7 +904,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/collections mocked admin create full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/collections', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -917,7 +917,7 @@ describe('API in-process benchmark contract', () => {
         name: 'PUT /api/admin/collections/:collectionId mocked admin update full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/collections/collection-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections/collection-1', {
             method: 'PUT',
             headers: jsonHeaders(),
             body: JSON.stringify({ name: 'Articles Updated' }),
@@ -927,7 +927,7 @@ describe('API in-process benchmark contract', () => {
         name: 'DELETE /api/admin/collections/:collectionId mocked admin delete full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/collections/collection-1', {
+          new Request('http://localhost/api/tenants/acme/api/admin/collections/collection-1', {
             method: 'DELETE',
             headers: jsonHeaders(),
           }),
@@ -1099,13 +1099,13 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/relations/:entryId mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/relations/entry-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/relations/entry-1'),
       },
       {
         name: 'POST /api/admin/relations/link mocked mutation full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/relations/link', {
+          new Request('http://localhost/api/tenants/acme/api/admin/relations/link', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -1122,7 +1122,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/relations/unlink mocked mutation full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/relations/unlink', {
+          new Request('http://localhost/api/tenants/acme/api/admin/relations/unlink', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -1135,24 +1135,24 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/entries/:entryId/versions mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries/entry-1/versions'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions'),
       },
       {
         name: 'GET /api/admin/entries/:entryId/versions/:versionId mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries/entry-1/versions/version-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1'),
       },
       {
         name: 'GET /api/admin/entries/:entryId/versions/:versionId/diff/:targetVersionId mocked read full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/diff/version-2'),
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1/diff/version-2'),
       },
       {
         name: 'POST /api/admin/entries/:entryId/versions/:versionId/rollback mocked mutation full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/rollback', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1/rollback', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({}),
@@ -1278,8 +1278,22 @@ describe('API in-process benchmark contract', () => {
     expect(cases).toHaveLength(includedRouteCount + 1)
 
     const summaries = []
+    let caseIndex = 0
     for (const testCase of cases) {
-      summaries.push(await runBenchmarkCase(app, testCase))
+      // Isolate benchmark requests from the shared anonymous rate-limit
+      // bucket (unique reserved-range client IP per request); the limiter
+      // has dedicated suites — here it would 429 the hot-path sample loop.
+      const idx = caseIndex++
+      const isolatedCase: BenchmarkCase = {
+        ...testCase,
+        request: (iteration: number) => {
+          const original = testCase.request(iteration)
+          const headers = new Headers(original.headers)
+          headers.set('cf-connecting-ip', `198.18.${idx % 256}.${(iteration % 250) + 1}`)
+          return new Request(original, { headers })
+        },
+      }
+      summaries.push(await runBenchmarkCase(app, isolatedCase))
     }
 
     console.info(

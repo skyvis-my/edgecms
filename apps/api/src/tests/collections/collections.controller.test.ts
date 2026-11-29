@@ -102,7 +102,7 @@ describe('collectionsController', () => {
   it('POST / returns 201 on success', async () => {
     mockCollectionsService.create.mockResolvedValue({ success: true, data: { id: 'c2' } })
 
-    const response = await app.handle(
+    const response = await makeTenantApp('t2').handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -112,12 +112,17 @@ describe('collectionsController', () => {
 
     expect(response.status).toBe(201)
     expect(await response.json()).toEqual({ success: true, data: { id: 'c2' } })
+    expect(mockCollectionsService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ name: 'Posts' }),
+      't2'
+    )
   })
 
   it('POST / accepts optional slug in request body', async () => {
     mockCollectionsService.create.mockResolvedValue({ success: true, data: { id: 'c2' } })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -129,7 +134,7 @@ describe('collectionsController', () => {
     expect(mockCollectionsService.create).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ slug: 'posts' }),
-      undefined
+      't1'
     )
   })
 
@@ -139,7 +144,7 @@ describe('collectionsController', () => {
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -148,6 +153,9 @@ describe('collectionsController', () => {
     )
 
     expect(response.status).toBe(400)
+    expect(((await response.json()) as { error: { code: string } }).error.code).toBe(
+      'VALIDATION_ERROR'
+    )
   })
 
   it('PUT /:collectionId maps NOT_FOUND to 404', async () => {
@@ -156,7 +164,7 @@ describe('collectionsController', () => {
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections/missing', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -165,6 +173,12 @@ describe('collectionsController', () => {
     )
 
     expect(response.status).toBe(404)
+    expect(mockCollectionsService.update).toHaveBeenCalledWith(
+      expect.anything(),
+      'missing',
+      expect.objectContaining({ name: 'Updated' }),
+      't1'
+    )
   })
 
   it('DELETE /:collectionId returns 404 on failure', async () => {
@@ -173,10 +187,47 @@ describe('collectionsController', () => {
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/collections/missing', { method: 'DELETE' })
     )
 
     expect(response.status).toBe(404)
+    expect(mockCollectionsService.deleteById).toHaveBeenCalledWith(
+      expect.anything(),
+      'missing',
+      't1'
+    )
+  })
+
+  it('POST/PUT/DELETE return 400 TENANT_REQUIRED without tenant context', async () => {
+    const post = await app.handle(
+      new Request('http://localhost/api/admin/collections', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Posts', fields: [] }),
+      })
+    )
+    expect(post.status).toBe(400)
+    expect(((await post.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const put = await app.handle(
+      new Request('http://localhost/api/admin/collections/c1', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Updated' }),
+      })
+    )
+    expect(put.status).toBe(400)
+    expect(((await put.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const del = await app.handle(
+      new Request('http://localhost/api/admin/collections/c1', { method: 'DELETE' })
+    )
+    expect(del.status).toBe(400)
+    expect(((await del.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    expect(mockCollectionsService.create).not.toHaveBeenCalled()
+    expect(mockCollectionsService.update).not.toHaveBeenCalled()
+    expect(mockCollectionsService.deleteById).not.toHaveBeenCalled()
   })
 })

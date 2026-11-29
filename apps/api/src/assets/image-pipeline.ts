@@ -57,7 +57,7 @@ export const imagePipeline: ImagePipeline = {
         {
           variant: 'original',
           format: 'original',
-          key: buildVariantKey(input.tenantId, input.assetId, 'original', 'bin'),
+          key: buildVariantKey(input.tenantId, input.assetId, 'original', 'original'),
           size: input.bytes.byteLength,
           width: input.width,
           height: input.height,
@@ -69,7 +69,7 @@ export const imagePipeline: ImagePipeline = {
       {
         variant: 'original',
         format: 'original',
-        key: buildVariantKey(input.tenantId, input.assetId, 'original', 'orig'),
+        key: buildVariantKey(input.tenantId, input.assetId, 'original', 'original'),
         size: input.bytes.byteLength,
         width: input.width,
         height: input.height,

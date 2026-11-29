@@ -106,6 +106,7 @@ describe('Scheduling Handlers', () => {
       // Mock entry lookup — entry is in draft status
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'draft',
@@ -171,6 +172,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'archived',
@@ -223,6 +225,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'draft',
@@ -269,6 +272,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'published',
@@ -329,6 +333,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'draft',
@@ -360,6 +365,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'scheduled',
@@ -412,6 +418,7 @@ describe('Scheduling Handlers', () => {
 
       const mockEntry: EntryRow = {
         id: entryId,
+        tenantId: null,
         collectionId: 'col-1',
         slug: 'test-entry',
         status: 'published',

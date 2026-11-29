@@ -1,6 +1,6 @@
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 
-const buckets = new Map<string, { count: number; resetAt: number }>()
+const buckets = new Map<string, { count: number; resetAt: number; syncedAt?: number }>()
 const MAX_BUCKETS = 5000
 const PRUNE_TARGET_SIZE = 4000
 const KV_RATE_LIMIT_PREFIX = 'rate-limit:'
@@ -11,6 +11,7 @@ const DEFAULT_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 120 }
 const AUTH_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 30 }
 const ADMIN_MUTATION_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 60 }
 const AI_COMMAND_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 20 }
+const MCP_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 20 }
 const PUBLIC_READ_POLICY: RateLimitPolicy = { windowMs: 60_000, limit: 300 }
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
@@ -59,6 +60,9 @@ export function getRateLimitPolicy(pathname: string, method: string): RateLimitP
   }
   if (pathname === '/api/csrf') {
     return AUTH_POLICY
+  }
+  if (pathname === '/api/mcp' || pathname.startsWith('/api/mcp/')) {
+    return MCP_POLICY
   }
   if (
     pathname === '/api/admin/ai/command' ||
@@ -114,6 +118,13 @@ export async function consumeRateLimitDistributed(
     limit?: number
     /** Request/handler context carrying `waitUntil`: KV persists detach via scheduleDeferredWork. */
     source?: unknown
+    /**
+     * Short-TTL L1 memory bucket: when a KV-synced bucket is younger than this
+     * many ms, decide from memory without a blocking KV get. Intended for
+     * safe-method public paths (e.g. CDN-cacheable GETs); unsafe methods keep
+     * full distributed limiting. KV persistence still follows each decision.
+     */
+    l1TtlMs?: number
   }
 ): Promise<RateLimitResult> {
   const now = options?.now ?? Date.now()
@@ -121,6 +132,7 @@ export async function consumeRateLimitDistributed(
   const limit = options?.limit ?? 120
   const kv = options?.kv
   const source = options?.source
+  const l1TtlMs = options?.l1TtlMs
 
   if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
     return consumeRateLimit(key, now, windowMs, limit)
@@ -131,7 +143,7 @@ export async function consumeRateLimitDistributed(
 
   const syncL1 = (count: number, bucketResetAt: number): void => {
     enforceBucketLimit(now)
-    buckets.set(key, { count, resetAt: bucketResetAt })
+    buckets.set(key, { count, resetAt: bucketResetAt, syncedAt: now })
   }
 
   const persistCounter = (state: string, ttlSeconds: number): void => {
@@ -144,6 +156,35 @@ export async function consumeRateLimitDistributed(
   }
 
   try {
+    // L1 fast path: a recently KV-synced bucket decides without a blocking get.
+    if (l1TtlMs !== undefined && l1TtlMs > 0) {
+      const bucket = buckets.get(key)
+      if (
+        bucket &&
+        bucket.syncedAt !== undefined &&
+        now < bucket.resetAt &&
+        now - bucket.syncedAt < l1TtlMs
+      ) {
+        if (bucket.count >= limit) {
+          return { allowed: false, remaining: 0, resetAt: bucket.resetAt }
+        }
+        bucket.count += 1
+        buckets.set(key, bucket)
+        const ttlSeconds = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))
+        const state = JSON.stringify({ count: bucket.count, resetAt: bucket.resetAt })
+        if (source !== undefined) {
+          persistCounter(state, ttlSeconds)
+        } else {
+          await kv.put(kvKey, state, { expirationTtl: ttlSeconds })
+        }
+        return {
+          allowed: true,
+          remaining: Math.max(0, limit - bucket.count),
+          resetAt: bucket.resetAt,
+        }
+      }
+    }
+
     const raw = await kv.get(kvKey)
     if (!raw) {
       const nextState = JSON.stringify({ count: 1, resetAt })

@@ -32,8 +32,9 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
    * POST /command — Generate commands from natural language.
    *
    * Accepts a natural language prompt and optional context (collection/entry),
-   * uses AI to generate structured commands, and either returns them for preview
-   * (dryRun: true) or executes them immediately (dryRun: false).
+   * uses AI to generate structured commands, and returns them for preview
+   * (dryRun: true — the default when omitted). Execution requires an explicit
+   * dryRun:false; reviewed commands execute via their previewReceipt.
    */
   .post('/command', {
     auth: true,
@@ -63,7 +64,10 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       const result = await executeGeneratedCommands({
         prompt: body.prompt,
         previewReceipt: body.previewReceipt,
-        dryRun: body.dryRun,
+        // Fail-safe default: omitting dryRun previews instead of executing.
+        // Execution requires an explicit dryRun:false (plus a valid receipt
+        // for the reviewed commands).
+        dryRun: body.dryRun ?? true,
         userId: user.id,
         db,
         kv,

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPost, edenPostMultipart, edenPut } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 
 export type AssetVariant = {
@@ -22,14 +23,19 @@ export type Asset = {
   semanticScore?: number
 }
 
+// Tenant-scoped key factory; getters read the active tenant at call time.
 export const assetsKeys = {
-  all: ['assets'] as const,
+  get all() {
+    return currentTenantQueryKey('assets')
+  },
   list: (params?: { page?: number; perPage?: number }) =>
-    ['assets', 'list', params ?? {}] as const,
-  detail: (id: string) => ['assets', id] as const,
+    currentTenantQueryKey('assets', 'list', params ?? {}),
+  detail: (id: string) => currentTenantQueryKey('assets', id),
   search: (query: string, folder: string, mimeTypePrefix: string) =>
-    ['assets', 'search', query, folder, mimeTypePrefix] as const,
-  config: ['assets', 'config'] as const,
+    currentTenantQueryKey('assets', 'search', query, folder, mimeTypePrefix),
+  get config() {
+    return currentTenantQueryKey('assets', 'config')
+  },
 }
 
 export type AssetsListParams = {

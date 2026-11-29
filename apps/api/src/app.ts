@@ -23,14 +23,16 @@ import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-r
 import { collectionsRepository } from '@/collections/collections.repository'
 import { createDb } from '@/database/db'
 import type { Env } from '@/env'
-import { buildHealthStatus } from '@/health'
+import { buildHealthStatus, type HealthStatus } from '@/health'
 import {
   createMetricsRegistry,
   defaultMetricsRegistry,
+  renderPrometheusText,
   type MetricSink,
   type MetricsRegistry,
 } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
+import { getOrCreateRequestId } from '@/observability/tracing'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import {
   createLoadedPluginRoutesController,
@@ -45,6 +47,7 @@ import { publicService } from '@/public/public.service'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
 import { tenantMiddleware } from '@/tenants/tenant.middleware'
 import { tenantsService } from '@/tenants/tenants.service'
+import { tenantsRepository } from '@/tenants/tenants.repository'
 import { applyTenantPathAliases } from '@/tenants/tenant-path-normalizer'
 import { tenantsController } from '@/tenants/tenants.controller'
 import { usersRepository } from '@/users/users.repository'
@@ -93,10 +96,30 @@ export const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
 export const startupHstsHeader = buildHstsHeader(typedStartupEnv)
 
 export async function resolveAllowedCorsOrigin(request: Request, pathname: string): Promise<string | null> {
+  // Read the live request env instead of the import-time snapshot so CORS/BASE_URL
+  // configuration changes apply without an isolate restart.
+  const liveEnv = ((env as Partial<Env> | undefined) ?? {}) as Partial<Env>
+  const baseUrlOrigin = liveEnv.BASE_URL
+    ? normalizeConfiguredOrigin(liveEnv.BASE_URL)
+    : undefined
+  const adminOrigins = parseCorsAllowedOrigins(
+    liveEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? liveEnv.CORS_ALLOWED_ORIGINS,
+    ['http://localhost:5173', ...(baseUrlOrigin ? [baseUrlOrigin] : [])]
+  )
+  const publicOrigins = parseCorsAllowedOrigins(liveEnv.PUBLIC_CORS_ALLOWED_ORIGINS, [])
   return resolveAllowedCorsOriginBase(request, pathname, {
-    adminOrigins: startupAdminCorsAllowedOrigins,
-    publicOrigins: startupPublicCorsAllowedOrigins,
+    adminOrigins,
+    publicOrigins,
   })
+}
+
+/** Resolve HSTS from the live request env; fall back to the validated startup value. */
+function resolveLiveHstsHeader(): string | null | undefined {
+  try {
+    return buildHstsHeader(((env as Partial<Env> | undefined) ?? {}) as Partial<Env>)
+  } catch {
+    return startupHstsHeader
+  }
 }
 
 export function toHttpErrorStatus(status: unknown): number {
@@ -135,6 +158,56 @@ export type CreateAppOptions = {
   metricsRegistry?: MetricsRegistry
 }
 
+/** Cheap credential presence check before doing any session resolution work. */
+function hasAuthCredentials(request: Request): boolean {
+  return request.headers.has('authorization') || request.headers.has('cookie')
+}
+
+async function isAuthenticatedRequest(request: Request): Promise<boolean> {
+  if (!hasAuthCredentials(request)) return false
+  try {
+    const actor = await resolveActorSessionDetails(request)
+    return Boolean(actor.actorId)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Deep health (version, probe latencies, failure reasons) is only exposed to
+ * authenticated callers. Anonymous callers get aggregate status + per-subsystem
+ * state with no version fingerprint and no raw binding error details.
+ */
+async function buildHealthResponseForRequest(request: Request) {
+  const health = await buildHealthStatus()
+  if (await isAuthenticatedRequest(request)) {
+    return health
+  }
+  const subsystems = Object.fromEntries(
+    Object.entries(health.subsystems).map(([name, subsystem]) => [
+      name,
+      { status: subsystem.status },
+    ])
+  ) as HealthStatus['subsystems']
+  return {
+    status: health.status,
+    timestamp: health.timestamp,
+    subsystems,
+  }
+}
+
+/** Generic, non-leaking messages for client errors surfaced through onError. */
+const SANITIZED_4XX_MESSAGES: Record<number, string> = {
+  400: 'Bad request',
+  401: 'Authentication required',
+  403: 'Forbidden',
+  404: 'Not found',
+  405: 'Method not allowed',
+  415: 'Unsupported media type',
+  422: 'Request validation failed',
+  429: 'Too many requests',
+}
+
 export const createApp = (options: CreateAppOptions = {}) => {
   const metricsRegistry =
     options.metricsRegistry ??
@@ -153,13 +226,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
   })
 
   const securityPlugin = createApiSecurityGuardPlugin({
-    hstsHeader: startupHstsHeader,
+    hstsHeader: resolveLiveHstsHeader,
     resolveAllowedCorsOrigin,
   })
 
   const observabilityPlugin = createRequestObservabilityPlugin({
     metricsRegistry,
-    hstsHeader: startupHstsHeader,
+    hstsHeader: resolveLiveHstsHeader,
   })
 
   return applyTenantPathAliases(
@@ -276,23 +349,26 @@ export const createApp = (options: CreateAppOptions = {}) => {
             .use(coreRoutes)
         )
 
-        .get('/api', async () => buildHealthStatus())
-        .get('/api/health', async () => buildHealthStatus())
+        .get('/api', ({ request }: { request: Request }) => buildHealthResponseForRequest(request))
+        .get('/api/health', ({ request }: { request: Request }) => buildHealthResponseForRequest(request))
         .get('/api/health/live', () => ({ status: 'ok' as const }))
-        .get('/api/bootstrap/status', async () => {
+        .get('/api/bootstrap/status', async ({ request }: { request: Request }) => {
           const typedEnv = env as Env
+          // userCount is only exposed to authenticated callers; anonymous
+          // callers still learn whether onboarding is required (boolean only).
+          const authenticated = await isAuthenticatedRequest(request)
           try {
             const db = createDb(typedEnv.DB)
             const userCount = await usersRepository.countAll(db)
 
             return {
               needsOnboarding: userCount === 0,
-              userCount,
+              ...(authenticated ? { userCount } : {}),
             }
           } catch {
             return {
               needsOnboarding: true,
-              userCount: 0,
+              ...(authenticated ? { userCount: 0 } : {}),
             }
           }
         })
@@ -323,14 +399,42 @@ export const createApp = (options: CreateAppOptions = {}) => {
             role,
           }
         })
+        // Prometheus scrape endpoint — admin-only, reads the in-memory registry
+        // (replaces the removed per-increment KV metric sink).
+        .get('/api/admin/metrics', { auth: true }, ({ user, set }) => {
+          const typedEnv = env as Env
+          const rawRole = (user as { role?: unknown }).role
+          const isAdmin =
+            hasSuperAdminRole(rawRole) ||
+            rawRole === 'admin' ||
+            isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+          if (!isAdmin) {
+            set.status = 403
+            return createErrorEnvelope('FORBIDDEN', 'Admin role required')
+          }
+          set.headers['Content-Type'] = 'text/plain; version=0.0.4; charset=utf-8'
+          set.headers['Cache-Control'] = 'no-store'
+          return renderPrometheusText(metricsRegistry)
+        })
         .onError(({ code, error, set, request }) => {
+          // Prefer the ID already minted by the observability plugin and written
+          // to the response headers, so logs match what the client sees.
+          const responseHeaders = set.headers as Record<string, unknown> | undefined
+          const headerRequestId = responseHeaders?.['x-request-id']
           const requestId =
-            (request?.headers?.get?.('x-request-id') as string | undefined) ?? 'unknown'
+            (typeof headerRequestId === 'string' && headerRequestId
+              ? headerRequestId
+              : request
+                ? getOrCreateRequestId(request)
+                : 'unknown')
           logger.error('request_failed', {
             code,
             status: set.status,
             requestId,
-            error: error instanceof Error ? error.stack ?? error.message : String(error),
+            error:
+              error instanceof Error
+                ? { name: error.name, message: error.message, stack: error.stack }
+                : { message: String(error) },
           })
           if (code === 'VALIDATION') {
             set.status = 422
@@ -347,12 +451,12 @@ export const createApp = (options: CreateAppOptions = {}) => {
 
           const status = toHttpErrorStatus(set.status)
           set.status = status
+          // Never echo raw error.message to clients: 5xx stays suppressed and
+          // 4xx uses a fixed generic message per status code.
           const message =
             status >= 500
               ? 'Internal server error'
-              : error instanceof Error
-                ? error.message
-                : 'Request failed'
+              : SANITIZED_4XX_MESSAGES[status] ?? 'Request failed'
 
           return createErrorEnvelope(mapStatusToErrorCode(status), message)
         })
@@ -379,7 +483,6 @@ export function resetPublicCacheWarmingState(): void {
 
 export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: ExecutionContext): void {
   if (hasWarmedCache) return
-  hasWarmedCache = true
 
   const targetEnv = (workerEnv ?? env) as Env
   const hasWarmableBindings =
@@ -400,21 +503,33 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
     return
   }
 
-  const promise = warmPublicCache({
-    db: createDb(targetEnv.DB),
-    kv: targetEnv.CACHE,
-    getCollections: async (db) => {
-      const rows = await collectionsRepository.findAll(db)
-      return rows.map((c) => ({
-        id: c.id,
-        slug: c.slug,
-        singleton: c.singleton,
-        defaultLocale: c.defaultLocale ?? 'en',
-      }))
-    },
-    getCollectionList: (p) => publicService.getCollectionList(p),
-    getSingletonEntry: (p) => publicService.getSingletonEntry(p),
-  }).catch((err) => {
+  // Mark warmed only once usable bindings are confirmed, so a first request
+  // without bindings does not permanently disable warming for the isolate.
+  hasWarmedCache = true
+
+  const promise = (async () => {
+    const db = createDb(targetEnv.DB)
+    // Warm per tenant: an unscoped findAll would mix tenants' collections and
+    // let the first tenant win on slug collisions (cross-tenant cache poisoning).
+    const tenants = await tenantsRepository.findAll(db, { limit: 100 })
+    for (const tenant of tenants) {
+      await warmPublicCache({
+        db,
+        kv: targetEnv.CACHE,
+        getCollections: async (scopedDb) => {
+          const rows = await collectionsRepository.findAll(scopedDb, tenant.id)
+          return rows.map((c) => ({
+            id: c.id,
+            slug: c.slug,
+            singleton: c.singleton,
+            defaultLocale: c.defaultLocale ?? 'en',
+          }))
+        },
+        getCollectionList: (p) => publicService.getCollectionList({ ...p, tenantId: tenant.id }),
+        getSingletonEntry: (p) => publicService.getSingletonEntry({ ...p, tenantId: tenant.id }),
+      })
+    }
+  })().catch((err) => {
     logger.warn('public_cache_warming_failed', {
       error: err instanceof Error ? err.message : String(err),
     })

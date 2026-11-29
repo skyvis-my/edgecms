@@ -96,7 +96,9 @@ describe('entriesRepository', () => {
         ],
       })
 
-      const result = await entriesRepository.findAll(mockDb as unknown as Database)
+      const result = await entriesRepository.findAll(mockDb as unknown as Database, {
+        tenantId: 'global',
+      })
       expect(result.rows).toEqual(mockRows)
       expect(result.total).toBe(2)
     })
@@ -108,6 +110,7 @@ describe('entriesRepository', () => {
 
       const result = await entriesRepository.findAll(mockDb as unknown as Database, {
         collectionId: 'c1',
+        tenantId: 'global',
       })
 
       expect(result.rows).toHaveLength(1)
@@ -119,7 +122,9 @@ describe('entriesRepository', () => {
         selectResults: [[{ count: 0 }], []],
       })
 
-      const result = await entriesRepository.findAll(mockDb as unknown as Database)
+      const result = await entriesRepository.findAll(mockDb as unknown as Database, {
+        tenantId: 'global',
+      })
       expect(result.rows).toEqual([])
       expect(result.total).toBe(0)
     })
@@ -188,14 +193,18 @@ describe('entriesRepository', () => {
       const row = makeEntryRow({ id: 'e1' })
       const mockDb = createChainableDb({ selectResults: [[{ entry: row }]] })
 
-      const result = await entriesRepository.findById(mockDb as unknown as Database, 'e1')
+      const result = await entriesRepository.findById(mockDb as unknown as Database, 'e1', 'global')
       expect(result).toEqual(row)
     })
 
     it('returns undefined when entry not found', async () => {
       const mockDb = createChainableDb({ selectResults: [[]] })
 
-      const result = await entriesRepository.findById(mockDb as unknown as Database, 'nonexistent')
+      const result = await entriesRepository.findById(
+        mockDb as unknown as Database,
+        'nonexistent',
+        'global'
+      )
       expect(result).toBeUndefined()
     })
   })
@@ -208,7 +217,8 @@ describe('entriesRepository', () => {
       const result = await entriesRepository.findByCollectionAndSlug(
         mockDb as unknown as Database,
         'c1',
-        'hello-world'
+        'hello-world',
+        'global'
       )
       expect(result).toEqual(row)
     })
@@ -219,7 +229,8 @@ describe('entriesRepository', () => {
       const result = await entriesRepository.findByCollectionAndSlug(
         mockDb as unknown as Database,
         'c1',
-        'nonexistent'
+        'nonexistent',
+        'global'
       )
       expect(result).toBeUndefined()
     })
@@ -250,18 +261,28 @@ describe('entriesRepository', () => {
       const updated = makeEntryRow({ id: 'e1', status: 'published' })
       const mockDb = createChainableDb({ returningResult: [updated] })
 
-      const result = await entriesRepository.update(mockDb as unknown as Database, 'e1', {
-        status: 'published',
-      })
+      const result = await entriesRepository.update(
+        mockDb as unknown as Database,
+        'e1',
+        {
+          status: 'published',
+        },
+        'global'
+      )
       expect(result).toEqual(updated)
     })
 
     it('returns undefined when entry not found', async () => {
       const mockDb = createChainableDb({ returningResult: [] })
 
-      const result = await entriesRepository.update(mockDb as unknown as Database, 'nonexistent', {
-        status: 'published',
-      })
+      const result = await entriesRepository.update(
+        mockDb as unknown as Database,
+        'nonexistent',
+        {
+          status: 'published',
+        },
+        'global'
+      )
       expect(result).toBeUndefined()
     })
   })
@@ -270,7 +291,11 @@ describe('entriesRepository', () => {
     it('returns true when entry is deleted', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'e1' }] })
 
-      const result = await entriesRepository.deleteById(mockDb as unknown as Database, 'e1')
+      const result = await entriesRepository.deleteById(
+        mockDb as unknown as Database,
+        'e1',
+        'global'
+      )
       expect(result).toBe(true)
     })
 
@@ -279,7 +304,8 @@ describe('entriesRepository', () => {
 
       const result = await entriesRepository.deleteById(
         mockDb as unknown as Database,
-        'nonexistent'
+        'nonexistent',
+        'global'
       )
       expect(result).toBe(false)
     })

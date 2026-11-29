@@ -630,6 +630,7 @@ describe('AI Service', () => {
 
       const result = await executeGeneratedCommands({
         prompt: 'create post',
+        dryRun: false,
         userId: 'u1',
         env: mockEnv,
         db: mockDb,

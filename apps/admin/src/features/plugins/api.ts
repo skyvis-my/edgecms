@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { edenGet, edenPatch } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
 export type PluginMetadata = {
   displayName: string
@@ -31,8 +32,11 @@ export type PluginStatus = {
   reason?: string
 }
 
+// Tenant-scoped key factory; getter reads the active tenant at call time.
 export const pluginsKeys = {
-  all: ['plugins'] as const,
+  get all() {
+    return currentTenantQueryKey('plugins')
+  },
 }
 
 export function usePlugins() {

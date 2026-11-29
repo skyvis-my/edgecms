@@ -22,12 +22,32 @@ export type PendingTransition = {
   collectionSlug?: string
   locales?: string[]
   tenantScope?: string
+  /** Failed execution attempts so far (absent until the first failure). */
+  retryCount?: number
+  /** Earliest time a failed transition may be retried (backoff gate). */
+  nextRetryAt?: string
 }
 
 /**
  * Storage key for the pending transitions queue in DO storage.
  */
 const QUEUE_STORAGE_KEY = 'pending_transitions'
+
+/** Bounded retry policy for failed transitions (transient errors must not lose publishes). */
+const TRANSITION_MAX_RETRIES = 10
+const TRANSITION_BASE_BACKOFF_MS = 30_000
+const TRANSITION_MAX_BACKOFF_MS = 5 * 60_000
+
+function transitionBackoffMs(retryCount: number): number {
+  return Math.min(TRANSITION_MAX_BACKOFF_MS, TRANSITION_BASE_BACKOFF_MS * 2 ** (retryCount - 1))
+}
+
+/** Effective due time: a failed transition is gated by its retry backoff. */
+function effectiveDueTime(transition: PendingTransition): number {
+  const scheduled = new Date(transition.scheduledAt).getTime()
+  if (!transition.nextRetryAt) return scheduled
+  return Math.max(scheduled, new Date(transition.nextRetryAt).getTime())
+}
 
 /**
  * PublishScheduler Durable Object
@@ -78,16 +98,15 @@ export class PublishScheduler {
       return
     }
 
-    // Get the earliest pending transition
-    const earliest = queue[0]
-    if (!earliest) {
-      return
+    // Alarm at the earliest effective due time (retry backoff included).
+    let earliest = Number.POSITIVE_INFINITY
+    for (const transition of queue) {
+      earliest = Math.min(earliest, effectiveDueTime(transition))
     }
-
-    const scheduledTime = new Date(earliest.scheduledAt).getTime()
+    if (!Number.isFinite(earliest)) return
 
     // Set alarm for the scheduled time
-    await this.state.storage.setAlarm(scheduledTime)
+    await this.state.storage.setAlarm(earliest)
   }
 
   /**
@@ -104,31 +123,35 @@ export class PublishScheduler {
     scheduledAt: string,
     metadata?: { collectionSlug?: string; locales?: string[]; tenantScope?: string }
   ): Promise<void> {
-    const queue = await this.getQueue()
+    // Serialize the read-modify-write against concurrent alarm()/remove()
+    // so an in-flight alarm cannot clobber this addition (and vice versa).
+    await this.state.blockConcurrencyWhile(async () => {
+      const queue = await this.getQueue()
 
-    // Remove any existing transition for this entry+type (replace behavior)
-    const filteredQueue = queue.filter(
-      (t) => !(t.entryId === entryId && t.transitionType === transitionType)
-    )
+      // Remove any existing transition for this entry+type (replace behavior)
+      const filteredQueue = queue.filter(
+        (t) => !(t.entryId === entryId && t.transitionType === transitionType)
+      )
 
-    // Add the new transition
-    filteredQueue.push({
-      entryId,
-      transitionType,
-      scheduledAt,
-      collectionSlug: metadata?.collectionSlug,
-      locales: metadata?.locales,
-      tenantScope: metadata?.tenantScope,
+      // Add the new transition
+      filteredQueue.push({
+        entryId,
+        transitionType,
+        scheduledAt,
+        collectionSlug: metadata?.collectionSlug,
+        locales: metadata?.locales,
+        tenantScope: metadata?.tenantScope,
+      })
+
+      // Sort by scheduled time
+      const sortedQueue = this.sortQueue(filteredQueue)
+
+      // Save the updated queue
+      await this.saveQueue(sortedQueue)
+
+      // Re-schedule alarm for the earliest pending transition
+      await this.scheduleNextAlarm(sortedQueue)
     })
-
-    // Sort by scheduled time
-    const sortedQueue = this.sortQueue(filteredQueue)
-
-    // Save the updated queue
-    await this.saveQueue(sortedQueue)
-
-    // Re-schedule alarm for the earliest pending transition
-    await this.scheduleNextAlarm(sortedQueue)
   }
 
   /**
@@ -142,18 +165,20 @@ export class PublishScheduler {
     entryId: string,
     transitionType: 'publish' | 'unpublish'
   ): Promise<void> {
-    const queue = await this.getQueue()
+    await this.state.blockConcurrencyWhile(async () => {
+      const queue = await this.getQueue()
 
-    // Filter out the matching transition
-    const filteredQueue = queue.filter(
-      (t) => !(t.entryId === entryId && t.transitionType === transitionType)
-    )
+      // Filter out the matching transition
+      const filteredQueue = queue.filter(
+        (t) => !(t.entryId === entryId && t.transitionType === transitionType)
+      )
 
-    // Save the updated queue
-    await this.saveQueue(filteredQueue)
+      // Save the updated queue
+      await this.saveQueue(filteredQueue)
 
-    // Re-schedule alarm for the new earliest pending transition
-    await this.scheduleNextAlarm(filteredQueue)
+      // Re-schedule alarm for the new earliest pending transition
+      await this.scheduleNextAlarm(filteredQueue)
+    })
   }
 
   /**
@@ -163,41 +188,66 @@ export class PublishScheduler {
    * then chains the alarm for the next pending transition.
    */
   async alarm(): Promise<void> {
-    const now = new Date()
-    const queue = await this.getQueue()
+    // Serialize against concurrent /add and /remove: the queue snapshot
+    // taken here must not be clobbered by a parallel read-modify-write.
+    await this.state.blockConcurrencyWhile(async () => {
+      const now = new Date()
+      const queue = await this.getQueue()
 
-    // Find all due transitions (scheduledAt <= now)
-    const dueTransitions: PendingTransition[] = []
-    const remainingTransitions: PendingTransition[] = []
+      // Find all due transitions (effective due time <= now, honoring
+      // retry backoff gates on previously failed transitions).
+      const dueTransitions: PendingTransition[] = []
+      const remainingTransitions: PendingTransition[] = []
 
-    for (const transition of queue) {
-      const scheduledTime = new Date(transition.scheduledAt)
-      if (scheduledTime <= now) {
-        dueTransitions.push(transition)
-      } else {
-        remainingTransitions.push(transition)
+      for (const transition of queue) {
+        if (effectiveDueTime(transition) <= now.getTime()) {
+          dueTransitions.push(transition)
+        } else {
+          remainingTransitions.push(transition)
+        }
       }
-    }
 
-    // Process each due transition
-    for (const transition of dueTransitions) {
-      try {
-        await this.executeTransition(transition)
-      } catch (err) {
-        // Log error but continue processing other transitions
-        logger.error('scheduler_transition_failed', {
-          transitionType: transition.transitionType,
-          entryId: transition.entryId,
-          error: err instanceof Error ? err.message : String(err),
-        })
+      // Process each due transition. Failed transitions are RE-QUEUED with
+      // exponential backoff — a transient error must never permanently lose
+      // a scheduled publish.
+      const requeuedTransitions: PendingTransition[] = []
+      for (const transition of dueTransitions) {
+        try {
+          await this.executeTransition(transition)
+        } catch (err) {
+          const retryCount = (transition.retryCount ?? 0) + 1
+          logger.error('scheduler_transition_failed', {
+            transitionType: transition.transitionType,
+            entryId: transition.entryId,
+            error: err instanceof Error ? err.message : String(err),
+            retryCount,
+          })
+          if (retryCount >= TRANSITION_MAX_RETRIES) {
+            // Bounded retries exhausted (persistent failure): drop with an
+            // explicit error log rather than looping the alarm forever.
+            logger.error('scheduler_transition_exhausted', {
+              transitionType: transition.transitionType,
+              entryId: transition.entryId,
+              retryCount,
+            })
+            continue
+          }
+          const delayMs = transitionBackoffMs(retryCount)
+          requeuedTransitions.push({
+            ...transition,
+            retryCount,
+            nextRetryAt: new Date(now.getTime() + delayMs).toISOString(),
+          })
+        }
       }
-    }
 
-    // Save the remaining queue (without processed transitions)
-    await this.saveQueue(remainingTransitions)
+      // Save the remaining queue plus re-queued failed transitions.
+      const nextQueue = this.sortQueue([...remainingTransitions, ...requeuedTransitions])
+      await this.saveQueue(nextQueue)
 
-    // Chain alarm for the next pending transition
-    await this.scheduleNextAlarm(remainingTransitions)
+      // Chain alarm for the next pending transition (or the retry backoff).
+      await this.scheduleNextAlarm(nextQueue)
+    })
   }
 
   /**

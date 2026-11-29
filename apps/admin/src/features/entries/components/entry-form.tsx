@@ -53,6 +53,24 @@ type EntryFormProps = {
   onSaved?: (slug: string) => void
 }
 
+/**
+ * Validates the free-text preview target URL and returns its origin, or null
+ * when the URL is missing, malformed, or not http(s). Draft content and preview
+ * tokens must never be sent to (or accepted from) arbitrary origins/schemes.
+ */
+export function getPreviewTargetOrigin(rawUrl: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  try {
+    const base =
+      typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
+    const url = new URL(rawUrl, base)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
 const ENTRY_STATUSES = ['draft', 'published', 'scheduled', 'archived'] as const satisfies EntryStatus[]
 const ENTRY_STATUS_LABELS = {
   draft: 'Draft',
@@ -154,6 +172,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
   const fetchPreviewToken = useCallback(async () => {
     if (!tenantSlug) return
+    if (!getPreviewTargetOrigin(previewTargetUrl)) {
+      toast.error('Preview target URL must be a valid http(s) URL')
+      return
+    }
     try {
       const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`, {
         method: 'POST',
@@ -186,8 +208,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     })
   }
 
+  const previewOrigin = useMemo(() => getPreviewTargetOrigin(previewTargetUrl), [previewTargetUrl])
+
   const computedPreviewUrl = useMemo(() => {
-    if (!previewTargetUrl) return ''
+    if (!previewOrigin) return ''
     try {
       const url = new URL(
         previewTargetUrl,
@@ -199,12 +223,12 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       if (currentSlugVal) url.searchParams.set('slug', currentSlugVal)
       return url.toString()
     } catch {
-      return previewTargetUrl
+      return ''
     }
-  }, [previewTargetUrl, previewToken, tenantSlug, watchedFormValues, entry?.slug])
+  }, [previewTargetUrl, previewOrigin, previewToken, tenantSlug, watchedFormValues, entry?.slug])
 
   const streamDraftUpdate = useCallback(() => {
-    if (!iframeRef.current?.contentWindow) return
+    if (!previewOrigin || !iframeRef.current?.contentWindow) return
 
     const currentValues = getValues()
     const payload = {
@@ -218,9 +242,9 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
     sendDraftPreviewUpdate(iframeRef.current.contentWindow, payload, {
       token: previewToken ?? undefined,
-      targetOrigin: '*',
+      targetOrigin: previewOrigin,
     })
-  }, [getValues, activeLocale, collection.slug, previewToken])
+  }, [getValues, activeLocale, collection.slug, previewToken, previewOrigin])
 
   // Stream draft JSON AST immediately whenever form inputs or TipTap rich text change
   useEffect(() => {
@@ -229,17 +253,24 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }
   }, [watchedFormValues, showLivePreview, streamDraftUpdate])
 
-  // Bi-directional postMessage listener for iframe handshake
+  // Bi-directional postMessage listener for iframe handshake.
+  // Only accept the ready signal from the pinned preview origin AND the exact
+  // iframe window we embedded; otherwise any frame could trigger draft streams.
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === EDGECMS_PREVIEW_READY_TYPE) {
+      if (
+        event.data?.type === EDGECMS_PREVIEW_READY_TYPE &&
+        previewOrigin !== null &&
+        event.origin === previewOrigin &&
+        event.source === iframeRef.current?.contentWindow
+      ) {
         setIframeReady(true)
         streamDraftUpdate()
       }
     }
     window.addEventListener('message', handleMessage)
     return () => window.removeEventListener('message', handleMessage)
-  }, [streamDraftUpdate])
+  }, [streamDraftUpdate, previewOrigin])
 
   const collectionFields = useMemo(() => collection.fields, [collection.fields])
   const data = useWatch({ control, name: 'data' })

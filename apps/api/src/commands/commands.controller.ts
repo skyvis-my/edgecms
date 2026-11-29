@@ -134,7 +134,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         source: body.actor.source as 'admin' | 'ai' | 'sync' | 'scheduler',
       },
       optimisticVersion: body.optimisticVersion,
-      transactionId: body.transactionId,
+      // transactionId is engine-internal (transaction sub-command receipt
+      // exemption); never forward a caller-supplied value at the top level.
+      transactionId: undefined,
       dryRun: body.dryRun,
       previewReceipt: body.previewReceipt,
       idempotencyKey: idempotencyKey || undefined,

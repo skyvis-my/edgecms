@@ -42,7 +42,10 @@ export const auditLog = sqliteTable(
       .references(() => processedCommands.id, { onDelete: 'cascade' }),
     /** The type of entity that was changed (e.g. 'entry', 'relation'). */
     entityType: text('entityType').notNull(),
-    /** The ID of the entity that was changed. */
+    /** The ID of the entity that was changed.
+     * NOTE: intentionally no FK — entityId is polymorphic (entityType spans
+     * entries, relations, collections, assets, ...), so no single target
+     * table exists. Audit rows must also survive entity deletion. */
     entityId: text('entityId').notNull(),
     /** The action performed (e.g. 'create', 'update', 'delete', 'link', 'unlink', 'publish', 'unpublish'). */
     action: text('action').notNull(),

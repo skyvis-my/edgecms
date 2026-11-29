@@ -12,13 +12,17 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
-import {
-  getCurrentTenantSlug as getCurrentTenantSlugFromStorage,
-  setCurrentTenantSlug as setCurrentTenantSlugInStorage,
-} from '@/lib/tenant-storage'
+import { getCurrentTenantSlug, setCurrentTenantSlug } from '@/lib/tenant-storage'
+import { usersKeys } from '@/features/users/api'
+
+// Single source of truth for the active tenant is lib/tenant-storage;
+// re-exported here for backwards compatibility with existing importers.
+export { getCurrentTenantSlug, setCurrentTenantSlug }
 
 /**
- * Query key factory for tenants
+ * Query key factory for tenants.
+ * Intentionally GLOBAL (not tenant-scoped): this is the super-admin tenant
+ * management surface listing/detailing tenants themselves, keyed by slug.
  */
 export const tenantsKeys = {
   all: ['tenants'] as const,
@@ -153,20 +157,6 @@ const updateTenantUserRoleDescriptor: OfflineMutationDescriptor<{
   method: 'PUT',
   path: ({ slug, userId }) => `/admin/tenants/${slug}/users/${userId}`,
   body: ({ role }) => ({ role }),
-}
-
-/**
- * Get the current active tenant slug from localStorage
- */
-export function getCurrentTenantSlug(): string | null {
-  return getCurrentTenantSlugFromStorage()
-}
-
-/**
- * Set the current active tenant slug in localStorage
- */
-export function setCurrentTenantSlug(slug: string | null) {
-  setCurrentTenantSlugInStorage(slug)
 }
 
 /**
@@ -418,7 +408,7 @@ export function useUpdateTenantUserRole() {
     },
     onMutationSuccess: (queryClient, _data, variables) => {
       queryClient.invalidateQueries({ queryKey: tenantsKeys.detail(variables.slug) })
-      queryClient.invalidateQueries({ queryKey: ['users'] })
+      queryClient.invalidateQueries({ queryKey: usersKeys.byTenant(variables.slug) })
     },
   })
 }

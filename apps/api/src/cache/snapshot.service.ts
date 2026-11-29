@@ -1,4 +1,4 @@
-import { eq, inArray, type SQL } from 'drizzle-orm'
+import { eq, inArray, like, lt, or, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
@@ -390,14 +390,19 @@ export const snapshotService = {
   },
 
   /**
-   * Store cache tags in the database for a snapshot key.
+   * Store cache tags in the database for a snapshot BASE key.
    *
    * This method:
    * 1. Deletes existing cache_tags rows for this snapshotKey (to handle updates)
    * 2. Inserts new cache_tag rows for each tag
    *
+   * The snapshotKey MUST be the stable base key (tenant-scoped, without the
+   * `v{version}:` prefix). Versioned keys change on every invalidation, so
+   * storing tags against them orphans rows on each version bump; base keys
+   * let re-stores replace the prior rows in place.
+   *
    * @param db - Database instance
-   * @param snapshotKey - KV key where the snapshot is stored
+   * @param snapshotKey - Stable base KV key of the snapshot (no version prefix)
    * @param tags - Array of cache tag strings to associate with this snapshot
    */
   async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
@@ -465,4 +470,61 @@ export const snapshotService = {
     }
     return Array.from(uniqueKeys)
   },
+}
+
+/** Matches legacy versioned keys: `v1:snapshot:...` or `tenant:v1:snapshot:...`. */
+const VERSIONED_KEY_RE = /^(?:[^:]+:)?v\d+:/
+
+function resultChanges(result: unknown): number | undefined {
+  const candidate = result as
+    | { meta?: { changes?: unknown }; changes?: unknown }
+    | null
+    | undefined
+  if (typeof candidate?.meta?.changes === 'number') return candidate.meta.changes
+  if (typeof candidate?.changes === 'number') return candidate.changes
+  return undefined
+}
+
+/**
+ * Prune orphaned cache_tags rows. Intended for a periodic (cron) trigger.
+ *
+ * Two classes of orphans are removed:
+ * 1. Legacy rows stored against VERSIONED keys (`v{n}:` prefix). Tags are now
+ *    stored against stable base keys, so versioned-key rows can never be
+ *    replaced by a re-store and would accumulate forever.
+ * 2. Rows older than maxAgeSeconds (default 24h). KV snapshots expire at
+ *    <= 3600s, so a tag row that has not been refreshed within the window no
+ *    longer points at a live snapshot.
+ *
+ * @param db - Database instance
+ * @param options.maxAgeSeconds - Age threshold for stale rows (min 3600)
+ * @returns Number of rows deleted (best-effort when the driver reports no change count)
+ */
+export async function sweepCacheTags(
+  db: Database,
+  options?: { maxAgeSeconds?: number }
+): Promise<{ deleted: number }> {
+  const maxAgeSeconds = Math.max(3600, options?.maxAgeSeconds ?? 86400)
+  const cutoff = new Date(Date.now() - maxAgeSeconds * 1000).toISOString()
+  let deleted = 0
+
+  // 1. Age-based prune of rows that can no longer map to live KV snapshots.
+  const agedResult = await db.delete(cacheTags).where(lt(cacheTags.createdAt, cutoff))
+  deleted += resultChanges(agedResult) ?? 0
+
+  // 2. Legacy versioned-key rows (orphaned by the base-key storage scheme).
+  const candidates = await db
+    .select({ id: cacheTags.id, snapshotKey: cacheTags.snapshotKey })
+    .from(cacheTags)
+    .where(or(like(cacheTags.snapshotKey, 'v%'), like(cacheTags.snapshotKey, '%:v%')))
+  const orphanIds = candidates
+    .filter((row) => VERSIONED_KEY_RE.test(row.snapshotKey))
+    .map((row) => row.id)
+  for (let i = 0; i < orphanIds.length; i += 50) {
+    const chunk = orphanIds.slice(i, i + 50)
+    const result = await db.delete(cacheTags).where(inArray(cacheTags.id, chunk))
+    deleted += resultChanges(result) ?? chunk.length
+  }
+
+  return { deleted }
 }

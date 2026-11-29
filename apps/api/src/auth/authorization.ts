@@ -49,8 +49,17 @@ type AuthorizationDecision =
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+// /api/mcp is NOT listed: the MCP controller performs its own auth (session or
+// constant-time API key) plus a role gate; the plugin's JWT/session pre-check
+// would 401 the documented X-EdgeCMS-API-Key flow before the controller runs.
 const ADMIN_MUTATION_PREFIXES = ['/api/admin/', '/api/tenants/']
 const TENANT_ADMIN_PATH = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
+/**
+ * Public GraphQL delivery endpoints (query-only, published-status-filtered).
+ * These stay readable without authorization; any other GraphQL-shaped path
+ * (e.g. under /api/admin/ or /api/tenants/:slug/api/admin/) is NOT exempt.
+ */
+const PUBLIC_GRAPHQL_PATH = /^\/api(?:\/tenants\/[^/]+\/api)?\/graphql\/?$/
 
 function isTenantScopedPath(pathname: string): boolean {
   return pathname.startsWith('/api/tenants/')
@@ -66,7 +75,7 @@ function isTenantAdminPath(pathname: string): boolean {
 
 function isAdminMutationPath(pathname: string, method: string): boolean {
   if (SAFE_METHODS.has(method)) return false
-  if (pathname.includes('/graphql')) return false
+  if (PUBLIC_GRAPHQL_PATH.test(pathname)) return false
   return ADMIN_MUTATION_PREFIXES.some((prefix) => pathname.startsWith(prefix))
 }
 

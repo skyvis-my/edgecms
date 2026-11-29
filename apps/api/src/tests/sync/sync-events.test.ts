@@ -168,8 +168,10 @@ describe('sync-events', () => {
 
       // Failing listener should not prevent healthy listener from executing
       expect(healthyListener).toHaveBeenCalled()
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'sync_event_listener_failed',
+      const logged = consoleSpy.mock.calls
+        .map((call) => JSON.parse(call[0] as string))
+        .find((entry) => entry.message === 'sync_event_listener_failed')
+      expect(logged).toEqual(
         expect.objectContaining({
           error: 'Listener error',
         })
@@ -189,8 +191,10 @@ describe('sync-events', () => {
 
       publishSyncEvent(makeEvent())
 
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'sync_event_listener_failed',
+      const logged = consoleSpy.mock.calls
+        .map((call) => JSON.parse(call[0] as string))
+        .find((entry) => entry.message === 'sync_event_listener_failed')
+      expect(logged).toEqual(
         expect.objectContaining({
           error: 'string error',
         })

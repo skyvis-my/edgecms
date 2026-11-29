@@ -36,6 +36,16 @@ const { versioningController } = await import(
 
 describe('versioningController', () => {
   const app = new Elysia().use(versioningController)
+  // Version history/rollback are tenant-scoped: routes require tenant context.
+  const makeTenantApp = (tenantId = 't1') =>
+    new Elysia()
+      .derive(() => ({
+        tenant: {
+          tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
+          resources: { mode: 'shared' as const },
+        },
+      }))
+      .use(versioningController)
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -53,7 +63,9 @@ describe('versioningController', () => {
       },
     })
 
-    const response = await app.handle(new Request('http://localhost/api/admin/entries/e1/versions'))
+    const response = await makeTenantApp('t2').handle(
+      new Request('http://localhost/api/admin/entries/e1/versions')
+    )
     const body = (await response.json()) as {
       success: boolean
       data: {
@@ -66,6 +78,13 @@ describe('versioningController', () => {
     expect(body.success).toBe(true)
     expect(body.data.versions.length).toBeGreaterThan(0)
     expect(Array.isArray(body.data.latestDiff)).toBe(true)
+    // Tenant id (not slug) must reach the service.
+    expect(mockVersioningService.listVersions).toHaveBeenCalledWith(
+      expect.anything(),
+      'e1',
+      expect.anything(),
+      't2'
+    )
   })
 
   it('rolls back an entry version', async () => {
@@ -77,7 +96,7 @@ describe('versioningController', () => {
       },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/entries/e1/versions/v2/rollback', {
         method: 'POST',
       })
@@ -92,5 +111,31 @@ describe('versioningController', () => {
     expect(response.status).toBe(200)
     expect(body.success).toBe(true)
     expect(body.data.newVersion.version).toBe(3)
+    expect(mockVersioningService.rollback).toHaveBeenCalledWith(
+      expect.anything(),
+      'e1',
+      'v2',
+      'user-1',
+      't1'
+    )
+  })
+
+  it('returns 400 TENANT_REQUIRED without tenant context', async () => {
+    const list = await app.handle(new Request('http://localhost/api/admin/entries/e1/versions'))
+    expect(list.status).toBe(400)
+    expect(((await list.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const rollback = await app.handle(
+      new Request('http://localhost/api/admin/entries/e1/versions/v2/rollback', {
+        method: 'POST',
+      })
+    )
+    expect(rollback.status).toBe(400)
+    expect(((await rollback.json()) as { error: { code: string } }).error.code).toBe(
+      'TENANT_REQUIRED'
+    )
+
+    expect(mockVersioningService.listVersions).not.toHaveBeenCalled()
+    expect(mockVersioningService.rollback).not.toHaveBeenCalled()
   })
 })

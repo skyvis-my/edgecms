@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   buildCancelScheduleCommand,
   buildCreateEntryCommand,
@@ -11,25 +11,28 @@ import {
 } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
 import { edenGet, edenPost } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
 /**
- * Query key factory for entries
+ * Query key factory for entries (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
  */
 export const entriesKeys = {
-  all: ['entries'] as const,
-  lists: () => [...entriesKeys.all, 'list'] as const,
+  get all() {
+    return currentTenantQueryKey('entries')
+  },
+  lists: () => [...entriesKeys.all, 'list'],
   list: (params: {
     collectionId?: string
     collectionSlug?: string
     status?: string
     page?: number
     perPage?: number
-  }) =>
-    [...entriesKeys.lists(), params] as const,
-  details: () => [...entriesKeys.all, 'detail'] as const,
-  detail: (id: string) => [...entriesKeys.details(), id] as const,
+  }) => [...entriesKeys.lists(), params],
+  details: () => [...entriesKeys.all, 'detail'],
+  detail: (id: string) => [...entriesKeys.details(), id],
   byIdentifier: (identifier: string, collectionId?: string) =>
-    [...entriesKeys.detail(identifier), 'by-identifier', collectionId] as const,
+    [...entriesKeys.detail(identifier), 'by-identifier', collectionId],
 }
 
 /**
@@ -106,6 +109,9 @@ export function useEntries(params: EntriesListParams = {}) {
     },
     enabled,
     staleTime: 30_000,
+    // Keep the previous page visible while the next page loads instead of
+    // flashing an empty table on every pagination/filter change.
+    placeholderData: keepPreviousData,
   })
 }
 

@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { createAccessToken } from '@/auth/jwt'
+
+const JWT_SECRET = 'test-secret-at-least-32-characters-long'
+async function bearerToken(): Promise<string> {
+  const token = await createAccessToken({ sub: 'user-1', role: 'admin' }, JWT_SECRET)
+  return `Bearer ${token}`
+}
 
 const mockCollectionsRepository = {
   findAll: vi.fn(),
@@ -20,7 +27,12 @@ vi.mock('@/entries/entries.repository', () => ({
 }))
 
 vi.mock('cloudflare:workers', () => ({
-  env: { DB: {} as D1Database, CACHE: {} as KVNamespace, MEDIA: {} as R2Bucket },
+  env: {
+    DB: {} as D1Database,
+    CACHE: {} as KVNamespace,
+    MEDIA: {} as R2Bucket,
+    JWT_HS256_SECRET: 'test-secret-at-least-32-characters-long',
+  },
 }))
 
 const { graphqlController } = await import(
@@ -49,10 +61,23 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
     clearGraphQLSchemaCache()
   })
 
-  it('renders interactive GraphiQL HTML playground on GET without query', async () => {
+  it('gates the anonymous GraphiQL playground render with 401', async () => {
     const response = await app.handle(
       new Request('http://localhost/api/graphql', {
         headers: { accept: 'text/html' },
+      })
+    )
+
+    // The playground is an admin tool: anonymous callers must not reach it.
+    expect(response.status).toBe(401)
+    const json = (await response.json()) as any
+    expect(json.errors[0].message).toContain('Authentication required')
+  })
+
+  it('renders interactive GraphiQL HTML playground for authenticated GET', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/graphql', {
+        headers: { accept: 'text/html', authorization: await bearerToken() },
       })
     )
 
@@ -64,10 +89,22 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
     expect(html).toContain('/api/graphql')
   })
 
-  it('renders GraphiQL HTML for tenant-scoped GET endpoint', async () => {
+  it('gates anonymous tenant-scoped GraphiQL render with 401', async () => {
     const response = await app.handle(
       new Request('http://localhost/api/tenants/acme/api/graphql', {
         headers: { accept: 'text/html' },
+      })
+    )
+
+    expect(response.status).toBe(401)
+    const json = (await response.json()) as any
+    expect(json.errors[0].message).toContain('Authentication required')
+  })
+
+  it('renders GraphiQL HTML for authenticated tenant-scoped GET', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/graphql', {
+        headers: { accept: 'text/html', authorization: await bearerToken() },
       })
     )
 
@@ -76,6 +113,20 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
     const html = await response.text()
     expect(html).toContain('acme')
     expect(html).toContain('id="graphiql"')
+  })
+
+  it('gates anonymous introspection with 401 while public delivery stays readable', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ __schema { types { name } } }' }),
+      })
+    )
+
+    expect(response.status).toBe(401)
+    const json = (await response.json()) as any
+    expect(json.errors[0].message).toContain('introspection')
   })
 
   it('executes GraphQL query on POST and returns data', async () => {

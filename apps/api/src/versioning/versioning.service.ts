@@ -2,7 +2,7 @@ import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import { commandsRepository } from '@/commands/commands.repository'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
-import { entries, entryVersions } from '@/database/schema'
+import { entries, entryVersions, collections } from '@/database/schema'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
@@ -76,18 +76,20 @@ export const versioningService = {
    * @param db - Database connection
    * @param entryId - Entry ID to list versions for
    * @param options - Pagination options
+   * @param tenantId - Tenant scope (fail-closed: required for tenant entries)
    */
   async listVersions(
     db: Database,
     entryId: string,
-    options: { page?: number; limit?: number } = {}
+    options: { page?: number; limit?: number } = {},
+    tenantId?: string
   ): Promise<ServiceResult<VersionListResult>> {
     const page = Math.max(1, options.page ?? 1)
     const perPage = Math.min(100, Math.max(1, options.limit ?? 20))
     const offset = (page - 1) * perPage
 
-    // Verify entry exists
-    const entry = await versioningRepository.findEntryById(db, entryId)
+    // Verify entry exists (tenant-scoped)
+    const entry = await versioningRepository.findEntryById(db, entryId, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -107,6 +109,7 @@ export const versioningService = {
           .select({
             id: entryVersions.id,
             entryId: entryVersions.entryId,
+            tenantId: entryVersions.tenantId,
             version: entryVersions.version,
             createdBy: entryVersions.createdBy,
             createdAt: entryVersions.createdAt,
@@ -176,14 +179,16 @@ export const versioningService = {
    * @param db - Database connection
    * @param entryId - Entry ID
    * @param versionId - Version ID to retrieve
+   * @param tenantId - Tenant scope (fail-closed: required for tenant entries)
    */
   async getVersion(
     db: Database,
     entryId: string,
-    versionId: string
+    versionId: string,
+    tenantId?: string
   ): Promise<ServiceResult<EntryVersionRow>> {
-    // Verify entry exists
-    const entry = await versioningRepository.findEntryById(db, entryId)
+    // Verify entry exists (tenant-scoped)
+    const entry = await versioningRepository.findEntryById(db, entryId, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -243,17 +248,19 @@ export const versioningService = {
    * @param entryId - Entry ID
    * @param versionId1 - First version ID (older)
    * @param versionId2 - Second version ID (newer)
+   * @param tenantId - Tenant scope (fail-closed: required for tenant entries)
    */
   async diffVersions(
     db: Database,
     entryId: string,
     versionId1: string,
-    versionId2: string
+    versionId2: string,
+    tenantId?: string
   ): Promise<ServiceResult<VersionDiffEntry[]>> {
     // Fetch both versions in parallel (independent indexed lookups).
     const [version1Result, version2Result] = await Promise.all([
-      versioningService.getVersion(db, entryId, versionId1),
-      versioningService.getVersion(db, entryId, versionId2),
+      versioningService.getVersion(db, entryId, versionId1, tenantId),
+      versioningService.getVersion(db, entryId, versionId2, tenantId),
     ])
     if (!version1Result.success) {
       return version1Result
@@ -278,18 +285,19 @@ export const versioningService = {
    * @param entryId - Entry ID to rollback
    * @param versionId - Version ID to rollback to
    * @param userId - User performing the rollback
+   * @param tenantId - Tenant scope (fail-closed: required for tenant entries)
    */
   async rollback(
     db: Database,
     entryId: string,
     versionId: string,
     userId?: string,
-    tenantScope?: string | null
+    tenantId?: string
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
     // Fetch target version + current entry in parallel (independent reads).
     const [versionResult, entry] = await Promise.all([
-      versioningService.getVersion(db, entryId, versionId),
-      versioningRepository.findEntryById(db, entryId),
+      versioningService.getVersion(db, entryId, versionId, tenantId),
+      versioningRepository.findEntryById(db, entryId, tenantId),
     ])
     if (!versionResult.success) {
       return versionResult
@@ -314,7 +322,13 @@ export const versioningService = {
         const updateBuilder = db
           .update(entries)
           .set({ data: targetVersion.data || {}, version: newVersionNumber, updatedAt: now })
-          .where(and(eq(entries.id, entryId), eq(entries.version, entry.version)))
+          .where(
+            and(
+              eq(entries.id, entryId),
+              eq(entries.version, entry.version),
+              sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
+            )
+          )
           .returning()
         const versionId = crypto.randomUUID()
         const versionBuilder = db
@@ -322,6 +336,7 @@ export const versioningService = {
           .values({
             id: versionId,
             entryId,
+            tenantId: tenantId ?? null,
             version: newVersionNumber,
             data: targetVersion.data || {},
             createdBy: userId ?? null,
@@ -352,7 +367,7 @@ export const versioningService = {
                   },
                 },
               ],
-              tenantScope: tenantScope ?? null,
+              tenantScope: tenantId ?? null,
               timestamp: now,
             })
           } catch (err) {
@@ -360,7 +375,7 @@ export const versioningService = {
           }
           scheduleDeferredWork(
             undefined,
-            retentionService.enforceRetention(db, entryId),
+            retentionService.enforceRetention(db, entryId, {}, tenantId),
             'version_retention'
           )
           return { success: true, data: { entry: batchUpdated, newVersion: batchVersion } }
@@ -378,13 +393,13 @@ export const versioningService = {
               data: targetVersion.data || {},
               version: newVersionNumber,
               updatedAt: now,
-            })
+            }, tenantId)
         : () =>
             versioningRepository.updateEntry(db, entryId, {
               data: targetVersion.data || {},
               version: newVersionNumber,
               updatedAt: now,
-            })
+            }, tenantId)
 
     const updated = await updateFn()
 
@@ -401,6 +416,7 @@ export const versioningService = {
       newVersion = await versioningRepository.createVersion(db, {
         id: crypto.randomUUID(),
         entryId,
+        tenantId: tenantId ?? null,
         version: newVersionNumber,
         data: targetVersion.data || {},
         createdBy: userId ?? null,
@@ -412,7 +428,7 @@ export const versioningService = {
         data: entry.data || {},
         version: entry.version,
         updatedAt: entry.updatedAt,
-      })
+      }, tenantId)
       throw createErr
     }
 
@@ -432,7 +448,7 @@ export const versioningService = {
             },
           },
         ],
-        tenantScope: tenantScope ?? null,
+        tenantScope: tenantId ?? null,
         timestamp: now,
       })
     } catch (err) {
@@ -441,7 +457,7 @@ export const versioningService = {
 
     scheduleDeferredWork(
       undefined,
-      retentionService.enforceRetention(db, entryId),
+      retentionService.enforceRetention(db, entryId, {}, tenantId),
       'version_retention'
     )
 

@@ -197,9 +197,14 @@ export const ragService = {
 
     if (vectorize && typeof vectorize.query === 'function') {
       try {
+        // Tenant isolation at the index layer: metadata.tenantId is written by
+        // indexPublishedEntry ('global' when unscoped). Filter server-side so
+        // other tenants' vectors never enter the candidate set; the id-prefix
+        // check below remains as defense in depth.
         const queryRes = await vectorize.query(queryVector, {
           topK: limit,
           returnMetadata: true,
+          filter: { tenantId: tenantId ?? 'global' },
         })
 
         const matches = (queryRes.matches ?? [])
@@ -256,6 +261,34 @@ export const ragService = {
         slugMap.set(filterCollectionId, collectionSlug)
       }
 
+      // Batch-resolve collection slugs in one query instead of a serialized
+      // findById round-trip per entry row.
+      const missingCollectionIds = [
+        ...new Set(
+          rows
+            .map((entry) => entry.collectionId)
+            .filter((collectionId): collectionId is string =>
+              Boolean(collectionId) && !slugMap.has(collectionId)
+            )
+        ),
+      ]
+      if (missingCollectionIds.length > 0) {
+        try {
+          if (typeof collectionsRepository?.findByIds === 'function') {
+            const collections = await collectionsRepository.findByIds(
+              db,
+              missingCollectionIds,
+              tenantId
+            )
+            for (const col of collections) {
+              slugMap.set(col.id, col.slug)
+            }
+          }
+        } catch {
+          // Ignore collection lookup failure; fall back to collectionId below.
+        }
+      }
+
       const scored: RagSearchResult[] = []
       for (const entry of rows) {
         const entryData = (entry.data ?? {}) as Record<string, unknown>
@@ -263,19 +296,7 @@ export const ragService = {
         const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
         if (!fullText) continue
 
-        let entryColSlug = slugMap.get(entry.collectionId)
-        if (!entryColSlug) {
-          try {
-            if (typeof collectionsRepository?.findById === 'function') {
-              const col = await collectionsRepository.findById(db, entry.collectionId, tenantId)
-              entryColSlug = col?.slug
-            }
-          } catch {
-            // Ignore collection lookup failure
-          }
-          entryColSlug = entryColSlug || entry.collectionId || ''
-          if (entryColSlug) slugMap.set(entry.collectionId, entryColSlug)
-        }
+        const entryColSlug = slugMap.get(entry.collectionId) || entry.collectionId || ''
 
         const entryVector = createDeterministicEmbedding(fullText)
         const score = cosineSimilarity(queryVector, entryVector)

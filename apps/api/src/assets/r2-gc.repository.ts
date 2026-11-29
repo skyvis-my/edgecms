@@ -66,8 +66,12 @@ export const r2GcRepository = {
     }
   },
 
-  /** Claim up to `limit` due pending rows, oldest first. */
-  async claimPending(db: Database, limit = 50): Promise<R2GcRow[]> {
+  /**
+   * Claim up to `limit` due pending rows, oldest first. When `tenantId` is
+   * provided, claims are scoped to that tenant so one tenant's GC trigger
+   * never deletes another tenant's queued keys.
+   */
+  async claimPending(db: Database, limit = 50, tenantId?: string): Promise<R2GcRow[]> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') return []
     const now = new Date().toISOString()
     const chain = db
@@ -76,7 +80,8 @@ export const r2GcRepository = {
       .where(
         and(
           eq(r2GcOutbox.status, 'pending'),
-          or(isNull(r2GcOutbox.nextAttemptAt), lte(r2GcOutbox.nextAttemptAt, now))
+          or(isNull(r2GcOutbox.nextAttemptAt), lte(r2GcOutbox.nextAttemptAt, now)),
+          ...(tenantId ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
         )
       ) as unknown as {
       orderBy?: (order: unknown) => unknown
@@ -161,12 +166,12 @@ async function applyGcUpdate(
 export async function sweepR2GcOutbox(
   db: Database,
   r2: Pick<R2Bucket, 'delete'>,
-  opts: { limit?: number } = {}
+  opts: { limit?: number; tenantId?: string } = {}
 ): Promise<{ deleted: number; failed: number }> {
   const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 50) || 50))
   let rows: R2GcRow[]
   try {
-    rows = await r2GcRepository.claimPending(db, limit)
+    rows = await r2GcRepository.claimPending(db, limit, opts.tenantId)
   } catch (err) {
     logger.warn('r2_gc_claim_failed', { error: err instanceof Error ? err.message : String(err) })
     return { deleted: 0, failed: 0 }

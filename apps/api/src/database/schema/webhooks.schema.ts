@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { processedCommands } from './commands.schema'
 
 /**
  * Webhooks table — stores webhook endpoint registrations.
@@ -10,7 +11,8 @@ export const webhooks = sqliteTable(
   'webhooks',
   {
     id: text('id').primaryKey(),
-    tenantId: text('tenant_id').notNull().default('global'),
+    // Fail-closed: no Drizzle-layer default; inserts must supply tenantId.
+    tenantId: text('tenant_id').notNull(),
     /** HTTP(S) URL to POST events to. */
     url: text('url').notNull(),
     /** JSON-serialised array of event type strings (e.g., ["entry.created", "entry.updated"]). */
@@ -108,8 +110,12 @@ export const webhookOutbox = sqliteTable(
     payload: text('payload', { mode: 'json' }).notNull().$type<Record<string, unknown>>(),
     /** Tenant scope: 'global' or tenant ID. */
     tenantScope: text('tenant_scope').notNull().default('global'),
-    /** Command that produced the event (nullable for non-command events). */
-    commandId: text('command_id'),
+    /** Command that produced the event (nullable for non-command events).
+     * set null (not cascade): purging processed_commands must never destroy
+     * unsent outbox events — the durable intent log outlives its command. */
+    commandId: text('command_id').references(() => processedCommands.id, {
+      onDelete: 'set null',
+    }),
     /** Outbox status: pending, sent, or failed. */
     status: text('status').notNull().default('pending'),
     /** Number of relay attempts made so far. */

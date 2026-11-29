@@ -34,14 +34,14 @@ describe('collectionsRepository', () => {
         allResult: mockRows,
       })
 
-      const result = await collectionsRepository.findAll(mockDb as unknown as Database)
+      const result = await collectionsRepository.findAll(mockDb as unknown as Database, 'global')
       expect(result).toEqual(mockRows)
     })
 
     it('returns an empty array when no collections exist', async () => {
       const mockDb = createChainableDb({ allResult: [] })
 
-      const result = await collectionsRepository.findAll(mockDb as unknown as Database)
+      const result = await collectionsRepository.findAll(mockDb as unknown as Database, 'global')
       expect(result).toEqual([])
     })
   })
@@ -51,7 +51,11 @@ describe('collectionsRepository', () => {
       const mockRow = makeCollectionRow({ id: 'c1', name: 'Blog' })
       const mockDb = createChainableDb({ selectResult: [mockRow] })
 
-      const result = await collectionsRepository.findById(mockDb as unknown as Database, 'c1')
+      const result = await collectionsRepository.findById(
+        mockDb as unknown as Database,
+        'c1',
+        'global'
+      )
       expect(result).toEqual(mockRow)
     })
 
@@ -60,7 +64,8 @@ describe('collectionsRepository', () => {
 
       const result = await collectionsRepository.findById(
         mockDb as unknown as Database,
-        'nonexistent'
+        'nonexistent',
+        'global'
       )
       expect(result).toBeUndefined()
     })
@@ -73,7 +78,8 @@ describe('collectionsRepository', () => {
 
       const result = await collectionsRepository.findBySlug(
         mockDb as unknown as Database,
-        'blog-posts'
+        'blog-posts',
+        'global'
       )
       expect(result).toEqual(mockRow)
     })
@@ -83,7 +89,8 @@ describe('collectionsRepository', () => {
 
       const result = await collectionsRepository.findBySlug(
         mockDb as unknown as Database,
-        'nonexistent'
+        'nonexistent',
+        'global'
       )
       expect(result).toBeUndefined()
     })
@@ -120,9 +127,14 @@ describe('collectionsRepository', () => {
       })
       const mockDb = createChainableDb({ returningResult: [updated] })
 
-      const result = await collectionsRepository.update(mockDb as unknown as Database, 'c1', {
-        name: 'Updated Blog',
-      })
+      const result = await collectionsRepository.update(
+        mockDb as unknown as Database,
+        'c1',
+        {
+          name: 'Updated Blog',
+        },
+        'global'
+      )
       expect(result).toEqual(updated)
     })
 
@@ -132,7 +144,8 @@ describe('collectionsRepository', () => {
       const result = await collectionsRepository.update(
         mockDb as unknown as Database,
         'nonexistent',
-        { name: 'X' }
+        { name: 'X' },
+        'global'
       )
       expect(result).toBeUndefined()
     })
@@ -142,7 +155,11 @@ describe('collectionsRepository', () => {
     it('returns true when a row is deleted', async () => {
       const mockDb = createChainableDb({ returningResult: [{ id: 'c1' }] })
 
-      const result = await collectionsRepository.deleteById(mockDb as unknown as Database, 'c1')
+      const result = await collectionsRepository.deleteById(
+        mockDb as unknown as Database,
+        'c1',
+        'global'
+      )
       expect(result).toBe(true)
     })
 
@@ -151,7 +168,8 @@ describe('collectionsRepository', () => {
 
       const result = await collectionsRepository.deleteById(
         mockDb as unknown as Database,
-        'nonexistent'
+        'nonexistent',
+        'global'
       )
       expect(result).toBe(false)
     })

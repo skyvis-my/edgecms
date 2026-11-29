@@ -216,8 +216,11 @@ describe('executeCommand', () => {
       })
 
       expect(result.status).toBe('success')
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'plugin_hook_failed',
+      // Logger now emits a single-line JSON string; parse and match fields.
+      const logged = consoleSpy.mock.calls
+        .map((call) => JSON.parse(call[0] as string))
+        .find((entry) => entry.message === 'plugin_hook_failed')
+      expect(logged).toEqual(
         expect.objectContaining({
           hook: 'beforeCommand',
           error: 'Plugin failed',

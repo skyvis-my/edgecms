@@ -8,6 +8,14 @@ export type RelationRow = typeof relations.$inferSelect
 /** Insert type inferred from the relations table. */
 export type RelationInsert = typeof relations.$inferInsert
 
+/** Fail-closed tenant scope for destructive operations: never delete unscoped. */
+function requireTenantScope(tenantId?: string): string {
+  if (!tenantId) {
+    throw new Error('Tenant scope is required: pass an explicit tenantId (or "global")')
+  }
+  return tenantId
+}
+
 /**
  * Data access layer for the relations table.
  *
@@ -25,20 +33,17 @@ export const relationsRepository = {
     return rows[0]
   },
 
-  /** Delete a relation by its primary key. */
+  /** Delete a relation by its primary key, always scoped to a tenant. */
   async unlink(db: Database, id: string, tenantId?: string): Promise<boolean> {
-    const conditions = [eq(relations.id, id)]
-    if (tenantId) {
-      conditions.push(eq(relations.tenantId, tenantId))
-    }
+    const tenantScope = requireTenantScope(tenantId)
     const rows = await db
       .delete(relations)
-      .where(and(...conditions))
+      .where(and(eq(relations.id, id), eq(relations.tenantId, tenantScope)))
       .returning({ id: relations.id })
     return rows.length > 0
   },
 
-  /** Delete a relation by source entry, target entry, and field name. */
+  /** Delete a relation by source entry, target entry, and field name, always scoped to a tenant. */
   async unlinkByEntries(
     db: Database,
     sourceEntryId: string,
@@ -46,17 +51,17 @@ export const relationsRepository = {
     fieldName: string,
     tenantId?: string
   ): Promise<boolean> {
-    const conditions = [
-      eq(relations.sourceEntryId, sourceEntryId),
-      eq(relations.targetEntryId, targetEntryId),
-      eq(relations.fieldName, fieldName),
-    ]
-    if (tenantId) {
-      conditions.push(eq(relations.tenantId, tenantId))
-    }
+    const tenantScope = requireTenantScope(tenantId)
     const rows = await db
       .delete(relations)
-      .where(and(...conditions))
+      .where(
+        and(
+          eq(relations.sourceEntryId, sourceEntryId),
+          eq(relations.targetEntryId, targetEntryId),
+          eq(relations.fieldName, fieldName),
+          eq(relations.tenantId, tenantScope)
+        )
+      )
       .returning({ id: relations.id })
     return rows.length > 0
   },

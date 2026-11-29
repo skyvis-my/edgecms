@@ -58,9 +58,15 @@ export const systemService = {
   /**
    * Reconcile open schedule intents against the scheduler DO queue.
    * Drains lost notify/cancel calls (see sweepScheduleIntents).
+   * Pass tenantScope to restrict the sweep to one tenant's intents;
+   * omit only for super-admin / system-wide sweeps.
    */
-  async sweepSchedules(db: Database, env: Env): Promise<ScheduleSweepResult> {
-    return sweepScheduleIntents(db, env, { limit: 50 })
+  async sweepSchedules(
+    db: Database,
+    env: Env,
+    opts: { tenantScope?: string } = {}
+  ): Promise<ScheduleSweepResult> {
+    return sweepScheduleIntents(db, env, { limit: 50, tenantScope: opts.tenantScope })
   },
 
   /**

@@ -1,7 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { getCachedMembership } from '@/tenants/tenant-cache'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING } from './file-policy'
 import {
   DEFAULT_ASSET_UPLOAD_MAX_BYTES,
   DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
@@ -188,6 +192,64 @@ function getDeferredWorkScheduler(ctx: unknown) {
     : undefined
 }
 
+/** Global actor roles allowed to run destructive asset operations. */
+const ASSET_DESTRUCTIVE_GLOBAL_ROLES = new Set(['editor', 'admin'])
+/** Tenant membership roles allowed on tenant-scoped mounts (mirrors authorization.ts). */
+const ASSET_DESTRUCTIVE_TENANT_ROLES = new Set(['owner', 'admin', 'editor'])
+
+/**
+ * Role gate for destructive asset routes (soft/bulk delete, GC, permanent
+ * delete). `auth: true` only proves a session; this mirrors the
+ * editor/admin mutation requirement from auth/authorization.ts at the route
+ * level so the controller stays safe even when mounted without the global
+ * api-security guard. When the auth plugin is not mounted (isolated unit
+ * harnesses) there is no principal to check; in production the auth macro
+ * guarantees `user` or responds 401 before this guard runs.
+ */
+async function requireAssetDestructiveRole(ctx: {
+  user?: { id?: unknown; email?: unknown; role?: unknown }
+  request: Request
+  tenantCtx?: { tenant: { id: string; slug?: string } }
+  workerEnv?: Env
+  set: { status?: number | string | unknown }
+}) {
+  const { user, set } = ctx
+  if (!user) return
+
+  const role = typeof user.role === 'string' ? user.role : ''
+  if (ASSET_DESTRUCTIVE_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) return
+
+  const email = typeof user.email === 'string' ? user.email : null
+  const workerEnv = ctx.workerEnv
+  if (
+    workerEnv &&
+    email &&
+    isSuperAdminEmail(email, parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
+  ) {
+    return
+  }
+
+  // Tenant-scoped mounts: fall back to the membership role already verified
+  // and cached by tenant middleware for this request (zero extra D1 reads).
+  const tenant = ctx.tenantCtx?.tenant
+  const userId = typeof user.id === 'string' ? user.id : undefined
+  if (tenant && userId) {
+    const cachedRole =
+      getCachedMembership(ctx.request, userId, tenant.id) ??
+      (tenant.slug ? getCachedMembership(ctx.request, userId, tenant.slug) : undefined)
+    if (cachedRole) {
+      const tenantRole = await cachedRole
+      if (tenantRole && ASSET_DESTRUCTIVE_TENANT_ROLES.has(tenantRole)) return
+    }
+  }
+
+  set.status = 403
+  return createErrorEnvelope(
+    'FORBIDDEN',
+    'Editor or admin role required for destructive asset operations'
+  )
+}
+
 export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
@@ -196,8 +258,11 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
     body: t.Any(),
   }, async (ctx) => {
     const { db, r2, tenantCtx, workerEnv } = ctx
-    const maxUploadBytes =
-      tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES
+    // Tenant settings may only lower the cap; the server hard ceiling always applies.
+    const maxUploadBytes = Math.min(
+      tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+      MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING
+    )
     const maxUploadDimension =
       tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION
     const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
@@ -243,13 +308,10 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         } catch (error) {
           if (
             error instanceof Error &&
-            error.message.includes('Asset upload exceeds maximum size')
+            error.message.includes('Asset upload exceeds maximum')
           ) {
             ctx.set.status = 413
-            return createErrorEnvelope(
-              'PAYLOAD_TOO_LARGE',
-              buildUploadTooLargeMessage(maxUploadBytes)
-            )
+            return createErrorEnvelope('PAYLOAD_TOO_LARGE', error.message)
           }
           if (isUploadTypeBlockedError(error)) {
             ctx.set.status = 415
@@ -289,8 +351,10 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         return {
           success: true as const,
           data: {
-            maxUploadBytes:
+            maxUploadBytes: Math.min(
               tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+              MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING
+            ),
             maxUploadDimension:
               tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION,
             allowedMimeTypes: normalizeAllowedAssetMimeTypes(
@@ -342,7 +406,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
 
         return { success: true as const, data: updated }
       })
-      .delete('/:assetId', { auth: true }, async (ctx) => {
+      .delete('/:assetId', { auth: true, beforeHandle: requireAssetDestructiveRole }, async (ctx) => {
         const { db, r2, params, set, tenantCtx, workerEnv } = ctx
         const result = await assetsService.softDelete(
           db,
@@ -362,6 +426,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
       })
       .post('/delete', {
         auth: true,
+        beforeHandle: requireAssetDestructiveRole,
         body: t.Object({
           ids: t.Array(t.String()),
         }),
@@ -404,6 +469,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
       })
       .post('/gc', {
         auth: true,
+        beforeHandle: requireAssetDestructiveRole,
         body: t.Object({
           olderThanDays: t.Optional(t.Number()),
           limit: t.Optional(t.Number()),
@@ -428,7 +494,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         )
         return { success: true as const, data: result }
       })
-      .delete('/:assetId/permanent', { auth: true }, async (ctx) => {
+      .delete('/:assetId/permanent', { auth: true, beforeHandle: requireAssetDestructiveRole }, async (ctx) => {
         const { db, r2, params, set, tenantCtx, workerEnv } = ctx
         const result = await assetsService.hardDelete(
           db,

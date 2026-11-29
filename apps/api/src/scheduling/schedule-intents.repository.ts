@@ -130,8 +130,12 @@ export const scheduleIntentsRepository = {
     })
   },
 
-  /** Claim due open intents (pending + cancelled), oldest first. */
-  async claimPending(db: Database, limit = 20): Promise<ScheduleIntentRow[]> {
+  /**
+   * Claim due open intents (pending + cancelled), oldest first.
+   * When tenantScope is provided, only that tenant's intents are claimed —
+   * tenant users must never be able to act on other tenants' intents.
+   */
+  async claimPending(db: Database, limit = 20, tenantScope?: string): Promise<ScheduleIntentRow[]> {
     if (!hasSelect(db)) return []
     const now = new Date().toISOString()
     const chain = db
@@ -140,7 +144,8 @@ export const scheduleIntentsRepository = {
       .where(
         and(
           inArray(scheduleIntents.status, ['pending', 'cancelled']),
-          or(isNull(scheduleIntents.nextAttemptAt), lte(scheduleIntents.nextAttemptAt, now))
+          or(isNull(scheduleIntents.nextAttemptAt), lte(scheduleIntents.nextAttemptAt, now)),
+          ...(tenantScope !== undefined ? [eq(scheduleIntents.tenantScope, tenantScope)] : [])
         )
       ) as unknown as {
       orderBy?: (order: unknown) => unknown
@@ -233,7 +238,7 @@ export type ScheduleSweepResult = {
 export async function sweepScheduleIntents(
   db: Database,
   env: Env,
-  opts: { limit?: number } = {}
+  opts: { limit?: number; tenantScope?: string } = {}
 ): Promise<ScheduleSweepResult> {
   const result: ScheduleSweepResult = { claimed: 0, notified: 0, cancelled: 0, stale: 0, failed: 0 }
   if (!env || typeof (env as unknown as { PUBLISH_SCHEDULER?: unknown }).PUBLISH_SCHEDULER === 'undefined') {
@@ -243,7 +248,7 @@ export async function sweepScheduleIntents(
   const limit = Math.min(50, Math.max(1, Math.floor(opts.limit ?? 20) || 20))
   let intents: ScheduleIntentRow[]
   try {
-    intents = await scheduleIntentsRepository.claimPending(db, limit)
+    intents = await scheduleIntentsRepository.claimPending(db, limit, opts.tenantScope)
   } catch (err) {
     logger.error('schedule_sweep_claim_failed', {
       error: err instanceof Error ? err.message : String(err),
@@ -256,8 +261,8 @@ export async function sweepScheduleIntents(
     const transition = intent.transitionType as ScheduleTransitionType
     try {
       if (intent.status === 'cancelled') {
-        await cancelScheduleDO(env, intent.entryId, 'publish')
-        await cancelScheduleDO(env, intent.entryId, 'unpublish')
+        await cancelScheduleDO(env, intent.entryId, 'publish', { tenantScope: intent.tenantScope })
+        await cancelScheduleDO(env, intent.entryId, 'unpublish', { tenantScope: intent.tenantScope })
         await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
         result.cancelled++
         continue

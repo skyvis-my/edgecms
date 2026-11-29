@@ -53,75 +53,19 @@ export const relationsResolver = {
       return entry as PopulatedEntry
     }
 
-    // Mark this entry as visited
-    const newVisited = new Set(visited)
-    newVisited.add(entry.id)
-
-    // Clone entry data to avoid mutating the original
-    const populatedData = { ...entry.data }
-
-    // Single query: fetch all relations for this entry once, filter fields in memory.
-    const allRelations = await relationsRepository.findBySourceEntry(db, entry.id)
-    const fieldsToPopulate =
-      fieldNames.length > 0 ? fieldNames : Array.from(new Set(allRelations.map((r) => r.fieldName)))
-
-    // Process each field — collect ALL target IDs first, single batch fetch.
-    const relationsByField = new Map<string, typeof allRelations>()
-    for (const fieldName of fieldsToPopulate) {
-      const fieldRelations = allRelations.filter((r) => r.fieldName === fieldName)
-      if (fieldRelations.length > 0) relationsByField.set(fieldName, fieldRelations)
-    }
-    const allTargetIds = [...new Set([...relationsByField.values()].flat().map((r) => r.targetEntryId))]
-    const targetEntries = await this.batchFetchEntries(db, allTargetIds, tenantId)
-
-    // Create a map for quick lookup
-    const targetEntriesMap = new Map(targetEntries.map((e) => [e.id, e]))
-
-    for (const [fieldName, fieldRelations] of relationsByField) {
-
-      // Recursively populate target entries if depth allows — in parallel:
-      // each branch only reads the shared visited set, so order is preserved
-      // without sequential awaits.
-      const populatedTargets = (
-        await Promise.all(
-          fieldRelations.map(async (relation) => {
-            const targetEntry = targetEntriesMap.get(relation.targetEntryId)
-            if (!targetEntry) {
-              return null
-            }
-
-            // Recursively populate if we haven't reached max depth
-            if (depth < maxDepth) {
-              return this.populate(
-                db,
-                targetEntry,
-                [],
-                depth + 1,
-                maxDepth,
-                newVisited,
-                tenantId
-              )
-            }
-            return targetEntry as PopulatedEntry
-          })
-        )
-      ).filter((target): target is PopulatedEntry => target !== null)
-
-      // Determine cardinality based on relationType of the first relation
-      const relationType = fieldRelations[0]?.relationType
-
-      // For one-to-one, store a single object; for one-to-many and many-to-many, store an array
-      if (relationType === 'one-to-one') {
-        populatedData[fieldName] = populatedTargets[0] ?? null
-      } else {
-        populatedData[fieldName] = populatedTargets
-      }
-    }
-
-    return {
-      ...entry,
-      data: populatedData,
-    }
+    // Delegate to the batched resolver: the single-entry path now uses the
+    // same grouped relation query + batched target fetch as populateMany,
+    // instead of one relation query per entry per recursion branch.
+    const [populated] = await this.populateMany(
+      db,
+      [entry],
+      fieldNames,
+      depth,
+      maxDepth,
+      visited,
+      tenantId
+    )
+    return populated ?? (entry as PopulatedEntry)
   },
 
   /**
@@ -158,7 +102,8 @@ export const relationsResolver = {
     const allRelations = await relationsRepository.findBySourceEntries(
       db,
       entryIds,
-      fieldNames.length > 0 ? fieldNames : undefined
+      fieldNames.length > 0 ? fieldNames : undefined,
+      tenantId
     )
 
     if (allRelations.length === 0) {

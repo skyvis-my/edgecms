@@ -30,6 +30,13 @@ export const entries = sqliteTable(
     publishAt: text('publish_at'),
     /** ISO 8601 timestamp for scheduled unpublish. */
     unpublishAt: text('unpublish_at'),
+    /**
+     * Denormalized tenant scope (from the owning collection). Nullable:
+     * added by 0033 with a bounded backfill; rows beyond the backfill window
+     * stay NULL until application writes fill them. New inserts should supply
+     * it explicitly (fail-closed app layer).
+     */
+    tenantId: text('tenant_id'),
   },
   (table) => [
     uniqueIndex('entries_collection_slug_unique').on(table.collectionId, table.slug),
@@ -44,6 +51,8 @@ export const entries = sqliteTable(
     index('entries_collection_publish_idx').on(table.collectionId, table.publishAt),
     index('entries_collection_unpublish_idx').on(table.collectionId, table.unpublishAt),
     index('entries_collection_updated_idx').on(table.collectionId, table.updatedAt),
+    // Direct tenant filtering without joining collections (0033).
+    index('entries_tenant_collection_idx').on(table.tenantId, table.collectionId),
   ]
 )
 
@@ -67,8 +76,11 @@ export const entryVersions = sqliteTable(
     createdBy: text('createdBy'),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
+    /** Denormalized tenant scope (via entry -> collection); nullable, see entries.tenantId. */
+    tenantId: text('tenant_id'),
   },
   (table) => [
     uniqueIndex('entry_versions_entry_version_unique').on(table.entryId, table.version),
+    index('entry_versions_tenant_idx').on(table.tenantId),
   ]
 )

@@ -136,9 +136,10 @@ describe('API contract export & core bootstrapper', () => {
     it('serves /api/bootstrap/status fallback', async () => {
       const res = await app.handle(new Request('http://localhost/api/bootstrap/status'))
       expect(res.status).toBe(200)
-      const data = (await res.json()) as { needsOnboarding: boolean; userCount: number }
+      const data = (await res.json()) as { needsOnboarding: boolean; userCount?: number }
       expect(typeof data.needsOnboarding).toBe('boolean')
-      expect(typeof data.userCount).toBe('number')
+      // userCount is auth-gated; anonymous callers must not receive it.
+      expect(data.userCount).toBeUndefined()
     })
 
     it('generates signed CSRF token via GET /api/csrf', async () => {

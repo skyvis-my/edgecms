@@ -12,6 +12,8 @@ vi.mock('@/lib/eden-client', () => ({
   edenPost,
   edenPut: vi.fn(),
   edenDelete: vi.fn(),
+  // Required by sync-engine, pulled in via entries-api -> use-execute-command.
+  edenPostForTenant: vi.fn(),
 }))
 
 vi.mock('@/features/sync/offline-http-queue', () => ({
@@ -137,7 +139,8 @@ describe('versioning api hooks', () => {
 
     expect(edenPost).toHaveBeenCalledWith('/admin/entries/entry_1/versions/version_1/rollback')
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: versionsKeys.lists() })
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['entries', 'detail', 'entry_1'] })
+    const { entriesKeys } = await import('@/features/entries/api/entries-api')
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.detail('entry_1') })
   })
 
   it('queues rollback mutation offline for sync replay', async () => {

@@ -56,9 +56,14 @@ describe('collections-api', () => {
   })
 
   describe('collectionsKeys', () => {
-    it('produces consistent keys', () => {
-      expect(collectionsKeys.all).toEqual(['collections'])
-      expect(collectionsKeys.detail('c1')).toEqual(['collections', 'c1'])
+    it('produces tenant-scoped keys that follow the active tenant', () => {
+      localStorage.setItem('edgecms:active-tenant', 'acme')
+      expect(collectionsKeys.all).toEqual(['tenant', 'acme', 'collections'])
+      expect(collectionsKeys.detail('c1')).toEqual(['tenant', 'acme', 'collections', 'c1'])
+
+      localStorage.setItem('edgecms:active-tenant', 'globex')
+      expect(collectionsKeys.all).toEqual(['tenant', 'globex', 'collections'])
+      expect(collectionsKeys.detail('c1')).toEqual(['tenant', 'globex', 'collections', 'c1'])
     })
   })
 

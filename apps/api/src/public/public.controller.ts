@@ -1,10 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { publicService, type ImageTransformOptions } from './public.service'
-import { publicRepository } from './public.repository'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
@@ -73,6 +74,7 @@ function setPublicCacheHeaders(
 
 export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
   .use(withTenantBindings)
+  .use(betterAuthPlugin)
   .get('/assets/:assetId/:variant/:format', {
     params: t.Object({
       assetId: t.String({ minLength: 1 }),
@@ -98,7 +100,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         assetId: params.assetId,
         variantParam: params.variant,
         accept: request.headers.get('accept'),
-        tenantId: tenantCtx?.tenant.id,
+        tenantId: tenantCtx?.tenant.id ?? 'global',
         transform,
         requestUrl: request.url,
         rangeHeader: request.headers.get('range'),
@@ -118,6 +120,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
           result.object.httpMetadata?.contentType ?? `image/${params.format}`,
         'Cache-Control': 'public, max-age=31536000, immutable',
         'CDN-Cache-Control': 'public, max-age=31536000',
+        Vary: 'Accept, x-edgecms-raw-image',
         'x-edgecms-cache': 'hit',
       },
     })
@@ -137,7 +140,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       assetId: params.assetId,
       variantParam: params.variant,
       accept: request.headers.get('accept'),
-      tenantId: tenantCtx?.tenant.id,
+      tenantId: tenantCtx?.tenant.id ?? 'global',
       transform,
       requestUrl: request.url,
       isRaw: request.headers.get('x-edgecms-raw-image') === '1',
@@ -166,7 +169,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       assetId: params.assetId,
       variantParam: 'original',
       accept: request.headers.get('accept'),
-      tenantId: tenantCtx?.tenant.id,
+      tenantId: tenantCtx?.tenant.id ?? 'global',
       transform,
       requestUrl: request.url,
       isRaw: request.headers.get('x-edgecms-raw-image') === '1',
@@ -193,11 +196,14 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, kv, tenantCtx, workerEnv } = ctx
-    const page = parsePositiveInt(query.page as string | undefined, 1)
     const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
+    // Upper bound mirrors the entries listing cap: page * perPage <= 10000,
+    // so deep-offset scans cannot be weaponized against D1.
+    const maxPage = Math.max(1, Math.floor(10000 / perPage))
+    const page = Math.min(parsePositiveInt(query.page as string | undefined, 1), maxPage)
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -214,24 +220,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: 'Invalid filter parameters', details: errors }
     }
 
-    // Resolve the collection once and pass it through: the singleton-alias
-    // fallback below reuses it instead of running a second lookup pipeline.
-    // Best-effort: on lookup failure the service re-resolves and surfaces
-    // the proper error, so a preload miss must never 500 the route.
-    let preloadedCollection: Awaited<
-      ReturnType<typeof publicRepository.findCollectionBySlug>
-    > | null = null
-    try {
-      preloadedCollection =
-        (await publicRepository.findCollectionBySlug(
-          db,
-          params.collectionSlug,
-          tenantCtx?.tenant.id
-        )) ?? null
-    } catch {
-      preloadedCollection = null
-    }
-
+    // Collection resolution happens inside the service on the MISS path only:
+    // L1/KV hits must not pay a D1 collection read. On a 404 the singleton
+    // fallback re-resolves (rare path, correctness over one extra lookup).
     const result = await publicService.getCollectionList({
       db,
       kv,
@@ -239,10 +230,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       locale: (query.locale as string) || 'en',
       page,
       perPage,
-      tenantId: tenantCtx?.tenant.id,
+      tenantId: tenantCtx?.tenant.id ?? 'global',
       filters,
       sort,
-      preloadedCollection,
     })
 
     if (!result.success && result.error.status === 404) {
@@ -251,8 +241,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         kv,
         collectionSlug: params.collectionSlug,
         locale: (query.locale as string) || 'en',
-        tenantId: tenantCtx?.tenant.id,
-        preloadedCollection,
+        tenantId: tenantCtx?.tenant.id ?? 'global',
       })
 
       if (singletonFallback.success) {
@@ -299,7 +288,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const depth = Math.min(Math.max(depthParam, 1), 3)
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -313,7 +302,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       locale: (query.locale as string) || 'en',
       populateParam: (query.populate as string) || '',
       depth,
-      tenantId: tenantCtx?.tenant.id,
+      tenantId: tenantCtx?.tenant.id ?? 'global',
     })
 
     if (!result.success) {
@@ -343,7 +332,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const { params, query, set, db, kv, tenantCtx, workerEnv } = ctx
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret',
+      secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -354,7 +343,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       kv,
       collectionSlug: params.collectionSlug,
       locale: (query.locale as string) || 'en',
-      tenantId: tenantCtx?.tenant.id,
+      tenantId: tenantCtx?.tenant.id ?? 'global',
     })
 
     if (!result.success) {
@@ -374,6 +363,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     return result.data.payload
   })
   .post('/preview-token', {
+    auth: true,
     body: t.Object({
       tenantSlug: t.Optional(t.String()),
       entrySlug: t.Optional(t.String()),
@@ -383,11 +373,40 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       ttlSeconds: t.Optional(t.Number()),
     }),
   }, async (ctx) => {
-    const { body, params, set, tenantCtx, workerEnv } = ctx
-    const tenantSlug =
+    const { body, params, set, tenantCtx, workerEnv, user, session } = ctx
+
+    const userRole = (user as { role?: unknown } | undefined)?.role
+    const sessionRole = (session as { role?: unknown } | undefined)?.role
+    const userEmail = (user as { email?: unknown } | undefined)?.email
+    const isSuperAdmin =
+      hasSuperAdminRole(userRole) ||
+      hasSuperAdminRole(sessionRole) ||
+      isSuperAdminEmail(
+        typeof userEmail === 'string' ? userEmail : undefined,
+        parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS)
+      )
+    const isEditorOrAdmin =
+      isSuperAdmin ||
+      ['editor', 'admin', 'owner'].includes(typeof userRole === 'string' ? userRole : '') ||
+      ['editor', 'admin', 'owner'].includes(typeof sessionRole === 'string' ? sessionRole : '')
+
+    if (!isEditorOrAdmin) {
+      set.status = 403
+      return { error: 'Editor or admin role required to mint preview tokens' }
+    }
+
+    // Tenant comes from the authenticated context. A body tenantSlug is only
+    // honored as an explicit cross-tenant super-admin override.
+    const contextTenantSlug =
       tenantCtx?.tenant.slug ||
-      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      body?.tenantSlug
+      (params as Record<string, string | undefined> | undefined)?.tenantSlug
+    const requestedTenantSlug = body.tenantSlug?.trim() || undefined
+    if (requestedTenantSlug && requestedTenantSlug !== contextTenantSlug && !isSuperAdmin) {
+      set.status = 403
+      return { error: 'Cross-tenant preview tokens require super admin' }
+    }
+    const tenantSlug =
+      requestedTenantSlug && isSuperAdmin ? requestedTenantSlug : contextTenantSlug
 
     if (!tenantSlug) {
       set.status = 400
@@ -397,8 +416,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const secret =
       workerEnv?.PREVIEW_SECRET ||
       workerEnv?.BETTER_AUTH_SECRET ||
-      workerEnv?.EDGECMS_API_KEY ||
-      'edgecms_preview_secret'
+      workerEnv?.EDGECMS_API_KEY
+    if (!secret) {
+      set.status = 500
+      return {
+        error: 'Preview token secret is not configured. Set PREVIEW_SECRET or BETTER_AUTH_SECRET.',
+      }
+    }
 
     const result = await generatePreviewToken({
       tenantSlug,
@@ -427,8 +451,14 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const secret =
       workerEnv?.PREVIEW_SECRET ||
       workerEnv?.BETTER_AUTH_SECRET ||
-      workerEnv?.EDGECMS_API_KEY ||
-      'edgecms_preview_secret'
+      workerEnv?.EDGECMS_API_KEY
+    if (!secret) {
+      set.status = 500
+      return {
+        valid: false,
+        error: 'Preview token secret is not configured. Set PREVIEW_SECRET or BETTER_AUTH_SECRET.',
+      }
+    }
 
     const result = await verifyPreviewToken(body.token, secret, {
       expectedTenantSlug: expectedTenantSlug || undefined,

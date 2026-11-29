@@ -1,18 +1,23 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query'
+import { entriesKeys } from '@/features/entries/api/entries-api'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenGet, edenPost } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
 /**
- * Query key factory for versions
+ * Query key factory for versions (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
  */
 export const versionsKeys = {
-  all: ['versions'] as const,
-  lists: () => [...versionsKeys.all, 'list'] as const,
-  list: (entryId: string, page?: number) => [...versionsKeys.lists(), entryId, page] as const,
-  details: () => [...versionsKeys.all, 'detail'] as const,
-  detail: (entryId: string, versionId: string) =>
-    [...versionsKeys.details(), entryId, versionId] as const,
-  diff: (entryId: string, v1: string, v2: string) => ['diff', entryId, v1, v2] as const,
+  get all() {
+    return currentTenantQueryKey('versions')
+  },
+  lists: () => [...versionsKeys.all, 'list'],
+  list: (entryId: string, page?: number) => [...versionsKeys.lists(), entryId, page],
+  details: () => [...versionsKeys.all, 'detail'],
+  detail: (entryId: string, versionId: string) => [...versionsKeys.details(), entryId, versionId],
+  diff: (entryId: string, v1: string, v2: string) =>
+    [...versionsKeys.all, 'diff', entryId, v1, v2],
 }
 
 /**
@@ -143,7 +148,7 @@ export function useRollback() {
     },
     onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: versionsKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: ['entries', 'detail', data.entryId] })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.entryId) })
     },
   })
 }

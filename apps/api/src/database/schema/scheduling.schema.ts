@@ -1,4 +1,5 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
+import { entries } from './entries.schema'
 
 /**
  * Schedule intents table — durable intent log for publish/unpublish
@@ -22,7 +23,14 @@ export const scheduleIntents = sqliteTable(
   'schedule_intents',
   {
     id: text('id').primaryKey(),
-    entryId: text('entry_id').notNull(),
+    // Logical reference to entries.id. Deliberately NOT cascade: the intent
+    // log must outlive entry deletion so the sweeper can re-issue lost DO
+    // cancels (cascade would risk phantom publishes). DB-level FK enforcement
+    // is intentionally not migrated yet — entry hard-delete does not clean up
+    // intents, so a restrict/no-action FK would block deletes. See receipt.
+    entryId: text('entry_id')
+      .notNull()
+      .references(() => entries.id, { onDelete: 'no action' }),
     /** 'publish' or 'unpublish'. */
     transitionType: text('transition_type').notNull(),
     /** ISO 8601 timestamp the DO should fire at (null for cancel intents). */

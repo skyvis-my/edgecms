@@ -288,6 +288,7 @@ describe('computeDiff', () => {
 function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
     id: 'test-entry',
+    tenantId: null,
     collectionId: 'c1',
     slug: 'test',
     status: 'draft',

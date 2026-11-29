@@ -28,6 +28,19 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
+    <!--
+      Report-only CSP: observe violations before enforcing.
+      Tuned for this app: Google Fonts (style/font), Vite dev HMR websocket (ws:),
+      local API proxy (http://localhost:8787), the default live-preview target
+      (http://localhost:3000), and remote content images (https:).
+      Note: Vite dev's inline react-refresh preamble will report under
+      script-src 'self'; production builds emit no inline scripts.
+    -->
+    <meta
+      http-equiv="Content-Security-Policy-Report-Only"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' http://localhost:8787 ws:; frame-src 'self' blob: http://localhost:3000; object-src 'none'; base-uri 'self'"
+    />
+
     <!-- Primary Meta Tags -->
     <title>EdgeCMS Admin</title>
     <meta name="title" content="EdgeCMS Admin" />

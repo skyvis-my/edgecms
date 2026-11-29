@@ -91,6 +91,12 @@ async function createFixture(options?: {
         'migrations_dir = "drizzle/migrations"',
         '[[env.staging.kv_namespaces]]',
         'id = "real-staging-kv-id"',
+        '[[env.staging.durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.staging.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
         '',
         '[env.production]',
         'name = "edgecms-api-production"',
@@ -99,6 +105,12 @@ async function createFixture(options?: {
         'migrations_dir = "drizzle/migrations"',
         '[[env.production.kv_namespaces]]',
         'id = "real-production-kv-id"',
+        '[[env.production.durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.production.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
         '',
       ].join('\n')
   )
@@ -106,15 +118,23 @@ async function createFixture(options?: {
     root,
     '.github/workflows/deploy-staging.yml',
     options?.stagingWorkflow ??
-      ['steps:', '  - run: bun install --frozen-lockfile', '  - run: bun run check:release', '  - run: cd apps/api && bun run deploy:staging', ''].join(
-        '\n'
-      )
+      [
+        'env:',
+        "  STAGING_DATABASE_ID: ${{ vars.STAGING_DATABASE_ID || 'real-staging-db-id' }}",
+        'steps:',
+        '  - run: bun install --frozen-lockfile',
+        '  - run: bun run check:release',
+        '  - run: cd apps/api && bun run deploy:staging',
+        '',
+      ].join('\n')
   )
   await writeFixtureFile(
     root,
     '.github/workflows/deploy-production.yml',
     options?.productionWorkflow ??
       [
+        'env:',
+        "  PRODUCTION_DATABASE_ID: ${{ vars.PRODUCTION_DATABASE_ID || 'real-production-db-id' }}",
         'steps:',
         '  - run: bun install --frozen-lockfile',
         '  - run: bun run check:release',
@@ -157,6 +177,10 @@ describe('check-release-readiness.sh', () => {
     expect(stdout).toContain('[PASS] package.json wires local public read perf proof')
     expect(stdout).toContain('[PASS] package.json wires deployed public read perf proof')
     expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+    expect(stdout).toContain('[PASS] wrangler.toml env.staging Durable Object migrations cover: PublishScheduler')
+    expect(stdout).toContain('[PASS] wrangler.toml env.production Durable Object migrations cover: PublishScheduler')
+    expect(stdout).toContain('[PASS] .github/workflows/deploy-staging.yml STAGING_DATABASE_ID default matches wrangler.toml env.staging database_id: real-staging-db-id')
+    expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml PRODUCTION_DATABASE_ID default matches wrangler.toml env.production database_id: real-production-db-id')
   })
 
   it('passes when production deploy script targets --mode production (cf CLI)', async () => {
@@ -328,5 +352,143 @@ describe('check-release-readiness.sh', () => {
     expect(exitCode).toBe(1)
     expect(stdout).toContain('[FAIL] package.json wires local public read perf proof')
     expect(stdout).toContain('missing script perf:public-read:local')
+  })
+
+  it('fails when workflow database_id default drifts from wrangler.toml', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'env:',
+        "  PRODUCTION_DATABASE_ID: ${{ vars.PRODUCTION_DATABASE_ID || 'wrong-production-db-id' }}",
+        'steps:',
+        '  - run: bun run check:release',
+        '  - run: cd apps/api && bun run deploy:production',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain(
+      '[FAIL] .github/workflows/deploy-production.yml PRODUCTION_DATABASE_ID default matches wrangler.toml env.production database_id'
+    )
+    expect(stdout).toContain('workflow default wrong-production-db-id, wrangler.toml real-production-db-id')
+  })
+
+  it('fails when workflow uses a vars database ID without a documented default', async () => {
+    const fixtureRoot = await createFixture({
+      stagingWorkflow: [
+        'env:',
+        '  STAGING_DATABASE_ID: ${{ vars.STAGING_DATABASE_ID }}',
+        'steps:',
+        '  - run: bun run check:release',
+        '  - run: cd apps/api && bun run deploy:staging',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] .github/workflows/deploy-staging.yml documents STAGING_DATABASE_ID default')
+  })
+
+  it('fails when a DO binding has no env migrations coverage', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.staging.durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.staging.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.production.durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml env.production Durable Object migrations')
+    expect(stdout).toContain('missing [[env.production.migrations]] coverage for classes: PublishScheduler')
+    expect(stdout).toContain('[PASS] wrangler.toml env.staging Durable Object migrations cover: PublishScheduler')
+  })
+
+  it('fails when wrangler.toml contains LOCAL_* placeholder IDs', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '[[d1_databases]]',
+        'binding = "DB"',
+        'database_id = "LOCAL_DATABASE_ID"',
+        '[[kv_namespaces]]',
+        'binding = "CACHE"',
+        'id = "LOCAL_KV_NAMESPACE_ID"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).toContain('LOCAL_DATABASE_ID')
+    expect(stdout).toContain('LOCAL_KV_NAMESPACE_ID')
   })
 })

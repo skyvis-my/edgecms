@@ -152,8 +152,10 @@ describe('entriesController', () => {
   })
 
   it('POST/PUT/DELETE map statuses correctly', async () => {
+    // Mutations are fail-closed on tenant context: exercise them with a tenant app.
+    const tenantApp = makeTenantApp()
     mockedEntriesService.create.mockResolvedValueOnce({ success: true, data: { id: 'e2' } })
-    const created = await app.handle(
+    const created = await tenantApp.handle(
       new Request('http://localhost/api/admin/entries', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -161,12 +163,18 @@ describe('entriesController', () => {
       })
     )
     expect(created.status).toBe(201)
+    expect(mockedEntriesService.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ collectionId: 'c1' }),
+      'u1',
+      't1'
+    )
 
     mockedEntriesService.create.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
-    const post404 = await app.handle(
+    const post404 = await tenantApp.handle(
       new Request('http://localhost/api/admin/entries', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -179,7 +187,7 @@ describe('entriesController', () => {
       success: false,
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
-    const put400 = await app.handle(
+    const put400 = await tenantApp.handle(
       new Request('http://localhost/api/admin/entries/e1', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -187,15 +195,56 @@ describe('entriesController', () => {
       })
     )
     expect(put400.status).toBe(400)
+    expect(mockedEntriesService.update).toHaveBeenCalledWith(
+      expect.anything(),
+      'e1',
+      expect.objectContaining({ status: 'draft' }),
+      'u1',
+      undefined,
+      't1'
+    )
 
     mockedEntriesService.deleteById.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
-    const del404 = await app.handle(
+    const del404 = await tenantApp.handle(
       new Request('http://localhost/api/admin/entries/e1', { method: 'DELETE' })
     )
     expect(del404.status).toBe(404)
+    expect(mockedEntriesService.deleteById).toHaveBeenCalledWith(expect.anything(), 'e1', 't1')
+  })
+
+  it('POST/PUT/DELETE return 400 TENANT_REQUIRED without tenant context', async () => {
+    const post = await app.handle(
+      new Request('http://localhost/api/admin/entries', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ collectionId: 'c1', data: {} }),
+      })
+    )
+    expect(post.status).toBe(400)
+    expect(((await post.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const put = await app.handle(
+      new Request('http://localhost/api/admin/entries/e1', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ status: 'draft' }),
+      })
+    )
+    expect(put.status).toBe(400)
+    expect(((await put.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const del = await app.handle(
+      new Request('http://localhost/api/admin/entries/e1', { method: 'DELETE' })
+    )
+    expect(del.status).toBe(400)
+    expect(((await del.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    expect(mockedEntriesService.create).not.toHaveBeenCalled()
+    expect(mockedEntriesService.update).not.toHaveBeenCalled()
+    expect(mockedEntriesService.deleteById).not.toHaveBeenCalled()
   })
 
   describe('GET /batch', () => {

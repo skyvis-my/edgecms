@@ -30,7 +30,7 @@ export const handleLinkRelation: CommandHandler = async (ctx, payload) => {
   // unscoped calls keep their existing 2-arg shape.
   const tenantId =
     ctx.tenantScope ??
-    (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : undefined)
+    (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : 'global')
 
   const result = await relationsService.link(
     ctx.db,
@@ -87,7 +87,7 @@ export const handleUnlinkRelation: CommandHandler = async (ctx, payload) => {
   // Tenant scope (mirrors handleLinkRelation above).
   const tenantId =
     ctx.tenantScope ??
-    (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : undefined)
+    (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : 'global')
 
   const result = await relationsService.unlink(
     ctx.db,

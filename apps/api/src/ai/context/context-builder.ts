@@ -138,7 +138,7 @@ export async function buildContextPackFromDb(
   options: DbContextBuilderOptions
 ): Promise<ContextPack> {
   const { db, collectionSlug, entryId, tenantId } = options
-  const collectionRows = await collectionsRepository.findAll(db, tenantId)
+  const collectionRows = await collectionsRepository.findAll(db, tenantId ?? 'global')
   const collections: Collection[] = collectionRows.map((row) => ({
     id: row.id,
     name: row.name,

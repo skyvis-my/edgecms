@@ -343,7 +343,7 @@ describe('versioningService', () => {
       mockRepo.createVersion.mockResolvedValue(newVersionRecord)
       mockRepo.updateEntry.mockResolvedValue(updatedEntry)
 
-      const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
+      const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123', 't1')
 
       expect(result.success).toBe(true)
       if (result.success) {
@@ -355,18 +355,21 @@ describe('versioningService', () => {
           db,
           expect.objectContaining({
             entryId: 'entry1',
+            tenantId: 't1',
             version: 4,
             data: { title: 'Original' },
             createdBy: 'user123',
           })
         )
+        // Rollback writes are tenant-scoped: the tenant id must reach the repo.
         expect(mockRepo.updateEntry).toHaveBeenCalledWith(
           db,
           'entry1',
           expect.objectContaining({
             data: { title: 'Original' },
             version: 4,
-          })
+          }),
+          't1'
         )
       }
     })
@@ -622,12 +625,19 @@ describe('versioningService', () => {
 
       // Rollback should still succeed even though changelog failed
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'rollback_changelog_write_failed',
-        expect.objectContaining({
-          error: 'DB write failed',
-        })
+      // Structured logger emits a single JSON line on console.error.
+      const errorCall = consoleSpy.mock.calls.find((call) =>
+        String(call[0]).includes('rollback_changelog_write_failed')
       )
+      expect(errorCall).toBeDefined()
+      const logged = JSON.parse(String(errorCall?.[0])) as {
+        level: string
+        message: string
+        error: string
+      }
+      expect(logged.level).toBe('error')
+      expect(logged.message).toBe('rollback_changelog_write_failed')
+      expect(logged.error).toBe('DB write failed')
 
       consoleSpy.mockRestore()
     })

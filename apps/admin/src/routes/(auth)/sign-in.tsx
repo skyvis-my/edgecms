@@ -4,7 +4,17 @@ import { SignIn } from '@/features/auth/sign-in'
 import { getBootstrapStatus } from '@/lib/bootstrap'
 
 const searchSchema = z.object({
-  redirect: z.string().optional(),
+  redirect: z
+    .string()
+    .refine(
+      (v) =>
+        v.startsWith('/') &&
+        !v.startsWith('//') &&
+        !v.startsWith('/\\') &&
+        !/[\u0000-\u001f]/.test(v),
+      { message: 'redirect must be a same-origin relative path' }
+    )
+    .optional(),
 })
 
 export const Route = createFileRoute('/(auth)/sign-in')({

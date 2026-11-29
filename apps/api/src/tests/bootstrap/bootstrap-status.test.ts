@@ -35,8 +35,11 @@ describe('GET /api/bootstrap/status', () => {
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
     expect(response.status).toBe(200)
 
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: true, userCount: 0 })
+    const body = (await response.json()) as { needsOnboarding: boolean; userCount?: number }
+    // Anonymous callers learn only whether onboarding is required; userCount
+    // is gated behind authentication and must not leak to anonymous requests.
+    expect(body).toEqual({ needsOnboarding: true })
+    expect(body.userCount).toBeUndefined()
   })
 
   it('returns onboarding not required when users exist', async () => {
@@ -46,8 +49,9 @@ describe('GET /api/bootstrap/status', () => {
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
     expect(response.status).toBe(200)
 
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: false, userCount: 3 })
+    const body = (await response.json()) as { needsOnboarding: boolean; userCount?: number }
+    expect(body).toEqual({ needsOnboarding: false })
+    expect(body.userCount).toBeUndefined()
   })
 
   it('fails safe to onboarding required on repository error', async () => {
@@ -57,7 +61,8 @@ describe('GET /api/bootstrap/status', () => {
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
     expect(response.status).toBe(200)
 
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: true, userCount: 0 })
+    const body = (await response.json()) as { needsOnboarding: boolean; userCount?: number }
+    expect(body).toEqual({ needsOnboarding: true })
+    expect(body.userCount).toBeUndefined()
   })
 })

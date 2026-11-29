@@ -68,7 +68,13 @@ describe('relation-handlers', () => {
         sortOrder: 5,
       })
 
-      expect(mockLink).toHaveBeenCalledWith(ctx.db, expect.objectContaining({ sortOrder: 5 }))
+      // The handler now propagates a tenant scope as the third argument
+      // (unscoped ctx falls back to 'global'); sortOrder must still flow through.
+      expect(mockLink).toHaveBeenCalledWith(
+        ctx.db,
+        expect.objectContaining({ sortOrder: 5 }),
+        'global'
+      )
     })
 
     it('returns error when service fails', async () => {

@@ -31,7 +31,7 @@ import {
 import { useCollections } from '@/features/collections/api/collections-api'
 import { buildCancelScheduleCommand, buildPublishNowCommand } from '@/features/commands/command-builder'
 import { useExecuteCommand } from '@/features/commands/use-execute-command'
-import { useEntries } from '@/features/entries/api/entries-api'
+import { entriesKeys, useEntries } from '@/features/entries/api/entries-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { StatusBadge } from '../components/status-badge'
 
@@ -71,7 +71,7 @@ export function PublishingOverview() {
       const command = buildPublishNowCommand(entryId)
       await executeCommand.mutateAsync(command)
       toast.success('Entry published successfully')
-      queryClient.invalidateQueries({ queryKey: ['entries'] })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.all })
     } catch (error) {
       logger.error('Publish error:', error)
       toast.error('Failed to publish entry')
@@ -83,7 +83,7 @@ export function PublishingOverview() {
       const command = buildCancelScheduleCommand(entryId)
       await executeCommand.mutateAsync(command)
       toast.success('Schedule cancelled successfully')
-      queryClient.invalidateQueries({ queryKey: ['entries'] })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.all })
     } catch (error) {
       logger.error('Cancel schedule error:', error)
       toast.error('Failed to cancel schedule')

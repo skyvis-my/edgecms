@@ -13,10 +13,20 @@ import { publicRepository } from './public.repository'
 const DEFAULT_BROWSER_TTL = 60
 const DEFAULT_CDN_TTL = 300
 
+/**
+ * Explicit cache scope for requests without a tenant context (top-level
+ * /api/public routes). Never write unscoped keys: an explicit 'global'
+ * namespace keeps them distinct from every tenant-scoped key and matches
+ * the repository-layer 'global' tenant fallback convention.
+ */
+const GLOBAL_CACHE_SCOPE = 'global'
+
 type EmbeddedSnapshotTtls = {
   dynamicTTL: number
   browserTTL: number
   cdnTTL: number
+  /** ID-based cache tags embedded at write time so KV hits can dual-tag without D1. */
+  tags?: string[]
 }
 
 function toHeaderTtls(dynamicTTL: number): { browserTTL: number; cdnTTL: number } {
@@ -59,6 +69,36 @@ function stripEmbeddedTtls<T>(stored: T): T {
     return copy as T
   }
   return stored
+}
+
+function readEmbeddedCacheTags(stored: unknown): string[] {
+  const cache =
+    typeof stored === 'object' && stored !== null
+      ? (stored as { cache?: unknown }).cache
+      : undefined
+  const tags =
+    typeof cache === 'object' && cache !== null
+      ? (cache as { tags?: unknown }).tags
+      : undefined
+  return Array.isArray(tags) ? tags.filter((tag): tag is string => typeof tag === 'string') : []
+}
+
+/**
+ * Merge slug-based and ID-based Cache-Tag forms (deduplicated, order kept).
+ * Publish purges ID-based tags (`collection:{id}`, `entry:{id}`) while older
+ * consumers purge slug-based tags — responses must carry both.
+ */
+function mergeCacheTags(baseTag: string, extraTags: string[]): string {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const tag of [baseTag, ...extraTags].join(',').split(',')) {
+    const trimmed = tag.trim()
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      merged.push(trimmed)
+    }
+  }
+  return merged.join(',')
 }
 
 export type PublicCacheMeta = {
@@ -116,7 +156,7 @@ function buildCachedPublicResult(
     data: {
       payload: stripEmbeddedTtls(stored),
       cache: {
-        cacheTag,
+        cacheTag: mergeCacheTags(cacheTag, readEmbeddedCacheTags(stored)),
         browserTTL,
         cdnTTL,
         debugHeaders: tracker.toHeaders(),
@@ -235,6 +275,8 @@ export const publicService = {
           const edgeHeaders = new Headers(edgeRes.headers)
           edgeHeaders.set('x-edgecms-cache', 'hit')
           edgeHeaders.set('x-image-transform', 'cf-edge')
+          // Body depends on client Accept and the raw-image bypass header.
+          edgeHeaders.set('Vary', 'Accept, x-edgecms-raw-image')
           return {
             success: true,
             data: new Response(edgeRes.body, {
@@ -275,6 +317,10 @@ export const publicService = {
     const headers: Record<string, string> = {
       'Cache-Control': 'public, max-age=31536000, immutable',
       'CDN-Cache-Control': 'public, max-age=31536000',
+      // Variant selection depends on client Accept (format negotiation) and
+      // the client-settable x-edgecms-raw-image bypass header — caches must
+      // not serve one variant for another.
+      Vary: 'Accept, x-edgecms-raw-image',
       'Content-Type':
         transform?.format && transform.format !== 'auto'
           ? `image/${transform.format}`
@@ -350,9 +396,10 @@ export const publicService = {
     } = params
     const filterHash = hashFilterParams(filters, sort ?? [])
     const tracker = new CacheMetadataTracker()
+    const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale}`
@@ -403,10 +450,12 @@ export const publicService = {
         kvService.putSnapshot(
           kv,
           versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL }),
+          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
           dynamicTTL
         ),
-        snapshotService.storeCacheTags(db, versionedKey, tags),
+        // Tags live against the stable BASE key (tenant-scoped, unversioned)
+        // so re-stores replace rows instead of orphaning them per version.
+        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
       ])
 
       return {
@@ -414,7 +463,7 @@ export const publicService = {
         data: {
           payload: generatedSnapshot,
           cache: {
-            cacheTag,
+            cacheTag: mergeCacheTags(cacheTag, tags),
             browserTTL,
             cdnTTL,
             debugHeaders: tracker.toHeaders(),
@@ -449,9 +498,10 @@ export const publicService = {
     const tracker = new CacheMetadataTracker()
     const { cacheToken, fieldNames } = normalizePopulateQuery(populateParam)
     const normalizedDepth = Math.min(Math.max(depth, 1), 3)
+    const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`
@@ -499,10 +549,10 @@ export const publicService = {
         kvService.putSnapshot(
           kv,
           versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL }),
+          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
           dynamicTTL
         ),
-        snapshotService.storeCacheTags(db, versionedKey, tags),
+        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
       ])
 
       return {
@@ -510,7 +560,7 @@ export const publicService = {
         data: {
           payload: generatedSnapshot,
           cache: {
-            cacheTag,
+            cacheTag: mergeCacheTags(cacheTag, tags),
             browserTTL,
             cdnTTL,
             debugHeaders: tracker.toHeaders(),
@@ -530,9 +580,10 @@ export const publicService = {
   }): Promise<PublicSnapshotResult> {
     const { db, kv, collectionSlug, locale, tenantId, preloadedCollection } = params
     const tracker = new CacheMetadataTracker()
+    const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
-    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantId)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantId)
+    const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
+    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale}`
@@ -581,10 +632,10 @@ export const publicService = {
         kvService.putSnapshot(
           kv,
           versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL }),
+          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
           dynamicTTL
         ),
-        snapshotService.storeCacheTags(db, versionedKey, tags),
+        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
       ])
 
       return {
@@ -592,7 +643,7 @@ export const publicService = {
         data: {
           payload: generatedSnapshot,
           cache: {
-            cacheTag,
+            cacheTag: mergeCacheTags(cacheTag, tags),
             browserTTL,
             cdnTTL,
             debugHeaders: tracker.toHeaders(),

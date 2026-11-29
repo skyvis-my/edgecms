@@ -4,7 +4,8 @@ export const assets = sqliteTable(
   'assets',
   {
     id: text('id').primaryKey(),
-    tenantId: text('tenant_id').notNull().default('global'),
+    // Fail-closed: no Drizzle-layer default; inserts must supply tenantId.
+    tenantId: text('tenant_id').notNull(),
     filename: text('filename').notNull(),
     mimeType: text('mime_type').notNull(),
     size: integer('size').notNull(),

@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { logAIRequest } from '../../ai/gateway/ai-gateway.service'
 import {
   createConsoleMetricSink,
-  createKvMetricSink,
+  createMetricsRegistry,
   createRequestMetrics,
+  DROPPED_SERIES_METRIC,
   getMetric,
   incrementMetric,
   metrics,
+  renderPrometheusText,
   resetMetrics,
   setMetricSink,
 } from '../../observability/metrics'
@@ -95,22 +97,30 @@ describe('metrics', () => {
     expect(getMetric('ai_gateway_requests_total_by_model', { model: 'qwen-turbo' })).toBe(1)
   })
 
-  it('persists metric snapshots through KV sink', async () => {
-    const put = vi.fn().mockResolvedValue(undefined)
-    const kv = { put } as unknown as KVNamespace
-    setMetricSink(createKvMetricSink(kv))
+  it('renders Prometheus text exposition for counters and histograms', () => {
+    const registry = createMetricsRegistry()
+    registry.increment('http_requests_total', { method: 'GET', path: '/api/health' })
+    registry.observe('request_duration_seconds', 0.05, { route: '/api/health' })
 
-    incrementMetric('http_requests_total', { method: 'GET', path: '/api/health' })
+    const text = renderPrometheusText(registry)
 
-    expect(put).toHaveBeenCalledTimes(1)
-    expect(put).toHaveBeenCalledWith(
-      'metrics:http_requests_total:method=GET,path=/api/health',
-      JSON.stringify({
-        name: 'http_requests_total',
-        labels: { method: 'GET', path: '/api/health' },
-        value: 1,
-      })
-    )
+    expect(text).toContain('# TYPE http_requests_total counter')
+    expect(text).toContain('http_requests_total{method="GET",path="/api/health"} 1')
+    expect(text).toContain('# TYPE request_duration_seconds histogram')
+    expect(text).toContain('request_duration_seconds_count{route="/api/health"} 1')
+  })
+
+  it('counts new series dropped past the cardinality cap', () => {
+    const registry = createMetricsRegistry()
+    // Fill to the cap (MAX_METRIC_SERIES = 2000), then overflow with new series.
+    for (let i = 0; i < 2000; i++) {
+      registry.increment('cap_probe_total', { series: String(i) })
+    }
+    registry.increment('cap_probe_total', { series: 'overflow-1' })
+    registry.increment('cap_probe_total', { series: 'overflow-2' })
+
+    expect(registry.get(DROPPED_SERIES_METRIC)).toBe(2)
+    expect(renderPrometheusText(registry)).toContain(`${DROPPED_SERIES_METRIC} 2`)
   })
 })
 

@@ -38,6 +38,25 @@ export interface McpToolDefinition {
   }
 }
 
+/**
+ * Tools that stage or execute mutations. Callers whose resolved role cannot
+ * mutate (e.g. viewers) are denied these tools; read-only tools stay available.
+ */
+const MCP_MUTATION_TOOLS = new Set(['edgecms_preview_command', 'edgecms_execute_command'])
+
+function mcpRoleCanMutate(role: string): boolean {
+  return role === 'editor' || role === 'admin' || role === 'owner' || role === 'super_admin'
+}
+
+/**
+ * The request boundary (mcp.controller) always resolves actorRole and defaults
+ * unknown principals to 'viewer'. Contexts without actorRole are internal /
+ * trusted callers (e.g. the command engine itself) and are not role-gated here.
+ */
+function mcpMutationAllowed(ctx: CommandContext): boolean {
+  return ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)
+}
+
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'edgecms_list_collections',
@@ -45,7 +64,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
+
       },
     },
   },
@@ -57,7 +76,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ['collectionSlug'],
       properties: {
         collectionSlug: { type: 'string', description: 'The unique slug of the collection' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
+
       },
     },
   },
@@ -72,7 +91,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         page: { type: 'number', description: 'Page number (default 1)' },
         perPage: { type: 'number', description: 'Items per page (default 20, max 100)' },
         status: { type: 'string', enum: ['draft', 'published', 'scheduled', 'archived'] },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
+
       },
     },
   },
@@ -84,7 +103,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
       required: ['entryId'],
       properties: {
         entryId: { type: 'string', description: 'The ID of the entry' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
+
       },
     },
   },
@@ -155,7 +174,7 @@ export const MCP_TOOLS: McpToolDefinition[] = [
         query: { type: 'string', description: 'The natural language search query' },
         collectionSlug: { type: 'string', description: 'Optional collection slug filter' },
         limit: { type: 'number', description: 'Maximum number of results to return (default 5, max 20)' },
-        tenantId: { type: 'string', description: 'Optional tenant ID override' },
+
       },
     },
   },
@@ -166,10 +185,24 @@ export async function handleMcpToolCall(
   name: string,
   args: Record<string, unknown> = {}
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+  // RBAC gate: mutation tools (preview/execute) require an editor/admin-level
+  // role. Viewers are limited to the read-only tools.
+  if (MCP_MUTATION_TOOLS.has(name) && !mcpMutationAllowed(ctx)) {
+    return {
+      content: [
+        {
+          type: 'text',
+          text: `Forbidden: tool '${name}' requires an editor or admin role; the current role is '${ctx.actorRole}'.`,
+        },
+      ],
+      isError: true,
+    }
+  }
+
   try {
     switch (name) {
       case 'edgecms_list_collections': {
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const tenantId = ctx.tenantScope ?? 'global'
         const collections = await collectionsRepository.findAll(ctx.db, tenantId)
         const sanitized = collections.map((col) => ({
           id: col.id,
@@ -188,7 +221,7 @@ export async function handleMcpToolCall(
 
       case 'edgecms_get_schema': {
         const collectionSlug = args.collectionSlug as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const tenantId = ctx.tenantScope ?? 'global'
         const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
         if (!collection) {
           return {
@@ -203,7 +236,7 @@ export async function handleMcpToolCall(
 
       case 'edgecms_list_entries': {
         const collectionSlug = args.collectionSlug as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const tenantId = ctx.tenantScope ?? 'global'
         const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
         if (!collection) {
           return {
@@ -229,7 +262,7 @@ export async function handleMcpToolCall(
 
       case 'edgecms_get_entry': {
         const entryId = args.entryId as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const tenantId = ctx.tenantScope ?? 'global'
         const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
         if (!entry) {
           return {
@@ -266,7 +299,7 @@ export async function handleMcpToolCall(
         const receipt = await createPreviewReceipt({
           commands: [envelope],
           userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope,
+          tenantId: ctx.tenantScope ?? 'global',
           kv: ctx.kv,
         })
 
@@ -306,7 +339,7 @@ export async function handleMcpToolCall(
         const verification = await verifyPreviewReceipt({
           receiptId: previewReceiptId,
           userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope,
+          tenantId: ctx.tenantScope ?? 'global',
           kv: ctx.kv,
           commandsToVerify: args.command ? [args.command as CommandEnvelope] : undefined,
         })
@@ -442,7 +475,7 @@ export async function handleMcpToolCall(
             isError: true,
           }
         }
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
+        const tenantId = ctx.tenantScope ?? 'global'
         const collectionSlug = args.collectionSlug as string | undefined
         const limit = Math.min(20, Math.max(1, Number(args.limit) || 5))
 
@@ -507,7 +540,9 @@ export async function processMcpMessage(
         jsonrpc: '2.0',
         id,
         result: {
-          tools: MCP_TOOLS,
+          tools: mcpMutationAllowed(ctx)
+            ? MCP_TOOLS
+            : MCP_TOOLS.filter((toolDef) => !MCP_MUTATION_TOOLS.has(toolDef.name)),
         },
       }
     }

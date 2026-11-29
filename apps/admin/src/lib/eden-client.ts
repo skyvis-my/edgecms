@@ -1,5 +1,3 @@
-import { treaty } from '@elysia/eden'
-import type { App } from 'edgecms-api/contract'
 import { resolveApiBasePath } from './api-base-path'
 import { ApiClientError, toApiClientError } from './api-error'
 import {
@@ -9,6 +7,7 @@ import {
   refreshAccessTokenIfExpiring,
 } from './access-token'
 import { getCookie } from './cookies'
+import { clearQueryCache } from './query-client'
 import {
   ACTIVE_TENANT_STORAGE_KEY,
   TENANT_SWITCH_EVENT,
@@ -41,7 +40,6 @@ type ApiEnvelope<T> =
 
 export { resolveApiBasePath } from './api-base-path'
 
-export const eden = treaty<App>(resolveApiBasePath())
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const CSRF_COOKIE_NAME = 'csrf_token'
 let cachedTenantSlug: string | null | undefined
@@ -67,10 +65,16 @@ if (typeof window !== 'undefined') {
     // Drop the previous scope's token; the next request mints lazily and the
     // authenticated layout prefetches. Never the old tenant's token.
     clearAccessTokens()
+    // Drop the previous tenant's cached data so it can never render under
+    // the new tenant (query keys are tenant-scoped, but clear eagerly).
+    clearQueryCache()
   })
   window.addEventListener('storage', (event) => {
     if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
       cachedTenantSlug = event.newValue
+      // Cross-tab tenant switch: same cache-leak risk as in-tab switches.
+      clearAccessTokens()
+      clearQueryCache()
     }
   })
 }

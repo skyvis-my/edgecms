@@ -1,9 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { parseAllowedWebhookHosts } from './webhook-destination-policy'
+import { redriveDeadDeliveries } from './dead-letter.repository'
 import { webhooksService } from './webhooks.service'
-import { toServiceResponse } from '@/shared/utils/service-response'
+import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 
 const MAX_WEBHOOK_RETRIES = 5
 
@@ -14,6 +17,19 @@ type SecretBearingWebhook = {
 function redactWebhookSecret<T extends SecretBearingWebhook>(webhook: T): Omit<T, 'secret'> {
   const { secret: _secret, ...safe } = webhook
   return safe
+}
+
+/** Admin role gate for operational webhook endpoints (dead-letter redrive). */
+function isWebhookAdmin(
+  user: { role?: unknown; email?: unknown } | undefined,
+  workerEnv: Env
+): boolean {
+  if (!user) return false
+  if (user.role === 'admin' || hasSuperAdminRole(user.role)) return true
+  return (
+    typeof user.email === 'string' &&
+    isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
+  )
 }
 
 function resolveWebhookDestinationPolicy(workerEnv: { WEBHOOK_ALLOWED_HOSTS?: string }) {
@@ -70,6 +86,40 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       resolveWebhookDestinationPolicy(workerEnv)
     )
     return toServiceResponse(set, result, { successStatus: 201, defaultErrorStatus: 400 })
+  })
+
+  /**
+   * POST /dead-letter/redrive — Re-enqueue exhausted webhook deliveries.
+   * Admin-only operational endpoint: reads dead_deliveries rows, re-sends
+   * them to the webhook queue, and deletes rows that were re-enqueued.
+   */
+  .post('/dead-letter/redrive', {
+    auth: true,
+    body: t.Optional(
+      t.Object({
+        limit: t.Optional(t.Integer({ minimum: 1, maximum: 200 })),
+      })
+    ),
+  }, async ({ body, set, user, workerEnv, tenantCtx }) => {
+    const env = workerEnv as Env
+    if (!isWebhookAdmin(user as { role?: unknown; email?: unknown } | undefined, env)) {
+      set.status = 403
+      return createErrorEnvelope('FORBIDDEN', 'Admin role required to redrive dead deliveries')
+    }
+    if (!env.WEBHOOK_QUEUE) {
+      set.status = 500
+      return createErrorEnvelope('INTERNAL_ERROR', 'Webhook queue binding unavailable')
+    }
+    try {
+      const result = await redriveDeadDeliveries(env, {
+        limit: body?.limit,
+        tenantId: tenantCtx?.tenant.id,
+      })
+      return { success: true as const, data: result }
+    } catch {
+      set.status = 500
+      return createErrorEnvelope('INTERNAL_ERROR', 'Dead-letter redrive failed')
+    }
   })
 
   /**

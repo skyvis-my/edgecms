@@ -31,8 +31,14 @@ describe('webhook-destination-policy', () => {
       })
 
       it('accepts public IPv4 addresses over HTTPS', () => {
-        const result = validateWebhookDestination('https://203.0.113.50/webhook')
+        const result = validateWebhookDestination('https://8.8.8.8/webhook')
         expect(result).toEqual({ valid: true })
+      })
+
+      it('rejects documentation/TEST-NET IPv4 ranges as reserved', () => {
+        // TEST-NET-3 (203.0.113.0/24) is reserved and must not be a webhook target.
+        const result = validateWebhookDestination('https://203.0.113.50/webhook')
+        expect(result.valid).toBe(false)
       })
 
       it('accepts subdomain URLs', () => {

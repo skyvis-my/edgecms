@@ -3,6 +3,7 @@ import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { createRootRouteWithContext, Outlet } from '@tanstack/react-router'
 import { TanStackRouterDevtools } from '@tanstack/react-router-devtools'
 import { NavigationProgress } from '@/components/navigation-progress'
+import { RoutePending } from '@/components/route-pending'
 import { Toaster } from '@/components/ui/sonner'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
@@ -32,4 +33,7 @@ export const Route = createRootRouteWithContext<{
   },
   notFoundComponent: NotFoundError,
   errorComponent: GeneralError,
+  // Root pending fallback: used by any route without its own pendingComponent
+  // while loaders/lazy chunks resolve (see defaultPendingMs in main.tsx).
+  pendingComponent: RoutePending,
 })

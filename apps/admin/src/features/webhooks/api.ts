@@ -10,14 +10,18 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
+import { currentTenantQueryKey } from '@/lib/tenant-query-key'
 
 /**
- * Query key factory for webhooks
+ * Query key factory for webhooks (tenant-scoped).
+ * `all` is a getter so the active tenant is read at call time, not module load.
  */
 export const webhooksKeys = {
-  all: ['webhooks'] as const,
-  detail: (id: string) => ['webhooks', id] as const,
-  deliveries: (webhookId: string) => ['webhooks', webhookId, 'deliveries'] as const,
+  get all() {
+    return currentTenantQueryKey('webhooks')
+  },
+  detail: (id: string) => currentTenantQueryKey('webhooks', id),
+  deliveries: (webhookId: string) => currentTenantQueryKey('webhooks', webhookId, 'deliveries'),
 }
 
 /**

@@ -315,7 +315,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       ),
     }),
   }, async (elysiaCtx) => {
-    const { body, user, set, db, kv, tenantCtx } = elysiaCtx
+    const { body, user, set, db, kv, tenantCtx, workerEnv } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
   
@@ -341,6 +341,10 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       db,
       kv,
       syncChannel,
+      // Thread env so CDN revalidation + webhook outbox relay run for
+      // synced commands, and tenant scope for conflict-state reads.
+      env: workerEnv,
+      tenantScope: tenantCtx?.tenant.id,
       executeCommandFn: executeCommand,
     })
   

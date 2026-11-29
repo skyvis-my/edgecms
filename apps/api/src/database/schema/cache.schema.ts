@@ -1,4 +1,4 @@
-import { index, sqliteTable, text } from 'drizzle-orm/sqlite-core'
+import { index, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
 
 /**
  * Cache tags table — maps cache tags to snapshot keys for cache invalidation.
@@ -27,11 +27,22 @@ export const cacheTags = sqliteTable(
     snapshotKey: text('snapshotKey').notNull(),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
+    /**
+     * Denormalized tenant scope, derived from id-based tags
+     * (collection:<id> / entry:<id>) by the 0033 bounded backfill.
+     * Nullable: unmatched tags and rows beyond the backfill window stay NULL.
+     */
+    tenantId: text('tenant_id'),
   },
   (table) => [
-    // Covering index for finding all snapshots with a given tag (for invalidation)
-    index('cache_tags_tag_snapshot_idx').on(table.tag, table.snapshotKey),
+    // UNIQUE covering index for finding all snapshots with a given tag (for
+    // invalidation). Upgraded from non-unique by 0032 after deduping
+    // (tag, snapshotKey); compatible with storeCacheTags' delete-then-insert
+    // per snapshotKey and with base-key snapshot keys.
+    uniqueIndex('cache_tags_tag_snapshot_idx').on(table.tag, table.snapshotKey),
     // Index for finding all tags associated with a snapshot key (for updates)
     index('cache_tags_snapshot_key_idx').on(table.snapshotKey),
+    // Direct tenant filtering (0033).
+    index('cache_tags_tenant_idx').on(table.tenantId),
   ]
 )

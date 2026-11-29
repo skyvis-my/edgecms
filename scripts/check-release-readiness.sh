@@ -70,6 +70,109 @@ check_env_migrations_dir() {
   fi
 }
 
+wrangler_env_database_id() {
+  bun -e '
+    const file = process.argv[1];
+    const envName = process.argv[2];
+    const text = await Bun.file(file).text();
+    const header = `[[env.${envName}.d1_databases]]`;
+    const start = text.indexOf(header);
+    const rest = start === -1 ? "" : text.slice(start + header.length);
+    const next = rest.search(/\n\[\[|\n\[env\./);
+    const block = next === -1 ? rest : rest.slice(0, next);
+    const id = block.match(/^\s*database_id\s*=\s*"([^"]+)"/m)?.[1] ?? "";
+    console.log(id);
+  ' "$WRANGLER_FILE" "$1"
+}
+
+workflow_database_id_default() {
+  bun -e '
+    const file = process.argv[1];
+    const varName = process.argv[2];
+    const text = await Bun.file(file).text();
+    const line = text.match(new RegExp(`^\\s*${varName}:\\s*(.+)$`, "m"))?.[1] ?? "";
+    const withDefault = line.match(/\|\|\s*'"'"'([^'"'"']+)'"'"'/) ?? line.match(/\|\|\s*"([^"]+)"/);
+    const literal = line.match(/^'"'"'?"?([A-Za-z0-9-]+)"?'"'"'?$/);
+    console.log(withDefault?.[1] ?? literal?.[1] ?? "");
+  ' "$1" "$2"
+}
+
+check_env_database_id_parity() {
+  local env_name="$1"
+  local workflow_rel="$2"
+  local var_name="$3"
+  local workflow_file="$REPO_ROOT/$workflow_rel"
+  local wrangler_id
+  local workflow_id
+
+  if [ ! -f "$workflow_file" ]; then
+    fail "$workflow_rel exists" "missing file: $workflow_rel"
+    return
+  fi
+
+  wrangler_id="$(wrangler_env_database_id "$env_name")"
+  workflow_id="$(workflow_database_id_default "$workflow_file" "$var_name")"
+
+  if [ -z "$workflow_id" ]; then
+    fail "$workflow_rel documents $var_name default" "expected env $var_name: \${{ vars.$var_name || '<database_id>' }} with a documented default"
+    return
+  fi
+
+  if [ -n "$wrangler_id" ] && [ "$workflow_id" = "$wrangler_id" ]; then
+    pass "$workflow_rel $var_name default matches wrangler.toml env.$env_name database_id: $workflow_id"
+  else
+    fail "$workflow_rel $var_name default matches wrangler.toml env.$env_name database_id" "workflow default ${workflow_id}, wrangler.toml ${wrangler_id:-<missing>}"
+  fi
+}
+
+check_env_do_migrations() {
+  local env_name="$1"
+  local report
+  local classes
+  local missing
+
+  report="$(
+    bun -e '
+      const file = process.argv[1];
+      const envName = process.argv[2];
+      const text = await Bun.file(file).text();
+      let section = "";
+      const classes = [];
+      const migrated = new Set();
+      let hasMigrationsBlock = false;
+      for (const line of text.split("\n")) {
+        const header = line.match(/^\s*(\[\[?[^\]]+\]\]?)\s*$/);
+        if (header) { section = header[1]; continue; }
+        if (section === `[[env.${envName}.durable_objects.bindings]]`) {
+          const m = line.match(/^\s*class_name\s*=\s*"([^"]+)"/);
+          if (m) classes.push(m[1]);
+        }
+        if (section === `[[env.${envName}.migrations]]`) {
+          hasMigrationsBlock = true;
+          const m = line.match(/^\s*(new_classes|new_sqlite_classes|renamed_classes|deleted_classes)\s*=\s*\[(.*)\]/);
+          if (m) for (const c of m[2].match(/"([^"]+)"/g) ?? []) migrated.add(c.slice(1, -1));
+        }
+      }
+      const missing = classes.filter((c) => !migrated.has(c));
+      console.log(JSON.stringify({ classes, missing, hasMigrationsBlock }));
+    ' "$WRANGLER_FILE" "$env_name"
+  )"
+
+  classes="$(printf '%s' "$report" | bun -e 'const r = JSON.parse(await Bun.stdin.text()); console.log(r.classes.join(","));')"
+  missing="$(printf '%s' "$report" | bun -e 'const r = JSON.parse(await Bun.stdin.text()); console.log(r.missing.join(","));')"
+
+  if [ -z "$classes" ]; then
+    pass "wrangler.toml env.$env_name Durable Object migrations (no DO bindings)"
+    return
+  fi
+
+  if [ -z "$missing" ]; then
+    pass "wrangler.toml env.$env_name Durable Object migrations cover: $classes"
+  else
+    fail "wrangler.toml env.$env_name Durable Object migrations" "missing [[env.$env_name.migrations]] coverage for classes: $missing"
+  fi
+}
+
 check_deploy_workflow_gate() {
   local relative_path="$1"
   local deploy_script="$2"
@@ -168,7 +271,7 @@ else
 fi
 
 if [ -f "$WRANGLER_FILE" ]; then
-  PLACEHOLDER_MATCHES="$(grep -n -E "STAGING_DATABASE_ID|STAGING_KV_NAMESPACE_ID|PRODUCTION_DATABASE_ID|PRODUCTION_KV_NAMESPACE_ID" "$WRANGLER_FILE" || true)"
+  PLACEHOLDER_MATCHES="$(grep -n -E "STAGING_DATABASE_ID|STAGING_KV_NAMESPACE_ID|PRODUCTION_DATABASE_ID|PRODUCTION_KV_NAMESPACE_ID|LOCAL_[A-Z_]+" "$WRANGLER_FILE" || true)"
   if [ -z "$PLACEHOLDER_MATCHES" ]; then
     pass "wrangler.toml Cloudflare binding placeholders removed"
   else
@@ -183,9 +286,14 @@ if [ -f "$WRANGLER_FILE" ]; then
 
   check_env_migrations_dir "staging"
   check_env_migrations_dir "$PRODUCTION_ENV"
+  check_env_do_migrations "staging"
+  check_env_do_migrations "$PRODUCTION_ENV"
 else
   fail "apps/api/wrangler.toml exists" "missing file: apps/api/wrangler.toml"
 fi
+
+check_env_database_id_parity "staging" ".github/workflows/deploy-staging.yml" "STAGING_DATABASE_ID"
+check_env_database_id_parity "$PRODUCTION_ENV" ".github/workflows/deploy-production.yml" "PRODUCTION_DATABASE_ID"
 
 if [ -f "$API_PACKAGE_JSON" ]; then
   DEPLOY_PRODUCTION_SCRIPT="$(json_script "$API_PACKAGE_JSON" "deploy:production")"

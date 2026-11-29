@@ -38,8 +38,30 @@ const publicRepository = {
 }
 const computeDynamicTTL = vi.fn()
 
-vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: mockR2 },
+// Mutable worker env: preview-token mint requires a configured secret
+// (literal fallbacks were removed; missing secret must surface as 500).
+const mockWorkerEnv: Record<string, unknown> = {
+  DB: mockDb,
+  CACHE: mockKv,
+  MEDIA: mockR2,
+  PREVIEW_SECRET: 'test-preview-secret',
+}
+// Mutable auth state: minting preview tokens requires editor/admin role.
+let authState: {
+  user: { id: string; role?: string; email?: string }
+  session: { role?: string }
+} | null = { user: { id: 'u1', role: 'editor' }, session: {} }
+
+vi.mock('cloudflare:workers', () => ({ env: mockWorkerEnv }))
+vi.mock('@/auth/auth.middleware', () => ({
+  betterAuthPlugin: new Elysia({ name: 'better-auth' }).macro({
+    auth: {
+      derive({ status }: { status: (code: number) => unknown }) {
+        if (!authState) return status(401) as never
+        return authState
+      },
+    },
+  }),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
   hasTenantContext: (ctx: unknown) =>
@@ -79,6 +101,8 @@ describe('publicController', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    authState = { user: { id: 'u1', role: 'editor' }, session: {} }
+    mockWorkerEnv.PREVIEW_SECRET = 'test-preview-secret'
     kvService.getCurrentVersion.mockResolvedValue(1)
     kvService.getVersionedKey.mockImplementation((key: string) => `v1:${key}`)
     computeDynamicTTL.mockResolvedValue(60)
@@ -117,14 +141,18 @@ describe('publicController', () => {
     const response = await app.handle(new Request('http://localhost/api/public/posts?locale=ms'))
 
     expect(response.status).toBe(200)
-    expect(kvService.getCurrentVersion).toHaveBeenCalledWith(mockKv, 'posts', 'ms', undefined)
+    // Unscoped public requests use the explicit 'global' cache namespace.
+    expect(kvService.getCurrentVersion).toHaveBeenCalledWith(mockKv, 'posts', 'ms', 'global')
     expect(kvService.getVersionedKey).toHaveBeenCalledWith(
       expect.stringContaining('snapshot:posts:ms:list'),
       1,
-      undefined
+      'global'
     )
     expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:ms')
     expect(response.headers.get('x-edgecms-cache')).toBe('hit')
+    // Cache hits must not pay a D1 collection read (preload is miss-path only).
+    expect(publicRepository.findCollectionBySlug).not.toHaveBeenCalled()
+    expect(collectionsRepository.findBySlug).not.toHaveBeenCalled()
   })
 
   it('GET /:collectionSlug returns stable error shape and no-store for invalid filters', async () => {
@@ -196,14 +224,14 @@ describe('publicController', () => {
     expect(kvService.getVersionedKey).toHaveBeenCalledWith(
       expect.stringContaining(':entry:entry-1:author:3'),
       1,
-      undefined
+      'global'
     )
     expect(snapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
       mockDb,
       'posts',
       'entry-1',
       'en',
-      undefined,
+      'global',
       {
         populate: ['author'],
         depth: 3,
@@ -211,7 +239,12 @@ describe('publicController', () => {
       expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
     expect(kvService.putSnapshot).toHaveBeenCalled()
-    expect(snapshotService.storeCacheTags).toHaveBeenCalled()
+    // Tags are stored against the tenant-scoped BASE key (no version prefix).
+    expect(snapshotService.storeCacheTags).toHaveBeenCalledWith(
+      mockDb,
+      'global:snapshot:posts:en:entry:entry-1:author:3',
+      expect.any(Array)
+    )
   })
 
   it('GET /:collectionSlug/:entryIdOrSlug passes tenant and locale into public cache proof', async () => {
@@ -232,6 +265,9 @@ describe('publicController', () => {
       locale: 'fr',
       generatedAt: new Date().toISOString(),
     })
+    // Dual-tag contract: ID-based tags from the collection/entry are merged
+    // into the slug-based response tag.
+    snapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'entry:e1', 'locale:fr'])
 
     const response = await tenantApp.handle(
       new Request('http://localhost/api/public/posts/entry-1?locale=fr')
@@ -256,7 +292,15 @@ describe('publicController', () => {
       },
       expect.objectContaining({ id: 'c1', slug: 'posts' })
     )
-    expect(response.headers.get('cache-tag')).toBe('collection:posts,locale:fr,entry:entry-1')
+    expect(snapshotService.generateCacheTags).toHaveBeenCalledWith('c1', 'e1', 'fr')
+    expect(snapshotService.storeCacheTags).toHaveBeenCalledWith(
+      mockDb,
+      'tenant-a:snapshot:posts:fr:entry:entry-1:none:1',
+      ['collection:c1', 'entry:e1', 'locale:fr']
+    )
+    expect(response.headers.get('cache-tag')).toBe(
+      'collection:posts,locale:fr,entry:entry-1,collection:c1,entry:e1'
+    )
   })
 
   it('GET /:collectionSlug handles list snapshot miss by storing snapshot and tags', async () => {
@@ -300,7 +344,7 @@ describe('publicController', () => {
       mockDb,
       'posts',
       'en',
-      undefined,
+      'global',
       { page: 2, perPage: 1 },
       { extraConditions: [], orderByClause: undefined },
       expect.objectContaining({ id: 'c1', slug: 'posts' })
@@ -329,7 +373,7 @@ describe('publicController', () => {
       mockDb,
       'posts',
       'en',
-      undefined,
+      'global',
       { page: 2, perPage: 1 },
       {
         extraConditions: expect.arrayContaining([expect.any(Object)]),
@@ -504,7 +548,7 @@ describe('publicController', () => {
       'a1',
       'medium',
       'image/avif,image/webp',
-      undefined
+      'global'
     )
     expect(mockR2.get).toHaveBeenCalledWith('assets/a1/original/ar-logo.png')
   })
@@ -559,7 +603,19 @@ describe('publicController', () => {
   })
 
   it('POST /preview-token generates ephemeral preview token', async () => {
-    const response = await app.handle(
+    // Mint requires auth + editor/admin role and tenant context; the secret
+    // comes from worker env (no literal fallback).
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 'tenant-acme', slug: 'acme-corp' },
+            resources: {},
+          },
+        }))
+        .use(publicController)
+    )
+    const response = await previewApp.handle(
       new Request('http://localhost/api/public/preview-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -578,7 +634,7 @@ describe('publicController', () => {
     expect(json.tenantSlug).toBe('acme-corp')
     expect(json.exp).toBeGreaterThan(Math.floor(Date.now() / 1000))
 
-    // Verify token via verification endpoint
+    // Verify consumption stays PUBLIC: no auth and no tenant context on `app`.
     const verifyResponse = await app.handle(
       new Request('http://localhost/api/public/preview-token/verify', {
         method: 'POST',
@@ -594,5 +650,74 @@ describe('publicController', () => {
     const verifyJson = (await verifyResponse.json()) as { valid: boolean; payload: { tenantSlug: string } }
     expect(verifyJson.valid).toBe(true)
     expect(verifyJson.payload.tenantSlug).toBe('acme-corp')
+  })
+
+  it('POST /preview-token rejects unauthenticated requests with 401', async () => {
+    authState = null
+    const response = await app.handle(
+      new Request('http://localhost/api/public/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entrySlug: 'launch-announcement' }),
+      })
+    )
+    expect(response.status).toBe(401)
+  })
+
+  it('POST /preview-token rejects viewer role with 403', async () => {
+    authState = { user: { id: 'u1', role: 'viewer' }, session: {} }
+    const response = await app.handle(
+      new Request('http://localhost/api/public/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entrySlug: 'launch-announcement' }),
+      })
+    )
+    expect(response.status).toBe(403)
+  })
+
+  it('POST /preview-token rejects cross-tenant body slug for non-super-admin with 403', async () => {
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 'tenant-acme', slug: 'acme-corp' },
+            resources: {},
+          },
+        }))
+        .use(publicController)
+    )
+    const response = await previewApp.handle(
+      new Request('http://localhost/api/public/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenantSlug: 'other-tenant', entrySlug: 'x' }),
+      })
+    )
+    expect(response.status).toBe(403)
+  })
+
+  it('POST /preview-token returns 500 when no secret is configured (no literal fallback)', async () => {
+    delete mockWorkerEnv.PREVIEW_SECRET
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 'tenant-acme', slug: 'acme-corp' },
+            resources: {},
+          },
+        }))
+        .use(publicController)
+    )
+    const response = await previewApp.handle(
+      new Request('http://localhost/api/public/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ entrySlug: 'launch-announcement' }),
+      })
+    )
+    expect(response.status).toBe(500)
+    const json = (await response.json()) as { error: string }
+    expect(json.error).toContain('secret is not configured')
   })
 })

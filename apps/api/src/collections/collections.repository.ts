@@ -8,8 +8,15 @@ export type CollectionRow = typeof collections.$inferSelect
 /** Insert type inferred from the collections table. */
 export type CollectionInsert = typeof collections.$inferInsert
 
+/**
+ * Fail-closed tenant scope: an undefined/empty tenantId throws instead of
+ * silently reading the 'global' scope. Global callers pass 'global' explicitly.
+ */
 function resolveTenantScope(tenantId?: string): string {
-  return tenantId ?? 'global'
+  if (!tenantId) {
+    throw new Error('Tenant scope is required: pass an explicit tenantId (or "global")')
+  }
+  return tenantId
 }
 
 /**
@@ -70,8 +77,8 @@ export const collectionsRepository = {
     const uniqueIds = [...new Set(ids)].slice(0, 100)
     if (uniqueIds.length === 0) return []
     const { inArray, and } = await import('drizzle-orm')
-    const conditions = [inArray(collections.id, uniqueIds)]
-    if (tenantId) conditions.push(eq(collections.tenantId, resolveTenantScope(tenantId)))
+    const tenantScope = resolveTenantScope(tenantId)
+    const conditions = [inArray(collections.id, uniqueIds), eq(collections.tenantId, tenantScope)]
     return db.select().from(collections).where(and(...conditions)).limit(100).all()
   },
 

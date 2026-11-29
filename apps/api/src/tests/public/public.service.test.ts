@@ -512,10 +512,11 @@ describe('publicService', () => {
       })
 
       expect(result.success).toBe(true)
+      // Unscoped callers key against the explicit 'global' cache namespace.
       expect(mockKvService.getVersionedKey).toHaveBeenCalledWith(
         expect.stringMatching(/^snapshot:posts:en:list:2:10:(?!none$).+/),
         1,
-        undefined
+        'global'
       )
       expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledWith(
         db,
@@ -528,6 +529,12 @@ describe('publicService', () => {
           orderByClause: expect.any(Object),
         },
         expect.objectContaining({ id: 'c1', slug: 'posts' })
+      )
+      // Tags are stored on the tenant-scoped BASE key (no version prefix).
+      expect(mockSnapshotService.storeCacheTags).toHaveBeenCalledWith(
+        db,
+        expect.stringMatching(/^global:snapshot:posts:en:list:2:10:(?!none$).+/),
+        ['collection:c1', 'locale:en']
       )
     })
 

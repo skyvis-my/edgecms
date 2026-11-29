@@ -1,5 +1,8 @@
 import type { Database } from '@/database/db'
-import { normalizeAllowedAssetMimeTypes } from '@/assets/file-policy'
+import {
+  MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING,
+  normalizeAllowedAssetMimeTypes,
+} from '@/assets/file-policy'
 import { logger } from '@/observability/logger'
 import type { ServiceResult } from '@/shared/types/result'
 import { rbacService } from '@/auth/rbac.service'
@@ -132,6 +135,19 @@ function validatePositiveInteger(value: number, field: string): string | null {
 }
 
 /**
+ * Tenant media upload caps are self-serviceable but may never exceed the
+ * server-side hard ceiling; the tenant setting only acts as a lower bound.
+ */
+function validateMediaUploadMaxBytes(value: number): string | null {
+  const positiveError = validatePositiveInteger(value, 'mediaUploadMaxBytes')
+  if (positiveError) return positiveError
+  if (value > MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING) {
+    return `mediaUploadMaxBytes must not exceed ${MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING} bytes (server hard ceiling)`
+  }
+  return null
+}
+
+/**
  * Business logic layer for tenant management.
  *
  * Orchestrates repository calls with validation, slug checking,
@@ -234,10 +250,7 @@ export const tenantsService = {
     const mediaUploadMaxBytes = normalizeMediaUploadMaxBytes(input.mediaUploadMaxBytes)
     const mediaUploadMaxDimension = normalizeMediaUploadMaxDimension(input.mediaUploadMaxDimension)
     const mediaAllowedMimeTypes = normalizeAllowedAssetMimeTypes(input.mediaAllowedMimeTypes)
-    const mediaUploadMaxBytesError = validatePositiveInteger(
-      mediaUploadMaxBytes,
-      'mediaUploadMaxBytes'
-    )
+    const mediaUploadMaxBytesError = validateMediaUploadMaxBytes(mediaUploadMaxBytes)
     if (mediaUploadMaxBytesError) {
       return { success: false, error: { code: 'VALIDATION_ERROR', message: mediaUploadMaxBytesError } }
     }
@@ -429,10 +442,7 @@ export const tenantsService = {
       input.corsOrigin = normalizedCorsOrigin ?? undefined
     }
     if (input.mediaUploadMaxBytes !== undefined) {
-      const mediaUploadMaxBytesError = validatePositiveInteger(
-        input.mediaUploadMaxBytes,
-        'mediaUploadMaxBytes'
-      )
+      const mediaUploadMaxBytesError = validateMediaUploadMaxBytes(input.mediaUploadMaxBytes)
       if (mediaUploadMaxBytesError) {
         return {
           success: false,

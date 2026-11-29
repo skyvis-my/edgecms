@@ -217,12 +217,15 @@ export async function generateCommands(
   const tier = inferTierForPrompt(prompt)
   const model = getModel(tier, env, metadata)
 
-  // Step 5: Call Vercel AI SDK generateText() with tools
+  // Step 5: Call Vercel AI SDK generateText() with tools.
+  // Bound cost/latency: cap output tokens and abort runaway generations.
   const result = await generateText({
     model,
     system: systemPrompt,
     prompt,
     tools,
+    maxOutputTokens: 4096,
+    abortSignal: AbortSignal.timeout(30_000),
   })
 
   logAIRequest({
@@ -324,6 +327,10 @@ export async function executeGeneratedCommands(options: {
 }): Promise<ExecuteGeneratedCommandsResult> {
   const { prompt, previewReceipt, context, dryRun, userId, env, db, kv, metadata, hookContext } = options
 
+  // Fail-safe default: execution requires an explicit dryRun:false. Anything
+  // else (including an omitted flag) previews only.
+  const wantsExecution = dryRun === false
+
   // When previewReceipt is provided for execution, verify the immutable receipt
   // and execute the exact reviewed commands without re-prompting the LLM.
   if (previewReceipt) {
@@ -344,7 +351,7 @@ export async function executeGeneratedCommands(options: {
     const explanation =
       verification.receipt.explanation ?? 'Executed reviewed preview receipt.'
 
-    if (dryRun) {
+    if (!wantsExecution) {
       incrementMetric('ai_command_runs_total', { status: 'dry_run' })
       return { commands: receiptCommands, explanation, status: 'dry_run', previewReceipt }
     }
@@ -365,10 +372,13 @@ export async function executeGeneratedCommands(options: {
     for (const envelope of receiptCommands) {
       // In multi-command execution, strip previewReceipt on individual commands
       // so executeCommand does not consume the batch receipt prematurely on command 1.
+      // The receipt id is carried as transactionId correlation: the engine exempts
+      // transaction sub-commands from the mandatory per-command receipt check
+      // because this service already verified the batch receipt above.
       const envelopeToRun =
         receiptCommands.length > 1
-          ? { ...envelope, previewReceipt: undefined }
-          : envelope
+          ? { ...envelope, previewReceipt: undefined, transactionId: previewReceipt }
+          : { ...envelope, previewReceipt }
       const result = await executeCommand(executionContext, envelopeToRun)
       results.push(result)
       if (result.status === 'failed') {
@@ -429,7 +439,7 @@ export async function executeGeneratedCommands(options: {
 
   const stagedCommands = receipt.commands
 
-  if (dryRun) {
+  if (!wantsExecution) {
     incrementMetric('ai_command_runs_total', { status: 'dry_run' })
     return {
       commands: stagedCommands,
@@ -453,7 +463,14 @@ export async function executeGeneratedCommands(options: {
 
   const results: CommandResult[] = []
   for (const envelope of stagedCommands) {
-    const result = await executeCommand(executionContext, envelope)
+    // Explicit execution (dryRun:false): every AI envelope must carry the
+    // preview receipt minted above so the engine can verify it. For batches,
+    // correlate via transactionId to avoid premature receipt consumption.
+    const envelopeToRun =
+      stagedCommands.length > 1
+        ? { ...envelope, previewReceipt: undefined, transactionId: receipt.receiptId }
+        : { ...envelope, previewReceipt: receipt.receiptId }
+    const result = await executeCommand(executionContext, envelopeToRun)
     results.push(result)
     if (result.status === 'failed') {
       incrementMetric('ai_command_runs_total', { status: 'failed' })
@@ -466,6 +483,8 @@ export async function executeGeneratedCommands(options: {
       }
     }
   }
+
+  await markPreviewReceiptConsumed(receipt.receiptId, kv, metadata?.tenantId)
 
   incrementMetric('ai_command_runs_total', { status: 'success' })
   return {

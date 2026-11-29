@@ -3,11 +3,16 @@ import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { toast } from 'sonner'
+import { AppErrorBoundary } from '@/components/app-error-boundary'
+import { GeneralError } from '@/features/errors/general-error'
 import { ApiClientError } from '@/lib/api-error'
 import { signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
 import { logger } from '@/lib/logger'
 import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
+import { registerQueryClient } from '@/lib/query-client'
+import { shouldRetryQuery } from '@/lib/query-retry'
+import { createSessionExpiryHandler } from '@/lib/session-expiry'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -25,10 +30,10 @@ const queryClient = new QueryClient({
       retry: (failureCount, error) => {
         if (import.meta.env.DEV) logger.info({ failureCount, error })
 
-        if (failureCount >= 0 && import.meta.env.DEV) return false
-        if (failureCount > 3 && import.meta.env.PROD) return false
-
-        return !(error instanceof ApiClientError && [401, 403].includes(error.status ?? 0))
+        // No retries in dev (fast feedback); in prod retry only transient
+        // network/5xx failures, at most twice. 4xx never retries.
+        if (import.meta.env.DEV) return false
+        return shouldRetryQuery(failureCount, error)
       },
       refetchOnWindowFocus: import.meta.env.PROD,
       staleTime: 10 * 1000, // 10s
@@ -46,12 +51,9 @@ const queryClient = new QueryClient({
   queryCache: new QueryCache({
     onError: (error) => {
       if (isApiStatusError(error, 401)) {
-        toast.error('Session expired!')
-        // Sign out via better-auth to clear session cookie
-        signOut().then(() => {
-          const redirect = `${router.history.location.href}`
-          router.navigate({ to: '/sign-in', search: { redirect } })
-        })
+        // Dedupe: concurrent 401s from one expired session must produce a
+        // single toast + signOut + redirect, not one per failing query.
+        handleSessionExpiry()
       }
       if (isApiStatusError(error, 500)) {
         toast.error('Internal Server Error!')
@@ -68,6 +70,20 @@ const queryClient = new QueryClient({
   }),
 })
 
+// One session-expiry flow per burst of concurrent 401s. Sign-out also clears
+// the query cache (see lib/auth-client) so the next user never sees stale data.
+const handleSessionExpiry = createSessionExpiryHandler({
+  signOut,
+  notify: () => toast.error('Session expired!'),
+  onSignedOut: () => {
+    const redirect = `${router.history.location.href}`
+    router.navigate({ to: '/sign-in', search: { redirect } })
+  },
+})
+
+// Expose the client to non-React modules (tenant switch / sign-out cache clearing).
+registerQueryClient(queryClient)
+
 // Create a new router instance
 const router = createRouter({
   routeTree,
@@ -75,6 +91,13 @@ const router = createRouter({
   defaultPreload: 'intent',
   // Avoid repeated network churn when users hover/focus the same links frequently.
   defaultPreloadStaleTime: 30_000,
+  // Route-level safety net: any route without its own errorComponent renders
+  // GeneralError instead of crashing the tree.
+  defaultErrorComponent: GeneralError,
+  // Show the root pending fallback quickly on slow loader/lazy-chunk loads,
+  // and keep it visible long enough to avoid a flash.
+  defaultPendingMs: 200,
+  defaultPendingMinMs: 300,
 })
 
 if (
@@ -97,15 +120,17 @@ if (!rootElement.innerHTML) {
   const root = ReactDOM.createRoot(rootElement)
   root.render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <FontProvider>
-            <DirectionProvider>
-              <RouterProvider router={router} />
-            </DirectionProvider>
-          </FontProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <AppErrorBoundary>
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider>
+            <FontProvider>
+              <DirectionProvider>
+                <RouterProvider router={router} />
+              </DirectionProvider>
+            </FontProvider>
+          </ThemeProvider>
+        </QueryClientProvider>
+      </AppErrorBoundary>
     </StrictMode>
   )
 }

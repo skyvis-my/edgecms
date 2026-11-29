@@ -38,8 +38,9 @@ export const relations = sqliteTable(
     fieldName: text('fieldName').notNull(),
     /** Sort order for ordered relations (default 0). */
     sortOrder: integer('sortOrder').notNull().default(0),
-    /** Tenant scope owning this relation (denormalized from source collection). */
-    tenantId: text('tenantId').notNull().default('global'),
+    /** Tenant scope owning this relation (denormalized from source collection).
+     * Fail-closed: no Drizzle-layer default; inserts must supply tenantId. */
+    tenantId: text('tenantId').notNull(),
     /** ISO 8601 timestamp. */
     createdAt: text('createdAt').notNull(),
     /** ISO 8601 timestamp. */

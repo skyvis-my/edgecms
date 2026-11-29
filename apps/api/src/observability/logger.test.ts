@@ -1,0 +1,125 @@
+import { describe, expect, it, vi } from 'bun:test'
+import { logger } from './logger'
+
+function captureConsole(method: 'log' | 'error' | 'warn' | 'debug') {
+  return vi.spyOn(console, method).mockImplementation(() => {})
+}
+
+function parseSingleLineJson(spy: ReturnType<typeof captureConsole>): Record<string, unknown> {
+  expect(spy).toHaveBeenCalledTimes(1)
+  const args = spy.mock.calls[0] ?? []
+  // Exactly one argument: a single-line JSON string (Logpush-parseable).
+  expect(args).toHaveLength(1)
+  expect(typeof args[0]).toBe('string')
+  expect(args[0]).not.toContain('\n')
+  return JSON.parse(args[0] as string) as Record<string, unknown>
+}
+
+describe('logger structured JSON output', () => {
+  it('info emits single-line JSON with level/timestamp/message/fields', () => {
+    const spy = captureConsole('log')
+    logger.info('request_completed', { method: 'GET', path: '/api/health', status: '200' })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+
+    expect(entry.level).toBe('info')
+    expect(entry.message).toBe('request_completed')
+    expect(typeof entry.timestamp).toBe('string')
+    expect(Number.isNaN(Date.parse(entry.timestamp as string))).toBe(false)
+    expect(entry.method).toBe('GET')
+    expect(entry.path).toBe('/api/health')
+    expect(entry.status).toBe('200')
+  })
+
+  it('error emits single-line JSON on console.error', () => {
+    const spy = captureConsole('error')
+    logger.error('request_failed', { code: 'UNKNOWN' })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    expect(entry.level).toBe('error')
+    expect(entry.message).toBe('request_failed')
+    expect(entry.code).toBe('UNKNOWN')
+  })
+
+  it('warn emits single-line JSON on console.warn', () => {
+    const spy = captureConsole('warn')
+    logger.warn('public_cache_warming_failed', { detail: 'x' })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    expect(entry.level).toBe('warn')
+  })
+
+  it('serializes Error instances structurally (message + stack preserved)', () => {
+    const spy = captureConsole('error')
+    const err = new Error('boom')
+    logger.error('request_failed', { error: err })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    const errorField = entry.error as { message: string; stack?: string }
+    expect(errorField.message).toBe('boom')
+    expect(typeof errorField.stack).toBe('string')
+  })
+})
+
+describe('logger redaction denylist', () => {
+  it('redacts authorization, cookie, password, secret, token, webhookSecret, apiKey keys', () => {
+    const spy = captureConsole('log')
+    logger.info('sensitive_test', {
+      authorization: 'Bearer abc',
+      cookie: 'session=abc',
+      password: 'hunter2',
+      secret: 's3cr3t',
+      token: 'jwt-token',
+      webhookSecret: 'whsec',
+      apiKey: 'key-123',
+      safeField: 'visible',
+    })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+
+    for (const key of [
+      'authorization',
+      'cookie',
+      'password',
+      'secret',
+      'token',
+      'webhookSecret',
+      'apiKey',
+    ]) {
+      expect(entry[key]).toBe('[REDACTED]')
+    }
+    expect(entry.safeField).toBe('visible')
+  })
+
+  it('redacts case/format variants and nested objects/arrays', () => {
+    const spy = captureConsole('log')
+    logger.info('nested_test', {
+      'Set-Cookie': 'a=b',
+      'X-API-Key': 'k',
+      headers: { Authorization: 'Bearer z', accept: 'application/json' },
+      items: [{ refreshToken: 'r1' }, { name: 'ok' }],
+    })
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+
+    expect(entry['Set-Cookie']).toBe('[REDACTED]')
+    expect(entry['X-API-Key']).toBe('[REDACTED]')
+    const headers = entry.headers as Record<string, unknown>
+    expect(headers.Authorization).toBe('[REDACTED]')
+    expect(headers.accept).toBe('application/json')
+    const items = entry.items as Array<Record<string, unknown>>
+    expect(items[0]?.refreshToken).toBe('[REDACTED]')
+    expect(items[1]?.name).toBe('ok')
+  })
+
+  it('survives circular contexts without throwing', () => {
+    const spy = captureConsole('log')
+    const circular: Record<string, unknown> = { a: 1 }
+    circular.self = circular
+    expect(() => logger.info('circular_test', circular)).not.toThrow()
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    expect(entry.a).toBe(1)
+    expect(entry.self).toBe('[Circular]')
+  })
+})

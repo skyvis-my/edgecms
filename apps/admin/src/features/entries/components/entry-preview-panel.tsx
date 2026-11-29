@@ -8,6 +8,16 @@ import { Label } from '@/components/ui/label'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import { renderContentToHtml } from '@edgecms/client'
 
+/**
+ * Wraps rendered draft HTML for display inside a fully sandboxed iframe
+ * (no allow-same-origin, no allow-scripts). Even if sanitization is bypassed,
+ * the content runs in an opaque origin and cannot access the admin origin,
+ * cookies, or storage.
+ */
+function buildSandboxedPreviewDoc(html: string): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>body{font-family:system-ui,sans-serif;font-size:12px;line-height:1.5;margin:8px;color:#111}img{max-width:100%}pre{overflow-x:auto}</style></head><body>${html}</body></html>`
+}
+
 type EntryPreviewPanelProps = {
   iframeReady: boolean
   previewView: 'iframe' | 'inspector'
@@ -257,9 +267,12 @@ export function EntryPreviewPanel({
                     </Badge>
                   </div>
                   {field.type === 'richtext' ? (
-                    <div
-                      className='prose prose-sm max-w-none text-xs'
-                      dangerouslySetInnerHTML={{ __html: renderContentToHtml(val) }}
+                    <iframe
+                      title={`Draft preview of ${field.name}`}
+                      data-testid={`richtext-preview-iframe-${field.name}`}
+                      sandbox=''
+                      srcDoc={buildSandboxedPreviewDoc(renderContentToHtml(val))}
+                      className='w-full h-48 border-0 rounded bg-white'
                     />
                   ) : typeof val === 'object' ? (
                     <pre className='text-[11px] bg-muted/40 p-2 rounded overflow-x-auto'>

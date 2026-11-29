@@ -21,22 +21,25 @@ export const versioningRepository = {
   async updateEntry(
     db: Database,
     entryId: string,
-    data: Parameters<typeof entriesRepository.update>[2]
+    data: Parameters<typeof entriesRepository.update>[2],
+    tenantId?: string
   ) {
-    return entriesRepository.update(db, entryId, data)
+    return entriesRepository.update(db, entryId, data, tenantId)
   },
 
   async updateWithExpectedVersion(
     db: Database,
     entryId: string,
     expectedVersion: number,
-    data: Parameters<typeof entriesRepository.update>[2]
+    data: Parameters<typeof entriesRepository.update>[2],
+    tenantId?: string
   ) {
     return entriesRepository.updateWithVersion(
       db,
       entryId,
       expectedVersion,
-      data as Parameters<typeof entriesRepository.updateWithVersion>[3]
+      data as Parameters<typeof entriesRepository.updateWithVersion>[3],
+      tenantId
     )
   },
 }

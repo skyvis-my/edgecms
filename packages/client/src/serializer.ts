@@ -12,6 +12,8 @@ function escapeHtml(text: string): string {
 function sanitizeUrl(url?: unknown): string {
   if (typeof url !== 'string') return ''
   const trimmed = url.trim()
+  // Protocol-relative ("//host") and backslash ("/\host") URLs escape the origin.
+  if (trimmed.startsWith('//') || trimmed.startsWith('/\\')) return '#'
   if (
     trimmed.startsWith('http://') ||
     trimmed.startsWith('https://') ||
@@ -159,8 +161,68 @@ function renderNode(node: TipTapNode, options?: RenderHtmlOptions): string {
   }
 }
 
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  colon: ':',
+  tab: '\t',
+  newline: '\n',
+}
+
+function codePointToString(code: number): string {
+  if (!Number.isFinite(code) || code < 0 || code > 0x10ffff) return ''
+  try {
+    return String.fromCodePoint(code)
+  } catch {
+    return ''
+  }
+}
+
+function decodeHtmlEntitiesOnce(value: string): string {
+  return value
+    .replace(/&#x([0-9a-f]+);?/gi, (_match, hex: string) => codePointToString(parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (_match, dec: string) => codePointToString(parseInt(dec, 10)))
+    .replace(/&([a-z]+);/gi, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match)
+}
+
 /**
- * Sanitizes arbitrary raw HTML strings by stripping script/iframe tags, event handlers, and javascript: URLs.
+ * Decodes nested HTML entities so scheme checks cannot be bypassed with
+ * entity-encoded payloads such as `&#106;avascript:` or `javascript&colon;`.
+ */
+function decodeHtmlEntities(value: string): string {
+  let decoded = value
+  for (let i = 0; i < 5; i += 1) {
+    const next = decodeHtmlEntitiesOnce(decoded)
+    if (next === decoded) break
+    decoded = next
+  }
+  return decoded
+}
+
+/**
+ * Allowlist-based URL safety check for raw HTML attributes. Decodes entities and
+ * strips control characters/whitespace before inspecting the scheme, so tricks
+ * like `java&#9;script:` or `jav\tascript:` are rejected.
+ */
+function isSafeRawUrl(rawUrl: string): boolean {
+  const decoded = decodeHtmlEntities(rawUrl)
+  const compact = decoded.replace(/[\u0000-\u0020\u007f-\u009f]/g, '')
+  if (compact.startsWith('//') || compact.startsWith('/\\')) return false
+  const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(compact)
+  if (!schemeMatch) return true // relative URL / fragment
+  const scheme = schemeMatch[1]!.toLowerCase()
+  return scheme === 'http' || scheme === 'https' || scheme === 'mailto' || scheme === 'tel'
+}
+
+/**
+ * Sanitizes arbitrary raw HTML strings. Defense-in-depth only: callers rendering
+ * untrusted HTML must still isolate it (e.g. a sandboxed iframe without
+ * allow-same-origin). Strips script/iframe/form tags, event handlers, dangerous
+ * attributes (style, srcset, formaction, srcdoc, xlink:href, ...) and neutralizes
+ * non-allowlisted URL schemes, including entity-encoded variants.
  */
 export function sanitizeHtmlString(rawHtml: string): string {
   if (!rawHtml) return ''
@@ -170,9 +232,24 @@ export function sanitizeHtmlString(rawHtml: string): string {
     .replace(/<iframe\b[^<]*(?:(?!<\/iframe>)<[^<]*)*<\/iframe>/gi, '')
     .replace(/<object\b[^<]*(?:(?!<\/object>)<[^<]*)*<\/object>/gi, '')
     .replace(/<embed\b[^>]*>/gi, '')
-    .replace(/<\/?(?:script|style|iframe|object|embed|svg|math)\b[^>]*>/gi, '')
+    .replace(
+      /<\/?(?:script|style|iframe|object|embed|svg|math|link|meta|base|form|input|button|textarea|select|option|frame|frameset|applet)\b[^>]*>/gi,
+      ''
+    )
     .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(\b(?:href|src)\s*=\s*['"])\s*(?:javascript|vbscript|data):[^'"]*(['"])/gi, '$1#$2')
+    .replace(
+      /\s+(?:style|srcset|srcdoc|formaction|xlink:href|ping|background)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+      ''
+    )
+    .replace(
+      /(\s(?:href|src)\s*=\s*)("[^"]*"|'[^']*'|[^\s>]+)/gi,
+      (_match, prefix: string, value: string) => {
+        const unquoted =
+          value.startsWith('"') || value.startsWith("'") ? value.slice(1, -1) : value
+        if (!isSafeRawUrl(unquoted)) return `${prefix}"#"`
+        return `${prefix}"${unquoted.replace(/"/g, '&quot;')}"`
+      }
+    )
 }
 
 /**

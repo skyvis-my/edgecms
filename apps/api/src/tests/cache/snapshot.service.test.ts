@@ -453,6 +453,7 @@ function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
     status: 'published',
     data: {},
     version: 1,
+    tenantId: null,
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
     publishAt: null,

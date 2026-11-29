@@ -49,7 +49,11 @@ export function sendPreviewReadyNotification(
   targetWindow: Window = window.parent,
   targetOrigin: string = '*'
 ): void {
-  if (!targetWindow || targetWindow === window || typeof targetWindow.postMessage !== 'function') return
+  if (
+    !targetWindow ||
+    (typeof window !== 'undefined' && targetWindow === window) ||
+    typeof targetWindow.postMessage !== 'function'
+  ) return
 
   const message: ReadyMessagePayload = {
     type: EDGECMS_PREVIEW_READY_TYPE,
@@ -79,7 +83,7 @@ export function listenToDraftPreview<T = unknown>(
     if (!data || typeof data !== 'object') return
 
     if (data.type === EDGECMS_PREVIEW_MESSAGE_TYPE) {
-      if (options?.token && data.token && data.token !== options.token) {
+      if (options?.token && data.token !== options.token) {
         return
       }
       callback(data.payload)

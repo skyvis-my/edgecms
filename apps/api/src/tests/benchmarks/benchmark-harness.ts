@@ -197,7 +197,7 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
     const result = await timedHandle(app, testCase.request(i), timeoutMs)
     if (result.status !== testCase.expectedStatus) {
       throw new Error(
-        `${testCase.name} warmup returned ${result.status}, expected ${testCase.expectedStatus}`
+        `${testCase.name} warmup returned ${result.status}, expected ${testCase.expectedStatus}: ${result.body.slice(0, 300)}`
       )
     }
     await testCase.assertResponse?.(result.response, result.body)

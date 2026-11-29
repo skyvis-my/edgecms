@@ -1,11 +1,5 @@
 import { initializeWebhookProducerIfNeeded } from '@/commands/commands.controller'
-import type { Env } from '@/env'
-import {
-  createCompositeMetricSink,
-  createConsoleMetricSink,
-  createKvMetricSink,
-  setMetricSink,
-} from '@/observability/metrics'
+import { type Env, validateEnvBindings } from '@/env'
 import {
   getLoadedPlugins,
   type PluginRuntime,
@@ -35,6 +29,11 @@ export type BootstrapOptions = {
   env?: Env
   pluginRegistry?: PluginRegistry
   pluginRuntime?: PluginRuntime
+  /**
+   * Retained for API compatibility. Metric sink wiring is owned by the
+   * observability layer; bootstrap no longer installs a KV-backed sink
+   * (per-increment kv.put was a cost/latency hazard on every metric).
+   */
   configureMetrics?: boolean
 }
 
@@ -45,17 +44,9 @@ export type BootstrapResult = {
 
 export async function bootstrapApp(options: BootstrapOptions = {}): Promise<BootstrapResult> {
   const targetEnv = await resolveEnv(options.env)
+  validateEnvBindings(targetEnv)
   if (!targetEnv.BETTER_AUTH_SECRET || targetEnv.BETTER_AUTH_SECRET.trim().length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
-  }
-
-  if (options.configureMetrics !== false) {
-    setMetricSink(
-      createCompositeMetricSink(
-        createConsoleMetricSink(),
-        targetEnv.CACHE ? createKvMetricSink(targetEnv.CACHE) : undefined
-      )
-    )
   }
 
   const registry = options.pluginRegistry ?? options.pluginRuntime?.registry ?? pluginRegistry
@@ -82,14 +73,43 @@ export async function bootstrapApp(options: BootstrapOptions = {}): Promise<Boot
   }
 }
 
-let workerBootstrapped = false
+/**
+ * Shared in-flight bootstrap promises keyed by env object. Concurrent first
+ * requests await the SAME initialization instead of skipping it, and a failed
+ * boot clears its entry so the next request retries (no self-poisoning).
+ * WeakMap keeps per-env entries from leaking across isolates/tests.
+ */
+let bootstrapByEnv = new WeakMap<Env, Promise<void>>()
+let anonymousBootstrap: Promise<void> | undefined
 
 export async function ensureWorkerBootstrapped(workerEnv?: Env): Promise<void> {
-  if (workerBootstrapped) return
-  workerBootstrapped = true
-  await bootstrapApp({ env: workerEnv })
+  if (workerEnv) {
+    const existing = bootstrapByEnv.get(workerEnv)
+    if (existing) return existing
+    const promise = (async () => {
+      try {
+        await bootstrapApp({ env: workerEnv })
+      } catch (error) {
+        bootstrapByEnv.delete(workerEnv)
+        throw error
+      }
+    })()
+    bootstrapByEnv.set(workerEnv, promise)
+    return promise
+  }
+  if (anonymousBootstrap) return anonymousBootstrap
+  anonymousBootstrap = (async () => {
+    try {
+      await bootstrapApp()
+    } catch (error) {
+      anonymousBootstrap = undefined
+      throw error
+    }
+  })()
+  return anonymousBootstrap
 }
 
 export function resetWorkerBootstrapStateForTests(): void {
-  workerBootstrapped = false
+  bootstrapByEnv = new WeakMap()
+  anonymousBootstrap = undefined
 }

@@ -66,18 +66,21 @@ export const retentionService = {
    * @param db - Database connection
    * @param entryId - Entry ID to enforce retention for
    * @param config - Optional retention configuration (uses defaults if not provided)
+   * @param tenantId - Tenant scope for the entry lookup (required for tenant
+   *   entries; the repository fails closed when omitted)
    */
   async enforceRetention(
     db: Database,
     entryId: string,
-    config: Partial<RetentionConfig> = {}
+    config: Partial<RetentionConfig> = {},
+    tenantId?: string
   ): Promise<RetentionResult> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
     // Get current entry to determine latest version
     let entry: { version: number } | undefined
     try {
-      entry = await entriesRepository.findById(db, entryId)
+      entry = await entriesRepository.findById(db, entryId, tenantId)
     } catch {
       return { deleted: 0, kept: 0, reason: 'Entry not found' }
     }
@@ -145,16 +148,18 @@ export const retentionService = {
    * @param db - Database connection
    * @param entryId - Entry ID
    * @param config - Optional retention configuration
+   * @param tenantId - Tenant scope for the entry lookup
    */
   async previewRetention(
     db: Database,
     entryId: string,
-    config: Partial<RetentionConfig> = {}
+    config: Partial<RetentionConfig> = {},
+    tenantId?: string
   ): Promise<{ toDelete: EntryVersionRow[]; toKeep: EntryVersionRow[] }> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
     // Get current entry
-    const entry = await entriesRepository.findById(db, entryId)
+    const entry = await entriesRepository.findById(db, entryId, tenantId)
     if (!entry) {
       return { toDelete: [], toKeep: [] }
     }

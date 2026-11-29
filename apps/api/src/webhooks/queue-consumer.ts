@@ -21,6 +21,7 @@ import {
   validateWebhookDestination,
 } from './webhook-destination-policy'
 import { isUniqueConstraintViolation } from './outbox.repository'
+import { recordDeadDelivery } from './dead-letter.repository'
 import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
 
 const QUEUE_MAX_RETRIES = 5
@@ -160,7 +161,7 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   body: string
 }> {
   try {
-    const signingHeaders = await signPayload(message.webhookSecret, message.eventPayload)
+    const signingHeaders = await signPayload(message.webhookSecret ?? '', message.eventPayload)
 
     if (message.dryRun) {
       return {
@@ -178,7 +179,8 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       ...message.webhookHeaders,
     }
 
-    // Make HTTP POST request with timeout
+    // Make HTTP POST request with timeout. Redirects are refused: following
+    // them would bypass the SSRF destination validation applied to webhookUrl.
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), message.timeout * 1000)
     let response: Response
@@ -188,9 +190,18 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
         headers,
         body: JSON.stringify(message.eventPayload),
         signal: controller.signal,
+        redirect: 'manual',
       })
     } finally {
       clearTimeout(timeoutId)
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      return {
+        success: false,
+        status: response.status,
+        body: `Delivery refused: webhook endpoint returned redirect (${response.status}); redirects are not followed`,
+      }
     }
 
     // Read response body (limit to 10KB to avoid memory issues)
@@ -382,8 +393,19 @@ export async function handleQueue(
             createdAt: new Date().toISOString(),
           })
 
-          // Acknowledge to prevent infinite retry
-          msg.ack()
+          // Persist to the dead-letter table BEFORE acking so exhausted
+          // deliveries stay recoverable via admin redrive; if persistence
+          // fails, retry rather than silently losing the message.
+          const persisted = await recordDeadDelivery(env.DB, {
+            payload: message,
+            error: `Delivery exhausted after ${currentAttempt} attempts: HTTP ${result.status} ${result.body}`.slice(0, 2000),
+            attempts: currentAttempt,
+          })
+          if (persisted) {
+            msg.ack()
+          } else {
+            msg.retry({ delaySeconds: 60 })
+          }
 
           logger.error('webhook_delivery_exhausted', {
             webhookId: message.webhookId,
@@ -394,13 +416,31 @@ export async function handleQueue(
         }
       }
     } catch (error) {
-      // Unexpected error during processing
+      // Unexpected error during processing (poison message path).
+      const errorMessage = error instanceof Error ? error.message : String(error)
       logger.error('webhook_queue_processing_failed', {
-        error: error instanceof Error ? error.message : String(error),
+        error: errorMessage,
       })
 
-      // Retry the message to prevent data loss
-      msg.retry()
+      const attempts = (msg.attempts || 0) + 1
+      if (attempts >= QUEUE_MAX_RETRIES) {
+        // Retry budget exhausted: persist to dead_deliveries and ack so the
+        // message cannot hot-loop or be silently dropped by the queue.
+        await recordDeadDelivery(env.DB, {
+          payload: message,
+          error: errorMessage.slice(0, 2000),
+          attempts,
+        })
+        msg.ack()
+        logger.error('webhook_delivery_dead_lettered', {
+          webhookId: message.webhookId,
+          eventId: message.eventPayload?.id,
+          attempts,
+        })
+      } else {
+        // Retry with exponential backoff — never an immediate re-delivery.
+        msg.retry({ delaySeconds: calculateBackoffDelay(attempts) })
+      }
     }
   })
 }

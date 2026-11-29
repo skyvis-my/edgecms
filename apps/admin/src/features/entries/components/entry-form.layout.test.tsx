@@ -15,6 +15,13 @@ vi.mock('@/features/tenants/api', () => ({
 }))
 
 vi.mock('../api/entries-api', () => ({
+  entriesKeys: {
+    all: ['entries'],
+    lists: () => ['entries', 'list'],
+    list: (params?: unknown) => ['entries', 'list', params],
+    details: () => ['entries', 'detail'],
+    detail: (id: string) => ['entries', 'detail', id],
+  },
   useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: mockCreateEntryMutateAsync }),
   useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: mockUpdateEntryMutateAsync }),
   usePublishEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
