@@ -1,6 +1,8 @@
 export { DataTableBulkActions } from './bulk-actions'
 export { DataTableColumnHeader } from './column-header'
 export { DataTable } from './data-table'
+export { DataTableHeader, DataTableRows } from './table-sections'
 export { createSelectColumn } from './select-column'
+export { createRelativeTimeColumn, createSlugColumn, stickyColumnMeta } from './shared-columns'
 export { DataTablePagination } from './pagination'
 export { DataTableToolbar } from './toolbar'

@@ -4,6 +4,11 @@ import {
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
   normalizeAllowedAssetMimeTypes,
 } from '../../assets/file-policy'
+import {
+  createTenantApp,
+  getTenantContextStub,
+  hasTenantContextStub,
+} from '../helpers/tenant-context-stub'
 
 const mockDb = {} as D1Database
 const mockR2 = {
@@ -19,15 +24,8 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia(),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
-  hasTenantContext: (ctx: unknown) =>
-    typeof ctx === 'object' &&
-    ctx !== null &&
-    'tenant' in ctx &&
-    typeof (ctx as { tenant: unknown }).tenant === 'object' &&
-    (ctx as { tenant: unknown }).tenant !== null &&
-    'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
-    'resources' in ((ctx as { tenant: unknown }).tenant as object),
-  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
+  hasTenantContext: hasTenantContextStub,
+  getTenantContext: getTenantContextStub,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: mockR2 }),
   verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
@@ -60,15 +58,7 @@ const { assetsController } = await import(`../../assets/assets.controller?bypass
 
 describe('assetsController', () => {
   const app = new Elysia().use(assetsController)
-  const makeTenantApp = (tenantId = 't1') =>
-    new Elysia()
-      .derive(() => ({
-        tenant: {
-          tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
-          resources: { mode: 'shared' as const },
-        },
-      }))
-      .use(assetsController)
+  const makeTenantApp = (tenantId = 't1') => createTenantApp(assetsController, tenantId)
   const mockService = assetsService as unknown as {
     upload: ReturnType<typeof vi.fn>
     list: ReturnType<typeof vi.fn>

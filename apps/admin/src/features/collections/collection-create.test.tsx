@@ -1,44 +1,14 @@
 import '../../../test-utils/setup'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createWrapper,
+  mockLayoutChrome,
+  mockRouter,
+} from '../../../test-utils/component-test-helpers'
 import { CollectionCreate } from './collection-create'
 
-vi.mock('@tanstack/react-router', () => {
-  return {
-    Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
-      <a href={props.to}>{children}</a>
-    ),
-    useParams: vi.fn().mockReturnValue({ tenantSlug: 'test-tenant' }),
-    useNavigate: vi.fn().mockReturnValue(vi.fn()),
-  }
-})
-
-vi.mock('@/components/layout/header', () => ({
-  Header: ({ children }: { children: ReactNode }) => <header>{children}</header>,
-}))
-
-vi.mock('@/components/layout/main', () => ({
-  Main: ({ children, ...props }: { children: ReactNode; className?: string }) => (
-    <main {...props}>{children}</main>
-  ),
-}))
-
-vi.mock('@/components/search', () => ({
-  Search: () => <div data-testid='search' />,
-}))
-
-vi.mock('@/components/theme-switch', () => ({
-  ThemeSwitch: () => <div data-testid='theme-switch' />,
-}))
-
-vi.mock('@/components/config-drawer', () => ({
-  ConfigDrawer: () => <div data-testid='config-drawer' />,
-}))
-
-vi.mock('@/components/profile-dropdown', () => ({
-  ProfileDropdown: () => <div data-testid='profile-dropdown' />,
-}))
+mockRouter({ tenantSlug: 'test-tenant' })
+mockLayoutChrome()
 
 vi.mock('./components/collection-form', () => ({
   CollectionForm: ({ mode, createSingleton }: { mode: string; createSingleton?: boolean }) => (
@@ -51,15 +21,6 @@ vi.mock('./components/collection-form', () => ({
     </div>
   ),
 }))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  }
-}
 
 describe('CollectionCreate', () => {
   beforeEach(() => {

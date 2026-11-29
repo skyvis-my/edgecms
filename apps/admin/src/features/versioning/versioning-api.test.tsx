@@ -1,64 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockEdenClient,
+  mockOfflineSync,
+  mockTenantStorage,
+  stubNavigatorOnline,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const edenPost = vi.fn()
-const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost,
-  edenPut: vi.fn(),
-  edenDelete: vi.fn(),
-}))
-
-vi.mock('@/features/sync/offline-http-queue', () => ({
-  canQueueOfflineMutation: () => true,
-}))
-
-vi.mock('@/features/sync/local-db', () => ({
-  db: {
-    commandQueue: {
-      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
-      where: vi.fn().mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          count: vi.fn().mockResolvedValue(0),
-        }),
-      }),
-    },
-  },
-}))
-
-vi.mock('@/features/sync/sync-store', () => ({
-  useSyncStore: {
-    getState: () => ({
-      refreshCounts: vi.fn().mockResolvedValue(undefined),
-    }),
-  },
-}))
-
-vi.mock('@/lib/tenant-storage', () => ({
-  getCurrentTenantSlug: () => 'test-tenant',
-}))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
+const { edenGet, edenPost } = mockEdenClient()
+const { commandQueueAdd } = mockOfflineSync()
+mockTenantStorage()
 
 describe('versioning api hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
+    stubNavigatorOnline(true)
   })
 
   it('fetches versions list and respects disabled state for missing entry id', async () => {
@@ -68,7 +25,7 @@ describe('versioning api hooks', () => {
       meta: { pagination: { total: 0, page: 2, perPage: 10, hasMore: false } },
     })
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
 
     const disabled = renderHook(() => useVersions(''), { wrapper })
     expect(disabled.result.current.fetchStatus).toBe('idle')
@@ -96,7 +53,7 @@ describe('versioning api hooks', () => {
         diffs: [{ field: 'title', before: 'A', after: 'B', action: 'update' }],
       })
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
 
     const disabledVersion = renderHook(() => useVersion('entry_1', ''), { wrapper })
     expect(disabledVersion.result.current.fetchStatus).toBe('idle')
@@ -129,8 +86,7 @@ describe('versioning api hooks', () => {
       createdBy: null,
     })
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const hook = renderHook(() => useRollback(), { wrapper })
     await hook.result.current.mutateAsync({ entryId: 'entry_1', versionId: 'version_1' })
@@ -142,16 +98,15 @@ describe('versioning api hooks', () => {
 
   it('queues rollback mutation offline for sync replay', async () => {
     const { useRollback } = await import(`./api?bypass=${Date.now()}`)
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useRollback(), { wrapper })
 
-    const originalOnLine = navigator.onLine
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    const restoreOnline = stubNavigatorOnline(false)
 
     await result.current.mutateAsync({ entryId: 'entry_1', versionId: 'version_1' })
 
     expect(edenPost).not.toHaveBeenCalled()
-    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+    expect(commandQueueAdd).toHaveBeenCalledWith(
       expect.objectContaining({
         envelope: expect.objectContaining({
           type: 'httpMutation',
@@ -165,6 +120,6 @@ describe('versioning api hooks', () => {
       })
     )
 
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
+    restoreOnline()
   })
 })

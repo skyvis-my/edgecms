@@ -1,8 +1,10 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
+import type { TenantContext } from '@/tenants/tenant-context'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
@@ -47,6 +49,154 @@ export function initializeWebhookProducerIfNeeded(
   }
 }
 
+interface CommandRequestContext {
+  body: {
+    type: CommandEnvelope['type']
+    payload: Record<string, unknown>
+    actor: { userId: string; source: CommandEnvelope['actor']['source'] }
+    optimisticVersion?: number
+    transactionId?: string
+    dryRun?: boolean
+    previewReceipt?: string
+    idempotencyKey?: string
+    timestamp: string
+  }
+  request: Request
+  headers: Record<string, string | undefined>
+  set: { status?: unknown; headers: Record<string, string> }
+  user: { id: string }
+  db: Database
+  kv: KVNamespace
+  workerEnv: Env
+  tenantCtx?: TenantContext
+  requestId?: string
+  waitUntil?: unknown
+}
+
+function resolveIdempotencyKey(elysiaCtx: CommandRequestContext): string | undefined {
+  return (
+    elysiaCtx.headers['idempotency-key'] ||
+    elysiaCtx.request.headers.get('idempotency-key') ||
+    elysiaCtx.body.idempotencyKey ||
+    undefined
+  )
+}
+
+function buildCommandEnvelope(
+  body: CommandRequestContext['body'],
+  userId: string,
+  idempotencyKey: string | undefined
+): CommandEnvelope {
+  return {
+    type: body.type,
+    payload: body.payload,
+    actor: {
+      userId,
+      source: body.actor.source,
+    },
+    optimisticVersion: body.optimisticVersion,
+    transactionId: body.transactionId,
+    dryRun: body.dryRun,
+    previewReceipt: body.previewReceipt,
+    idempotencyKey,
+    timestamp: body.timestamp,
+  }
+}
+
+function buildCommandContext(
+  elysiaCtx: CommandRequestContext,
+  actor: CommandEnvelope['actor'],
+  idempotencyKey: string | undefined
+): CommandContext {
+  const tenantId = elysiaCtx.tenantCtx?.tenant.id
+  return {
+    db: elysiaCtx.db,
+    actor,
+    tenantScope: tenantId,
+    kv: elysiaCtx.kv,
+    env: elysiaCtx.workerEnv,
+    executionCtx: getCommandExecutionCtx(elysiaCtx),
+    syncChannel: tenantId ?? 'global',
+    idempotencyKey,
+    hostHooks: createCommandHostHooks(getHostRuntime(elysiaCtx.request), {
+      source: elysiaCtx,
+      tenant: elysiaCtx.tenantCtx?.tenant,
+      actorId: actor.userId,
+    }),
+    requestMeta: {
+      requestId: elysiaCtx.requestId ?? crypto.randomUUID(),
+      pathname: getRequestPathname(elysiaCtx.request),
+      method: elysiaCtx.request.method,
+    },
+  }
+}
+
+function applyCacheTagPurgeHeaders(
+  headers: CommandRequestContext['set']['headers'],
+  status: CommandResult['status'],
+  invalidatedCacheTags: string[] | undefined
+): void {
+  if (status !== 'success') return
+  if (!invalidatedCacheTags || invalidatedCacheTags.length === 0) return
+
+  const purgeHeaderValue = invalidatedCacheTags.join(',')
+  headers['Cache-Tag-Purge'] = purgeHeaderValue
+  headers['X-Cache-Tag-Purge'] = purgeHeaderValue
+  headers['CF-Cache-Purge'] = purgeHeaderValue
+}
+
+function buildCommandFailureResponse(result: CommandResult) {
+  const limitError = getCommandLimitError(result)
+  if (limitError && result.error) {
+    return {
+      status: limitError.status,
+      body: createErrorEnvelope(result.error.code, result.error.message, limitError.details),
+    }
+  }
+
+  if (result.error) {
+    return {
+      status: COMMAND_ERROR_STATUS_MAP[result.error.code] ?? 500,
+      body: createErrorEnvelope(result.error.code, result.error.message),
+    }
+  }
+
+  return {
+    status: 500,
+    body: createErrorEnvelope('INTERNAL_ERROR', 'Command execution failed with unknown error'),
+  }
+}
+
+function buildCommandResponse(result: CommandResult) {
+  if (result.status === 'success') {
+    return {
+      status: result.type === 'createEntry' ? 201 : 200,
+      body: { success: true as const, data: result },
+    }
+  }
+
+  if (result.status === 'dry_run') {
+    return { status: 200, body: { success: true as const, data: result } }
+  }
+
+  return buildCommandFailureResponse(result)
+}
+
+async function handleCommandRequest(elysiaCtx: CommandRequestContext) {
+  const { set } = elysiaCtx
+  const idempotencyKey = resolveIdempotencyKey(elysiaCtx)
+  const envelope = buildCommandEnvelope(elysiaCtx.body, elysiaCtx.user.id, idempotencyKey)
+  const ctx = buildCommandContext(elysiaCtx, envelope.actor, idempotencyKey)
+
+  const result: CommandResult = await executeCommand(ctx, envelope)
+
+  applyCacheTagPurgeHeaders(set.headers, result.status, ctx.invalidatedCacheTags)
+
+  const response = buildCommandResponse(result)
+  set.status = response.status
+  return response.body
+}
+
 export const commandsController = new Elysia({ prefix: '/api/admin/commands', normalize: 'typebox' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
@@ -86,87 +236,4 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       idempotencyKey: t.Optional(t.String({ minLength: 1 })),
       timestamp: t.String(),
     }),
-  }, async (elysiaCtx) => {
-    const { body, user, set, db, kv, workerEnv, tenantCtx } = elysiaCtx
-    const requestPathname = getRequestPathname(elysiaCtx.request)
-    const syncChannel = tenantCtx?.tenant.id ?? 'global'
-  
-    const idempotencyKey =
-      (elysiaCtx.headers as Record<string, string | undefined>)['idempotency-key'] ||
-      elysiaCtx.request.headers.get('idempotency-key') ||
-      (body as { idempotencyKey?: string }).idempotencyKey
-  
-    const envelope: CommandEnvelope = {
-      type: body.type as CommandEnvelope['type'],
-      payload: body.payload,
-      actor: {
-        userId: user.id,
-        source: body.actor.source as 'admin' | 'ai' | 'sync' | 'scheduler',
-      },
-      optimisticVersion: body.optimisticVersion,
-      transactionId: body.transactionId,
-      dryRun: body.dryRun,
-      previewReceipt: body.previewReceipt,
-      idempotencyKey: idempotencyKey || undefined,
-      timestamp: body.timestamp,
-    }
-  
-    const ctx: CommandContext = {
-      db,
-      actor: envelope.actor,
-      tenantScope: tenantCtx?.tenant.id,
-      kv,
-      env: workerEnv,
-      executionCtx: getCommandExecutionCtx(elysiaCtx),
-      syncChannel,
-      idempotencyKey: idempotencyKey || undefined,
-      hostHooks: createCommandHostHooks(getHostRuntime(elysiaCtx.request), {
-        source: elysiaCtx,
-        tenant: tenantCtx?.tenant,
-        actorId: user.id,
-      }),
-      requestMeta: {
-        requestId:
-          (elysiaCtx as unknown as { requestId?: string }).requestId ?? crypto.randomUUID(),
-        pathname: requestPathname,
-        method: elysiaCtx.request.method,
-      },
-    }
-  
-    const result: CommandResult = await executeCommand(ctx, envelope)
-  
-    if (result.status === 'success') {
-      if (ctx.invalidatedCacheTags && ctx.invalidatedCacheTags.length > 0) {
-        const purgeHeaderValue = ctx.invalidatedCacheTags.join(',')
-        set.headers['Cache-Tag-Purge'] = purgeHeaderValue
-        set.headers['X-Cache-Tag-Purge'] = purgeHeaderValue
-        set.headers['CF-Cache-Purge'] = purgeHeaderValue
-      }
-  
-      if (result.type === 'createEntry') {
-        set.status = 201
-      } else {
-        set.status = 200
-      }
-      return { success: true as const, data: result }
-    }
-  
-    if (result.status === 'dry_run') {
-      set.status = 200
-      return { success: true as const, data: result }
-    }
-  
-    const limitError = getCommandLimitError(result)
-    if (limitError && result.error) {
-      set.status = limitError.status
-      return createErrorEnvelope(result.error.code, result.error.message, limitError.details)
-    }
-
-    if (result.error) {
-      set.status = COMMAND_ERROR_STATUS_MAP[result.error.code] ?? 500
-      return createErrorEnvelope(result.error.code, result.error.message)
-    }
-  
-    set.status = 500
-    return createErrorEnvelope('INTERNAL_ERROR', 'Command execution failed with unknown error')
-  })
+  }, (elysiaCtx) => handleCommandRequest(elysiaCtx as unknown as CommandRequestContext))

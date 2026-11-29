@@ -1,9 +1,9 @@
-import { betterAuth } from 'better-auth'
+import { betterAuth, type BetterAuthOptions } from 'better-auth'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { createAuthMiddleware } from 'better-auth/api'
 import { twoFactor } from 'better-auth/plugins/two-factor'
 import { drizzle } from 'drizzle-orm/d1'
-import { createDb } from '@/database/db'
+import { createDb, type Database } from '@/database/db'
 import * as schema from '@/database/schema'
 import type { Env } from '@/env'
 import { invitesService } from '@/invites/invites.service'
@@ -110,32 +110,45 @@ export function __resetAuthCacheForTests(): void {
   activeAuthMaps.clear()
 }
 
-export function createAuth(
-  d1: D1Database,
-  options?: CreateAuthOptions
-) {
+type SignupGuards = {
+  gateDb: Database
+  policies: AuthPolicies
+  superAdminEmails: string[]
+}
+
+function assertAuthSecret(options?: CreateAuthOptions): string {
   const secret = options?.secret?.trim()
   if (!secret || secret.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
   }
+  return secret
+}
 
-  const cacheKey = buildOptionsKey(options)
-  if (typeof d1 === 'object' && d1 !== null) {
-    const existing = authCache.get(d1)?.get(cacheKey)
-    if (existing) {
-      return existing
-    }
+function isCacheableD1(d1: D1Database): boolean {
+  return typeof d1 === 'object' && d1 !== null
+}
+
+function readCachedAuth(d1: D1Database, cacheKey: string): any {
+  if (!isCacheableD1(d1)) return undefined
+  return authCache.get(d1)?.get(cacheKey)
+}
+
+function storeCachedAuth(d1: D1Database, cacheKey: string, instance: any): void {
+  if (!isCacheableD1(d1)) return
+  let d1Map = authCache.get(d1)
+  if (!d1Map) {
+    d1Map = new Map()
+    authCache.set(d1, d1Map)
+    activeAuthMaps.add(d1Map)
   }
+  d1Map.set(cacheKey, instance)
+}
 
-  const db = drizzle(d1, { schema })
-  const gateDb = createDb(d1)
-  const policies = options?.policies ?? DEFAULT_POLICIES
-  const emailSender = policies.emailSender
-  const superAdminEmails = options?.superAdminEmails ?? []
-  const trustedOrigins = Array.from(
+function buildTrustedOrigins(baseURL: string | undefined): string[] {
+  return Array.from(
     new Set(
       [
-        options?.baseURL,
+        baseURL,
         'http://localhost:5173',
         'http://127.0.0.1:5173',
         'http://localhost:4173',
@@ -147,6 +160,120 @@ export function createAuth(
         .map((origin) => origin.replace(/\/$/, ''))
     )
   )
+}
+
+function buildEmailVerification(
+  emailSender: AuthEmailSender | undefined
+): Partial<Pick<BetterAuthOptions, 'emailVerification'>> {
+  if (!emailSender) return {}
+  return {
+    emailVerification: {
+      sendOnSignUp: true,
+      sendOnSignIn: true,
+      autoSignInAfterVerification: false,
+      async sendVerificationEmail({ user, url }: { user: { email: string }; url: string }) {
+        await emailSender.send({
+          to: user.email,
+          subject: 'Verify your email address',
+          text: `Open this link to verify your email address and sign in:\n\n${url}\n\nIf you did not create an account, ignore this email.`,
+        })
+      },
+    },
+  }
+}
+
+function buildSocialProviders(
+  options?: CreateAuthOptions,
+  microsoftProvider?: ReturnType<typeof toBetterAuthMicrosoftProvider>
+): BetterAuthOptions['socialProviders'] {
+  return {
+    ...(microsoftProvider ? { microsoft: microsoftProvider } : {}),
+    ...(options?.google?.clientId && options?.google?.clientSecret
+      ? {
+          google: {
+            clientId: options.google.clientId,
+            clientSecret: options.google.clientSecret,
+          },
+        }
+      : {}),
+  }
+}
+
+function buildSignupHooks(guards: SignupGuards): NonNullable<BetterAuthOptions['hooks']> {
+  return {
+    before: createAuthMiddleware(async (ctx) => {
+      if (ctx.path !== '/sign-up/email') return
+      const email = (ctx.body as { email?: unknown } | undefined)?.email
+      const normalizedEmail = typeof email === 'string' ? email : ''
+      enforceSuperAdminEmailSignup({
+        email: normalizedEmail,
+        superAdminEmails: guards.superAdminEmails,
+        emailVerified: false,
+        verificationEnforced: Boolean(guards.policies.emailSender),
+      })
+      await enforceSignupPolicy(guards.gateDb, {
+        policy: guards.policies.signupPolicy,
+        email: normalizedEmail,
+        inviteToken: readInviteToken(ctx),
+        mode: 'check',
+      })
+    }),
+  }
+}
+
+function buildDatabaseHooks(
+  guards: SignupGuards
+): NonNullable<BetterAuthOptions['databaseHooks']> {
+  const { gateDb, policies, superAdminEmails } = guards
+  return {
+    user: {
+      create: {
+        async before(newUser, ctx) {
+          enforceSuperAdminEmailSignup({
+            email: newUser.email,
+            superAdminEmails,
+            emailVerified: newUser.emailVerified === true,
+            verificationEnforced: Boolean(policies.emailSender),
+          })
+          await enforceSignupPolicy(gateDb, {
+            policy: policies.signupPolicy,
+            email: newUser.email,
+            inviteToken: readInviteToken(ctx),
+            mode: 'consume',
+          })
+        },
+        async after(createdUser, ctx) {
+          if (policies.signupPolicy !== 'invite-only') return
+          const token = readInviteToken(ctx)
+          if (token) await invitesService.complete(gateDb, { token, userId: createdUser.id })
+        },
+      },
+    },
+    session: {
+      create: {
+        async before(newSession, ctx) {
+          return { data: { ...newSession, mfaVerified: resolveSessionMfa(newSession, ctx) } }
+        },
+      },
+    },
+  }
+}
+
+export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
+  const secret = assertAuthSecret(options)
+
+  const cacheKey = buildOptionsKey(options)
+  const cached = readCachedAuth(d1, cacheKey)
+  if (cached) {
+    return cached
+  }
+
+  const db = drizzle(d1, { schema })
+  const guards: SignupGuards = {
+    gateDb: createDb(d1),
+    policies: options?.policies ?? DEFAULT_POLICIES,
+    superAdminEmails: options?.superAdminEmails ?? [],
+  }
 
   const microsoftProvider = toBetterAuthMicrosoftProvider(
     resolveEntraAuthConfig({
@@ -162,7 +289,7 @@ export function createAuth(
     basePath: '/api/auth',
     secret,
     baseURL: options?.baseURL,
-    trustedOrigins,
+    trustedOrigins: buildTrustedOrigins(options?.baseURL),
     database: drizzleAdapter(db, {
       provider: 'sqlite',
       schema: {
@@ -178,24 +305,9 @@ export function createAuth(
       enabled: true,
       minPasswordLength: 8,
       maxPasswordLength: 128,
-      requireEmailVerification: Boolean(emailSender),
+      requireEmailVerification: Boolean(guards.policies.emailSender),
     },
-    ...(emailSender
-      ? {
-          emailVerification: {
-            sendOnSignUp: true,
-            sendOnSignIn: true,
-            autoSignInAfterVerification: false,
-            async sendVerificationEmail({ user, url }: { user: { email: string }; url: string }) {
-              await emailSender.send({
-                to: user.email,
-                subject: 'Verify your email address',
-                text: `Open this link to verify your email address and sign in:\n\n${url}\n\nIf you did not create an account, ignore this email.`,
-              })
-            },
-          },
-        }
-      : {}),
+    ...buildEmailVerification(guards.policies.emailSender),
     user: {
       additionalFields: {
         role: {
@@ -206,56 +318,8 @@ export function createAuth(
       },
     },
     plugins: [twoFactor({ issuer: 'EdgeCMS' })],
-    hooks: {
-      before: createAuthMiddleware(async (ctx) => {
-        if (ctx.path !== '/sign-up/email') return
-        const email = (ctx.body as { email?: unknown } | undefined)?.email
-        enforceSuperAdminEmailSignup({
-          email: typeof email === 'string' ? email : '',
-          superAdminEmails,
-          emailVerified: false,
-          verificationEnforced: Boolean(emailSender),
-        })
-        await enforceSignupPolicy(gateDb, {
-          policy: policies.signupPolicy,
-          email: typeof email === 'string' ? email : '',
-          inviteToken: readInviteToken(ctx),
-          mode: 'check',
-        })
-      }),
-    },
-    databaseHooks: {
-      user: {
-        create: {
-          async before(newUser, ctx) {
-            enforceSuperAdminEmailSignup({
-              email: newUser.email,
-              superAdminEmails,
-              emailVerified: newUser.emailVerified === true,
-              verificationEnforced: Boolean(emailSender),
-            })
-            await enforceSignupPolicy(gateDb, {
-              policy: policies.signupPolicy,
-              email: newUser.email,
-              inviteToken: readInviteToken(ctx),
-              mode: 'consume',
-            })
-          },
-          async after(createdUser, ctx) {
-            if (policies.signupPolicy !== 'invite-only') return
-            const token = readInviteToken(ctx)
-            if (token) await invitesService.complete(gateDb, { token, userId: createdUser.id })
-          },
-        },
-      },
-      session: {
-        create: {
-          async before(newSession, ctx) {
-            return { data: { ...newSession, mfaVerified: resolveSessionMfa(newSession, ctx) } }
-          },
-        },
-      },
-    },
+    hooks: buildSignupHooks(guards),
+    databaseHooks: buildDatabaseHooks(guards),
     session: {
       additionalFields: {
         mfaVerified: {
@@ -277,28 +341,10 @@ export function createAuth(
         enabled: false,
       },
     },
-    socialProviders: {
-      ...(microsoftProvider ? { microsoft: microsoftProvider } : {}),
-      ...(options?.google?.clientId && options?.google?.clientSecret
-        ? {
-            google: {
-              clientId: options.google.clientId,
-              clientSecret: options.google.clientSecret,
-            },
-          }
-        : {}),
-    },
+    socialProviders: buildSocialProviders(options, microsoftProvider),
   })
 
-  if (typeof d1 === 'object' && d1 !== null) {
-    let d1Map = authCache.get(d1)
-    if (!d1Map) {
-      d1Map = new Map()
-      authCache.set(d1, d1Map)
-      activeAuthMaps.add(d1Map)
-    }
-    d1Map.set(cacheKey, instance)
-  }
+  storeCachedAuth(d1, cacheKey, instance)
 
   return instance
 }

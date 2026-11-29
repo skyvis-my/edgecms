@@ -155,7 +155,109 @@ function buildRuntimeAiTools(): RuntimeAiToolDefinition[] {
   return [...toolsByName.values()]
 }
 
-// fallow-ignore-next-line unused-export, complexity
+type AiToolCallLike = { toolName: string; args?: unknown }
+type AiStepLike = { toolCalls?: readonly AiToolCallLike[] | null }
+
+function buildRuntimeToolDefs(
+  runtimeToolDefinitions: RuntimeAiToolDefinition[]
+): Record<string, ReturnType<typeof tool<unknown, never>>> {
+  const tools: Record<string, ReturnType<typeof tool<unknown, never>>> = {}
+  for (const toolDef of runtimeToolDefinitions) {
+    const rawSchema = unwrapSchema(toolDef.parameters)
+    tools[toolDef.name] = tool({
+      description: toolDef.description,
+      inputSchema: jsonSchema(rawSchema as any),
+    })
+  }
+  return tools
+}
+
+function reportAiUsage(
+  onUsage: AiUsageListener,
+  tier: string,
+  result: { usage?: { inputTokens?: number; outputTokens?: number }; totalUsage?: { inputTokens?: number; outputTokens?: number } }
+): void {
+  const usage = result.totalUsage ?? result.usage
+  try {
+    onUsage({
+      tier,
+      inputTokens: usage?.inputTokens ?? 0,
+      outputTokens: usage?.outputTokens ?? 0,
+    })
+  } catch {
+  }
+}
+
+function assertToolArgumentsValid(
+  toolDefinition: RuntimeAiToolDefinition,
+  toolName: string,
+  toolCallArgs: unknown
+): void {
+  if (typeof toolDefinition.parameters !== 'function') return
+
+  const validationResult = (toolDefinition.parameters as (data: unknown) => unknown)(toolCallArgs)
+  if (validationResult instanceof SchemaError) {
+    throw new Error(`Invalid tool arguments for ${toolName}: ${validationResult.toString()}`)
+  }
+  if (typeof validationResult !== 'object' || validationResult === null) return
+
+  const errRecord = validationResult as {
+    problems?: Array<{ message?: string }>
+    issues?: Array<{ message?: string }>
+  }
+  const issueList = errRecord.problems ?? errRecord.issues
+  if (!issueList || issueList.length === 0) return
+
+  const message = issueList.map((item) => item.message ?? 'Validation failed').join(', ')
+  throw new Error(`Invalid tool arguments for ${toolName}: ${message}`)
+}
+
+function toolCallToEnvelopes(
+  toolCall: AiToolCallLike,
+  toolsByName: ReadonlyMap<string, RuntimeAiToolDefinition>,
+  timestamp: string
+): CommandEnvelope[] {
+  const toolDefinition = toolsByName.get(toolCall.toolName)
+  if (!toolDefinition) {
+    throw new Error(`Unknown tool call: ${toolCall.toolName}`)
+  }
+
+  const toolCallArgs = 'args' in toolCall ? toolCall.args : undefined
+  assertToolArgumentsValid(toolDefinition, toolCall.toolName, toolCallArgs)
+
+  const toolArgs =
+    typeof toolCallArgs === 'object' && toolCallArgs !== null
+      ? (toolCallArgs as Record<string, unknown>)
+      : {}
+
+  return toolDefinition
+    .toCommands(toolArgs)
+    .map((mappedCommand) => ({
+      type: mappedCommand.type,
+      payload: mappedCommand.payload,
+      actor: {
+        userId: '', // Will be set by the controller from authenticated user
+        source: 'ai',
+      },
+      timestamp,
+    }))
+}
+
+function collectCommandsFromSteps(
+  steps: readonly AiStepLike[] | undefined | null,
+  toolsByName: ReadonlyMap<string, RuntimeAiToolDefinition>,
+  timestamp: string
+): CommandEnvelope[] {
+  const commands: CommandEnvelope[] = []
+  for (const step of steps ?? []) {
+    for (const toolCall of step.toolCalls ?? []) {
+      commands.push(...toolCallToEnvelopes(toolCall, toolsByName, timestamp))
+    }
+  }
+  return commands
+}
+
+// fallow-ignore-next-line unused-export
 export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
@@ -179,14 +281,7 @@ export async function generateCommands(
   const runtimeToolDefinitionByName = new Map(
     runtimeToolDefinitions.map((toolDef) => [toolDef.name, toolDef] as const)
   )
-  const tools: Record<string, ReturnType<typeof tool<unknown, never>>> = {}
-  for (const toolDef of runtimeToolDefinitions) {
-    const rawSchema = unwrapSchema(toolDef.parameters)
-    tools[toolDef.name] = tool({
-      description: toolDef.description,
-      inputSchema: jsonSchema(rawSchema as any),
-    })
-  }
+  const tools = buildRuntimeToolDefs(runtimeToolDefinitions)
 
   const tier = inferTierForPrompt(prompt)
   const model = getModel(tier, env, metadata)
@@ -199,15 +294,7 @@ export async function generateCommands(
   })
 
   if (metadata?.onUsage) {
-    const usage = result.totalUsage ?? result.usage
-    try {
-      metadata.onUsage({
-        tier,
-        inputTokens: usage?.inputTokens ?? 0,
-        outputTokens: usage?.outputTokens ?? 0,
-      })
-    } catch {
-    }
+    reportAiUsage(metadata.onUsage, tier, result)
   }
 
   logAIRequest({
@@ -223,61 +310,11 @@ export async function generateCommands(
     timestamp: new Date().toISOString(),
   })
 
-  const commands: CommandEnvelope[] = []
-  const now = new Date().toISOString()
-
-  if (result.steps) {
-    for (const step of result.steps) {
-      if (step.toolCalls) {
-        for (const toolCall of step.toolCalls) {
-          const toolDefinition = runtimeToolDefinitionByName.get(toolCall.toolName)
-          if (!toolDefinition) {
-            throw new Error(`Unknown tool call: ${toolCall.toolName}`)
-          }
-
-          const toolCallArgs =
-            'args' in toolCall ? (toolCall as { args: unknown }).args : undefined
-
-          if (typeof toolDefinition.parameters === 'function') {
-            const validationResult = (toolDefinition.parameters as (data: unknown) => unknown)(toolCallArgs)
-            if (validationResult instanceof SchemaError) {
-              throw new Error(`Invalid tool arguments for ${toolCall.toolName}: ${validationResult.toString()}`)
-            }
-            if (typeof validationResult === 'object' && validationResult !== null) {
-              const errRecord = validationResult as {
-                problems?: Array<{ message?: string }>
-                issues?: Array<{ message?: string }>
-              }
-              const issueList = errRecord.problems ?? errRecord.issues
-              if (issueList && issueList.length > 0) {
-                const message = issueList.map((item) => item.message ?? 'Validation failed').join(', ')
-                throw new Error(`Invalid tool arguments for ${toolCall.toolName}: ${message}`)
-              }
-            }
-          }
-
-          const toolArgs =
-            typeof toolCallArgs === 'object' && toolCallArgs !== null
-              ? (toolCallArgs as Record<string, unknown>)
-              : {}
-          const mappedCommands = toolDefinition.toCommands(toolArgs)
-          for (const mappedCommand of mappedCommands) {
-            const envelope: CommandEnvelope = {
-              type: mappedCommand.type,
-              payload: mappedCommand.payload,
-              actor: {
-                userId: '', // Will be set by the controller from authenticated user
-                source: 'ai',
-              },
-              timestamp: now,
-            }
-
-            commands.push(envelope)
-          }
-        }
-      }
-    }
-  }
+  const commands = collectCommandsFromSteps(
+    result.steps,
+    runtimeToolDefinitionByName,
+    new Date().toISOString()
+  )
 
   const explanation = result.text || 'Commands generated successfully.'
 

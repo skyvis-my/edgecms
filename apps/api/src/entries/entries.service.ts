@@ -45,43 +45,61 @@ function deriveSlugFromData(data: Record<string, unknown>, defaultLocale?: strin
   return null
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validateSupportedLocaleKeys(
+  fieldName: string,
+  localeKeys: string[],
+  supportedLocales: string[]
+): FieldValidationResult {
+  for (const localeKey of localeKeys) {
+    if (!supportedLocales.includes(localeKey)) {
+      return {
+        valid: false,
+        error: `Field '${fieldName}' contains unsupported locale '${localeKey}'. Supported locales: ${supportedLocales.join(', ')}`,
+      }
+    }
+  }
+
+  return { valid: true }
+}
+
+function validateLocalizedFieldValue(
+  fieldName: string,
+  value: unknown,
+  supportedLocales: string[]
+): FieldValidationResult {
+  if (!isPlainRecord(value)) {
+    return {
+      valid: false,
+      error: `Field '${fieldName}' is localizable and must be an object with locale keys (e.g., { en: "value", fr: "valeur" })`,
+    }
+  }
+
+  const localeKeys = Object.keys(value)
+  if (localeKeys.length === 0) {
+    return { valid: false, error: `Field '${fieldName}' is localizable but has no locale values` }
+  }
+
+  return validateSupportedLocaleKeys(fieldName, localeKeys, supportedLocales)
+}
+
 function validateLocalizedFields(
   data: Record<string, unknown>,
   fields: Array<{ name: string; localizable: boolean }>,
   supportedLocales: string[]
-): { valid: true } | { valid: false; error: string } {
+): FieldValidationResult {
   for (const field of fields) {
     const value = data[field.name]
 
     if (value === undefined) continue
 
-    if (field.localizable) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return {
-          valid: false,
-          error: `Field '${field.name}' is localizable and must be an object with locale keys (e.g., { en: "value", fr: "valeur" })`,
-        }
-      }
+    if (!field.localizable) continue
 
-      const localeObj = value as Record<string, unknown>
-      const localeKeys = Object.keys(localeObj)
-
-      if (localeKeys.length === 0) {
-        return {
-          valid: false,
-          error: `Field '${field.name}' is localizable but has no locale values`,
-        }
-      }
-
-      for (const localeKey of localeKeys) {
-        if (!supportedLocales.includes(localeKey)) {
-          return {
-            valid: false,
-            error: `Field '${field.name}' contains unsupported locale '${localeKey}'. Supported locales: ${supportedLocales.join(', ')}`,
-          }
-        }
-      }
-    }
+    const validation = validateLocalizedFieldValue(field.name, value, supportedLocales)
+    if (!validation.valid) return validation
   }
 
   return { valid: true }
@@ -210,68 +228,113 @@ function validateFieldValueType(
   }
 }
 
+function validateLocalizableEntryValue(
+  field: FieldDefinitionValidation,
+  value: unknown
+): FieldValidationResult {
+  if (!isPlainRecord(value)) {
+    return {
+      valid: false,
+      error: `Field '${field.name}' is localizable and must be an object with locale keys`,
+    }
+  }
+  return { valid: true }
+}
+
+function validateRequiredLocaleCoverage(
+  field: FieldDefinitionValidation,
+  localeMap: Record<string, unknown>
+): FieldValidationResult {
+  if (!field.required) return { valid: true }
+
+  const hasAnyMeaningfulLocaleValue = Object.values(localeMap).some(
+    (localeValue) => !isMissingFieldValue(field, localeValue)
+  )
+  if (hasAnyMeaningfulLocaleValue) return { valid: true }
+
+  return { valid: false, error: `Field '${field.name}' is required` }
+}
+
+function validateLocaleEntriesAgainstType(
+  field: FieldDefinitionValidation,
+  localeMap: Record<string, unknown>
+): FieldValidationResult {
+  for (const [localeKey, localeValue] of Object.entries(localeMap)) {
+    if (isMissingFieldValue(field, localeValue)) {
+      continue
+    }
+    const validation = validateFieldValueType(field, localeValue)
+    if (!validation.valid) {
+      return {
+        valid: false,
+        error: `${validation.error} (locale '${localeKey}')`,
+      }
+    }
+  }
+
+  return { valid: true }
+}
+
+function validateLocalizableEntryField(
+  field: FieldDefinitionValidation,
+  value: unknown
+): FieldValidationResult {
+  const shapeValidation = validateLocalizableEntryValue(field, value)
+  if (!shapeValidation.valid) return shapeValidation
+
+  const localeMap = value as Record<string, unknown>
+  const coverageValidation = validateRequiredLocaleCoverage(field, localeMap)
+  if (!coverageValidation.valid) return coverageValidation
+
+  return validateLocaleEntriesAgainstType(field, localeMap)
+}
+
+function validateAbsentFieldValue(
+  field: FieldDefinitionValidation,
+  requireRequiredFields: boolean
+): FieldValidationResult {
+  if (requireRequiredFields && field.required) {
+    return { valid: false, error: `Missing required field '${field.name}'` }
+  }
+  return { valid: true }
+}
+
+function validateBlankFieldValue(field: FieldDefinitionValidation): FieldValidationResult {
+  if (field.required) {
+    return { valid: false, error: `Field '${field.name}' is required` }
+  }
+  return { valid: true }
+}
+
+function validatePresentFieldValue(
+  field: FieldDefinitionValidation,
+  value: unknown
+): FieldValidationResult {
+  if (field.localizable) {
+    return validateLocalizableEntryField(field, value)
+  }
+
+  if (isMissingFieldValue(field, value)) {
+    return validateBlankFieldValue(field)
+  }
+
+  return validateFieldValueType(field, value)
+}
+
 function validateEntryFieldData(
   data: Record<string, unknown>,
   fields: FieldDefinitionValidation[],
   requireRequiredFields: boolean
-): { valid: true } | { valid: false; error: string } {
+): FieldValidationResult {
   for (const field of fields) {
     const value = data[field.name]
-    const hasFieldValue = value !== undefined
 
-    if (!hasFieldValue) {
-      if (requireRequiredFields && field.required) {
-        return { valid: false, error: `Missing required field '${field.name}'` }
-      }
-      continue
-    }
+    const validation =
+      value === undefined
+        ? validateAbsentFieldValue(field, requireRequiredFields)
+        : validatePresentFieldValue(field, value)
 
-    if (field.localizable) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) {
-        return {
-          valid: false,
-          error: `Field '${field.name}' is localizable and must be an object with locale keys`,
-        }
-      }
-
-      const localeMap = value as Record<string, unknown>
-      if (field.required) {
-        const hasAnyMeaningfulLocaleValue = Object.values(localeMap).some(
-          (localeValue) => !isMissingFieldValue(field, localeValue)
-        )
-        if (!hasAnyMeaningfulLocaleValue) {
-          return { valid: false, error: `Field '${field.name}' is required` }
-        }
-      }
-
-      for (const [localeKey, localeValue] of Object.entries(localeMap)) {
-        if (isMissingFieldValue(field, localeValue)) {
-          continue
-        }
-        const validation = validateFieldValueType(field, localeValue)
-        if (!validation.valid) {
-          return {
-            valid: false,
-            error: `${validation.error} (locale '${localeKey}')`,
-          }
-        }
-      }
-
-      continue
-    }
-
-    if (field.required && isMissingFieldValue(field, value)) {
-      return { valid: false, error: `Field '${field.name}' is required` }
-    }
-
-    if (!field.required && isMissingFieldValue(field, value)) {
-      continue
-    }
-
-    const validation = validateFieldValueType(field, value)
-    if (!validation.valid) {
-      return validation
-    }
+    if (!validation.valid) return validation
   }
 
   return { valid: true }

@@ -1,20 +1,9 @@
-import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { stubAuthEnv } from '../helpers/mock-auth-env'
 import { createSqliteD1 } from '../helpers/sqlite-d1'
 
 const { d1, sqlite } = createSqliteD1()
-const mockEnv: Record<string, unknown> = {
-  DB: d1,
-  BETTER_AUTH_SECRET: 'test-better-auth-secret-at-least-32',
-  SUPER_ADMIN_EMAILS: 'root@example.com',
-}
-mock.module('cloudflare:workers', () => ({ env: mockEnv }))
-
-const mockGetSession = vi.fn(async (): Promise<unknown> => null)
-const fakeAuth = { handler: () => new Response(null, { status: 404 }), api: { getSession: mockGetSession } }
-mock.module('@/auth/auth', () => ({
-  createAuth: () => fakeAuth,
-  createAuthForEnv: () => fakeAuth,
-}))
+const { mockGetSession } = stubAuthEnv({ db: d1 })
 
 const { configureAuthPolicies, __resetAuthPoliciesForTests } = await import('@/auth/auth-policies')
 const { invitesController } = await import('@/invites/invites.controller')

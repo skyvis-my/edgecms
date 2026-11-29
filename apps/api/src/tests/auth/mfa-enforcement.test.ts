@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
-
-const JWT_SECRET = 'test-jwt-secret-at-least-32-chars!!'
+import { JWT_SECRET, stubAuthEnv } from '../helpers/mock-auth-env'
 
 const mockKvStore = new Map<string, string>()
 const mockKv = {
@@ -11,36 +10,10 @@ const mockKv = {
   }),
 } as unknown as KVNamespace
 
-const mockEnv: Record<string, unknown> = {
-  DB: { prepare: vi.fn() } as unknown as D1Database,
-  CACHE: mockKv,
-  BETTER_AUTH_SECRET: 'test-better-auth-secret-at-least-32',
-  JWT_HS256_SECRET: JWT_SECRET,
-  SUPER_ADMIN_EMAILS: 'root@example.com',
-  SUPER_ADMIN_REQUIRE_MFA: undefined,
-}
+const { mockEnv, mockGetSession, tenantRow } = stubAuthEnv({
+  env: { CACHE: mockKv, JWT_HS256_SECRET: JWT_SECRET, SUPER_ADMIN_REQUIRE_MFA: undefined },
+})
 
-mock.module('cloudflare:workers', () => ({ env: mockEnv }))
-
-const mockGetSession = vi.fn(async (): Promise<unknown> => null)
-const fakeAuth = { handler: () => new Response(null, { status: 404 }), api: { getSession: mockGetSession } }
-mock.module('@/auth/auth', () => ({
-  createAuth: () => fakeAuth,
-  createAuthForEnv: () => fakeAuth,
-}))
-
-const tenantRow = {
-  id: 'tenant-1',
-  slug: 'acme',
-  name: 'Acme',
-  status: 'active',
-  mediaUploadMaxBytes: 5 * 1024 * 1024,
-  mediaUploadMaxDimension: 2048,
-  mediaAllowedMimeTypes: ['image/png'],
-  requireMfa: false,
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-01T00:00:00.000Z',
-}
 const tenantsRepositoryMock = {
   tenantsRepository: {
     findBySlug: vi.fn(async () => tenantRow),

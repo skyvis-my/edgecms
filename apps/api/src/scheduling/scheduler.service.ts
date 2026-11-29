@@ -53,16 +53,63 @@ function getAttemptSignal(explicit?: AbortSignal): AbortSignal | undefined {
   return undefined
 }
 
+function resolveMaxAttempts(requested?: number): number {
+  return Math.min(
+    SCHEDULER_MAX_ATTEMPTS,
+    Math.max(1, Math.trunc(requested ?? SCHEDULER_MAX_ATTEMPTS))
+  )
+}
+
+async function buildNonOkError(path: string, response: Response): Promise<SchedulerRequestError> {
+  const retryable = isRetryableStatus(response.status)
+  const body = await response.text().catch(() => '')
+  return new SchedulerRequestError(
+    `Scheduler DO request failed: ${path} returned status ${response.status}` +
+      (body ? `: ${body.slice(0, 200)}` : ''),
+    { status: response.status, retryable }
+  )
+}
+
+async function attemptSchedulerFetch(
+  stub: DurableObjectStub,
+  path: string,
+  init: RequestInit,
+  signal?: AbortSignal
+): Promise<Response> {
+  const response = await stub.fetch(`http://internal${path}`, {
+    ...init,
+    ...(signal ? { signal } : {}),
+  })
+  if (response.ok) return response
+  throw await buildNonOkError(path, response)
+}
+
+function shouldRethrowAttempt(err: unknown): boolean {
+  return isAbortError(err) || (err instanceof SchedulerRequestError && !err.retryable)
+}
+
+async function logRetryAndBackoff(
+  path: string,
+  attempt: number,
+  maxAttempts: number,
+  err: unknown
+): Promise<void> {
+  logger.warn('scheduler_request_retry', {
+    path,
+    attempt: attempt + 1,
+    maxAttempts,
+    error: err instanceof Error ? err.message : String(err),
+  })
+  await sleep(backoffDelayMs(attempt))
+}
+
 async function schedulerFetch(
   env: Env,
   path: string,
   init: RequestInit,
   opts?: SchedulerRequestOptions
 ): Promise<Response> {
-  const maxAttempts = Math.min(
-    SCHEDULER_MAX_ATTEMPTS,
-    Math.max(1, Math.trunc(opts?.maxAttempts ?? SCHEDULER_MAX_ATTEMPTS))
-  )
+  const maxAttempts = resolveMaxAttempts(opts?.maxAttempts)
   let lastError: unknown
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -70,32 +117,13 @@ async function schedulerFetch(
     const signal = getAttemptSignal(opts?.signal)
 
     try {
-      const response = await stub.fetch(`http://internal${path}`, {
-        ...init,
-        ...(signal ? { signal } : {}),
-      })
-      if (response.ok) return response
-
-      const retryable = isRetryableStatus(response.status)
-      const body = await response.text().catch(() => '')
-      throw new SchedulerRequestError(
-        `Scheduler DO request failed: ${path} returned status ${response.status}` +
-          (body ? `: ${body.slice(0, 200)}` : ''),
-        { status: response.status, retryable }
-      )
+      return await attemptSchedulerFetch(stub, path, init, signal)
     } catch (err) {
-      if (isAbortError(err)) throw err
-      if (err instanceof SchedulerRequestError && !err.retryable) throw err
+      if (shouldRethrowAttempt(err)) throw err
 
       lastError = err
       if (attempt === maxAttempts - 1) break
-      logger.warn('scheduler_request_retry', {
-        path,
-        attempt: attempt + 1,
-        maxAttempts,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      await sleep(backoffDelayMs(attempt))
+      await logRetryAndBackoff(path, attempt, maxAttempts, err)
     }
   }
 

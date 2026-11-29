@@ -6,6 +6,7 @@ import {
   buildBuiltInSeedRows,
   type BuiltInRoleName,
 } from './builtin-roles'
+import type { NewPermission } from './rbac.repository'
 import { rbacRepository } from './rbac.repository'
 
 interface CreateRoleInput {
@@ -30,85 +31,116 @@ const permsCache = new WeakMap<
   Map<string, { expiresAt: number; perms: Array<{ subject: string; action: string; conditions?: string | null }> }>
 >()
 
+const BUILT_IN_ROLE_NAMES: BuiltInRoleName[] = ['viewer', 'editor', 'admin', 'owner']
+const BUILT_IN_ROLE_DESCRIPTIONS: Record<BuiltInRoleName, string> = {
+  viewer: 'Can read content only',
+  editor: 'Can create, edit, and publish content',
+  admin: 'Can manage all content and users',
+  owner: 'Full access to all resources',
+}
+
+// Narrower than the batch pattern on purpose: other constraint failures must still throw here.
+const UNIQUE_ROLE_ERROR = 'UNIQUE constraint failed'
+const UNIQUE_BATCH_ERROR = /unique|UNIQUE|SQLITE_CONSTRAINT/i
+
+type BatchSeedOutcome = 'done' | 'row-by-row'
+
+function isUniqueBatchError(err: unknown): boolean {
+  return err instanceof Error && UNIQUE_BATCH_ERROR.test(err.message)
+}
+
+function buildPermissionRow(
+  roleId: string,
+  perm: { subject: string; action: string },
+  now: string
+): NewPermission {
+  return {
+    id: crypto.randomUUID(),
+    roleId,
+    subject: perm.subject,
+    action: perm.action,
+    conditions: null,
+    createdAt: now,
+  }
+}
+
+async function batchSeedBuiltInRoles(
+  db: Database,
+  tenantId: string
+): Promise<BatchSeedOutcome> {
+  const batched = batchCapable(db)
+  if (typeof batched.batch !== 'function') return 'row-by-row'
+  if (typeof rbacRepository.findRolesByTenant !== 'function') return 'row-by-row'
+
+  const existing = await rbacRepository.findRolesByTenant(db, tenantId)
+  if (existing.length >= BUILT_IN_ROLE_NAMES.length) return 'done'
+  if (existing.length > 0) return 'row-by-row'
+
+  const now = new Date().toISOString()
+  const { roleRows, permRows } = buildBuiltInSeedRows(tenantId, now)
+  try {
+    await batched.batch([db.insert(roles).values(roleRows), db.insert(permissions).values(permRows)])
+  } catch (err) {
+    if (!isUniqueBatchError(err)) throw err
+    return 'row-by-row'
+  }
+  return 'done'
+}
+
+async function seedRolePermissions(
+  db: Database,
+  roleId: string,
+  roleName: BuiltInRoleName,
+  now: string
+): Promise<void> {
+  const perms = BUILTIN_PERMISSIONS[roleName]
+  if (perms.length === 0) return
+
+  if (typeof rbacRepository.createPermissions === 'function') {
+    await rbacRepository.createPermissions(db, perms.map((perm) => buildPermissionRow(roleId, perm, now)))
+    return
+  }
+
+  for (const perm of perms) {
+    await rbacRepository.createPermission(db, buildPermissionRow(roleId, perm, now))
+  }
+}
+
+async function seedRole(
+  db: Database,
+  tenantId: string,
+  roleName: BuiltInRoleName,
+  now: string
+): Promise<void> {
+  const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, roleName)
+  if (existing) return
+
+  let role
+  try {
+    role = await rbacRepository.createRole(db, {
+      id: crypto.randomUUID(),
+      tenantId,
+      name: roleName,
+      description: BUILT_IN_ROLE_DESCRIPTIONS[roleName],
+      isDefault: roleName === 'viewer',
+      createdAt: now,
+      updatedAt: now,
+    })
+  } catch (err) {
+    if (err instanceof Error && err.message.includes(UNIQUE_ROLE_ERROR)) return
+    throw err
+  }
+
+  await seedRolePermissions(db, role.id, roleName, now)
+}
+
 export const rbacService = {
   async seedBuiltInRoles(db: Database, tenantId: string): Promise<void> {
-    const batched = batchCapable(db)
-    if (typeof batched.batch === 'function' && typeof rbacRepository.findRolesByTenant === 'function') {
-      const existing = await rbacRepository.findRolesByTenant(db, tenantId)
-      if (existing.length === 0) {
-        const now = new Date().toISOString()
-        const { roleRows, permRows } = buildBuiltInSeedRows(tenantId, now)
-        try {
-          await batched.batch([db.insert(roles).values(roleRows), db.insert(permissions).values(permRows)])
-          return
-        } catch (err) {
-          if (!(err instanceof Error) || !/unique|UNIQUE|SQLITE_CONSTRAINT/i.test(err.message)) {
-            throw err
-          }
-        }
-      } else if (existing.length >= 4) {
-        return
-      }
-    }
+    if (await batchSeedBuiltInRoles(db, tenantId) === 'done') return
 
     const now = new Date().toISOString()
-    const roleNames: BuiltInRoleName[] = ['viewer', 'editor', 'admin', 'owner']
-    const roleDescriptions: Record<BuiltInRoleName, string> = {
-      viewer: 'Can read content only',
-      editor: 'Can create, edit, and publish content',
-      admin: 'Can manage all content and users',
-      owner: 'Full access to all resources',
-    }
-
-    for (const roleName of roleNames) {
-      const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, roleName)
-      if (existing) continue
-
-      let role
-      try {
-        role = await rbacRepository.createRole(db, {
-          id: crypto.randomUUID(),
-          tenantId,
-          name: roleName,
-          description: roleDescriptions[roleName],
-          isDefault: roleName === 'viewer',
-          createdAt: now,
-          updatedAt: now,
-        })
-      } catch (err) {
-        if (err instanceof Error && err.message.includes('UNIQUE constraint failed')) {
-          continue
-        }
-        throw err
-      }
-
-      const permissions = BUILTIN_PERMISSIONS[roleName]
-      if (permissions.length > 0) {
-        if (typeof rbacRepository.createPermissions === 'function') {
-          await rbacRepository.createPermissions(
-            db,
-            permissions.map((perm) => ({
-              id: crypto.randomUUID(),
-              roleId: role.id,
-              subject: perm.subject,
-              action: perm.action,
-              conditions: null,
-              createdAt: now,
-            }))
-          )
-        } else {
-          for (const perm of permissions) {
-            await rbacRepository.createPermission(db, {
-              id: crypto.randomUUID(),
-              roleId: role.id,
-              subject: perm.subject,
-              action: perm.action,
-              conditions: null,
-              createdAt: now,
-            })
-          }
-        }
-      }
+    for (const roleName of BUILT_IN_ROLE_NAMES) {
+      await seedRole(db, tenantId, roleName, now)
     }
   },
 

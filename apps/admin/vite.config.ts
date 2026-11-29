@@ -36,6 +36,39 @@ const INLINE_VENDOR_PACKAGES = new Set([
   'detect-node-es',
 ])
 
+interface VendorChunkRule {
+  readonly chunk: string
+  readonly exact?: readonly string[]
+  readonly prefix?: readonly string[]
+}
+
+// Order is significant: the first matching rule wins, same as the original chain.
+const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
+  { chunk: 'react-vendor', exact: ['react', 'react-dom', 'scheduler'] },
+  { chunk: 'tanstack-vendor', prefix: ['@tanstack/'] },
+  { chunk: 'radix-vendor', prefix: ['@radix-ui/'] },
+  { chunk: 'floating-vendor', prefix: ['@floating-ui/'] },
+  { chunk: 'editor-vendor', prefix: ['prosemirror-', '@tiptap/'] },
+  { chunk: 'form-vendor', exact: ['react-hook-form', 'zod', '@sinclair/typebox'], prefix: ['@hookform/'] },
+  { chunk: 'date-vendor', exact: ['date-fns', 'react-day-picker'], prefix: ['@date-fns/'] },
+  { chunk: 'storage-vendor', exact: ['dexie'], prefix: ['dexie-'] },
+  { chunk: 'css-vendor', exact: ['tailwind-merge', 'clsx', 'class-variance-authority'] },
+  { chunk: 'ui-vendor', exact: ['lucide-react', 'sonner', 'cmdk', 'input-otp'] },
+  { chunk: 'auth-vendor', exact: ['better-auth'], prefix: ['@better-auth/'] },
+]
+
+function matchesVendorChunkRule(packageName: string, rule: VendorChunkRule): boolean {
+  if (rule.exact?.includes(packageName) === true) return true
+  return rule.prefix?.some((prefix) => packageName.startsWith(prefix)) === true
+}
+
+function resolveVendorChunk(packageName: string): string {
+  for (const rule of VENDOR_CHUNK_RULES) {
+    if (matchesVendorChunkRule(packageName, rule)) return rule.chunk
+  }
+  return `vendor-${toChunkSafeName(packageName)}`
+}
+
 export default defineConfig({
   plugins: [
     tanstackRouter({
@@ -69,56 +102,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const packageName = getTopLevelPackageName(id)
-          if (!packageName) return undefined
-          if (INLINE_VENDOR_PACKAGES.has(packageName)) return undefined
-
-          if (packageName === 'react' || packageName === 'react-dom' || packageName === 'scheduler') {
-            return 'react-vendor'
-          }
-          if (packageName.startsWith('@tanstack/')) return 'tanstack-vendor'
-          if (packageName.startsWith('@radix-ui/')) return 'radix-vendor'
-          if (packageName.startsWith('@floating-ui/')) return 'floating-vendor'
-          if (packageName.startsWith('prosemirror-') || packageName.startsWith('@tiptap/')) {
-            return 'editor-vendor'
-          }
-          if (
-            packageName === 'react-hook-form' ||
-            packageName.startsWith('@hookform/') ||
-            packageName === 'zod' ||
-            packageName === '@sinclair/typebox'
-          ) {
-            return 'form-vendor'
-          }
-          if (
-            packageName === 'date-fns' ||
-            packageName.startsWith('@date-fns/') ||
-            packageName === 'react-day-picker'
-          ) {
-            return 'date-vendor'
-          }
-          if (packageName === 'dexie' || packageName.startsWith('dexie-')) {
-            return 'storage-vendor'
-          }
-          if (
-            packageName === 'tailwind-merge' ||
-            packageName === 'clsx' ||
-            packageName === 'class-variance-authority'
-          ) {
-            return 'css-vendor'
-          }
-          if (
-            packageName === 'lucide-react' ||
-            packageName === 'sonner' ||
-            packageName === 'cmdk' ||
-            packageName === 'input-otp'
-          ) {
-            return 'ui-vendor'
-          }
-          if (packageName.startsWith('@better-auth/') || packageName === 'better-auth') {
-            return 'auth-vendor'
-          }
-
-          return `vendor-${toChunkSafeName(packageName)}`
+          if (!packageName || INLINE_VENDOR_PACKAGES.has(packageName)) return undefined
+          return resolveVendorChunk(packageName)
         },
       },
     },

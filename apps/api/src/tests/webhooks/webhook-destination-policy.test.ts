@@ -6,6 +6,16 @@ import {
 
 describe('webhook-destination-policy', () => {
   describe('validateWebhookDestination', () => {
+    function expectRejectionsForPrivateNetwork(urls: string[]) {
+      for (const url of urls) {
+        const result = validateWebhookDestination(url)
+        expect(result.valid).toBe(false)
+        if (!result.valid) {
+          expect(result.error).toContain('private network')
+        }
+      }
+    }
+
     describe('valid destinations', () => {
       it('accepts a valid HTTPS URL', () => {
         const result = validateWebhookDestination('https://example.com/webhook')
@@ -146,18 +156,11 @@ describe('webhook-destination-policy', () => {
       })
 
       it('rejects 172.16-31.x.x private range', () => {
-        const blocked = [
+        expectRejectionsForPrivateNetwork([
           'https://172.16.0.1/webhook',
           'https://172.20.0.1/webhook',
           'https://172.31.255.255/webhook',
-        ]
-        for (const url of blocked) {
-          const result = validateWebhookDestination(url)
-          expect(result.valid).toBe(false)
-          if (!result.valid) {
-            expect(result.error).toContain('private network')
-          }
-        }
+        ])
       })
 
       it('rejects link-local 169.254.x.x', () => {
@@ -179,17 +182,10 @@ describe('webhook-destination-policy', () => {
       })
 
       it('rejects fc00::/7 unique local addresses', () => {
-        const blocked = [
+        expectRejectionsForPrivateNetwork([
           'https://[fc00::1]/webhook',
           'https://[fd12:3456:789a::1]/webhook',
-        ]
-        for (const url of blocked) {
-          const result = validateWebhookDestination(url)
-          expect(result.valid).toBe(false)
-          if (!result.valid) {
-            expect(result.error).toContain('private network')
-          }
-        }
+        ])
       })
 
       it('rejects fe80:: link-local addresses', () => {
@@ -209,19 +205,12 @@ describe('webhook-destination-policy', () => {
       })
 
       it('rejects IPv4-mapped private IPv6 addresses', () => {
-        const blocked = [
+        expectRejectionsForPrivateNetwork([
           'https://[::ffff:10.0.0.1]/webhook',
           'https://[::ffff:192.168.1.5]/webhook',
           'https://[::ffff:172.16.0.10]/webhook',
           'https://[::ffff:169.254.1.1]/webhook',
-        ]
-        for (const url of blocked) {
-          const result = validateWebhookDestination(url)
-          expect(result.valid).toBe(false)
-          if (!result.valid) {
-            expect(result.error).toContain('private network')
-          }
-        }
+        ])
       })
     })
 

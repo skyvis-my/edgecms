@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { expectChangelogEntryWritten } from '../../../test-utils/changelog-assertions'
 import { expectNotFound, expectServiceFailure, expectValidationError } from '../../../test-utils/service-result-assertions'
 
 mock.module('../../collections/collections.repository', () => ({
@@ -106,6 +107,20 @@ describe('collectionsService', () => {
     vi.restoreAllMocks()
   })
 
+  function stubBlogCollectionCreate() {
+    const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
+    mockRepo.findSlugsByPrefix.mockResolvedValue([])
+    mockRepo.create.mockResolvedValue(created)
+    return created
+  }
+
+  function createBlogCollection(tenantId?: string) {
+    return collectionsService.create(db, {
+      name: 'Blog Posts',
+      fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+    }, tenantId)
+  }
+
   describe('findAll', () => {
     it('returns all collections successfully', async () => {
       const rows = [makeRow({ id: 'c1' }), makeRow({ id: 'c2' })]
@@ -155,14 +170,9 @@ describe('collectionsService', () => {
 
   describe('create', () => {
     it('creates a collection with valid fields', async () => {
-      mockRepo.findSlugsByPrefix.mockResolvedValue([])
-      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
-      mockRepo.create.mockResolvedValue(created)
+      const created = stubBlogCollectionCreate()
 
-      const result = await collectionsService.create(db, {
-        name: 'Blog Posts',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-      })
+      const result = await createBlogCollection()
 
       expect(result).toEqual({ success: true, data: created })
       expect(mockRepo.create).toHaveBeenCalledWith(
@@ -436,46 +446,23 @@ describe('collectionsService', () => {
 
   describe('changelog entries', () => {
     it('writes a changelog entry when a collection is created', async () => {
-      mockRepo.findSlugsByPrefix.mockResolvedValue([])
-      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
-      mockRepo.create.mockResolvedValue(created)
+      stubBlogCollectionCreate()
 
-      const result = await collectionsService.create(db, {
-        name: 'Blog Posts',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-      })
+      const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
-        expect.objectContaining({
-          db,
-          commandId: null,
-          entries: [
-            expect.objectContaining({
-              entityType: 'collection',
-              entityId: 'mock-uuid',
-              action: 'create',
-            }),
-          ],
-          tenantScope: null,
-        })
-      )
+      expectChangelogEntryWritten(mockCommandsRepo.insertChangeLogEntries, {
+        db,
+        entityType: 'collection',
+        entityId: 'mock-uuid',
+        action: 'create',
+      })
     })
 
     it('writes a changelog entry with tenantScope when creating a tenant-scoped collection', async () => {
-      mockRepo.findSlugsByPrefix.mockResolvedValue([])
-      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
-      mockRepo.create.mockResolvedValue(created)
+      stubBlogCollectionCreate()
 
-      const result = await collectionsService.create(
-        db,
-        {
-          name: 'Blog Posts',
-          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-        },
-        'tenant-123'
-      )
+      const result = await createBlogCollection('tenant-123')
 
       expect(result.success).toBe(true)
       expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
@@ -494,21 +481,12 @@ describe('collectionsService', () => {
       const result = await collectionsService.update(db, 'c1', { name: 'Updated Blog' })
 
       expect(result.success).toBe(true)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
-        expect.objectContaining({
-          db,
-          commandId: null,
-          entries: [
-            expect.objectContaining({
-              entityType: 'collection',
-              entityId: 'c1',
-              action: 'update',
-            }),
-          ],
-          tenantScope: null,
-        })
-      )
+      expectChangelogEntryWritten(mockCommandsRepo.insertChangeLogEntries, {
+        db,
+        entityType: 'collection',
+        entityId: 'c1',
+        action: 'update',
+      })
     })
 
     it('writes a changelog entry when a collection is deleted', async () => {
@@ -517,21 +495,12 @@ describe('collectionsService', () => {
       const result = await collectionsService.deleteById(db, 'c1')
 
       expect(result.success).toBe(true)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
-        expect.objectContaining({
-          db,
-          commandId: null,
-          entries: [
-            expect.objectContaining({
-              entityType: 'collection',
-              entityId: 'c1',
-              action: 'delete',
-            }),
-          ],
-          tenantScope: null,
-        })
-      )
+      expectChangelogEntryWritten(mockCommandsRepo.insertChangeLogEntries, {
+        db,
+        entityType: 'collection',
+        entityId: 'c1',
+        action: 'delete',
+      })
     })
 
     it('does not write a changelog entry when create fails validation', async () => {
@@ -563,17 +532,12 @@ describe('collectionsService', () => {
     })
 
     it('does not fail the mutation when changelog write throws', async () => {
-      mockRepo.findSlugsByPrefix.mockResolvedValue([])
-      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
-      mockRepo.create.mockResolvedValue(created)
+      stubBlogCollectionCreate()
       mockCommandsRepo.insertChangeLogEntries.mockRejectedValue(new Error('DB write failed'))
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-      const result = await collectionsService.create(db, {
-        name: 'Blog Posts',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-      })
+      const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(
@@ -589,15 +553,10 @@ describe('collectionsService', () => {
 
   describe('schema snapshots', () => {
     it('writes a schema snapshot after collection create', async () => {
-      mockRepo.findSlugsByPrefix.mockResolvedValue([])
-      const created = makeRow({ id: 'mock-uuid', name: 'Blog Posts', slug: 'blog-posts' })
-      mockRepo.create.mockResolvedValue(created)
+      const created = stubBlogCollectionCreate()
       mockRepo.findAll.mockResolvedValue([created])
 
-      const result = await collectionsService.create(db, {
-        name: 'Blog Posts',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-      })
+      const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
       expect(mockCreateSnapshot).toHaveBeenCalledWith(
@@ -643,10 +602,7 @@ describe('collectionsService', () => {
       mockCreateSnapshot.mockRejectedValue(new Error('snapshot insert failed'))
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      const result = await collectionsService.create(db, {
-        name: 'Blog Posts',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
-      })
+      const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
       expect(consoleSpy).toHaveBeenCalledWith(

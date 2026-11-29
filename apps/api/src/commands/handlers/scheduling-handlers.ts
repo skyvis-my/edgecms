@@ -1,12 +1,11 @@
 import { collectionsRepository } from '@/collections/collections.repository'
-import { entriesService } from '@/entries/entries.service'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
-import { validateTransition } from '@/scheduling/lifecycle.service'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from '@/scheduling/scheduler.service'
 import { scheduleIntentsRepository } from '@/scheduling/schedule-intents.repository'
 import { getDeferredWorkScheduler } from '../deferred-work'
 import type { CommandHandler } from '../engine'
+import { checkTransition, loadEntrySnapshot, updateEntry } from './entry-transition'
 
 function scheduleOrAwaitSchedulerNotify(
   ctx: Parameters<CommandHandler>[0],
@@ -38,36 +37,25 @@ function scheduleOrAwaitSchedulerNotify(
 export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
   const { entryId, publishAt } = payload as { entryId: string; publishAt: string }
 
-  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!entryResult.success) {
-    return { success: false, error: entryResult.error }
+  const loaded = await loadEntrySnapshot(ctx, entryId)
+  if (!loaded.success) {
+    return loaded
   }
 
-  const currentStatus = entryResult.data.status
   const collection = await collectionsRepository.findById(
     ctx.db,
-    entryResult.data.collectionId,
+    loaded.entry.collectionId,
     ctx.tenantScope
   )
 
-  const transition = validateTransition(currentStatus, 'scheduled')
-  if (!transition.valid) {
-    return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  const rejected = checkTransition(loaded.currentStatus, 'scheduled')
+  if (rejected) {
+    return rejected
   }
 
-  const before = entryResult.data as unknown as Record<string, unknown>
-
-  const result = await entriesService.update(
-    ctx.db,
-    entryId,
-    { status: 'scheduled', publishAt },
-    ctx.actor.userId,
-    undefined,
-    ctx.tenantScope
-  )
-
-  if (!result.success) {
-    return { success: false, error: result.error }
+  const updated = await updateEntry(ctx, entryId, { status: 'scheduled', publishAt })
+  if (!updated.success) {
+    return updated
   }
 
   await scheduleIntentsRepository.upsertIntent(ctx.db, {
@@ -94,8 +82,8 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
-    before,
+    data: updated.data,
+    before: loaded.before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -110,41 +98,30 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
 export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
   const { entryId, unpublishAt } = payload as { entryId: string; unpublishAt: string }
 
-  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!entryResult.success) {
-    return { success: false, error: entryResult.error }
+  const loaded = await loadEntrySnapshot(ctx, entryId)
+  if (!loaded.success) {
+    return loaded
   }
 
-  const currentStatus = entryResult.data.status
   const collection = await collectionsRepository.findById(
     ctx.db,
-    entryResult.data.collectionId,
+    loaded.entry.collectionId,
     ctx.tenantScope
   )
 
-  if (currentStatus !== 'published') {
+  if (loaded.currentStatus !== 'published') {
     return {
       success: false,
       error: {
         code: 'INVALID_TRANSITION',
-        message: `Can only schedule unpublish for published entries, current status: '${currentStatus}'`,
+        message: `Can only schedule unpublish for published entries, current status: '${loaded.currentStatus}'`,
       },
     }
   }
 
-  const before = entryResult.data as unknown as Record<string, unknown>
-
-  const result = await entriesService.update(
-    ctx.db,
-    entryId,
-    { unpublishAt },
-    ctx.actor.userId,
-    undefined,
-    ctx.tenantScope
-  )
-
-  if (!result.success) {
-    return { success: false, error: result.error }
+  const updated = await updateEntry(ctx, entryId, { unpublishAt })
+  if (!updated.success) {
+    return updated
   }
 
   await scheduleIntentsRepository.upsertIntent(ctx.db, {
@@ -171,8 +148,8 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
-    before,
+    data: updated.data,
+    before: loaded.before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -187,36 +164,24 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
 export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!entryResult.success) {
-    return { success: false, error: entryResult.error }
+  const loaded = await loadEntrySnapshot(ctx, entryId)
+  if (!loaded.success) {
+    return loaded
   }
-
-  const currentStatus = entryResult.data.status
-
-  const before = entryResult.data as unknown as Record<string, unknown>
 
   const updates: Record<string, unknown> = { publishAt: null, unpublishAt: null }
 
-  if (currentStatus === 'scheduled') {
-    const transition = validateTransition(currentStatus, 'draft')
-    if (!transition.valid) {
-      return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  if (loaded.currentStatus === 'scheduled') {
+    const rejected = checkTransition(loaded.currentStatus, 'draft')
+    if (rejected) {
+      return rejected
     }
     updates.status = 'draft'
   }
 
-  const result = await entriesService.update(
-    ctx.db,
-    entryId,
-    updates,
-    ctx.actor.userId,
-    undefined,
-    ctx.tenantScope
-  )
-
-  if (!result.success) {
-    return { success: false, error: result.error }
+  const updated = await updateEntry(ctx, entryId, updates)
+  if (!updated.success) {
+    return updated
   }
 
   await scheduleIntentsRepository.upsertIntent(ctx.db, {
@@ -253,10 +218,10 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
   return {
     success: true,
     data: {
-      ...(result.data as unknown as Record<string, unknown>),
+      ...updated.data,
       ...(schedulerSyncRequired ? { schedulerSyncRequired: true as const } : {}),
     },
-    before,
+    before: loaded.before,
     auditEntries: [
       {
         entityType: 'entry',

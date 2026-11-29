@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { stubWorkerEnvAuth } from '../helpers/mock-auth-env'
 
 type ChangeLogRow = {
   sequence: number
@@ -13,32 +14,15 @@ type ChangeLogRow = {
   timestamp: string
 }
 
-const mockKv = {} as KVNamespace
 const changeLogRows: ChangeLogRow[] = []
 const mockFindChangesAfterCursor = vi.fn()
 const mockFindTenantBySlug = vi.fn()
 let changeSequence = 1
-let mockAuthUser: { id: string; role?: string; email?: string } = {
+const { db: mockDb, kv: mockKv, setAuthUser } = stubWorkerEnvAuth({
   id: 'u-admin',
   role: 'admin',
   email: 'admin@example.com',
-}
-
-const mockDb = {} as D1Database
-
-vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
-}))
-
-vi.mock('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new Elysia().macro({
-    auth: {
-      derive() {
-        return { user: mockAuthUser }
-      },
-    },
-  }),
-}))
+})
 
 vi.mock('@/tenants/tenant-context', () => ({
   hasTenantContext: (ctx: unknown) =>
@@ -116,7 +100,7 @@ describe('sync pull contract', () => {
     vi.clearAllMocks()
     changeLogRows.length = 0
     changeSequence = 1
-    mockAuthUser = { id: 'u-admin', role: 'admin', email: 'admin@example.com' }
+    setAuthUser({ id: 'u-admin', role: 'admin', email: 'admin@example.com' })
     mockFindTenantBySlug.mockResolvedValue({
       id: 'tenant-1',
       slug: 'tenant-a',

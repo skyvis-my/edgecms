@@ -1,69 +1,23 @@
 import '../../../test-utils/setup'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, renderHook, waitFor } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockEdenClient,
+  mockOfflineSync,
+  mockTenantStorage,
+  stubNavigatorOnline,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const edenPost = vi.fn()
-const edenPut = vi.fn()
-const edenDelete = vi.fn()
-const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost,
-  edenPut,
-  edenDelete,
-}))
-
-vi.mock('@/features/sync/offline-http-queue', () => ({
-  canQueueOfflineMutation: () => true,
-}))
-
-vi.mock('@/features/sync/local-db', () => ({
-  db: {
-    commandQueue: {
-      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
-      where: vi.fn().mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          count: vi.fn().mockResolvedValue(0),
-        }),
-      }),
-    },
-  },
-}))
-
-vi.mock('@/features/sync/sync-store', () => ({
-  useSyncStore: {
-    getState: () => ({
-      refreshCounts: vi.fn().mockResolvedValue(undefined),
-    }),
-  },
-}))
-
-vi.mock('@/lib/tenant-storage', () => ({
-  getCurrentTenantSlug: () => 'test-tenant',
-  setCurrentTenantSlug: vi.fn(),
-}))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
+const { edenGet, edenPost, edenPut, edenDelete } = mockEdenClient()
+const { commandQueueAdd } = mockOfflineSync()
+mockTenantStorage()
 
 describe('collections api hooks', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: true })
+    stubNavigatorOnline(true)
   })
 
   it('fetches collections with the same route and query key', async () => {
@@ -71,7 +25,7 @@ describe('collections api hooks', () => {
       `./api/collections-api?bypass=${Date.now()}`
     )
     edenGet.mockResolvedValueOnce([{ id: 'c1', name: 'Posts', slug: 'posts' }])
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useCollections(), { wrapper })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -100,8 +54,7 @@ describe('collections api hooks', () => {
       `./api/collections-api?bypass=${Date.now()}`
     )
     edenPost.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
     const { result } = renderHook(() => useCreateCollection(), { wrapper })
 
     await result.current.mutateAsync({
@@ -124,8 +77,7 @@ describe('collections api hooks', () => {
     edenPut.mockResolvedValueOnce({ id: 'c1', name: 'Posts 2', slug: 'posts' })
     edenDelete.mockResolvedValueOnce(undefined)
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const updateHook = renderHook(() => useUpdateCollection(), { wrapper })
     await updateHook.result.current.mutateAsync({ id: 'c1', input: { name: 'Posts 2' } })
@@ -141,11 +93,10 @@ describe('collections api hooks', () => {
 
   it('queues create mutation offline for sync replay', async () => {
     const { useCreateCollection } = await import(`./api/collections-api?bypass=${Date.now()}`)
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useCreateCollection(), { wrapper })
 
-    const originalOnLine = navigator.onLine
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    const restoreOnline = stubNavigatorOnline(false)
 
     await result.current.mutateAsync({
       name: 'Queued',
@@ -153,7 +104,7 @@ describe('collections api hooks', () => {
     })
 
     expect(edenPost).not.toHaveBeenCalled()
-    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+    expect(commandQueueAdd).toHaveBeenCalledWith(
       expect.objectContaining({
         envelope: expect.objectContaining({
           type: 'httpMutation',
@@ -170,6 +121,6 @@ describe('collections api hooks', () => {
       })
     )
 
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
+    restoreOnline()
   })
 })

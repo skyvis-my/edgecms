@@ -54,6 +54,25 @@ describe('entriesService', () => {
     vi.restoreAllMocks()
   })
 
+  async function createLocalizableTitle(title: unknown) {
+    const collection = makeCollectionRow({
+      id: 'c1',
+      fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
+      supportedLocales: ['en', 'fr'],
+    })
+    mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+    return entriesService.create(db, { collectionId: 'c1', data: { title } })
+  }
+
+  async function duplicateEntry(originalEntry: EntryRow) {
+    mockEntriesRepo.findById.mockResolvedValue(originalEntry)
+    mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
+    mockEntriesRepo.create.mockImplementation(async (_db, data) => data as EntryRow)
+
+    return entriesService.duplicate(db, originalEntry.id, 'user-1', 'tenant-1')
+  }
+
   describe('findAll', () => {
     it('returns entries with pagination data', async () => {
       const rows = [makeEntryRow({ id: 'e1' })]
@@ -484,33 +503,13 @@ describe('entriesService', () => {
     })
 
     it('validates localizable fields must be objects', async () => {
-      const collection = makeCollectionRow({
-        id: 'c1',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
-        supportedLocales: ['en', 'fr'],
-      })
-      mockCollectionsRepo.findById.mockResolvedValue(collection)
-
-      const result = await entriesService.create(db, {
-        collectionId: 'c1',
-        data: { title: 'plain string' },
-      })
+      const result = await createLocalizableTitle('plain string')
 
       expectValidationError(result, 'localizable')
     })
 
     it('rejects unsupported locale keys in localizable fields', async () => {
-      const collection = makeCollectionRow({
-        id: 'c1',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
-        supportedLocales: ['en', 'fr'],
-      })
-      mockCollectionsRepo.findById.mockResolvedValue(collection)
-
-      const result = await entriesService.create(db, {
-        collectionId: 'c1',
-        data: { title: { en: 'Hello', xx: 'Bad locale' } },
-      })
+      const result = await createLocalizableTitle({ en: 'Hello', xx: 'Bad locale' })
 
       expectValidationError(result, 'unsupported locale')
     })
@@ -559,17 +558,7 @@ describe('entriesService', () => {
     })
 
     it('rejects localizable fields with empty locale object', async () => {
-      const collection = makeCollectionRow({
-        id: 'c1',
-        fields: [{ name: 'title', type: 'text', required: true, localizable: true }],
-        supportedLocales: ['en', 'fr'],
-      })
-      mockCollectionsRepo.findById.mockResolvedValue(collection)
-
-      const result = await entriesService.create(db, {
-        collectionId: 'c1',
-        data: { title: {} },
-      })
+      const result = await createLocalizableTitle({})
 
       expectValidationError(result, 'no locale values')
     })
@@ -830,11 +819,7 @@ describe('entriesService', () => {
         version: 3,
       })
 
-      mockEntriesRepo.findById.mockResolvedValue(originalEntry)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
-      mockEntriesRepo.create.mockImplementation(async (_db, data) => data as EntryRow)
-
-      const result = await entriesService.duplicate(db, 'entry-1', 'user-1', 'tenant-1')
+      const result = await duplicateEntry(originalEntry)
 
       expect(result.success).toBe(true)
       if (result.success) {
@@ -892,11 +877,7 @@ describe('entriesService', () => {
         unpublishAt: '2026-08-01T00:00:00.000Z',
       })
 
-      mockEntriesRepo.findById.mockResolvedValue(originalEntry)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
-      mockEntriesRepo.create.mockImplementation(async (_db, data) => data as EntryRow)
-
-      const result = await entriesService.duplicate(db, 'entry-scheduled', 'user-1', 'tenant-1')
+      const result = await duplicateEntry(originalEntry)
 
       expect(result.success).toBe(true)
       if (result.success) {
@@ -916,11 +897,7 @@ describe('entriesService', () => {
         data: localizedData,
       })
 
-      mockEntriesRepo.findById.mockResolvedValue(originalEntry)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
-      mockEntriesRepo.create.mockImplementation(async (_db, data) => data as EntryRow)
-
-      const result = await entriesService.duplicate(db, 'entry-localized', 'user-1', 'tenant-1')
+      const result = await duplicateEntry(originalEntry)
 
       expect(result.success).toBe(true)
       if (result.success) {

@@ -1,3 +1,5 @@
+import { timingSafeEqual } from '@/shared/utils/timing-safe-equal'
+
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
@@ -72,17 +74,6 @@ function base64UrlDecode(str: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i)
   }
   return bytes
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const aBytes = encoder.encode(a)
-  const bBytes = encoder.encode(b)
-  if (aBytes.byteLength !== bBytes.byteLength) return false
-  let mismatch = 0
-  for (let i = 0; i < aBytes.byteLength; i++) {
-    mismatch |= aBytes[i]! ^ bBytes[i]!
-  }
-  return mismatch === 0
 }
 
 async function hmacSha256(secret: string, data: string): Promise<string> {

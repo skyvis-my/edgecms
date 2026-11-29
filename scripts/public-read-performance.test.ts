@@ -156,13 +156,52 @@ describe('public read performance helpers', () => {
 })
 
 describe('public read performance workload validation (F02)', () => {
-  it('rejects HTTP 200 with HTML response', async () => {
-    const mockFetch = async () =>
-      new Response('<!DOCTYPE html><html><body>Error page</body></html>', {
-        status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8' },
-      })
+  type InvalidResponseCase = {
+    title: string
+    respond: () => Promise<Response>
+    matcher: RegExp
+  }
 
+  const invalidResponseCases: InvalidResponseCase[] = [
+    {
+      title: 'rejects HTTP 200 with HTML response',
+      respond: async () =>
+        new Response('<!DOCTYPE html><html><body>Error page</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+        }),
+      matcher: /application\/json|html/i,
+    },
+    {
+      title: 'rejects malformed JSON payload',
+      respond: async () =>
+        new Response('{"entry": { id: invalid json }', {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      matcher: /malformed json/i,
+    },
+    {
+      title: 'rejects business-error payload',
+      respond: async () =>
+        new Response(JSON.stringify({ error: 'Collection not found' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      matcher: /business error|not found/i,
+    },
+    {
+      title: 'rejects unexpected redirect response',
+      respond: async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: '/login' },
+        }),
+      matcher: /redirect/i,
+    },
+  ]
+
+  it.each(invalidResponseCases)('$title', async ({ respond, matcher }) => {
     await expect(
       runPublicReadPerformance(
         {
@@ -173,75 +212,9 @@ describe('public read performance workload validation (F02)', () => {
           warmup: 1,
           expectation: { kind: 'detail', expectedId: 'e1' },
         },
-        { fetchFn: mockFetch }
+        { fetchFn: respond }
       )
-    ).rejects.toThrow(/application\/json|html/i)
-  })
-
-  it('rejects malformed JSON payload', async () => {
-    const mockFetch = async () =>
-      new Response('{"entry": { id: invalid json }', {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-
-    await expect(
-      runPublicReadPerformance(
-        {
-          mode: 'local',
-          baseURL: 'http://127.0.0.1:8787',
-          path: '/api/public/posts/hello',
-          samples: 2,
-          warmup: 1,
-          expectation: { kind: 'detail', expectedId: 'e1' },
-        },
-        { fetchFn: mockFetch }
-      )
-    ).rejects.toThrow(/malformed json/i)
-  })
-
-  it('rejects business-error payload', async () => {
-    const mockFetch = async () =>
-      new Response(JSON.stringify({ error: 'Collection not found' }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
-
-    await expect(
-      runPublicReadPerformance(
-        {
-          mode: 'local',
-          baseURL: 'http://127.0.0.1:8787',
-          path: '/api/public/posts/hello',
-          samples: 2,
-          warmup: 1,
-          expectation: { kind: 'detail', expectedId: 'e1' },
-        },
-        { fetchFn: mockFetch }
-      )
-    ).rejects.toThrow(/business error|not found/i)
-  })
-
-  it('rejects unexpected redirect response', async () => {
-    const mockFetch = async () =>
-      new Response(null, {
-        status: 302,
-        headers: { Location: '/login' },
-      })
-
-    await expect(
-      runPublicReadPerformance(
-        {
-          mode: 'local',
-          baseURL: 'http://127.0.0.1:8787',
-          path: '/api/public/posts/hello',
-          samples: 2,
-          warmup: 1,
-          expectation: { kind: 'detail', expectedId: 'e1' },
-        },
-        { fetchFn: mockFetch }
-      )
-    ).rejects.toThrow(/redirect/i)
+    ).rejects.toThrow(matcher)
   })
 
   it('rejects wrong entry fixture ID in detail workload', async () => {

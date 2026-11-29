@@ -113,6 +113,164 @@ function ArrayObjectField({
   )
 }
 
+function numberAsInputValue(raw: unknown) {
+  return typeof raw === 'number' ? String(raw) : ''
+}
+
+function dateAsInputValue(raw: unknown) {
+  return typeof raw === 'string'
+    ? new Date(raw).toISOString().slice(0, 16)
+    : ''
+}
+
+function jsonAsInputValue(raw: unknown) {
+  if (raw === null || raw === undefined) return ''
+  return typeof raw === 'string' ? raw : JSON.stringify(raw, null, 2)
+}
+
+function textAsInputValue(raw: unknown) {
+  return typeof raw === 'string' ? raw : ''
+}
+
+function inputTextAsNumber(text: string) {
+  return text ? Number(text) : null
+}
+
+function inputTextAsDate(text: string) {
+  return text ? new Date(text).toISOString() : null
+}
+
+type SubfieldControlProps = {
+  subfieldId: string
+  rawValue: unknown
+  disabled?: boolean
+  onCommit: (next: unknown) => void
+}
+
+function BooleanSubfieldControl({
+  rawValue,
+  disabled,
+  onCommit,
+}: Omit<SubfieldControlProps, 'subfieldId'>) {
+  return (
+    <Switch
+      checked={Boolean(rawValue)}
+      onCheckedChange={onCommit}
+      disabled={disabled}
+    />
+  )
+}
+
+function NumberSubfieldControl({
+  subfieldId,
+  rawValue,
+  disabled,
+  onCommit,
+}: SubfieldControlProps) {
+  return (
+    <Input
+      id={subfieldId}
+      type='number'
+      value={numberAsInputValue(rawValue)}
+      onChange={(event) =>
+        onCommit(inputTextAsNumber(event.target.value))
+      }
+      disabled={disabled}
+    />
+  )
+}
+
+function DateSubfieldControl({
+  subfieldId,
+  rawValue,
+  disabled,
+  onCommit,
+}: SubfieldControlProps) {
+  return (
+    <Input
+      id={subfieldId}
+      type='datetime-local'
+      value={dateAsInputValue(rawValue)}
+      onChange={(event) => onCommit(inputTextAsDate(event.target.value))}
+      disabled={disabled}
+    />
+  )
+}
+
+function JsonSubfieldControl({
+  subfieldId,
+  rawValue,
+  disabled,
+  onCommit,
+}: SubfieldControlProps) {
+  return (
+    <Textarea
+      id={subfieldId}
+      value={jsonAsInputValue(rawValue)}
+      onChange={(event) => onCommit(event.target.value)}
+      rows={4}
+      disabled={disabled}
+    />
+  )
+}
+
+function TextSubfieldControl({
+  subfieldId,
+  rawValue,
+  disabled,
+  onCommit,
+}: SubfieldControlProps) {
+  return (
+    <Input
+      id={subfieldId}
+      value={textAsInputValue(rawValue)}
+      onChange={(event) => onCommit(event.target.value)}
+      disabled={disabled}
+    />
+  )
+}
+
+function SubfieldControl({
+  type,
+  ...controlProps
+}: SubfieldControlProps & { type: ArrayItemSubfield['type'] }) {
+  if (type === 'boolean') return <BooleanSubfieldControl {...controlProps} />
+  if (type === 'number') return <NumberSubfieldControl {...controlProps} />
+  if (type === 'date') return <DateSubfieldControl {...controlProps} />
+  if (type === 'json') return <JsonSubfieldControl {...controlProps} />
+  return <TextSubfieldControl {...controlProps} />
+}
+
+function SubfieldLabel({
+  subfieldId,
+  name,
+  required,
+}: {
+  subfieldId: string
+  name: string
+  required?: boolean
+}) {
+  return (
+    <Label
+      className='text-xs'
+      htmlFor={subfieldId}
+    >
+      {name}
+      {required ? (
+        <>
+          <span
+            className='ml-1 text-red-500'
+            aria-hidden='true'
+          >
+            *
+          </span>
+          <span className='sr-only'>required</span>
+        </>
+      ) : null}
+    </Label>
+  )
+}
+
 function ArrayObjectSubfield({
   fieldId,
   itemIndex,
@@ -134,132 +292,26 @@ function ArrayObjectSubfield({
 
   return (
     <div className='space-y-1'>
-      <Label
-        className='text-xs'
-        htmlFor={subfieldId}
-      >
-        {itemField.name}
-        {itemField.required ? (
-          <>
-            <span
-              className='ml-1 text-red-500'
-              aria-hidden='true'
-            >
-              *
-            </span>
-            <span className='sr-only'>required</span>
-          </>
-        ) : null}
-      </Label>
-      {itemField.type === 'boolean' ? (
-        <Switch
-          checked={Boolean(objectValue[itemField.name])}
-          onCheckedChange={(next) =>
-            updateItem(
-              currentValue,
-              itemIndex,
-              itemField.name,
-              next,
-              onChange,
-            )
-          }
-          disabled={disabled}
-        />
-      ) : itemField.type === 'number' ? (
-        <Input
-          id={subfieldId}
-          type='number'
-          value={
-            typeof objectValue[itemField.name] === 'number'
-              ? String(objectValue[itemField.name])
-              : ''
-          }
-          onChange={(event) =>
-            updateItem(
-              currentValue,
-              itemIndex,
-              itemField.name,
-              event.target.value
-                ? Number(event.target.value)
-                : null,
-              onChange,
-            )
-          }
-          disabled={disabled}
-        />
-      ) : itemField.type === 'date' ? (
-        <Input
-          id={subfieldId}
-          type='datetime-local'
-          value={
-            typeof objectValue[itemField.name] === 'string'
-              ? new Date(
-                  objectValue[itemField.name] as string,
-                )
-                  .toISOString()
-                  .slice(0, 16)
-              : ''
-          }
-          onChange={(event) =>
-            updateItem(
-              currentValue,
-              itemIndex,
-              itemField.name,
-              event.target.value
-                ? new Date(event.target.value).toISOString()
-                : null,
-              onChange,
-            )
-          }
-          disabled={disabled}
-        />
-      ) : itemField.type === 'json' ? (
-        <Textarea
-          id={subfieldId}
-          value={
-            objectValue[itemField.name] === null ||
-            objectValue[itemField.name] === undefined
-              ? ''
-              : typeof objectValue[itemField.name] === 'string'
-                ? (objectValue[itemField.name] as string)
-                : JSON.stringify(
-                    objectValue[itemField.name],
-                    null,
-                    2,
-                  )
-          }
-          onChange={(event) =>
-            updateItem(
-              currentValue,
-              itemIndex,
-              itemField.name,
-              event.target.value,
-              onChange,
-            )
-          }
-          rows={4}
-          disabled={disabled}
-        />
-      ) : (
-        <Input
-          id={subfieldId}
-          value={
-            typeof objectValue[itemField.name] === 'string'
-              ? (objectValue[itemField.name] as string)
-              : ''
-          }
-          onChange={(event) =>
-            updateItem(
-              currentValue,
-              itemIndex,
-              itemField.name,
-              event.target.value,
-              onChange,
-            )
-          }
-          disabled={disabled}
-        />
-      )}
+      <SubfieldLabel
+        subfieldId={subfieldId}
+        name={itemField.name}
+        required={itemField.required}
+      />
+      <SubfieldControl
+        type={itemField.type}
+        subfieldId={subfieldId}
+        rawValue={objectValue[itemField.name]}
+        disabled={disabled}
+        onCommit={(next) =>
+          updateItem(
+            currentValue,
+            itemIndex,
+            itemField.name,
+            next,
+            onChange,
+          )
+        }
+      />
     </div>
   )
 }

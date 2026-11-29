@@ -1,4 +1,4 @@
-import { and, count, eq, sql } from 'drizzle-orm'
+import { and, count, eq, sql, type SQL } from 'drizzle-orm'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/assets/file-policy'
 import type { Database } from '@/database/db'
 import { user } from '@/database/schema/auth.schema'
@@ -72,26 +72,47 @@ function withDefaultTenantColumns<
   }
 }
 
+const CORE_TENANT_COLUMNS = {
+  id: tenants.id,
+  slug: tenants.slug,
+  name: tenants.name,
+  status: tenants.status,
+  createdAt: tenants.createdAt,
+  updatedAt: tenants.updatedAt,
+}
+
+async function listTenantsWithLegacySchemaFallback(
+  db: Database,
+  limit: number
+): Promise<TenantRow[]> {
+  try {
+    return await db.select().from(tenants).limit(limit).all()
+  } catch (error) {
+    if (!isMissingOptionalTenantColumnsError(error)) throw error
+    const rows = await db.select(CORE_TENANT_COLUMNS).from(tenants).all()
+    return rows.map(withDefaultTenantColumns)
+  }
+}
+
+async function findTenantWithLegacySchemaFallback(
+  db: Database,
+  where: SQL
+): Promise<TenantRow | undefined> {
+  try {
+    const rows = await db.select().from(tenants).where(where).limit(1)
+    return rows[0]
+  } catch (error) {
+    if (!isMissingOptionalTenantColumnsError(error)) throw error
+    const rows = await db.select(CORE_TENANT_COLUMNS).from(tenants).where(where).limit(1)
+    const row = rows[0]
+    return row ? withDefaultTenantColumns(row) : undefined
+  }
+}
+
 export const tenantsRepository = {
   async findAll(db: Database, options: { limit?: number } = {}): Promise<TenantRow[]> {
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
-    try {
-      return await db.select().from(tenants).limit(limit).all()
-    } catch (error) {
-      if (!isMissingOptionalTenantColumnsError(error)) throw error
-      const rows = await db
-        .select({
-          id: tenants.id,
-          slug: tenants.slug,
-          name: tenants.name,
-          status: tenants.status,
-          createdAt: tenants.createdAt,
-          updatedAt: tenants.updatedAt,
-        })
-        .from(tenants)
-        .all()
-      return rows.map(withDefaultTenantColumns)
-    }
+    return listTenantsWithLegacySchemaFallback(db, limit)
   },
 
   async findAllWithUserCount(db: Database, options: { limit?: number } = {}): Promise<TenantWithUserCount[]> {
@@ -135,49 +156,11 @@ export const tenantsRepository = {
   },
 
   async findById(db: Database, id: string): Promise<TenantRow | undefined> {
-    try {
-      const rows = await db.select().from(tenants).where(eq(tenants.id, id)).limit(1)
-      return rows[0]
-    } catch (error) {
-      if (!isMissingOptionalTenantColumnsError(error)) throw error
-      const rows = await db
-        .select({
-          id: tenants.id,
-          slug: tenants.slug,
-          name: tenants.name,
-          status: tenants.status,
-          createdAt: tenants.createdAt,
-          updatedAt: tenants.updatedAt,
-        })
-        .from(tenants)
-        .where(eq(tenants.id, id))
-        .limit(1)
-      const row = rows[0]
-      return row ? withDefaultTenantColumns(row) : undefined
-    }
+    return findTenantWithLegacySchemaFallback(db, eq(tenants.id, id))
   },
 
   async findBySlug(db: Database, slug: string): Promise<TenantRow | undefined> {
-    try {
-      const rows = await db.select().from(tenants).where(eq(tenants.slug, slug)).limit(1)
-      return rows[0]
-    } catch (error) {
-      if (!isMissingOptionalTenantColumnsError(error)) throw error
-      const rows = await db
-        .select({
-          id: tenants.id,
-          slug: tenants.slug,
-          name: tenants.name,
-          status: tenants.status,
-          createdAt: tenants.createdAt,
-          updatedAt: tenants.updatedAt,
-        })
-        .from(tenants)
-        .where(eq(tenants.slug, slug))
-        .limit(1)
-      const row = rows[0]
-      return row ? withDefaultTenantColumns(row) : undefined
-    }
+    return findTenantWithLegacySchemaFallback(db, eq(tenants.slug, slug))
   },
 
   async create(db: Database, data: TenantInsert): Promise<TenantRow> {

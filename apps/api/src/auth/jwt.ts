@@ -108,20 +108,13 @@ async function signHs256Signature(signingInput: string, secret: string): Promise
   return base64UrlEncodeBytes(new Uint8Array(signature))
 }
 
-export async function createAccessToken(
+function buildAccessTokenPayload(
   input: CreateAccessTokenInput,
-  secret: string,
-  options: CreateAccessTokenOptions = {}
-): Promise<string> {
-  if (!input.sub) throw new Error('createAccessToken requires sub')
-  if (!secret) throw new Error('createAccessToken requires secret')
-  const ttl = options.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
-  const iat = options.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
-  const payload: Record<string, unknown> = {
-    sub: input.sub,
-    iat,
-    exp: iat + ttl,
-  }
+  options: CreateAccessTokenOptions,
+  iat: number,
+  exp: number
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = { sub: input.sub, iat, exp }
   if (options.issuer) payload.iss = options.issuer
   if (options.audience) payload.aud = options.audience
   if (input.role) payload.role = input.role
@@ -134,6 +127,19 @@ export async function createAccessToken(
   if (input.sa) payload.sa = 1
   if (input.mfa) payload.mfa = 1
   if (input.emailVerified) payload.ev = 1
+  return payload
+}
+
+export async function createAccessToken(
+  input: CreateAccessTokenInput,
+  secret: string,
+  options: CreateAccessTokenOptions = {}
+): Promise<string> {
+  if (!input.sub) throw new Error('createAccessToken requires sub')
+  if (!secret) throw new Error('createAccessToken requires secret')
+  const iat = options.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
+  const ttl = options.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
+  const payload = buildAccessTokenPayload(input, options, iat, iat + ttl)
 
   const headerPart = base64UrlEncodeJson({ alg: 'HS256', typ: 'JWT' })
   const payloadPart = base64UrlEncodeJson(payload)
@@ -153,12 +159,11 @@ function asRevision(value: unknown): number | undefined {
   return value
 }
 
-export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenClaims | undefined {
-  if (!payload || typeof payload !== 'object') return undefined
-  const record = payload as Record<string, unknown>
-  const sub = asClaimString(record.sub)
-  if (!sub) return undefined
-  const claims: AccessTokenClaims = { sub }
+function isFlagClaim(value: unknown): boolean {
+  return value === 1 || value === true
+}
+
+function assignStringClaims(claims: AccessTokenClaims, record: Record<string, unknown>): void {
   const role = asClaimString(record.role)
   if (role) claims.role = role
   const tid = asClaimString(record.tid)
@@ -167,21 +172,38 @@ export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenCla
   if (tsl) claims.tsl = tsl
   const trl = asClaimString(record.trl)
   if (trl) claims.trl = trl
+  const email = asClaimString(record.email)
+  if (email) claims.email = email
+}
+
+function assignRevisionClaims(claims: AccessTokenClaims, record: Record<string, unknown>): void {
   const rv = asRevision(record.rv)
   if (rv !== undefined) claims.rv = rv
   const pv = asRevision(record.pv)
   if (pv !== undefined) claims.pv = pv
-  const email = asClaimString(record.email)
-  if (email) claims.email = email
-  if (record.sa === 1 || record.sa === true) claims.sa = 1
-  if (record.mfa === 1 || record.mfa === true) claims.mfa = 1
-  if (record.ev === 1 || record.ev === true) claims.ev = 1
+}
+
+function assignRegisteredClaims(claims: AccessTokenClaims, record: Record<string, unknown>): void {
   if (typeof record.iat === 'number') claims.iat = record.iat
   if (typeof record.exp === 'number') claims.exp = record.exp
   if (typeof record.iss === 'string') claims.iss = record.iss
   if (typeof record.aud === 'string' || Array.isArray(record.aud)) {
     claims.aud = record.aud as string | string[]
   }
+}
+
+export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenClaims | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  const record = payload as Record<string, unknown>
+  const sub = asClaimString(record.sub)
+  if (!sub) return undefined
+  const claims: AccessTokenClaims = { sub }
+  assignStringClaims(claims, record)
+  assignRevisionClaims(claims, record)
+  if (isFlagClaim(record.sa)) claims.sa = 1
+  if (isFlagClaim(record.mfa)) claims.mfa = 1
+  if (isFlagClaim(record.ev)) claims.ev = 1
+  assignRegisteredClaims(claims, record)
   return claims
 }
 

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
 import type { Env } from '@/env'
-import type { CommandContext } from '../../../commands/engine'
+import type { CommandContext, CommandHandlerResult } from '../../../commands/engine'
 
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {
@@ -61,6 +61,22 @@ const mockLifecycleService = lifecycleService as unknown as {
 }
 const mockLogger = logger as unknown as {
   error: ReturnType<typeof vi.fn>
+}
+
+function expectSingleEntryAudit(
+  result: CommandHandlerResult,
+  entryId: string,
+  action: string,
+  changes: Record<string, unknown>
+) {
+  expect(result.success).toBe(true)
+  expect(result.auditEntries).toHaveLength(1)
+  expect(result.auditEntries?.[0]).toMatchObject({
+    entityType: 'entry',
+    entityId: entryId,
+    action,
+    changes,
+  })
 }
 
 describe('Scheduling Handlers', () => {
@@ -129,13 +145,9 @@ describe('Scheduling Handlers', () => {
 
       const result = await handleSchedulePublish(ctx, { entryId, publishAt })
 
-      expect(result.success).toBe(true)
-      expect(result.auditEntries).toHaveLength(1)
-      expect(result.auditEntries?.[0]).toMatchObject({
-        entityType: 'entry',
-        entityId: entryId,
-        action: 'schedulePublish',
-        changes: { status: 'scheduled', publishAt },
+      expectSingleEntryAudit(result, entryId, 'schedulePublish', {
+        status: 'scheduled',
+        publishAt,
       })
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,
@@ -284,14 +296,7 @@ describe('Scheduling Handlers', () => {
 
       const result = await handleScheduleUnpublish(ctx, { entryId, unpublishAt })
 
-      expect(result.success).toBe(true)
-      expect(result.auditEntries).toHaveLength(1)
-      expect(result.auditEntries?.[0]).toMatchObject({
-        entityType: 'entry',
-        entityId: entryId,
-        action: 'scheduleUnpublish',
-        changes: { unpublishAt },
-      })
+      expectSingleEntryAudit(result, entryId, 'scheduleUnpublish', { unpublishAt })
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,
         entryId,
@@ -377,13 +382,10 @@ describe('Scheduling Handlers', () => {
 
       const result = await handleCancelSchedule(ctx, { entryId })
 
-      expect(result.success).toBe(true)
-      expect(result.auditEntries).toHaveLength(1)
-      expect(result.auditEntries?.[0]).toMatchObject({
-        entityType: 'entry',
-        entityId: entryId,
-        action: 'cancelSchedule',
-        changes: { status: 'draft', publishAt: null, unpublishAt: null },
+      expectSingleEntryAudit(result, entryId, 'cancelSchedule', {
+        status: 'draft',
+        publishAt: null,
+        unpublishAt: null,
       })
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,

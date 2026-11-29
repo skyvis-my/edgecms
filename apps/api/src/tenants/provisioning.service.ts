@@ -162,7 +162,62 @@ export async function runTenantMigrations(
   }
 }
 
-// fallow-ignore-next-line complexity
+function normalizeErrorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+async function createTenantResources(
+  created: Partial<TenantResources>,
+  accountId: string,
+  tenantSlug: string,
+  apiToken: string
+): Promise<TenantResources> {
+  const d1DatabaseId = await provisionD1(accountId, tenantSlug, apiToken)
+  created.d1DatabaseId = d1DatabaseId
+
+  const kvNamespaceId = await provisionKV(accountId, tenantSlug, apiToken)
+  created.kvNamespaceId = kvNamespaceId
+
+  const r2BucketName = await provisionR2(accountId, tenantSlug, apiToken)
+  created.r2BucketName = r2BucketName
+
+  return { d1DatabaseId, kvNamespaceId, r2BucketName }
+}
+
+async function tryCleanup(logKey: string, cleanup: () => Promise<void>): Promise<void> {
+  try {
+    await cleanup()
+  } catch (cleanupError) {
+    logger.error(logKey, { error: normalizeErrorMessage(cleanupError) })
+  }
+}
+
+async function rollbackProvisionedResources(
+  accountId: string,
+  created: Partial<TenantResources>,
+  apiToken: string
+): Promise<void> {
+  const { d1DatabaseId, kvNamespaceId, r2BucketName } = created
+
+  if (d1DatabaseId) {
+    await tryCleanup('provisioning_cleanup_d1_failed', () =>
+      deprovisionD1(accountId, d1DatabaseId, apiToken)
+    )
+  }
+
+  if (kvNamespaceId) {
+    await tryCleanup('provisioning_cleanup_kv_failed', () =>
+      deprovisionKV(accountId, kvNamespaceId, apiToken)
+    )
+  }
+
+  if (r2BucketName) {
+    await tryCleanup('provisioning_cleanup_r2_failed', () =>
+      deprovisionR2(accountId, r2BucketName, apiToken)
+    )
+  }
+}
+
 export async function provisionTenant(
   db: Database,
   accountId: string,
@@ -171,58 +226,24 @@ export async function provisionTenant(
   apiToken: string,
   migrations: Array<{ name: string; sql: string }> = []
 ): Promise<TenantResources> {
-  let d1DatabaseId: string | undefined
-  let kvNamespaceId: string | undefined
-  let r2BucketName: string | undefined
+  const created: Partial<TenantResources> = {}
 
   try {
-    d1DatabaseId = await provisionD1(accountId, tenantSlug, apiToken)
+    const resources = await createTenantResources(created, accountId, tenantSlug, apiToken)
 
-    kvNamespaceId = await provisionKV(accountId, tenantSlug, apiToken)
-
-    r2BucketName = await provisionR2(accountId, tenantSlug, apiToken)
-
-    await runTenantMigrations(accountId, d1DatabaseId, apiToken, migrations)
+    await runTenantMigrations(accountId, resources.d1DatabaseId, apiToken, migrations)
 
     await tenantsRepository.setResources(db, tenantId, {
-      d1DatabaseId,
-      kvNamespaceId,
-      r2BucketName,
+      ...resources,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     })
 
-    return {
-      d1DatabaseId,
-      kvNamespaceId,
-      r2BucketName,
-    }
+    return resources
   } catch (error) {
-    logger.error('provisioning_failed_attempting_cleanup', { error: error instanceof Error ? error.message : String(error) })
+    logger.error('provisioning_failed_attempting_cleanup', { error: normalizeErrorMessage(error) })
 
-    if (d1DatabaseId) {
-      try {
-        await deprovisionD1(accountId, d1DatabaseId, apiToken)
-      } catch (cleanupError) {
-        logger.error('provisioning_cleanup_d1_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
-      }
-    }
-
-    if (kvNamespaceId) {
-      try {
-        await deprovisionKV(accountId, kvNamespaceId, apiToken)
-      } catch (cleanupError) {
-        logger.error('provisioning_cleanup_kv_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
-      }
-    }
-
-    if (r2BucketName) {
-      try {
-        await deprovisionR2(accountId, r2BucketName, apiToken)
-      } catch (cleanupError) {
-        logger.error('provisioning_cleanup_r2_failed', { error: cleanupError instanceof Error ? cleanupError.message : String(cleanupError) })
-      }
-    }
+    await rollbackProvisionedResources(accountId, created, apiToken)
 
     throw error
   }

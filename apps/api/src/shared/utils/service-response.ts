@@ -11,6 +11,28 @@ export type ServiceResponseOptions = {
   defaultErrorStatus?: number
 }
 
+const DEFAULT_ERROR_STATUS_BY_CODE: Readonly<Record<string, number>> = {
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  MANAGED_SCHEMA_IMMUTABLE: 409,
+  UNAUTHORIZED: 401,
+  FORBIDDEN: 403,
+  QUOTA_EXCEEDED: 402,
+  RATE_LIMITED: 429,
+}
+
+function resolveErrorStatus(
+  code: string,
+  options?: ServiceResponseOptions
+): number {
+  return (
+    options?.errorStatusMap?.[code] ??
+    DEFAULT_ERROR_STATUS_BY_CODE[code] ??
+    options?.defaultErrorStatus ??
+    400
+  )
+}
+
 export function toServiceResponse<
   T,
   E extends { code: string; message: string },
@@ -20,23 +42,7 @@ export function toServiceResponse<
   options?: ServiceResponseOptions
 ): ServiceResult<T, E> {
   if (!result.success) {
-    const status =
-      options?.errorStatusMap?.[result.error.code] ??
-      (result.error.code === 'NOT_FOUND'
-        ? 404
-        : result.error.code === 'CONFLICT' ||
-            result.error.code === 'MANAGED_SCHEMA_IMMUTABLE'
-          ? 409
-          : result.error.code === 'UNAUTHORIZED'
-            ? 401
-            : result.error.code === 'FORBIDDEN'
-              ? 403
-              : result.error.code === 'QUOTA_EXCEEDED'
-                ? 402
-                : result.error.code === 'RATE_LIMITED'
-                  ? 429
-                  : (options?.defaultErrorStatus ?? 400))
-    set.status = status
+    set.status = resolveErrorStatus(result.error.code, options)
     return result
   }
 

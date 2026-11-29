@@ -46,17 +46,12 @@ type ObservabilityCtx = {
   startTime?: number
 }
 
-function finalizeObservability(
+function recordRequestMetrics(
   ctx: ObservabilityCtx,
   metricsRegistry: MetricsRegistry,
-  hstsHeader: string | null | undefined,
-  level: 'completed' | 'failed'
+  requestId: string,
+  pathLabel: string
 ) {
-  const rawPath = ctx.pathname ?? getRequestPathname(ctx.request)
-  const pathname = rawPath
-  const pathLabel = normalizePathLabel(rawPath)
-  const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
-
   ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
     metricsRegistry.increment(name, labels)
   })
@@ -67,50 +62,73 @@ function finalizeObservability(
     status: String(ctx.set.status ?? 200),
   })
   setRequestIdHeader(ctx.set, requestId)
+}
 
-  const traceparent = createTraceparentHeader(requestId)
-  const headers = ctx.set.headers as MutableHeaders
-  headers['traceparent'] = traceparent
-  headers['X-API-Version'] = API_VERSION
-
-  const duration =
-    ctx.startTime !== undefined ? Math.max(0, performance.now() - ctx.startTime) : undefined
-  if (duration !== undefined) {
-    const totalTiming = `total;dur=${Number(duration.toFixed(2))}`
-    const existingKey = Object.keys(headers).find(
-      (k) => k.toLowerCase() === 'server-timing'
-    )
-    const existing = existingKey ? headers[existingKey] : undefined
-    if (typeof existing === 'string' && existing.length > 0) {
-      if (!existing.includes('total;dur=')) {
-        headers[existingKey!] = `${existing}, ${totalTiming}`
-      }
-    } else {
-      headers[existingKey ?? 'Server-Timing'] = totalTiming
+function appendServerTiming(headers: MutableHeaders, duration: number) {
+  const totalTiming = `total;dur=${Number(duration.toFixed(2))}`
+  const existingKey = Object.keys(headers).find((k) => k.toLowerCase() === 'server-timing')
+  const existing = existingKey ? headers[existingKey] : undefined
+  if (typeof existing === 'string' && existing.length > 0) {
+    if (!existing.includes('total;dur=')) {
+      headers[existingKey!] = `${existing}, ${totalTiming}`
     }
+    return
   }
+  headers[existingKey ?? 'Server-Timing'] = totalTiming
+}
 
-  applyApiSecurityHeaders(headers, pathname)
+function applyHstsHeader(
+  ctx: ObservabilityCtx,
+  headers: MutableHeaders,
+  hstsHeader: string | null | undefined
+) {
   const url = ctx.parsedUrl ?? getRequestUrl(ctx.request)
   if (hstsHeader && url.protocol === 'https:') {
     headers['Strict-Transport-Security'] = hstsHeader
   }
+}
 
-  if (level === 'failed') {
-    logger.error('request_failed', {
-      method: ctx.request.method,
-      path: pathname,
-      status: String(ctx.set.status ?? 500),
-      requestId,
-    })
-  } else {
-    logger.info('request_completed', {
-      method: ctx.request.method,
-      path: pathname,
-      status: String(ctx.set.status ?? 200),
-      requestId,
-    })
+function logRequestOutcome(
+  ctx: ObservabilityCtx,
+  pathname: string,
+  requestId: string,
+  level: 'completed' | 'failed'
+) {
+  const details = {
+    method: ctx.request.method,
+    path: pathname,
+    status: String(ctx.set.status ?? (level === 'failed' ? 500 : 200)),
+    requestId,
   }
+  if (level === 'failed') {
+    logger.error('request_failed', details)
+  } else {
+    logger.info('request_completed', details)
+  }
+}
+
+function finalizeObservability(
+  ctx: ObservabilityCtx,
+  metricsRegistry: MetricsRegistry,
+  hstsHeader: string | null | undefined,
+  level: 'completed' | 'failed'
+) {
+  const pathname = ctx.pathname ?? getRequestPathname(ctx.request)
+  const requestId = ctx.requestId ?? getOrCreateRequestId(ctx.request)
+
+  recordRequestMetrics(ctx, metricsRegistry, requestId, normalizePathLabel(pathname))
+
+  const headers = ctx.set.headers as MutableHeaders
+  headers['traceparent'] = createTraceparentHeader(requestId)
+  headers['X-API-Version'] = API_VERSION
+
+  if (ctx.startTime !== undefined) {
+    appendServerTiming(headers, Math.max(0, performance.now() - ctx.startTime))
+  }
+
+  applyApiSecurityHeaders(headers, pathname)
+  applyHstsHeader(ctx, headers, hstsHeader)
+  logRequestOutcome(ctx, pathname, requestId, level)
 }
 
 export function createRequestObservabilityPlugin(options: RequestObservabilityOptions = {}) {

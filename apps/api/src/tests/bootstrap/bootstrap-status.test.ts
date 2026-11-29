@@ -23,6 +23,13 @@ async function importApp() {
   return mod.default as { handle: (request: Request) => Promise<Response> }
 }
 
+async function fetchBootstrapStatus() {
+  const app = await importApp()
+  const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
+  expect(response.status).toBe(200)
+  return response.json()
+}
+
 describe('GET /api/bootstrap/status', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -30,34 +37,16 @@ describe('GET /api/bootstrap/status', () => {
 
   it('returns onboarding required when no users exist', async () => {
     mockCountAll.mockResolvedValue(0)
-    const app = await importApp()
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-    expect(response.status).toBe(200)
-
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: true, userCount: 0 })
+    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: true, userCount: 0 })
   })
 
   it('returns onboarding not required when users exist', async () => {
     mockCountAll.mockResolvedValue(3)
-    const app = await importApp()
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-    expect(response.status).toBe(200)
-
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: false, userCount: 3 })
+    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: false, userCount: 3 })
   })
 
   it('fails safe to onboarding required on repository error', async () => {
     mockCountAll.mockRejectedValue(new Error('db failed'))
-    const app = await importApp()
-
-    const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-    expect(response.status).toBe(200)
-
-    const body = await response.json()
-    expect(body).toEqual({ needsOnboarding: true, userCount: 0 })
+    expect(await fetchBootstrapStatus()).toEqual({ needsOnboarding: true, userCount: 0 })
   })
 })

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { createTenantApp, expectTenantRequired } from '../helpers/tenant-context-stub'
 
 const mockDb = {} as D1Database
 const mockCollectionsService = {
@@ -34,15 +35,7 @@ const { collectionsController } = await import(
 
 describe('collectionsController', () => {
   const app = new Elysia().use(collectionsController)
-  const makeTenantApp = (tenantId = 't1') =>
-    new Elysia()
-      .derive(() => ({
-        tenant: {
-          tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
-          resources: { mode: 'shared' as const },
-        },
-      }))
-      .use(collectionsController)
+  const makeTenantApp = (tenantId = 't1') => createTenantApp(collectionsController, tenantId)
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -50,10 +43,7 @@ describe('collectionsController', () => {
 
   it('GET / returns 400 TENANT_REQUIRED when no tenant context', async () => {
     const response = await app.handle(new Request('http://localhost/api/admin/collections'))
-    expect(response.status).toBe(400)
-    const body = (await response.json()) as { success: boolean; error: { code: string } }
-    expect(body.success).toBe(false)
-    expect(body.error.code).toBe('TENANT_REQUIRED')
+    await expectTenantRequired(response)
     expect(mockCollectionsService.findAll).not.toHaveBeenCalled()
   })
 

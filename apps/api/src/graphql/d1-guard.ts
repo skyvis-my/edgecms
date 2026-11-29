@@ -1,8 +1,11 @@
 import {
+  type ArgumentNode,
   type DocumentNode,
+  type FieldNode,
   type FragmentDefinitionNode,
   Kind,
   type OperationDefinitionNode,
+  type SelectionNode,
   type SelectionSetNode,
 } from 'graphql'
 
@@ -20,6 +23,8 @@ export interface GuardValidationResult {
 
 const DEFAULT_MAX_DEPTH = 3
 const DEFAULT_MAX_COMPLEXITY = 50
+
+const ROW_LIMIT_ARGUMENT_NAMES = new Set(['limit', 'perPage', 'first'])
 
 export function validateD1Guards(
   document: DocumentNode,
@@ -77,6 +82,10 @@ export function validateD1Guards(
   }
 }
 
+function isIntrospectionField(field: FieldNode): boolean {
+  return field.name.value.startsWith('__')
+}
+
 function calculateDepth(
   selectionSet: SelectionSetNode,
   currentDepth: number,
@@ -86,58 +95,57 @@ function calculateDepth(
   let maxDepth = currentDepth
 
   for (const selection of selectionSet.selections) {
-    if (selection.kind === Kind.FIELD) {
-      if (selection.name.value.startsWith('__')) {
-        continue
-      }
-
-      if (selection.selectionSet) {
-        const childDepth = calculateDepth(
-          selection.selectionSet,
-          currentDepth + 1,
-          fragments,
-          visitedFragments
-        )
-        if (childDepth > maxDepth) {
-          maxDepth = childDepth
-        }
-      } else {
-        if (currentDepth > maxDepth) {
-          maxDepth = currentDepth
-        }
-      }
-    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-      const fragmentDepth = calculateDepth(
-        selection.selectionSet,
-        currentDepth,
-        fragments,
-        visitedFragments
-      )
-      if (fragmentDepth > maxDepth) {
-        maxDepth = fragmentDepth
-      }
-    } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
-      const fragName = selection.name.value
-      if (!visitedFragments.has(fragName)) {
-        visitedFragments.add(fragName)
-        const fragment = fragments.get(fragName)
-        if (fragment) {
-          const fragmentDepth = calculateDepth(
-            fragment.selectionSet,
-            currentDepth,
-            fragments,
-            visitedFragments
-          )
-          if (fragmentDepth > maxDepth) {
-            maxDepth = fragmentDepth
-          }
-        }
-        visitedFragments.delete(fragName)
-      }
+    const selectionDepth = depthOfSelection(selection, currentDepth, fragments, visitedFragments)
+    if (selectionDepth > maxDepth) {
+      maxDepth = selectionDepth
     }
   }
 
   return maxDepth
+}
+
+function depthOfSelection(
+  selection: SelectionNode,
+  currentDepth: number,
+  fragments: Map<string, FragmentDefinitionNode>,
+  visitedFragments: Set<string>
+): number {
+  if (selection.kind === Kind.FIELD) {
+    if (isIntrospectionField(selection) || !selection.selectionSet) {
+      return currentDepth
+    }
+    return calculateDepth(selection.selectionSet, currentDepth + 1, fragments, visitedFragments)
+  }
+
+  if (selection.kind === Kind.INLINE_FRAGMENT) {
+    return calculateDepth(selection.selectionSet, currentDepth, fragments, visitedFragments)
+  }
+
+  if (selection.kind === Kind.FRAGMENT_SPREAD) {
+    return depthOfFragmentSpread(selection.name.value, currentDepth, fragments, visitedFragments)
+  }
+
+  return currentDepth
+}
+
+function depthOfFragmentSpread(
+  fragName: string,
+  currentDepth: number,
+  fragments: Map<string, FragmentDefinitionNode>,
+  visitedFragments: Set<string>
+): number {
+  if (visitedFragments.has(fragName)) {
+    return currentDepth
+  }
+
+  visitedFragments.add(fragName)
+  const fragment = fragments.get(fragName)
+  const spreadDepth = fragment
+    ? calculateDepth(fragment.selectionSet, currentDepth, fragments, visitedFragments)
+    : currentDepth
+  visitedFragments.delete(fragName)
+
+  return spreadDepth
 }
 
 function calculateComplexity(
@@ -148,47 +156,82 @@ function calculateComplexity(
   let complexity = 0
 
   for (const selection of selectionSet.selections) {
-    if (selection.kind === Kind.FIELD) {
-      if (selection.name.value.startsWith('__')) {
-        continue
-      }
-
-      let multiplier = 1
-      if (selection.arguments) {
-        for (const arg of selection.arguments) {
-          if (
-            (arg.name.value === 'limit' ||
-              arg.name.value === 'perPage' ||
-              arg.name.value === 'first') &&
-            arg.value.kind === Kind.INT
-          ) {
-            const val = Number.parseInt(arg.value.value, 10)
-            if (val > 1) {
-              multiplier = Math.min(10, val)
-            }
-          }
-        }
-      }
-
-      complexity += 1 * multiplier
-
-      if (selection.selectionSet) {
-        complexity += calculateComplexity(selection.selectionSet, fragments, visitedFragments)
-      }
-    } else if (selection.kind === Kind.INLINE_FRAGMENT) {
-      complexity += calculateComplexity(selection.selectionSet, fragments, visitedFragments)
-    } else if (selection.kind === Kind.FRAGMENT_SPREAD) {
-      const fragName = selection.name.value
-      if (!visitedFragments.has(fragName)) {
-        visitedFragments.add(fragName)
-        const fragment = fragments.get(fragName)
-        if (fragment) {
-          complexity += calculateComplexity(fragment.selectionSet, fragments, visitedFragments)
-        }
-        visitedFragments.delete(fragName)
-      }
-    }
+    complexity += complexityOfSelection(selection, fragments, visitedFragments)
   }
 
   return complexity
+}
+
+function complexityOfSelection(
+  selection: SelectionNode,
+  fragments: Map<string, FragmentDefinitionNode>,
+  visitedFragments: Set<string>
+): number {
+  if (selection.kind === Kind.FIELD) {
+    if (isIntrospectionField(selection)) {
+      return 0
+    }
+
+    let complexity = fieldMultiplier(selection)
+
+    if (selection.selectionSet) {
+      complexity += calculateComplexity(selection.selectionSet, fragments, visitedFragments)
+    }
+
+    return complexity
+  }
+
+  if (selection.kind === Kind.INLINE_FRAGMENT) {
+    return calculateComplexity(selection.selectionSet, fragments, visitedFragments)
+  }
+
+  if (selection.kind === Kind.FRAGMENT_SPREAD) {
+    return complexityOfFragmentSpread(selection.name.value, fragments, visitedFragments)
+  }
+
+  return 0
+}
+
+function complexityOfFragmentSpread(
+  fragName: string,
+  fragments: Map<string, FragmentDefinitionNode>,
+  visitedFragments: Set<string>
+): number {
+  if (visitedFragments.has(fragName)) {
+    return 0
+  }
+
+  visitedFragments.add(fragName)
+  const fragment = fragments.get(fragName)
+  const spreadComplexity = fragment
+    ? calculateComplexity(fragment.selectionSet, fragments, visitedFragments)
+    : 0
+  visitedFragments.delete(fragName)
+
+  return spreadComplexity
+}
+
+function fieldMultiplier(field: FieldNode): number {
+  let multiplier = 1
+
+  if (!field.arguments) {
+    return multiplier
+  }
+
+  for (const arg of field.arguments) {
+    const limit = rowLimitArgumentValue(arg)
+    if (limit !== undefined && limit > 1) {
+      multiplier = Math.min(10, limit)
+    }
+  }
+
+  return multiplier
+}
+
+function rowLimitArgumentValue(arg: ArgumentNode): number | undefined {
+  if (!ROW_LIMIT_ARGUMENT_NAMES.has(arg.name.value) || arg.value.kind !== Kind.INT) {
+    return undefined
+  }
+
+  return Number.parseInt(arg.value.value, 10)
 }

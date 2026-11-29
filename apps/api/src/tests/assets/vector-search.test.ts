@@ -10,6 +10,22 @@ import {
 describe('vector-search', () => {
   const originalFetch = globalThis.fetch
 
+  function aiEnabledEnv(vectorMocks: Record<string, unknown>): Env {
+    return {
+      ASSET_VECTORS: vectorMocks,
+      DB: aiSwitchD1(true),
+      CF_API_TOKEN: 'cf-token',
+      CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+    } as unknown as Env
+  }
+
+  function stubEmbeddingResponse(payload: unknown): void {
+    globalThis.fetch = (vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => payload,
+    } as unknown as Response) as unknown) as typeof fetch
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
   })
@@ -40,12 +56,7 @@ describe('vector-search', () => {
 
     it('returns early when embedding fetch fails', async () => {
       const upsertMock = vi.fn()
-      const env = {
-        ASSET_VECTORS: { upsert: upsertMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ upsert: upsertMock })
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: false,
@@ -58,21 +69,9 @@ describe('vector-search', () => {
 
     it('handles various embedding response formats and upserts vector with metadata', async () => {
       const upsertMock = vi.fn().mockResolvedValue({})
-      const env = {
-        ASSET_VECTORS: { upsert: upsertMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ upsert: upsertMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          result: {
-            data: [[0.1, 0.2, 0.3]],
-          },
-        }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { data: [[0.1, 0.2, 0.3]] } })
 
       await indexAssetVector(
         env,
@@ -96,17 +95,9 @@ describe('vector-search', () => {
 
     it('handles top-level embedding array and single filename without folder', async () => {
       const upsertMock = vi.fn().mockResolvedValue({})
-      const env = {
-        ASSET_VECTORS: { upsert: upsertMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ upsert: upsertMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => [0.4, 0.5, 0.6],
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse([0.4, 0.5, 0.6])
 
       await indexAssetVector(
         env,
@@ -129,33 +120,19 @@ describe('vector-search', () => {
 
     it('does not upsert if payload yields no numeric embeddings', async () => {
       const upsertMock = vi.fn()
-      const env = {
-        ASSET_VECTORS: { upsert: upsertMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ upsert: upsertMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ invalid: 'no numbers' }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ invalid: 'no numbers' })
 
       await indexAssetVector(env, { id: 'a3', filename: 'test.pdf', mimeType: 'application/pdf' })
       expect(upsertMock).not.toHaveBeenCalled()
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ result: { data: ['not-numbers'] } }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { data: ['not-numbers'] } })
 
       await indexAssetVector(env, { id: 'a4', filename: 'test.pdf', mimeType: 'application/pdf' })
       expect(upsertMock).not.toHaveBeenCalled()
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ result: { data: [['not-numbers-in-matrix']] } }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { data: [['not-numbers-in-matrix']] } })
 
       await indexAssetVector(env, { id: 'a5', filename: 'test.pdf', mimeType: 'application/pdf' })
       expect(upsertMock).not.toHaveBeenCalled()
@@ -198,12 +175,7 @@ describe('vector-search', () => {
 
     it('returns empty array when embedding generation fails', async () => {
       const queryMock = vi.fn()
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: false,
@@ -222,21 +194,9 @@ describe('vector-search', () => {
           { id: 123 as unknown as string, score: 0.5 },
         ],
       })
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          result: {
-            embedding: [0.1, 0.2, 0.3],
-          },
-        }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { embedding: [0.1, 0.2, 0.3] } })
 
       const matches = await searchAssetVectorIds(
         env,
@@ -257,19 +217,9 @@ describe('vector-search', () => {
 
     it('falls back to empty array if query returns undefined matches', async () => {
       const queryMock = vi.fn().mockResolvedValue({})
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          result: [[0.7, 0.8]],
-        }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: [[0.7, 0.8]] })
 
       const matches = await searchAssetVectorIds(env, { query: 'query', topK: 1 })
       expect(matches).toEqual([])
@@ -282,12 +232,7 @@ describe('vector-search', () => {
 
     it('falls back to empty array when embedding network fetch rejects', async () => {
       const queryMock = vi.fn()
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('Connection timed out')) as unknown as typeof fetch
 
@@ -298,19 +243,9 @@ describe('vector-search', () => {
 
     it('falls back to empty array when Vectorize index.query throws an error', async () => {
       const queryMock = vi.fn().mockRejectedValue(new Error('Vectorize service unavailable'))
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          result: { data: [[0.1, 0.2]] },
-        }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { data: [[0.1, 0.2]] } })
 
       const matches = await searchAssetVectorIds(env, { query: 'query', topK: 5 })
       expect(matches).toEqual([])
@@ -327,19 +262,9 @@ describe('vector-search', () => {
           { notAnId: 'ignored' },
         ],
       })
-      const env = {
-        ASSET_VECTORS: { query: queryMock },
-        DB: aiSwitchD1(true),
-        CF_API_TOKEN: 'cf-token',
-        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
-      } as unknown as Env
+      const env = aiEnabledEnv({ query: queryMock })
 
-      globalThis.fetch = (vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          result: { data: [[0.1, 0.2]] },
-        }),
-      } as unknown as Response) as unknown) as typeof fetch
+      stubEmbeddingResponse({ result: { data: [[0.1, 0.2]] } })
 
       const matches = await searchAssetVectorIds(env, { query: 'query', topK: 5 })
       expect(matches).toEqual([{ id: 'global:valid-1', score: 0.99 }])

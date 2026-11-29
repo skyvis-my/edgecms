@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import type { CommandContext } from '../../../commands/engine'
+import type { CommandContext, CommandHandlerResult } from '../../../commands/engine'
 
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {
@@ -28,6 +28,17 @@ const mockService = entriesService as unknown as {
   deleteById: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
   findAll: ReturnType<typeof vi.fn>
+}
+
+function expectLifecycleRejection(
+  result: CommandHandlerResult,
+  command: string,
+  notCalled: ReturnType<typeof vi.fn>
+) {
+  expect(result.success).toBe(false)
+  expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
+  expect(result.error?.message).toContain(command)
+  expect(notCalled).not.toHaveBeenCalled()
 }
 
 describe('entry-handlers', () => {
@@ -102,10 +113,7 @@ describe('entry-handlers', () => {
         data: { title: 'Test' },
       })
 
-      expect(result.success).toBe(false)
-      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
-      expect(result.error?.message).toContain('publishNow')
-      expect(mockService.create).not.toHaveBeenCalled()
+      expectLifecycleRejection(result, 'publishNow', mockService.create)
     })
   })
 
@@ -209,10 +217,7 @@ describe('entry-handlers', () => {
         data: { title: 'Updated' },
       })
 
-      expect(result.success).toBe(false)
-      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
-      expect(result.error?.message).toContain('publishNow')
-      expect(mockService.update).not.toHaveBeenCalled()
+      expectLifecycleRejection(result, 'publishNow', mockService.update)
     })
 
     it('rejects direct unpublish lifecycle status changes during update', async () => {
@@ -226,10 +231,7 @@ describe('entry-handlers', () => {
         status: 'draft',
       })
 
-      expect(result.success).toBe(false)
-      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
-      expect(result.error?.message).toContain('unpublishNow')
-      expect(mockService.update).not.toHaveBeenCalled()
+      expectLifecycleRejection(result, 'unpublishNow', mockService.update)
     })
   })
 
@@ -382,10 +384,7 @@ describe('entry-handlers', () => {
         updates: { status: 'published' },
       })
 
-      expect(result.success).toBe(false)
-      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
-      expect(result.error?.message).toContain('publishNow')
-      expect(mockService.update).not.toHaveBeenCalled()
+      expectLifecycleRejection(result, 'publishNow', mockService.update)
     })
 
     it('rejects bulk unpublish lifecycle status changes before updating entries', async () => {
@@ -399,10 +398,7 @@ describe('entry-handlers', () => {
         updates: { status: 'draft' },
       })
 
-      expect(result.success).toBe(false)
-      expect(result.error?.code).toBe('INVALID_STATUS_TRANSITION')
-      expect(result.error?.message).toContain('unpublishNow')
-      expect(mockService.update).not.toHaveBeenCalled()
+      expectLifecycleRejection(result, 'unpublishNow', mockService.update)
     })
   })
 

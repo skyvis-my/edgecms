@@ -60,63 +60,72 @@ export function RelationField({
     )
   }
 
+  const linkRelation = (sourceEntryId: string, targetEntryId: string, sortOrder: number) =>
+    linkMutation.mutateAsync({
+      sourceEntryId,
+      targetEntryId,
+      sourceCollectionId,
+      targetCollectionId,
+      relationType,
+      fieldName: field.name,
+      sortOrder,
+    })
+
+  const unlinkRelation = (sourceEntryId: string, targetEntryId: string) =>
+    unlinkMutation.mutateAsync({
+      sourceEntryId,
+      targetEntryId,
+      fieldName: field.name,
+    })
+
+  const unlinkExistingRelations = async (sourceEntryId: string) => {
+    for (const relation of existingRelations) {
+      await unlinkRelation(sourceEntryId, relation.targetEntryId)
+    }
+  }
+
+  const selectOneToOne = async (targetEntryId: string) => {
+    setLocalEntryIds([targetEntryId])
+    onChange(targetEntryId)
+
+    if (!entryId) return
+
+    await unlinkExistingRelations(entryId)
+    try {
+      await linkRelation(entryId, targetEntryId, 0)
+      toast.success('Relation updated')
+    } catch (error) {
+      logger.error('Failed to link relation:', error)
+      toast.error('Failed to update relation')
+    }
+  }
+
+  const selectManyToOne = async (targetEntryId: string) => {
+    if (localEntryIds.includes(targetEntryId)) {
+      toast.info('Entry already linked')
+      return
+    }
+
+    const newIds = [...localEntryIds, targetEntryId]
+    setLocalEntryIds(newIds)
+    onChange(newIds)
+
+    if (!entryId) return
+
+    try {
+      await linkRelation(entryId, targetEntryId, localEntryIds.length)
+      toast.success('Relation added')
+    } catch (error) {
+      logger.error('Failed to link relation:', error)
+      toast.error('Failed to add relation')
+    }
+  }
+
   const handleSelect = async (targetEntryId: string) => {
     if (relationType === 'one-to-one') {
-      const newIds = [targetEntryId]
-      setLocalEntryIds(newIds)
-      onChange(targetEntryId)
-
-      if (entryId) {
-        for (const relation of existingRelations) {
-          await unlinkMutation.mutateAsync({
-            sourceEntryId: entryId,
-            targetEntryId: relation.targetEntryId,
-            fieldName: field.name,
-          })
-        }
-        try {
-          await linkMutation.mutateAsync({
-            sourceEntryId: entryId,
-            targetEntryId,
-            sourceCollectionId,
-            targetCollectionId,
-            relationType,
-            fieldName: field.name,
-            sortOrder: 0,
-          })
-          toast.success('Relation updated')
-        } catch (error) {
-          logger.error('Failed to link relation:', error)
-          toast.error('Failed to update relation')
-        }
-      }
+      await selectOneToOne(targetEntryId)
     } else {
-      if (localEntryIds.includes(targetEntryId)) {
-        toast.info('Entry already linked')
-        return
-      }
-
-      const newIds = [...localEntryIds, targetEntryId]
-      setLocalEntryIds(newIds)
-      onChange(newIds)
-
-      if (entryId) {
-        try {
-          await linkMutation.mutateAsync({
-            sourceEntryId: entryId,
-            targetEntryId,
-            sourceCollectionId,
-            targetCollectionId,
-            relationType,
-            fieldName: field.name,
-            sortOrder: localEntryIds.length,
-          })
-          toast.success('Relation added')
-        } catch (error) {
-          logger.error('Failed to link relation:', error)
-          toast.error('Failed to add relation')
-        }
-      }
+      await selectManyToOne(targetEntryId)
     }
   }
 
@@ -127,11 +136,7 @@ export function RelationField({
 
     if (entryId) {
       try {
-        await unlinkMutation.mutateAsync({
-          sourceEntryId: entryId,
-          targetEntryId,
-          fieldName: field.name,
-        })
+        await unlinkRelation(entryId, targetEntryId)
         toast.success('Relation removed')
       } catch (error) {
         logger.error('Failed to unlink relation:', error)
@@ -147,24 +152,10 @@ export function RelationField({
     onChange(entryIds)
 
     try {
-      for (const relation of existingRelations) {
-        await unlinkMutation.mutateAsync({
-          sourceEntryId: entryId,
-          targetEntryId: relation.targetEntryId,
-          fieldName: field.name,
-        })
-      }
+      await unlinkExistingRelations(entryId)
 
       for (let i = 0; i < entryIds.length; i++) {
-        await linkMutation.mutateAsync({
-          sourceEntryId: entryId,
-          targetEntryId: entryIds[i],
-          sourceCollectionId,
-          targetCollectionId,
-          relationType,
-          fieldName: field.name,
-          sortOrder: i,
-        })
+        await linkRelation(entryId, entryIds[i], i)
       }
       toast.success('Order updated')
     } catch (error) {

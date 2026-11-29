@@ -36,6 +36,12 @@ type MediaTask =
       error?: string
     }
 
+type MediaQueueOps = {
+  upload: (payload: UploadTaskPayload) => Promise<void>
+  move: (payload: MoveTaskPayload) => Promise<void>
+  deleteAssets: (payload: DeleteTaskPayload) => Promise<void>
+}
+
 function getErrorMessage(error: unknown) {
   return error instanceof Error ? error.message : 'Failed to sync media task'
 }
@@ -89,50 +95,79 @@ export async function enqueueMediaDelete(payload: DeleteTaskPayload): Promise<vo
   })
 }
 
-export async function processMediaQueue(ops: {
-  upload: (payload: UploadTaskPayload) => Promise<void>
-  move: (payload: MoveTaskPayload) => Promise<void>
-  deleteAssets: (payload: DeleteTaskPayload) => Promise<void>
-}): Promise<void> {
+function markTaskSyncing(id: number) {
+  return db.mediaQueue.update(id, { status: 'syncing', error: undefined })
+}
+
+function markTaskSynced(id: number) {
+  return db.mediaQueue.update(id, {
+    status: 'synced',
+    syncedAt: new Date().toISOString(),
+    error: undefined,
+  })
+}
+
+function resolveFailureStatus(task: MediaTask, error: unknown): MediaTaskStatus {
+  if (task.type !== 'upload') return 'pending'
+  return isPermanentUploadFailure(error) ? 'failed' : 'pending'
+}
+
+async function recordTaskFailure(id: number, task: MediaTask, error: unknown) {
+  await db.mediaQueue.update(id, {
+    status: resolveFailureStatus(task, error),
+    error: getErrorMessage(error),
+  })
+}
+
+async function replayUpload(
+  payload: UploadTaskPayload,
+  ops: MediaQueueOps,
+  seenUploads: Set<string>,
+) {
+  const fingerprint = getUploadFingerprint(payload)
+  if (seenUploads.has(fingerprint)) return
+  await ops.upload(payload)
+  seenUploads.add(fingerprint)
+}
+
+async function replayTask(task: MediaTask, ops: MediaQueueOps, seenUploads: Set<string>) {
+  if (task.type === 'upload') {
+    await replayUpload(task.payload, ops, seenUploads)
+    return
+  }
+  if (task.type === 'move') {
+    await ops.move(task.payload)
+    return
+  }
+  await ops.deleteAssets(task.payload)
+}
+
+async function processTask(
+  task: MediaTask,
+  ops: MediaQueueOps,
+  seenUploads: Set<string>,
+): Promise<unknown> {
+  const id = task.id
+  if (id === undefined) return null
+  await markTaskSyncing(id)
+  try {
+    await replayTask(task, ops, seenUploads)
+    await markTaskSynced(id)
+    return null
+  } catch (error) {
+    await recordTaskFailure(id, task, error)
+    return error
+  }
+}
+
+export async function processMediaQueue(ops: MediaQueueOps): Promise<void> {
   const pending = (await db.mediaQueue.where('status').equals('pending').toArray()) as MediaTask[]
+  const seenUploads = new Set<string>()
   let firstError: unknown = null
-  const processedUploadFingerprints = new Set<string>()
 
   for (const task of pending) {
-    if (task.id === undefined) continue
-    await db.mediaQueue.update(task.id, { status: 'syncing', error: undefined })
-    try {
-      if (task.type === 'upload') {
-        const fingerprint = getUploadFingerprint(task.payload)
-        if (processedUploadFingerprints.has(fingerprint)) {
-          await db.mediaQueue.update(task.id, {
-            status: 'synced',
-            syncedAt: new Date().toISOString(),
-            error: undefined,
-          })
-          continue
-        }
-        await ops.upload(task.payload)
-        processedUploadFingerprints.add(fingerprint)
-      } else if (task.type === 'move') {
-        await ops.move(task.payload)
-      } else {
-        await ops.deleteAssets(task.payload)
-      }
-      await db.mediaQueue.update(task.id, {
-        status: 'synced',
-        syncedAt: new Date().toISOString(),
-        error: undefined,
-      })
-    } catch (error) {
-      const status =
-        task.type === 'upload' && isPermanentUploadFailure(error) ? 'failed' : 'pending'
-      await db.mediaQueue.update(task.id, {
-        status,
-        error: getErrorMessage(error),
-      })
-      firstError ??= error
-    }
+    const taskError = await processTask(task, ops, seenUploads)
+    firstError ??= taskError
   }
 
   if (firstError) {

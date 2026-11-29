@@ -126,11 +126,13 @@ async function recordDelivery(
   }
 }
 
-async function deliverWebhook(message: WebhookQueueMessage): Promise<{
+type DeliveryResult = {
   success: boolean
   status: number
   body: string
-}> {
+}
+
+async function deliverWebhook(message: WebhookQueueMessage): Promise<DeliveryResult> {
   try {
     const signingHeaders = await signPayload(message.webhookSecret, message.eventPayload)
 
@@ -181,18 +183,35 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   }
 }
 
-// fallow-ignore-next-line complexity
-export async function handleQueue(
-  batch: MessageBatch<WebhookQueueMessage>,
+type WebhookRow = typeof webhooks.$inferSelect
+
+type BatchCaches = {
+  webhooks: Map<string, Promise<WebhookRow | undefined>>
+  deliveries: Map<string, Promise<DeliveryRow | undefined>>
+}
+
+type QueueContext = {
+  orm: ReturnType<typeof drizzle>
   env: Env
-): Promise<void> {
-  const orm = drizzle(env.DB)
+  caches: BatchCaches
+  loadWebhook: (webhookId: string) => Promise<WebhookRow | undefined>
+  loadExistingDelivery: (eventId: string, webhookId: string) => Promise<DeliveryRow | undefined>
+}
 
-  const webhookCache = new Map<string, Promise<typeof webhooks.$inferSelect | undefined>>()
-  const deliveryCache = new Map<string, Promise<DeliveryRow | undefined>>()
+type DeliveryPlan =
+  | { outcome: 'drop' }
+  | { outcome: 'deliver'; effective: WebhookQueueMessage }
 
-  const getWebhook = (webhookId: string): Promise<typeof webhooks.$inferSelect | undefined> => {
-    let pending = webhookCache.get(webhookId)
+function deliveryCacheKey(webhookId: string, eventId: string): string {
+  return `${webhookId}:${eventId}`
+}
+
+function createWebhookLoader(
+  orm: ReturnType<typeof drizzle>,
+  cache: Map<string, Promise<WebhookRow | undefined>>
+): (webhookId: string) => Promise<WebhookRow | undefined> {
+  return (webhookId) => {
+    let pending = cache.get(webhookId)
     if (!pending) {
       pending = (async () => {
         try {
@@ -207,233 +226,302 @@ export async function handleQueue(
           return undefined
         }
       })()
-      webhookCache.set(webhookId, pending)
+      cache.set(webhookId, pending)
     }
     return pending
   }
+}
 
-  const uniqueWebhookIds = Array.from(
-    new Set(batch.messages.map((m) => m.body.webhookId).filter(Boolean))
-  )
-  if (uniqueWebhookIds.length > 1) {
-    try {
-      const rows = await orm
-        .select()
-        .from(webhooks)
-        .where(inArray(webhooks.id, uniqueWebhookIds))
-        .all()
-      for (const row of rows) {
-        if (row && row.id) {
-          webhookCache.set(row.id, Promise.resolve(row))
-        }
-      }
-    } catch {
-    }
-  }
-
-  const uniqueEventIds = Array.from(
-    new Set(batch.messages.map((m) => m.body.eventPayload?.id).filter(Boolean))
-  )
-  if (uniqueEventIds.length > 1) {
-    try {
-      const chain = orm
-        .select()
-        .from(webhookDeliveries)
-        .where(inArray(webhookDeliveries.eventId, uniqueEventIds)) as unknown as {
-        all?: () => Promise<DeliveryRow[]>
-      } & PromiseLike<DeliveryRow[]>
-      const rows = typeof chain.all === 'function' ? await chain.all() : await chain
-      const foundKeys = new Set<string>()
-      for (const row of rows) {
-        if (row && row.webhookId && row.eventId) {
-          const key = `${row.webhookId}:${row.eventId}`
-          deliveryCache.set(key, Promise.resolve(row))
-          foundKeys.add(key)
-        }
-      }
-      for (const msg of batch.messages) {
-        const eventId = msg.body.eventPayload?.id
-        const webhookId = msg.body.webhookId
-        if (eventId && webhookId) {
-          const key = `${webhookId}:${eventId}`
-          if (!foundKeys.has(key)) {
-            deliveryCache.set(key, Promise.resolve(undefined))
-          }
-        }
-      }
-    } catch {
-    }
-  }
-
-  const getExistingDelivery = (
-    eventId: string,
-    webhookId: string
-  ): Promise<DeliveryRow | undefined> => {
-    const key = `${webhookId}:${eventId}`
-    let pending = deliveryCache.get(key)
+function createDeliveryLoader(
+  orm: ReturnType<typeof drizzle>,
+  cache: Map<string, Promise<DeliveryRow | undefined>>
+): (eventId: string, webhookId: string) => Promise<DeliveryRow | undefined> {
+  return (eventId, webhookId) => {
+    const key = deliveryCacheKey(webhookId, eventId)
+    let pending = cache.get(key)
     if (!pending) {
       pending = findExistingDelivery(orm, eventId, webhookId)
-      deliveryCache.set(key, pending)
+      cache.set(key, pending)
     }
     return pending
   }
+}
 
-// fallow-ignore-next-line complexity
-  await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, async (msg) => {
-    const message = msg.body
-
-    try {
-      const webhook = await getWebhook(message.webhookId)
-      const eventScope = resolveEventTenantScope(message.eventPayload)
-      if (eventScope === null) {
-        logger.warn('webhook_delivery_malformed_scope_dropped', {
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          eventType: message.eventPayload.event,
-          messageTenantId: message.tenantId,
-        })
-        msg.ack()
-        return
+async function prefetchWebhookRows(
+  orm: ReturnType<typeof drizzle>,
+  messages: readonly Message<WebhookQueueMessage>[],
+  cache: Map<string, Promise<WebhookRow | undefined>>
+): Promise<void> {
+  const uniqueWebhookIds = Array.from(
+    new Set(messages.map((m) => m.body.webhookId).filter(Boolean))
+  )
+  if (uniqueWebhookIds.length <= 1) {
+    return
+  }
+  try {
+    const rows = await orm
+      .select()
+      .from(webhooks)
+      .where(inArray(webhooks.id, uniqueWebhookIds))
+      .all()
+    for (const row of rows) {
+      if (row && row.id) {
+        cache.set(row.id, Promise.resolve(row))
       }
-
-      if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
-        logger.warn('webhook_delivery_scope_mismatch_dropped', {
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          eventType: message.eventPayload.event,
-          messageTenantId: message.tenantId,
-          resolvedEventScope: eventScope,
-          webhookTenantId: webhook?.tenantId ?? null,
-        })
-        msg.ack()
-        return
-      }
-
-      const destinationValidation = validateWebhookDestination(webhook.url, {
-        allowedHosts: parseAllowedWebhookHosts(env.WEBHOOK_ALLOWED_HOSTS),
-      })
-      if (!destinationValidation.valid) {
-        logger.warn('webhook_delivery_invalid_destination_dropped', {
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          error: destinationValidation.error,
-        })
-        msg.ack()
-        return
-      }
-
-      const effectiveMessage: WebhookQueueMessage = {
-        ...message,
-        webhookUrl: webhook.url,
-        webhookSecret: webhook.secret,
-        webhookHeaders: (webhook.headers as Record<string, string> | null | undefined) ?? undefined,
-        maxRetries: clampRetryMaxRetries(webhook.retryMaxRetries),
-        timeout: clampWebhookTimeoutSeconds(webhook.retryTimeout),
-      }
-
-      const existingDelivery = await getExistingDelivery(
-        message.eventPayload.id,
-        message.webhookId
-      )
-      if (existingDelivery && existingDelivery.status === 'delivered') {
-        logger.info('webhook_delivery_duplicate_skipped', {
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          eventType: message.eventPayload.event,
-        })
-        msg.ack()
-        return
-      }
-
-      const result = await deliverWebhook(effectiveMessage)
-
-      const currentAttempt = (msg.attempts || 0) + 1
-
-      if (result.success) {
-        const deliveryRow: DeliveryValues = {
-          id: crypto.randomUUID(),
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          eventType: message.eventPayload.event,
-          payload: message.eventPayload as unknown as Record<string, unknown>,
-          status: 'delivered',
-          attempts: currentAttempt,
-          lastAttemptAt: new Date().toISOString(),
-          nextRetryAt: null,
-          responseStatus: result.status,
-          responseBody: result.body,
-          createdAt: new Date().toISOString(),
-        }
-        await recordDelivery(orm, deliveryRow)
-        deliveryCache.set(
-          `${message.webhookId}:${message.eventPayload.id}`,
-          Promise.resolve(deliveryRow as unknown as DeliveryRow)
-        )
-
-        msg.ack()
-      } else {
-        if (currentAttempt < effectiveMessage.maxRetries) {
-          const delaySeconds = calculateJitteredBackoffDelay(currentAttempt)
-          const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
-
-          const failedRow: DeliveryValues = {
-            id: crypto.randomUUID(),
-            webhookId: message.webhookId,
-            eventId: message.eventPayload.id,
-            eventType: message.eventPayload.event,
-            payload: message.eventPayload as unknown as Record<string, unknown>,
-            status: 'pending',
-            attempts: currentAttempt,
-            lastAttemptAt: new Date().toISOString(),
-            nextRetryAt,
-            responseStatus: result.status,
-            responseBody: result.body,
-            createdAt: new Date().toISOString(),
-          }
-          await recordDelivery(orm, failedRow)
-          deliveryCache.set(
-            `${message.webhookId}:${message.eventPayload.id}`,
-            Promise.resolve(failedRow as unknown as DeliveryRow)
-          )
-
-          msg.retry({ delaySeconds })
-        } else {
-          const deadRow: DeliveryValues = {
-            id: crypto.randomUUID(),
-            webhookId: message.webhookId,
-            eventId: message.eventPayload.id,
-            eventType: message.eventPayload.event,
-            payload: message.eventPayload as unknown as Record<string, unknown>,
-            status: 'failed',
-            attempts: currentAttempt,
-            lastAttemptAt: new Date().toISOString(),
-            nextRetryAt: null,
-            responseStatus: result.status,
-            responseBody: result.body,
-            createdAt: new Date().toISOString(),
-          }
-          await recordDelivery(orm, deadRow)
-          deliveryCache.set(
-            `${message.webhookId}:${message.eventPayload.id}`,
-            Promise.resolve(deadRow as unknown as DeliveryRow)
-          )
-
-          msg.ack()
-
-          logger.error('webhook_delivery_exhausted', {
-            webhookId: message.webhookId,
-            eventId: message.eventPayload.id,
-            attempts: currentAttempt,
-            status: result.status,
-          })
-        }
-      }
-    } catch (error) {
-      logger.error('webhook_queue_processing_failed', {
-        error: error instanceof Error ? error.message : String(error),
-      })
-
-      msg.retry()
     }
+  } catch {
+  }
+}
+
+function seedFoundDeliveryRows(
+  rows: readonly DeliveryRow[],
+  cache: Map<string, Promise<DeliveryRow | undefined>>
+): Set<string> {
+  const foundKeys = new Set<string>()
+  for (const row of rows) {
+    if (row && row.webhookId && row.eventId) {
+      const key = deliveryCacheKey(row.webhookId, row.eventId)
+      cache.set(key, Promise.resolve(row))
+      foundKeys.add(key)
+    }
+  }
+  return foundKeys
+}
+
+function seedMissingDeliveryKeys(
+  messages: readonly Message<WebhookQueueMessage>[],
+  cache: Map<string, Promise<DeliveryRow | undefined>>,
+  foundKeys: ReadonlySet<string>
+): void {
+  for (const msg of messages) {
+    const eventId = msg.body.eventPayload?.id
+    const webhookId = msg.body.webhookId
+    if (eventId && webhookId) {
+      const key = deliveryCacheKey(webhookId, eventId)
+      if (!foundKeys.has(key)) {
+        cache.set(key, Promise.resolve(undefined))
+      }
+    }
+  }
+}
+
+async function prefetchDeliveryRows(
+  orm: ReturnType<typeof drizzle>,
+  messages: readonly Message<WebhookQueueMessage>[],
+  cache: Map<string, Promise<DeliveryRow | undefined>>
+): Promise<void> {
+  const uniqueEventIds = Array.from(
+    new Set(messages.map((m) => m.body.eventPayload?.id).filter(Boolean))
+  )
+  if (uniqueEventIds.length <= 1) {
+    return
+  }
+  try {
+    const chain = orm
+      .select()
+      .from(webhookDeliveries)
+      .where(inArray(webhookDeliveries.eventId, uniqueEventIds)) as unknown as {
+      all?: () => Promise<DeliveryRow[]>
+    } & PromiseLike<DeliveryRow[]>
+    const rows = typeof chain.all === 'function' ? await chain.all() : await chain
+    const foundKeys = seedFoundDeliveryRows(rows, cache)
+    seedMissingDeliveryKeys(messages, cache, foundKeys)
+  } catch {
+  }
+}
+
+async function planDelivery(
+  ctx: QueueContext,
+  message: WebhookQueueMessage
+): Promise<DeliveryPlan> {
+  const webhook = await ctx.loadWebhook(message.webhookId)
+  const eventScope = resolveEventTenantScope(message.eventPayload)
+  if (eventScope === null) {
+    logger.warn('webhook_delivery_malformed_scope_dropped', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload.id,
+      eventType: message.eventPayload.event,
+      messageTenantId: message.tenantId,
+    })
+    return { outcome: 'drop' }
+  }
+
+  if (!webhook || webhook.enabled !== true || !canDeliver(webhook.tenantId, eventScope)) {
+    logger.warn('webhook_delivery_scope_mismatch_dropped', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload.id,
+      eventType: message.eventPayload.event,
+      messageTenantId: message.tenantId,
+      resolvedEventScope: eventScope,
+      webhookTenantId: webhook?.tenantId ?? null,
+    })
+    return { outcome: 'drop' }
+  }
+
+  const destinationValidation = validateWebhookDestination(webhook.url, {
+    allowedHosts: parseAllowedWebhookHosts(ctx.env.WEBHOOK_ALLOWED_HOSTS),
   })
+  if (!destinationValidation.valid) {
+    logger.warn('webhook_delivery_invalid_destination_dropped', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload.id,
+      error: destinationValidation.error,
+    })
+    return { outcome: 'drop' }
+  }
+
+  const existingDelivery = await ctx.loadExistingDelivery(
+    message.eventPayload.id,
+    message.webhookId
+  )
+  if (existingDelivery && existingDelivery.status === 'delivered') {
+    logger.info('webhook_delivery_duplicate_skipped', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload.id,
+      eventType: message.eventPayload.event,
+    })
+    return { outcome: 'drop' }
+  }
+
+  const effectiveMessage: WebhookQueueMessage = {
+    ...message,
+    webhookUrl: webhook.url,
+    webhookSecret: webhook.secret,
+    webhookHeaders: (webhook.headers as Record<string, string> | null | undefined) ?? undefined,
+    maxRetries: clampRetryMaxRetries(webhook.retryMaxRetries),
+    timeout: clampWebhookTimeoutSeconds(webhook.retryTimeout),
+  }
+
+  return { outcome: 'deliver', effective: effectiveMessage }
+}
+
+function buildDeliveryRow(
+  message: WebhookQueueMessage,
+  result: DeliveryResult,
+  status: string,
+  attempts: number,
+  nextRetryAt: string | null
+): DeliveryValues {
+  return {
+    id: crypto.randomUUID(),
+    webhookId: message.webhookId,
+    eventId: message.eventPayload.id,
+    eventType: message.eventPayload.event,
+    payload: message.eventPayload as unknown as Record<string, unknown>,
+    status,
+    attempts,
+    lastAttemptAt: new Date().toISOString(),
+    nextRetryAt,
+    responseStatus: result.status,
+    responseBody: result.body,
+    createdAt: new Date().toISOString(),
+  }
+}
+
+async function recordDeliveryOutcome(
+  ctx: QueueContext,
+  message: WebhookQueueMessage,
+  row: DeliveryValues
+): Promise<void> {
+  await recordDelivery(ctx.orm, row)
+  ctx.caches.deliveries.set(
+    deliveryCacheKey(message.webhookId, message.eventPayload.id),
+    Promise.resolve(row as unknown as DeliveryRow)
+  )
+}
+
+async function finalizeDelivery(
+  ctx: QueueContext,
+  msg: Message<WebhookQueueMessage>,
+  message: WebhookQueueMessage,
+  effective: WebhookQueueMessage,
+  result: DeliveryResult
+): Promise<void> {
+  const currentAttempt = (msg.attempts || 0) + 1
+
+  if (result.success) {
+    await recordDeliveryOutcome(
+      ctx,
+      message,
+      buildDeliveryRow(message, result, 'delivered', currentAttempt, null)
+    )
+    msg.ack()
+    return
+  }
+
+  if (currentAttempt < effective.maxRetries) {
+    const delaySeconds = calculateJitteredBackoffDelay(currentAttempt)
+    const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
+    await recordDeliveryOutcome(
+      ctx,
+      message,
+      buildDeliveryRow(message, result, 'pending', currentAttempt, nextRetryAt)
+    )
+    msg.retry({ delaySeconds })
+    return
+  }
+
+  await recordDeliveryOutcome(
+    ctx,
+    message,
+    buildDeliveryRow(message, result, 'failed', currentAttempt, null)
+  )
+  msg.ack()
+
+  logger.error('webhook_delivery_exhausted', {
+    webhookId: message.webhookId,
+    eventId: message.eventPayload.id,
+    attempts: currentAttempt,
+    status: result.status,
+  })
+}
+
+async function processQueueMessage(
+  msg: Message<WebhookQueueMessage>,
+  ctx: QueueContext
+): Promise<void> {
+  const message = msg.body
+
+  try {
+    const plan = await planDelivery(ctx, message)
+    if (plan.outcome === 'drop') {
+      msg.ack()
+      return
+    }
+
+    const result = await deliverWebhook(plan.effective)
+    await finalizeDelivery(ctx, msg, message, plan.effective, result)
+  } catch (error) {
+    logger.error('webhook_queue_processing_failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+
+    msg.retry()
+  }
+}
+
+export async function handleQueue(
+  batch: MessageBatch<WebhookQueueMessage>,
+  env: Env
+): Promise<void> {
+  const orm = drizzle(env.DB)
+
+  const caches: BatchCaches = {
+    webhooks: new Map(),
+    deliveries: new Map(),
+  }
+  const ctx: QueueContext = {
+    orm,
+    env,
+    caches,
+    loadWebhook: createWebhookLoader(orm, caches.webhooks),
+    loadExistingDelivery: createDeliveryLoader(orm, caches.deliveries),
+  }
+
+  await prefetchWebhookRows(orm, batch.messages, caches.webhooks)
+  await prefetchDeliveryRows(orm, batch.messages, caches.deliveries)
+
+  await runWithConcurrency(batch.messages, WEBHOOK_CONSUMER_CONCURRENCY, (msg) =>
+    processQueueMessage(msg, ctx)
+  )
 }

@@ -112,13 +112,19 @@ describe('handleServerError limit errors (HS-06/07)', () => {
     toastError.mockClear()
   })
 
-  const limitError = (code: string, details: Record<string, unknown>) =>
+  const limitError = (
+    code: string,
+    details: Record<string, unknown>,
+    message = 'Quota exceeded for media_bytes'
+  ) =>
     new ApiClientError({
       status: code === 'RATE_LIMITED' ? 429 : 402,
       code,
-      message: 'Quota exceeded for media_bytes',
-      body: { success: false, error: { code, message: 'Quota exceeded for media_bytes', details } },
+      message,
+      body: { success: false, error: { code, message, details } },
     })
+
+  const firstToast = () => toastError.mock.calls[0] as [string, Record<string, unknown>]
 
   it('shows a quota error with an Upgrade action that opens the host link', () => {
     const open = vi.fn()
@@ -155,5 +161,77 @@ describe('handleServerError limit errors (HS-06/07)', () => {
     expect(title).toBe('Too many requests (public read)')
     expect(options.description).toBe('Try again in 12s.')
     expect(options.action).toBeUndefined()
+  })
+
+  it.each([
+    ['commands', 'content changes'],
+    ['entries', 'entries'],
+    ['media_bytes', 'media storage'],
+    ['ai_tokens', 'AI usage'],
+    ['tenants', 'workspaces'],
+    ['unmapped_dimension', 'unmapped dimension'],
+  ])('labels a quota toast for the %s dimension', (dimension, label) => {
+    handleServerError(limitError('QUOTA_EXCEEDED', { dimension }))
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledWith(`Plan limit reached for ${label}`, {
+      description: 'Quota exceeded for media_bytes',
+    })
+  })
+
+  it('omits the upgrade action and the label when details are empty', () => {
+    handleServerError(limitError('QUOTA_EXCEEDED', {}))
+    expect(toastError).toHaveBeenCalledTimes(1)
+    const [title, options] = firstToast()
+    expect(title).toBe('Plan limit reached')
+    expect(options.description).toBe('Quota exceeded for media_bytes')
+    expect('action' in options).toBe(false)
+  })
+
+  it('omits the label from a rate toast when the dimension is missing', () => {
+    handleServerError(limitError('RATE_LIMITED', {}, 'Slow down'))
+    expect(firstToast()[0]).toBe('Too many requests')
+  })
+
+  it('falls back to the error message when a rate limit has no retry delay', () => {
+    handleServerError(limitError('RATE_LIMITED', { dimension: 'tenants' }, 'Slow down'))
+    expect(firstToast()[1].description).toBe('Slow down')
+  })
+
+  it('ignores a non-positive retry delay', () => {
+    handleServerError(limitError('RATE_LIMITED', { retryAfterSeconds: 0 }, 'Slow down'))
+    expect(firstToast()[1].description).toBe('Slow down')
+  })
+
+  it('keeps the error message for quota even when a retry delay is present', () => {
+    handleServerError(
+      limitError('QUOTA_EXCEEDED', { dimension: 'ai_tokens', retryAfterSeconds: 30 }, 'Out of credits')
+    )
+    const [title, options] = firstToast()
+    expect(title).toBe('Plan limit reached for AI usage')
+    expect(options.description).toBe('Out of credits')
+  })
+
+  it('lets the limit toast win over the 204 branch', () => {
+    handleServerError(
+      new ApiClientError({
+        status: 204,
+        code: 'QUOTA_EXCEEDED',
+        message: 'Plan limit hit',
+        body: {
+          success: false,
+          error: { code: 'QUOTA_EXCEEDED', message: 'Plan limit hit', details: {} },
+        },
+      })
+    )
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(firstToast()[0]).toBe('Plan limit reached')
+  })
+
+  it('ignores limit-shaped details when the code is not a limit error', () => {
+    handleServerError(
+      limitError('INTERNAL', { dimension: 'commands', upgradeUrl: 'https://host.example/upgrade' }, 'Boom')
+    )
+    expect(toastError).toHaveBeenCalledTimes(1)
+    expect(toastError).toHaveBeenCalledWith('Boom')
   })
 })

@@ -1,7 +1,11 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
+import {
+  createWrapper,
+  mockLayoutChrome,
+  mockRouter,
+  mutationStub,
+} from '../../../test-utils/component-test-helpers'
 import {
   useCreateWebhook,
   useDeleteWebhook,
@@ -40,56 +44,15 @@ const _mockedUseDeleteWebhook = useDeleteWebhook
 const mockedUseTestWebhook = useTestWebhook
 const mockedUseWebhookDeliveries = useWebhookDeliveries
 
-vi.mock('@tanstack/react-router', () => {
-  return {
-    Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
-      <a href={props.to}>{children}</a>
-    ),
-    useNavigate: vi.fn().mockReturnValue(vi.fn()),
-    useParams: vi.fn().mockReturnValue({ webhookId: 'webhook-1' }),
-  }
-})
+mockRouter({ webhookId: 'webhook-1' })
 
-vi.mock('@/components/layout/header', () => ({
-  Header: ({ children }: { children: ReactNode }) => <header>{children}</header>,
-}))
-
-vi.mock('@/components/layout/main', () => ({
-  Main: ({ children, ...props }: { children: ReactNode; className?: string }) => (
-    <main {...props}>{children}</main>
-  ),
-}))
-
-vi.mock('@/components/search', () => ({
-  Search: () => <div data-testid='search' />,
-}))
-
-vi.mock('@/components/theme-switch', () => ({
-  ThemeSwitch: () => <div data-testid='theme-switch' />,
-}))
-
-vi.mock('@/components/config-drawer', () => ({
-  ConfigDrawer: () => <div data-testid='config-drawer' />,
-}))
-
-vi.mock('@/components/profile-dropdown', () => ({
-  ProfileDropdown: () => <div data-testid='profile-dropdown' />,
-}))
+mockLayoutChrome()
 
 vi.mock('./webhooks-table', () => ({
   WebhooksTable: ({ data }: { data: WebhookDefinition[] }) => (
     <div data-testid='webhooks-table'>{data.length} webhooks</div>
   ),
 }))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  }
-}
 
 const mockWebhook: WebhookDefinition = {
   id: 'webhook-1',
@@ -113,6 +76,12 @@ const mockDelivery: WebhookDelivery = {
   retryCount: 0,
   createdAt: '2024-01-01T00:00:00Z',
   deliveredAt: '2024-01-01T00:00:01Z',
+}
+
+function renderCreateForm() {
+  const user = userEvent.setup()
+  mockedUseCreateWebhook.mockReturnValue(mutationStub())
+  return { user, view: render(<WebhookForm mode='create' />, { wrapper: createWrapper() }) }
 }
 
 describe('WebhookList', () => {
@@ -178,26 +147,15 @@ describe('WebhookForm', () => {
   })
 
   it('renders create form with empty fields', () => {
-    mockedUseCreateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
+    const { view } = renderCreateForm()
 
-    render(<WebhookForm mode='create' />, { wrapper: createWrapper() })
-
-    expect(screen.getByPlaceholderText('https://example.com/webhook')).toBeInTheDocument()
-    expect(screen.getByText('Create Webhook')).toBeInTheDocument()
+    expect(view.getByPlaceholderText('https://example.com/webhook')).toBeInTheDocument()
+    expect(view.getByText('Create Webhook')).toBeInTheDocument()
   })
 
   it('renders edit form with webhook data', () => {
-    mockedUseUpdateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
-    mockedUseTestWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
+    mockedUseUpdateWebhook.mockReturnValue(mutationStub())
+    mockedUseTestWebhook.mockReturnValue(mutationStub())
 
     render(<WebhookForm mode='edit' webhook={mockWebhook} />, { wrapper: createWrapper() })
 
@@ -207,42 +165,30 @@ describe('WebhookForm', () => {
   })
 
   it('validates URL must be HTTPS', async () => {
-    const user = userEvent.setup()
-    mockedUseCreateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
+    const { user, view } = renderCreateForm()
 
-    render(<WebhookForm mode='create' />, { wrapper: createWrapper() })
-
-    const urlInput = screen.getByPlaceholderText('https://example.com/webhook')
-    const submitButton = screen.getByText('Create Webhook')
+    const urlInput = view.getByPlaceholderText('https://example.com/webhook')
+    const submitButton = view.getByText('Create Webhook')
 
     await user.type(urlInput, 'http://example.com/webhook')
     await user.click(submitButton)
 
     await waitFor(() => {
-      expect(screen.getByText('URL must use HTTPS')).toBeInTheDocument()
+      expect(view.getByText('URL must use HTTPS')).toBeInTheDocument()
     })
   })
 
   it('validates at least one event must be selected', async () => {
-    const user = userEvent.setup()
-    mockedUseCreateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
+    const { user, view } = renderCreateForm()
 
-    render(<WebhookForm mode='create' />, { wrapper: createWrapper() })
-
-    const urlInput = screen.getByPlaceholderText('https://example.com/webhook')
-    const submitButton = screen.getByText('Create Webhook')
+    const urlInput = view.getByPlaceholderText('https://example.com/webhook')
+    const submitButton = view.getByText('Create Webhook')
 
     await user.type(urlInput, 'https://example.com/webhook')
     await user.click(submitButton)
 
     await waitFor(() => {
-      expect(screen.getByText('At least one event must be selected')).toBeInTheDocument()
+      expect(view.getByText('At least one event must be selected')).toBeInTheDocument()
     })
   })
 
@@ -254,14 +200,8 @@ describe('WebhookForm', () => {
       success: true,
     })
 
-    mockedUseUpdateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
-    mockedUseTestWebhook.mockReturnValue({
-      mutateAsync: mockTestMutate,
-      isPending: false,
-    } as never)
+    mockedUseUpdateWebhook.mockReturnValue(mutationStub())
+    mockedUseTestWebhook.mockReturnValue(mutationStub({ mutateAsync: mockTestMutate }))
 
     render(<WebhookForm mode='edit' webhook={mockWebhook} />, { wrapper: createWrapper() })
 
@@ -276,19 +216,12 @@ describe('WebhookForm', () => {
   })
 
   it('allows adding custom headers', async () => {
-    const user = userEvent.setup()
-    mockedUseCreateWebhook.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as never)
+    const { user, view } = renderCreateForm()
 
-    render(<WebhookForm mode='create' />, { wrapper: createWrapper() })
+    await user.click(view.getByText('Add Header'))
 
-    const addHeaderButton = screen.getByText('Add Header')
-    await user.click(addHeaderButton)
-
-    expect(screen.getByPlaceholderText('Header name')).toBeInTheDocument()
-    expect(screen.getByPlaceholderText('Header value')).toBeInTheDocument()
+    expect(view.getByPlaceholderText('Header name')).toBeInTheDocument()
+    expect(view.getByPlaceholderText('Header value')).toBeInTheDocument()
   })
 })
 

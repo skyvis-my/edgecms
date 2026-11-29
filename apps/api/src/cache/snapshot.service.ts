@@ -107,6 +107,52 @@ function isEntryVisibleAtRequestTime(
   return true
 }
 
+const ENTRY_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+async function findEntryInCollection(
+  db: Database,
+  collectionId: string,
+  entryIdOrSlug: string,
+  tenantId: string | undefined
+): Promise<EntryRow | undefined> {
+  const isUuid = ENTRY_UUID_RE.test(entryIdOrSlug)
+  let entry = isUuid
+    ? await entriesRepository.findById(db, entryIdOrSlug, tenantId)
+    : await entriesRepository.findByCollectionAndSlug(db, collectionId, entryIdOrSlug, tenantId)
+
+  if (!entry) {
+    entry = isUuid
+      ? await entriesRepository.findByCollectionAndSlug(db, collectionId, entryIdOrSlug, tenantId)
+      : await entriesRepository.findById(db, entryIdOrSlug, tenantId)
+  }
+
+  if (!entry || entry.collectionId !== collectionId) {
+    return undefined
+  }
+  return entry
+}
+
+async function populateEntryForSnapshot(
+  db: Database,
+  entry: EntryRow,
+  queryPattern: { populate?: string[]; depth?: number } | undefined,
+  tenantId: string | undefined
+): Promise<PopulatedEntry> {
+  if (!queryPattern) {
+    return populateSingleEntry(db, entry, [], 2, tenantId)
+  }
+
+  const requestedFields = queryPattern.populate ?? []
+  if (requestedFields.length === 0) {
+    return entry
+  }
+
+  const maxDepth = Math.min(Math.max(queryPattern.depth ?? 1, 1), 3)
+  const relationFields =
+    requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
+  return populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
+}
+
 export const snapshotService = {
   async getCollectionContext(
     db: Database,
@@ -226,30 +272,7 @@ export const snapshotService = {
       return null
     }
 
-    const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-    const isUuid = UUID_RE.test(entryIdOrSlug)
-    let entry = isUuid
-      ? await entriesRepository.findById(db, entryIdOrSlug, tenantId)
-      : await entriesRepository.findByCollectionAndSlug(
-          db,
-          collectionData.id,
-          entryIdOrSlug,
-          tenantId
-        )
-    if (!entry) {
-      entry = isUuid
-        ? await entriesRepository.findByCollectionAndSlug(
-            db,
-            collectionData.id,
-            entryIdOrSlug,
-            tenantId
-          )
-        : await entriesRepository.findById(db, entryIdOrSlug, tenantId)
-    }
-    if (entry && entry.collectionId !== collectionData.id) {
-      entry = undefined
-    }
-
+    const entry = await findEntryInCollection(db, collectionData.id, entryIdOrSlug, tenantId)
     if (!entry) {
       return null
     }
@@ -258,18 +281,7 @@ export const snapshotService = {
       return null
     }
 
-    let populated = entry
-    if (queryPattern) {
-      const maxDepth = Math.min(Math.max(queryPattern.depth ?? 1, 1), 3)
-      const requestedFields = queryPattern.populate ?? []
-      if (requestedFields.length > 0) {
-        const relationFields =
-          requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
-        populated = await populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
-      }
-    } else {
-      populated = await populateSingleEntry(db, entry, [], 2, tenantId)
-    }
+    const populated = await populateEntryForSnapshot(db, entry, queryPattern, tenantId)
 
     const flattenedData = flattenLocaleFields(
       populated.data,

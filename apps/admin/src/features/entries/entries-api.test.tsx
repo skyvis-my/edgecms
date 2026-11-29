@@ -1,42 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockCommandSystem,
+  mockEdenClient,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const mutateAsync = vi.fn()
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost: vi.fn(),
-  edenPut: vi.fn(),
-  edenDelete: vi.fn(),
-  edenPostForTenant: vi.fn(),
-  edenPostMultipart: vi.fn(),
-}))
-
-vi.mock('@/features/commands/use-execute-command', () => ({
-  useExecuteCommand: () => ({
-    mutateAsync,
-  }),
-  useDryRunCommand: () => ({
-    mutateAsync: vi.fn(),
-  }),
-}))
+const { edenGet } = mockEdenClient()
+const { mutateAsync } = mockCommandSystem()
 
 const importEntriesApi = () => import('./api/entries-api?real')
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
 
 describe('entries api hooks', () => {
   beforeEach(() => {
@@ -50,7 +23,7 @@ describe('entries api hooks', () => {
       meta: { pagination: { total: 0, page: 1, perPage: 10, hasMore: false } },
     })
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(
       () => useEntries({ collectionId: 'c1', status: 'draft', page: 2, perPage: 20 }),
       { wrapper },
@@ -66,7 +39,7 @@ describe('entries api hooks', () => {
     const { useEntry } = await importEntriesApi()
     edenGet.mockResolvedValueOnce({ id: 'e1', collectionId: 'c1' })
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const disabled = renderHook(() => useEntry(''), { wrapper })
     expect(disabled.result.current.fetchStatus).toBe('idle')
     expect(edenGet).not.toHaveBeenCalled()
@@ -85,8 +58,7 @@ describe('entries api hooks', () => {
       .mockResolvedValueOnce({ data: { id: 'e1', collectionId: 'c1' } })
       .mockResolvedValueOnce({})
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const createHook = renderHook(() => useCreateEntry(), { wrapper })
     await createHook.result.current.mutateAsync({

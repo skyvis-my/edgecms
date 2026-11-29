@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test'
+import type { CommandEnvelope } from './command-builder'
 import {
   buildCreateEntryCommand,
   buildDeleteEntryCommand,
@@ -8,6 +9,12 @@ import {
   buildUnpublishNowCommand,
   buildUpdateEntryCommand,
 } from './command-builder'
+
+function expectEntryIdEnvelope(result: CommandEnvelope, entryId: string) {
+  expect(result.payload).toEqual({ entryId })
+  expect(result.actor).toEqual({ source: 'admin' })
+  expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+}
 
 describe('Command Builder', () => {
   describe('buildCreateEntryCommand', () => {
@@ -78,9 +85,7 @@ describe('Command Builder', () => {
       const result = buildDeleteEntryCommand('entry-1')
 
       expect(result.type).toBe('deleteEntry')
-      expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({ source: 'admin' })
-      expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      expectEntryIdEnvelope(result, 'entry-1')
     })
   })
 
@@ -144,9 +149,7 @@ describe('Command Builder', () => {
       const result = buildPublishNowCommand('entry-1')
 
       expect(result.type).toBe('publishNow')
-      expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({ source: 'admin' })
-      expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      expectEntryIdEnvelope(result, 'entry-1')
     })
   })
 
@@ -155,9 +158,7 @@ describe('Command Builder', () => {
       const result = buildUnpublishNowCommand('entry-1')
 
       expect(result.type).toBe('unpublishNow')
-      expect(result.payload).toEqual({ entryId: 'entry-1' })
-      expect(result.actor).toEqual({ source: 'admin' })
-      expect(result.timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/)
+      expectEntryIdEnvelope(result, 'entry-1')
     })
   })
 

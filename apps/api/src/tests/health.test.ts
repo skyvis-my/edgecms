@@ -40,6 +40,27 @@ function installHealthyWorkerEnv(): void {
   mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
 }
 
+function installWorkerEnv(overrides: Record<string, unknown>): void {
+  installHealthyWorkerEnv()
+  Object.assign(mockWorkerEnv, overrides)
+}
+
+const missingBindingCases = [
+  ['DB', 'database'],
+  ['CACHE', 'cache'],
+  ['MEDIA', 'media'],
+  ['ASSETS', 'assets'],
+  ['PUBLISH_SCHEDULER', 'scheduler'],
+  ['WEBHOOK_QUEUE', 'webhooks'],
+] as const
+
+const falsyBindingValues = [
+  ['null', null],
+  ['false', false],
+  ['empty string', ''],
+  ['zero', 0],
+] as const
+
 mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
@@ -90,83 +111,15 @@ describe('buildHealthStatus', () => {
   })
 
   describe('when some bindings are missing', () => {
-    it('returns status degraded when DB is missing', async () => {
-      mockWorkerEnv.DB = undefined
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+    for (const [envKey, subsystem] of missingBindingCases) {
+      it(`returns status degraded when ${envKey} is missing`, async () => {
+        installWorkerEnv({ [envKey]: undefined })
 
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.database.status).toBe('missing')
-    })
-
-    it('returns status degraded when CACHE is missing', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = undefined
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.cache.status).toBe('missing')
-    })
-
-    it('returns status degraded when MEDIA is missing', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = undefined
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.media.status).toBe('missing')
-    })
-
-    it('returns status degraded when ASSETS is missing', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = undefined
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.assets.status).toBe('missing')
-    })
-
-    it('returns status degraded when PUBLISH_SCHEDULER is missing', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = undefined
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.scheduler.status).toBe('missing')
-    })
-
-    it('returns status degraded when WEBHOOK_QUEUE is missing', async () => {
-      mockWorkerEnv.DB = createMockDB()
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = undefined
-
-      const health = await buildHealthStatus()
-      expect(health.status).toBe('degraded')
-      expect(health.subsystems.webhooks.status).toBe('missing')
-    })
+        const health = await buildHealthStatus()
+        expect(health.status).toBe('degraded')
+        expect(health.subsystems[subsystem].status).toBe('missing')
+      })
+    }
 
     it('reports degraded when multiple bindings are missing', async () => {
       mockWorkerEnv.DB = undefined
@@ -204,53 +157,14 @@ describe('buildHealthStatus', () => {
   })
 
   describe('binding status detection', () => {
-    it('treats null as missing', async () => {
-      mockWorkerEnv.DB = null
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
+    for (const [label, value] of falsyBindingValues) {
+      it(`treats ${label} as missing`, async () => {
+        installWorkerEnv({ DB: value })
 
-      const health = await buildHealthStatus()
-      expect(health.subsystems.database.status).toBe('missing')
-    })
-
-    it('treats false as missing', async () => {
-      mockWorkerEnv.DB = false
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.subsystems.database.status).toBe('missing')
-    })
-
-    it('treats empty string as missing', async () => {
-      mockWorkerEnv.DB = ''
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.subsystems.database.status).toBe('missing')
-    })
-
-    it('treats zero as missing', async () => {
-      mockWorkerEnv.DB = 0
-      mockWorkerEnv.CACHE = createMockKV()
-      mockWorkerEnv.MEDIA = createMockR2()
-      mockWorkerEnv.ASSETS = createMockR2()
-      mockWorkerEnv.PUBLISH_SCHEDULER = createMockScheduler()
-      mockWorkerEnv.WEBHOOK_QUEUE = createMockQueue()
-
-      const health = await buildHealthStatus()
-      expect(health.subsystems.database.status).toBe('missing')
-    })
+        const health = await buildHealthStatus()
+        expect(health.subsystems.database.status).toBe('missing')
+      })
+    }
 
     it('treats a truthy object as ok', async () => {
       installHealthyWorkerEnv()

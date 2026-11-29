@@ -123,99 +123,183 @@ function isAssetHardDeletePath(pathname: string, method: string): boolean {
   return false
 }
 
+const UNAUTHENTICATED_MESSAGE = 'Authentication required'
+const TENANT_FORBIDDEN_MESSAGE = 'Tenant owner or admin access required'
+const ADMIN_FORBIDDEN_MESSAGE = 'Admin access required'
+const INSUFFICIENT_ROLE_MESSAGE = 'Insufficient role'
+
+function staticRequirement(
+  action: AuthorizationAction,
+  subject: AuthorizationSubject,
+  forbiddenMessage: string
+): AuthorizationRequirement {
+  return {
+    action,
+    subject,
+    unauthenticatedMessage: UNAUTHENTICATED_MESSAGE,
+    forbiddenMessage,
+  }
+}
+
+function tenantScopedRequirement(
+  pathname: string,
+  action: AuthorizationAction,
+  tenantSubject: AuthorizationSubject,
+  globalSubject: AuthorizationSubject
+): AuthorizationRequirement {
+  const isTenant = isTenantScopedPath(pathname)
+  return {
+    action,
+    subject: isTenant ? tenantSubject : globalSubject,
+    unauthenticatedMessage: UNAUTHENTICATED_MESSAGE,
+    forbiddenMessage: isTenant ? TENANT_FORBIDDEN_MESSAGE : ADMIN_FORBIDDEN_MESSAGE,
+  }
+}
+
+function adminApiRequirement(
+  pathname: string,
+  action: AuthorizationAction
+): AuthorizationRequirement {
+  const isTenant = isTenantScopedPath(pathname)
+  return {
+    action,
+    subject: isTenant ? 'TenantAdminApi' : 'GlobalAdminApi',
+    unauthenticatedMessage: UNAUTHENTICATED_MESSAGE,
+    forbiddenMessage: INSUFFICIENT_ROLE_MESSAGE,
+  }
+}
+
+type AuthorizationRule = {
+  matches: (pathname: string, method: string) => boolean
+  requirement: (pathname: string) => AuthorizationRequirement
+}
+
+function forSafeMethods(isPath: (pathname: string) => boolean) {
+  return (pathname: string, method: string) => SAFE_METHODS.has(method) && isPath(pathname)
+}
+
+const AUTHORIZATION_RULES: readonly AuthorizationRule[] = [
+  {
+    matches: isAssetHardDeletePath,
+    requirement: (pathname) =>
+      tenantScopedRequirement(
+        pathname,
+        'manage',
+        'TenantAdminAssetsHardDelete',
+        'GlobalAdminAssetsHardDelete'
+      ),
+  },
+  {
+    matches: isRolesMutationPath,
+    requirement: (pathname) =>
+      tenantScopedRequirement(pathname, 'manage', 'TenantAdminRoles', 'GlobalAdminRoles'),
+  },
+  {
+    matches: isWebhooksMutationPath,
+    requirement: (pathname) =>
+      tenantScopedRequirement(pathname, 'manage', 'TenantAdminWebhooks', 'GlobalAdminWebhooks'),
+  },
+  {
+    matches: isTenantAdminAuditPath,
+    requirement: () => staticRequirement('read', 'TenantAdminAudit', TENANT_FORBIDDEN_MESSAGE),
+  },
+  {
+    matches: isTenantAdminUsersPath,
+    requirement: () => staticRequirement('read', 'TenantAdminUsers', 'Tenant admin access required'),
+  },
+  {
+    matches: isGlobalAdminUsersPath,
+    requirement: () => staticRequirement('read', 'GlobalAdminUsers', ADMIN_FORBIDDEN_MESSAGE),
+  },
+  {
+    matches: isAdminMutationPath,
+    requirement: (pathname) => adminApiRequirement(pathname, 'mutate'),
+  },
+  {
+    matches: forSafeMethods(isTenantAdminPath),
+    requirement: () => staticRequirement('read', 'TenantAdminApi', INSUFFICIENT_ROLE_MESSAGE),
+  },
+  {
+    matches: forSafeMethods(isGlobalAdminPath),
+    requirement: () => staticRequirement('read', 'GlobalAdminApi', INSUFFICIENT_ROLE_MESSAGE),
+  },
+]
+
 function resolveRequirement(
   pathname: string,
   method: string
 ): AuthorizationRequirement | undefined {
-  if (isAssetHardDeletePath(pathname, method)) {
-    const isTenant = isTenantScopedPath(pathname)
-    return {
-      action: 'manage',
-      subject: isTenant ? 'TenantAdminAssetsHardDelete' : 'GlobalAdminAssetsHardDelete',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: isTenant ? 'Tenant owner or admin access required' : 'Admin access required',
-    }
+  for (const rule of AUTHORIZATION_RULES) {
+    if (rule.matches(pathname, method)) return rule.requirement(pathname)
   }
-
-  if (isRolesMutationPath(pathname, method)) {
-    const isTenant = isTenantScopedPath(pathname)
-    return {
-      action: 'manage',
-      subject: isTenant ? 'TenantAdminRoles' : 'GlobalAdminRoles',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: isTenant ? 'Tenant owner or admin access required' : 'Admin access required',
-    }
-  }
-
-  if (isWebhooksMutationPath(pathname, method)) {
-    const isTenant = isTenantScopedPath(pathname)
-    return {
-      action: 'manage',
-      subject: isTenant ? 'TenantAdminWebhooks' : 'GlobalAdminWebhooks',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: isTenant ? 'Tenant owner or admin access required' : 'Admin access required',
-    }
-  }
-
-  if (isTenantAdminAuditPath(pathname, method)) {
-    return {
-      action: 'read',
-      subject: 'TenantAdminAudit',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Tenant owner or admin access required',
-    }
-  }
-
-  if (isTenantAdminUsersPath(pathname, method)) {
-    return {
-      action: 'read',
-      subject: 'TenantAdminUsers',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Tenant admin access required',
-    }
-  }
-
-  if (isGlobalAdminUsersPath(pathname, method)) {
-    return {
-      action: 'read',
-      subject: 'GlobalAdminUsers',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Admin access required',
-    }
-  }
-
-  if (isAdminMutationPath(pathname, method)) {
-    return {
-      action: 'mutate',
-      subject: isTenantScopedPath(pathname) ? 'TenantAdminApi' : 'GlobalAdminApi',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Insufficient role',
-    }
-  }
-
-  if (SAFE_METHODS.has(method) && isTenantAdminPath(pathname)) {
-    return {
-      action: 'read',
-      subject: 'TenantAdminApi',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Insufficient role',
-    }
-  }
-
-  if (SAFE_METHODS.has(method) && isGlobalAdminPath(pathname)) {
-    return {
-      action: 'read',
-      subject: 'GlobalAdminApi',
-      unauthenticatedMessage: 'Authentication required',
-      forbiddenMessage: 'Insufficient role',
-    }
-  }
-
   return undefined
 }
 
 export function requiresAuthorizationCheck(pathname: string, method: string): boolean {
   return resolveRequirement(pathname, method) !== undefined
+}
+
+type AbilityGrant = readonly [AuthorizationAction, AuthorizationSubject]
+
+function globalRoleGrants(actorRole?: ActorRole): readonly AbilityGrant[] {
+  if (actorRole === 'admin') {
+    return [
+      ['mutate', 'GlobalAdminApi'],
+      ['read', 'GlobalAdminApi'],
+      ['read', 'GlobalAdminUsers'],
+      ['manage', 'GlobalAdminRoles'],
+      ['manage', 'GlobalAdminWebhooks'],
+      ['manage', 'GlobalAdminAssetsHardDelete'],
+    ]
+  }
+
+  if (actorRole === 'editor') {
+    return [
+      ['mutate', 'GlobalAdminApi'],
+      ['read', 'GlobalAdminApi'],
+    ]
+  }
+
+  return []
+}
+
+function tenantRoleGrants(tenantRole?: TenantActorRole): readonly AbilityGrant[] {
+  if (tenantRole === 'owner' || tenantRole === 'admin') {
+    return [
+      ['mutate', 'TenantAdminApi'],
+      ['read', 'TenantAdminApi'],
+      ['read', 'TenantAdminUsers'],
+      ['read', 'TenantAdminAudit'],
+      ['manage', 'TenantAdminRoles'],
+      ['manage', 'TenantAdminWebhooks'],
+      ['manage', 'TenantAdminAssetsHardDelete'],
+    ]
+  }
+
+  if (tenantRole === 'editor') {
+    return [
+      ['mutate', 'TenantAdminApi'],
+      ['read', 'TenantAdminApi'],
+    ]
+  }
+
+  if (tenantRole === 'member') {
+    return [['read', 'TenantAdminApi']]
+  }
+
+  return []
+}
+
+function customPermissionGrants(
+  customPermissions?: readonly DbPermission[]
+): readonly AbilityGrant[] {
+  const grants: AbilityGrant[] = []
+  for (const perm of customPermissions ?? []) {
+    const subject = mapDbSubjectToAuthorizationSubject(perm.subject)
+    const action = mapDbActionToAuthorizationAction(perm.action)
+    if (subject && action) grants.push([action, subject])
+  }
+  return grants
 }
 
 export function createAuthorizationAbility(
@@ -229,50 +313,14 @@ export function createAuthorizationAbility(
     return build()
   }
 
-  if (principal.actorRole === 'admin') {
-    can('mutate', 'GlobalAdminApi')
-    can('read', 'GlobalAdminApi')
-    can('read', 'GlobalAdminUsers')
-    can('manage', 'GlobalAdminRoles')
-    can('manage', 'GlobalAdminWebhooks')
-    can('manage', 'GlobalAdminAssetsHardDelete')
-  }
+  const grants = [
+    ...globalRoleGrants(principal.actorRole),
+    ...tenantRoleGrants(principal.tenantRole),
+    ...customPermissionGrants(customPermissions),
+  ]
 
-  if (principal.actorRole === 'editor') {
-    can('mutate', 'GlobalAdminApi')
-    can('read', 'GlobalAdminApi')
-  }
-
-  if (
-    principal.tenantRole === 'owner' ||
-    principal.tenantRole === 'admin'
-  ) {
-    can('mutate', 'TenantAdminApi')
-    can('read', 'TenantAdminApi')
-    can('read', 'TenantAdminUsers')
-    can('read', 'TenantAdminAudit')
-    can('manage', 'TenantAdminRoles')
-    can('manage', 'TenantAdminWebhooks')
-    can('manage', 'TenantAdminAssetsHardDelete')
-  }
-
-  if (principal.tenantRole === 'editor') {
-    can('mutate', 'TenantAdminApi')
-    can('read', 'TenantAdminApi')
-  }
-
-  if (principal.tenantRole === 'member') {
-    can('read', 'TenantAdminApi')
-  }
-
-  if (customPermissions && customPermissions.length > 0) {
-    for (const perm of customPermissions) {
-      const subject = mapDbSubjectToAuthorizationSubject(perm.subject)
-      const action = mapDbActionToAuthorizationAction(perm.action)
-      if (subject && action) {
-        can(action, subject)
-      }
-    }
+  for (const [action, subject] of grants) {
+    can(action, subject)
   }
 
   return build()

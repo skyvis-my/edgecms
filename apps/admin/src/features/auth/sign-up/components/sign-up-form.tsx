@@ -51,6 +51,61 @@ function signUpErrorMessage(error: { code?: string; message?: string }): string 
   }
 }
 
+const TENANT_SETUP_FAILED_MESSAGE =
+  'Account created, but tenant setup failed. Please sign in and try again.'
+const ACTIVE_TENANT_STORAGE_KEY = 'edgecms:active-tenant'
+
+type SignUpFormData = z.infer<typeof formSchema>
+
+function buildSignUpPayload(data: SignUpFormData, inviteToken?: string) {
+  return {
+    name: `${data.firstName.trim()} ${data.lastName.trim()}`.trim(),
+    email: data.email,
+    password: data.password,
+    fetchOptions: inviteToken ? { headers: { 'x-edgecms-invite-token': inviteToken } } : undefined,
+  }
+}
+
+async function readProvisionPayload(response: Response): Promise<unknown> {
+  if (response.status === 204 || response.status === 205) return null
+  const text = await response.text()
+  return text ? (JSON.parse(text) as unknown) : null
+}
+
+function readProvisionedTenantSlug(payload: unknown): string | undefined {
+  if (!payload || typeof payload !== 'object') return undefined
+  if (!('success' in payload)) return undefined
+  if (!(payload as { success: boolean }).success) return undefined
+  if (!('data' in payload)) return undefined
+  return (payload as { data?: { slug?: string } }).data?.slug
+}
+
+async function provisionTenant(): Promise<boolean> {
+  try {
+    const response = await fetch(`${resolveApiBasePath()}/bootstrap/provision-tenant`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+
+    const payload = await readProvisionPayload(response)
+
+    if (!response.ok) {
+      toast.error(TENANT_SETUP_FAILED_MESSAGE)
+      return false
+    }
+
+    const slug = readProvisionedTenantSlug(payload)
+    if (slug) {
+      localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, slug)
+    }
+
+    return true
+  } catch {
+    toast.error(TENANT_SETUP_FAILED_MESSAGE)
+    return false
+  }
+}
+
 type SignUpFormProps = React.HTMLAttributes<HTMLFormElement> & {
   onboarding?: boolean
   inviteToken?: string
@@ -66,7 +121,7 @@ export function SignUpForm({
   const [pendingVerificationEmail, setPendingVerificationEmail] = useState<string | null>(null)
   const navigate = useNavigate()
 
-  const form = useForm<z.infer<typeof formSchema>>({
+  const form = useForm<SignUpFormData>({
     resolver: zodResolver(formSchema),
     defaultValues: {
       firstName: '',
@@ -77,15 +132,10 @@ export function SignUpForm({
     },
   })
 
-  async function onSubmit(data: z.infer<typeof formSchema>) {
+  async function onSubmit(data: SignUpFormData) {
     setIsLoading(true)
 
-    const { data: result, error } = await signUp.email({
-      name: `${data.firstName.trim()} ${data.lastName.trim()}`.trim(),
-      email: data.email,
-      password: data.password,
-      fetchOptions: inviteToken ? { headers: { 'x-edgecms-invite-token': inviteToken } } : undefined,
-    })
+    const { data: result, error } = await signUp.email(buildSignUpPayload(data, inviteToken))
 
     setIsLoading(false)
 
@@ -99,40 +149,8 @@ export function SignUpForm({
       return
     }
 
-    if (onboarding) {
-      try {
-        const response = await fetch(`${resolveApiBasePath()}/bootstrap/provision-tenant`, {
-          method: 'POST',
-          credentials: 'include',
-        })
-
-        let payload: unknown = null
-        if (response.status !== 204 && response.status !== 205) {
-          const text = await response.text()
-          payload = text ? (JSON.parse(text) as unknown) : null
-        }
-
-        if (!response.ok) {
-          toast.error('Account created, but tenant setup failed. Please sign in and try again.')
-          return
-        }
-
-        if (
-          payload &&
-          typeof payload === 'object' &&
-          'success' in payload &&
-          (payload as { success: boolean }).success &&
-          'data' in payload
-        ) {
-          const tenantData = (payload as { data?: { slug?: string } }).data
-          if (tenantData?.slug) {
-            localStorage.setItem('edgecms:active-tenant', tenantData.slug)
-          }
-        }
-      } catch {
-        toast.error('Account created, but tenant setup failed. Please sign in and try again.')
-        return
-      }
+    if (onboarding && !(await provisionTenant())) {
+      return
     }
 
     await refreshSessionAfterLogin()

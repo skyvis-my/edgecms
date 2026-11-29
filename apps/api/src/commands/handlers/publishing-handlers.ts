@@ -1,37 +1,24 @@
-import { entriesService } from '@/entries/entries.service'
 import { ragService } from '@/ai/rag.service'
-import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
+import { checkTransition, loadEntrySnapshot, updateEntry } from './entry-transition'
 
 export const handlePublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!entryResult.success) {
-    return { success: false, error: entryResult.error }
+  const loaded = await loadEntrySnapshot(ctx, entryId)
+  if (!loaded.success) {
+    return loaded
   }
 
-  const currentStatus = entryResult.data.status
-
-  const transition = validateTransition(currentStatus, 'published')
-  if (!transition.valid) {
-    return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  const rejected = checkTransition(loaded.currentStatus, 'published')
+  if (rejected) {
+    return rejected
   }
 
-  const before = entryResult.data as unknown as Record<string, unknown>
-
-  const result = await entriesService.update(
-    ctx.db,
-    entryId,
-    { status: 'published' },
-    ctx.actor.userId,
-    undefined,
-    ctx.tenantScope
-  )
-
-  if (!result.success) {
-    return { success: false, error: result.error }
+  const updated = await updateEntry(ctx, entryId, { status: 'published' })
+  if (!updated.success) {
+    return updated
   }
 
   scheduleDeferredWork(
@@ -42,8 +29,8 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
-    before,
+    data: updated.data,
+    before: loaded.before,
     auditEntries: [
       {
         entityType: 'entry',
@@ -58,37 +45,25 @@ export const handlePublishNow: CommandHandler = async (ctx, payload) => {
 export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
-  const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!entryResult.success) {
-    return { success: false, error: entryResult.error }
+  const loaded = await loadEntrySnapshot(ctx, entryId)
+  if (!loaded.success) {
+    return loaded
   }
 
-  const currentStatus = entryResult.data.status
-
-  const transition = validateTransition(currentStatus, 'draft')
-  if (!transition.valid) {
-    return { success: false, error: { code: 'INVALID_TRANSITION', message: transition.error } }
+  const rejected = checkTransition(loaded.currentStatus, 'draft')
+  if (rejected) {
+    return rejected
   }
 
-  const before = entryResult.data as unknown as Record<string, unknown>
-
-  const result = await entriesService.update(
-    ctx.db,
-    entryId,
-    { status: 'draft' },
-    ctx.actor.userId,
-    undefined,
-    ctx.tenantScope
-  )
-
-  if (!result.success) {
-    return { success: false, error: result.error }
+  const updated = await updateEntry(ctx, entryId, { status: 'draft' })
+  if (!updated.success) {
+    return updated
   }
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
-    before,
+    data: updated.data,
+    before: loaded.before,
     auditEntries: [
       {
         entityType: 'entry',

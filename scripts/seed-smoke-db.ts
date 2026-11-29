@@ -1,5 +1,6 @@
 import { mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { getArg } from './cli-args'
 
 export type SeedOptions = {
   env?: 'local' | 'staging' | 'production'
@@ -19,14 +20,6 @@ const betterAuthCryptoUrl = new URL(
   '../apps/api/node_modules/better-auth/dist/crypto/index.mjs',
   import.meta.url
 ).href
-
-function getArg(args: string[], name: string) {
-  const inline = args.find((arg) => arg.startsWith(`${name}=`))
-  if (inline) return inline.slice(name.length + 1)
-
-  const index = args.indexOf(name)
-  return index >= 0 ? args[index + 1] : undefined
-}
 
 export function parseSeedOptions(
   args: string[],
@@ -134,6 +127,59 @@ export async function applyLocalMigrations(runner?: () => Promise<number>, cwd =
   if (exitCode !== 0) throw new Error(`d1 migrations apply failed with exit code ${exitCode}`)
 }
 
+function resolveRemoteDatabaseId(targetEnv: SeedOptions['env']) {
+  const databaseId =
+    targetEnv === 'production'
+      ? (process.env.PRODUCTION_D1_DATABASE_ID ?? '')
+      : (process.env.STAGING_D1_DATABASE_ID ?? process.env.D1_DATABASE_ID ?? '')
+  if (!databaseId) {
+    throw new Error(
+      'Remote smoke seed requires PRODUCTION_D1_DATABASE_ID (production) or STAGING_D1_DATABASE_ID / D1_DATABASE_ID (staging) to be set'
+    )
+  }
+  return databaseId
+}
+
+async function execSeedCommand(command: string[], env?: Record<string, string | undefined>) {
+  const proc = Bun.spawn(command, {
+    cwd: apiDir,
+    ...(env ? { env } : {}),
+    stdout: 'inherit',
+    stderr: 'inherit',
+  })
+  return proc.exited
+}
+
+async function writeSeedFile(tempDir: string, sql: string) {
+  const file = join(tempDir, 'edgecms-smoke-seed.sql')
+  await mkdir(tempDir, { recursive: true })
+  await Bun.write(file, sql)
+  return file
+}
+
+async function runRemoteSeed(sql: string, targetEnv: SeedOptions['env']) {
+  const databaseId = resolveRemoteDatabaseId(targetEnv)
+  const exitCode = await execSeedCommand(
+    ['node', 'scripts/cf.mjs', 'd1', 'query', databaseId, '--sql', sql],
+    { ...process.env, CLOUDFLARE_ACCOUNT_ID: process.env.CLOUDFLARE_ACCOUNT_ID ?? '' }
+  )
+  if (exitCode !== 0) throw new Error(`cf d1 query failed with exit code ${exitCode}`)
+}
+
+async function runLocalSeed(file: string) {
+  const exitCode = await execSeedCommand([
+    'bunx',
+    'wrangler',
+    'd1',
+    'execute',
+    'DB',
+    '--local',
+    '--file',
+    file,
+  ])
+  if (exitCode !== 0) throw new Error(`d1 execute failed with exit code ${exitCode}`)
+}
+
 async function runWranglerSeed(options: SeedOptions, sql: string) {
   if (options.env === 'production' && !options.allowProduction) {
     throw new Error('Production smoke seed requires --allow-production')
@@ -143,59 +189,15 @@ async function runWranglerSeed(options: SeedOptions, sql: string) {
     await applyLocalMigrations()
   }
 
-  const dir = await Bun.$`mktemp -d`.text()
-  const tempDir = dir.trim()
-  const file = join(tempDir, 'edgecms-smoke-seed.sql')
+  const tempDir = (await Bun.$`mktemp -d`.text()).trim()
 
   try {
-    await mkdir(tempDir, { recursive: true })
-    await Bun.write(file, sql)
+    const file = await writeSeedFile(tempDir, sql)
 
     if (options.remote) {
-      const databaseId =
-        options.env === 'production'
-          ? (process.env.PRODUCTION_D1_DATABASE_ID ?? '')
-          : (process.env.STAGING_D1_DATABASE_ID ?? process.env.D1_DATABASE_ID ?? '')
-      if (!databaseId) {
-        throw new Error(
-          'Remote smoke seed requires PRODUCTION_D1_DATABASE_ID (production) or STAGING_D1_DATABASE_ID / D1_DATABASE_ID (staging) to be set'
-        )
-      }
-      const accountId = process.env.CLOUDFLARE_ACCOUNT_ID ?? ''
-
-      const proc = Bun.spawn(
-        ['node', 'scripts/cf.mjs', 'd1', 'query', databaseId, '--sql', sql],
-        {
-          cwd: apiDir,
-          env: {
-            ...process.env,
-            CLOUDFLARE_ACCOUNT_ID: accountId,
-          },
-          stdout: 'inherit',
-          stderr: 'inherit',
-        }
-      )
-      const exitCode = await proc.exited
-      if (exitCode !== 0) throw new Error(`cf d1 query failed with exit code ${exitCode}`)
+      await runRemoteSeed(sql, options.env)
     } else {
-      const cmd = [
-        'bunx',
-        'wrangler',
-        'd1',
-        'execute',
-        'DB',
-        '--local',
-        '--file',
-        file,
-      ]
-
-      const proc = Bun.spawn(cmd, {
-        cwd: apiDir,
-        stdout: 'inherit',
-        stderr: 'inherit',
-      })
-      const exitCode = await proc.exited
-      if (exitCode !== 0) throw new Error(`d1 execute failed with exit code ${exitCode}`)
+      await runLocalSeed(file)
     }
   } finally {
     await rm(tempDir, { recursive: true, force: true })

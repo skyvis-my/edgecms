@@ -1,7 +1,7 @@
 import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { scheduleIntents } from '@/database/schema/scheduling.schema'
-import { entriesRepository } from '@/entries/entries.repository'
+import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from './scheduler.service'
@@ -203,24 +203,71 @@ export type ScheduleSweepResult = {
   failed: number
 }
 
+type IntentOutcome = 'cancelled' | 'stale' | 'notified'
+
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function hasSchedulerBinding(env: Env | undefined): boolean {
+  return (
+    Boolean(env) &&
+    typeof (env as unknown as { PUBLISH_SCHEDULER?: unknown }).PUBLISH_SCHEDULER !== 'undefined'
+  )
+}
+
+function clampSweepLimit(limit: number | undefined): number {
+  return Math.min(50, Math.max(1, Math.floor(limit ?? 20) || 20))
+}
+
+function entryTimestampFor(entry: EntryRow, transition: ScheduleTransitionType): string | null {
+  if (transition !== 'publish') return entry.unpublishAt
+  return entry.status === 'scheduled' ? entry.publishAt : null
+}
+
+async function processIntent(
+  db: Database,
+  env: Env,
+  intent: ScheduleIntentRow,
+  transition: ScheduleTransitionType
+): Promise<IntentOutcome> {
+  if (intent.status === 'cancelled') {
+    await cancelScheduleDO(env, intent.entryId, 'publish')
+    await cancelScheduleDO(env, intent.entryId, 'unpublish')
+    await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+    return 'cancelled'
+  }
+  const entry = await entriesRepository.findById(db, intent.entryId, intent.tenantScope)
+  if (!entry) {
+    await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+    return 'stale'
+  }
+  if (entryTimestampFor(entry, transition) !== intent.scheduledAt) {
+    await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+    return 'stale'
+  }
+  await notifySchedule(env, intent.entryId, transition, intent.scheduledAt as string, {
+    tenantScope: intent.tenantScope,
+  })
+  await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+  return 'notified'
+}
+
 export async function sweepScheduleIntents(
   db: Database,
   env: Env,
   opts: { limit?: number } = {}
 ): Promise<ScheduleSweepResult> {
   const result: ScheduleSweepResult = { claimed: 0, notified: 0, cancelled: 0, stale: 0, failed: 0 }
-  if (!env || typeof (env as unknown as { PUBLISH_SCHEDULER?: unknown }).PUBLISH_SCHEDULER === 'undefined') {
+  if (!hasSchedulerBinding(env)) {
     logger.error('schedule_sweep_missing_binding', {})
     return result
   }
-  const limit = Math.min(50, Math.max(1, Math.floor(opts.limit ?? 20) || 20))
   let intents: ScheduleIntentRow[]
   try {
-    intents = await scheduleIntentsRepository.claimPending(db, limit)
+    intents = await scheduleIntentsRepository.claimPending(db, clampSweepLimit(opts.limit))
   } catch (err) {
-    logger.error('schedule_sweep_claim_failed', {
-      error: err instanceof Error ? err.message : String(err),
-    })
+    logger.error('schedule_sweep_claim_failed', { error: errorMessage(err) })
     return result
   }
   result.claimed = intents.length
@@ -228,40 +275,12 @@ export async function sweepScheduleIntents(
   for (const intent of intents) {
     const transition = intent.transitionType as ScheduleTransitionType
     try {
-      if (intent.status === 'cancelled') {
-        await cancelScheduleDO(env, intent.entryId, 'publish')
-        await cancelScheduleDO(env, intent.entryId, 'unpublish')
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
-        result.cancelled++
-        continue
-      }
-      const entry = await entriesRepository.findById(db, intent.entryId, intent.tenantScope)
-      if (!entry) {
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
-        result.stale++
-        continue
-      }
-      const liveTimestamp =
-        transition === 'publish'
-          ? entry.status === 'scheduled'
-            ? entry.publishAt
-            : null
-          : entry.unpublishAt
-      if (liveTimestamp !== intent.scheduledAt) {
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
-        result.stale++
-        continue
-      }
-      await notifySchedule(env, intent.entryId, transition, intent.scheduledAt as string, {
-        tenantScope: intent.tenantScope,
-      })
-      await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
-      result.notified++
+      result[await processIntent(db, env, intent, transition)]++
     } catch (err) {
       logger.error('schedule_sweep_intent_failed', {
         entryId: intent.entryId,
         transitionType: intent.transitionType,
-        error: err instanceof Error ? err.message : String(err),
+        error: errorMessage(err),
         retryable: true,
       })
       await scheduleIntentsRepository.markFailed(db, intent.entryId, transition)

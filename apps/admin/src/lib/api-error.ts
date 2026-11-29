@@ -23,6 +23,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+function firstNumber(...values: unknown[]): number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number') return value
+  }
+  return undefined
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string') return value
+  }
+  return undefined
+}
+
 export function toApiClientError(
   input: unknown,
   fallback: Partial<Omit<ApiClientErrorInput, 'message'>> = {}
@@ -39,31 +53,10 @@ export function toApiClientError(
   }
 
   if (isRecord(input)) {
-    const status =
-      typeof input.status === 'number'
-        ? input.status
-        : typeof fallback.status === 'number'
-          ? fallback.status
-          : undefined
-
-    const code =
-      typeof input.code === 'string'
-        ? input.code
-        : typeof fallback.code === 'string'
-          ? fallback.code
-          : undefined
-
-    const message =
-      typeof input.message === 'string'
-        ? input.message
-        : typeof input.value === 'string'
-          ? input.value
-          : 'Request failed'
-
     return new ApiClientError({
-      message,
-      status,
-      code,
+      message: firstString(input.message, input.value) ?? 'Request failed',
+      status: firstNumber(input.status, fallback.status),
+      code: firstString(input.code, fallback.code),
       body: input,
     })
   }

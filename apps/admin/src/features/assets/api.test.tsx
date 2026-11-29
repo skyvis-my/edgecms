@@ -1,55 +1,14 @@
 import '../../../test-utils/setup'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockEdenClient,
+  mockOfflineSync,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const edenPost = vi.fn()
-const edenPostMultipart = vi.fn()
-const edenPut = vi.fn()
-const edenDelete = vi.fn()
-const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost,
-  edenPostMultipart,
-  edenPut,
-  edenDelete,
-}))
-
-vi.mock('@/features/sync/offline-http-queue', () => ({
-  canQueueOfflineMutation: () => true,
-}))
-
-vi.mock('@/features/sync/local-db', () => ({
-  db: {
-    commandQueue: {
-      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
-    },
-  },
-}))
-
-vi.mock('@/features/sync/sync-store', () => ({
-  useSyncStore: {
-    getState: () => ({
-      refreshCounts: vi.fn().mockResolvedValue(undefined),
-    }),
-  },
-}))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
+const { edenPost } = mockEdenClient()
+mockOfflineSync()
 
 describe('assets api hooks', () => {
   beforeEach(() => {
@@ -58,7 +17,7 @@ describe('assets api hooks', () => {
 
   it('normalizes search query keys and honors the enabled guard', async () => {
     const { assetsKeys, useSemanticAssetSearch } = await import('./api')
-    const { wrapper, queryClient } = createWrapper()
+    const { wrapper, queryClient } = createQueryWrapper()
 
     renderHook(
       () =>
@@ -104,8 +63,7 @@ describe('assets api hooks', () => {
 
     edenPost.mockResolvedValueOnce(uploadedAsset).mockResolvedValueOnce({ deletedIds: ['asset-1'] })
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const upload = renderHook(() => useUploadAsset(), { wrapper })
     await upload.result.current.mutateAsync({
@@ -130,7 +88,6 @@ describe('assets api hooks', () => {
 
   it('performs direct R2 upload with presigned intent and confirmation', async () => {
     const { assetsKeys, useDirectUploadAsset } = await import('./api')
-    const { edenPost } = await import('@/lib/eden-client')
 
     const originalFetch = globalThis.fetch
     const mockPutFetch = vi.fn().mockResolvedValue({ ok: true, status: 200 })
@@ -154,8 +111,7 @@ describe('assets api hooks', () => {
 
       edenPost.mockResolvedValueOnce(intentResponse).mockResolvedValueOnce(completedAsset)
 
-      const { wrapper, queryClient } = createWrapper()
-      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+      const { wrapper, invalidateSpy } = createQueryWrapper()
 
       const directUpload = renderHook(() => useDirectUploadAsset(), { wrapper })
       const fakeFile = new File(['dummy-content'], 'photo.png', { type: 'image/png' })

@@ -39,6 +39,10 @@ type ApiEnvelope<T> =
       }
     }
 
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+type BodyType = 'json' | 'multipart'
+type FailedApiEnvelope = Extract<ApiEnvelope<unknown>, { success: false }>
+
 export { resolveApiBasePath } from './api-base-path'
 
 export const eden = treaty<App>(resolveApiBasePath())
@@ -150,40 +154,109 @@ async function fetchWithAccessToken(
   return { response, payload }
 }
 
-async function request<T>(
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
-  path: string,
-  body?: unknown,
-  options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart' }
-): Promise<T> {
+function isSafeMethod(method: HttpMethod): boolean {
+  return SAFE_METHODS.has(method)
+}
+
+function envelopeError(status: number, payload: FailedApiEnvelope): ApiClientError {
+  return new ApiClientError({
+    status,
+    code: payload.error.code,
+    message: payload.error.message,
+    body: payload,
+  })
+}
+
+async function buildRequestHeaders(
+  method: HttpMethod,
+  body: unknown,
+  bodyType: BodyType,
+  tenantSlug: string | null
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {}
-  const tenantSlug = options?.tenantSlug ?? getCachedTenantSlug()
-  const bodyType = options?.bodyType ?? 'json'
 
   if (tenantSlug) {
     headers['x-tenant'] = tenantSlug
   }
 
-  if (!SAFE_METHODS.has(method) && body !== undefined && bodyType === 'json') {
+  if (!isSafeMethod(method) && body !== undefined && bodyType === 'json') {
     headers['Content-Type'] = 'application/json'
   }
 
-  if (!SAFE_METHODS.has(method)) {
+  if (!isSafeMethod(method)) {
     const csrfToken = await getOrFetchCsrfToken()
     if (csrfToken) {
       headers['x-csrf-token'] = csrfToken
     }
   }
 
-  const tenantPath = prefixTenantPath(path, tenantSlug)
+  return headers
+}
+
+function buildFetchOptions(
+  method: HttpMethod,
+  body: unknown,
+  bodyType: BodyType,
+  headers: Record<string, string>
+): RequestInit {
   const fetchOptions: RequestInit = {
     method,
     credentials: 'include',
     headers: Object.keys(headers).length > 0 ? headers : undefined,
   }
-  if (!SAFE_METHODS.has(method) && body !== undefined) {
+  if (!isSafeMethod(method) && body !== undefined) {
     fetchOptions.body = bodyType === 'multipart' ? (body as FormData) : JSON.stringify(body)
   }
+  return fetchOptions
+}
+
+function throwIfResponseFailed(response: Response, payload: unknown): void {
+  if (response.ok) return
+
+  if (isApiEnvelope(payload) && !payload.success) {
+    throw envelopeError(response.status, payload)
+  }
+
+  throw new ApiClientError({
+    status: response.status,
+    message: response.statusText || 'Request failed',
+    body: payload,
+  })
+}
+
+function unwrapSuccessEnvelope<T>(payload: Extract<ApiEnvelope<unknown>, { success: true }>): T {
+  const envelope = payload as { success: true; data: unknown; [key: string]: unknown }
+  const envelopeKeys = Object.keys(envelope).filter((key) => key !== 'success')
+  if (envelopeKeys.length === 1 && envelopeKeys[0] === 'data') {
+    return envelope.data as T
+  }
+
+  return Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== 'success')) as T
+}
+
+function unwrapResponsePayload<T>(payload: unknown, status: number): T {
+  if (!isApiEnvelope(payload)) return payload as T
+
+  if (payload.success) {
+    return unwrapSuccessEnvelope<T>(payload)
+  }
+
+  throw envelopeError(status, payload)
+}
+
+async function request<T>(
+  method: HttpMethod,
+  path: string,
+  body?: unknown,
+  options?: { tenantSlug?: string | null; bodyType?: BodyType }
+): Promise<T> {
+  const tenantSlug = options?.tenantSlug ?? getCachedTenantSlug()
+  const bodyType = options?.bodyType ?? 'json'
+
+  const headers = await buildRequestHeaders(method, body, bodyType, tenantSlug)
+  const fetchOptions = buildFetchOptions(method, body, bodyType, headers)
+  const tenantPath = prefixTenantPath(path, tenantSlug)
+
   const { response, payload } = await fetchWithAccessToken(
     `${resolveApiBasePath()}${tenantPath}`,
     fetchOptions,
@@ -191,43 +264,9 @@ async function request<T>(
     tenantSlug
   )
 
-  if (!response.ok) {
-    if (isApiEnvelope(payload) && !payload.success) {
-      throw new ApiClientError({
-        status: response.status,
-        code: payload.error.code,
-        message: payload.error.message,
-        body: payload,
-      })
-    }
+  throwIfResponseFailed(response, payload)
 
-    throw new ApiClientError({
-      status: response.status,
-      message: response.statusText || 'Request failed',
-      body: payload,
-    })
-  }
-
-  if (isApiEnvelope(payload)) {
-    if (payload.success) {
-      const envelope = payload as { success: true; data: unknown; [key: string]: unknown }
-      const envelopeKeys = Object.keys(envelope).filter((key) => key !== 'success')
-      if (envelopeKeys.length === 1 && envelopeKeys[0] === 'data') {
-        return envelope.data as T
-      }
-
-      return Object.fromEntries(Object.entries(envelope).filter(([key]) => key !== 'success')) as T
-    }
-
-    throw new ApiClientError({
-      status: response.status,
-      code: payload.error.code,
-      message: payload.error.message,
-      body: payload,
-    })
-  }
-
-  return payload as T
+  return unwrapResponsePayload<T>(payload, response.status)
 }
 
 export const edenGet = <T>(path: string) => request<T>('GET', path)

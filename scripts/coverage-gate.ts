@@ -35,27 +35,42 @@ function percent(covered: number, found: number) {
   return Number(((covered / found) * 100).toFixed(2))
 }
 
-export function parseLcov(content: string): CoverageSummary {
-  const summary: CoverageSummary = {
+const LCOV_COUNTERS = new Map<string, [MetricName, 'covered' | 'found']>([
+  ['LF', ['lines', 'found']],
+  ['LH', ['lines', 'covered']],
+  ['FNF', ['functions', 'found']],
+  ['FNH', ['functions', 'covered']],
+  ['BRF', ['branches', 'found']],
+  ['BRH', ['branches', 'covered']],
+])
+
+function emptySummary(): CoverageSummary {
+  return {
     lines: { covered: 0, found: 0, percent: 100 },
     functions: { covered: 0, found: 0, percent: 100 },
     branches: { covered: 0, found: 0, percent: 100 },
   }
+}
+
+function accumulateCounter(summary: CoverageSummary, rawLine: string) {
+  const [key, value] = rawLine.trim().split(':', 2)
+  if (!key || value === undefined) return
+
+  const counter = LCOV_COUNTERS.get(key)
+  if (!counter) return
+
+  const count = Number.parseInt(value, 10)
+  if (!Number.isFinite(count)) return
+
+  const [metric, field] = counter
+  summary[metric][field] += count
+}
+
+export function parseLcov(content: string): CoverageSummary {
+  const summary = emptySummary()
 
   for (const rawLine of content.split(/\r?\n/)) {
-    const line = rawLine.trim()
-    const [key, value] = line.split(':', 2)
-    if (!key || value === undefined) continue
-
-    const count = Number.parseInt(value, 10)
-    if (!Number.isFinite(count)) continue
-
-    if (key === 'LF') summary.lines.found += count
-    if (key === 'LH') summary.lines.covered += count
-    if (key === 'FNF') summary.functions.found += count
-    if (key === 'FNH') summary.functions.covered += count
-    if (key === 'BRF') summary.branches.found += count
-    if (key === 'BRH') summary.branches.covered += count
+    accumulateCounter(summary, rawLine)
   }
 
   for (const metric of Object.values(summary)) {
@@ -77,57 +92,45 @@ function parseTarget(value: string): CoverageTarget {
   }
 }
 
-export function parseCoverageOptions(args: string[]): CoverageOptions {
-  const options: CoverageOptions = {
-    targets: [],
-    minimums: { ...DEFAULT_MINIMUMS },
+interface FlagHandler {
+  flag: string
+  apply: (options: CoverageOptions, value: string) => void
+}
+
+const FLAG_HANDLERS: FlagHandler[] = [
+  { flag: '--target', apply: (options, value) => { options.targets.push(parseTarget(value)) } },
+  { flag: '--min-lines', apply: (options, value) => { options.minimums.lines = Number(value) } },
+  {
+    flag: '--min-functions',
+    apply: (options, value) => { options.minimums.functions = Number(value) },
+  },
+  {
+    flag: '--min-branches',
+    apply: (options, value) => { options.minimums.branches = Number(value) },
+  },
+]
+
+// Returns how many argv entries the option at `index` consumed, or 0 when unrecognized.
+function applyOption(args: string[], index: number, options: CoverageOptions) {
+  const arg = args[index]
+
+  for (const { flag, apply } of FLAG_HANDLERS) {
+    if (arg === flag) {
+      const value = args[index + 1]
+      if (!value) throw new Error(`${flag} requires a value`)
+      apply(options, value)
+      return 2
+    }
+    if (arg.startsWith(`${flag}=`)) {
+      apply(options, arg.slice(flag.length + 1))
+      return 1
+    }
   }
 
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index]
-    const readValue = (name: string) => {
-      const next = args[index + 1]
-      if (!next) throw new Error(`${name} requires a value`)
-      index += 1
-      return next
-    }
+  return 0
+}
 
-    if (arg === '--target') {
-      options.targets.push(parseTarget(readValue('--target')))
-      continue
-    }
-    if (arg.startsWith('--target=')) {
-      options.targets.push(parseTarget(arg.slice('--target='.length)))
-      continue
-    }
-    if (arg === '--min-lines') {
-      options.minimums.lines = Number(readValue('--min-lines'))
-      continue
-    }
-    if (arg.startsWith('--min-lines=')) {
-      options.minimums.lines = Number(arg.slice('--min-lines='.length))
-      continue
-    }
-    if (arg === '--min-functions') {
-      options.minimums.functions = Number(readValue('--min-functions'))
-      continue
-    }
-    if (arg.startsWith('--min-functions=')) {
-      options.minimums.functions = Number(arg.slice('--min-functions='.length))
-      continue
-    }
-    if (arg === '--min-branches') {
-      options.minimums.branches = Number(readValue('--min-branches'))
-      continue
-    }
-    if (arg.startsWith('--min-branches=')) {
-      options.minimums.branches = Number(arg.slice('--min-branches='.length))
-      continue
-    }
-
-    throw new Error(`Unsupported coverage gate option: ${arg}`)
-  }
-
+function assertOptions(options: CoverageOptions) {
   if (options.targets.length === 0) {
     throw new Error('Coverage gate requires at least one --target label:path/to/lcov.info')
   }
@@ -137,6 +140,24 @@ export function parseCoverageOptions(args: string[]): CoverageOptions {
       throw new Error(`Invalid ${metric} minimum: ${minimum}`)
     }
   }
+}
+
+export function parseCoverageOptions(args: string[]): CoverageOptions {
+  const options: CoverageOptions = {
+    targets: [],
+    minimums: { ...DEFAULT_MINIMUMS },
+  }
+
+  let index = 0
+  while (index < args.length) {
+    const consumed = applyOption(args, index, options)
+    if (consumed === 0) {
+      throw new Error(`Unsupported coverage gate option: ${args[index]}`)
+    }
+    index += consumed
+  }
+
+  assertOptions(options)
 
   return options
 }

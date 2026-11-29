@@ -9,7 +9,7 @@ describe('plugin field type extension', () => {
     vi.clearAllMocks()
   })
 
-  it('registers custom field types from plugin definition', async () => {
+  const loadAuditTraceFields = async (enabled: boolean) => {
     const { pluginRegistry } = await import(
       `../../plugins/plugin-registry?bypass=${Date.now()}`
     )
@@ -23,35 +23,22 @@ describe('plugin field type extension', () => {
     await loadPlugins([
       {
         name: 'audit-trace',
-        enabled: true,
+        enabled,
       },
     ], pluginRegistry)
 
-    const fields = getLoadedPluginFields()
+    return getLoadedPluginFields()
+  }
+
+  it('registers custom field types from plugin definition', async () => {
+    const fields = await loadAuditTraceFields(true)
 
     expect(fields).toBeDefined()
     expect(Array.isArray(fields)).toBe(true)
   })
 
   it('field definitions include type, label, validator, and defaultValue', async () => {
-    const { pluginRegistry } = await import(
-      `../../plugins/plugin-registry?bypass=${Date.now()}`
-    )
-
-    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
-
-    const { loadPlugins, getLoadedPluginFields } = await import(
-      `../../plugins/plugin-loader?bypass=${Date.now()}`
-    )
-
-    await loadPlugins([
-      {
-        name: 'audit-trace',
-        enabled: true,
-      },
-    ], pluginRegistry)
-
-    const fields = getLoadedPluginFields()
+    const fields = await loadAuditTraceFields(true)
 
     for (const field of fields) {
       expect(field).toHaveProperty('type')
@@ -63,24 +50,7 @@ describe('plugin field type extension', () => {
   })
 
   it('fields from disabled plugins are not returned', async () => {
-    const { pluginRegistry } = await import(
-      `../../plugins/plugin-registry?bypass=${Date.now()}`
-    )
-
-    mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
-
-    const { loadPlugins, getLoadedPluginFields } = await import(
-      `../../plugins/plugin-loader?bypass=${Date.now()}`
-    )
-
-    await loadPlugins([
-      {
-        name: 'audit-trace',
-        enabled: false,
-      },
-    ], pluginRegistry)
-
-    const fields = getLoadedPluginFields()
+    const fields = await loadAuditTraceFields(false)
 
     expect(fields).toEqual([])
   })

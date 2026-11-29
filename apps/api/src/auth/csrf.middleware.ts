@@ -1,3 +1,5 @@
+import { timingSafeEqual } from '@/shared/utils/timing-safe-equal'
+
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const CSRF_COOKIE_NAME = 'csrf_token'
 const CSRF_TOKEN_TTL_SECONDS = 24 * 60 * 60
@@ -32,17 +34,6 @@ export function requiresCsrf(pathname: string, method: string): boolean {
     pathname.includes('/admin/') ||
     pathname.startsWith('/api/me/')
   )
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const aBytes = encoder.encode(a)
-  const bBytes = encoder.encode(b)
-  if (aBytes.byteLength !== bBytes.byteLength) return false
-  let mismatch = 0
-  for (let i = 0; i < aBytes.byteLength; i++) {
-    mismatch |= aBytes[i]! ^ bBytes[i]!
-  }
-  return mismatch === 0
 }
 
 function base64UrlEncode(bytes: Uint8Array): string {

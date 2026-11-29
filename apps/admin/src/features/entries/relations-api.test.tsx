@@ -1,38 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockCommandSystem,
+  mockEdenClient,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const mutateAsync = vi.fn()
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost: vi.fn(),
-  edenPut: vi.fn(),
-  edenDelete: vi.fn(),
-}))
-
-vi.mock('@/features/commands/use-execute-command', () => ({
-  useExecuteCommand: () => ({
-    mutateAsync,
-  }),
-  useDryRunCommand: () => ({
-    mutateAsync: vi.fn(),
-  }),
-}))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
+const { edenGet } = mockEdenClient()
+const { mutateAsync } = mockCommandSystem()
 
 describe('relations api hooks', () => {
   beforeEach(() => {
@@ -43,7 +18,7 @@ describe('relations api hooks', () => {
     const { useEntryRelations } = await import('./api/relations-api')
     edenGet.mockResolvedValueOnce([]).mockResolvedValueOnce([])
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
 
     const byEntry = renderHook(() => useEntryRelations('entry_1'), { wrapper })
     await waitFor(() => expect(byEntry.result.current.isSuccess).toBe(true))
@@ -59,7 +34,7 @@ describe('relations api hooks', () => {
   it('does not fetch relations when entryId is empty', async () => {
     const { useEntryRelations } = await import('./api/relations-api')
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const hook = renderHook(() => useEntryRelations(''), { wrapper })
 
     expect(hook.result.current.fetchStatus).toBe('idle')
@@ -89,8 +64,7 @@ describe('relations api hooks', () => {
       })
       .mockResolvedValueOnce({})
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const linkHook = renderHook(() => useLinkRelation(), { wrapper })
     await linkHook.result.current.mutateAsync({

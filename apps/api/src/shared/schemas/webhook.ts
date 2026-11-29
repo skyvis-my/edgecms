@@ -38,13 +38,13 @@ export const retryBackoff = createSchema(
 
 export type RetryBackoff = typeof retryBackoff.infer
 
-export const retryConfig = createSchema(
-  Type.Object({
-    maxRetries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
-    backoff: Type.Optional(retryBackoff),
-    timeout: Type.Optional(Type.Integer({ minimum: 5, maximum: 120 })),
-  })
-)
+const retryProperties = {
+  maxRetries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
+  backoff: Type.Optional(retryBackoff),
+  timeout: Type.Optional(Type.Integer({ minimum: 5, maximum: 120 })),
+}
+
+export const retryConfig = createSchema(Type.Object(retryProperties))
 
 export type RetryConfig = typeof retryConfig.infer
 
@@ -72,9 +72,7 @@ export const createWebhookPayload = createSchema(
     secret: Type.String({ minLength: 16 }),
     headers: Type.Optional(Type.Record(Type.String(), Type.String())),
     enabled: Type.Optional(Type.Boolean()),
-    maxRetries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
-    backoff: Type.Optional(retryBackoff),
-    timeout: Type.Optional(Type.Integer({ minimum: 5, maximum: 120 })),
+    ...retryProperties,
   })
 )
 
@@ -87,9 +85,7 @@ export const updateWebhookPayload = createSchema(
     secret: Type.Optional(Type.String({ minLength: 16 })),
     headers: Type.Optional(Type.Record(Type.String(), Type.String())),
     enabled: Type.Optional(Type.Boolean()),
-    maxRetries: Type.Optional(Type.Integer({ minimum: 1, maximum: 10 })),
-    backoff: Type.Optional(retryBackoff),
-    timeout: Type.Optional(Type.Integer({ minimum: 5, maximum: 120 })),
+    ...retryProperties,
   })
 )
 

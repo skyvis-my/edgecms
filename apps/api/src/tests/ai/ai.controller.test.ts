@@ -14,6 +14,8 @@ type AiCommandResponseBody = {
   err?: { code: string; msg?: string }
 }
 
+type SentResponse = { status: number; body: AiCommandResponseBody }
+
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
 const mockExecuteGeneratedCommands = vi.fn()
@@ -63,6 +65,29 @@ const { aiController } = await import(`../../ai/ai.controller?bypass=${Date.now(
 describe('aiController', () => {
   const app = new Elysia().use(aiController)
 
+  function send(path: string, payload?: Record<string, unknown>, method = 'POST'): Promise<SentResponse> {
+    const hasBody = payload !== undefined
+    return app
+      .handle(
+        new Request(`http://localhost/api/admin/ai/${path}`, {
+          method,
+          ...(hasBody
+            ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }
+            : {}),
+        })
+      )
+      .then(async (response) => ({
+        status: response.status,
+        body: (await response.json()) as AiCommandResponseBody,
+      }))
+  }
+
+  function expectFailure(sent: SentResponse, status: number, code: string, field: 'error' | 'err' = 'error') {
+    expect(sent.status).toBe(status)
+    expect(sent.body.success).toBe(false)
+    expect(sent.body[field]?.code).toBe(code)
+  }
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockExecuteGeneratedCommands.mockReset()
@@ -86,16 +111,9 @@ describe('aiController', () => {
         status: 'dry_run',
       })
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: 'create post', dryRun: true }),
-        })
-      )
+      const { status, body } = await send('command', { prompt: 'create post', dryRun: true })
 
-      expect(response.status).toBe(200)
-      const body = (await response.json()) as AiCommandResponseBody
+      expect(status).toBe(200)
       expect(body.success).toBe(true)
       expect(body.data?.commands?.[0]?.actor.userId).toBe('ignored')
       expect(mockExecuteGeneratedCommands).toHaveBeenCalledWith(
@@ -106,18 +124,7 @@ describe('aiController', () => {
     })
 
     it('rejects request when neither prompt nor previewReceipt is provided', async () => {
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ dryRun: true }),
-        })
-      )
-
-      expect(response.status).toBe(400)
-      const body = (await response.json()) as AiCommandResponseBody
-      expect(body.success).toBe(false)
-      expect(body.error?.code).toBe('INVALID_INPUT')
+      expectFailure(await send('command', { dryRun: true }), 400, 'INVALID_INPUT')
     })
 
     it('executes previewReceipt successfully', async () => {
@@ -135,32 +142,14 @@ describe('aiController', () => {
         ],
       })
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ previewReceipt: 'receipt-123' }),
-        })
-      )
+      const { status, body } = await send('command', { previewReceipt: 'receipt-123' })
 
-      expect(response.status).toBe(200)
-      const body = (await response.json()) as AiCommandResponseBody
+      expect(status).toBe(200)
       expect(body.success).toBe(true)
     })
 
     it('returns PREVIEW_RECEIPT_REQUIRED when executing without previewReceipt', async () => {
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: 'do work' }),
-        })
-      )
-
-      expect(response.status).toBe(400)
-      const body = (await response.json()) as AiCommandResponseBody
-      expect(body.success).toBe(false)
-      expect(body.error?.code).toBe('PREVIEW_RECEIPT_REQUIRED')
+      expectFailure(await send('command', { prompt: 'do work' }), 400, 'PREVIEW_RECEIPT_REQUIRED')
     })
 
     it('executes commands and stops on first failed result', async () => {
@@ -186,33 +175,19 @@ describe('aiController', () => {
         ],
       })
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: 'do work', previewReceipt: 'receipt-failed' }),
-        })
+      expectFailure(
+        await send('command', { prompt: 'do work', previewReceipt: 'receipt-failed' }),
+        500,
+        'EXECUTION_FAILED'
       )
-
-      expect(response.status).toBe(500)
-      const body = (await response.json()) as AiCommandResponseBody
-      expect(body.success).toBe(false)
-      expect(body.error?.code).toBe('EXECUTION_FAILED')
     })
 
     it('maps generation exceptions to AI_GENERATION_FAILED (400)', async () => {
       mockExecuteGeneratedCommands.mockRejectedValueOnce(new Error('provider unavailable'))
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/command', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ prompt: 'fail', dryRun: true }),
-        })
-      )
+      const { status, body } = await send('command', { prompt: 'fail', dryRun: true })
 
-      expect(response.status).toBe(400)
-      const body = (await response.json()) as AiCommandResponseBody
+      expect(status).toBe(400)
       expect(body.error?.code).toBe('AI_GENERATION_FAILED')
     })
   })
@@ -226,16 +201,12 @@ describe('aiController', () => {
         steps: [{ id: 's1', status: 'completed' }],
       })
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/workflow', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ workflow: 'bulk_update', prompt: 'publish all drafts' }),
-        })
-      )
+      const { status, body } = await send('workflow', {
+        workflow: 'bulk_update',
+        prompt: 'publish all drafts',
+      })
 
-      expect(response.status).toBe(200)
-      const body = (await response.json()) as AiCommandResponseBody
+      expect(status).toBe(200)
       expect(body.success).toBe(true)
       expect(body.data?.steps?.[0]?.status).toBe('completed')
     })
@@ -243,35 +214,22 @@ describe('aiController', () => {
     it('handles workflow error and returns 400 AI_WORKFLOW_FAILED', async () => {
       mockRunAiWorkflow.mockRejectedValueOnce(new Error('Workflow execution error'))
 
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/workflow', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ workflow: 'bulk_update', prompt: 'publish drafts' }),
-        })
+      expectFailure(
+        await send('workflow', { workflow: 'bulk_update', prompt: 'publish drafts' }),
+        400,
+        'AI_WORKFLOW_FAILED'
       )
-
-      expect(response.status).toBe(400)
-      const body = (await response.json()) as AiCommandResponseBody
-      expect(body.success).toBe(false)
-      expect(body.error?.code).toBe('AI_WORKFLOW_FAILED')
     })
   })
 
   describe('AI import review routes', () => {
     it('keeps AI import review disabled by default for the launch release', async () => {
-      const response = await app.handle(
-        new Request('http://localhost/api/admin/ai/import-batches', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ intent: 'turn brochure into content' }),
-        })
+      expectFailure(
+        await send('import-batches', { intent: 'turn brochure into content' }),
+        404,
+        'AI_IMPORT_REVIEW_DISABLED',
+        'err'
       )
-
-      expect(response.status).toBe(404)
-      const body = (await response.json()) as AiCommandResponseBody
-      expect(body.success).toBe(false)
-      expect(body.err?.code).toBe('AI_IMPORT_REVIEW_DISABLED')
     })
 
     describe('when ENABLE_AI_IMPORT_REVIEW is true', () => {
@@ -282,16 +240,9 @@ describe('aiController', () => {
       it('creates an import batch (201)', async () => {
         mockAiImportService.createBatch.mockResolvedValue({ id: 'b1', intent: 'import brochure' })
 
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ intent: 'import brochure' }),
-          })
-        )
+        const { status, body } = await send('import-batches', { intent: 'import brochure' })
 
-        expect(response.status).toBe(201)
-        const body = (await response.json()) as AiCommandResponseBody
+        expect(status).toBe(201)
         expect(body.success).toBe(true)
         expect(mockAiImportService.createBatch).toHaveBeenCalled()
       })
@@ -299,38 +250,22 @@ describe('aiController', () => {
       it('returns 400 when createBatch throws', async () => {
         mockAiImportService.createBatch.mockRejectedValue(new Error('invalid batch'))
 
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ intent: 'bad batch' }),
-          })
-        )
+        const { status, body } = await send('import-batches', { intent: 'bad batch' })
 
-        expect(response.status).toBe(400)
-        const body = (await response.json()) as AiCommandResponseBody
+        expect(status).toBe(400)
         expect(body.err?.code).toBe('AI_IMPORT_BATCH_FAILED')
       })
 
       it('adds text and asset sources to an import batch', async () => {
         mockAiImportService.addSource.mockResolvedValue({ id: 'src-1' })
 
-        const resText = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: 'text', text: 'some content' }),
-          })
-        )
+        const resText = await send('import-batches/b1/sources', { kind: 'text', text: 'some content' })
         expect(resText.status).toBe(201)
 
-        const resAsset = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: 'asset', existingAssetId: 'a1' }),
-          })
-        )
+        const resAsset = await send('import-batches/b1/sources', {
+          kind: 'asset',
+          existingAssetId: 'a1',
+        })
         expect(resAsset.status).toBe(201)
       })
 
@@ -368,117 +303,67 @@ describe('aiController', () => {
       it('analyzes an import batch', async () => {
         mockAiImportService.analyze.mockResolvedValue({ status: 'analyzed' })
 
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1/analyze', {
-            method: 'POST',
-          })
-        )
+        const { status } = await send('import-batches/b1/analyze')
 
-        expect(response.status).toBe(200)
+        expect(status).toBe(200)
       })
 
       it('fetches batch detail and handles not found error', async () => {
         mockAiImportService.getBatchDetail.mockResolvedValueOnce({ id: 'b1' })
 
-        const resFound = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1?page=1&perPage=10')
-        )
+        const resFound = await send('import-batches/b1?page=1&perPage=10', undefined, 'GET')
         expect(resFound.status).toBe(200)
 
         mockAiImportService.getBatchDetail.mockRejectedValueOnce(new Error('Batch missing'))
-        const resNotFound = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b-missing')
-        )
+        const resNotFound = await send('import-batches/b-missing', undefined, 'GET')
         expect(resNotFound.status).toBe(404)
       })
 
       it('updates a suggestion', async () => {
         mockAiImportService.updateSuggestion.mockResolvedValueOnce({ id: 's1', status: 'accepted' })
 
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestions/s1', {
-            method: 'PATCH',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ status: 'accepted' }),
-          })
-        )
+        const resUpdate = await send('suggestions/s1', { status: 'accepted' }, 'PATCH')
 
-        expect(response.status).toBe(200)
+        expect(resUpdate.status).toBe(200)
 
         mockAiImportService.updateSuggestion.mockRejectedValueOnce(new Error('Update failed'))
-        const resFail = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestions/s1', {
-            method: 'PATCH',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ status: 'rejected' }),
-          })
-        )
+        const resFail = await send('suggestions/s1', { status: 'rejected' }, 'PATCH')
         expect(resFail.status).toBe(400)
       })
 
       it('handles analyze error gracefully', async () => {
         mockAiImportService.analyze.mockRejectedValueOnce(new Error('Analyze failed'))
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1/analyze', {
-            method: 'POST',
-          })
-        )
-        expect(response.status).toBe(400)
-        const body = (await response.json()) as AiCommandResponseBody
-        expect(body.success).toBe(false)
-        expect(body.err?.code).toBe('AI_IMPORT_ANALYZE_FAILED')
+
+        expectFailure(await send('import-batches/b1/analyze'), 400, 'AI_IMPORT_ANALYZE_FAILED', 'err')
       })
 
       it('handles getBatchDetail error when batch is not found', async () => {
         mockAiImportService.getBatchDetail.mockRejectedValueOnce(new Error('Not found'))
-        const response = await app.handle(
-          new Request('http://localhost/api/admin/ai/import-batches/b1', {
-            method: 'GET',
-          })
+
+        expectFailure(
+          await send('import-batches/b1', undefined, 'GET'),
+          404,
+          'AI_IMPORT_BATCH_NOT_FOUND',
+          'err'
         )
-        expect(response.status).toBe(404)
-        const body = (await response.json()) as AiCommandResponseBody
-        expect(body.success).toBe(false)
-        expect(body.err?.code).toBe('AI_IMPORT_BATCH_NOT_FOUND')
       })
 
       it('performs dry-run and apply on suggestion sets', async () => {
         mockAiImportService.dryRunSuggestionSet.mockResolvedValueOnce({ dryRunHash: 'hash123' })
-        const resDryRun = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestion-sets/set1/dry-run', {
-            method: 'POST',
-          })
-        )
+        const resDryRun = await send('suggestion-sets/set1/dry-run')
         expect(resDryRun.status).toBe(200)
 
         mockAiImportService.dryRunSuggestionSet.mockRejectedValueOnce(new Error('Dry run failed'))
-        const resDryRunFail = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestion-sets/set1/dry-run', {
-            method: 'POST',
-          })
-        )
+        const resDryRunFail = await send('suggestion-sets/set1/dry-run')
         expect(resDryRunFail.status).toBe(400)
-        const dryRunFailBody = (await resDryRunFail.json()) as AiCommandResponseBody
-        expect(dryRunFailBody.err?.code).toBe('AI_IMPORT_DRY_RUN_FAILED')
+        expect(resDryRunFail.body.err?.code).toBe('AI_IMPORT_DRY_RUN_FAILED')
 
         mockAiImportService.applySuggestionSet.mockResolvedValueOnce({ applied: true })
-        const resApply = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestion-sets/set1/apply', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ dryRunHash: 'hash123' }),
-          })
-        )
+        const resApply = await send('suggestion-sets/set1/apply', { dryRunHash: 'hash123' })
         expect(resApply.status).toBe(200)
 
         mockAiImportService.applySuggestionSet.mockRejectedValueOnce(new Error('Apply error'))
-        const resApplyFail = await app.handle(
-          new Request('http://localhost/api/admin/ai/suggestion-sets/set1/apply', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ dryRunHash: 'hash123' }),
-          })
-        )
+        const resApplyFail = await send('suggestion-sets/set1/apply', { dryRunHash: 'hash123' })
         expect(resApplyFail.status).toBe(400)
       })
     })

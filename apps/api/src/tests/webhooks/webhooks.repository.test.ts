@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
+import { createDbMock } from '../helpers/db-mock'
 
 const { webhooksRepository } = await import(
   `../../webhooks/webhooks.repository?bypass=${Date.now()}`
@@ -94,47 +95,3 @@ describe('webhooksRepository', () => {
     ).toBe(9)
   })
 })
-
-function createDbMock(opts: { selectResults: unknown[][]; returningResults: unknown[][] }) {
-  let selectIndex = 0
-  let returningIndex = 0
-
-  const select = vi.fn().mockImplementation(() => {
-    const result = opts.selectResults[selectIndex] ?? []
-    selectIndex++
-
-    const chain = {
-      where: vi.fn(),
-      orderBy: vi.fn(),
-      limit: vi.fn(),
-      offset: vi.fn(),
-      all: vi.fn().mockResolvedValue(result),
-    }
-    chain.where.mockImplementation(() => chain)
-    chain.orderBy.mockImplementation(() => chain)
-    chain.limit.mockImplementation(() => chain)
-    chain.offset.mockImplementation(() => chain)
-
-    return {
-      from: vi.fn().mockReturnValue(chain),
-    }
-  })
-
-  const mutationChain = {
-    values: vi.fn().mockReturnThis(),
-    set: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    returning: vi.fn().mockImplementation(() => {
-      const result = opts.returningResults[returningIndex] ?? []
-      returningIndex++
-      return Promise.resolve(result)
-    }),
-  }
-
-  return {
-    select,
-    insert: vi.fn().mockReturnValue(mutationChain),
-    update: vi.fn().mockReturnValue(mutationChain),
-    delete: vi.fn().mockReturnValue(mutationChain),
-  }
-}

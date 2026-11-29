@@ -1,5 +1,11 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { createSelectColumn, DataTableColumnHeader } from '@/components/data-table'
+import {
+  createRelativeTimeColumn,
+  createSelectColumn,
+  createSlugColumn,
+  DataTableColumnHeader,
+  stickyColumnMeta,
+} from '@/components/data-table'
 import { LongText } from '@/components/long-text'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
@@ -64,15 +70,7 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
         </span>
       )
     },
-    meta:
-      index === 0
-        ? {
-            className: cn(
-              'drop-shadow-[0_1px_2px_rgb(0_0_0_/_0.1)] dark:drop-shadow-[0_1px_2px_rgb(255_255_255_/_0.1)]',
-              'ps-0.5 max-md:sticky start-6 @4xl/content:table-cell @4xl/content:drop-shadow-none'
-            ),
-          }
-        : undefined,
+    meta: index === 0 ? stickyColumnMeta : undefined,
     enableHiding: index !== 0,
   }))
 
@@ -114,13 +112,7 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
       },
       enableSorting: false,
     },
-    {
-      accessorKey: 'slug',
-      header: ({ column }) => <DataTableColumnHeader column={column} title='Slug' />,
-      cell: ({ row }) => (
-        <div className='w-fit ps-2 text-nowrap text-muted-foreground'>{row.getValue('slug')}</div>
-      ),
-    },
+    createSlugColumn<Entry>(),
     {
       accessorKey: 'status',
       header: ({ column }) => <DataTableColumnHeader column={column} title='Status' />,
@@ -136,18 +128,7 @@ export function getEntriesColumns(collection: CollectionDefinition): ColumnDef<E
       },
       enableSorting: false,
     },
-    {
-      accessorKey: 'updatedAt',
-      header: ({ column }) => <DataTableColumnHeader column={column} title='Updated' />,
-      cell: ({ row }) => {
-        const updatedAt = row.getValue('updatedAt') as string
-        return (
-          <div className='text-nowrap' title={toBrowserDateTime(updatedAt) ?? undefined}>
-            {toRelativeTime(updatedAt)}
-          </div>
-        )
-      },
-    },
+    createRelativeTimeColumn<Entry>('updatedAt', 'Updated'),
     {
       id: 'actions',
       cell: EntriesRowActions,

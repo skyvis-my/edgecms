@@ -1,8 +1,30 @@
-import fs from 'node:fs'
-import path from 'node:path'
 import { expect, type Page, test } from '@playwright/test'
+import {
+  assetRenameHandler,
+  assetsDeleteHandler,
+  assetUploadHandler,
+  authSessionHandler,
+  bootstrapStatusHandler,
+  captureSnapshot,
+  collectionDetailHandler,
+  type CommandHandlers,
+  commandsHandler,
+  createEntryHandler,
+  deleteEntryHandler,
+  ensureSnapshotDir,
+  entriesListHandler,
+  installMockApi,
+  resourceListHandler,
+  schedulePublishHandler,
+  statusTransitionHandler,
+  syncPushHandler,
+  syncPullHandler,
+  syncStreamHandler,
+  tenantDetailHandler,
+  tenantsListHandler,
+} from './e2e-helpers'
 import type { Asset, Collection, Entry, Tenant } from './mock-api'
-import { SESSION_CACHE, fulfillJson, nowIso, parseCommandPayload } from './mock-api'
+import { fulfillJson, SESSION_CACHE, nowIso } from './mock-api'
 import { installSmokeGuards } from './smoke-guards'
 
 installSmokeGuards()
@@ -44,14 +66,6 @@ type MockState = {
   webhooks: Webhook[]
   users: User[]
   commandSeq: number
-}
-
-const SNAPSHOT_DIR = path.resolve(process.cwd(), '.playwright/visual-snapshots')
-
-function ensureSnapshotDir() {
-  if (!fs.existsSync(SNAPSHOT_DIR)) {
-    fs.mkdirSync(SNAPSHOT_DIR, { recursive: true })
-  }
 }
 
 const buildInitialState = (): MockState => {
@@ -189,328 +203,40 @@ const buildInitialState = (): MockState => {
   }
 }
 
-function applyCommand(state: MockState, rawEnvelope: unknown): Entry | null {
-  const { type, payload } = parseCommandPayload(rawEnvelope)
-  if (!type || !payload) return null
-
-  if (type === 'createEntry') {
-    const now = nowIso()
-    const entryId = `entry-${state.entries.length + 1}`
-    const entry: Entry = {
-      id: entryId,
-      collectionId: String(payload.collectionId ?? 'col-posts'),
-      slug: String(payload.slug ?? `entry-${entryId}`),
-      status:
-        payload.status === 'scheduled' ||
-        payload.status === 'published' ||
-        payload.status === 'archived'
-          ? payload.status
-          : 'draft',
-      data:
-        typeof payload.data === 'object' && payload.data !== null
-          ? (payload.data as Record<string, unknown>)
-          : {},
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    }
-    state.entries.unshift(entry)
-    return entry
-  }
-
-  if (type === 'deleteEntry') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.filter((entry) => entry.id !== entryId)
-    return null
-  }
-
-  if (type === 'publishNow') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? {
-            ...entry,
-            status: 'published',
-            updatedAt: nowIso(),
-            version: entry.version + 1,
-          }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  if (type === 'unpublishNow') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? {
-            ...entry,
-            status: 'draft',
-            updatedAt: nowIso(),
-            version: entry.version + 1,
-          }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  if (type === 'schedulePublish') {
-    const entryId = String(payload.entryId ?? '')
-    const publishAt = typeof payload.publishAt === 'string' ? payload.publishAt : nowIso()
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? {
-            ...entry,
-            status: 'scheduled',
-            data: {
-              ...entry.data,
-              publishAt,
-            },
-            updatedAt: nowIso(),
-            version: entry.version + 1,
-          }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  if (type === 'cancelSchedule') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? {
-            ...entry,
-            status: 'draft',
-            updatedAt: nowIso(),
-            version: entry.version + 1,
-          }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  return null
-}
-
-function routeMatches(pathname: string, suffix: string) {
-  return pathname === suffix || pathname === `/api${suffix}` || pathname.endsWith(`/tenants/acme${suffix}`)
+const commandHandlers: CommandHandlers = {
+  createEntry: createEntryHandler({ honorRequestedStatus: true }),
+  deleteEntry: deleteEntryHandler,
+  publishNow: statusTransitionHandler('published'),
+  unpublishNow: statusTransitionHandler('draft'),
+  schedulePublish: schedulePublishHandler,
+  cancelSchedule: statusTransitionHandler('draft'),
 }
 
 async function setupMockApi(page: Page, state: MockState) {
-  await page.route('**://*/api/**', async (route) => {
-    const request = route.request()
-    const method = request.method()
-    const url = new URL(request.url())
-    const { pathname, searchParams } = url
-
-    if (method === 'GET' && pathname === '/api/bootstrap/status') {
-      await fulfillJson(route, {
-        needsOnboarding: false,
-        userCount: 1,
-      })
-      return
-    }
-
-    if (
-      method === 'GET' &&
-      (pathname === '/api/auth/get-session' || pathname === '/api/auth/session')
-    ) {
-      await fulfillJson(route, SESSION_CACHE)
-      return
-    }
-
-    if (pathname.startsWith('/api/auth/')) {
-      await fulfillJson(route, {
-        data: SESSION_CACHE,
-        error: null,
-      })
-      return
-    }
-
-    if (routeMatches(pathname, '/admin/sync/stream')) {
-      await route.fulfill({
-        status: 200,
-        headers: {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        },
-        body: 'event: connected\ndata: ok\n\n',
-      })
-      return
-    }
-
-    if (method === 'GET' && pathname === '/api/admin/tenants') {
-      await fulfillJson(route, state.tenants)
-      return
-    }
-
-    if (method === 'GET' && /^\/api\/(?:tenants\/[^/]+\/)?admin\/tenants\/[^/]+$/.test(pathname)) {
-      const tenantSlug = pathname.split('/').pop() ?? ''
-      const tenant = state.tenants.find((candidate) => candidate.slug === tenantSlug)
-      await fulfillJson(
-        route,
-        tenant
-          ? {
-              ...tenant,
-              users: [
-                {
-                  id: 'tenant-user-editor',
-                  email: 'editor@example.com',
-                  name: 'Editor User',
-                  role: 'admin',
-                },
-              ],
-            }
-          : null,
-        tenant ? 200 : 404
-      )
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/collections')) {
-      await fulfillJson(route, state.collections)
-      return
-    }
-
-    if (
-      method === 'GET' &&
-      /\/api\/(?:tenants\/[^/]+\/)?admin\/collections\/[^/]+$/.test(pathname)
-    ) {
-      const collectionIdentifier = pathname.split('/').pop() ?? ''
-      const collection = state.collections.find(
-        (candidate) => candidate.id === collectionIdentifier || candidate.slug === collectionIdentifier
-      )
-      await fulfillJson(route, collection ?? null, collection ? 200 : 404)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/entries')) {
-      const collectionId = searchParams.get('collectionId')
-      const status = searchParams.get('status')
-      const pageNumber = Number(searchParams.get('page') ?? '1')
-      const perPage = Number(searchParams.get('perPage') ?? '20')
-
-      let filtered = [...state.entries]
-      if (collectionId) {
-        const matchedCollection = state.collections.find(
-          (collection) => collection.id === collectionId || collection.slug === collectionId
-        )
-        filtered = matchedCollection
-          ? filtered.filter((entry) => entry.collectionId === matchedCollection.id)
-          : []
-      }
-      if (status) filtered = filtered.filter((entry) => entry.status === status)
-
-      const start = (pageNumber - 1) * perPage
-      const data = filtered.slice(start, start + perPage)
-
-      await fulfillJson(route, {
-        data,
-        meta: {
-          pagination: {
-            total: filtered.length,
-            page: pageNumber,
-            perPage,
-            hasMore: start + perPage < filtered.length,
-          },
-        },
-      })
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/commands')) {
-      const body = request.postDataJSON()
-      const resultData = applyCommand(state, body)
-      state.commandSeq += 1
-      const { type } = parseCommandPayload(body)
-      await fulfillJson(route, {
-        commandId: `cmd-${state.commandSeq}`,
-        type: type ?? 'unknown',
-        status: 'success',
-        data: resultData ?? undefined,
-        executedAt: nowIso(),
-      })
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/sync/push')) {
-      const body = request.postDataJSON() as { commands?: unknown[] }
-      const commands = Array.isArray(body?.commands) ? body.commands : []
-      for (const command of commands) {
-        applyCommand(state, command)
-      }
-      await fulfillJson(route, {
-        results: commands.map((_command, index) => ({
-          index,
-          status: 'success',
-        })),
-      })
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/sync/pull')) {
-      const cursor = Number(searchParams.get('cursor') ?? '0')
-      await fulfillJson(route, {
-        changes: [],
-        cursor,
-        hasMore: false,
-      })
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/assets')) {
-      await fulfillJson(route, state.assets)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/webhooks')) {
-      await fulfillJson(route, state.webhooks)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
-      await fulfillJson(route, state.users)
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/assets/delete')) {
-      const body = request.postDataJSON() as { ids?: string[] }
-      const ids = Array.isArray(body?.ids) ? body.ids : []
-      state.assets = state.assets.filter((asset) => !ids.includes(asset.id))
-      await fulfillJson(route, { deletedIds: ids })
-      return
-    }
-
-    if (method === 'PUT' && /\/api\/(?:tenants\/[^/]+\/)?admin\/assets\/[^/]+$/.test(pathname)) {
-      const assetId = pathname.split('/').pop() ?? ''
-      const body = request.postDataJSON() as { filename?: string }
-      const asset = state.assets.find((candidate) => candidate.id === assetId)
-      if (!asset) {
-        await fulfillJson(route, { message: 'Not found' }, 404)
-        return
-      }
-      asset.filename = body?.filename ?? asset.filename
-      await fulfillJson(route, asset)
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/assets/upload')) {
-      const body = request.postDataJSON() as { filename?: string; mimeType?: string }
-      const newAsset: Asset = {
-        id: `asset-${state.assets.length + 1}`,
-        filename: body?.filename ?? `asset-${state.assets.length + 1}.bin`,
-        mimeType: body?.mimeType ?? 'application/octet-stream',
-        size: 512,
-        variants: [],
-      }
-      state.assets.unshift(newAsset)
-      await fulfillJson(route, newAsset)
-      return
-    }
-
-    await fulfillJson(route, {})
-  })
+  await installMockApi(
+    page,
+    state,
+    [
+      bootstrapStatusHandler({ requireGet: true }),
+      authSessionHandler,
+      syncStreamHandler,
+      tenantsListHandler,
+      tenantDetailHandler,
+      resourceListHandler('/admin/collections', (core) => core.collections),
+      collectionDetailHandler,
+      entriesListHandler,
+      commandsHandler(state, commandHandlers),
+      syncPushHandler(state, commandHandlers),
+      syncPullHandler,
+      resourceListHandler('/admin/assets', (core) => core.assets),
+      resourceListHandler('/admin/webhooks', (core) => core.webhooks),
+      resourceListHandler('/admin/users', (core) => core.users),
+      assetsDeleteHandler,
+      assetRenameHandler,
+      assetUploadHandler,
+    ],
+    { matchBareApiPath: true },
+  )
 }
 
 test.beforeAll(() => {
@@ -552,11 +278,7 @@ test('visual: authentication sign-in renders login card and credentials form', a
   await expect(page.getByRole('textbox', { name: 'Password' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Sign in', exact: true })).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '00-sign-in.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '00-sign-in.png')
 })
 
 test('visual: collections management view renders sidebar, header, and collection cards', async ({ page }) => {
@@ -567,11 +289,7 @@ test('visual: collections management view renders sidebar, header, and collectio
   await expect(page.getByText('Posts').first()).toBeVisible()
   await expect(page.getByText('Site Settings').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '01-collections-dashboard.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '01-collections-dashboard.png')
 })
 
 test('visual: entries list view displays posts table, status badges, and action buttons', async ({ page }) => {
@@ -581,11 +299,7 @@ test('visual: entries list view displays posts table, status badges, and action 
   await expect(page.getByRole('heading', { name: 'Posts' })).toBeVisible()
   await expect(page.getByText('hello-world').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '02-entry-list.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '02-entry-list.png')
 })
 
 test('visual: entry create form renders all input fields, slug generator, and action bar', async ({ page }) => {
@@ -599,11 +313,7 @@ test('visual: entry create form renders all input fields, slug generator, and ac
   await page.getByLabel(/title/i).fill('Modern Edge Publishing Guide')
   await page.getByRole('textbox', { name: 'Slug' }).fill('modern-edge-publishing-guide')
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '03-entry-editor.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '03-entry-editor.png')
 })
 
 test('visual: media manager displays asset grid, breadcrumb navigation, and upload tools', async ({ page }) => {
@@ -613,11 +323,7 @@ test('visual: media manager displays asset grid, breadcrumb navigation, and uplo
   await expect(page.getByText('cover-image.jpg').first()).toBeVisible()
   await expect(page.getByText('docs').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '04-media-manager.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '04-media-manager.png')
 })
 
 test('visual: publishing schedule overview renders scheduled timeline and status controls', async ({ page }) => {
@@ -627,11 +333,7 @@ test('visual: publishing schedule overview renders scheduled timeline and status
   await expect(page.getByRole('heading', { name: 'Publishing Schedule' })).toBeVisible()
   await expect(page.getByText('Launch Post')).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '05-publishing-schedule.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '05-publishing-schedule.png')
 })
 
 test('visual: user management admin view renders user directory and permission roles', async ({ page }) => {
@@ -641,11 +343,7 @@ test('visual: user management admin view renders user directory and permission r
   await expect(page.getByRole('heading', { name: 'User List' })).toBeVisible()
   await expect(page.getByText('editor_user').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '06-users-admin.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '06-users-admin.png')
 })
 
 test('visual: responsive mobile viewport cleanly scales navigation and workspace', async ({ page }) => {
@@ -655,11 +353,7 @@ test('visual: responsive mobile viewport cleanly scales navigation and workspace
 
   await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '07-mobile-workspace.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '07-mobile-workspace.png')
 })
 
 test('visual: webhooks management view renders endpoint list and subscription details', async ({ page }) => {
@@ -669,11 +363,7 @@ test('visual: webhooks management view renders endpoint list and subscription de
   await expect(page.getByRole('heading', { name: 'Webhooks' })).toBeVisible()
   await expect(page.getByText('https://example.com/edgecms-webhook')).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '08-webhooks-management.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '08-webhooks-management.png')
 })
 
 test('visual: schema builder view renders collection configuration and field setup', async ({ page }) => {
@@ -683,11 +373,7 @@ test('visual: schema builder view renders collection configuration and field set
   await expect(page.getByRole('heading', { name: 'Create Collection' })).toBeVisible()
   await expect(page.getByLabel(/name/i).first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '09-collection-builder.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '09-collection-builder.png')
 })
 
 test('visual: superadmin tenants view renders tenant directory and workspace controls', async ({ page }) => {
@@ -697,11 +383,7 @@ test('visual: superadmin tenants view renders tenant directory and workspace con
   await expect(page.getByRole('heading', { name: 'Tenants' })).toBeVisible()
   await expect(page.getByText('Acme Inc').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '10-tenants-admin.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '10-tenants-admin.png')
 })
 
 test('visual: dark theme mode properly styles workspace and high-contrast components', async ({ page }) => {
@@ -718,9 +400,5 @@ test('visual: dark theme mode properly styles workspace and high-contrast compon
   await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
   await expect(page.getByText('Posts').first()).toBeVisible()
 
-  const screenshotPath = path.join(SNAPSHOT_DIR, '11-dark-mode-workspace.png')
-  await page.screenshot({ path: screenshotPath, fullPage: true, animations: 'disabled' })
-
-  expect(fs.existsSync(screenshotPath)).toBe(true)
-  expect(fs.statSync(screenshotPath).size).toBeGreaterThan(1000)
+  await captureSnapshot(page, '11-dark-mode-workspace.png')
 })

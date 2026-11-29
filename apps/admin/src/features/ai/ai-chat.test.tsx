@@ -50,11 +50,29 @@ describe('AiChatPanel', () => {
     )
   }
 
-  it('renders panel when open', () => {
+  const mockAiCommand = (mutateAsync: unknown, isPending = false) => {
     api.useAiCommand.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
+      mutateAsync,
+      isPending,
     } as ReturnType<typeof api.useAiCommand>)
+  }
+
+  const renderAndSend = async (
+    user: Awaited<ReturnType<typeof userEvent.setup>>,
+    message: string,
+    mutateAsync: unknown,
+    isPending = false
+  ) => {
+    mockAiCommand(mutateAsync, isPending)
+    renderPanel()
+
+    const input = screen.getByPlaceholderText('Type your message...')
+    await user.type(input, message)
+    await user.keyboard('{Enter}')
+  }
+
+  it('renders panel when open', () => {
+    mockAiCommand(vi.fn())
 
     renderPanel()
 
@@ -63,10 +81,7 @@ describe('AiChatPanel', () => {
   })
 
   it('does not render panel when closed', () => {
-    api.useAiCommand.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
+    mockAiCommand(vi.fn())
 
     renderPanel({ open: false })
 
@@ -74,10 +89,7 @@ describe('AiChatPanel', () => {
   })
 
   it('shows empty state when no messages', () => {
-    api.useAiCommand.mockReturnValue({
-      mutateAsync: vi.fn(),
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
+    mockAiCommand(vi.fn())
 
     renderPanel()
 
@@ -92,16 +104,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Create a blog post')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Create a blog post', mutateAsync)
 
     await waitFor(() => {
       expect(mutateAsync).toHaveBeenCalledWith({
@@ -120,11 +123,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
+    mockAiCommand(mutateAsync)
     renderPanel()
 
     const input = screen.getByPlaceholderText('Type your message...')
@@ -150,16 +149,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Hello AI')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Hello AI', mutateAsync)
 
     await waitFor(() => {
       expect(screen.getByText('Hello AI')).toBeInTheDocument()
@@ -174,16 +164,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Create a blog post')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Create a blog post', mutateAsync)
 
     await waitFor(() => {
       expect(screen.getByText('I understand you want to create a blog post')).toBeInTheDocument()
@@ -205,16 +186,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Create blog post')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Create blog post', mutateAsync)
 
     await waitFor(() => {
       expect(screen.getByText('Create Entry')).toBeInTheDocument()
@@ -237,16 +209,7 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Create entry')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Create entry', mutateAsync)
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /execute/i })).toBeInTheDocument()
@@ -283,16 +246,7 @@ describe('AiChatPanel', () => {
         ],
       } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Create entry')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Create entry', mutateAsync)
 
     await waitFor(() => {
       expect(screen.getByRole('button', { name: /execute/i })).toBeInTheDocument()
@@ -328,16 +282,7 @@ describe('AiChatPanel', () => {
         )
     )
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: true,
-    } as ReturnType<typeof api.useAiCommand>)
-
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Test')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Test', mutateAsync, true)
 
     expect(screen.getByText('AI is thinking...')).toBeInTheDocument()
   })
@@ -350,22 +295,13 @@ describe('AiChatPanel', () => {
       results: [],
     } as AiCommandResponse)
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
-
     const useParams = await import('@tanstack/react-router').then((m) => m.useParams)
     useParams.mockReturnValue({
       collectionId: 'blog',
       entryId: 'entry123',
     })
 
-    renderPanel()
-
-    const input = screen.getByPlaceholderText('Type your message...')
-    await user.type(input, 'Update this')
-    await user.keyboard('{Enter}')
+    await renderAndSend(user, 'Update this', mutateAsync)
 
     await waitFor(() => {
       expect(mutateAsync).toHaveBeenCalledWith({
@@ -389,10 +325,7 @@ describe('AiChatPanel', () => {
 
     const onOpenChange = vi.fn()
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: false,
-    } as ReturnType<typeof api.useAiCommand>)
+    mockAiCommand(mutateAsync)
 
     const { rerender } = renderPanel({ onOpenChange })
 
@@ -437,10 +370,7 @@ describe('AiChatPanel', () => {
         )
     )
 
-    api.useAiCommand.mockReturnValue({
-      mutateAsync,
-      isPending: true,
-    } as ReturnType<typeof api.useAiCommand>)
+    mockAiCommand(mutateAsync, true)
 
     renderPanel()
 

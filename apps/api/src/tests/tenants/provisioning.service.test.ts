@@ -31,6 +31,15 @@ const mockRepo = tenantsRepository as unknown as {
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch
 
+function mockResponseOnce(
+  result: unknown = [],
+  errors: Array<{ code: number; message: string }> = []
+) {
+  mockFetch.mockResolvedValueOnce({
+    json: async () => ({ success: errors.length === 0, errors, messages: [], result }),
+  })
+}
+
 describe('provisionD1', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -198,27 +207,14 @@ describe('runTenantMigrations', () => {
       { name: '0002_add_users', sql: 'CREATE TABLE bar (id TEXT);' },
     ]
 
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], messages: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], messages: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], messages: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], messages: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], messages: [], result: [] }),
-    })
+    // tracking DDL, then per migration: applied check, execute, record
+    mockResponseOnce()
+    mockResponseOnce([{ results: [] }])
+    mockResponseOnce()
+    mockResponseOnce()
+    mockResponseOnce([{ results: [] }])
+    mockResponseOnce()
+    mockResponseOnce()
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', migrations)
 
@@ -228,16 +224,8 @@ describe('runTenantMigrations', () => {
   it('skips already-applied migrations', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo (id TEXT);' }]
 
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({
-        success: true,
-        errors: [],
-        result: [{ results: [{ name: '0001_init' }] }],
-      }),
-    })
+    mockResponseOnce()
+    mockResponseOnce([{ results: [{ name: '0001_init' }] }])
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', migrations)
 
@@ -247,19 +235,9 @@ describe('runTenantMigrations', () => {
   it('throws error when migration execution fails', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo (id TEXT);' }]
 
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({
-        success: false,
-        errors: [{ code: 4000, message: 'SQL execution failed' }],
-        result: null,
-      }),
-    })
+    mockResponseOnce()
+    mockResponseOnce([{ results: [] }])
+    mockResponseOnce(null, [{ code: 4000, message: 'SQL execution failed' }])
 
     await expect(
       runTenantMigrations('account-123', 'd1-id-123', 'test-token', migrations)
@@ -267,9 +245,7 @@ describe('runTenantMigrations', () => {
   })
 
   it('does nothing when no migrations are provided', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [] }),
-    })
+    mockResponseOnce()
 
     await runTenantMigrations('account-123', 'd1-id-123', 'test-token', [])
 
@@ -285,22 +261,10 @@ describe('provisionTenant', () => {
   })
 
   it('provisions all resources and stores IDs successfully', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, result: { id: 'kv-id-456' }, errors: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({
-        success: true,
-        result: { name: 'edgecms-test-tenant' },
-        errors: [],
-      }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [] }),
-    })
+    mockResponseOnce({ uuid: 'd1-id-123' })
+    mockResponseOnce({ id: 'kv-id-456' })
+    mockResponseOnce({ name: 'edgecms-test-tenant' })
+    mockResponseOnce()
 
     mockRepo.setResources.mockResolvedValue({
       tenantId: 'tenant-id-123',
@@ -335,20 +299,9 @@ describe('provisionTenant', () => {
   })
 
   it('attempts cleanup when KV provisioning fails', async () => {
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
-    })
-
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({
-        success: false,
-        errors: [{ code: 2000, message: 'KV creation failed' }],
-      }),
-    })
-
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [] }),
-    })
+    mockResponseOnce({ uuid: 'd1-id-123' })
+    mockResponseOnce(null, [{ code: 2000, message: 'KV creation failed' }])
+    mockResponseOnce()
 
     await expect(
       provisionTenant(db, 'account-123', 'test-tenant', 'tenant-id-123', 'test-token')
@@ -360,38 +313,15 @@ describe('provisionTenant', () => {
   it('attempts cleanup of all resources when migration fails', async () => {
     const migrations = [{ name: '0001_init', sql: 'CREATE TABLE foo;' }]
 
-    mockFetch
-      .mockResolvedValueOnce({
-        json: async () => ({ success: true, result: { uuid: 'd1-id-123' }, errors: [] }),
-      })
-      .mockResolvedValueOnce({
-        json: async () => ({ success: true, result: { id: 'kv-id-456' }, errors: [] }),
-      })
-      .mockResolvedValueOnce({
-        json: async () => ({
-          success: true,
-          result: { name: 'edgecms-test-tenant' },
-          errors: [],
-        }),
-      })
-
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({ success: true, errors: [], result: [{ results: [] }] }),
-    })
-    mockFetch.mockResolvedValueOnce({
-      json: async () => ({
-        success: false,
-        errors: [{ code: 4000, message: 'SQL execution failed' }],
-      }),
-    })
-
-    mockFetch
-      .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
-      .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
-      .mockResolvedValueOnce({ json: async () => ({ success: true, errors: [] }) })
+    mockResponseOnce({ uuid: 'd1-id-123' })
+    mockResponseOnce({ id: 'kv-id-456' })
+    mockResponseOnce({ name: 'edgecms-test-tenant' })
+    mockResponseOnce()
+    mockResponseOnce([{ results: [] }])
+    mockResponseOnce(null, [{ code: 4000, message: 'SQL execution failed' }])
+    mockResponseOnce()
+    mockResponseOnce()
+    mockResponseOnce()
 
     await expect(
       provisionTenant(db, 'account-123', 'test-tenant', 'tenant-id-123', 'test-token', migrations)

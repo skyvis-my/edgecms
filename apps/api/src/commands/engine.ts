@@ -833,156 +833,213 @@ async function buildOutboxForSuccess(
   return { outboxEventId, outboxEntries, precomputedCacheTags }
 }
 
+function resolveCommandIdentity(
+  envelope: CommandEnvelope,
+  contextIdempotencyKey?: string
+): { idempotencyKey: string | undefined; commandId: string } {
+  const idempotencyKey = envelope.idempotencyKey || contextIdempotencyKey
+  return {
+    idempotencyKey,
+    commandId: idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID(),
+  }
+}
+
+function scopedTenantScope(ctx: CommandContext): string | null {
+  return ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+}
+
+async function finalizeCommand(
+  hookContext: PluginHookContext,
+  result: CommandResult
+): Promise<CommandResult> {
+  await runPluginHookSafely('afterCommand', {
+    ...hookContext,
+    commandStatus: result.status,
+    commandId: result.commandId,
+  })
+  return result
+}
+
+function failedResult(
+  commandId: string,
+  type: CommandEnvelope['type'],
+  error?: { code: string; message: string }
+): CommandResult {
+  return {
+    commandId,
+    type,
+    status: 'failed',
+    error,
+    executedAt: new Date().toISOString(),
+  }
+}
+
+async function claimIdempotency(
+  ctx: CommandContext,
+  commandId: string,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  defaultFailureCode: string
+): Promise<CommandResult | null> {
+  const cached = await checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode)
+  if (cached) return cached
+
+  try {
+    await commandsRepository.insertProcessedCommand({
+      db: ctx.db,
+      commandId,
+      envelope,
+      status: 'pending',
+      tenantScope,
+      result: null,
+      executedAt: new Date().toISOString(),
+    })
+  } catch {
+    return checkIdempotency(ctx.db, commandId, envelope, defaultFailureCode)
+  }
+  return null
+}
+
+async function failCommandStage(
+  ctx: CommandContext,
+  commandId: string,
+  envelope: CommandEnvelope,
+  tenantScope: string | null,
+  error: { code: string; message: string }
+): Promise<CommandResult> {
+  await recordFailedCommand(ctx, commandId, envelope, tenantScope, error)
+  return failedResult(commandId, envelope.type, error)
+}
+
+async function dryRunOutcome(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  tenantScope: string | null
+): Promise<CommandResult> {
+  const dryRun = await executeDryRun(ctx, envelope, commandId, tenantScope)
+  return dryRun.diffResult ?? failedResult(commandId, envelope.type, dryRun.error)
+}
+
+async function invokeCommandHandler(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  handler: CommandHandler,
+  commandId: string,
+  tenantScope: string | null
+): Promise<CommandResult> {
+  const handlerResult = await handler(ctx, envelope.payload, envelope.optimisticVersion)
+
+  if (!handlerResult.success) {
+    await recordFailedCommand(ctx, commandId, envelope, tenantScope, handlerResult.error!)
+    return failedResult(commandId, envelope.type, handlerResult.error)
+  }
+
+  const { outboxEventId, outboxEntries, precomputedCacheTags } = await buildOutboxForSuccess(
+    ctx,
+    envelope,
+    commandId,
+    handlerResult,
+    tenantScope
+  )
+
+  await recordCommand(
+    ctx.db,
+    commandId,
+    envelope,
+    'success',
+    tenantScope,
+    handlerResult.data,
+    handlerResult.auditEntries,
+    outboxEntries
+  )
+
+  await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope, {
+    cacheTags: precomputedCacheTags,
+    outboxEventId: outboxEntries.length > 0 ? outboxEventId : undefined,
+  })
+
+  incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
+  return {
+    commandId,
+    type: envelope.type,
+    status: 'success',
+    data: handlerResult.data,
+    executedAt: new Date().toISOString(),
+  }
+}
+
+async function handleCommandThrow(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  commandId: string,
+  tenantScope: string | null,
+  idempotencyKey: string | undefined,
+  err: unknown
+): Promise<CommandResult> {
+  const replay = idempotencyKey
+    ? await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+    : null
+  if (replay) return replay
+
+  const message = err instanceof Error ? err.message : 'Unknown error'
+  const errorResult = failedResult(commandId, envelope.type, { code: 'INTERNAL_ERROR', message })
+
+  try {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
+      error: errorResult.error,
+    })
+  } catch {
+  }
+  incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+
+  return errorResult
+}
+
 async function executeSingleCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
-  const commandId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
-  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
-  const pluginHookContext = buildPluginHookContext(ctx, envelope)
-  await runPluginHookSafely('beforeCommand', pluginHookContext)
-
-  const finalize = async (result: CommandResult): Promise<CommandResult> => {
-    await runPluginHookSafely('afterCommand', {
-      ...pluginHookContext,
-      commandStatus: result.status,
-      commandId: result.commandId,
-    })
-    return result
-  }
+  const { idempotencyKey, commandId } = resolveCommandIdentity(envelope, ctx.idempotencyKey)
+  const tenantScope = scopedTenantScope(ctx)
+  const hookContext = buildPluginHookContext(ctx, envelope)
+  await runPluginHookSafely('beforeCommand', hookContext)
 
   if (idempotencyKey) {
-    const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
-    if (cached) return finalize(cached)
-
-    try {
-      await commandsRepository.insertProcessedCommand({
-        db: ctx.db,
-        commandId,
-        envelope,
-        status: 'pending',
-        tenantScope,
-        result: null,
-        executedAt: new Date().toISOString(),
-      })
-    } catch {
-      const concurrent = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
-      if (concurrent) return finalize(concurrent)
-    }
+    const claimed = await claimIdempotency(ctx, commandId, envelope, tenantScope, 'COMMAND_FAILED')
+    if (claimed) return finalizeCommand(hookContext, claimed)
   }
 
   const handler = handlers[envelope.type]
-
-  const failCommand = async (error: { code: string; message: string }) => {
-    await recordFailedCommand(ctx, commandId, envelope, tenantScope, error)
-    return finalize({
-      commandId,
-      type: envelope.type,
-      status: 'failed',
-      error,
-      executedAt: new Date().toISOString(),
-    })
-  }
-
   if (!handler) {
-    return failCommand({
+    const unknown = await failCommandStage(ctx, commandId, envelope, tenantScope, {
       code: 'UNKNOWN_COMMAND',
       message: `No handler registered for command type '${envelope.type}'`,
     })
+    return finalizeCommand(hookContext, unknown)
   }
 
   const receiptCheck = await verifyReceiptSafely(envelope, [envelope], ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
-    return failCommand({
+    const rejected = await failCommandStage(ctx, commandId, envelope, tenantScope, {
       code: 'INVALID_PREVIEW_RECEIPT',
       message: receiptCheck.message ?? 'Preview receipt verification failed',
     })
+    return finalizeCommand(hookContext, rejected)
   }
 
   if (envelope.dryRun) {
-    const dryRun = await executeDryRun(ctx, envelope, commandId, tenantScope)
-    if (dryRun.diffResult) return finalize(dryRun.diffResult)
-    return finalize({
-      commandId,
-      type: envelope.type,
-      status: 'failed',
-      error: dryRun.error,
-      executedAt: new Date().toISOString(),
-    })
+    const dryRun = await dryRunOutcome(ctx, envelope, commandId, tenantScope)
+    return finalizeCommand(hookContext, dryRun)
   }
 
+  let outcome: CommandResult
   try {
-    const handlerResult = await handler(ctx, envelope.payload, envelope.optimisticVersion)
-
-    if (handlerResult.success) {
-      const { outboxEventId, outboxEntries, precomputedCacheTags } = await buildOutboxForSuccess(
-        ctx,
-        envelope,
-        commandId,
-        handlerResult,
-        tenantScope
-      )
-
-      await recordCommand(
-        ctx.db,
-        commandId,
-        envelope,
-        'success',
-        tenantScope,
-        handlerResult.data,
-        handlerResult.auditEntries,
-        outboxEntries
-      )
-
-      await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope, {
-        cacheTags: precomputedCacheTags,
-        outboxEventId: outboxEntries.length > 0 ? outboxEventId : undefined,
-      })
-
-      incrementMetric('command_runs_total', { type: envelope.type, status: 'success' })
-      return finalize({
-        commandId,
-        type: envelope.type,
-        status: 'success',
-        data: handlerResult.data,
-        executedAt: new Date().toISOString(),
-      })
-    }
-
-    await recordFailedCommand(ctx, commandId, envelope, tenantScope, handlerResult.error!)
-    return finalize({
-      commandId,
-      type: envelope.type,
-      status: 'failed',
-      error: handlerResult.error,
-      executedAt: new Date().toISOString(),
-    })
+    outcome = await invokeCommandHandler(ctx, envelope, handler, commandId, tenantScope)
   } catch (err) {
-    if (idempotencyKey) {
-      const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
-      if (cached) return finalize(cached)
-    }
-
-    const message = err instanceof Error ? err.message : 'Unknown error'
-    const errorResult: CommandResult = {
-      commandId,
-      type: envelope.type,
-      status: 'failed',
-      error: { code: 'INTERNAL_ERROR', message },
-      executedAt: new Date().toISOString(),
-    }
-
-    try {
-      await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
-        error: errorResult.error,
-      })
-    } catch {
-    }
-    incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
-
-    return finalize(errorResult)
+    outcome = await handleCommandThrow(ctx, envelope, commandId, tenantScope, idempotencyKey, err)
   }
+  return finalizeCommand(hookContext, outcome)
 }
 
 function summarizeSubResults(subResults: CommandResult[]) {
@@ -1041,73 +1098,21 @@ function validateTransactionPayload(
   return null
 }
 
-async function handleTransaction(
+type TransactionSummary = ReturnType<typeof summarizeSubResults>
+
+async function runSubCommands(
   ctx: CommandContext,
-  envelope: CommandEnvelope
-): Promise<CommandResult> {
-  const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
-  const transactionId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
-  const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
-  const pluginHookContext = buildPluginHookContext(ctx, envelope)
-  await runPluginHookSafely('beforeCommand', pluginHookContext)
-
-  const finalize = async (result: CommandResult): Promise<CommandResult> => {
-    await runPluginHookSafely('afterCommand', {
-      ...pluginHookContext,
-      commandStatus: result.status,
-      commandId: result.commandId,
-    })
-    return result
-  }
-
-  if (idempotencyKey) {
-    const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
-    if (cached) return finalize(cached)
-    try {
-      await commandsRepository.insertProcessedCommand({
-        db: ctx.db,
-        commandId: transactionId,
-        envelope,
-        status: 'pending',
-        tenantScope,
-        result: null,
-        executedAt: new Date().toISOString(),
-      })
-    } catch {
-      const concurrent = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
-      if (concurrent) return finalize(concurrent)
-    }
-  }
-
-  const payload = envelope.payload as { commands?: CommandEnvelope[] }
-
-  const invalid = validateTransactionPayload(payload, transactionId)
-  if (invalid) return finalize(invalid)
-  const subEnvelopes = payload.commands as CommandEnvelope[]
-
-  const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
-  if (!receiptCheck.valid) {
-    const error = {
-      code: 'INVALID_PREVIEW_RECEIPT',
-      message: receiptCheck.message ?? 'Preview receipt verification failed',
-    }
-    await recordFailedCommand(ctx, transactionId, envelope, tenantScope, error)
-    return finalize({
-      commandId: transactionId,
-      type: 'transaction',
-      status: 'failed',
-      error,
-      executedAt: new Date().toISOString(),
-    })
-  }
-
+  subEnvelopes: CommandEnvelope[],
+  transactionId: string,
+  parentDryRun: boolean | undefined
+): Promise<{ subResults: CommandResult[]; allSucceeded: boolean }> {
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
   for (const subEnvelope of subEnvelopes) {
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
-      dryRun: envelope.dryRun ? true : subEnvelope.dryRun,
+      dryRun: parentDryRun ? true : subEnvelope.dryRun,
       transactionId,
       previewReceipt: undefined,
     }
@@ -1121,41 +1126,51 @@ async function handleTransaction(
     }
   }
 
-  const status = allSucceeded
-    ? envelope.dryRun
-      ? 'dry_run'
-      : 'success'
-    : 'failed'
-  const summary = summarizeSubResults(subResults)
+  return { subResults, allSucceeded }
+}
 
+function resolveTransactionStatus(
+  allSucceeded: boolean,
+  dryRun: boolean | undefined
+): 'success' | 'failed' | 'dry_run' {
+  if (!allSucceeded) return 'failed'
+  return dryRun ? 'dry_run' : 'success'
+}
+
+async function recordTransactionStage(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  transactionId: string,
+  tenantScope: string | null,
+  status: 'success' | 'failed' | 'dry_run',
+  summary: TransactionSummary,
+  idempotencyKey: string | undefined
+): Promise<CommandResult | null> {
   try {
-    await recordCommand(
-      ctx.db,
-      transactionId,
-      envelope,
-      status as 'success' | 'failed' | 'dry_run',
-      tenantScope,
-      summary
-    )
+    await recordCommand(ctx.db, transactionId, envelope, status, tenantScope, summary)
   } catch (err) {
     if (idempotencyKey) {
       const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
-      if (cached) return finalize(cached)
+      if (cached) return cached
     }
     logger.error('transaction_saga_record_failed', {
       transactionId,
       error: err instanceof Error ? err.message : String(err),
     })
   }
+  return null
+}
 
-  if (allSucceeded && !envelope.dryRun) {
-    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
-  }
-
-  return finalize({
+function buildTransactionResult(
+  transactionId: string,
+  status: 'success' | 'failed' | 'dry_run',
+  summary: TransactionSummary,
+  allSucceeded: boolean
+): CommandResult {
+  return {
     commandId: transactionId,
     type: 'transaction',
-    status: status as 'success' | 'failed' | 'dry_run',
+    status,
     data: summary,
     error: allSucceeded
       ? undefined
@@ -1164,7 +1179,75 @@ async function handleTransaction(
           message: `Transaction failed: ${summary.failedCommands} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
-  })
+  }
+}
+
+async function handleTransaction(
+  ctx: CommandContext,
+  envelope: CommandEnvelope
+): Promise<CommandResult> {
+  const { idempotencyKey, commandId: transactionId } = resolveCommandIdentity(
+    envelope,
+    ctx.idempotencyKey
+  )
+  const tenantScope = scopedTenantScope(ctx)
+  const hookContext = buildPluginHookContext(ctx, envelope)
+  await runPluginHookSafely('beforeCommand', hookContext)
+
+  if (idempotencyKey) {
+    const claimed = await claimIdempotency(
+      ctx,
+      transactionId,
+      envelope,
+      tenantScope,
+      'TRANSACTION_FAILED'
+    )
+    if (claimed) return finalizeCommand(hookContext, claimed)
+  }
+
+  const payload = envelope.payload as { commands?: CommandEnvelope[] }
+
+  const invalid = validateTransactionPayload(payload, transactionId)
+  if (invalid) return finalizeCommand(hookContext, invalid)
+  const subEnvelopes = payload.commands as CommandEnvelope[]
+
+  const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
+  if (!receiptCheck.valid) {
+    const rejected = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+      code: 'INVALID_PREVIEW_RECEIPT',
+      message: receiptCheck.message ?? 'Preview receipt verification failed',
+    })
+    return finalizeCommand(hookContext, rejected)
+  }
+
+  const { subResults, allSucceeded } = await runSubCommands(
+    ctx,
+    subEnvelopes,
+    transactionId,
+    envelope.dryRun
+  )
+  const status = resolveTransactionStatus(allSucceeded, envelope.dryRun)
+  const summary = summarizeSubResults(subResults)
+
+  const replayed = await recordTransactionStage(
+    ctx,
+    envelope,
+    transactionId,
+    tenantScope,
+    status,
+    summary,
+    idempotencyKey
+  )
+  if (replayed) return finalizeCommand(hookContext, replayed)
+
+  if (allSucceeded && !envelope.dryRun) {
+    await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, receiptScope(ctx))
+  }
+
+  return finalizeCommand(
+    hookContext,
+    buildTransactionResult(transactionId, status, summary, allSucceeded)
+  )
 }
 
 
@@ -1186,8 +1269,7 @@ export async function executeCommand(
   await recordCommandAuditEvent({
     db: ctx.db,
     env: ctx.env,
-    tenantScope:
-      ctx.tenantScope ?? (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null),
+    tenantScope: ctx.tenantScope ?? scopedTenantScope(ctx),
     envelope,
     result,
   })

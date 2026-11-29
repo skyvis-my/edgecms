@@ -5,6 +5,62 @@ import { buildMessagesForEvent } from '@/webhooks/queue-producer'
 import { sweepR2GcOutbox } from '@/assets/r2-gc.repository'
 import { logger } from '@/observability/logger'
 import { drizzle } from 'drizzle-orm/d1'
+import type { Database } from '@/database/db'
+import type { ResolveOutboxMessages } from '@/webhooks/outbox-relay'
+
+function toErrorDetail(err: unknown): { error: string } {
+  return { error: err instanceof Error ? err.message : String(err) }
+}
+
+function createOutboxMessageResolver(db: Database): ResolveOutboxMessages {
+  return (event, cached) =>
+    cached !== undefined
+      ? buildMessagesForEvent(db, event, cached as any)
+      : buildMessagesForEvent(db, event)
+}
+
+async function runIntentSweep(db: Database, env: Env): Promise<void> {
+  try {
+    const result = await sweepScheduleIntents(db, env, { limit: 50 })
+    logger.info('scheduler_sweep_completed', {
+      claimed: result.claimed,
+      notified: result.notified,
+      cancelled: result.cancelled,
+      stale: result.stale,
+      failed: result.failed,
+    })
+  } catch (err) {
+    logger.error('scheduler_sweep_failed', toErrorDetail(err))
+  }
+}
+
+async function runOutboxRelay(db: Database, env: Env): Promise<void> {
+  try {
+    const outboxResult = await relayOutbox(
+      db,
+      env.WEBHOOK_QUEUE as any,
+      createOutboxMessageResolver(db)
+    )
+    logger.info('scheduler_outbox_relay_completed', {
+      relayed: outboxResult.relayed,
+      pending: outboxResult.pending,
+    })
+  } catch (err) {
+    logger.error('scheduler_outbox_relay_failed', toErrorDetail(err))
+  }
+}
+
+async function runR2GcSweep(db: Database, media: NonNullable<Env['MEDIA']>): Promise<void> {
+  try {
+    const gcResult = await sweepR2GcOutbox(db, media)
+    logger.info('scheduler_r2_gc_completed', {
+      deleted: gcResult.deleted,
+      failed: gcResult.failed,
+    })
+  } catch (err) {
+    logger.error('scheduler_r2_gc_failed', toErrorDetail(err))
+  }
+}
 
 export default {
   async scheduled(
@@ -21,56 +77,16 @@ export default {
       return
     }
 
-    const db = drizzle(env.DB)
+    const db = drizzle(env.DB) as unknown as Database
 
-    try {
-      const result = await sweepScheduleIntents(db as any, env, { limit: 50 })
-      logger.info('scheduler_sweep_completed', {
-        claimed: result.claimed,
-        notified: result.notified,
-        cancelled: result.cancelled,
-        stale: result.stale,
-        failed: result.failed,
-      })
-    } catch (err) {
-      logger.error('scheduler_sweep_failed', {
-        error: err instanceof Error ? err.message : String(err),
-      })
-    }
+    await runIntentSweep(db, env)
 
     if (env.WEBHOOK_QUEUE) {
-      try {
-        const outboxResult = await relayOutbox(
-          db as any,
-          env.WEBHOOK_QUEUE as any,
-          (event, cached) =>
-            cached !== undefined
-              ? buildMessagesForEvent(db as any, event, cached as any)
-              : buildMessagesForEvent(db as any, event)
-        )
-        logger.info('scheduler_outbox_relay_completed', {
-          relayed: outboxResult.relayed,
-          pending: outboxResult.pending,
-        })
-      } catch (err) {
-        logger.error('scheduler_outbox_relay_failed', {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
+      await runOutboxRelay(db, env)
     }
 
     if (env.MEDIA) {
-      try {
-        const gcResult = await sweepR2GcOutbox(db as any, env.MEDIA)
-        logger.info('scheduler_r2_gc_completed', {
-          deleted: gcResult.deleted,
-          failed: gcResult.failed,
-        })
-      } catch (err) {
-        logger.error('scheduler_r2_gc_failed', {
-          error: err instanceof Error ? err.message : String(err),
-        })
-      }
+      await runR2GcSweep(db, env.MEDIA)
     }
   },
 

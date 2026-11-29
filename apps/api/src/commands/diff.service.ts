@@ -1,4 +1,5 @@
 import { entriesRepository } from '@/entries/entries.repository'
+import type { EntryRow } from '@/entries/entries.repository'
 import type { CommandContext } from './engine'
 
 export type DiffEntry = {
@@ -136,9 +137,10 @@ async function computeUpdateEntryDiff(
   return diffs
 }
 
-async function computeDeleteEntryDiff(
+async function diffExistingEntry(
   ctx: CommandContext,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  build: (existing: EntryRow) => DiffEntry[]
 ): Promise<DiffEntry[]> {
   const { entryId } = payload as { entryId: string }
 
@@ -147,32 +149,41 @@ async function computeDeleteEntryDiff(
     return []
   }
 
-  const diffs: DiffEntry[] = []
+  return build(existing)
+}
 
-  diffs.push({
-    field: 'status',
-    before: existing.status,
-    after: null,
-    action: 'remove',
-  })
+async function computeDeleteEntryDiff(
+  ctx: CommandContext,
+  payload: Record<string, unknown>
+): Promise<DiffEntry[]> {
+  return diffExistingEntry(ctx, payload, (existing) => {
+    const diffs: DiffEntry[] = []
 
-  diffs.push({
-    field: 'slug',
-    before: existing.slug,
-    after: null,
-    action: 'remove',
-  })
-
-  for (const [fieldName, value] of Object.entries(existing.data)) {
     diffs.push({
-      field: fieldName,
-      before: value,
+      field: 'status',
+      before: existing.status,
       after: null,
       action: 'remove',
     })
-  }
 
-  return diffs
+    diffs.push({
+      field: 'slug',
+      before: existing.slug,
+      after: null,
+      action: 'remove',
+    })
+
+    for (const [fieldName, value] of Object.entries(existing.data)) {
+      diffs.push({
+        field: fieldName,
+        before: value,
+        after: null,
+        action: 'remove',
+      })
+    }
+
+    return diffs
+  })
 }
 
 async function computeBulkUpdateDiff(
@@ -277,40 +288,26 @@ async function computePublishNowDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
 ): Promise<DiffEntry[]> {
-  const { entryId } = payload as { entryId: string }
-
-  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!existing) {
-    return []
-  }
-
-  return [
+  return diffExistingEntry(ctx, payload, (existing) => [
     {
       field: 'status',
       before: existing.status,
       after: 'published',
       action: 'update',
     },
-  ]
+  ])
 }
 
 async function computeUnpublishNowDiff(
   ctx: CommandContext,
   payload: Record<string, unknown>
 ): Promise<DiffEntry[]> {
-  const { entryId } = payload as { entryId: string }
-
-  const existing = await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
-  if (!existing) {
-    return []
-  }
-
-  return [
+  return diffExistingEntry(ctx, payload, (existing) => [
     {
       field: 'status',
       before: existing.status,
       after: 'draft',
       action: 'update',
     },
-  ]
+  ])
 }

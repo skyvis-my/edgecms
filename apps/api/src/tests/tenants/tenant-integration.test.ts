@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import type { TenantContext } from '../../tenants/tenant-context'
+import type { ResolvedBindings, TenantContext } from '../../tenants/tenant-context'
 
 vi.mock('../../tenants/tenants.repository', () => ({
   tenantsRepository: {
@@ -18,18 +18,22 @@ const mockRepo = tenantsRepository as unknown as {
   findTenantUser: ReturnType<typeof vi.fn>
 }
 
-describe('resolveTenantBindings', () => {
-  const mockD1 = {} as D1Database
-  const mockKV = {} as KVNamespace
-  const mockR2 = {} as R2Bucket
-  const mockEnv = { DB: mockD1, CACHE: mockKV, MEDIA: mockR2 }
+const mockD1 = {} as D1Database
+const mockKV = {} as KVNamespace
+const mockR2 = {} as R2Bucket
+const mockEnv = { DB: mockD1, CACHE: mockKV, MEDIA: mockR2 }
 
+function expectStaticInfraBindings(bindings: ResolvedBindings) {
+  expect(bindings.db).toBeDefined()
+  expect(bindings.kv).toBe(mockKV)
+  expect(bindings.r2).toBe(mockR2)
+}
+
+describe('resolveTenantBindings', () => {
   it('falls back to static env bindings when no tenant context', () => {
     const bindings = resolveTenantBindings(undefined, mockEnv)
 
-    expect(bindings.db).toBeDefined()
-    expect(bindings.kv).toBe(mockKV)
-    expect(bindings.r2).toBe(mockR2)
+    expectStaticInfraBindings(bindings)
   })
 
   it('resolves bindings with tenant context present (shared infrastructure)', () => {
@@ -50,9 +54,7 @@ describe('resolveTenantBindings', () => {
 
     const bindings = resolveTenantBindings(tenantContext, mockEnv)
 
-    expect(bindings.db).toBeDefined()
-    expect(bindings.kv).toBe(mockKV)
-    expect(bindings.r2).toBe(mockR2)
+    expectStaticInfraBindings(bindings)
   })
 
   it('resolves bindings with tenant context that uses shared mode', () => {
@@ -71,9 +73,7 @@ describe('resolveTenantBindings', () => {
 
     const bindings = resolveTenantBindings(tenantContext, mockEnv)
 
-    expect(bindings.db).toBeDefined()
-    expect(bindings.kv).toBe(mockKV)
-    expect(bindings.r2).toBe(mockR2)
+    expectStaticInfraBindings(bindings)
   })
 
   it('returns all three binding types (db, kv, r2)', () => {
@@ -207,21 +207,13 @@ describe('verifyTenantMembership', () => {
 })
 
 describe('Controller binding resolution pattern', () => {
-
-  const mockD1 = {} as D1Database
-  const mockKV = {} as KVNamespace
-  const mockR2 = {} as R2Bucket
-  const mockEnv = { DB: mockD1, CACHE: mockKV, MEDIA: mockR2 }
-
   it('resolves correctly for non-tenant route (no tenant context)', () => {
     const ctx = { params: {}, query: {} }
 
     const tenantCtx = hasTenantContext(ctx) ? (ctx as unknown as { tenant: TenantContext }).tenant : undefined
     const bindings = resolveTenantBindings(tenantCtx, mockEnv)
 
-    expect(bindings.db).toBeDefined()
-    expect(bindings.kv).toBe(mockKV)
-    expect(bindings.r2).toBe(mockR2)
+    expectStaticInfraBindings(bindings)
   })
 
   it('resolves correctly for tenant-scoped route (with tenant context)', () => {
@@ -244,9 +236,7 @@ describe('Controller binding resolution pattern', () => {
     const tenantCtx = hasTenantContext(ctx) ? ctx.tenant : undefined
     const bindings = resolveTenantBindings(tenantCtx, mockEnv)
 
-    expect(bindings.db).toBeDefined()
-    expect(bindings.kv).toBe(mockKV)
-    expect(bindings.r2).toBe(mockR2)
+    expectStaticInfraBindings(bindings)
   })
 
   it('handles tenant context where middleware sets tenant to undefined', () => {

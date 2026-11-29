@@ -65,48 +65,47 @@ function parseJsonString(raw: string): unknown {
   return JSON.parse(trimmed)
 }
 
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0
+}
+
+function isPlainObjectValue(value: unknown): boolean {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function isMeaningfulRelationValue(field: FieldDefinition, value: unknown): boolean {
+  if (normalizeRelationType(field) === 'one-to-one') return isNonEmptyString(value)
+  return Array.isArray(value) && value.length > 0 && value.every(isNonEmptyString)
+}
+
+function isMeaningfulMediaValue(value: unknown): boolean {
+  if (typeof value === 'string') return isNonEmptyString(value)
+  if (!isPlainObjectValue(value)) return false
+  return isNonEmptyString((value as Record<string, unknown>).assetId)
+}
+
+function getSelectValues(field: FieldDefinition, value: unknown): unknown[] {
+  if (!isSelectMultiple(field)) return [value]
+  return Array.isArray(value) ? value : []
+}
+
+function isMeaningfulSelectValue(field: FieldDefinition, value: unknown): boolean {
+  const values = getSelectValues(field, value)
+  return values.length > 0 && values.every(isNonEmptyString)
+}
+
 function isMeaningfulScalarValue(field: FieldDefinition, value: unknown): boolean {
   if (value === undefined || value === null) return false
 
   if (field.type === 'boolean') return typeof value === 'boolean'
   if (field.type === 'number') return isFiniteNumber(value)
   if (field.type === 'json') return true
-  if (field.type === 'array') {
-    return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
-  }
+  if (field.type === 'array') return isPlainObjectValue(value)
+  if (field.type === 'relation') return isMeaningfulRelationValue(field, value)
+  if (field.type === 'media') return isMeaningfulMediaValue(value)
+  if (field.type === 'select') return isMeaningfulSelectValue(field, value)
 
-  if (field.type === 'relation') {
-    const relationType = normalizeRelationType(field)
-    if (relationType === 'one-to-one') {
-      return typeof value === 'string' && value.trim().length > 0
-    }
-    return (
-      Array.isArray(value) &&
-      value.length > 0 &&
-      value.every((item) => typeof item === 'string' && item.trim().length > 0)
-    )
-  }
-
-  if (field.type === 'media') {
-    if (typeof value === 'string') return value.trim().length > 0
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-    const assetId = (value as Record<string, unknown>).assetId
-    return typeof assetId === 'string' && assetId.trim().length > 0
-  }
-
-  if (field.type === 'select') {
-    const values = isSelectMultiple(field)
-      ? Array.isArray(value)
-        ? value
-        : []
-      : [value]
-    return (
-      values.length > 0 &&
-      values.every((item) => typeof item === 'string' && item.trim().length > 0)
-    )
-  }
-
-  return typeof value === 'string' && value.trim().length > 0
+  return isNonEmptyString(value)
 }
 
 function isMeaningfulValue(field: FieldDefinition, value: unknown): boolean {
@@ -187,49 +186,58 @@ function buildScalarFieldSchema(field: FieldDefinition): z.ZodTypeAny {
   }
 }
 
+function buildArrayItemShape(
+  field: FieldDefinition,
+  itemFields: ArrayItemField[]
+): Record<string, z.ZodTypeAny> {
+  const objectShape: Record<string, z.ZodTypeAny> = {}
+  for (const itemField of itemFields) {
+    const scalar = buildScalarFieldSchema({
+      ...field,
+      name: itemField.name,
+      type: itemField.type,
+      required: itemField.required,
+      localizable: false,
+      options: {},
+    })
+    objectShape[itemField.name] = itemField.required ? scalar : scalar.optional().nullable()
+  }
+  return objectShape
+}
+
+function wrapArraySchema(field: FieldDefinition, schema: z.ZodTypeAny): z.ZodTypeAny {
+  const itemFields = getArrayItemFields(field)
+  if (itemFields.length === 0) return z.array(schema)
+  return z.array(z.object(buildArrayItemShape(field, itemFields)))
+}
+
+function wrapLocalizableSchema(field: FieldDefinition, schema: z.ZodTypeAny): z.ZodTypeAny {
+  return z.record(z.string(), schema).refine((value) => Object.keys(value).length > 0, {
+    message: `${field.name} requires at least one locale`,
+  })
+}
+
+function buildRequiredCheck(field: FieldDefinition): (value: unknown) => boolean {
+  if (!field.localizable) return (value) => isMeaningfulValue(field, value)
+  return (value) =>
+    Object.values(value as Record<string, unknown>).some((localeValue) =>
+      isMeaningfulValue(field, localeValue)
+    )
+}
+
 function buildFieldSchema(field: FieldDefinition): z.ZodTypeAny {
   let schema = buildScalarFieldSchema(field)
 
   if (isArrayField(field)) {
-    const itemFields = getArrayItemFields(field)
-    if (itemFields.length > 0) {
-      const objectShape: Record<string, z.ZodTypeAny> = {}
-      for (const itemField of itemFields) {
-        const scalar = buildScalarFieldSchema({
-          ...field,
-          name: itemField.name,
-          type: itemField.type,
-          required: itemField.required,
-          localizable: false,
-          options: {},
-        })
-        objectShape[itemField.name] = itemField.required ? scalar : scalar.optional().nullable()
-      }
-      schema = z.array(z.object(objectShape))
-    } else {
-      schema = z.array(schema)
-    }
+    schema = wrapArraySchema(field, schema)
   }
 
   if (field.localizable) {
-    schema = z.record(z.string(), schema).refine((value) => Object.keys(value).length > 0, {
-      message: `${field.name} requires at least one locale`,
-    })
+    schema = wrapLocalizableSchema(field, schema)
   }
 
   if (field.required) {
-    if (field.localizable) {
-      schema = schema.refine((value) => {
-        const localeMap = value as Record<string, unknown>
-        return Object.values(localeMap).some((localeValue) => isMeaningfulValue(field, localeValue))
-      }, `${field.name} is required`)
-    } else {
-      schema = schema.refine(
-        (value) => isMeaningfulValue(field, value),
-        `${field.name} is required`
-      )
-    }
-    return schema
+    return schema.refine(buildRequiredCheck(field), `${field.name} is required`)
   }
 
   return schema.optional().nullable()
@@ -248,6 +256,8 @@ export function buildEntryFormSchema(fields: CollectionDefinition['fields']) {
     data: z.object(dataShape),
   })
 }
+
+export type EntryFormValues = z.infer<ReturnType<typeof buildEntryFormSchema>>
 
 function getDefaultScalarValue(field: FieldDefinition): unknown {
   if (isArrayField(field)) return []
@@ -286,6 +296,25 @@ export function buildInitialEntryData(collection: CollectionDefinition): Record<
   return defaults
 }
 
+function isPresentObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object'
+}
+
+function getNonEmptyMessage(error: Record<string, unknown>): string | undefined {
+  const message = error.message
+  return typeof message === 'string' && message.length > 0 ? message : undefined
+}
+
+function getLocaleErrorMessage(
+  fieldError: Record<string, unknown>,
+  activeLocale?: string
+): string | undefined {
+  if (!activeLocale || !hasOwn(fieldError, activeLocale)) return undefined
+  const localeError = fieldError[activeLocale]
+  if (!isPresentObject(localeError)) return undefined
+  return getNonEmptyMessage(localeError)
+}
+
 export function getFieldErrorMessage(
   errors: Record<string, unknown> | undefined,
   fieldName: string,
@@ -293,21 +322,8 @@ export function getFieldErrorMessage(
 ): string | undefined {
   if (!errors || !hasOwn(errors, fieldName)) return undefined
   const fieldError = errors[fieldName]
-
-  if (fieldError && typeof fieldError === 'object') {
-    const directMessage = (fieldError as { message?: unknown }).message
-    if (typeof directMessage === 'string' && directMessage.length > 0) return directMessage
-
-    if (activeLocale && hasOwn(fieldError as Record<string, unknown>, activeLocale)) {
-      const localeError = (fieldError as Record<string, unknown>)[activeLocale]
-      if (localeError && typeof localeError === 'object') {
-        const localeMessage = (localeError as { message?: unknown }).message
-        if (typeof localeMessage === 'string' && localeMessage.length > 0) return localeMessage
-      }
-    }
-  }
-
-  return undefined
+  if (!isPresentObject(fieldError)) return undefined
+  return getNonEmptyMessage(fieldError) ?? getLocaleErrorMessage(fieldError, activeLocale)
 }
 
 export function getAutosaveConflictWarning(args: {

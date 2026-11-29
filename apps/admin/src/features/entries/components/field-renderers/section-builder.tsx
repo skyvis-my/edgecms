@@ -95,6 +95,20 @@ function parseBlocks(value: unknown): SectionBlock[] {
   return []
 }
 
+type BlockTypeDisplay = { label: string; icon: typeof Sparkles; color: string }
+
+type BlockPatchUpdater = <T extends SectionBlock>(index: number, patch: Partial<T>) => void
+
+function resolveBlockTypeDisplay(type: SectionBlockType): BlockTypeDisplay {
+  return BLOCK_TYPE_INFO[type] || { label: type, icon: Layers, color: 'bg-gray-100 text-gray-800' }
+}
+
+function resolveBlockTitle(block: SectionBlock, fallback: string): string {
+  if ('heading' in block && block.heading) return block.heading
+  if ('title' in block && block.title) return block.title
+  return fallback
+}
+
 export function SectionBuilder({
   fieldId,
   name: _name,
@@ -212,18 +226,8 @@ export function SectionBuilder({
       ) : (
         <div className='space-y-3' data-testid='section-blocks-list'>
           {blocks.map((block, index) => {
-            const info = BLOCK_TYPE_INFO[block.type] || {
-              label: block.type,
-              icon: Layers,
-              color: 'bg-gray-100 text-gray-800',
-            }
-            const Icon = info.icon
+            const info = resolveBlockTypeDisplay(block.type)
             const isExpanded = expandedIds.has(block.id)
-
-            let blockTitle = ''
-            if ('heading' in block && block.heading) blockTitle = block.heading
-            else if ('title' in block && block.title) blockTitle = block.title
-            else blockTitle = info.label
 
             return (
               <Card
@@ -237,130 +241,26 @@ export function SectionBuilder({
                   draggedIndex === index ? 'opacity-50 ring-2 ring-primary' : ''
                 }`}
               >
-                {/* Header Toolbar */}
-                <div className='flex items-center gap-2 p-3 bg-muted/30 border-b select-none'>
-                  <div
-                    className='cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground'
-                    title='Drag to reorder'
-                  >
-                    <GripVertical className='size-4' />
-                  </div>
-
-                  <Badge variant='outline' className={`text-xs gap-1 py-0.5 px-2 ${info.color}`}>
-                    <Icon className='size-3' />
-                    {info.label}
-                  </Badge>
-
-                  <span className='text-xs font-medium text-foreground truncate max-w-xs sm:max-w-md'>
-                    {blockTitle}
-                  </span>
-
-                  <div className='ml-auto flex items-center gap-1'>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon'
-                      className='size-7'
-                      disabled={disabled || index === 0}
-                      onClick={() => moveBlock(index, 'up')}
-                      aria-label='Move section up'
-                    >
-                      <ChevronUp className='size-3.5' />
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon'
-                      className='size-7'
-                      disabled={disabled || index === blocks.length - 1}
-                      onClick={() => moveBlock(index, 'down')}
-                      aria-label='Move section down'
-                    >
-                      <ChevronDown className='size-3.5' />
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon'
-                      className='size-7'
-                      disabled={disabled}
-                      onClick={() => duplicateBlock(index)}
-                      aria-label='Duplicate section'
-                    >
-                      <Copy className='size-3.5' />
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon'
-                      className='size-7 text-destructive hover:bg-destructive/10'
-                      disabled={disabled}
-                      onClick={() => removeBlock(index)}
-                      aria-label='Delete section'
-                    >
-                      <Trash2 className='size-3.5' />
-                    </Button>
-                    <Button
-                      type='button'
-                      variant='ghost'
-                      size='icon'
-                      className='size-7'
-                      onClick={() => toggleExpand(block.id)}
-                      aria-label={isExpanded ? 'Collapse section' : 'Expand section'}
-                    >
-                      <ChevronDown
-                        className={`size-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
-                      />
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Form Fields for Section */}
+                <SectionBlockToolbar
+                  info={info}
+                  title={resolveBlockTitle(block, info.label)}
+                  isExpanded={isExpanded}
+                  isFirst={index === 0}
+                  isLast={index === blocks.length - 1}
+                  disabled={disabled}
+                  onMoveUp={() => moveBlock(index, 'up')}
+                  onMoveDown={() => moveBlock(index, 'down')}
+                  onDuplicate={() => duplicateBlock(index)}
+                  onRemove={() => removeBlock(index)}
+                  onToggleExpand={() => toggleExpand(block.id)}
+                />
                 {isExpanded && (
-                  <CardContent className='p-4 space-y-4'>
-                    {block.type === 'hero' && (
-                      <HeroBlockEditor
-                        block={block as HeroSectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<HeroSectionBlock>(index, patch)}
-                      />
-                    )}
-                    {block.type === 'features' && (
-                      <FeaturesBlockEditor
-                        block={block as FeaturesSectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<FeaturesSectionBlock>(index, patch)}
-                      />
-                    )}
-                    {block.type === 'textBlock' && (
-                      <TextBlockEditor
-                        block={block as TextBlockSectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<TextBlockSectionBlock>(index, patch)}
-                      />
-                    )}
-                    {block.type === 'imageGallery' && (
-                      <ImageGalleryEditor
-                        block={block as ImageGallerySectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<ImageGallerySectionBlock>(index, patch)}
-                      />
-                    )}
-                    {block.type === 'callToAction' && (
-                      <CallToActionEditor
-                        block={block as CallToActionSectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<CallToActionSectionBlock>(index, patch)}
-                      />
-                    )}
-                    {block.type === 'faq' && (
-                      <FaqBlockEditor
-                        block={block as FaqSectionBlock}
-                        disabled={disabled}
-                        onChange={(patch) => updateBlockData<FaqSectionBlock>(index, patch)}
-                      />
-                    )}
-                  </CardContent>
+                  <SectionBlockEditorBody
+                    block={block}
+                    index={index}
+                    disabled={disabled}
+                    updateBlockData={updateBlockData}
+                  />
                 )}
               </Card>
             )
@@ -401,6 +301,172 @@ export function SectionBuilder({
   )
 }
 
+
+function SectionBlockToolbar({
+  info,
+  title,
+  isExpanded,
+  isFirst,
+  isLast,
+  disabled,
+  onMoveUp,
+  onMoveDown,
+  onDuplicate,
+  onRemove,
+  onToggleExpand,
+}: {
+  info: BlockTypeDisplay
+  title: string
+  isExpanded: boolean
+  isFirst: boolean
+  isLast: boolean
+  disabled?: boolean
+  onMoveUp: () => void
+  onMoveDown: () => void
+  onDuplicate: () => void
+  onRemove: () => void
+  onToggleExpand: () => void
+}) {
+  const Icon = info.icon
+
+  return (
+    <div className='flex items-center gap-2 p-3 bg-muted/30 border-b select-none'>
+      <div
+        className='cursor-grab active:cursor-grabbing text-muted-foreground hover:text-foreground'
+        title='Drag to reorder'
+      >
+        <GripVertical className='size-4' />
+      </div>
+
+      <Badge variant='outline' className={`text-xs gap-1 py-0.5 px-2 ${info.color}`}>
+        <Icon className='size-3' />
+        {info.label}
+      </Badge>
+
+      <span className='text-xs font-medium text-foreground truncate max-w-xs sm:max-w-md'>
+        {title}
+      </span>
+
+      <div className='ml-auto flex items-center gap-1'>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7'
+          disabled={disabled || isFirst}
+          onClick={onMoveUp}
+          aria-label='Move section up'
+        >
+          <ChevronUp className='size-3.5' />
+        </Button>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7'
+          disabled={disabled || isLast}
+          onClick={onMoveDown}
+          aria-label='Move section down'
+        >
+          <ChevronDown className='size-3.5' />
+        </Button>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7'
+          disabled={disabled}
+          onClick={onDuplicate}
+          aria-label='Duplicate section'
+        >
+          <Copy className='size-3.5' />
+        </Button>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7 text-destructive hover:bg-destructive/10'
+          disabled={disabled}
+          onClick={onRemove}
+          aria-label='Delete section'
+        >
+          <Trash2 className='size-3.5' />
+        </Button>
+        <Button
+          type='button'
+          variant='ghost'
+          size='icon'
+          className='size-7'
+          onClick={onToggleExpand}
+          aria-label={isExpanded ? 'Collapse section' : 'Expand section'}
+        >
+          <ChevronDown
+            className={`size-3.5 transition-transform ${isExpanded ? 'rotate-180' : ''}`}
+          />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function SectionBlockEditorBody({
+  block,
+  index,
+  disabled,
+  updateBlockData,
+}: {
+  block: SectionBlock
+  index: number
+  disabled?: boolean
+  updateBlockData: BlockPatchUpdater
+}) {
+  return (
+    <CardContent className='p-4 space-y-4'>
+      {block.type === 'hero' && (
+        <HeroBlockEditor
+          block={block as HeroSectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<HeroSectionBlock>(index, patch)}
+        />
+      )}
+      {block.type === 'features' && (
+        <FeaturesBlockEditor
+          block={block as FeaturesSectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<FeaturesSectionBlock>(index, patch)}
+        />
+      )}
+      {block.type === 'textBlock' && (
+        <TextBlockEditor
+          block={block as TextBlockSectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<TextBlockSectionBlock>(index, patch)}
+        />
+      )}
+      {block.type === 'imageGallery' && (
+        <ImageGalleryEditor
+          block={block as ImageGallerySectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<ImageGallerySectionBlock>(index, patch)}
+        />
+      )}
+      {block.type === 'callToAction' && (
+        <CallToActionEditor
+          block={block as CallToActionSectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<CallToActionSectionBlock>(index, patch)}
+        />
+      )}
+      {block.type === 'faq' && (
+        <FaqBlockEditor
+          block={block as FaqSectionBlock}
+          disabled={disabled}
+          onChange={(patch) => updateBlockData<FaqSectionBlock>(index, patch)}
+        />
+      )}
+    </CardContent>
+  )
+}
 
 function HeroBlockEditor({
   block,

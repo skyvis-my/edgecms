@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ReactNode } from 'react'
-import type { AiCommandResponse } from './api'
+import type { ComponentProps, ReactNode } from 'react'
+import type { FieldDefinition } from '@/features/collections/api/collections-api'
 import { GenerateAll } from './components/generate-all'
 import { InlineAiAssist } from './components/inline-ai-assist'
 
@@ -22,60 +22,106 @@ function createWrapper() {
   }
 }
 
+function updateEntryResponse(data: Record<string, unknown>, explanation: string) {
+  return { commands: [{ type: 'updateEntry', payload: { data } }], explanation }
+}
+
+const titleResponse = updateEntryResponse(
+  { title: 'Suggested Title' },
+  'Generated a title suggestion',
+)
+
+const fieldsResponse = updateEntryResponse(
+  { title: 'Suggested Title', summary: 'Suggested Summary' },
+  'Generated suggestions for all fields',
+)
+
+const titleField: FieldDefinition = {
+  name: 'title',
+  type: 'text',
+  required: true,
+  localizable: false,
+}
+
+const summaryField: FieldDefinition = {
+  name: 'summary',
+  type: 'text',
+  required: false,
+  localizable: false,
+}
+
+type User = ReturnType<typeof userEvent.setup>
+
+function renderInlineAiAssist(overrides: Partial<ComponentProps<typeof InlineAiAssist>> = {}) {
+  const user = userEvent.setup()
+  const onAcceptSuggestion = vi.fn()
+  render(
+    <InlineAiAssist
+      fieldName='title'
+      fieldType='text'
+      currentValue=''
+      collectionSlug='articles'
+      siblingValues={{}}
+      onAcceptSuggestion={onAcceptSuggestion}
+      {...overrides}
+    />,
+    { wrapper: createWrapper() },
+  )
+  return { user, onAcceptSuggestion }
+}
+
+function renderGenerateAll(overrides: Partial<ComponentProps<typeof GenerateAll>> = {}) {
+  const user = userEvent.setup()
+  const onApplySuggestions = vi.fn()
+  render(
+    <GenerateAll
+      collectionSlug='articles'
+      fields={[titleField, summaryField]}
+      currentValues={{ title: '', summary: '' }}
+      onApplySuggestions={onApplySuggestions}
+      {...overrides}
+    />,
+    { wrapper: createWrapper() },
+  )
+  return { user, onApplySuggestions }
+}
+
+async function showInlineSuggestion(user: User) {
+  await user.click(screen.getByTitle('AI Suggest'))
+  await waitFor(() => {
+    expect(screen.getByText('AI Suggestion')).toBeInTheDocument()
+  })
+}
+
+async function showSuggestionsDialog(user: User) {
+  await user.click(screen.getByText('AI Generate All'))
+  await waitFor(() => {
+    expect(screen.getByText('AI Field Suggestions')).toBeInTheDocument()
+  })
+}
+
 describe('InlineAiAssist', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
   it('renders AI assist button', () => {
-    render(
-      <InlineAiAssist
-        fieldName='title'
-        fieldType='text'
-        currentValue=''
-        collectionSlug='articles'
-        siblingValues={{}}
-        onAcceptSuggestion={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
+    renderInlineAiAssist()
 
     expect(screen.getByTitle('AI Suggest')).toBeInTheDocument()
   })
 
   it('shows loading state when requesting suggestion', async () => {
-    const user = userEvent.setup()
-
     mockedEdenPost.mockImplementation(
       () =>
         new Promise((resolve) => {
           setTimeout(() => {
-            resolve({
-              commands: [
-                {
-                  type: 'updateEntry',
-                  payload: {
-                    data: { title: 'Suggested Title' },
-                  },
-                },
-              ],
-              explanation: 'Generated a title suggestion',
-            })
+            resolve(titleResponse)
           }, 100)
         })
     )
 
-    render(
-      <InlineAiAssist
-        fieldName='title'
-        fieldType='text'
-        currentValue=''
-        collectionSlug='articles'
-        siblingValues={{}}
-        onAcceptSuggestion={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
+    const { user } = renderInlineAiAssist()
 
     const button = screen.getByTitle('AI Suggest')
     await user.click(button)
@@ -84,125 +130,36 @@ describe('InlineAiAssist', () => {
   })
 
   it('displays AI suggestion after successful request', async () => {
-    const user = userEvent.setup()
+    mockedEdenPost.mockResolvedValue(titleResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: { title: 'Suggested Title' },
-          },
-        },
-      ],
-      explanation: 'Generated a title suggestion',
-    }
+    const { user } = renderInlineAiAssist()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
+    await showInlineSuggestion(user)
 
-    render(
-      <InlineAiAssist
-        fieldName='title'
-        fieldType='text'
-        currentValue=''
-        collectionSlug='articles'
-        siblingValues={{}}
-        onAcceptSuggestion={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByTitle('AI Suggest')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestion')).toBeInTheDocument()
-      expect(screen.getByText('Suggested Title')).toBeInTheDocument()
-    })
+    expect(screen.getByText('Suggested Title')).toBeInTheDocument()
   })
 
   it('calls onAcceptSuggestion when accept button clicked', async () => {
-    const user = userEvent.setup()
-    const onAcceptSuggestion = vi.fn()
+    mockedEdenPost.mockResolvedValue(titleResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: { title: 'Suggested Title' },
-          },
-        },
-      ],
-      explanation: 'Generated a title suggestion',
-    }
+    const { user, onAcceptSuggestion } = renderInlineAiAssist()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
+    await showInlineSuggestion(user)
 
-    render(
-      <InlineAiAssist
-        fieldName='title'
-        fieldType='text'
-        currentValue=''
-        collectionSlug='articles'
-        siblingValues={{}}
-        onAcceptSuggestion={onAcceptSuggestion}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByTitle('AI Suggest')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestion')).toBeInTheDocument()
-    })
-
-    const acceptButton = screen.getByTitle('Accept suggestion')
-    await user.click(acceptButton)
+    await user.click(screen.getByTitle('Accept suggestion'))
 
     expect(onAcceptSuggestion).toHaveBeenCalledWith('Suggested Title')
     expect(screen.queryByText('AI Suggestion')).not.toBeInTheDocument()
   })
 
   it('dismisses suggestion when reject button clicked', async () => {
-    const user = userEvent.setup()
+    mockedEdenPost.mockResolvedValue(titleResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: { title: 'Suggested Title' },
-          },
-        },
-      ],
-      explanation: 'Generated a title suggestion',
-    }
+    const { user } = renderInlineAiAssist()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
+    await showInlineSuggestion(user)
 
-    render(
-      <InlineAiAssist
-        fieldName='title'
-        fieldType='text'
-        currentValue=''
-        collectionSlug='articles'
-        siblingValues={{}}
-        onAcceptSuggestion={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByTitle('AI Suggest')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Suggestion')).toBeInTheDocument()
-    })
-
-    const rejectButton = screen.getByTitle('Reject suggestion')
-    await user.click(rejectButton)
+    await user.click(screen.getByTitle('Reject suggestion'))
 
     expect(screen.queryByText('AI Suggestion')).not.toBeInTheDocument()
   })
@@ -214,123 +171,39 @@ describe('GenerateAll', () => {
   })
 
   it('renders Generate All button', () => {
-    render(
-      <GenerateAll
-        collectionSlug='articles'
-        fields={[
-          { name: 'title', type: 'text', required: true, localizable: false },
-          { name: 'summary', type: 'text', required: false, localizable: false },
-        ]}
-        currentValues={{ title: '', summary: '' }}
-        onApplySuggestions={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
+    renderGenerateAll()
 
     expect(screen.getByText('AI Generate All')).toBeInTheDocument()
   })
 
   it('disables button when no empty fields', () => {
-    render(
-      <GenerateAll
-        collectionSlug='articles'
-        fields={[{ name: 'title', type: 'text', required: true, localizable: false }]}
-        currentValues={{ title: 'Existing Title' }}
-        onApplySuggestions={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
+    renderGenerateAll({
+      fields: [titleField],
+      currentValues: { title: 'Existing Title' },
+    })
 
-    const button = screen.getByText('AI Generate All')
-    expect(button).toBeDisabled()
+    expect(screen.getByText('AI Generate All')).toBeDisabled()
   })
 
   it('opens dialog with suggestions on successful generation', async () => {
-    const user = userEvent.setup()
+    mockedEdenPost.mockResolvedValue(fieldsResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: {
-              title: 'Suggested Title',
-              summary: 'Suggested Summary',
-            },
-          },
-        },
-      ],
-      explanation: 'Generated suggestions for all fields',
-    }
+    const { user } = renderGenerateAll()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
+    await showSuggestionsDialog(user)
 
-    render(
-      <GenerateAll
-        collectionSlug='articles'
-        fields={[
-          { name: 'title', type: 'text', required: true, localizable: false },
-          { name: 'summary', type: 'text', required: false, localizable: false },
-        ]}
-        currentValues={{ title: '', summary: '' }}
-        onApplySuggestions={vi.fn()}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByText('AI Generate All')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Field Suggestions')).toBeInTheDocument()
-      expect(screen.getByText('Suggested Title')).toBeInTheDocument()
-      expect(screen.getByText('Suggested Summary')).toBeInTheDocument()
-    })
+    expect(screen.getByText('Suggested Title')).toBeInTheDocument()
+    expect(screen.getByText('Suggested Summary')).toBeInTheDocument()
   })
 
   it('applies selected suggestions when Accept button clicked', async () => {
-    const user = userEvent.setup()
-    const onApplySuggestions = vi.fn()
+    mockedEdenPost.mockResolvedValue(fieldsResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: {
-              title: 'Suggested Title',
-              summary: 'Suggested Summary',
-            },
-          },
-        },
-      ],
-      explanation: 'Generated suggestions for all fields',
-    }
+    const { user, onApplySuggestions } = renderGenerateAll()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
+    await showSuggestionsDialog(user)
 
-    render(
-      <GenerateAll
-        collectionSlug='articles'
-        fields={[
-          { name: 'title', type: 'text', required: true, localizable: false },
-          { name: 'summary', type: 'text', required: false, localizable: false },
-        ]}
-        currentValues={{ title: '', summary: '' }}
-        onApplySuggestions={onApplySuggestions}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByText('AI Generate All')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Field Suggestions')).toBeInTheDocument()
-    })
-
-    const acceptButton = screen.getByText(/Accept Selected/)
-    await user.click(acceptButton)
+    await user.click(screen.getByText(/Accept Selected/))
 
     expect(onApplySuggestions).toHaveBeenCalledWith({
       title: 'Suggested Title',
@@ -339,53 +212,18 @@ describe('GenerateAll', () => {
   })
 
   it('allows toggling individual suggestions', async () => {
-    const user = userEvent.setup()
-    const onApplySuggestions = vi.fn()
+    mockedEdenPost.mockResolvedValue(fieldsResponse)
 
-    const mockResponse: AiCommandResponse = {
-      commands: [
-        {
-          type: 'updateEntry',
-          payload: {
-            data: {
-              title: 'Suggested Title',
-              summary: 'Suggested Summary',
-            },
-          },
-        },
-      ],
-      explanation: 'Generated suggestions for all fields',
-    }
+    const { user, onApplySuggestions } = renderGenerateAll()
 
-    mockedEdenPost.mockResolvedValue(mockResponse)
-
-    render(
-      <GenerateAll
-        collectionSlug='articles'
-        fields={[
-          { name: 'title', type: 'text', required: true, localizable: false },
-          { name: 'summary', type: 'text', required: false, localizable: false },
-        ]}
-        currentValues={{ title: '', summary: '' }}
-        onApplySuggestions={onApplySuggestions}
-      />,
-      { wrapper: createWrapper() }
-    )
-
-    const button = screen.getByText('AI Generate All')
-    await user.click(button)
-
-    await waitFor(() => {
-      expect(screen.getByText('AI Field Suggestions')).toBeInTheDocument()
-    })
+    await showSuggestionsDialog(user)
 
     const summaryButton = screen.getByText('Suggested Summary').closest('button')
     if (summaryButton) {
       await user.click(summaryButton)
     }
 
-    const acceptButton = screen.getByText(/Accept Selected/)
-    await user.click(acceptButton)
+    await user.click(screen.getByText(/Accept Selected/))
 
     expect(onApplySuggestions).toHaveBeenCalledWith({
       title: 'Suggested Title',

@@ -34,6 +34,7 @@ import { MediaPreviewModal } from './media-preview-modal'
 import { MediaToolbar } from './media-toolbar'
 import {
   type Asset,
+  type UploadAssetInput,
   useAssetUploadConfig,
   useAssets,
   useDeleteAssets,
@@ -147,6 +148,362 @@ function buildUploadSelections(files: File[], currentPath: string): UploadFileSe
   })
 }
 
+type ManagerEntryParams = {
+  assets: Asset[]
+  sortedAssets: Asset[]
+  currentPath: string
+  customFolders: string[]
+  normalizedSearchTerm: string
+}
+
+function isFolderUnderCurrentPath(folderParts: string[], currentParts: string[]) {
+  for (let i = 0; i < currentParts.length; i++) {
+    if (folderParts[i] !== currentParts[i]) return false
+  }
+  return true
+}
+
+function collectChildFolderPaths(folderPool: Iterable<string>, currentParts: string[]) {
+  const childPaths = new Set<string>()
+  for (const folder of folderPool) {
+    const folderParts = folder.split('/').filter(Boolean)
+    if (!isFolderUnderCurrentPath(folderParts, currentParts)) continue
+    const nextSegment = folderParts[currentParts.length]
+    if (!nextSegment) continue
+    childPaths.add([...currentParts, nextSegment].join('/'))
+  }
+  return childPaths
+}
+
+function buildFolderEntry(path: string): FolderEntry {
+  const segments = path.split('/')
+  return { type: 'folder', path, name: segments[segments.length - 1] ?? path }
+}
+
+function folderEntryMatchesSearch(entry: FolderEntry, normalizedSearchTerm: string) {
+  if (!normalizedSearchTerm) return true
+  return (
+    entry.name.toLowerCase().includes(normalizedSearchTerm) ||
+    entry.path.toLowerCase().includes(normalizedSearchTerm)
+  )
+}
+
+function buildManagerEntries({
+  assets,
+  sortedAssets,
+  currentPath,
+  customFolders,
+  normalizedSearchTerm,
+}: ManagerEntryParams): FileManagerEntry[] {
+  const currentParts = currentPath.split('/').filter(Boolean)
+  const folderPool = new Set<string>(customFolders)
+
+  for (const asset of assets) {
+    const { folder } = splitAssetFilename(asset.filename)
+    if (folder) folderPool.add(folder)
+  }
+
+  const folderEntries = [...collectChildFolderPaths(folderPool, currentParts)]
+    .sort((a, b) => a.localeCompare(b))
+    .map((path) => buildFolderEntry(path))
+    .filter((entry) => folderEntryMatchesSearch(entry, normalizedSearchTerm))
+
+  const assetEntries: AssetEntry[] = sortedAssets
+    .filter((asset) => splitAssetFilename(asset.filename).folder === currentPath)
+    .map((asset) => ({ type: 'asset', asset }))
+
+  return [...folderEntries, ...assetEntries]
+}
+
+type UploadConfigData = {
+  maxUploadBytes?: number
+  maxUploadDimension?: number
+  allowedMimeTypes?: string[]
+}
+
+type UploadLimits = {
+  allowedMimeTypes: string[]
+  maxUploadBytes: number
+  maxUploadDimension: number
+  quality: number
+  uploadAccept: string
+}
+
+type UploadOutcome = 'uploaded' | 'queued' | 'blocked' | 'failed'
+
+type UploadOutcomeCounts = Record<UploadOutcome, number>
+
+function resolveUploadLimits(
+  config: UploadConfigData | undefined,
+  quality: number
+): UploadLimits {
+  const allowedMimeTypes = normalizeAllowedAssetMimeTypes(config?.allowedMimeTypes ?? [])
+  return {
+    allowedMimeTypes,
+    maxUploadBytes: config?.maxUploadBytes ?? DEFAULT_UPLOAD_MAX_BYTES,
+    maxUploadDimension: config?.maxUploadDimension ?? DEFAULT_UPLOAD_MAX_DIMENSION,
+    quality,
+    uploadAccept: buildAssetAcceptValue(allowedMimeTypes),
+  }
+}
+
+function optimizeSelectionForUpload(
+  selection: UploadFileSelection,
+  limits: UploadLimits
+): Promise<UploadAssetInput> {
+  return optimizeImageForUpload({
+    file: selection.file,
+    folderPath: selection.folderPath,
+    quality: limits.quality / 100,
+    maxDimension: limits.maxUploadDimension,
+    maxUploadBytes: limits.maxUploadBytes,
+  })
+}
+
+function isBlockedByUploadPolicy(selection: UploadFileSelection, limits: UploadLimits) {
+  const mimeType = resolveFileMimeType(selection.file)
+  if (!isFileAllowedForUpload(selection.file, limits.allowedMimeTypes)) return true
+  return !mimeType.startsWith('image/') && selection.file.size > limits.maxUploadBytes
+}
+
+async function uploadOrQueueSelection(
+  selection: UploadFileSelection,
+  limits: UploadLimits,
+  isOnline: boolean,
+  upload: (input: UploadAssetInput) => Promise<unknown>
+): Promise<UploadOutcome> {
+  if (isBlockedByUploadPolicy(selection, limits)) return 'blocked'
+  if (!isOnline) {
+    try {
+      await enqueueMediaUpload(await optimizeSelectionForUpload(selection, limits))
+      return 'queued'
+    } catch {
+      return 'failed'
+    }
+  }
+  try {
+    await upload(await optimizeSelectionForUpload(selection, limits))
+    return 'uploaded'
+  } catch (error) {
+    if (isPermanentUploadFailure(error)) return 'failed'
+    try {
+      await enqueueMediaUpload(await optimizeSelectionForUpload(selection, limits))
+      return 'queued'
+    } catch {
+      return 'failed'
+    }
+  }
+}
+
+function recordUploadActivities(
+  counts: UploadOutcomeCounts,
+  recordActivity: (activity: Omit<MediaActivity, 'id' | 'createdAt'>) => void
+) {
+  if (counts.uploaded > 0) {
+    recordActivity({
+      title: 'Upload completed',
+      detail: `${counts.uploaded} asset${counts.uploaded === 1 ? '' : 's'} uploaded`,
+      status: 'success',
+    })
+  }
+  if (counts.queued > 0) {
+    recordActivity({
+      title: 'Upload queued',
+      detail: `${counts.queued} asset${counts.queued === 1 ? '' : 's'} queued for sync`,
+      status: 'queued',
+    })
+  }
+  if (counts.failed > 0) {
+    recordActivity({
+      title: 'Upload failed',
+      detail: `${counts.failed} file${counts.failed === 1 ? '' : 's'} failed processing`,
+      status: 'error',
+    })
+  }
+}
+
+function notifyUploadOutcome(counts: UploadOutcomeCounts) {
+  if (counts.failed > 0) {
+    toast.error('Some files could not be processed')
+  }
+  if (counts.uploaded > 0 || counts.queued > 0) {
+    toast.success(
+      `Processed uploads: ${counts.uploaded} uploaded, ${counts.queued} queued${counts.blocked > 0 ? `, ${counts.blocked} blocked` : ''}`
+    )
+  } else if (counts.blocked > 0) {
+    toast.info(`No files uploaded. ${counts.blocked} blocked by tenant file policy.`)
+  }
+}
+
+function isEditableTarget(target: HTMLElement | null) {
+  if (!target) return false
+  if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return true
+  return target.isContentEditable
+}
+
+type ManagerShortcutHandlers = {
+  previewAssetId: string | null
+  selectedAssetIds: string[]
+  selectedFolderPath: string | null
+  visibleAssetIds: string[]
+  onSelectAll: (ids: string[]) => void
+  onClearFolderSelection: () => void
+  onRequestDelete: (ids: string[]) => void
+  onOpenFolder: (path: string) => void
+  onPreviewAsset: (assetId: string | null) => void
+}
+
+function handleSelectAllShortcut(event: KeyboardEvent, handlers: ManagerShortcutHandlers) {
+  if (!event.metaKey && !event.ctrlKey) return false
+  if (event.key.toLowerCase() !== 'a') return false
+  event.preventDefault()
+  handlers.onSelectAll(handlers.visibleAssetIds)
+  handlers.onClearFolderSelection()
+  return true
+}
+
+function handleDeleteShortcut(event: KeyboardEvent, handlers: ManagerShortcutHandlers) {
+  if (event.key !== 'Delete' && event.key !== 'Backspace') return false
+  if (handlers.selectedAssetIds.length > 0) {
+    event.preventDefault()
+    handlers.onRequestDelete(handlers.selectedAssetIds)
+  }
+  return true
+}
+
+function handleEnterShortcut(event: KeyboardEvent, handlers: ManagerShortcutHandlers) {
+  if (event.key !== 'Enter') return
+  if (handlers.selectedFolderPath) {
+    event.preventDefault()
+    handlers.onOpenFolder(handlers.selectedFolderPath)
+    handlers.onClearFolderSelection()
+    return
+  }
+  if (handlers.selectedAssetIds.length === 1) {
+    event.preventDefault()
+    handlers.onPreviewAsset(handlers.selectedAssetIds[0] ?? null)
+  }
+}
+
+function handleManagerShortcut(event: KeyboardEvent, handlers: ManagerShortcutHandlers) {
+  if (isEditableTarget(event.target as HTMLElement | null)) return
+  if (handlers.previewAssetId) return
+  if (handleSelectAllShortcut(event, handlers)) return
+  if (handleDeleteShortcut(event, handlers)) return
+  handleEnterShortcut(event, handlers)
+}
+
+function pickSingleAsset(assets: Asset[]) {
+  return assets.length === 1 ? assets[0] : null
+}
+
+function resolvePreviewSelection(visibleAssets: Asset[], previewAssetId: string | null) {
+  const previewIndex = previewAssetId
+    ? visibleAssets.findIndex((asset) => asset.id === previewAssetId)
+    : -1
+  return {
+    previewIndex,
+    previewAsset: previewIndex >= 0 ? visibleAssets[previewIndex] : null,
+  }
+}
+
+function resolveCurrentPath(
+  controlledCurrentPath: string | undefined,
+  internalCurrentPath: string
+) {
+  return controlledCurrentPath === undefined
+    ? internalCurrentPath
+    : normalizeFolderPath(controlledCurrentPath)
+}
+
+function resolvePreviewPath(
+  asset: Asset,
+  tenantSlug: string | null | undefined,
+  preferred: string[] = ['large', 'medium']
+) {
+  const variant =
+    preferred.map((key) => asset.variants.find((v) => v.variant === key)).find(Boolean) ??
+    asset.variants[0]
+  if (!variant) return ''
+  return buildAssetVariantPath(asset, variant, tenantSlug)
+}
+
+type MediaManagerHeaderActionsProps = {
+  isOnline: boolean
+  isSyncingQueue: boolean
+  pendingMediaCount: number
+  selectedCount: number
+  downloadAsset: Asset | null
+  selectedAssetIds: string[]
+  getAssetDownloadPath: (asset: Asset) => string
+  onSyncQueue: () => void
+  onDeleteSelected: () => void
+}
+
+function MediaManagerHeaderActions({
+  isOnline,
+  isSyncingQueue,
+  pendingMediaCount,
+  selectedCount,
+  downloadAsset,
+  selectedAssetIds,
+  getAssetDownloadPath,
+  onSyncQueue,
+  onDeleteSelected,
+}: MediaManagerHeaderActionsProps) {
+  return (
+    <div className='flex flex-wrap items-center gap-2'>
+      {isOnline ? (
+        <Badge variant='outline' className='gap-1'>
+          <CheckCircle2 className='h-3.5 w-3.5 text-emerald-600' />
+          Online
+        </Badge>
+      ) : (
+        <Badge variant='destructive' className='gap-1'>
+          <WifiOff className='h-3.5 w-3.5' />
+          Offline
+        </Badge>
+      )}
+      <Badge variant='secondary'>{pendingMediaCount} queued</Badge>
+      <Badge variant='outline'>{selectedCount} selected</Badge>
+      {downloadAsset ? (
+        <Button variant='outline' size='sm' asChild>
+          <a
+            href={getAssetDownloadPath(downloadAsset)}
+            download={splitAssetFilename(downloadAsset.filename).basename}
+          >
+            <Download className='h-4 w-4' />
+            Download Selected
+          </a>
+        </Button>
+      ) : (
+        <Button variant='outline' size='sm' disabled>
+          <Download className='h-4 w-4' />
+          Download Selected
+        </Button>
+      )}
+      <Button
+        variant='outline'
+        onClick={onSyncQueue}
+        disabled={!isOnline || isSyncingQueue}
+        size='sm'
+      >
+        <RefreshCw className={cn('h-4 w-4', isSyncingQueue && 'animate-spin')} />
+        Sync Queue
+      </Button>
+      <Button
+        variant='destructive'
+        onClick={onDeleteSelected}
+        disabled={selectedAssetIds.length === 0}
+        size='sm'
+      >
+        <Trash2 className='h-4 w-4' />
+        Delete Selected
+      </Button>
+    </div>
+  )
+}
+
 export function MediaManager({
   currentPath: controlledCurrentPath,
   onPathChange,
@@ -229,10 +586,7 @@ export function MediaManager({
     0
   )
 
-  const currentPath =
-    controlledCurrentPath === undefined
-      ? internalCurrentPath
-      : normalizeFolderPath(controlledCurrentPath)
+  const currentPath = resolveCurrentPath(controlledCurrentPath, internalCurrentPath)
   const setCurrentPath = useCallback(
     (nextPath: React.SetStateAction<string>) => {
       const resolvePath = (previousPath: string) =>
@@ -269,13 +623,8 @@ export function MediaManager({
   )
 
   const assets = assetsQuery.data ?? EMPTY_ASSETS
-  const maxUploadBytes = uploadConfigQuery.data?.maxUploadBytes ?? DEFAULT_UPLOAD_MAX_BYTES
-  const maxUploadDimension =
-    uploadConfigQuery.data?.maxUploadDimension ?? DEFAULT_UPLOAD_MAX_DIMENSION
-  const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
-    uploadConfigQuery.data?.allowedMimeTypes ?? []
-  )
-  const uploadAccept = buildAssetAcceptValue(allowedMimeTypes)
+  const uploadLimits = resolveUploadLimits(uploadConfigQuery.data, quality)
+  const { maxUploadBytes, maxUploadDimension, allowedMimeTypes, uploadAccept } = uploadLimits
   const mimeCategoryOptions = useMemo(() => getMimeCategoryOptions(assets), [assets])
   const filteredAssets = useMemo(
     () => filterAssetsForManager(assets, searchTerm, mimeCategoryFilter),
@@ -287,59 +636,17 @@ export function MediaManager({
   )
   const normalizedSearchTerm = searchTerm.trim().toLowerCase()
 
-  const entries = useMemo<FileManagerEntry[]>(() => {
-    const subfolders = new Set<string>()
-    const directAssets: Asset[] = []
-
-    const currentParts = currentPath.split('/').filter(Boolean)
-    const folderPool = new Set<string>(customFolders)
-
-    for (const asset of assets) {
-      const { folder } = splitAssetFilename(asset.filename)
-      if (folder) folderPool.add(folder)
-    }
-
-    for (const folder of folderPool) {
-      const folderParts = folder.split('/').filter(Boolean)
-      let isUnderCurrent = true
-      for (let i = 0; i < currentParts.length; i++) {
-        if (folderParts[i] !== currentParts[i]) {
-          isUnderCurrent = false
-          break
-        }
-      }
-      if (!isUnderCurrent) continue
-
-      const nextSegment = folderParts[currentParts.length]
-      if (!nextSegment) continue
-      const path = [...currentParts, nextSegment].join('/')
-      subfolders.add(path)
-    }
-
-    for (const asset of sortedAssets) {
-      const { folder } = splitAssetFilename(asset.filename)
-      if (folder !== currentPath) continue
-      directAssets.push(asset)
-    }
-
-    const folderEntries: FolderEntry[] = [...subfolders]
-      .sort((a, b) => a.localeCompare(b))
-      .map((path): FolderEntry => {
-        const segments = path.split('/')
-        return { type: 'folder', path, name: segments[segments.length - 1] ?? path }
-      })
-      .filter((entry) => {
-        if (!normalizedSearchTerm) return true
-        return (
-          entry.name.toLowerCase().includes(normalizedSearchTerm) ||
-          entry.path.toLowerCase().includes(normalizedSearchTerm)
-        )
-      })
-
-    const assetEntries: AssetEntry[] = directAssets.map((asset) => ({ type: 'asset', asset }))
-
-    return [...folderEntries, ...assetEntries]
-  }, [assets, sortedAssets, currentPath, normalizedSearchTerm, customFolders])
+  const entries = useMemo<FileManagerEntry[]>(
+    () =>
+      buildManagerEntries({
+        assets,
+        sortedAssets,
+        currentPath,
+        customFolders,
+        normalizedSearchTerm,
+      }),
+    [assets, sortedAssets, currentPath, normalizedSearchTerm, customFolders]
+  )
 
   const visibleAssetIds = entries
     .filter((entry): entry is AssetEntry => entry.type === 'asset')
@@ -363,20 +670,12 @@ export function MediaManager({
     () => assets.filter((asset) => selectedAssetIds.includes(asset.id)),
     [assets, selectedAssetIds]
   )
-  const selectedDownloadAsset = selectedAssets.length === 1 ? selectedAssets[0] : null
+  const selectedDownloadAsset = pickSingleAsset(selectedAssets)
   const selectedSummary = useMemo(() => summarizeAssets(selectedAssets), [selectedAssets])
-  const previewIndex = previewAssetId
-    ? visibleAssets.findIndex((asset) => asset.id === previewAssetId)
-    : -1
-  const previewAsset = previewIndex >= 0 ? visibleAssets[previewIndex] : null
+  const { previewIndex, previewAsset } = resolvePreviewSelection(visibleAssets, previewAssetId)
 
-  const getPreviewPath = (asset: Asset, preferred: string[] = ['large', 'medium']) => {
-    const variant =
-      preferred.map((key) => asset.variants.find((v) => v.variant === key)).find(Boolean) ??
-      asset.variants[0]
-    if (!variant) return ''
-    return buildAssetVariantPath(asset, variant, tenantSlug)
-  }
+  const getPreviewPath = (asset: Asset, preferred?: string[]) =>
+    resolvePreviewPath(asset, tenantSlug, preferred)
   const getAssetDownloadPath = (asset: Asset) => buildAssetDownloadPath(asset, tenantSlug)
 
   const copyAssetLink = useCallback(
@@ -797,40 +1096,18 @@ export function MediaManager({
   }, [changePreviewZoom, goPreview, previewAssetId, resetPreviewZoom, setPreviewState])
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement | null
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
-        return
-      }
-      if (previewAssetId) return
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'a') {
-        event.preventDefault()
-        setSelectedAssetIds(visibleAssetIds)
-        setSelectedFolderPath(null)
-        return
-      }
-      if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (selectedAssetIds.length === 0) return
-        event.preventDefault()
-        setPendingDeleteIds(selectedAssetIds)
-        return
-      }
-      if (event.key === 'Enter') {
-        if (selectedFolderPath) {
-          event.preventDefault()
-          setCurrentPath(selectedFolderPath)
-          setSelectedFolderPath(null)
-          return
-        }
-        if (selectedAssetIds.length === 1) {
-          event.preventDefault()
-          setPreviewState(selectedAssetIds[0] ?? null)
-        }
-      }
+    const shortcutHandlers: ManagerShortcutHandlers = {
+      previewAssetId,
+      selectedAssetIds,
+      selectedFolderPath,
+      visibleAssetIds,
+      onSelectAll: (ids) => setSelectedAssetIds(ids),
+      onClearFolderSelection: () => setSelectedFolderPath(null),
+      onRequestDelete: (ids) => setPendingDeleteIds(ids),
+      onOpenFolder: (path) => setCurrentPath(path),
+      onPreviewAsset: (assetId) => setPreviewState(assetId),
     }
+    const onKeyDown = (event: KeyboardEvent) => handleManagerShortcut(event, shortcutHandlers)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [
@@ -938,100 +1215,19 @@ export function MediaManager({
       )
     }
 
-    let uploaded = 0
-    let queued = 0
-    let blocked = 0
-    let failed = 0
-
-    for (const { file, folderPath } of uploadBatch) {
-      const mimeType = resolveFileMimeType(file)
-      if (
-        !isFileAllowedForUpload(file, allowedMimeTypes) ||
-        (!mimeType.startsWith('image/') && file.size > maxUploadBytes)
-      ) {
-        blocked++
-        continue
-      }
-      if (!isOnline) {
-        try {
-          const optimized = await optimizeImageForUpload({
-            file,
-            folderPath,
-            quality: quality / 100,
-            maxDimension: maxUploadDimension,
-            maxUploadBytes,
-          })
-          await enqueueMediaUpload(optimized)
-          queued++
-        } catch {
-          failed++
-        }
-        continue
-      }
-
-      try {
-        const optimized = await optimizeImageForUpload({
-          file,
-          folderPath,
-          quality: quality / 100,
-          maxDimension: maxUploadDimension,
-          maxUploadBytes,
-        })
-        await uploadMutation.mutateAsync(optimized)
-        uploaded++
-      } catch (error) {
-        if (isPermanentUploadFailure(error)) {
-          failed++
-          continue
-        }
-        try {
-          const optimized = await optimizeImageForUpload({
-            file,
-            folderPath,
-            quality: quality / 100,
-            maxDimension: maxUploadDimension,
-            maxUploadBytes,
-          })
-          await enqueueMediaUpload(optimized)
-          queued++
-        } catch {
-          failed++
-        }
-      }
-    }
-
-    if (uploaded > 0) {
-      recordActivity({
-        title: 'Upload completed',
-        detail: `${uploaded} asset${uploaded === 1 ? '' : 's'} uploaded`,
-        status: 'success',
-      })
-    }
-    if (queued > 0) {
-      recordActivity({
-        title: 'Upload queued',
-        detail: `${queued} asset${queued === 1 ? '' : 's'} queued for sync`,
-        status: 'queued',
-      })
-    }
-    if (failed > 0) {
-      recordActivity({
-        title: 'Upload failed',
-        detail: `${failed} file${failed === 1 ? '' : 's'} failed processing`,
-        status: 'error',
-      })
-      toast.error('Some files could not be processed')
-    }
-
-    if (uploaded > 0 || queued > 0) {
-      toast.success(
-        `Processed uploads: ${uploaded} uploaded, ${queued} queued${blocked > 0 ? `, ${blocked} blocked` : ''}`
+    const counts: UploadOutcomeCounts = { uploaded: 0, queued: 0, blocked: 0, failed: 0 }
+    for (const selection of uploadBatch) {
+      const outcome = await uploadOrQueueSelection(
+        selection,
+        uploadLimits,
+        isOnline,
+        (input) => uploadMutation.mutateAsync(input)
       )
-    } else if (blocked > 0) {
-      toast.info(
-        `No files uploaded. ${blocked} blocked by tenant file policy.`
-      )
+      counts[outcome] += 1
     }
+
+    recordUploadActivities(counts, recordActivity)
+    notifyUploadOutcome(counts)
 
     await assetsQuery.refetch()
   }
@@ -1226,55 +1422,17 @@ export function MediaManager({
               queue recovery.
             </p>
           </div>
-          <div className='flex flex-wrap items-center gap-2'>
-            {isOnline ? (
-              <Badge variant='outline' className='gap-1'>
-                <CheckCircle2 className='h-3.5 w-3.5 text-emerald-600' />
-                Online
-              </Badge>
-            ) : (
-              <Badge variant='destructive' className='gap-1'>
-                <WifiOff className='h-3.5 w-3.5' />
-                Offline
-              </Badge>
-            )}
-            <Badge variant='secondary'>{pendingMediaCount} queued</Badge>
-            <Badge variant='outline'>{selectedSummary.count} selected</Badge>
-            {selectedDownloadAsset ? (
-              <Button variant='outline' size='sm' asChild>
-                <a
-                  href={getAssetDownloadPath(selectedDownloadAsset)}
-                  download={splitAssetFilename(selectedDownloadAsset.filename).basename}
-                >
-                  <Download className='h-4 w-4' />
-                  Download Selected
-                </a>
-              </Button>
-            ) : (
-              <Button variant='outline' size='sm' disabled>
-                <Download className='h-4 w-4' />
-                Download Selected
-              </Button>
-            )}
-            <Button
-              variant='outline'
-              onClick={() => void replayQueuedMedia()}
-              disabled={!isOnline || isSyncingQueue}
-              size='sm'
-            >
-              <RefreshCw className={cn('h-4 w-4', isSyncingQueue && 'animate-spin')} />
-              Sync Queue
-            </Button>
-            <Button
-              variant='destructive'
-              onClick={() => setPendingDeleteIds(selectedAssetIds)}
-              disabled={selectedAssetIds.length === 0}
-              size='sm'
-            >
-              <Trash2 className='h-4 w-4' />
-              Delete Selected
-            </Button>
-          </div>
+          <MediaManagerHeaderActions
+            isOnline={isOnline}
+            isSyncingQueue={isSyncingQueue}
+            pendingMediaCount={pendingMediaCount}
+            selectedCount={selectedSummary.count}
+            downloadAsset={selectedDownloadAsset}
+            selectedAssetIds={selectedAssetIds}
+            getAssetDownloadPath={getAssetDownloadPath}
+            onSyncQueue={() => void replayQueuedMedia()}
+            onDeleteSelected={() => setPendingDeleteIds(selectedAssetIds)}
+          />
         </div>
 
         <Card className='mt-4'>

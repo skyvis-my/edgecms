@@ -95,17 +95,21 @@ export function getTenantRateLimitKey(tenantSlug: string, category: RateLimitCat
   return `tenant-total:${tenantSlug}:${category}`
 }
 
+function blockedByLocalBucket(key: string, now: number, limit: number): RateLimitResult | null {
+  const l1Bucket = buckets.get(key)
+  if (l1Bucket && now < l1Bucket.resetAt && l1Bucket.count >= limit) {
+    return { allowed: false, remaining: 0, resetAt: l1Bucket.resetAt }
+  }
+  return null
+}
+
 // fallow-ignore-next-line unused-export
 export function checkRateLimitL1(
   key: string,
   limit: number,
   now = Date.now()
 ): RateLimitResult | null {
-  const l1Bucket = buckets.get(key)
-  if (l1Bucket && now < l1Bucket.resetAt && l1Bucket.count >= limit) {
-    return { allowed: false, remaining: 0, resetAt: l1Bucket.resetAt }
-  }
-  return null
+  return blockedByLocalBucket(key, now, limit)
 }
 
 export function consumeRateLimit(
@@ -130,6 +134,79 @@ export function consumeRateLimit(
   return { allowed: true, remaining: Math.max(0, limit - bucket.count), resetAt: bucket.resetAt }
 }
 
+function isDistributedKv(kv: KVNamespace | undefined): kv is KVNamespace {
+  return !!kv && typeof kv.get === 'function' && typeof kv.put === 'function'
+}
+
+function syncLocalBucket(key: string, now: number, count: number, resetAt: number): void {
+  enforceBucketLimit(now)
+  buckets.set(key, { count, resetAt })
+}
+
+function parseKvCounter(raw: string, fallbackResetAt: number): { count: number; resetAt: number } {
+  const parsed = JSON.parse(raw) as { count?: number; resetAt?: number }
+  return {
+    count: typeof parsed.count === 'number' ? parsed.count : 0,
+    resetAt: typeof parsed.resetAt === 'number' ? parsed.resetAt : fallbackResetAt,
+  }
+}
+
+type DistributedPlan = {
+  count: number
+  resetAt: number
+  result: RateLimitResult
+  write?: { state: string; ttlSeconds: number }
+}
+
+function freshWindowPlan(now: number, windowMs: number, limit: number): DistributedPlan {
+  const resetAt = now + windowMs
+  return {
+    count: 1,
+    resetAt,
+    write: {
+      state: JSON.stringify({ count: 1, resetAt }),
+      ttlSeconds: Math.max(1, Math.ceil(windowMs / 1000)),
+    },
+    result: { allowed: true, remaining: limit - 1, resetAt },
+  }
+}
+
+function planDistributedCounter(
+  raw: string | null,
+  now: number,
+  windowMs: number,
+  limit: number
+): DistributedPlan {
+  if (!raw) {
+    return freshWindowPlan(now, windowMs, limit)
+  }
+  const existing = parseKvCounter(raw, now + windowMs)
+  if (now >= existing.resetAt) {
+    return freshWindowPlan(now, windowMs, limit)
+  }
+  if (existing.count >= limit) {
+    return {
+      count: existing.count,
+      resetAt: existing.resetAt,
+      result: { allowed: false, remaining: 0, resetAt: existing.resetAt },
+    }
+  }
+  const count = existing.count + 1
+  return {
+    count,
+    resetAt: existing.resetAt,
+    write: {
+      state: JSON.stringify({ count, resetAt: existing.resetAt }),
+      ttlSeconds: Math.max(1, Math.ceil((existing.resetAt - now) / 1000)),
+    },
+    result: {
+      allowed: true,
+      remaining: Math.max(0, limit - count),
+      resetAt: existing.resetAt,
+    },
+  }
+}
+
 export async function consumeRateLimitDistributed(
   key: string,
   options?: {
@@ -146,79 +223,28 @@ export async function consumeRateLimitDistributed(
   const kv = options?.kv
   const source = options?.source
 
-  if (!kv || typeof kv.get !== 'function' || typeof kv.put !== 'function') {
+  if (!isDistributedKv(kv)) {
     return consumeRateLimit(key, now, windowMs, limit)
   }
 
-  const l1Bucket = buckets.get(key)
-  if (l1Bucket && now < l1Bucket.resetAt && l1Bucket.count >= limit) {
-    return { allowed: false, remaining: 0, resetAt: l1Bucket.resetAt }
+  const blocked = blockedByLocalBucket(key, now, limit)
+  if (blocked) {
+    return blocked
   }
 
   const kvKey = `${KV_RATE_LIMIT_PREFIX}${key}`
-  const resetAt = now + windowMs
-
-  const syncL1 = (count: number, bucketResetAt: number): void => {
-    enforceBucketLimit(now)
-    buckets.set(key, { count, resetAt: bucketResetAt })
-  }
-
-  const persistCounter = (state: string, ttlSeconds: number): void => {
-    const write = kv.put(kvKey, state, { expirationTtl: ttlSeconds })
-    if (source !== undefined) {
-      scheduleDeferredWork(source, write as Promise<unknown>, 'rate-limit-persist')
-      return
-    }
-  }
-
   try {
-    const raw = await kv.get(kvKey)
-    if (!raw) {
-      const nextState = JSON.stringify({ count: 1, resetAt })
-      syncL1(1, resetAt)
-      if (source !== undefined) {
-        persistCounter(nextState, Math.max(1, Math.ceil(windowMs / 1000)))
+    const plan = planDistributedCounter(await kv.get(kvKey), now, windowMs, limit)
+    syncLocalBucket(key, now, plan.count, plan.resetAt)
+    if (plan.write) {
+      const write = kv.put(kvKey, plan.write.state, { expirationTtl: plan.write.ttlSeconds })
+      if (source === undefined) {
+        await write
       } else {
-        await kv.put(kvKey, nextState, { expirationTtl: Math.max(1, Math.ceil(windowMs / 1000)) })
+        scheduleDeferredWork(source, write as Promise<unknown>, 'rate-limit-persist')
       }
-      return { allowed: true, remaining: limit - 1, resetAt }
     }
-
-    const parsed = JSON.parse(raw) as { count?: number; resetAt?: number }
-    const existingCount = typeof parsed.count === 'number' ? parsed.count : 0
-    const existingResetAt = typeof parsed.resetAt === 'number' ? parsed.resetAt : resetAt
-
-    if (now >= existingResetAt) {
-      const nextState = JSON.stringify({ count: 1, resetAt })
-      syncL1(1, resetAt)
-      if (source !== undefined) {
-        persistCounter(nextState, Math.max(1, Math.ceil(windowMs / 1000)))
-      } else {
-        await kv.put(kvKey, nextState, { expirationTtl: Math.max(1, Math.ceil(windowMs / 1000)) })
-      }
-      return { allowed: true, remaining: limit - 1, resetAt }
-    }
-
-    if (existingCount >= limit) {
-      syncL1(existingCount, existingResetAt)
-      return { allowed: false, remaining: 0, resetAt: existingResetAt }
-    }
-
-    const updatedCount = existingCount + 1
-    const ttlSeconds = Math.max(1, Math.ceil((existingResetAt - now) / 1000))
-    syncL1(updatedCount, existingResetAt)
-    if (source !== undefined) {
-      persistCounter(JSON.stringify({ count: updatedCount, resetAt: existingResetAt }), ttlSeconds)
-    } else {
-      await kv.put(kvKey, JSON.stringify({ count: updatedCount, resetAt: existingResetAt }), {
-        expirationTtl: ttlSeconds,
-      })
-    }
-    return {
-      allowed: true,
-      remaining: Math.max(0, limit - updatedCount),
-      resetAt: existingResetAt,
-    }
+    return plan.result
   } catch {
     return consumeRateLimit(key, now, windowMs, limit)
   }

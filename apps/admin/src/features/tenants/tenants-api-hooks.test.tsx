@@ -1,57 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { renderHook, waitFor } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import {
+  createQueryWrapper,
+  mockEdenClient,
+  mockOfflineSync,
+  stubNavigatorOnline,
+} from '../../../test-utils/api-test-helpers'
 
-const edenGet = vi.fn()
-const edenPost = vi.fn()
-const edenPut = vi.fn()
-const edenDelete = vi.fn()
-const mockCommandQueueAdd = vi.fn().mockResolvedValue(1)
-
-vi.mock('@/lib/eden-client', () => ({
-  edenGet,
-  edenPost,
-  edenPut,
-  edenDelete,
-}))
-
-vi.mock('@/features/sync/offline-http-queue', () => ({
-  canQueueOfflineMutation: () => true,
-}))
-
-vi.mock('@/features/sync/local-db', () => ({
-  db: {
-    commandQueue: {
-      add: (...args: unknown[]) => mockCommandQueueAdd(...args),
-      where: vi.fn().mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          count: vi.fn().mockResolvedValue(0),
-        }),
-      }),
-    },
-  },
-}))
-
-vi.mock('@/features/sync/sync-store', () => ({
-  useSyncStore: {
-    getState: () => ({
-      refreshCounts: vi.fn().mockResolvedValue(undefined),
-    }),
-  },
-}))
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-
-  const wrapper = ({ children }: { children: ReactNode }) => (
-    <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  )
-
-  return { wrapper, queryClient }
-}
+const { edenGet, edenPost, edenPut, edenDelete } = mockEdenClient()
+const { commandQueueAdd } = mockOfflineSync()
 
 describe('tenants api hooks', () => {
   beforeEach(() => {
@@ -63,7 +20,7 @@ describe('tenants api hooks', () => {
     const { useCurrentTenantSlug } = await import('./api')
     localStorage.setItem('edgecms:active-tenant', 'acme')
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useCurrentTenantSlug(), { wrapper })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -76,7 +33,7 @@ describe('tenants api hooks', () => {
       .mockResolvedValueOnce([{ id: 't1', slug: 'acme' }])
       .mockResolvedValueOnce({ id: 't1', slug: 'acme', users: [] })
 
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const list = renderHook(() => useTenants(), { wrapper })
     await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
     expect(edenGet).toHaveBeenCalledWith('/admin/tenants')
@@ -102,8 +59,7 @@ describe('tenants api hooks', () => {
     edenPut.mockResolvedValueOnce({ id: 't1', slug: 'acme' })
     edenDelete.mockResolvedValue(undefined)
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const createHook = renderHook(() => useCreateTenant(), { wrapper })
     await createHook.result.current.mutateAsync({ name: 'Acme', slug: 'acme' })
@@ -140,8 +96,7 @@ describe('tenants api hooks', () => {
 
     edenPut.mockResolvedValueOnce({ tenantId: 't1', userId: 'u1', role: 'admin' })
 
-    const { wrapper, queryClient } = createWrapper()
-    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { wrapper, invalidateSpy } = createQueryWrapper()
 
     const hook = renderHook(() => useUpdateTenantUserRole(), { wrapper })
     await hook.result.current.mutateAsync({ slug: 'acme', userId: 'u1', role: 'admin' })
@@ -152,7 +107,7 @@ describe('tenants api hooks', () => {
 
   it('rejects superadmin when adding a tenant user', async () => {
     const { useAddTenantUser } = await import('./api')
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const addUserHook = renderHook(() => useAddTenantUser(), { wrapper })
 
     await expect(
@@ -167,16 +122,15 @@ describe('tenants api hooks', () => {
 
   it('queues delete mutation offline for sync replay', async () => {
     const { useDeleteTenant } = await import('./api')
-    const { wrapper } = createWrapper()
+    const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useDeleteTenant(), { wrapper })
 
-    const originalOnLine = navigator.onLine
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    const restoreOnline = stubNavigatorOnline(false)
 
     await result.current.mutateAsync('acme')
 
     expect(edenDelete).not.toHaveBeenCalled()
-    expect(mockCommandQueueAdd).toHaveBeenCalledWith(
+    expect(commandQueueAdd).toHaveBeenCalledWith(
       expect.objectContaining({
         envelope: expect.objectContaining({
           type: 'httpMutation',
@@ -190,7 +144,7 @@ describe('tenants api hooks', () => {
       })
     )
 
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
+    restoreOnline()
   })
 
   it('sets and gets active tenant slug in storage', async () => {
@@ -211,9 +165,8 @@ describe('tenants api hooks', () => {
       useUpdateTenantUserRole,
     } = await import('./api')
 
-    const { wrapper, queryClient } = createWrapper()
-    const originalOnLine = navigator.onLine
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: false })
+    const { wrapper, queryClient } = createQueryWrapper()
+    const restoreOnline = stubNavigatorOnline(false)
 
     queryClient.setQueryData(tenantsKeys.all, [{ id: 't1', slug: 'tenant-1', name: 'Tenant 1' }])
     queryClient.setQueryData(tenantsKeys.detail('tenant-1'), {
@@ -267,7 +220,7 @@ describe('tenants api hooks', () => {
       userId: 'u1',
     })
 
-    Object.defineProperty(window.navigator, 'onLine', { configurable: true, value: originalOnLine })
+    restoreOnline()
   })
 })
 

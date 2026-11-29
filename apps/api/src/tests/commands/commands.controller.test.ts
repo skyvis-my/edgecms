@@ -1,23 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { stubWorkerEnvAuth } from '../helpers/mock-auth-env'
 
-const mockDb = {} as D1Database
-const mockKv = {} as KVNamespace
+stubWorkerEnvAuth({ id: 'auth-user-1' })
+
 const mockExecuteCommand = vi.fn()
-
-vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
-}))
-
-vi.mock('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new Elysia().macro({
-    auth: {
-      derive() {
-        return { user: { id: 'auth-user-1' } }
-      },
-    },
-  }),
-}))
 
 vi.mock('../../commands/engine', () => ({
   executeCommand: mockExecuteCommand,

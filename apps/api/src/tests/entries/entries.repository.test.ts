@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { entries } from '@/database/schema'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { createChainableDb } from '../helpers/chainable-db'
 
 const mockAnd = vi.fn()
 const mockGt = vi.fn()
@@ -331,50 +332,5 @@ function makeEntryRow(overrides: Partial<Record<string, unknown>> = {}) {
     createdAt: '2024-01-01T00:00:00.000Z',
     updatedAt: '2024-01-01T00:00:00.000Z',
     ...overrides,
-  }
-}
-
-function createChainableDb(opts: {
-  selectResults?: unknown[][]
-  returningResult?: unknown[]
-  onWhere?: (condition: unknown) => void
-}) {
-  const selectResults = opts.selectResults ?? [[]]
-  const returningResult = opts.returningResult ?? []
-  let selectCallIndex = 0
-
-  const makeSelectChain = () => {
-    const currentResult = selectResults[selectCallIndex] ?? []
-    selectCallIndex++
-
-    const chainBase = {
-      from: vi.fn().mockReturnThis(),
-      innerJoin: vi.fn().mockReturnThis(),
-      where: vi.fn(),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockReturnThis(),
-      offset: vi.fn().mockReturnThis(),
-    }
-    const chain = Object.assign(Promise.resolve(currentResult), chainBase)
-    chain.where = vi.fn().mockImplementation((condition) => {
-      opts.onWhere?.(condition)
-      return chain
-    })
-    return chain
-  }
-
-  const returningPromise = Object.assign(Promise.resolve(returningResult), {})
-  const mutationChain = {
-    values: vi.fn().mockReturnThis(),
-    set: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    returning: vi.fn().mockReturnValue(returningPromise),
-  }
-
-  return {
-    select: vi.fn().mockImplementation(() => makeSelectChain()),
-    insert: vi.fn().mockReturnValue(mutationChain),
-    update: vi.fn().mockReturnValue(mutationChain),
-    delete: vi.fn().mockReturnValue(mutationChain),
   }
 }

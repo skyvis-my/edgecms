@@ -30,8 +30,12 @@ vi.mock('sonner', () => ({
   },
 }))
 
-async function fillAndSubmit(user: ReturnType<typeof userEvent.setup>, email = 'john@example.com') {
-  await user.type(screen.getByLabelText('First Name'), 'John')
+async function fillAndSubmit(
+  user: ReturnType<typeof userEvent.setup>,
+  email = 'john@example.com',
+  firstName = 'John',
+) {
+  await user.type(screen.getByLabelText('First Name'), firstName)
   await user.type(screen.getByLabelText('Last Name'), 'Doe')
   await user.type(screen.getByLabelText('Email'), email)
   await user.type(screen.getByLabelText('Password'), 'Password1')
@@ -63,13 +67,7 @@ describe('SignUpForm', () => {
 
     render(<SignUpForm />)
 
-    await user.type(screen.getByLabelText('First Name'), 'John')
-    await user.type(screen.getByLabelText('Last Name'), 'Doe')
-    await user.type(screen.getByLabelText('Email'), 'john@example.com')
-    await user.type(screen.getByLabelText('Password'), 'Password1')
-    await user.type(screen.getByLabelText('Confirm Password'), 'Password1')
-
-    await user.click(screen.getByRole('button', { name: 'Create Account' }))
+    await fillAndSubmit(user)
 
     await waitFor(() => {
       expect(mockSignUpEmail).toHaveBeenCalledWith({
@@ -86,13 +84,7 @@ describe('SignUpForm', () => {
 
     render(<SignUpForm onboarding />)
 
-    await user.type(screen.getByLabelText('First Name'), 'Jane')
-    await user.type(screen.getByLabelText('Last Name'), 'Doe')
-    await user.type(screen.getByLabelText('Email'), 'jane@example.com')
-    await user.type(screen.getByLabelText('Password'), 'Password1')
-    await user.type(screen.getByLabelText('Confirm Password'), 'Password1')
-
-    await user.click(screen.getByRole('button', { name: 'Create Account' }))
+    await fillAndSubmit(user, 'jane@example.com', 'Jane')
 
     await waitFor(() => {
       expect(globalThis.fetch).toHaveBeenCalledWith('/api/bootstrap/provision-tenant', {

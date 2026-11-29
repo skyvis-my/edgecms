@@ -1,4 +1,3 @@
-import type { ComponentType } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -11,19 +10,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
-
-export interface ServiceRow {
-  key: string
-  name: string
-  owner: string
-  binding: string
-  icon: ComponentType<{ className?: string }>
-  subsystem: unknown
-  detail: string
-  status: string
-  latencyLabel: string | null
-  latencyMs: number | null
-}
+import type { ServiceRow } from '../dashboard-model'
 
 export interface ServiceMatrixCardProps {
   serviceRows: ServiceRow[]

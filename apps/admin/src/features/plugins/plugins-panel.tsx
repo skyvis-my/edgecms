@@ -3,6 +3,28 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
 import { usePlugins, useTogglePlugin } from './api'
 
+type PluginState = 'loaded' | 'disabled' | 'blocked'
+
+function statusBadgeVariant(status: PluginState) {
+  if (status === 'loaded') return 'default'
+  if (status === 'disabled') return 'secondary'
+  return 'destructive'
+}
+
+function statusBadgeLabel(status: PluginState) {
+  if (status === 'loaded') return 'Loaded'
+  if (status === 'disabled') return 'Disabled'
+  return 'Blocked'
+}
+
+function joinList(items: string[]) {
+  return items.length > 0 ? items.join(', ') : 'none'
+}
+
+function formatAdminMenuItems(items: { label: string; path: string }[]) {
+  return items.map((item) => `${item.label} (${item.path})`).join(', ')
+}
+
 export function PluginsPanel() {
   const { data: plugins = [], isLoading } = usePlugins()
   const togglePlugin = useTogglePlugin()
@@ -43,20 +65,8 @@ export function PluginsPanel() {
                       disabled={plugin.status === 'blocked' || togglePlugin.isPending}
                       aria-label={`Toggle ${plugin.name}`}
                     />
-                    <Badge
-                      variant={
-                        plugin.status === 'loaded'
-                          ? 'default'
-                          : plugin.status === 'disabled'
-                            ? 'secondary'
-                            : 'destructive'
-                      }
-                    >
-                      {plugin.status === 'loaded'
-                        ? 'Loaded'
-                        : plugin.status === 'disabled'
-                          ? 'Disabled'
-                          : 'Blocked'}
+                    <Badge variant={statusBadgeVariant(plugin.status)}>
+                      {statusBadgeLabel(plugin.status)}
                     </Badge>
                   </div>
                 </CardTitle>
@@ -72,18 +82,17 @@ export function PluginsPanel() {
                   </div>
                 ) : null}
                 <p className='text-xs text-muted-foreground'>
-                  Hooks: {plugin.hooks.length > 0 ? plugin.hooks.join(', ') : 'none'}
+                  Hooks: {joinList(plugin.hooks)}
                 </p>
                 <p className='mt-1 text-xs text-muted-foreground'>
-                  AI tools: {plugin.aiTools.length > 0 ? plugin.aiTools.join(', ') : 'none'}
+                  AI tools: {joinList(plugin.aiTools)}
                 </p>
                 <p className='mt-1 text-xs text-muted-foreground'>
-                  Routes: {plugin.routes.length > 0 ? plugin.routes.join(', ') : 'none'}
+                  Routes: {joinList(plugin.routes)}
                 </p>
                 {plugin.adminMenu.length > 0 ? (
                   <p className='mt-1 text-xs text-muted-foreground'>
-                    Admin menu:{' '}
-                    {plugin.adminMenu.map((item) => `${item.label} (${item.path})`).join(', ')}
+                    Admin menu: {formatAdminMenuItems(plugin.adminMenu)}
                   </p>
                 ) : null}
                 {plugin.reason ? (

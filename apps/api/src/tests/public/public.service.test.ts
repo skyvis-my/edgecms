@@ -60,51 +60,213 @@ describe('publicService', () => {
     vi.restoreAllMocks()
   })
 
+  type VariantParams = Parameters<typeof publicService.getAssetVariant>[0]
+  type ListParams = Parameters<typeof publicService.getCollectionList>[0]
+  type EntryParams = Parameters<typeof publicService.getCollectionEntry>[0]
+  type SingletonParams = Parameters<typeof publicService.getSingletonEntry>[0]
+  type VariantResult = Awaited<ReturnType<typeof publicService.getAssetVariant>>
+  type SnapshotResult = Awaited<ReturnType<typeof publicService.getCollectionList>>
+
+  const postsCollection = { id: 'c1', slug: 'posts' }
+  const settingsCollection = { id: 'c1', slug: 'settings', singleton: true }
+
+  function r2GetMock() {
+    return (r2 as unknown as { get: ReturnType<typeof mock> }).get
+  }
+
+  function stubVariant(
+    data: { key: string; contentType: string },
+    r2Object: Record<string, unknown> = {}
+  ) {
+    mockAssetsService.resolvePublicVariant.mockResolvedValue({ success: true, data })
+    r2GetMock().mockResolvedValue({ body: new ReadableStream(), ...r2Object })
+  }
+
+  function fetchVariant(overrides: Partial<VariantParams> = {}) {
+    return publicService.getAssetVariant({
+      db,
+      r2,
+      assetId: 'a1',
+      variantParam: 'md',
+      accept: null,
+      ...overrides,
+    })
+  }
+
+  function fetchOriginal(rangeHeader: string, overrides: Partial<VariantParams> = {}) {
+    return fetchVariant({ variantParam: 'original', rangeHeader, ...overrides })
+  }
+
+  function fetchList(overrides: Partial<ListParams> = {}) {
+    return publicService.getCollectionList({
+      db,
+      kv,
+      collectionSlug: 'posts',
+      locale: 'en',
+      page: 1,
+      perPage: 25,
+      ...overrides,
+    })
+  }
+
+  function fetchEntry(overrides: Partial<EntryParams> = {}) {
+    return publicService.getCollectionEntry({
+      db,
+      kv,
+      collectionSlug: 'posts',
+      idOrSlug: 'e1',
+      locale: 'en',
+      populateParam: '',
+      depth: 1,
+      ...overrides,
+    })
+  }
+
+  function fetchSingleton(overrides: Partial<SingletonParams> = {}) {
+    return publicService.getSingletonEntry({
+      db,
+      kv,
+      collectionSlug: 'settings',
+      locale: 'en',
+      ...overrides,
+    })
+  }
+
+  function servedVariant(result: VariantResult): Response {
+    if (!result.success) {
+      throw new Error(
+        `Expected a served variant, got ${result.error.status} ${result.error.message}`
+      )
+    }
+    return result.data
+  }
+
+  function servedSnapshot(result: SnapshotResult) {
+    if (!result.success) {
+      throw new Error(`Expected a snapshot, got ${result.error.status} ${result.error.message}`)
+    }
+    return result.data
+  }
+
+  function expectRejected(
+    result: VariantResult | SnapshotResult,
+    status: number,
+    message?: string
+  ) {
+    if (result.success) throw new Error(`Expected a ${status} failure, but the request succeeded`)
+    expect(result.error.status).toBe(status)
+    if (message !== undefined) expect(result.error.message).toBe(message)
+  }
+
+  function stubCollection(collection: Record<string, unknown> = postsCollection) {
+    mockPublicRepository.findCollectionBySlug.mockResolvedValue(collection)
+  }
+
+  function stubKvHit(payload: unknown) {
+    mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
+      tracker?.recordHit('kv')
+      return Promise.resolve(payload)
+    })
+  }
+
+  function stubListSnapshotMiss(snapshot: unknown) {
+    mockKvService.getSnapshot.mockResolvedValue(null)
+    stubCollection()
+    mockSnapshotService.generateListSnapshot.mockResolvedValue(snapshot)
+    mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
+  }
+
+  function stubEntrySnapshotMiss() {
+    mockKvService.getSnapshot.mockResolvedValue(null)
+    stubCollection()
+    mockSnapshotService.generateEntrySnapshot.mockResolvedValue({ entry: { id: 'e1' } })
+    mockSnapshotService.generateCacheTags.mockReturnValue([])
+  }
+
+  function stubSingletonSnapshotMiss(
+    entry: unknown,
+    snapshot: unknown,
+    cacheTags: string[] = []
+  ) {
+    mockKvService.getSnapshot.mockResolvedValue(null)
+    stubCollection(settingsCollection)
+    mockPublicRepository.findFirstVisibleEntryForCollection.mockResolvedValue(entry)
+    mockSnapshotService.generateEntrySnapshot.mockResolvedValue(snapshot)
+    mockSnapshotService.generateCacheTags.mockReturnValue(cacheTags)
+  }
+
+  function expectKvHit(result: SnapshotResult, payload: unknown, cacheTag: string) {
+    const data = servedSnapshot(result)
+    expect(data.payload).toEqual(payload)
+    expect(data.cache.cacheTag).toBe(cacheTag)
+    expect(data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
+    expect(data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
+  }
+
+  function expectSnapshotStored(result: SnapshotResult, payload: unknown) {
+    expect(servedSnapshot(result).payload).toEqual(payload)
+    expect(mockKvService.putSnapshot).toHaveBeenCalled()
+    expect(mockSnapshotService.storeCacheTags).toHaveBeenCalled()
+  }
+
+  function expectEntrySnapshotArgs(populate: string[], depth: number, tenantId?: string) {
+    expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
+      db,
+      'posts',
+      'e1',
+      'en',
+      tenantId,
+      { populate, depth },
+      expect.objectContaining(postsCollection)
+    )
+  }
+
+  function stubRangedRead(fullSize: number, rangedSize: number, httpEtag?: string) {
+    const fullObject = {
+      body: new ReadableStream(),
+      size: fullSize,
+      ...(httpEtag ? { httpEtag } : {}),
+    }
+    const rangedObject = { body: new ReadableStream(), size: rangedSize }
+    const getMock = r2GetMock()
+    getMock.mockImplementation(
+      (key: string, opts?: { range?: { offset: number; length: number } }) =>
+        Promise.resolve(opts?.range ? rangedObject : fullObject)
+    )
+    return getMock
+  }
+
+  function expectNotModified(response: Response) {
+    expect(response.status).toBe(304)
+    expect(response.headers.get('Content-Type')).toBeNull()
+    expect(response.body).toBeNull()
+  }
+
+  function expectRangeNotSatisfiable(response: Response, totalSize: number) {
+    expect(response.status).toBe(416)
+    expect(response.headers.get('Content-Range')).toBe(`bytes */${totalSize}`)
+  }
+
+  function expectServedInFull(response: Response) {
+    expect(response.status).toBe(200)
+    expect(response.headers.get('Content-Range')).toBeNull()
+  }
+
   describe('getAssetVariant', () => {
     it('returns a Response with immutable cache headers when variant is found', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-      })
+      stubVariant({ key: 'assets/a1/variants/md.webp', contentType: 'image/webp' })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: 'image/webp',
-      })
+      const response = servedVariant(await fetchVariant({ accept: 'image/webp' }))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        const response = result.data as Response
-        expect(response.headers.get('Cache-Control')).toBe(
-          'public, max-age=31536000, immutable'
-        )
-        expect(response.headers.get('CDN-Cache-Control')).toBe('public, max-age=31536000')
-        expect(response.headers.get('Content-Type')).toBe('image/webp')
-      }
+      expect(response.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable')
+      expect(response.headers.get('CDN-Cache-Control')).toBe('public, max-age=31536000')
+      expect(response.headers.get('Content-Type')).toBe('image/webp')
     })
 
     it('strips format extension from variant param (e.g. md.webp -> md)', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-      })
+      stubVariant({ key: 'assets/a1/variants/md.webp', contentType: 'image/webp' })
 
-      await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md.webp',
-        accept: null,
-      })
+      await fetchVariant({ variantParam: 'md.webp' })
 
       expect(mockAssetsService.resolvePublicVariant).toHaveBeenCalledWith(
         db,
@@ -121,18 +283,7 @@ describe('publicService', () => {
         error: { message: 'Variant not found' },
       })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'xl',
-        accept: null,
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-      }
+      expectRejected(await fetchVariant({ variantParam: 'xl' }), 404)
     })
 
     it('falls back to original when optimized variant object is missing', async () => {
@@ -145,28 +296,14 @@ describe('publicService', () => {
           fallbackContentType: 'image/png',
         },
       })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValueOnce(null)
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValueOnce({
-        body: new ReadableStream(),
-      })
+      r2GetMock().mockResolvedValueOnce(null)
+      r2GetMock().mockResolvedValueOnce({ body: new ReadableStream() })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-      })
+      const response = servedVariant(await fetchVariant())
 
-      expect(result.success).toBe(true)
       expect(mockAssetsService.resolvePublicVariant).toHaveBeenCalledTimes(1)
-      expect((r2 as unknown as { get: ReturnType<typeof mock> }).get).toHaveBeenNthCalledWith(
-        2,
-        'assets/a1/original/logo.png'
-      )
-      if (result.success) {
-        expect(result.data.headers.get('Content-Type')).toBe('image/png')
-      }
+      expect(r2GetMock()).toHaveBeenNthCalledWith(2, 'assets/a1/original/logo.png')
+      expect(response.headers.get('Content-Type')).toBe('image/png')
     })
 
     it('passes tenantId through to resolvePublicVariant', async () => {
@@ -175,14 +312,7 @@ describe('publicService', () => {
         error: { message: 'not found' },
       })
 
-      await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-        tenantId: 'tenant-1',
-      })
+      await fetchVariant({ tenantId: 'tenant-1' })
 
       expect(mockAssetsService.resolvePublicVariant).toHaveBeenCalledWith(
         db,
@@ -194,370 +324,145 @@ describe('publicService', () => {
     })
 
     it('emits Cache-Tag with tenant scope or global fallback on asset responses', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        etag: 'test-etag-1',
-      })
+      stubVariant(
+        { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
+        { etag: 'test-etag-1' }
+      )
 
-      const tenantResult = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-        tenantId: 'tenant-123',
-      })
-      expect(tenantResult.success).toBe(true)
-      if (tenantResult.success) {
-        expect(tenantResult.data.headers.get('Cache-Tag')).toBe('t:tenant-123:a:a1')
-        expect(tenantResult.data.headers.get('ETag')).toBe('test-etag-1')
-      }
+      const tenantResponse = servedVariant(await fetchVariant({ tenantId: 'tenant-123' }))
+      expect(tenantResponse.headers.get('Cache-Tag')).toBe('t:tenant-123:a:a1')
+      expect(tenantResponse.headers.get('ETag')).toBe('test-etag-1')
 
-      const globalResult = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-      })
-      expect(globalResult.success).toBe(true)
-      if (globalResult.success) {
-        expect(globalResult.data.headers.get('Cache-Tag')).toBe('t:global:a:a1')
-      }
+      const globalResponse = servedVariant(await fetchVariant())
+      expect(globalResponse.headers.get('Cache-Tag')).toBe('t:global:a:a1')
     })
 
     it('returns HTTP 304 Not Modified when if-none-match matches etag or httpEtag', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        httpEtag: '"my-etag-123"',
-      })
+      stubVariant(
+        { key: 'assets/a1/variants/md.webp', contentType: 'image/webp' },
+        { httpEtag: '"my-etag-123"' }
+      )
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-        tenantId: 'tenant-1',
-        ifNoneMatch: '"my-etag-123"',
-      })
+      const response = servedVariant(
+        await fetchVariant({ tenantId: 'tenant-1', ifNoneMatch: '"my-etag-123"' })
+      )
+      expectNotModified(response)
+      expect(response.headers.get('ETag')).toBe('"my-etag-123"')
+      expect(response.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable')
+      expect(response.headers.get('Cache-Tag')).toBe('t:tenant-1:a:a1')
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(304)
-        expect(result.data.headers.get('ETag')).toBe('"my-etag-123"')
-        expect(result.data.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable')
-        expect(result.data.headers.get('Cache-Tag')).toBe('t:tenant-1:a:a1')
-        expect(result.data.headers.get('Content-Type')).toBeNull()
-        expect(result.data.body).toBeNull()
-      }
-
-      const weakMatchResult = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'md',
-        accept: null,
-        request: new Request('http://localhost', {
-          headers: { 'if-none-match': 'W/"my-etag-123"' },
-        }),
-      })
-
-      expect(weakMatchResult.success).toBe(true)
-      if (weakMatchResult.success) {
-        expect(weakMatchResult.data.status).toBe(304)
-        expect(weakMatchResult.data.headers.get('Content-Type')).toBeNull()
-        expect(weakMatchResult.data.body).toBeNull()
-      }
+      const weakMatchResponse = servedVariant(
+        await fetchVariant({
+          request: new Request('http://localhost', {
+            headers: { 'if-none-match': 'W/"my-etag-123"' },
+          }),
+        })
+      )
+      expectNotModified(weakMatchResponse)
     })
 
     it('serves 206 Partial Content with correct byte slice for satisfiable range', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      const fullObject = {
-        body: new ReadableStream(),
-        size: 1000,
-        httpEtag: 'video-etag',
-      }
-      const rangedObject = {
-        body: new ReadableStream(),
-        size: 100,
-      }
-      const getMock = (r2 as unknown as { get: ReturnType<typeof mock> }).get
-      getMock.mockImplementation((key: string, opts?: { range?: { offset: number; length: number } }) => {
-        if (opts?.range) {
-          return Promise.resolve(rangedObject)
-        }
-        return Promise.resolve(fullObject)
-      })
+      stubVariant({ key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' })
+      const getMock = stubRangedRead(1000, 100, 'video-etag')
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        tenantId: 'tenant-x',
-        rangeHeader: 'bytes=0-99',
-      })
+      const response = servedVariant(
+        await fetchOriginal('bytes=0-99', { tenantId: 'tenant-x' })
+      )
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(206)
-        expect(result.data.headers.get('Content-Range')).toBe('bytes 0-99/1000')
-        expect(result.data.headers.get('Content-Length')).toBe('100')
-        expect(result.data.headers.get('Accept-Ranges')).toBe('bytes')
-        expect(result.data.headers.get('Cache-Tag')).toBe('t:tenant-x:a:a1')
-        expect(result.data.headers.get('Content-Type')).toBe('video/mp4')
-        expect(getMock).toHaveBeenCalledWith('assets/a1/original/video.mp4', {
-          range: { offset: 0, length: 100 },
-        })
-      }
+      expect(response.status).toBe(206)
+      expect(response.headers.get('Content-Range')).toBe('bytes 0-99/1000')
+      expect(response.headers.get('Content-Length')).toBe('100')
+      expect(response.headers.get('Accept-Ranges')).toBe('bytes')
+      expect(response.headers.get('Cache-Tag')).toBe('t:tenant-x:a:a1')
+      expect(response.headers.get('Content-Type')).toBe('video/mp4')
+      expect(getMock).toHaveBeenCalledWith('assets/a1/original/video.mp4', {
+        range: { offset: 0, length: 100 },
+      })
     })
 
     it('returns HTTP 416 Range Not Satisfiable when range is unsatisfiable (start >= total)', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 500,
-      })
+      stubVariant({ key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' }, { size: 500 })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=600-800',
-      })
+      const response = servedVariant(await fetchOriginal('bytes=600-800'))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(416)
-        expect(result.data.headers.get('Content-Range')).toBe('bytes */500')
-        expect(result.data.headers.get('Accept-Ranges')).toBe('bytes')
-        expect(result.data.headers.get('Content-Type')).toBeNull()
-        expect(result.data.body).toBeNull()
-      }
+      expectRangeNotSatisfiable(response, 500)
+      expect(response.headers.get('Accept-Ranges')).toBe('bytes')
+      expect(response.headers.get('Content-Type')).toBeNull()
+      expect(response.body).toBeNull()
     })
 
     it('returns HTTP 416 Range Not Satisfiable when range end is before start', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 500,
-      })
+      stubVariant({ key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' }, { size: 500 })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=300-200',
-      })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(416)
-        expect(result.data.headers.get('Content-Range')).toBe('bytes */500')
-      }
+      expectRangeNotSatisfiable(servedVariant(await fetchOriginal('bytes=300-200')), 500)
     })
 
     it('returns HTTP 416 on 0-byte representation when Range header is sent', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/empty.txt', contentType: 'text/plain' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 0,
-      })
+      stubVariant({ key: 'assets/a1/original/empty.txt', contentType: 'text/plain' }, { size: 0 })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=0-0',
-      })
+      const response = servedVariant(await fetchOriginal('bytes=0-0'))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(416)
-        expect(result.data.headers.get('Content-Range')).toBe('bytes */0')
-        expect(result.data.headers.get('Content-Type')).toBeNull()
-      }
+      expectRangeNotSatisfiable(response, 0)
+      expect(response.headers.get('Content-Type')).toBeNull()
     })
 
     it('ignores unknown range unit and serves 200 OK with full representation per RFC 7233 §3.1', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/doc.pdf', contentType: 'application/pdf' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 1000,
-      })
+      stubVariant(
+        { key: 'assets/a1/original/doc.pdf', contentType: 'application/pdf' },
+        { size: 1000 }
+      )
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'items=0-10',
-      })
+      const response = servedVariant(await fetchOriginal('items=0-10'))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(200)
-        expect(result.data.headers.get('Content-Range')).toBeNull()
-        expect(result.data.headers.get('Content-Type')).toBe('application/pdf')
-      }
+      expectServedInFull(response)
+      expect(response.headers.get('Content-Type')).toBe('application/pdf')
     })
 
     it('ignores unsupported multipart byte range and serves 200 OK per RFC 7233 §3.1', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 1000,
-      })
+      stubVariant({ key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' }, { size: 1000 })
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=0-10, 20-30',
-      })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(200)
-        expect(result.data.headers.get('Content-Range')).toBeNull()
-      }
+      expectServedInFull(servedVariant(await fetchOriginal('bytes=0-10, 20-30')))
     })
 
     it('ignores Range and returns 200 OK when If-Range validator does not match per RFC 7233 §3.2', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      ;(r2 as unknown as { get: ReturnType<typeof mock> }).get.mockResolvedValue({
-        body: new ReadableStream(),
-        size: 1000,
-        httpEtag: '"new-etag"',
-      })
+      stubVariant(
+        { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
+        { size: 1000, httpEtag: '"new-etag"' }
+      )
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=0-99',
-        request: new Request('http://localhost', {
-          headers: { 'if-range': '"old-etag"' },
-        }),
-      })
+      const response = servedVariant(
+        await fetchOriginal('bytes=0-99', {
+          request: new Request('http://localhost', { headers: { 'if-range': '"old-etag"' } }),
+        })
+      )
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(200)
-        expect(result.data.headers.get('Content-Range')).toBeNull()
-      }
+      expectServedInFull(response)
     })
 
     it('serves 206 Partial Content when If-Range validator matches per RFC 7233 §3.2', async () => {
-      mockAssetsService.resolvePublicVariant.mockResolvedValue({
-        success: true,
-        data: { key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' },
-      })
-      const fullObject = {
-        body: new ReadableStream(),
-        size: 1000,
-        httpEtag: '"matching-etag"',
-      }
-      const rangedObject = {
-        body: new ReadableStream(),
-        size: 100,
-      }
-      const getMock = (r2 as unknown as { get: ReturnType<typeof mock> }).get
-      getMock.mockImplementation((key: string, opts?: { range?: { offset: number; length: number } }) => {
-        if (opts?.range) return Promise.resolve(rangedObject)
-        return Promise.resolve(fullObject)
-      })
+      stubVariant({ key: 'assets/a1/original/video.mp4', contentType: 'video/mp4' })
+      stubRangedRead(1000, 100, '"matching-etag"')
 
-      const result = await publicService.getAssetVariant({
-        db,
-        r2,
-        assetId: 'a1',
-        variantParam: 'original',
-        accept: null,
-        rangeHeader: 'bytes=0-99',
-        request: new Request('http://localhost', {
-          headers: { 'if-range': '"matching-etag"' },
-        }),
-      })
+      const response = servedVariant(
+        await fetchOriginal('bytes=0-99', {
+          request: new Request('http://localhost', { headers: { 'if-range': '"matching-etag"' } }),
+        })
+      )
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.status).toBe(206)
-        expect(result.data.headers.get('Content-Range')).toBe('bytes 0-99/1000')
-      }
+      expect(response.status).toBe(206)
+      expect(response.headers.get('Content-Range')).toBe('bytes 0-99/1000')
     })
   })
 
   describe('getCollectionList', () => {
     it('returns cached snapshot when KV hit occurs', async () => {
       const cachedData = { entries: [{ id: 'e1' }], total: 1 }
-      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
-        tracker?.recordHit('kv')
-        return Promise.resolve(cachedData)
-      })
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubKvHit(cachedData)
+      stubCollection()
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-      })
+      const result = await fetchList()
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(cachedData)
-        expect(result.data.cache.cacheTag).toBe('collection:posts,locale:en')
-        expect(result.data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
-        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
-      }
+      expectKvHit(result, cachedData, 'collection:posts,locale:en')
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
@@ -565,27 +470,11 @@ describe('publicService', () => {
 
     it('generates and stores snapshot on KV miss', async () => {
       const generatedSnapshot = { entries: [{ id: 'e1' }], total: 1 }
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateListSnapshot.mockResolvedValue(generatedSnapshot)
-      mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
+      stubListSnapshotMiss(generatedSnapshot)
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-      })
+      const result = await fetchList()
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(generatedSnapshot)
-      }
+      expectSnapshotStored(result, generatedSnapshot)
       expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledWith(
         db,
         'posts',
@@ -596,55 +485,30 @@ describe('publicService', () => {
           extraConditions: expect.arrayContaining([]),
           orderByClause: undefined,
         },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
+        expect.objectContaining(postsCollection)
       )
-      expect(mockKvService.putSnapshot).toHaveBeenCalled()
-      expect(mockSnapshotService.storeCacheTags).toHaveBeenCalled()
     })
 
     it('returns 400 when contains targets a non-searchable field', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-        searchFields: ['title'],
-      })
+      stubCollection({ ...postsCollection, searchFields: ['title'] })
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
+      const result = await fetchList({
         filters: [{ field: 'data.body', operator: 'contains', value: 'hello' }],
       })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(400)
-      }
+      expectRejected(result, 400)
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
     })
 
     it('allows contains on allowlisted search fields', async () => {
       const generatedSnapshot = { entries: [{ id: 'e1' }], total: 1 }
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-        searchFields: ['title'],
-      })
+      stubCollection({ ...postsCollection, searchFields: ['title'] })
       mockSnapshotService.generateListSnapshot.mockResolvedValue(generatedSnapshot)
       mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
+      const result = await fetchList({
         filters: [{ field: 'data.title', operator: 'contains', value: 'hello' }],
       })
 
@@ -654,82 +518,35 @@ describe('publicService', () => {
 
     it('returns 404 when snapshot generation returns null', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubCollection()
       mockSnapshotService.generateListSnapshot.mockResolvedValue(null)
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'missing',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Collection not found')
-      }
+      expectRejected(await fetchList({ collectionSlug: 'missing' }), 404, 'Collection not found')
     })
 
     it('returns 404 when collection is missing before generation', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue(null)
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-      })
+      const result = await fetchList()
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-      }
+      expectRejected(result, 404)
       expect(mockSnapshotService.generateListSnapshot).not.toHaveBeenCalled()
     })
 
     it('includes correct locale in cache tag', async () => {
       mockKvService.getSnapshot.mockResolvedValue({ entries: [] })
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubCollection()
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'fr',
-        page: 1,
-        perPage: 25,
-      })
+      const data = servedSnapshot(await fetchList({ locale: 'fr' }))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.cache.cacheTag).toBe('collection:posts,locale:fr')
-      }
+      expect(data.cache.cacheTag).toBe('collection:posts,locale:fr')
     })
 
     it('keeps tenant-scoped KV keying on cache hit without repository calls', async () => {
       mockKvService.getSnapshot.mockResolvedValue({ entries: [] })
 
-      await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-        tenantId: 'tenant-1',
-      })
+      await fetchList({ tenantId: 'tenant-1' })
 
       expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(
         kv,
@@ -747,15 +564,7 @@ describe('publicService', () => {
 
     it('does not cross-return cached list snapshots between tenants with same slug, filter, and locale', async () => {
       const snapshotsByKey = new Map<string, unknown>()
-      const params = {
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-        filters: [{ field: 'status', operator: 'eq', value: 'published' }],
-      }
+      const filters = [{ field: 'status', operator: 'eq', value: 'published' }]
 
       mockKvService.getSnapshot.mockImplementation((_: KVNamespace, key: string) =>
         Promise.resolve(snapshotsByKey.get(key) ?? null)
@@ -785,30 +594,25 @@ describe('publicService', () => {
         'locale:en',
       ])
 
-      const tenantAFirst = await publicService.getCollectionList({ ...params, tenantId: 'tenant-a' })
-      const tenantBFirst = await publicService.getCollectionList({ ...params, tenantId: 'tenant-b' })
-      const tenantASecond = await publicService.getCollectionList({ ...params, tenantId: 'tenant-a' })
+      const tenantAFirst = servedSnapshot(await fetchList({ filters, tenantId: 'tenant-a' }))
+      const tenantBFirst = servedSnapshot(await fetchList({ filters, tenantId: 'tenant-b' }))
+      const tenantASecond = servedSnapshot(await fetchList({ filters, tenantId: 'tenant-a' }))
 
-      expect(tenantAFirst.success).toBe(true)
-      expect(tenantBFirst.success).toBe(true)
-      expect(tenantASecond.success).toBe(true)
-      if (tenantAFirst.success && tenantBFirst.success && tenantASecond.success) {
-        expect(tenantAFirst.data.payload).toEqual({
-          tenantId: 'tenant-a',
-          locale: 'en',
-          entries: [{ id: 'tenant-a-entry', slug: 'posts' }],
-          total: 1,
-          generatedAt: '2026-06-04T00:00:00.000Z',
-        })
-        expect(tenantBFirst.data.payload).toEqual({
-          tenantId: 'tenant-b',
-          locale: 'en',
-          entries: [{ id: 'tenant-b-entry', slug: 'posts' }],
-          total: 1,
-          generatedAt: '2026-06-04T00:00:00.000Z',
-        })
-        expect(tenantASecond.data.payload).toEqual(tenantAFirst.data.payload)
-      }
+      expect(tenantAFirst.payload).toEqual({
+        tenantId: 'tenant-a',
+        locale: 'en',
+        entries: [{ id: 'tenant-a-entry', slug: 'posts' }],
+        total: 1,
+        generatedAt: '2026-06-04T00:00:00.000Z',
+      })
+      expect(tenantBFirst.payload).toEqual({
+        tenantId: 'tenant-b',
+        locale: 'en',
+        entries: [{ id: 'tenant-b-entry', slug: 'posts' }],
+        total: 1,
+        generatedAt: '2026-06-04T00:00:00.000Z',
+      })
+      expect(tenantASecond.payload).toEqual(tenantAFirst.payload)
       expect(mockSnapshotService.generateListSnapshot).toHaveBeenCalledTimes(2)
       const storedKeys = Array.from(snapshotsByKey.keys()).sort()
       expect(storedKeys).toHaveLength(2)
@@ -818,19 +622,9 @@ describe('publicService', () => {
     })
 
     it('keys list snapshots by filters and sort params', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
-      mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
+      stubListSnapshotMiss({ entries: [] })
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
+      const result = await fetchList({
         page: 2,
         perPage: 10,
         filters: [{ field: 'status', operator: 'eq', value: 'published' }],
@@ -853,34 +647,18 @@ describe('publicService', () => {
           extraConditions: expect.arrayContaining([expect.any(Object)]),
           orderByClause: expect.any(Object),
         },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
+        expect.objectContaining(postsCollection)
       )
     })
 
     it('resolves cache TTLs from dynamic TTL computation', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateListSnapshot.mockResolvedValue({ entries: [] })
-      mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'locale:en'])
+      stubListSnapshotMiss({ entries: [] })
       mockComputeDynamicTTL.mockResolvedValue(30)
 
-      const result = await publicService.getCollectionList({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-        page: 1,
-        perPage: 25,
-      })
+      const data = servedSnapshot(await fetchList())
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.cache.browserTTL).toBeLessThanOrEqual(60)
-        expect(result.data.cache.cdnTTL).toBeLessThanOrEqual(300)
-      }
+      expect(data.cache.browserTTL).toBeLessThanOrEqual(60)
+      expect(data.cache.cdnTTL).toBeLessThanOrEqual(300)
       expect(mockComputeDynamicTTL).toHaveBeenCalled()
     })
   })
@@ -888,247 +666,83 @@ describe('publicService', () => {
   describe('getCollectionEntry', () => {
     it('returns cached entry snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1', title: 'Hello' } }
-      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
-        tracker?.recordHit('kv')
-        return Promise.resolve(cachedData)
-      })
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubKvHit(cachedData)
+      stubCollection()
 
-      const result = await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: '',
-        depth: 1,
-      })
+      const result = await fetchEntry()
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(cachedData)
-        expect(result.data.cache.cacheTag).toBe('collection:posts,locale:en,entry:e1')
-        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
-      }
+      expectKvHit(result, cachedData, 'collection:posts,locale:en,entry:e1')
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
     })
 
     it('passes tenantId through to all downstream calls', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
-      mockSnapshotService.generateCacheTags.mockReturnValue([])
+      stubEntrySnapshotMiss()
 
-      await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: '',
-        depth: 1,
-        tenantId: 'tenant-1',
-      })
+      await fetchEntry({ tenantId: 'tenant-1' })
 
-      expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(
-        kv,
-        'posts',
-        'en',
-        'tenant-1'
-      )
+      expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(kv, 'posts', 'en', 'tenant-1')
       expect(mockPublicRepository.findCollectionBySlug).toHaveBeenCalledWith(
         db,
         'posts',
         'tenant-1'
       )
-      expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
-        db,
-        'posts',
-        'e1',
-        'en',
-        'tenant-1',
-        { populate: [], depth: 1 },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
-      )
+      expectEntrySnapshotArgs([], 1, 'tenant-1')
     })
 
     it('generates and caches snapshot on KV miss', async () => {
       const generatedSnapshot = { entry: { id: 'e1' } }
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubCollection()
       mockSnapshotService.generateEntrySnapshot.mockResolvedValue(generatedSnapshot)
       mockSnapshotService.generateCacheTags.mockReturnValue(['collection:c1', 'entry:e1'])
 
-      const result = await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: '',
-        depth: 1,
-      })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(generatedSnapshot)
-      }
-      expect(mockKvService.putSnapshot).toHaveBeenCalled()
-      expect(mockSnapshotService.storeCacheTags).toHaveBeenCalled()
+      expectSnapshotStored(await fetchEntry(), generatedSnapshot)
     })
 
     it('returns 404 when entry snapshot generation returns null', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
+      stubCollection()
       mockSnapshotService.generateEntrySnapshot.mockResolvedValue(null)
 
-      const result = await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'missing',
-        locale: 'en',
-        populateParam: '',
-        depth: 1,
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Entry not found or not published')
-      }
+      expectRejected(
+        await fetchEntry({ idOrSlug: 'missing' }),
+        404,
+        'Entry not found or not published'
+      )
     })
 
     it('clamps depth between 1 and 3', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
-      mockSnapshotService.generateCacheTags.mockReturnValue([])
+      stubEntrySnapshotMiss()
 
-      await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: 'author',
-        depth: 99,
-      })
+      await fetchEntry({ populateParam: 'author', depth: 99 })
 
-      expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
-        db,
-        'posts',
-        'e1',
-        'en',
-        undefined,
-        { populate: ['author'], depth: 3 },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
-      )
+      expectEntrySnapshotArgs(['author'], 3)
     })
 
     it('normalizes populate param with deduplication and sorting', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
-      mockSnapshotService.generateCacheTags.mockReturnValue([])
+      stubEntrySnapshotMiss()
 
-      await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: 'tags, author, tags',
-        depth: 1,
-      })
+      await fetchEntry({ populateParam: 'tags, author, tags' })
 
-      expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
-        db,
-        'posts',
-        'e1',
-        'en',
-        undefined,
-        { populate: ['author', 'tags'], depth: 1 },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
-      )
+      expectEntrySnapshotArgs(['author', 'tags'], 1)
     })
 
     it('handles wildcard populate param', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
-      mockSnapshotService.generateCacheTags.mockReturnValue([])
+      stubEntrySnapshotMiss()
 
-      await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: '*',
-        depth: 1,
-      })
+      await fetchEntry({ populateParam: '*' })
 
-      expect(mockSnapshotService.generateEntrySnapshot).toHaveBeenCalledWith(
-        db,
-        'posts',
-        'e1',
-        'en',
-        undefined,
-        { populate: ['*'], depth: 1 },
-        expect.objectContaining({ id: 'c1', slug: 'posts' })
-      )
+      expectEntrySnapshotArgs(['*'], 1)
     })
 
     it('returns 404 when collection is missing before generation', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue(null)
 
-      const result = await publicService.getCollectionEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        idOrSlug: 'e1',
-        locale: 'en',
-        populateParam: '',
-        depth: 1,
-      })
+      const result = await fetchEntry()
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Collection not found')
-      }
+      expectRejected(result, 404, 'Collection not found')
       expect(mockSnapshotService.generateEntrySnapshot).not.toHaveBeenCalled()
     })
   })
@@ -1136,30 +750,12 @@ describe('publicService', () => {
   describe('getSingletonEntry', () => {
     it('returns cached singleton snapshot on KV hit', async () => {
       const cachedData = { entry: { id: 'e1' } }
-      mockKvService.getSnapshot.mockImplementation((_: KVNamespace, __: string, tracker) => {
-        tracker?.recordHit('kv')
-        return Promise.resolve(cachedData)
-      })
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'settings',
-        singleton: true,
-      })
+      stubKvHit(cachedData)
+      stubCollection(settingsCollection)
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'settings',
-        locale: 'en',
-      })
+      const result = await fetchSingleton()
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(cachedData)
-        expect(result.data.cache.cacheTag).toBe('collection:settings,locale:en')
-        expect(result.data.cache.debugHeaders['X-Cache-Status']).toBe('HIT')
-        expect(result.data.cache.debugHeaders['X-Cache-Source']).toBe('kv')
-      }
+      expectKvHit(result, cachedData, 'collection:settings,locale:en')
       expect(mockPublicRepository.findCollectionBySlug).not.toHaveBeenCalled()
       expect(mockComputeDynamicTTL).not.toHaveBeenCalled()
     })
@@ -1168,154 +764,55 @@ describe('publicService', () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
       mockPublicRepository.findCollectionBySlug.mockResolvedValue(null)
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'missing',
-        locale: 'en',
-      })
+      const result = await fetchSingleton({ collectionSlug: 'missing' })
 
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Collection not found')
-      }
+      expectRejected(result, 404, 'Collection not found')
     })
 
     it('returns 400 when collection is not a singleton', async () => {
       mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'posts',
-        singleton: false,
-      })
+      stubCollection({ ...postsCollection, singleton: false })
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'posts',
-        locale: 'en',
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(400)
-        expect(result.error.message).toBe('Collection is not a singleton')
-      }
+      expectRejected(
+        await fetchSingleton({ collectionSlug: 'posts' }),
+        400,
+        'Collection is not a singleton'
+      )
     })
 
     it('returns 404 when no published entry exists for singleton', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'settings',
-        singleton: true,
-      })
-      mockPublicRepository.findFirstVisibleEntryForCollection.mockResolvedValue(undefined)
+      stubSingletonSnapshotMiss(undefined, null)
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'settings',
-        locale: 'en',
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('No published entry found for singleton collection')
-      }
+      expectRejected(
+        await fetchSingleton(),
+        404,
+        'No published entry found for singleton collection'
+      )
     })
 
     it('generates and caches singleton snapshot on miss', async () => {
       const generatedSnapshot = { entry: { id: 'e1' } }
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'settings',
-        singleton: true,
-      })
-      mockPublicRepository.findFirstVisibleEntryForCollection.mockResolvedValue({
-        id: 'e1',
-        collectionId: 'c1',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue(generatedSnapshot)
-      mockSnapshotService.generateCacheTags.mockReturnValue([
-        'collection:c1',
-        'entry:e1',
-        'locale:en',
-      ])
+      stubSingletonSnapshotMiss(
+        { id: 'e1', collectionId: 'c1' },
+        generatedSnapshot,
+        ['collection:c1', 'entry:e1', 'locale:en']
+      )
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'settings',
-        locale: 'en',
-      })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.payload).toEqual(generatedSnapshot)
-      }
-      expect(mockKvService.putSnapshot).toHaveBeenCalled()
-      expect(mockSnapshotService.storeCacheTags).toHaveBeenCalled()
+      expectSnapshotStored(await fetchSingleton(), generatedSnapshot)
     })
 
     it('returns 404 when snapshot generation fails for singleton', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'settings',
-        singleton: true,
-      })
-      mockPublicRepository.findFirstVisibleEntryForCollection.mockResolvedValue({
-        id: 'e1',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue(null)
+      stubSingletonSnapshotMiss({ id: 'e1' }, null)
 
-      const result = await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'settings',
-        locale: 'en',
-      })
-
-      expect(result.success).toBe(false)
-      if (!result.success) {
-        expect(result.error.status).toBe(404)
-        expect(result.error.message).toBe('Failed to generate snapshot')
-      }
+      expectRejected(await fetchSingleton(), 404, 'Failed to generate snapshot')
     })
 
     it('passes tenantId through to all downstream calls', async () => {
-      mockKvService.getSnapshot.mockResolvedValue(null)
-      mockPublicRepository.findCollectionBySlug.mockResolvedValue({
-        id: 'c1',
-        slug: 'settings',
-        singleton: true,
-      })
-      mockPublicRepository.findFirstVisibleEntryForCollection.mockResolvedValue({
-        id: 'e1',
-      })
-      mockSnapshotService.generateEntrySnapshot.mockResolvedValue({
-        entry: { id: 'e1' },
-      })
-      mockSnapshotService.generateCacheTags.mockReturnValue([])
+      stubSingletonSnapshotMiss({ id: 'e1' }, { entry: { id: 'e1' } })
 
-      await publicService.getSingletonEntry({
-        db,
-        kv,
-        collectionSlug: 'settings',
-        locale: 'en',
-        tenantId: 'tenant-1',
-      })
+      await fetchSingleton({ tenantId: 'tenant-1' })
 
-      expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(
-        kv,
-        'settings',
-        'en',
-        'tenant-1'
-      )
+      expect(mockKvService.getCurrentVersion).toHaveBeenCalledWith(kv, 'settings', 'en', 'tenant-1')
       expect(mockPublicRepository.findCollectionBySlug).toHaveBeenCalledWith(
         db,
         'settings',

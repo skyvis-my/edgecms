@@ -1,6 +1,25 @@
 import { expect, type Page, test } from '@playwright/test'
+import {
+  authPrefixHandler,
+  bootstrapStatusHandler,
+  collectionDetailHandler,
+  type CommandHandlers,
+  commandsHandler,
+  createEntryHandler,
+  deleteEntryHandler,
+  entriesListHandler,
+  entryDetailHandler,
+  installMockApi,
+  resourceListHandler,
+  statusTransitionHandler,
+  syncPushHandler,
+  syncPullHandler,
+  syncStreamHandler,
+  tenantsListHandler,
+  updateEntryHandler,
+} from './e2e-helpers'
 import type { Asset, Collection, Entry, Tenant } from './mock-api'
-import { SESSION_CACHE, fulfillJson, nowIso, parseCommandPayload } from './mock-api'
+import { fulfillJson, nowIso } from './mock-api'
 
 type Webhook = {
   id: string
@@ -166,222 +185,32 @@ const buildInitialState = (): MockState => {
   }
 }
 
-function applyCommand(state: MockState, rawEnvelope: unknown): Entry | null {
-  const { type, payload } = parseCommandPayload(rawEnvelope)
-  if (!type || !payload) return null
-
-  if (type === 'createEntry') {
-    const now = nowIso()
-    const entryId = `entry-${state.entries.length + 1}`
-    const entry: Entry = {
-      id: entryId,
-      collectionId: String(payload.collectionId ?? 'col-posts'),
-      slug: String(payload.slug ?? `entry-${entryId}`),
-      status: 'draft',
-      data:
-        typeof payload.data === 'object' && payload.data !== null
-          ? (payload.data as Record<string, unknown>)
-          : {},
-      version: 1,
-      createdAt: now,
-      updatedAt: now,
-    }
-    state.entries.unshift(entry)
-    return entry
-  }
-
-  if (type === 'updateEntry') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? {
-            ...entry,
-            data: {
-              ...entry.data,
-              ...(typeof payload.data === 'object' ? (payload.data as Record<string, unknown>) : {}),
-            },
-            version: entry.version + 1,
-            updatedAt: nowIso(),
-          }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  if (type === 'deleteEntry') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.filter((entry) => entry.id !== entryId)
-    return null
-  }
-
-  if (type === 'publishNow') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? { ...entry, status: 'published' as const, updatedAt: nowIso(), version: entry.version + 1 }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  if (type === 'unpublishNow') {
-    const entryId = String(payload.entryId ?? '')
-    state.entries = state.entries.map((entry) =>
-      entry.id === entryId
-        ? { ...entry, status: 'draft' as const, updatedAt: nowIso(), version: entry.version + 1 }
-        : entry
-    )
-    return state.entries.find((entry) => entry.id === entryId) ?? null
-  }
-
-  return null
-}
-
-function routeMatches(pathname: string, suffix: string) {
-  return pathname === suffix || pathname.endsWith(`/tenants/acme${suffix}`)
+const commandHandlers: CommandHandlers = {
+  createEntry: createEntryHandler({ honorRequestedStatus: false }),
+  updateEntry: updateEntryHandler,
+  deleteEntry: deleteEntryHandler,
+  publishNow: statusTransitionHandler('published'),
+  unpublishNow: statusTransitionHandler('draft'),
 }
 
 async function setupMockApi(page: Page, state: MockState) {
-  await page.route('**://*/api/**', async (route) => {
-    const request = route.request()
-    const method = request.method()
-    const url = new URL(request.url())
-    const { pathname, searchParams } = url
-
-    if (pathname === '/api/bootstrap/status') {
-      await fulfillJson(route, { needsOnboarding: false, userCount: 1 })
-      return
-    }
-
-    if (pathname.startsWith('/api/auth/')) {
-      await fulfillJson(route, SESSION_CACHE)
-      return
-    }
-
-    if (routeMatches(pathname, '/admin/sync/stream')) {
-      await route.fulfill({
-        status: 200,
-        headers: {
-          'content-type': 'text/event-stream',
-          'cache-control': 'no-cache',
-          connection: 'keep-alive',
-        },
-        body: 'event: connected\ndata: ok\n\n',
-      })
-      return
-    }
-
-    if (method === 'GET' && pathname === '/api/admin/tenants') {
-      await fulfillJson(route, state.tenants)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/collections')) {
-      await fulfillJson(route, state.collections)
-      return
-    }
-    if (
-      method === 'GET' &&
-      /\/api\/(?:tenants\/[^/]+\/)?admin\/collections\/[^/]+$/.test(pathname)
-    ) {
-      const id = pathname.split('/').pop() ?? ''
-      const col = state.collections.find((c) => c.id === id || c.slug === id)
-      await fulfillJson(route, col ?? null, col ? 200 : 404)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/entries')) {
-      const collectionId = searchParams.get('collectionId')
-      const status = searchParams.get('status')
-      const pageNum = Number(searchParams.get('page') ?? '1')
-      const perPage = Number(searchParams.get('perPage') ?? '20')
-
-      let filtered = [...state.entries]
-      if (collectionId) {
-        const col = state.collections.find((c) => c.id === collectionId || c.slug === collectionId)
-        filtered = col ? filtered.filter((e) => e.collectionId === col.id) : []
-      }
-      if (status) filtered = filtered.filter((e) => e.status === status)
-
-      const start = (pageNum - 1) * perPage
-      const data = filtered.slice(start, start + perPage)
-
-      await fulfillJson(route, {
-        data,
-        meta: {
-          pagination: {
-            total: filtered.length,
-            page: pageNum,
-            perPage,
-            hasMore: start + perPage < filtered.length,
-          },
-        },
-      })
-      return
-    }
-
-    if (
-      method === 'GET' &&
-      /\/api\/(?:tenants\/[^/]+\/)?admin\/entries\/[^/]+$/.test(pathname)
-    ) {
-      const entryId = pathname.split('/').pop() ?? ''
-      const entry = state.entries.find((e) => e.id === entryId || e.slug === entryId)
-      await fulfillJson(route, entry ?? null, entry ? 200 : 404)
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/commands')) {
-      const body = request.postDataJSON()
-      const resultData = applyCommand(state, body)
-      state.commandSeq += 1
-      const { type } = parseCommandPayload(body)
-      await fulfillJson(route, {
-        commandId: `cmd-${state.commandSeq}`,
-        type: type ?? 'unknown',
-        status: 'success',
-        data: resultData ?? undefined,
-        executedAt: nowIso(),
-      })
-      return
-    }
-
-    if (method === 'POST' && routeMatches(pathname, '/admin/sync/push')) {
-      const body = request.postDataJSON() as { commands?: unknown[] }
-      const commands = Array.isArray(body?.commands) ? body.commands : []
-      for (const cmd of commands) applyCommand(state, cmd)
-      await fulfillJson(route, {
-        results: commands.map((_, i) => ({ index: i, status: 'success' })),
-      })
-      return
-    }
-    if (method === 'GET' && routeMatches(pathname, '/admin/sync/pull')) {
-      const cursor = Number(searchParams.get('cursor') ?? '0')
-      await fulfillJson(route, { changes: [], cursor, hasMore: false })
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/assets')) {
-      await fulfillJson(route, state.assets)
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/webhooks')) {
-      await fulfillJson(route, { success: true, data: state.webhooks })
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
-      await fulfillJson(route, { success: true, data: state.users })
-      return
-    }
-
-    if (method === 'GET' && routeMatches(pathname, '/admin/plugins')) {
-      await fulfillJson(route, { success: true, data: [] })
-      return
-    }
-
-    await fulfillJson(route, {})
-  })
+  await installMockApi(page, state, [
+    bootstrapStatusHandler({ requireGet: false }),
+    authPrefixHandler,
+    syncStreamHandler,
+    tenantsListHandler,
+    resourceListHandler('/admin/collections', (core) => core.collections),
+    collectionDetailHandler,
+    entriesListHandler,
+    entryDetailHandler,
+    commandsHandler(state, commandHandlers),
+    syncPushHandler(state, commandHandlers),
+    syncPullHandler,
+    resourceListHandler('/admin/assets', (core) => core.assets),
+    resourceListHandler('/admin/webhooks', (core) => core.webhooks, { envelope: true }),
+    resourceListHandler('/admin/users', (core) => core.users, { envelope: true }),
+    resourceListHandler('/admin/plugins', () => [], { envelope: true }),
+  ])
 }
 
 test.beforeEach(async ({ page }) => {

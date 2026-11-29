@@ -1,44 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
+import { createChainableDb } from '../helpers/chainable-db'
+
 const { aiImportsRepository } = await import(
   `../../ai/imports.repository?unmocked=${Date.now()}`
 )
-
-function createChainableDb(opts: { selectResults?: unknown[][]; returningResult?: unknown[] }) {
-  const selectResults = opts.selectResults ?? [[]]
-  const returningResult = opts.returningResult ?? []
-  let selectCallIndex = 0
-
-  const makeSelectChain = () => {
-    const currentResult = selectResults[selectCallIndex] ?? []
-    selectCallIndex++
-
-    const chainBase = {
-      from: vi.fn().mockReturnThis(),
-      where: vi.fn().mockReturnThis(),
-      all: vi.fn().mockResolvedValue(currentResult),
-      orderBy: vi.fn().mockReturnThis(),
-      limit: vi.fn().mockReturnThis(),
-      offset: vi.fn().mockReturnThis(),
-    }
-    return Object.assign(Promise.resolve(currentResult), chainBase)
-  }
-
-  const returningPromise = Object.assign(Promise.resolve(returningResult), {})
-  const mutationChain = {
-    values: vi.fn().mockReturnThis(),
-    set: vi.fn().mockReturnThis(),
-    where: vi.fn().mockReturnThis(),
-    returning: vi.fn().mockReturnValue(returningPromise),
-  }
-
-  return {
-    select: vi.fn().mockImplementation(() => makeSelectChain()),
-    insert: vi.fn().mockReturnValue(mutationChain),
-    update: vi.fn().mockReturnValue(mutationChain),
-    delete: vi.fn().mockReturnValue(mutationChain),
-  }
-}
 
 describe('aiImportsRepository', () => {
   beforeEach(() => {

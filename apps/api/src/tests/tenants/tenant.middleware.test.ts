@@ -54,6 +54,33 @@ mock.module('@/auth/auth.middleware', () => ({
 const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
 const { clearTenantIsolateCache, setTenantIsolateCacheEnabled } = await import('../../tenants/tenant-cache')
 
+const TENANT_TIMESTAMP = '2026-02-07T00:00:00Z'
+
+function makeTenant(id: string, slug: string, name: string, status = 'active') {
+  return {
+    id,
+    slug,
+    name,
+    status,
+    createdAt: TENANT_TIMESTAMP,
+    updatedAt: TENANT_TIMESTAMP,
+  }
+}
+
+async function fetchTenant(slug: string) {
+  const app = new Elysia()
+    .use(tenantMiddleware)
+    .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+      tenant,
+    }))
+
+  return app.handle(
+    new Request(`http://localhost/test/${slug}`, {
+      method: 'GET',
+    })
+  )
+}
+
 describe('Tenant Middleware', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -61,28 +88,9 @@ describe('Tenant Middleware', () => {
   })
 
   it('should resolve valid tenant slug to context', async () => {
-    const mockTenant = {
-      id: 'tenant-123',
-      slug: 'acme',
-      name: 'Acme Corp',
-      status: 'active',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
+    mockFindBySlug.mockResolvedValue(makeTenant('tenant-123', 'acme', 'Acme Corp'))
 
-    mockFindBySlug.mockResolvedValue(mockTenant)
-
-    const app = new Elysia()
-      .use(tenantMiddleware)
-      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-        tenant,
-      }))
-
-    const response = await app.handle(
-      new Request('http://localhost/test/acme', {
-        method: 'GET',
-      })
-    )
+    const response = await fetchTenant('acme')
 
     expect(response.status).toBe(200)
     const data = await response.json()
@@ -104,72 +112,26 @@ describe('Tenant Middleware', () => {
   it('should return 404 for unknown tenant slug', async () => {
     mockFindBySlug.mockResolvedValue(undefined)
 
-    const app = new Elysia()
-      .use(tenantMiddleware)
-      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-        tenant,
-      }))
-
-    const response = await app.handle(
-      new Request('http://localhost/test/unknown', {
-        method: 'GET',
-      })
-    )
+    const response = await fetchTenant('unknown')
 
     expect(response.status).toBe(404)
     expect(mockFindBySlug).toHaveBeenCalledWith({}, 'unknown')
   })
 
   it('should return 403 for inactive tenant', async () => {
-    const mockTenant = {
-      id: 'tenant-456',
-      slug: 'suspended',
-      name: 'Suspended Corp',
-      status: 'inactive',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
-
-    mockFindBySlug.mockResolvedValue(mockTenant)
-
-    const app = new Elysia()
-      .use(tenantMiddleware)
-      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-        tenant,
-      }))
-
-    const response = await app.handle(
-      new Request('http://localhost/test/suspended', {
-        method: 'GET',
-      })
+    mockFindBySlug.mockResolvedValue(
+      makeTenant('tenant-456', 'suspended', 'Suspended Corp', 'inactive')
     )
+
+    const response = await fetchTenant('suspended')
 
     expect(response.status).toBe(403)
   })
 
   it('should attach shared resource mode for all tenants', async () => {
-    const mockTenant = {
-      id: 'tenant-789',
-      slug: 'newcorp',
-      name: 'New Corp',
-      status: 'active',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
+    mockFindBySlug.mockResolvedValue(makeTenant('tenant-789', 'newcorp', 'New Corp'))
 
-    mockFindBySlug.mockResolvedValue(mockTenant)
-
-    const app = new Elysia()
-      .use(tenantMiddleware)
-      .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-        tenant,
-      }))
-
-    const response = await app.handle(
-      new Request('http://localhost/test/newcorp', {
-        method: 'GET',
-      })
-    )
+    const response = await fetchTenant('newcorp')
 
     expect(response.status).toBe(200)
     const data = (await response.json()) as { tenant?: TenantContext }
@@ -193,16 +155,7 @@ describe('Tenant Middleware', () => {
   })
 
   it('should expose tenant context to downstream handlers', async () => {
-    const mockTenant = {
-      id: 'tenant-999',
-      slug: 'testcorp',
-      name: 'Test Corp',
-      status: 'active',
-      createdAt: '2026-02-07T00:00:00Z',
-      updatedAt: '2026-02-07T00:00:00Z',
-    }
-
-    mockFindBySlug.mockResolvedValue(mockTenant)
+    mockFindBySlug.mockResolvedValue(makeTenant('tenant-999', 'testcorp', 'Test Corp'))
 
     const app = new Elysia()
       .use(tenantMiddleware)
@@ -234,16 +187,7 @@ describe('Tenant Middleware', () => {
     })
 
     it('allows authenticated user who is a tenant member', async () => {
-      const mockTenant = {
-        id: 'tenant-123',
-        slug: 'acme',
-        name: 'Acme Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-123', 'acme', 'Acme Corp'))
       mockGetSession.mockResolvedValue({
         user: { id: 'user-1', email: 'user@example.com', emailVerified: true },
         session: { id: 'session-1' },
@@ -252,184 +196,88 @@ describe('Tenant Middleware', () => {
         tenantId: 'tenant-123',
         userId: 'user-1',
         role: 'admin',
-        createdAt: '2026-02-07T00:00:00Z',
+        createdAt: TENANT_TIMESTAMP,
       })
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/acme', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('acme')
 
       expect(response.status).toBe(200)
       expect(mockFindTenantUser).toHaveBeenCalledWith({}, 'tenant-123', 'user-1')
     })
 
     it('rejects authenticated user who is not a tenant member', async () => {
-      const mockTenant = {
-        id: 'tenant-456',
-        slug: 'restricted',
-        name: 'Restricted Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-456', 'restricted', 'Restricted Corp'))
       mockGetSession.mockResolvedValue({
         user: { id: 'user-2', email: 'outsider@example.com', emailVerified: true },
         session: { id: 'session-2' },
       })
       mockFindTenantUser.mockResolvedValue(undefined)
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/restricted', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('restricted')
 
       expect(response.status).toBe(403)
       expect(mockFindTenantUser).toHaveBeenCalledWith({}, 'tenant-456', 'user-2')
     })
 
     it('allows unauthenticated requests (public routes)', async () => {
-      const mockTenant = {
-        id: 'tenant-789',
-        slug: 'public',
-        name: 'Public Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-789', 'public', 'Public Corp'))
       mockGetSession.mockResolvedValue(undefined)
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/public', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('public')
 
       expect(response.status).toBe(200)
       expect(mockFindTenantUser).not.toHaveBeenCalled()
     })
 
     it('allows super-admin users without tenant membership', async () => {
-      const mockTenant = {
-        id: 'tenant-900',
-        slug: 'enterprise',
-        name: 'Enterprise Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
       mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com, super@example.com'
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-900', 'enterprise', 'Enterprise Corp'))
       mockGetSession.mockResolvedValue({
         user: { id: 'super-1', email: 'super@example.com', emailVerified: true },
         session: { id: 'session-super' },
       })
       mockFindTenantUser.mockResolvedValue(undefined)
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/enterprise', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('enterprise')
 
       expect(response.status).toBe(200)
       expect(mockFindTenantUser).not.toHaveBeenCalled()
     })
 
     it('allows users with superadmin session role without tenant membership', async () => {
-      const mockTenant = {
-        id: 'tenant-901',
-        slug: 'enterprise-role',
-        name: 'Enterprise Role Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
       mockEnv.SUPER_ADMIN_EMAILS = undefined
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(
+        makeTenant('tenant-901', 'enterprise-role', 'Enterprise Role Corp')
+      )
       mockGetSession.mockResolvedValue({
-        user: { id: 'super-2', email: 'not-listed@example.com', emailVerified: true, role: 'superadmin' },
+        user: {
+          id: 'super-2',
+          email: 'not-listed@example.com',
+          emailVerified: true,
+          role: 'superadmin',
+        },
         session: { id: 'session-super-role' },
       })
       mockFindTenantUser.mockResolvedValue(undefined)
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/enterprise-role', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('enterprise-role')
 
       expect(response.status).toBe(200)
       expect(mockFindTenantUser).not.toHaveBeenCalled()
     })
 
     it('allows users with super-admin role present on session payload without tenant membership', async () => {
-      const mockTenant = {
-        id: 'tenant-902',
-        slug: 'enterprise-session-role',
-        name: 'Enterprise Session Role Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
       mockEnv.SUPER_ADMIN_EMAILS = undefined
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(
+        makeTenant('tenant-902', 'enterprise-session-role', 'Enterprise Session Role Corp')
+      )
       mockGetSession.mockResolvedValue({
         user: { id: 'super-3', email: 'not-listed@example.com', emailVerified: true },
         session: { id: 'session-super-role-alt', role: 'super-admin' },
       })
       mockFindTenantUser.mockResolvedValue(undefined)
 
-      const app = new Elysia()
-        .use(tenantMiddleware)
-        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
-          tenant,
-        }))
-
-      const response = await app.handle(
-        new Request('http://localhost/test/enterprise-session-role', {
-          method: 'GET',
-        })
-      )
+      const response = await fetchTenant('enterprise-session-role')
 
       expect(response.status).toBe(200)
       expect(mockFindTenantUser).not.toHaveBeenCalled()
@@ -448,16 +296,9 @@ describe('Tenant Middleware', () => {
     })
 
     it('bypasses D1 lookup on second request in same isolate and clears on invalidation', async () => {
-      const mockTenant = {
-        id: 'tenant-isolate-1',
-        slug: 'isolate-test',
-        name: 'Isolate Test Corp',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      }
-
-      mockFindBySlug.mockResolvedValue(mockTenant)
+      mockFindBySlug.mockResolvedValue(
+        makeTenant('tenant-isolate-1', 'isolate-test', 'Isolate Test Corp')
+      )
 
       const app = new Elysia()
         .use(tenantMiddleware)
@@ -497,14 +338,9 @@ describe('Tenant Middleware', () => {
       expect(mockFindBySlug).toHaveBeenCalledTimes(1)
 
       clearTenantIsolateCache('nonexistent-tenant')
-      mockFindBySlug.mockResolvedValueOnce({
-        id: 'newly-created-id',
-        slug: 'nonexistent-tenant',
-        name: 'Newly Created',
-        status: 'active',
-        createdAt: '2026-02-07T00:00:00Z',
-        updatedAt: '2026-02-07T00:00:00Z',
-      })
+      mockFindBySlug.mockResolvedValueOnce(
+        makeTenant('newly-created-id', 'nonexistent-tenant', 'Newly Created')
+      )
       const res3 = await app.handle(new Request('http://localhost/test/nonexistent-tenant'))
       expect(res3.status).toBe(200)
       expect(mockFindBySlug).toHaveBeenCalledTimes(2)

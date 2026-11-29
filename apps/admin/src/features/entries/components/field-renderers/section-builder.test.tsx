@@ -3,6 +3,13 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { SectionBuilder } from './section-builder'
 import type { SectionBlock } from '@edgecms/schemas'
 
+function expectBlocksSwapped(onChange: ReturnType<typeof vi.fn>) {
+  expect(onChange).toHaveBeenCalledTimes(1)
+  const [reordered] = onChange.mock.calls[0] as [SectionBlock[]]
+  expect(reordered[0]!.id).toBe('b2')
+  expect(reordered[1]!.id).toBe('b1')
+}
+
 describe('SectionBuilder Field Renderer', () => {
   const defaultField = {
     name: 'sections',
@@ -133,10 +140,7 @@ describe('SectionBuilder Field Renderer', () => {
     const moveDownButtons = screen.getAllByLabelText('Move section down')
     fireEvent.click(moveDownButtons[0]!)
 
-    expect(onChange).toHaveBeenCalledTimes(1)
-    const [reordered] = onChange.mock.calls[0] as [SectionBlock[]]
-    expect(reordered[0]!.id).toBe('b2')
-    expect(reordered[1]!.id).toBe('b1')
+    expectBlocksSwapped(onChange)
   })
 
   it('duplicates an existing block', () => {
@@ -626,10 +630,7 @@ describe('SectionBuilder Field Renderer', () => {
     expect(onChange).not.toHaveBeenCalled()
 
     fireEvent.dragOver(card2)
-    expect(onChange).toHaveBeenCalledTimes(1)
-    const [reordered] = onChange.mock.calls[0] as [SectionBlock[]]
-    expect(reordered[0]!.id).toBe('b2')
-    expect(reordered[1]!.id).toBe('b1')
+    expectBlocksSwapped(onChange)
 
     fireEvent.dragEnd(card1)
   })
@@ -653,10 +654,7 @@ describe('SectionBuilder Field Renderer', () => {
 
     const moveUpButtons = screen.getAllByLabelText('Move section up')
     fireEvent.click(moveUpButtons[1]!)
-    expect(onChange).toHaveBeenCalledTimes(1)
-    const [reordered] = onChange.mock.calls[0] as [SectionBlock[]]
-    expect(reordered[0]!.id).toBe('b2')
-    expect(reordered[1]!.id).toBe('b1')
+    expectBlocksSwapped(onChange)
   })
 
   it('adds each section block type via add buttons', () => {

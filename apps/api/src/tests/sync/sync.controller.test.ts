@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { stubWorkerEnvAuth } from '../helpers/mock-auth-env'
 
-const mockDb = {}
-const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
 const mockFindEntryById = vi.fn()
 const mockFindChangesAfterCursor = vi.fn()
@@ -11,7 +10,7 @@ const mockFindExistingChangeLogEntry = vi.fn()
 const mockInsertChangeLogEntry = vi.fn()
 const mockFindTenantBySlug = vi.fn()
 const syncListeners = new Map<string, Set<(event: { type: 'change'; timestamp: string }) => void>>()
-let mockAuthUser: { id: string; role?: string; email?: string } = { id: 'u1' }
+const { db: mockDb, kv: mockKv, setAuthUser } = stubWorkerEnvAuth({ id: 'u1' })
 let mockTenantContext:
   | {
       tenant: {
@@ -22,20 +21,6 @@ let mockTenantContext:
       }
     }
   | undefined
-
-vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: {} as R2Bucket },
-}))
-
-vi.mock('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new Elysia().macro({
-    auth: {
-      derive() {
-        return { user: mockAuthUser }
-      },
-    },
-  }),
-}))
 
 vi.mock('@/commands/engine', () => ({ executeCommand: mockExecuteCommand }))
 vi.mock('@/entries/entries.repository', () => ({
@@ -100,7 +85,7 @@ describe('syncController', () => {
     vi.clearAllMocks()
     syncListeners.clear()
     mockTenantContext = undefined
-    mockAuthUser = { id: 'u1', role: 'viewer', email: 'viewer@example.com' }
+    setAuthUser({ id: 'u1', role: 'viewer', email: 'viewer@example.com' })
     mockFindEntryById.mockResolvedValue({
       id: 'entry-1',
       version: 7,
@@ -230,7 +215,7 @@ describe('syncController', () => {
   })
 
   it('GET /pull allows admin users to scope global sync by tenant slug', async () => {
-    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    setAuthUser({ id: 'u1', role: 'admin', email: 'admin@example.com' })
     mockFindChangesAfterCursor.mockResolvedValueOnce([])
 
     const response = await app.handle(
@@ -248,7 +233,7 @@ describe('syncController', () => {
   })
 
   it('GET /pull allows admin users to sync across all tenants using wildcard selector', async () => {
-    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    setAuthUser({ id: 'u1', role: 'admin', email: 'admin@example.com' })
     mockFindChangesAfterCursor.mockResolvedValueOnce([])
 
     const response = await app.handle(
@@ -504,7 +489,7 @@ describe('syncController', () => {
   })
 
   it('GET /stream allows admin users to subscribe to tenant-scoped channel from global route', async () => {
-    mockAuthUser = { id: 'u1', role: 'admin', email: 'admin@example.com' }
+    setAuthUser({ id: 'u1', role: 'admin', email: 'admin@example.com' })
     const response = await app.handle(
       new Request('http://localhost/api/admin/sync/stream?tenantSlug=tenant-a')
     )

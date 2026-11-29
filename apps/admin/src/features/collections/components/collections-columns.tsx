@@ -1,8 +1,13 @@
 import type { ColumnDef } from '@tanstack/react-table'
-import { createSelectColumn, DataTableColumnHeader } from '@/components/data-table'
+import {
+  createRelativeTimeColumn,
+  createSelectColumn,
+  createSlugColumn,
+  DataTableColumnHeader,
+  stickyColumnMeta,
+} from '@/components/data-table'
 import { LongText } from '@/components/long-text'
 import { Badge } from '@/components/ui/badge'
-import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { cn } from '@/lib/utils'
 import type { CollectionDefinition } from '../api/collections-api'
 import { CollectionsRowActions } from './collections-row-actions'
@@ -15,21 +20,10 @@ export const collectionsColumns: ColumnDef<CollectionDefinition>[] = [
     cell: ({ row }) => (
       <LongText className='max-w-36 ps-3 font-medium'>{row.getValue('name')}</LongText>
     ),
-    meta: {
-      className: cn(
-        'drop-shadow-[0_1px_2px_rgb(0_0_0_/_0.1)] dark:drop-shadow-[0_1px_2px_rgb(255_255_255_/_0.1)]',
-        'ps-0.5 max-md:sticky start-6 @4xl/content:table-cell @4xl/content:drop-shadow-none'
-      ),
-    },
+    meta: stickyColumnMeta,
     enableHiding: false,
   },
-  {
-    accessorKey: 'slug',
-    header: ({ column }) => <DataTableColumnHeader column={column} title='Slug' />,
-    cell: ({ row }) => (
-      <div className='w-fit ps-2 text-nowrap text-muted-foreground'>{row.getValue('slug')}</div>
-    ),
-  },
+  createSlugColumn<CollectionDefinition>(),
   {
     accessorKey: 'singleton',
     header: ({ column }) => <DataTableColumnHeader column={column} title='Type' />,
@@ -57,18 +51,7 @@ export const collectionsColumns: ColumnDef<CollectionDefinition>[] = [
     },
     enableSorting: false,
   },
-  {
-    accessorKey: 'createdAt',
-    header: ({ column }) => <DataTableColumnHeader column={column} title='Created' />,
-    cell: ({ row }) => {
-      const createdAt = row.getValue('createdAt') as string
-      return (
-        <div className='text-nowrap' title={toBrowserDateTime(createdAt) ?? undefined}>
-          {toRelativeTime(createdAt)}
-        </div>
-      )
-    },
-  },
+  createRelativeTimeColumn<CollectionDefinition>('createdAt', 'Created'),
   {
     id: 'actions',
     cell: CollectionsRowActions,

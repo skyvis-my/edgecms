@@ -1,19 +1,7 @@
 import type { Env } from '@/env'
+import { timingSafeEqual } from '@/shared/utils/timing-safe-equal'
 
 export const TENANT_MCP_PATH = /^\/api\/tenants\/[^/]+\/api\/mcp\/?$/
-
-const encoder = new TextEncoder()
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const aBytes = encoder.encode(a)
-  const bBytes = encoder.encode(b)
-  if (aBytes.byteLength !== bBytes.byteLength) return false
-  let mismatch = 0
-  for (let i = 0; i < aBytes.byteLength; i++) {
-    mismatch |= aBytes[i]! ^ bBytes[i]!
-  }
-  return mismatch === 0
-}
 
 export function readApiKeyHeader(request: Request): string | undefined {
   const value = request.headers.get('x-edgecms-api-key')?.trim()

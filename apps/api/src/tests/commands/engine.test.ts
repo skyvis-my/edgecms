@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
-import type { CommandEnvelope } from '@edgecms/schemas/commands'
-import type { CommandContext } from '../../commands/engine'
+import type { VerifyReceiptResult } from '@/ai/preview-receipt.service'
+import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
+import type { AuditEntry, CommandContext } from '../../commands/engine'
 
 mock.module('@/commands/handlers/entry-handlers', () => ({
   handleCreateEntry: vi.fn(),
@@ -72,10 +73,123 @@ const mockPublishSyncEvent = publishSyncEvent as unknown as ReturnType<typeof mo
 const mockPluginExecute = pluginRegistry.execute as unknown as ReturnType<typeof mock>
 let mockEventBusEmit: ReturnType<typeof vi.spyOn>
 
+const TEST_ACTOR = { userId: 'user1', source: 'admin' } as const
+const COMMITTED_AT = '2026-06-08T00:00:00.000Z'
+const SAMPLE_DIFF = [{ field: 'status', before: null, after: 'draft', action: 'add' }]
+
+type HandlerMock = ReturnType<typeof mock>
+
+function envelope(
+  type: CommandEnvelope['type'],
+  payload: Record<string, unknown> = {},
+  extra: Partial<CommandEnvelope> = {}
+): CommandEnvelope {
+  return {
+    type,
+    payload,
+    actor: TEST_ACTOR,
+    timestamp: new Date().toISOString(),
+    ...extra,
+  }
+}
+
+function mockSuccess(
+  handler: HandlerMock,
+  data: Record<string, unknown> = {},
+  auditEntries: AuditEntry[] = []
+) {
+  handler.mockResolvedValue({ success: true, data, auditEntries })
+}
+
+function mockFailure(handler: HandlerMock, code: string, message: string) {
+  handler.mockResolvedValue({ success: false, error: { code, message } })
+}
+
+function mockDryRunDiff() {
+  mockComputeDiff.mockResolvedValue(SAMPLE_DIFF as unknown as DiffEntry[])
+}
+
+const emitMetadata = () => ({
+  commandId: 'cmd-uuid',
+  actor: TEST_ACTOR,
+  syncChannel: 'global',
+  outboxEventId: 'cmd-uuid',
+})
+
+function expectEmitted(event: string, after: Record<string, unknown>) {
+  expect(mockEventBusEmit).toHaveBeenCalledWith(
+    event,
+    { before: null, after, metadata: emitMetadata() },
+    { eventId: 'cmd-uuid' }
+  )
+}
+
+function committedRecord(
+  id: string,
+  commandType: CommandEnvelope['type'],
+  fields: {
+    payload?: Record<string, unknown>
+    result?: Record<string, unknown>
+    status?: 'success' | 'failed' | 'dry_run'
+  } = {}
+) {
+  return {
+    id,
+    commandType,
+    payload: fields.payload ?? {},
+    actor: TEST_ACTOR,
+    result: fields.result ?? {},
+    status: fields.status ?? 'success',
+    tenantScope: null,
+    executedAt: COMMITTED_AT,
+  }
+}
+
+async function stubCommittedCommand(record: ReturnType<typeof committedRecord>) {
+  const { commandsRepository } = await import('../../commands/commands.repository')
+  return vi.spyOn(commandsRepository, 'findById').mockResolvedValue(record)
+}
+
+// Models a duplicate arriving first, missing the row, then finding it on retry.
+async function stubCommittedCommandAfterMiss(record: ReturnType<typeof committedRecord>) {
+  const { commandsRepository } = await import('../../commands/commands.repository')
+  let findCount = 0
+  return vi.spyOn(commandsRepository, 'findById').mockImplementation(async () => {
+    findCount += 1
+    return findCount === 1 ? null : record
+  })
+}
+
+async function stubProcessedCommandCollision() {
+  const { commandsRepository } = await import('../../commands/commands.repository')
+  return vi
+    .spyOn(commandsRepository, 'insertProcessedCommand')
+    .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
+}
+
+async function stubReceiptVerificationFailure(
+  error: NonNullable<VerifyReceiptResult['error']> = 'RECEIPT_ALREADY_USED',
+  message = 'Preview receipt already executed'
+) {
+  const receiptModule = await import('@/ai/preview-receipt.service')
+  return vi
+    .spyOn(receiptModule, 'verifyPreviewReceipt')
+    .mockResolvedValue({ valid: false, error, message })
+}
+
 describe('executeCommand', () => {
   let ctx: CommandContext
   const insertValues = vi.fn().mockReturnThis()
   const mockInsert = vi.fn().mockReturnValue({ values: insertValues })
+
+  const run = (command: CommandEnvelope, context: CommandContext = ctx): Promise<CommandResult> =>
+    executeCommand(context, command)
+
+  function attachKV(): KVNamespace {
+    const kv = {} as KVNamespace
+    ctx.kv = kv
+    return kv
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -98,48 +212,25 @@ describe('executeCommand', () => {
 
   describe('handler routing', () => {
     it('routes createEntry to handleCreateEntry', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(result.status).toBe('success')
       expect(mockCreateEntry).toHaveBeenCalledWith(ctx, { collectionId: 'c1', data: {} }, undefined)
     })
 
     it('routes publishNow to handlePublishNow', async () => {
-      mockPublishNow.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', status: 'published' },
-        auditEntries: [],
-      })
+      mockSuccess(mockPublishNow, { id: 'e1', status: 'published' })
 
-      const result = await executeCommand(ctx, {
-        type: 'publishNow',
-        payload: { entryId: 'e1' },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('publishNow', { entryId: 'e1' }))
 
       expect(result.status).toBe('success')
       expect(mockPublishNow).toHaveBeenCalled()
     })
 
     it('returns failed for unknown command type', async () => {
-      const result = await executeCommand(ctx, {
-        type: 'unknownCommand' as CommandEnvelope['type'],
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('unknownCommand' as CommandEnvelope['type']))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('UNKNOWN_COMMAND')
@@ -148,13 +239,10 @@ describe('executeCommand', () => {
 
   describe('plugin hooks', () => {
     it('executes beforeCommand and afterCommand hooks with command metadata', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      const result = await executeCommand(
+      const result = await run(
+        envelope('createEntry', { collectionId: 'c1', data: {} }),
         {
           ...ctx,
           tenantScope: 'tenant-1',
@@ -163,12 +251,6 @@ describe('executeCommand', () => {
             pathname: '/api/admin/commands',
             method: 'POST',
           },
-        },
-        {
-          type: 'createEntry',
-          payload: { collectionId: 'c1', data: {} },
-          actor: { userId: 'user1', source: 'admin' },
-          timestamp: new Date().toISOString(),
         }
       )
 
@@ -199,19 +281,10 @@ describe('executeCommand', () => {
 
     it('continues command execution when plugin hook throws', async () => {
       mockPluginExecute.mockRejectedValueOnce(new Error('Plugin failed'))
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(result.status).toBe('success')
       expect(consoleSpy).toHaveBeenCalledWith(
@@ -227,16 +300,11 @@ describe('executeCommand', () => {
 
   describe('dry-run mode', () => {
     it('computes diff without executing handler', async () => {
-      const diffEntries = [{ field: 'status', before: null, after: 'draft', action: 'add' }]
-      mockComputeDiff.mockResolvedValue(diffEntries as unknown as DiffEntry[])
+      mockDryRunDiff()
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-        dryRun: true,
-      })
+      const result = await run(
+        envelope('createEntry', { collectionId: 'c1', data: {} }, { dryRun: true })
+      )
 
       expect(result.status).toBe('dry_run')
       expect(result.diff).toBeDefined()
@@ -246,13 +314,7 @@ describe('executeCommand', () => {
     it('returns failed on dry-run error', async () => {
       mockComputeDiff.mockRejectedValue(new Error('Diff computation failed'))
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-        dryRun: true,
-      })
+      const result = await run(envelope('createEntry', {}, { dryRun: true }))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('DRY_RUN_ERROR')
@@ -261,35 +323,20 @@ describe('executeCommand', () => {
 
   describe('handler result handling', () => {
     it('returns success with data on successful handler', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', slug: 'test' },
-        auditEntries: [{ entityType: 'entry', entityId: 'e1', action: 'create' }],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1', slug: 'test' }, [
+        { entityType: 'entry', entityId: 'e1', action: 'create' },
+      ])
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(result.status).toBe('success')
       expect(result.data).toEqual({ id: 'e1', slug: 'test' })
     })
 
     it('returns failed when handler reports failure', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: false,
-        error: { code: 'NOT_FOUND', message: 'Collection not found' },
-      })
+      mockFailure(mockCreateEntry, 'NOT_FOUND', 'Collection not found')
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'bad', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry', { collectionId: 'bad', data: {} }))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('NOT_FOUND')
@@ -298,12 +345,7 @@ describe('executeCommand', () => {
     it('returns failed with INTERNAL_ERROR on handler exception', async () => {
       mockCreateEntry.mockRejectedValue(new Error('Unexpected DB error'))
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry'))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('INTERNAL_ERROR')
@@ -312,23 +354,12 @@ describe('executeCommand', () => {
 
   describe('cache invalidation', () => {
     it('triggers cache invalidation when KV is available and command succeeds', async () => {
-      const mockKV = {} as KVNamespace
-      ctx.kv = mockKV
-
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      const mockKV = attachKV()
+      mockSuccess(mockCreateEntry, { id: 'e1' })
       mockExtractTags.mockReturnValue(['collection:c1'])
       mockInvalidateByTags.mockResolvedValue({ invalidatedKeys: ['key1'] })
 
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(mockExtractTags).toHaveBeenCalled()
       expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1'])
@@ -336,40 +367,19 @@ describe('executeCommand', () => {
 
     it('does not trigger cache invalidation without KV', async () => {
       ctx.kv = undefined
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
-
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('createEntry'))
 
       expect(mockInvalidateByTags).not.toHaveBeenCalled()
     })
 
     it('passes updateEntry payload with only entryId to async tag extractor', async () => {
-      const mockKV = {} as KVNamespace
-      ctx.kv = mockKV
-
-      mockUpdateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      const mockKV = attachKV()
+      mockSuccess(mockUpdateEntry, { id: 'e1' })
       mockExtractTags.mockReturnValue(['collection:c1', 'entry:e1'])
 
-      await executeCommand(ctx, {
-        type: 'updateEntry',
-        payload: { entryId: 'e1', data: { title: 'Updated' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('updateEntry', { entryId: 'e1', data: { title: 'Updated' } }))
 
       expect(mockExtractTags).toHaveBeenCalledWith(
         ctx.db,
@@ -384,22 +394,11 @@ describe('executeCommand', () => {
     })
 
     it('passes bulkUpdate entryIds payload through to tag extractor', async () => {
-      const mockKV = {} as KVNamespace
-      ctx.kv = mockKV
-
-      mockBulkUpdate.mockResolvedValue({
-        success: true,
-        data: { updated: [], errors: [], totalUpdated: 0, totalFailed: 0 },
-        auditEntries: [],
-      })
+      attachKV()
+      mockSuccess(mockBulkUpdate, { updated: [], errors: [], totalUpdated: 0, totalFailed: 0 })
       mockExtractTags.mockReturnValue(['entry:e1', 'entry:e2', 'collection:c1'])
 
-      await executeCommand(ctx, {
-        type: 'bulkUpdate',
-        payload: { entryIds: ['e1', 'e2'], updates: { status: 'published' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('bulkUpdate', { entryIds: ['e1', 'e2'], updates: { status: 'published' } }))
 
       expect(mockExtractTags).toHaveBeenCalledWith(
         ctx.db,
@@ -410,23 +409,12 @@ describe('executeCommand', () => {
     })
 
     it('passes tenant sync channel to async tag extractor', async () => {
-      const mockKV = {} as KVNamespace
-      ctx.kv = mockKV
+      const mockKV = attachKV()
       ctx.syncChannel = 'tenant-1'
-
-      mockUpdateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockUpdateEntry, { id: 'e1' })
       mockExtractTags.mockReturnValue(['collection:c1', 'entry:e1'])
 
-      await executeCommand(ctx, {
-        type: 'updateEntry',
-        payload: { entryId: 'e1', data: { title: 'Updated' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('updateEntry', { entryId: 'e1', data: { title: 'Updated' } }))
 
       expect(mockExtractTags).toHaveBeenCalledWith(
         ctx.db,
@@ -443,70 +431,33 @@ describe('executeCommand', () => {
 
   describe('transaction handling', () => {
     it('executes sub-commands sequentially', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
-      mockUpdateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      mockSuccess(mockUpdateEntry, { id: 'e1' })
 
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: {
+      const result = await run(
+        envelope('transaction', {
           commands: [
-            {
-              type: 'createEntry',
-              payload: { collectionId: 'c1', data: {} },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
-            {
-              type: 'updateEntry',
-              payload: { entryId: 'e1', data: { title: 'Updated' } },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
+            envelope('createEntry', { collectionId: 'c1', data: {} }),
+            envelope('updateEntry', { entryId: 'e1', data: { title: 'Updated' } }),
           ],
-        },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+        })
+      )
 
       expect(result.type).toBe('transaction')
       expect(result.status).toBe('success')
     })
 
     it('stops on first failure in transaction', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: false,
-        error: { code: 'NOT_FOUND', message: 'Collection not found' },
-      })
+      mockFailure(mockCreateEntry, 'NOT_FOUND', 'Collection not found')
 
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: {
+      const result = await run(
+        envelope('transaction', {
           commands: [
-            {
-              type: 'createEntry',
-              payload: { collectionId: 'bad', data: {} },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
-            {
-              type: 'updateEntry',
-              payload: { entryId: 'e1', data: {} },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
+            envelope('createEntry', { collectionId: 'bad', data: {} }),
+            envelope('updateEntry', { entryId: 'e1', data: {} }),
           ],
-        },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+        })
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('TRANSACTION_FAILED')
@@ -514,24 +465,14 @@ describe('executeCommand', () => {
     })
 
     it('rejects transaction without commands array', async () => {
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('transaction'))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('VALIDATION_ERROR')
     })
 
     it('rejects transaction with empty commands array', async () => {
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: { commands: [] },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('transaction', { commands: [] }))
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('VALIDATION_ERROR')
@@ -539,33 +480,16 @@ describe('executeCommand', () => {
     })
 
     it('fails fast when transaction contains unknown command type', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: {
+      const result = await run(
+        envelope('transaction', {
           commands: [
-            {
-              type: 'createEntry',
-              payload: { collectionId: 'c1', data: {} },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
-            {
-              type: 'unknownCommand' as CommandEnvelope['type'],
-              payload: {},
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            },
+            envelope('createEntry', { collectionId: 'c1', data: {} }),
+            envelope('unknownCommand' as CommandEnvelope['type']),
           ],
-        },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+        })
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('VALIDATION_ERROR')
@@ -573,21 +497,9 @@ describe('executeCommand', () => {
     })
 
     it('rejects nested transactions before executing sub-commands', async () => {
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: {
-          commands: [
-            {
-              type: 'transaction',
-              payload: { commands: [] },
-              actor: { userId: 'user1', source: 'admin' },
-              timestamp: new Date().toISOString(),
-            } as CommandEnvelope,
-          ],
-        },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope('transaction', { commands: [envelope('transaction', { commands: [] })] })
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('VALIDATION_ERROR')
@@ -598,177 +510,66 @@ describe('executeCommand', () => {
 
   describe('webhook event emission', () => {
     it('does NOT emit events for dry-run commands', async () => {
-      mockComputeDiff.mockResolvedValue([
-        { field: 'status', before: null, after: 'draft', action: 'add' },
-      ] as unknown as DiffEntry[])
+      mockDryRunDiff()
 
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-        dryRun: true,
-      })
+      await run(envelope('createEntry', { collectionId: 'c1', data: {} }, { dryRun: true }))
 
       expect(mockEventBusEmit).not.toHaveBeenCalled()
     })
 
     it('does NOT emit events for failed commands', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: false,
-        error: { code: 'NOT_FOUND', message: 'Collection not found' },
-      })
+      mockFailure(mockCreateEntry, 'NOT_FOUND', 'Collection not found')
 
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'bad', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('createEntry', { collectionId: 'bad', data: {} }))
 
       expect(mockEventBusEmit).not.toHaveBeenCalled()
     })
 
     it('emits entry.created event for successful createEntry', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', collectionId: 'c1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1', collectionId: 'c1' })
 
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Test' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('createEntry', { collectionId: 'c1', data: { title: 'Test' } }))
 
-      expect(mockEventBusEmit).toHaveBeenCalledWith(
-        'entry.created',
-        {
-          before: null,
-          after: { id: 'e1', collectionId: 'c1' },
-          metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global', outboxEventId: 'cmd-uuid' },
-        },
-        { eventId: 'cmd-uuid' }
-      )
+      expectEmitted('entry.created', { id: 'e1', collectionId: 'c1' })
     })
 
     it('emits entry.updated event for successful updateEntry', async () => {
-      mockUpdateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', data: { title: 'Updated' } },
-        auditEntries: [],
-      })
+      mockSuccess(mockUpdateEntry, { id: 'e1', data: { title: 'Updated' } })
 
-      await executeCommand(ctx, {
-        type: 'updateEntry',
-        payload: { entryId: 'e1', data: { title: 'Updated' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('updateEntry', { entryId: 'e1', data: { title: 'Updated' } }))
 
-      expect(mockEventBusEmit).toHaveBeenCalledWith(
-        'entry.updated',
-        {
-          before: null,
-          after: { id: 'e1', data: { title: 'Updated' } },
-          metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global', outboxEventId: 'cmd-uuid' },
-        },
-        { eventId: 'cmd-uuid' }
-      )
+      expectEmitted('entry.updated', { id: 'e1', data: { title: 'Updated' } })
     })
 
     it('emits entry.deleted event for successful deleteEntry', async () => {
-      mockDeleteEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockDeleteEntry, { id: 'e1' })
 
-      await executeCommand(ctx, {
-        type: 'deleteEntry',
-        payload: { entryId: 'e1' },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('deleteEntry', { entryId: 'e1' }))
 
-      expect(mockEventBusEmit).toHaveBeenCalledWith(
-        'entry.deleted',
-        {
-          before: null,
-          after: { id: 'e1' },
-          metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global', outboxEventId: 'cmd-uuid' },
-        },
-        { eventId: 'cmd-uuid' }
-      )
+      expectEmitted('entry.deleted', { id: 'e1' })
     })
 
     it('emits entry.published event for successful publishNow', async () => {
-      mockPublishNow.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', status: 'published' },
-        auditEntries: [],
-      })
+      mockSuccess(mockPublishNow, { id: 'e1', status: 'published' })
 
-      await executeCommand(ctx, {
-        type: 'publishNow',
-        payload: { entryId: 'e1' },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('publishNow', { entryId: 'e1' }))
 
-      expect(mockEventBusEmit).toHaveBeenCalledWith(
-        'entry.published',
-        {
-          before: null,
-          after: { id: 'e1', status: 'published' },
-          metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global', outboxEventId: 'cmd-uuid' },
-        },
-        { eventId: 'cmd-uuid' }
-      )
+      expectEmitted('entry.published', { id: 'e1', status: 'published' })
     })
 
     it('emits relation.linked event for successful linkRelation', async () => {
-      mockLinkRelation.mockResolvedValue({
-        success: true,
-        data: { sourceId: 'e1', targetId: 'e2' },
-        auditEntries: [],
-      })
+      mockSuccess(mockLinkRelation, { sourceId: 'e1', targetId: 'e2' })
 
-      await executeCommand(ctx, {
-        type: 'linkRelation',
-        payload: { sourceId: 'e1', targetId: 'e2', fieldId: 'author' },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('linkRelation', { sourceId: 'e1', targetId: 'e2', fieldId: 'author' }))
 
-      expect(mockEventBusEmit).toHaveBeenCalledWith(
-        'relation.linked',
-        {
-          before: null,
-          after: { sourceId: 'e1', targetId: 'e2' },
-          metadata: { commandId: 'cmd-uuid', actor: { userId: 'user1', source: 'admin' }, syncChannel: 'global', outboxEventId: 'cmd-uuid' },
-        },
-        { eventId: 'cmd-uuid' }
-      )
+      expectEmitted('relation.linked', { sourceId: 'e1', targetId: 'e2' })
     })
 
     it('does NOT throw if event emission fails', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
-
+      mockSuccess(mockCreateEntry, { id: 'e1' })
       mockEventBusEmit.mockRejectedValue(new Error('Queue unavailable'))
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: {} },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(result.status).toBe('success')
       expect(mockEventBusEmit).toHaveBeenCalled()
@@ -777,23 +578,13 @@ describe('executeCommand', () => {
 
   describe('sync event emission', () => {
     it('emits a sync change event for successful commands with audit entries', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', slug: 'test' },
-        auditEntries: [{ entityType: 'entry', entityId: 'e1', action: 'create' }],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1', slug: 'test' }, [
+        { entityType: 'entry', entityId: 'e1', action: 'create' },
+      ])
 
-      await executeCommand(
-        {
-          ...ctx,
-          syncChannel: 'tenant-1',
-        },
-        {
-          type: 'createEntry',
-          payload: { collectionId: 'c1', data: { title: 'Test' } },
-          actor: { userId: 'user1', source: 'admin' },
-          timestamp: new Date().toISOString(),
-        }
+      await run(
+        envelope('createEntry', { collectionId: 'c1', data: { title: 'Test' } }),
+        { ...ctx, syncChannel: 'tenant-1' }
       )
 
       expect(mockPublishSyncEvent).toHaveBeenCalledWith(
@@ -803,18 +594,9 @@ describe('executeCommand', () => {
     })
 
     it('does not emit sync change event when command has no audit entries', async () => {
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Test' } },
-        actor: { userId: 'user1', source: 'admin' },
-        timestamp: new Date().toISOString(),
-      })
+      await run(envelope('createEntry', { collectionId: 'c1', data: { title: 'Test' } }))
 
       expect(mockPublishSyncEvent).not.toHaveBeenCalled()
     })
@@ -823,24 +605,22 @@ describe('executeCommand', () => {
   describe('preview receipt consumption (C-10)', () => {
     it('consumes preview receipt directly inside executeCommand upon mutation success', async () => {
       const receiptModule = await import('@/ai/preview-receipt.service')
-      const markConsumedSpy = vi.spyOn(receiptModule, 'markPreviewReceiptConsumed').mockResolvedValue(true)
+      const markConsumedSpy = vi
+        .spyOn(receiptModule, 'markPreviewReceiptConsumed')
+        .mockResolvedValue(true)
       const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
         valid: true,
       })
 
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', title: 'Mutated' },
-        auditEntries: [],
-      })
+      mockSuccess(mockCreateEntry, { id: 'e1', title: 'Mutated' })
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Mutated' } },
-        actor: { userId: 'user1', source: 'admin' },
-        previewReceipt: 'rcpt-valid-1',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'Mutated' } },
+          { previewReceipt: 'rcpt-valid-1' }
+        )
+      )
 
       expect(result.status).toBe('success')
       expect(verifyReceiptSpy).toHaveBeenCalled()
@@ -851,20 +631,15 @@ describe('executeCommand', () => {
     })
 
     it('rejects execution when preview receipt verification fails', async () => {
-      const receiptModule = await import('@/ai/preview-receipt.service')
-      const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
-        valid: false,
-        error: 'RECEIPT_ALREADY_USED',
-        message: 'Preview receipt already executed',
-      })
+      const verifyReceiptSpy = await stubReceiptVerificationFailure()
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Replay' } },
-        actor: { userId: 'user1', source: 'admin' },
-        previewReceipt: 'rcpt-consumed-1',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'Replay' } },
+          { previewReceipt: 'rcpt-consumed-1' }
+        )
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('INVALID_PREVIEW_RECEIPT')
@@ -876,23 +651,21 @@ describe('executeCommand', () => {
     it('verifies a receipt bound to the request tenant scope (MCP/AI on tenant routes)', async () => {
       const receiptModule = await import('@/ai/preview-receipt.service')
       receiptModule.__resetPreviewReceiptStoreForTests()
-      const envelope: CommandEnvelope = {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Scoped' } },
-        actor: { userId: 'user1', source: 'ai' },
-        dryRun: true,
-        timestamp: new Date().toISOString(),
-      }
+      const command = envelope(
+        'createEntry',
+        { collectionId: 'c1', data: { title: 'Scoped' } },
+        { actor: { userId: 'user1', source: 'ai' }, dryRun: true }
+      )
       const receipt = await receiptModule.createPreviewReceipt({
-        commands: [envelope],
+        commands: [command],
         userId: 'user1',
         tenantId: 'tenant-1',
       })
-      mockCreateEntry.mockResolvedValue({ success: true, data: { id: 'e1' }, auditEntries: [] })
+      mockSuccess(mockCreateEntry, { id: 'e1' })
 
-      const result = await executeCommand(
-        { ...ctx, tenantScope: 'tenant-1' },
-        { ...envelope, dryRun: false, previewReceipt: receipt.receiptId }
+      const result = await run(
+        { ...command, dryRun: false, previewReceipt: receipt.receiptId },
+        { ...ctx, tenantScope: 'tenant-1' }
       )
 
       expect(result.error?.code).toBeUndefined()
@@ -905,22 +678,20 @@ describe('executeCommand', () => {
     it('still refuses a receipt minted for another tenant', async () => {
       const receiptModule = await import('@/ai/preview-receipt.service')
       receiptModule.__resetPreviewReceiptStoreForTests()
-      const envelope: CommandEnvelope = {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Foreign' } },
-        actor: { userId: 'user1', source: 'ai' },
-        dryRun: true,
-        timestamp: new Date().toISOString(),
-      }
+      const command = envelope(
+        'createEntry',
+        { collectionId: 'c1', data: { title: 'Foreign' } },
+        { actor: { userId: 'user1', source: 'ai' }, dryRun: true }
+      )
       const receipt = await receiptModule.createPreviewReceipt({
-        commands: [envelope],
+        commands: [command],
         userId: 'user1',
         tenantId: 'tenant-2',
       })
 
-      const result = await executeCommand(
-        { ...ctx, tenantScope: 'tenant-1' },
-        { ...envelope, dryRun: false, previewReceipt: receipt.receiptId }
+      const result = await run(
+        { ...command, dryRun: false, previewReceipt: receipt.receiptId },
+        { ...ctx, tenantScope: 'tenant-1' }
       )
 
       expect(result.status).toBe('failed')
@@ -931,25 +702,20 @@ describe('executeCommand', () => {
 
   describe('durable command idempotency (C-10)', () => {
     it('returns prior committed success result without re-executing mutations', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
-        id: 'idem_key-abc',
-        commandType: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'First' } },
-        actor: { userId: 'user1', source: 'admin' },
-        result: { id: 'e1', title: 'First' },
-        status: 'success',
-        tenantScope: null,
-        executedAt: '2026-06-08T00:00:00.000Z',
-      })
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_key-abc', 'createEntry', {
+          payload: { collectionId: 'c1', data: { title: 'First' } },
+          result: { id: 'e1', title: 'First' },
+        })
+      )
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'First' } },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'key-abc',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'First' } },
+          { idempotencyKey: 'key-abc' }
+        )
+      )
 
       expect(result.status).toBe('success')
       expect(result.commandId).toBe('idem_key-abc')
@@ -960,25 +726,17 @@ describe('executeCommand', () => {
     })
 
     it('returns IDEMPOTENCY_CONFLICT when key is reused with a different command type', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
-        id: 'idem_key-abc',
-        commandType: 'deleteEntry',
-        payload: {},
-        actor: { userId: 'user1', source: 'admin' },
-        result: {},
-        status: 'success',
-        tenantScope: null,
-        executedAt: '2026-06-08T00:00:00.000Z',
-      })
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_key-abc', 'deleteEntry')
+      )
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Mismatch' } },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'key-abc',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'Mismatch' } },
+          { idempotencyKey: 'key-abc' }
+        )
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
@@ -988,25 +746,20 @@ describe('executeCommand', () => {
     })
 
     it('returns IDEMPOTENCY_CONFLICT when key is reused with a different payload', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
-        id: 'idem_key-abc',
-        commandType: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Original' } },
-        actor: { userId: 'user1', source: 'admin' },
-        result: { id: 'e1' },
-        status: 'success',
-        tenantScope: null,
-        executedAt: '2026-06-08T00:00:00.000Z',
-      })
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_key-abc', 'createEntry', {
+          payload: { collectionId: 'c1', data: { title: 'Original' } },
+          result: { id: 'e1' },
+        })
+      )
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Different Payload' } },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'key-abc',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'Different Payload' } },
+          { idempotencyKey: 'key-abc' }
+        )
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
@@ -1016,25 +769,17 @@ describe('executeCommand', () => {
     })
 
     it('supports durable idempotency retries for transaction commands', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
-        id: 'idem_tx-123',
-        commandType: 'transaction',
-        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
-        actor: { userId: 'user1', source: 'admin' },
-        result: { subResults: [{ status: 'success' }], totalCommands: 1 },
-        status: 'success',
-        tenantScope: null,
-        executedAt: '2026-06-08T00:00:00.000Z',
-      })
+      const transactionPayload = { commands: [{ type: 'createEntry', payload: { a: 1 } }] }
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_tx-123', 'transaction', {
+          payload: transactionPayload,
+          result: { subResults: [{ status: 'success' }], totalCommands: 1 },
+        })
+      )
 
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'tx-123',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope('transaction', transactionPayload, { idempotencyKey: 'tx-123' })
+      )
 
       expect(result.status).toBe('success')
       expect(result.commandId).toBe('idem_tx-123')
@@ -1044,20 +789,15 @@ describe('executeCommand', () => {
     })
 
     it('verifies and rejects transactions with invalid preview receipts', async () => {
-      const receiptModule = await import('@/ai/preview-receipt.service')
-      const verifyReceiptSpy = vi.spyOn(receiptModule, 'verifyPreviewReceipt').mockResolvedValue({
-        valid: false,
-        error: 'RECEIPT_ALREADY_USED',
-        message: 'Preview receipt already executed',
-      })
+      const verifyReceiptSpy = await stubReceiptVerificationFailure()
 
-      const result = await executeCommand(ctx, {
-        type: 'transaction',
-        payload: { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
-        actor: { userId: 'user1', source: 'admin' },
-        previewReceipt: 'rcpt-invalid',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'transaction',
+          { commands: [{ type: 'createEntry', payload: { a: 1 } }] },
+          { previewReceipt: 'rcpt-invalid' }
+        )
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('INVALID_PREVIEW_RECEIPT')
@@ -1067,40 +807,22 @@ describe('executeCommand', () => {
     })
 
     it('recovers gracefully and returns committed result when concurrent duplicate command hits unique constraint collision on recordCommand', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      let findCount = 0
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockImplementation(async () => {
-        findCount++
-        if (findCount === 1) return null
-        return {
-          id: 'idem_concurrent-key',
-          commandType: 'createEntry',
+      const findByIdSpy = await stubCommittedCommandAfterMiss(
+        committedRecord('idem_concurrent-key', 'createEntry', {
           payload: { collectionId: 'c1', data: { title: 'Concurrent' } },
-          actor: { userId: 'user1', source: 'admin' },
           result: { id: 'e1', title: 'Concurrent' },
-          status: 'success',
-          tenantScope: null,
-          executedAt: '2026-06-08T00:00:00.000Z',
-        }
-      })
+        })
+      )
+      const insertProcessedSpy = await stubProcessedCommandCollision()
+      mockSuccess(mockCreateEntry, { id: 'e1', title: 'Concurrent' })
 
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e1', title: 'Concurrent' },
-        auditEntries: [],
-      })
-
-      const insertProcessedSpy = vi
-        .spyOn(commandsRepository, 'insertProcessedCommand')
-        .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
-
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'Concurrent' } },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'concurrent-key',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'Concurrent' } },
+          { idempotencyKey: 'concurrent-key' }
+        )
+      )
 
       expect(result.status).toBe('success')
       expect(result.commandId).toBe('idem_concurrent-key')
@@ -1111,40 +833,22 @@ describe('executeCommand', () => {
     })
 
     it('returns IDEMPOTENCY_CONFLICT when concurrent collision occurs with different payload', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      let findCount = 0
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockImplementation(async () => {
-        findCount++
-        if (findCount === 1) return null
-        return {
-          id: 'idem_concurrent-conflict',
-          commandType: 'createEntry',
+      const findByIdSpy = await stubCommittedCommandAfterMiss(
+        committedRecord('idem_concurrent-conflict', 'createEntry', {
           payload: { collectionId: 'c1', data: { title: 'FirstPayload' } },
-          actor: { userId: 'user1', source: 'admin' },
           result: { id: 'e1' },
-          status: 'success',
-          tenantScope: null,
-          executedAt: '2026-06-08T00:00:00.000Z',
-        }
-      })
+        })
+      )
+      const insertProcessedSpy = await stubProcessedCommandCollision()
+      mockSuccess(mockCreateEntry, { id: 'e2' })
 
-      mockCreateEntry.mockResolvedValue({
-        success: true,
-        data: { id: 'e2' },
-        auditEntries: [],
-      })
-
-      const insertProcessedSpy = vi
-        .spyOn(commandsRepository, 'insertProcessedCommand')
-        .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
-
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1', data: { title: 'DifferentPayload' } },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'concurrent-conflict',
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: { title: 'DifferentPayload' } },
+          { idempotencyKey: 'concurrent-conflict' }
+        )
+      )
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
@@ -1154,34 +858,29 @@ describe('executeCommand', () => {
     })
 
     it('returns cached dry_run outcome when idempotency key is reused for dry run', async () => {
-      const { commandsRepository } = await import('../../commands/commands.repository')
-      const findByIdSpy = vi.spyOn(commandsRepository, 'findById').mockResolvedValue({
-        id: 'idem_dry-run-key',
-        commandType: 'createEntry',
-        payload: { collectionId: 'c1' },
-        actor: { userId: 'user1', source: 'admin' },
-        result: { diff: [{ field: 'status', action: 'add', before: null, after: 'draft' }], previewReceipt: 'rcpt-preview-1' },
-        status: 'dry_run',
-        tenantScope: null,
-        executedAt: '2026-06-08T00:00:00.000Z',
-      })
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_dry-run-key', 'createEntry', {
+          payload: { collectionId: 'c1' },
+          result: {
+            diff: [{ field: 'status', action: 'add', before: null, after: 'draft' }],
+            previewReceipt: 'rcpt-preview-1',
+          },
+          status: 'dry_run',
+        })
+      )
 
-      const result = await executeCommand(ctx, {
-        type: 'createEntry',
-        payload: { collectionId: 'c1' },
-        actor: { userId: 'user1', source: 'admin' },
-        idempotencyKey: 'dry-run-key',
-        dryRun: true,
-        timestamp: new Date().toISOString(),
-      })
+      const result = await run(
+        envelope('createEntry', { collectionId: 'c1' }, { idempotencyKey: 'dry-run-key', dryRun: true })
+      )
 
       expect(result.status).toBe('dry_run')
       expect(result.commandId).toBe('idem_dry-run-key')
-      expect(result.diff).toEqual([{ field: 'status', action: 'add', before: null, after: 'draft' }])
+      expect(result.diff).toEqual([
+        { field: 'status', action: 'add', before: null, after: 'draft' },
+      ])
       expect(result.previewReceipt).toBe('rcpt-preview-1')
 
       findByIdSpy.mockRestore()
     })
   })
 })
-

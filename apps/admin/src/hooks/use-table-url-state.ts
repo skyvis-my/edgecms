@@ -40,6 +40,9 @@ type UseTableUrlStateParams = {
   >
 }
 
+type ColumnFilterConfig = NonNullable<UseTableUrlStateParams['columnFilters']>[number]
+type Serializer = (value: unknown) => unknown
+
 type UseTableUrlStateReturn = {
   globalFilter?: string
   onGlobalFilterChange?: OnChangeFn<string>
@@ -48,6 +51,25 @@ type UseTableUrlStateReturn = {
   pagination: PaginationState
   onPaginationChange: OnChangeFn<PaginationState>
   ensurePageInRange: (pageCount: number, opts?: { resetTo?: 'first' | 'last' }) => void
+}
+
+function serializeStringFilter(value: string, serialize: Serializer): unknown {
+  return value.trim() === '' ? undefined : serialize(value)
+}
+
+function serializeArrayFilter(value: unknown[], serialize: Serializer): unknown {
+  return value.length === 0 ? undefined : serialize(value)
+}
+
+function serializeColumnFilter(cfg: ColumnFilterConfig, filters: ColumnFiltersState): unknown {
+  const found = filters.find((f) => f.id === cfg.columnId)
+  const serialize: Serializer = cfg.serialize ?? ((v: unknown) => v)
+  if (cfg.type === 'string') {
+    const value = typeof found?.value === 'string' ? found.value : ''
+    return serializeStringFilter(value, serialize)
+  }
+  const value = Array.isArray(found?.value) ? (found?.value as unknown[]) : []
+  return serializeArrayFilter(value, serialize)
 }
 
 export function useTableUrlState(params: UseTableUrlStateParams): UseTableUrlStateReturn {
@@ -139,15 +161,7 @@ export function useTableUrlState(params: UseTableUrlStateParams): UseTableUrlSta
     const patch: Record<string, unknown> = {}
 
     for (const cfg of columnFiltersCfg) {
-      const found = next.find((f) => f.id === cfg.columnId)
-      const serialize = cfg.serialize ?? ((v: unknown) => v)
-      if (cfg.type === 'string') {
-        const value = typeof found?.value === 'string' ? (found.value as string) : ''
-        patch[cfg.searchKey] = value.trim() !== '' ? serialize(value) : undefined
-      } else {
-        const value = Array.isArray(found?.value) ? (found?.value as unknown[]) : []
-        patch[cfg.searchKey] = value.length > 0 ? serialize(value) : undefined
-      }
+      patch[cfg.searchKey] = serializeColumnFilter(cfg, next)
     }
 
     navigate({

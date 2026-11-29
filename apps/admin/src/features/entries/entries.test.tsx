@@ -1,30 +1,22 @@
 import '../../../test-utils/setup'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { ReactNode } from 'react'
 import { useCollectionByIdentifier } from '@/features/collections/api/collections-api'
+import {
+  createWrapper,
+  mockLayoutChrome,
+  mockRouter,
+} from '../../../test-utils/component-test-helpers'
 import { useEntries } from './api/entries-api'
 const { render } = await import('@testing-library/react')
 const { cleanup } = await import('@testing-library/react')
 
 let routeSearch: Record<string, unknown> = {}
 
-vi.mock('@tanstack/react-router', () => {
-  const navigateMock = vi.fn()
-
-  return {
-    Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
-      <a href={props.to}>{children}</a>
-    ),
-    useParams: vi
-      .fn()
-      .mockReturnValue({ tenantSlug: 'tenant-a', collectionId: 'test-collection-id' }),
-    useNavigate: vi.fn().mockReturnValue(navigateMock),
-    useLocation: vi.fn().mockReturnValue({ pathname: '/' }),
-    getRouteApi: vi.fn().mockReturnValue({
-      useSearch: () => routeSearch,
-      useNavigate: () => navigateMock,
-    }),
-  }
+mockRouter({ tenantSlug: 'tenant-a', collectionId: 'test-collection-id' }, {
+  useLocation: () => ({ pathname: '/' }),
+  getRouteApi: () => ({
+    useSearch: () => routeSearch,
+    useNavigate: () => vi.fn(),
+  }),
 })
 
 vi.mock('@/features/collections/api/collections-api', () => ({
@@ -35,31 +27,7 @@ vi.mock('./api/entries-api', () => ({
   useEntries: vi.fn(),
 }))
 
-vi.mock('@/components/layout/header', () => ({
-  Header: ({ children }: { children: ReactNode }) => <header>{children}</header>,
-}))
-
-vi.mock('@/components/layout/main', () => ({
-  Main: ({ children, ...props }: { children: ReactNode; className?: string }) => (
-    <main {...props}>{children}</main>
-  ),
-}))
-
-vi.mock('@/components/search', () => ({
-  Search: () => <div data-testid='search' />,
-}))
-
-vi.mock('@/components/theme-switch', () => ({
-  ThemeSwitch: () => <div data-testid='theme-switch' />,
-}))
-
-vi.mock('@/components/config-drawer', () => ({
-  ConfigDrawer: () => <div data-testid='config-drawer' />,
-}))
-
-vi.mock('@/components/profile-dropdown', () => ({
-  ProfileDropdown: () => <div data-testid='profile-dropdown' />,
-}))
+mockLayoutChrome()
 
 vi.mock('./components/entries-delete-dialog', () => ({
   EntriesDeleteDialog: () => <div data-testid='entries-delete-dialog' />,
@@ -71,15 +39,6 @@ vi.mock('@/hooks/use-dialog-state', () => ({
 
 const mockedUseCollectionByIdentifier = useCollectionByIdentifier
 const mockedUseEntries = useEntries
-
-function createWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  })
-  return function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
-  }
-}
 
 async function renderEntries() {
   const { Entries } = await import('./index')

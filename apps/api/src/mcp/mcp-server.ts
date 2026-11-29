@@ -162,24 +162,303 @@ export const MCP_TOOLS: McpToolDefinition[] = [
   },
 ]
 
-// fallow-ignore-next-line complexity
+type McpToolCallResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean }
+
+function errorToolResult(text: string): McpToolCallResult {
+  return { content: [{ type: 'text', text }], isError: true }
+}
+
+function jsonToolResult(value: unknown): McpToolCallResult {
+  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
+}
+
+function failedCommandResult(
+  result: Pick<CommandResult, 'error' | 'commandId'>,
+  results: CommandResult[]
+): McpToolCallResult {
+  return {
+    content: [{ type: 'text', text: JSON.stringify({ status: 'failed', error: result.error, commandId: result.commandId, results }, null, 2) }],
+    isError: true,
+  }
+}
+
+function tenantIdFor(ctx: CommandContext, args: Record<string, unknown>): string | undefined {
+  return (args.tenantId as string | undefined) ?? ctx.tenantScope
+}
+
+async function toolListCollections(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const tenantId = tenantIdFor(ctx, args)
+  const collections = await collectionsRepository.findAll(ctx.db, tenantId)
+  const sanitized = collections.map((col) => ({
+    id: col.id,
+    name: col.name,
+    slug: col.slug,
+    singleton: col.singleton,
+    defaultLocale: col.defaultLocale,
+    supportedLocales: col.supportedLocales,
+    fieldCount: col.fields.length,
+    fieldsSummary: col.fields.map((f) => ({ name: f.name, type: f.type, required: f.required })),
+  }))
+  return jsonToolResult(sanitized)
+}
+
+async function toolGetSchema(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const collectionSlug = args.collectionSlug as string
+  const tenantId = tenantIdFor(ctx, args)
+  const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
+  if (!collection) {
+    return errorToolResult(`Collection '${collectionSlug}' not found`)
+  }
+  return jsonToolResult(collection)
+}
+
+async function toolListEntries(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const collectionSlug = args.collectionSlug as string
+  const tenantId = tenantIdFor(ctx, args)
+  const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
+  if (!collection) {
+    return errorToolResult(`Collection '${collectionSlug}' not found`)
+  }
+  const page = Math.max(1, Number(args.page) || 1)
+  const perPage = Math.min(100, Math.max(1, Number(args.perPage) || 20))
+  const status = args.status as string | undefined
+
+  const entriesResult = await entriesRepository.findAll(ctx.db, {
+    collectionId: collection.id,
+    tenantId,
+    page,
+    perPage,
+    status,
+  })
+  return jsonToolResult(entriesResult)
+}
+
+async function toolGetEntry(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const entryId = args.entryId as string
+  const tenantId = tenantIdFor(ctx, args)
+  const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
+  if (!entry) {
+    return errorToolResult(`Entry '${entryId}' not found`)
+  }
+  return jsonToolResult(entry)
+}
+
+async function toolPreviewCommand(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const type = args.type as CommandType
+  const payload = (args.payload as Record<string, unknown>) || {}
+  const optimisticVersion = args.optimisticVersion as number | undefined
+
+  const envelope: CommandEnvelope = {
+    type,
+    payload,
+    optimisticVersion,
+    actor: {
+      userId: ctx.actor.userId,
+      source: 'ai',
+    },
+    dryRun: true,
+    timestamp: new Date().toISOString(),
+  }
+
+  const result = await executeCommand(ctx, envelope)
+
+  const receipt = await createPreviewReceipt({
+    commands: [envelope],
+    userId: ctx.actor.userId,
+    tenantId: ctx.tenantScope,
+    kv: ctx.kv,
+  })
+
+  return jsonToolResult({
+    status: 'dry_run',
+    commandType: type,
+    diff: result.diff,
+    previewReceipt: receipt.receiptId,
+    sha256Hash: receipt.hash,
+    expiresAt: receipt.expiresAt,
+    message:
+      'Dry-run preview completed successfully. To execute these mutations, call edgecms_execute_command with this previewReceipt.',
+  })
+}
+
+async function executeStagedCommand(
+  ctx: CommandContext,
+  stagedCommand: CommandEnvelope,
+  previewReceiptId: string
+): Promise<CommandResult> {
+  const executionEnvelope: CommandEnvelope = {
+    ...stagedCommand,
+    dryRun: false,
+    previewReceipt: previewReceiptId,
+    timestamp: new Date().toISOString(),
+  }
+  return executeCommand(ctx, executionEnvelope)
+}
+
+async function executeStagedTransaction(
+  ctx: CommandContext,
+  commands: CommandEnvelope[],
+  previewReceiptId: string
+): Promise<CommandResult> {
+  const txEnvelope: CommandEnvelope = {
+    type: 'transaction',
+    payload: {
+      commands: commands.map((cmd) => ({
+        ...cmd,
+        dryRun: false,
+        previewReceipt: undefined,
+      })),
+    },
+    dryRun: false,
+    previewReceipt: previewReceiptId,
+    actor: {
+      userId: ctx.actor.userId,
+      source: 'ai',
+    },
+    timestamp: new Date().toISOString(),
+  }
+  return executeCommand(ctx, txEnvelope)
+}
+
+function successResult(results: CommandResult[]): McpToolCallResult {
+  if (results.length === 1) {
+    const only = results[0]
+    return jsonToolResult({
+      status: 'success',
+      commandId: only?.commandId,
+      type: only?.type,
+      data: only?.data,
+      executedAt: only?.executedAt,
+    })
+  }
+  return jsonToolResult({ status: 'success', results })
+}
+
+type StagedReceipt = { previewReceiptId: string; commands: CommandEnvelope[] }
+
+async function resolveStagedReceipt(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<StagedReceipt | McpToolCallResult> {
+  const previewReceiptId = args.previewReceipt as string
+  if (!previewReceiptId) {
+    return errorToolResult('Error: previewReceipt is required to execute a command')
+  }
+
+  const verification = await verifyPreviewReceipt({
+    receiptId: previewReceiptId,
+    userId: ctx.actor.userId,
+    tenantId: ctx.tenantScope,
+    kv: ctx.kv,
+    commandsToVerify: args.command ? [args.command as CommandEnvelope] : undefined,
+  })
+
+  if (!verification.valid || !verification.receipt) {
+    return errorToolResult(
+      `Preview receipt verification failed: ${verification.message ?? verification.error}`
+    )
+  }
+
+  const commands = verification.receipt.commands
+  if (!commands || commands.length === 0) {
+    return errorToolResult('Preview receipt contains no staged commands')
+  }
+
+  return { previewReceiptId, commands }
+}
+
+async function toolExecuteCommand(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const staged = await resolveStagedReceipt(ctx, args)
+  if (!('commands' in staged)) {
+    return staged
+  }
+
+  const { previewReceiptId, commands } = staged
+  const results: CommandResult[] = []
+  if (commands.length === 1) {
+    const result = await executeStagedCommand(ctx, commands[0]!, previewReceiptId)
+    results.push(result)
+    if (result.status === 'failed') {
+      return failedCommandResult(result, results)
+    }
+  } else {
+    const txResult = await executeStagedTransaction(ctx, commands, previewReceiptId)
+    if (txResult.status === 'failed') {
+      return failedCommandResult(txResult, [txResult])
+    }
+    const subResults = (txResult.data?.subResults as CommandResult[] | undefined) ?? [txResult]
+    results.push(...subResults)
+  }
+
+  await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, ctx.tenantScope)
+
+  return successResult(results)
+}
+
+async function toolSearchRag(
+  ctx: CommandContext,
+  args: Record<string, unknown>
+): Promise<McpToolCallResult> {
+  const query = args.query as string
+  if (!query || typeof query !== 'string') {
+    return errorToolResult('Error: query is required for edgecms_search_rag')
+  }
+  const tenantId = tenantIdFor(ctx, args)
+  const collectionSlug = args.collectionSlug as string | undefined
+  const limit = Math.min(20, Math.max(1, Number(args.limit) || 5))
+
+  const results = await ragService.searchRag({
+    db: ctx.db,
+    env: ctx.env,
+    query,
+    tenantId,
+    collectionSlug,
+    limit,
+  })
+
+  return jsonToolResult(results)
+}
+
+const MCP_TOOL_HANDLERS = new Map<string, (ctx: CommandContext, args: Record<string, unknown>) => Promise<McpToolCallResult>>([
+  ['edgecms_list_collections', toolListCollections],
+  ['edgecms_get_schema', toolGetSchema],
+  ['edgecms_list_entries', toolListEntries],
+  ['edgecms_get_entry', toolGetEntry],
+  ['edgecms_preview_command', toolPreviewCommand],
+  ['edgecms_execute_command', toolExecuteCommand],
+  ['edgecms_search_rag', toolSearchRag],
+])
+
 async function handleMcpToolCall(
   ctx: CommandContext,
   name: string,
   args: Record<string, unknown> = {}
-): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
+): Promise<McpToolCallResult> {
   const requestedTenant = typeof args.tenantId === 'string' ? args.tenantId : undefined
   if (ctx.tenantScope && requestedTenant && requestedTenant !== ctx.tenantScope) {
-    return {
-      content: [
-        { type: 'text', text: 'Error: tenantId override is not allowed on a tenant-scoped MCP endpoint' },
-      ],
-      isError: true,
-    }
+    return errorToolResult('Error: tenantId override is not allowed on a tenant-scoped MCP endpoint')
   }
   const effectiveTenant = ctx.tenantScope ?? requestedTenant
   if (!(await isTenantAiEnabled({ db: ctx.db, workerEnv: ctx.env, tenantId: effectiveTenant }))) {
-    return { content: [{ type: 'text', text: `Error: ${AI_DISABLED_MESSAGE}` }], isError: true }
+    return errorToolResult(`Error: ${AI_DISABLED_MESSAGE}`)
   }
 
   const tool = MCP_TOOLS.find((t) => t.name === name)
@@ -187,314 +466,18 @@ async function handleMcpToolCall(
     (key) => args[key] === undefined || args[key] === null || args[key] === ''
   )
   if (missing.length > 0) {
-    return {
-      content: [{ type: 'text', text: `Error: missing required argument(s): ${missing.join(', ')}` }],
-      isError: true,
-    }
+    return errorToolResult(`Error: missing required argument(s): ${missing.join(', ')}`)
   }
 
   try {
-    switch (name) {
-      case 'edgecms_list_collections': {
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
-        const collections = await collectionsRepository.findAll(ctx.db, tenantId)
-        const sanitized = collections.map((col) => ({
-          id: col.id,
-          name: col.name,
-          slug: col.slug,
-          singleton: col.singleton,
-          defaultLocale: col.defaultLocale,
-          supportedLocales: col.supportedLocales,
-          fieldCount: col.fields.length,
-          fieldsSummary: col.fields.map((f) => ({ name: f.name, type: f.type, required: f.required })),
-        }))
-        return {
-          content: [{ type: 'text', text: JSON.stringify(sanitized, null, 2) }],
-        }
-      }
-
-      case 'edgecms_get_schema': {
-        const collectionSlug = args.collectionSlug as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
-        const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
-        if (!collection) {
-          return {
-            content: [{ type: 'text', text: `Collection '${collectionSlug}' not found` }],
-            isError: true,
-          }
-        }
-        return {
-          content: [{ type: 'text', text: JSON.stringify(collection, null, 2) }],
-        }
-      }
-
-      case 'edgecms_list_entries': {
-        const collectionSlug = args.collectionSlug as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
-        const collection = await collectionsRepository.findBySlug(ctx.db, collectionSlug, tenantId)
-        if (!collection) {
-          return {
-            content: [{ type: 'text', text: `Collection '${collectionSlug}' not found` }],
-            isError: true,
-          }
-        }
-        const page = Math.max(1, Number(args.page) || 1)
-        const perPage = Math.min(100, Math.max(1, Number(args.perPage) || 20))
-        const status = args.status as string | undefined
-
-        const entriesResult = await entriesRepository.findAll(ctx.db, {
-          collectionId: collection.id,
-          tenantId,
-          page,
-          perPage,
-          status,
-        })
-        return {
-          content: [{ type: 'text', text: JSON.stringify(entriesResult, null, 2) }],
-        }
-      }
-
-      case 'edgecms_get_entry': {
-        const entryId = args.entryId as string
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
-        const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
-        if (!entry) {
-          return {
-            content: [{ type: 'text', text: `Entry '${entryId}' not found` }],
-            isError: true,
-          }
-        }
-        return {
-          content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }],
-        }
-      }
-
-      case 'edgecms_preview_command': {
-        const type = args.type as CommandType
-        const payload = (args.payload as Record<string, unknown>) || {}
-        const optimisticVersion = args.optimisticVersion as number | undefined
-
-        const envelope: CommandEnvelope = {
-          type,
-          payload,
-          optimisticVersion,
-          actor: {
-            userId: ctx.actor.userId,
-            source: 'ai',
-          },
-          dryRun: true,
-          timestamp: new Date().toISOString(),
-        }
-
-        const result = await executeCommand(ctx, envelope)
-
-        const receipt = await createPreviewReceipt({
-          commands: [envelope],
-          userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope,
-          kv: ctx.kv,
-        })
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(
-                {
-                  status: 'dry_run',
-                  commandType: type,
-                  diff: result.diff,
-                  previewReceipt: receipt.receiptId,
-                  sha256Hash: receipt.hash,
-                  expiresAt: receipt.expiresAt,
-                  message:
-                    'Dry-run preview completed successfully. To execute these mutations, call edgecms_execute_command with this previewReceipt.',
-                },
-                null,
-                2
-              ),
-            },
-          ],
-        }
-      }
-
-      case 'edgecms_execute_command': {
-        const previewReceiptId = args.previewReceipt as string
-        if (!previewReceiptId) {
-          return {
-            content: [{ type: 'text', text: 'Error: previewReceipt is required to execute a command' }],
-            isError: true,
-          }
-        }
-
-        const verification = await verifyPreviewReceipt({
-          receiptId: previewReceiptId,
-          userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope,
-          kv: ctx.kv,
-          commandsToVerify: args.command ? [args.command as CommandEnvelope] : undefined,
-        })
-
-        if (!verification.valid || !verification.receipt) {
-          return {
-            content: [
-              {
-                type: 'text',
-                text: `Preview receipt verification failed: ${verification.message ?? verification.error}`,
-              },
-            ],
-            isError: true,
-          }
-        }
-
-        if (!verification.receipt.commands || verification.receipt.commands.length === 0) {
-          return {
-            content: [{ type: 'text', text: 'Preview receipt contains no staged commands' }],
-            isError: true,
-          }
-        }
-
-        const results: CommandResult[] = []
-        if (verification.receipt.commands.length === 1) {
-          const stagedCommand = verification.receipt.commands[0]!
-          const executionEnvelope: CommandEnvelope = {
-            ...stagedCommand,
-            dryRun: false,
-            previewReceipt: previewReceiptId,
-            timestamp: new Date().toISOString(),
-          }
-
-          const result = await executeCommand(ctx, executionEnvelope)
-          results.push(result)
-
-          if (result.status === 'failed') {
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify(
-                    {
-                      status: 'failed',
-                      error: result.error,
-                      commandId: result.commandId,
-                      results,
-                    },
-                    null,
-                    2
-                  ),
-                },
-              ],
-              isError: true,
-            }
-          }
-        } else {
-          const txEnvelope: CommandEnvelope = {
-            type: 'transaction',
-            payload: {
-              commands: verification.receipt.commands.map((cmd) => ({
-                ...cmd,
-                dryRun: false,
-                previewReceipt: undefined,
-              })),
-            },
-            dryRun: false,
-            previewReceipt: previewReceiptId,
-            actor: {
-              userId: ctx.actor.userId,
-              source: 'ai',
-            },
-            timestamp: new Date().toISOString(),
-          }
-
-          const txResult = await executeCommand(ctx, txEnvelope)
-          if (txResult.status === 'failed') {
-            return {
-              content: [
-                {
-                  type: 'text',
-                  text: JSON.stringify(
-                    {
-                      status: 'failed',
-                      error: txResult.error,
-                      commandId: txResult.commandId,
-                      results: [txResult],
-                    },
-                    null,
-                    2
-                  ),
-                },
-              ],
-              isError: true,
-            }
-          }
-          const subResults = (txResult.data?.subResults as CommandResult[] | undefined) ?? [txResult]
-          results.push(...subResults)
-        }
-
-        await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, ctx.tenantScope)
-
-        const finalData =
-          results.length === 1
-            ? {
-                status: 'success',
-                commandId: results[0]?.commandId,
-                type: results[0]?.type,
-                data: results[0]?.data,
-                executedAt: results[0]?.executedAt,
-              }
-            : {
-                status: 'success',
-                results,
-              }
-
-        return {
-          content: [
-            {
-              type: 'text',
-              text: JSON.stringify(finalData, null, 2),
-            },
-          ],
-        }
-      }
-
-      case 'edgecms_search_rag': {
-        const query = args.query as string
-        if (!query || typeof query !== 'string') {
-          return {
-            content: [{ type: 'text', text: 'Error: query is required for edgecms_search_rag' }],
-            isError: true,
-          }
-        }
-        const tenantId = (args.tenantId as string | undefined) ?? ctx.tenantScope
-        const collectionSlug = args.collectionSlug as string | undefined
-        const limit = Math.min(20, Math.max(1, Number(args.limit) || 5))
-
-        const results = await ragService.searchRag({
-          db: ctx.db,
-          env: ctx.env,
-          query,
-          tenantId,
-          collectionSlug,
-          limit,
-        })
-
-        return {
-          content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
-        }
-      }
-
-      default:
-        return {
-          content: [{ type: 'text', text: `Unknown MCP tool: ${name}` }],
-          isError: true,
-        }
+    const handler = MCP_TOOL_HANDLERS.get(name)
+    if (!handler) {
+      return errorToolResult(`Unknown MCP tool: ${name}`)
     }
+    return await handler(ctx, args)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
-    return {
-      content: [{ type: 'text', text: `Tool execution failed: ${message}` }],
-      isError: true,
-    }
+    return errorToolResult(`Tool execution failed: ${message}`)
   }
 }
 

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
+import { expectChangelogEntryWritten } from '../../../test-utils/changelog-assertions'
 import { expectNotFound, expectServiceFailure } from '../../../test-utils/service-result-assertions'
 
 mock.module('../../versioning/versioning.repository', () => ({
@@ -16,9 +17,9 @@ mock.module('../../commands/commands.repository', () => ({
   },
 }))
 
-const { versioningService } = await import(
+const { versioningService } = (await import(
   `../../versioning/versioning.service?bypass=${Date.now()}`
-)
+)) as typeof import('../../versioning/versioning.service')
 
 import type { Database } from '@/database/db'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
@@ -36,9 +37,9 @@ const mockCommandsRepo = commandsRepository as unknown as {
   insertChangeLogEntries: ReturnType<typeof mock>
 }
 
-describe('versioningService', () => {
-  const db = {} as Database
+const db = {} as Database
 
+describe('versioningService', () => {
   beforeEach(() => {
     Object.values(mockRepo).forEach((m) => {
       m.mockClear()
@@ -60,48 +61,38 @@ describe('versioningService', () => {
 
   describe('listVersions', () => {
     it('returns paginated versions for an entry', async () => {
-      const entry = makeEntry({ id: 'entry1', version: 3 })
-      const versions = [
+      mockEntryVersions(makeEntry({ id: 'entry1', version: 3 }), [
         makeVersion({ id: 'v3', entryId: 'entry1', version: 3 }),
         makeVersion({ id: 'v2', entryId: 'entry1', version: 2 }),
         makeVersion({ id: 'v1', entryId: 'entry1', version: 1 }),
-      ]
+      ])
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue(versions)
+      const data = unwrapSuccess(
+        await versioningService.listVersions(db, 'entry1', { page: 1, limit: 2 })
+      )
 
-      const result = await versioningService.listVersions(db, 'entry1', { page: 1, limit: 2 })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.versions).toHaveLength(2)
-        expect(result.data.versions[0]?.id).toBe('v3')
-        expect(result.data.versions[1]?.id).toBe('v2')
-        expect(result.data.total).toBe(3)
-        expect(result.data.page).toBe(1)
-        expect(result.data.perPage).toBe(2)
-      }
+      expect(data.versions).toHaveLength(2)
+      expect(data.versions[0]?.id).toBe('v3')
+      expect(data.versions[1]?.id).toBe('v2')
+      expect(data.total).toBe(3)
+      expect(data.page).toBe(1)
+      expect(data.perPage).toBe(2)
     })
 
     it('returns second page of versions', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const versions = [
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [
         makeVersion({ id: 'v3', version: 3 }),
         makeVersion({ id: 'v2', version: 2 }),
         makeVersion({ id: 'v1', version: 1 }),
-      ]
+      ])
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue(versions)
+      const data = unwrapSuccess(
+        await versioningService.listVersions(db, 'entry1', { page: 2, limit: 2 })
+      )
 
-      const result = await versioningService.listVersions(db, 'entry1', { page: 2, limit: 2 })
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.versions).toHaveLength(1)
-        expect(result.data.versions[0]?.id).toBe('v1')
-        expect(result.data.page).toBe(2)
-      }
+      expect(data.versions).toHaveLength(1)
+      expect(data.versions[0]?.id).toBe('v1')
+      expect(data.page).toBe(2)
     })
 
     it('returns NOT_FOUND when entry does not exist', async () => {
@@ -113,58 +104,38 @@ describe('versioningService', () => {
     })
 
     it('uses default pagination when not specified', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([])
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [])
 
-      const result = await versioningService.listVersions(db, 'entry1')
+      const data = unwrapSuccess(await versioningService.listVersions(db, 'entry1'))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.page).toBe(1)
-        expect(result.data.perPage).toBe(20)
-      }
+      expect(data.page).toBe(1)
+      expect(data.perPage).toBe(20)
     })
 
     it('returns latestDiff computed from the two newest versions', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const versions = [
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [
         makeVersion({ id: 'v2', version: 2, data: { title: 'New', status: 'published' } }),
         makeVersion({ id: 'v1', version: 1, data: { title: 'Old', status: 'draft' } }),
-      ]
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue(versions)
+      ])
 
-      const result = await versioningService.listVersions(db, 'entry1')
+      const data = unwrapSuccess(await versioningService.listVersions(db, 'entry1'))
 
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(Array.isArray((result.data as { latestDiff?: unknown }).latestDiff)).toBe(true)
-        expect((result.data as { latestDiff?: Array<{ field: string }> }).latestDiff?.[0]?.field).toBe(
-          'title'
-        )
-      }
+      expect(Array.isArray(data.latestDiff)).toBe(true)
+      expect(data.latestDiff[0]?.field).toBe('title')
     })
   })
 
   describe('getVersion', () => {
     it('returns a single version by ID', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const versions = [
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [
         makeVersion({ id: 'v2', entryId: 'entry1', version: 2 }),
         makeVersion({ id: 'v1', entryId: 'entry1', version: 1 }),
-      ]
+      ])
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue(versions)
+      const data = unwrapSuccess(await versioningService.getVersion(db, 'entry1', 'v2'))
 
-      const result = await versioningService.getVersion(db, 'entry1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.id).toBe('v2')
-        expect(result.data.version).toBe(2)
-      }
+      expect(data.id).toBe('v2')
+      expect(data.version).toBe(2)
     })
 
     it('returns NOT_FOUND when entry does not exist', async () => {
@@ -176,11 +147,9 @@ describe('versioningService', () => {
     })
 
     it('returns NOT_FOUND when version does not exist', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const versions = [makeVersion({ id: 'v1', entryId: 'entry1' })]
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue(versions)
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [
+        makeVersion({ id: 'v1', entryId: 'entry1' }),
+      ])
 
       const result = await versioningService.getVersion(db, 'entry1', 'nonexistent')
 
@@ -190,180 +159,113 @@ describe('versioningService', () => {
 
   describe('diffVersions', () => {
     it('computes field-level diff showing added fields', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const v1 = makeVersion({ id: 'v1', data: { title: 'Hello' } })
-      const v2 = makeVersion({ id: 'v2', data: { title: 'Hello', author: 'Alice' } })
+      const data = unwrapSuccess(
+        await diffVersionData({ title: 'Hello' }, { title: 'Hello', author: 'Alice' })
+      )
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([v2, v1])
-
-      const result = await versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data).toHaveLength(1)
-        expect(result.data[0]).toEqual({
-          field: 'author',
-          before: undefined,
-          after: 'Alice',
-          action: 'add',
-        })
-      }
+      expect(data).toHaveLength(1)
+      expect(data[0]).toEqual({
+        field: 'author',
+        before: undefined,
+        after: 'Alice',
+        action: 'add',
+      })
     })
 
     it('computes field-level diff showing updated fields', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const v1 = makeVersion({ id: 'v1', data: { title: 'Hello', count: 5 } })
-      const v2 = makeVersion({ id: 'v2', data: { title: 'World', count: 10 } })
+      const data = unwrapSuccess(
+        await diffVersionData(
+          { title: 'Hello', count: 5 },
+          { title: 'World', count: 10 }
+        )
+      )
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([v2, v1])
-
-      const result = await versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data).toHaveLength(2)
-        const titleDiff = result.data.find((d: { field: string }) => d.field === 'title')
-        expect(titleDiff).toBeDefined()
-        expect(titleDiff).toEqual({
-          field: 'title',
-          before: 'Hello',
-          after: 'World',
-          action: 'update',
-        })
-        const countDiff = result.data.find((d: { field: string }) => d.field === 'count')
-        expect(countDiff).toBeDefined()
-        expect(countDiff).toEqual({
-          field: 'count',
-          before: 5,
-          after: 10,
-          action: 'update',
-        })
-      }
+      expect(data).toHaveLength(2)
+      const titleDiff = data.find((d) => d.field === 'title')
+      expect(titleDiff).toBeDefined()
+      expect(titleDiff).toEqual({
+        field: 'title',
+        before: 'Hello',
+        after: 'World',
+        action: 'update',
+      })
+      const countDiff = data.find((d) => d.field === 'count')
+      expect(countDiff).toBeDefined()
+      expect(countDiff).toEqual({
+        field: 'count',
+        before: 5,
+        after: 10,
+        action: 'update',
+      })
     })
 
     it('computes field-level diff showing removed fields', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const v1 = makeVersion({ id: 'v1', data: { title: 'Hello', author: 'Alice' } })
-      const v2 = makeVersion({ id: 'v2', data: { title: 'Hello' } })
+      const data = unwrapSuccess(
+        await diffVersionData({ title: 'Hello', author: 'Alice' }, { title: 'Hello' })
+      )
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([v2, v1])
-
-      const result = await versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data).toHaveLength(1)
-        expect(result.data[0]).toEqual({
-          field: 'author',
-          before: 'Alice',
-          after: undefined,
-          action: 'remove',
-        })
-      }
+      expect(data).toHaveLength(1)
+      expect(data[0]).toEqual({
+        field: 'author',
+        before: 'Alice',
+        after: undefined,
+        action: 'remove',
+      })
     })
 
     it('returns empty diff when versions are identical', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const v1 = makeVersion({ id: 'v1', data: { title: 'Hello' } })
-      const v2 = makeVersion({ id: 'v2', data: { title: 'Hello' } })
+      const data = unwrapSuccess(await diffVersionData({ title: 'Hello' }, { title: 'Hello' }))
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([v2, v1])
-
-      const result = await versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data).toHaveLength(0)
-      }
+      expect(data).toHaveLength(0)
     })
 
     it('handles complex nested object changes', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      const v1 = makeVersion({ id: 'v1', data: { meta: { author: 'Alice', tags: ['a'] } } })
-      const v2 = makeVersion({ id: 'v2', data: { meta: { author: 'Bob', tags: ['a', 'b'] } } })
+      const data = unwrapSuccess(
+        await diffVersionData(
+          { meta: { author: 'Alice', tags: ['a'] } },
+          { meta: { author: 'Bob', tags: ['a', 'b'] } }
+        )
+      )
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([v2, v1])
-
-      const result = await versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data).toHaveLength(1)
-        expect(result.data[0]?.field).toBe('meta')
-        expect(result.data[0]?.action).toBe('update')
-      }
+      expect(data).toHaveLength(1)
+      expect(data[0]?.field).toBe('meta')
+      expect(data[0]?.action).toBe('update')
     })
   })
 
   describe('rollback', () => {
     it('creates new version and updates entry with historical data', async () => {
-      const entry = makeEntry({
-        id: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
-      })
-      const targetVersion = makeVersion({
-        id: 'v1',
-        entryId: 'entry1',
-        version: 1,
-        data: { title: 'Original' },
-      })
-      const newVersionRecord = makeVersion({
-        id: 'mock-uuid',
-        entryId: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-      const updatedEntry = makeEntry({
-        id: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
+      mockRollbackOfRestoredEntry()
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
-      mockRepo.updateEntry.mockResolvedValue(updatedEntry)
+      const data = unwrapSuccess(await versioningService.rollback(db, 'entry1', 'v1', 'user123'))
 
-      const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
-
-      expect(result.success).toBe(true)
-      if (result.success) {
-        expect(result.data.entry).toBeDefined()
-        expect(result.data.entry?.version).toBe(4)
-        expect(result.data.entry?.data).toEqual({ title: 'Original' })
-        expect(result.data.newVersion.version).toBe(4)
-        expect(mockRepo.createVersion).toHaveBeenCalledWith(
-          db,
-          expect.objectContaining({
-            entryId: 'entry1',
-            version: 4,
-            data: { title: 'Original' },
-            createdBy: 'user123',
-          })
-        )
-        expect(mockRepo.updateEntry).toHaveBeenCalledWith(
-          db,
-          'entry1',
-          expect.objectContaining({
-            data: { title: 'Original' },
-            version: 4,
-          })
-        )
-      }
+      expect(data.entry).toBeDefined()
+      expect(data.entry.version).toBe(4)
+      expect(data.entry.data).toEqual({ title: 'Original' })
+      expect(data.newVersion.version).toBe(4)
+      expect(mockRepo.createVersion).toHaveBeenCalledWith(
+        db,
+        expect.objectContaining({
+          entryId: 'entry1',
+          version: 4,
+          data: { title: 'Original' },
+          createdBy: 'user123',
+        })
+      )
+      expect(mockRepo.updateEntry).toHaveBeenCalledWith(
+        db,
+        'entry1',
+        expect.objectContaining({
+          data: { title: 'Original' },
+          version: 4,
+        })
+      )
     })
 
     it('does not delete intermediate versions during rollback', async () => {
-      const entry = makeEntry({ id: 'entry1', version: 5 })
-      const targetVersion = makeVersion({ id: 'v2', version: 2 })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
+      mockEntryVersions(makeEntry({ id: 'entry1', version: 5 }), [
+        makeVersion({ id: 'v2', version: 2 }),
+      ])
       mockRepo.createVersion.mockResolvedValue(makeVersion({}))
       mockRepo.updateEntry.mockResolvedValue(makeEntry({ version: 6 }))
 
@@ -382,9 +284,7 @@ describe('versioningService', () => {
     })
 
     it('returns NOT_FOUND when version does not exist', async () => {
-      const entry = makeEntry({ id: 'entry1' })
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([])
+      mockEntryVersions(makeEntry({ id: 'entry1' }), [])
 
       const result = await versioningService.rollback(db, 'entry1', 'nonexistent')
 
@@ -392,97 +292,29 @@ describe('versioningService', () => {
     })
 
     it('handles rollback failure gracefully', async () => {
-      const entry = makeEntry({ id: 'entry1', version: 2 })
-      const targetVersion = makeVersion({ id: 'v1', version: 1 })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(makeVersion({}))
-      mockRepo.updateEntry.mockResolvedValue(undefined) // Update fails
+      mockRollbackWithFailedUpdate()
 
       const result = await versioningService.rollback(db, 'entry1', 'v1')
 
       expectServiceFailure(result, 'ROLLBACK_FAILED')
     })
 
-
     it('writes a changelog entry when an entry is rolled back', async () => {
-      const entry = makeEntry({
-        id: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
-      })
-      const targetVersion = makeVersion({
-        id: 'v1',
-        entryId: 'entry1',
-        version: 1,
-        data: { title: 'Original' },
-      })
-      const newVersionRecord = makeVersion({
-        id: 'mock-uuid',
-        entryId: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-      const updatedEntry = makeEntry({
-        id: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
-      mockRepo.updateEntry.mockResolvedValue(updatedEntry)
+      mockRollbackOfRestoredEntry()
 
       const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
 
       expect(result.success).toBe(true)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledTimes(1)
-      expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
-        expect.objectContaining({
-          db,
-          commandId: null,
-          entries: [
-            expect.objectContaining({
-              entityType: 'entry',
-              entityId: 'entry1',
-              action: 'update',
-            }),
-          ],
-          tenantScope: null,
-        })
-      )
+      expectChangelogEntryWritten(mockCommandsRepo.insertChangeLogEntries, {
+        db,
+        entityType: 'entry',
+        entityId: 'entry1',
+        action: 'update',
+      })
     })
 
     it('includes _rollbackFromVersion in changelog payload', async () => {
-      const entry = makeEntry({
-        id: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
-      })
-      const targetVersion = makeVersion({
-        id: 'v1',
-        entryId: 'entry1',
-        version: 1,
-        data: { title: 'Original' },
-      })
-      const newVersionRecord = makeVersion({
-        id: 'mock-uuid',
-        entryId: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-      const updatedEntry = makeEntry({
-        id: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
-      mockRepo.updateEntry.mockResolvedValue(updatedEntry)
+      mockRollbackOfRestoredEntry()
 
       const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123')
 
@@ -501,41 +333,9 @@ describe('versioningService', () => {
     })
 
     it('writes a changelog entry with tenantScope when provided', async () => {
-      const entry = makeEntry({
-        id: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
-      })
-      const targetVersion = makeVersion({
-        id: 'v1',
-        entryId: 'entry1',
-        version: 1,
-        data: { title: 'Original' },
-      })
-      const newVersionRecord = makeVersion({
-        id: 'mock-uuid',
-        entryId: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-      const updatedEntry = makeEntry({
-        id: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
+      mockRollbackOfRestoredEntry()
 
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
-      mockRepo.updateEntry.mockResolvedValue(updatedEntry)
-
-      const result = await versioningService.rollback(
-        db,
-        'entry1',
-        'v1',
-        'user123',
-        'tenant-abc'
-      )
+      const result = await versioningService.rollback(db, 'entry1', 'v1', 'user123', 'tenant-abc')
 
       expect(result.success).toBe(true)
       expect(mockCommandsRepo.insertChangeLogEntries).toHaveBeenCalledWith(
@@ -546,13 +346,7 @@ describe('versioningService', () => {
     })
 
     it('does not write a changelog entry when rollback fails', async () => {
-      const entry = makeEntry({ id: 'entry1', version: 2 })
-      const targetVersion = makeVersion({ id: 'v1', version: 1 })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(makeVersion({}))
-      mockRepo.updateEntry.mockResolvedValue(undefined) // Update fails
+      mockRollbackWithFailedUpdate()
 
       const result = await versioningService.rollback(db, 'entry1', 'v1')
 
@@ -561,33 +355,7 @@ describe('versioningService', () => {
     })
 
     it('does not fail the rollback when changelog write throws', async () => {
-      const entry = makeEntry({
-        id: 'entry1',
-        version: 3,
-        data: { title: 'Current' },
-      })
-      const targetVersion = makeVersion({
-        id: 'v1',
-        entryId: 'entry1',
-        version: 1,
-        data: { title: 'Original' },
-      })
-      const newVersionRecord = makeVersion({
-        id: 'mock-uuid',
-        entryId: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-      const updatedEntry = makeEntry({
-        id: 'entry1',
-        version: 4,
-        data: { title: 'Original' },
-      })
-
-      mockRepo.findEntryById.mockResolvedValue(entry)
-      mockRepo.findVersions.mockResolvedValue([targetVersion])
-      mockRepo.createVersion.mockResolvedValue(newVersionRecord)
-      mockRepo.updateEntry.mockResolvedValue(updatedEntry)
+      mockRollbackOfRestoredEntry()
       mockCommandsRepo.insertChangeLogEntries.mockRejectedValue(new Error('DB write failed'))
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -606,7 +374,6 @@ describe('versioningService', () => {
     })
   })
 })
-
 
 function makeEntry(overrides: Partial<EntryRow> = {}): EntryRow {
   return {
@@ -632,4 +399,49 @@ function makeVersion(overrides: Partial<EntryVersionRow> = {}): EntryVersionRow 
     createdAt: '2024-01-01T00:00:00.000Z',
     ...overrides,
   } as EntryVersionRow
+}
+
+type SuccessData<R> = R extends { success: true; data: infer D } ? D : never
+
+function unwrapSuccess<R extends { success: boolean; data?: unknown }>(result: R): SuccessData<R> {
+  expect(result.success).toBe(true)
+  return result.data as SuccessData<R>
+}
+
+function mockEntryVersions(entry: EntryRow | undefined, versions: EntryVersionRow[]): void {
+  mockRepo.findEntryById.mockResolvedValue(entry)
+  mockRepo.findVersions.mockResolvedValue(versions)
+}
+
+/** Entry1 at version 3, rolled back to 'v1', restoring `{ title: 'Original' }` as version 4. */
+function mockRollbackOfRestoredEntry(): void {
+  mockEntryVersions(makeEntry({ id: 'entry1', version: 3, data: { title: 'Current' } }), [
+    makeVersion({ id: 'v1', entryId: 'entry1', version: 1, data: { title: 'Original' } }),
+  ])
+  mockRepo.createVersion.mockResolvedValue(
+    makeVersion({ id: 'mock-uuid', entryId: 'entry1', version: 4, data: { title: 'Original' } })
+  )
+  mockRepo.updateEntry.mockResolvedValue(
+    makeEntry({ id: 'entry1', version: 4, data: { title: 'Original' } })
+  )
+}
+
+/** Rolls entry1 back, but the entry update finds no row so the rollback reports failure. */
+function mockRollbackWithFailedUpdate(): void {
+  mockEntryVersions(makeEntry({ id: 'entry1', version: 2 }), [
+    makeVersion({ id: 'v1', version: 1 }),
+  ])
+  mockRepo.createVersion.mockResolvedValue(makeVersion({}))
+  mockRepo.updateEntry.mockResolvedValue(undefined)
+}
+
+function diffVersionData(
+  beforeData: Record<string, unknown>,
+  afterData: Record<string, unknown>
+) {
+  mockEntryVersions(makeEntry({ id: 'entry1' }), [
+    makeVersion({ id: 'v2', data: afterData }),
+    makeVersion({ id: 'v1', data: beforeData }),
+  ])
+  return versioningService.diffVersions(db, 'entry1', 'v1', 'v2')
 }

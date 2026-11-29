@@ -1,5 +1,4 @@
 import {
-  flexRender,
   getCoreRowModel,
   getFacetedRowModel,
   getFacetedUniqueValues,
@@ -11,15 +10,13 @@ import {
   type VisibilityState,
 } from '@tanstack/react-table'
 import { useEffect, useState } from 'react'
-import { DataTablePagination, DataTableToolbar } from '@/components/data-table'
 import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
+  DataTableHeader,
+  DataTablePagination,
+  DataTableRows,
+  DataTableToolbar,
+} from '@/components/data-table'
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table'
 import { type NavigateFn, useTableUrlState } from '@/hooks/use-table-url-state'
 import { cn } from '@/lib/utils'
 import type { UserRoleOption } from '../data/data'
@@ -119,29 +116,7 @@ export function UsersTable({ data, search, navigate, roleOptions, isLoading }: D
       />
       <div className='overflow-hidden rounded-md border'>
         <Table>
-          <TableHeader>
-            {table.getHeaderGroups().map((headerGroup) => (
-              <TableRow key={headerGroup.id} className='group/row'>
-                {headerGroup.headers.map((header) => {
-                  return (
-                    <TableHead
-                      key={header.id}
-                      colSpan={header.colSpan}
-                      className={cn(
-                        'bg-background group-hover/row:bg-muted group-data-[state=selected]/row:bg-muted',
-                        header.column.columnDef.meta?.className,
-                        header.column.columnDef.meta?.thClassName
-                      )}
-                    >
-                      {header.isPlaceholder
-                        ? null
-                        : flexRender(header.column.columnDef.header, header.getContext())}
-                    </TableHead>
-                  )
-                })}
-              </TableRow>
-            ))}
-          </TableHeader>
+          <DataTableHeader table={table} />
           <TableBody>
             {isLoading ? (
               <TableRow>
@@ -150,26 +125,7 @@ export function UsersTable({ data, search, navigate, roleOptions, isLoading }: D
                 </TableCell>
               </TableRow>
             ) : table.getRowModel().rows?.length ? (
-              table.getRowModel().rows.map((row) => (
-                <TableRow
-                  key={row.id}
-                  data-state={row.getIsSelected() && 'selected'}
-                  className='group/row'
-                >
-                  {row.getVisibleCells().map((cell) => (
-                    <TableCell
-                      key={cell.id}
-                      className={cn(
-                        'bg-background group-hover/row:bg-muted group-data-[state=selected]/row:bg-muted',
-                        cell.column.columnDef.meta?.className,
-                        cell.column.columnDef.meta?.tdClassName
-                      )}
-                    >
-                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                    </TableCell>
-                  ))}
-                </TableRow>
-              ))
+              <DataTableRows rows={table.getRowModel().rows} />
             ) : (
               <TableRow>
                 <TableCell colSpan={columns.length} className='h-24 text-center'>

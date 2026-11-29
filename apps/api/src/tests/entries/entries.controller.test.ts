@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 import { asMockedObj } from '../../../test-utils/typed-mock'
+import {
+  createTenantApp,
+  expectTenantRequired,
+  getTenantContextStub,
+  hasTenantContextStub,
+} from '../helpers/tenant-context-stub'
 
 const mockDb = {} as D1Database
 const mockEntriesService = {
@@ -27,19 +33,9 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 mock.module('@/tenants/tenant-context', () => ({
-  hasTenantContext: (ctx: unknown) => {
-    return (
-      typeof ctx === 'object' &&
-      ctx !== null &&
-      'tenant' in ctx &&
-      typeof (ctx as { tenant: unknown }).tenant === 'object' &&
-      (ctx as { tenant: unknown }).tenant !== null &&
-      'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
-      'resources' in ((ctx as { tenant: unknown }).tenant as object)
-    )
-  },
+  hasTenantContext: hasTenantContextStub,
+  getTenantContext: getTenantContextStub,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: {} as R2Bucket }),
-  getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
   verifyTenantMembership: async (db: unknown, userId: string, tenantId: string) => {
     const { tenantsRepository } = await import('../../tenants/tenants.repository')
     const membership = await tenantsRepository.findTenantUser(db as never, tenantId, userId)
@@ -54,33 +50,19 @@ const mockedEntriesService = asMockedObj(mockEntriesService)
 
 describe('entriesController', () => {
   const app = new Elysia().use(entriesController)
-  const makeTenantApp = (tenantId = 't1') =>
-    new Elysia()
-      .derive(() => ({
-        tenant: {
-          tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
-          resources: { mode: 'shared' as const },
-        },
-      }))
-      .use(entriesController)
+  const makeTenantApp = (tenantId = 't1') => createTenantApp(entriesController, tenantId)
 
   beforeEach(() => vi.clearAllMocks())
 
   it('GET / returns 400 TENANT_REQUIRED when no tenant context', async () => {
     const response = await app.handle(new Request('http://localhost/api/admin/entries'))
-    expect(response.status).toBe(400)
-    const body = (await response.json()) as { success: boolean; error: { code: string } }
-    expect(body.success).toBe(false)
-    expect(body.error.code).toBe('TENANT_REQUIRED')
+    await expectTenantRequired(response)
     expect(mockedEntriesService.findAllWithLocaleAndPopulate).not.toHaveBeenCalled()
   })
 
   it('GET /:entryId returns 400 TENANT_REQUIRED when no tenant context', async () => {
     const response = await app.handle(new Request('http://localhost/api/admin/entries/e1'))
-    expect(response.status).toBe(400)
-    const body = (await response.json()) as { success: boolean; error: { code: string } }
-    expect(body.success).toBe(false)
-    expect(body.error.code).toBe('TENANT_REQUIRED')
+    await expectTenantRequired(response)
     expect(mockedEntriesService.findByIdWithLocaleAndPopulate).not.toHaveBeenCalled()
   })
 
@@ -201,21 +183,11 @@ describe('entriesController', () => {
       const response = await app.handle(
         new Request('http://localhost/api/admin/entries/batch?ids=e1,e2')
       )
-      expect(response.status).toBe(400)
-      const body = (await response.json()) as { success: boolean; error: { code: string } }
-      expect(body.success).toBe(false)
-      expect(body.error.code).toBe('TENANT_REQUIRED')
+      await expectTenantRequired(response)
     })
 
     it('returns entries when tenant context is present', async () => {
-      const tenantApp = new Elysia()
-        .derive(() => ({
-          tenant: {
-            tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
-            resources: { mode: 'shared' as const },
-          },
-        }))
-        .use(entriesController)
+      const tenantApp = makeTenantApp()
 
       mockedEntriesService.findByIds.mockResolvedValueOnce({
         success: true,
@@ -232,14 +204,7 @@ describe('entriesController', () => {
     })
 
     it('returns 400 when service returns validation error', async () => {
-      const tenantApp = new Elysia()
-        .derive(() => ({
-          tenant: {
-            tenant: { id: 't1', slug: 'acme', name: 'Acme', status: 'active' },
-            resources: { mode: 'shared' as const },
-          },
-        }))
-        .use(entriesController)
+      const tenantApp = makeTenantApp()
 
       mockedEntriesService.findByIds.mockResolvedValueOnce({
         success: false,

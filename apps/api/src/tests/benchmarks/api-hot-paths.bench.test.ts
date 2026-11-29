@@ -7,6 +7,7 @@ import {
 } from '@/assets/file-policy'
 import type { Env } from '@/env'
 import { normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
+import { getTenantContextStub, hasTenantContextStub } from '../helpers/tenant-context-stub'
 import {
   API_ROUTE_MANIFEST,
   EXPECTED_REGISTERED_ROUTE_SIGNATURES,
@@ -265,42 +266,108 @@ async function pullBenchmarkSyncChanges(params: {
   )
 }
 
-async function executeBenchmarkSyncPushCommands(params: {
-  commands: Array<{
-    type: string
-    payload: Record<string, unknown>
-    timestamp?: string
-    optimisticVersion?: number
-    dryRun?: boolean
-    transactionId?: string
-  }>
+type BenchmarkSyncPushCommand = {
+  type: string
+  payload: Record<string, unknown>
+  timestamp?: string
+  optimisticVersion?: number
+  dryRun?: boolean
+  transactionId?: string
+}
+
+type BenchmarkCommandResult = {
+  status: string
+  data?: Record<string, unknown>
+  error?: { code?: string; message?: string }
+}
+
+type BenchmarkEntryLookup = (db: unknown, id: string) => Promise<unknown>
+
+type BenchmarkSyncPushParams = {
+  commands: BenchmarkSyncPushCommand[]
   userId: string
   db: unknown
   kv: KVNamespace
   syncChannel: string
-  executeCommandFn: (ctx: unknown, command: Record<string, unknown>) => Promise<{
-    status: string
-    data?: Record<string, unknown>
-    error?: { code?: string; message?: string }
-  }>
+  executeCommandFn: (
+    ctx: unknown,
+    command: Record<string, unknown>
+  ) => Promise<BenchmarkCommandResult>
   findEntryByIdFn?: (db: unknown, id: string) => Promise<Record<string, unknown> | undefined>
-}) {
+}
+
+function toBenchmarkCommandEnvelope(command: BenchmarkSyncPushCommand, userId: string) {
+  return {
+    type: command.type,
+    payload: command.payload,
+    actor: { userId, source: 'sync' },
+    timestamp: command.timestamp ?? new Date().toISOString(),
+    optimisticVersion: command.optimisticVersion,
+    dryRun: command.dryRun,
+    transactionId: command.transactionId,
+  }
+}
+
+async function findBenchmarkEntryById(db: unknown, id: string): Promise<unknown> {
+  const { entriesRepository } = await import('@/entries/entries.repository')
+  return entriesRepository.findById(db as never, id)
+}
+
+function benchmarkConflictingFields(payloadData: unknown): string[] {
+  if (!payloadData || typeof payloadData !== 'object' || Array.isArray(payloadData)) {
+    return []
+  }
+  return Object.keys(payloadData as Record<string, unknown>)
+}
+
+async function buildBenchmarkConflictResult(
+  index: number,
+  error: BenchmarkCommandResult['error'],
+  ctx: { db: unknown; command: BenchmarkSyncPushCommand; findEntryById: BenchmarkEntryLookup }
+) {
+  const entryId =
+    typeof ctx.command.payload.entryId === 'string' ? ctx.command.payload.entryId : undefined
+  const latestEntry = (entryId
+    ? await ctx.findEntryById(ctx.db, entryId)
+    : undefined) as Record<string, unknown> | undefined
+  return {
+    index,
+    status: 'conflict',
+    error,
+    serverState: latestEntry
+      ? {
+          entry: latestEntry,
+          version: latestEntry.version,
+          conflictingFields: benchmarkConflictingFields(ctx.command.payload.data),
+        }
+      : undefined,
+  }
+}
+
+async function classifyBenchmarkPushResult(
+  index: number,
+  result: BenchmarkCommandResult,
+  ctx: { db: unknown; command: BenchmarkSyncPushCommand; findEntryById: BenchmarkEntryLookup }
+) {
+  if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
+    return await buildBenchmarkConflictResult(index, result.error, ctx)
+  }
+  if (result.status === 'success') {
+    return { index, status: 'success', data: result.data }
+  }
+  return { index, status: 'failed', error: result.error }
+}
+
+async function executeBenchmarkSyncPushCommands(params: BenchmarkSyncPushParams) {
   if (params.db === mockWorkerEnv.DB) {
     return [{ index: 0, status: 'success' as const, data: { commandId: 'command-1' } }]
   }
 
+  const findEntryById: BenchmarkEntryLookup = params.findEntryByIdFn ?? findBenchmarkEntryById
   const results = []
   for (const [index, command] of params.commands.entries()) {
     try {
-      const enrichedCommand = {
-        type: command.type,
-        payload: command.payload,
-        actor: { userId: params.userId, source: 'sync' },
-        timestamp: command.timestamp ?? new Date().toISOString(),
-        optimisticVersion: command.optimisticVersion,
-        dryRun: command.dryRun,
-        transactionId: command.transactionId,
-      }
+      const enrichedCommand = toBenchmarkCommandEnvelope(command, params.userId)
       const result = await params.executeCommandFn(
         {
           db: params.db,
@@ -310,37 +377,13 @@ async function executeBenchmarkSyncPushCommands(params: {
         },
         enrichedCommand
       )
-      if (result.status === 'failed' && result.error?.code === 'VERSION_CONFLICT') {
-        const entryId =
-          typeof command.payload.entryId === 'string' ? command.payload.entryId : undefined
-        const findEntryByIdFn =
-          params.findEntryByIdFn ??
-          (async (db: unknown, id: string) => {
-            const { entriesRepository } = await import('@/entries/entries.repository')
-            return entriesRepository.findById(db as never, id)
-          })
-        const latestEntry = entryId ? await findEntryByIdFn(params.db, entryId) : undefined
-        const data = command.payload.data
-        results.push({
-          index,
-          status: 'conflict',
-          error: result.error,
-          serverState: latestEntry
-            ? {
-                entry: latestEntry,
-                version: latestEntry.version,
-                conflictingFields:
-                  data && typeof data === 'object' && !Array.isArray(data) ? Object.keys(data) : [],
-              }
-            : undefined,
+      results.push(
+        await classifyBenchmarkPushResult(index, result, {
+          db: params.db,
+          command,
+          findEntryById,
         })
-        continue
-      }
-      if (result.status === 'success') {
-        results.push({ index, status: 'success', data: result.data })
-        continue
-      }
-      results.push({ index, status: 'failed', error: result.error })
+      )
     } catch (error) {
       results.push({
         index,
@@ -488,18 +531,8 @@ function installBenchmarkModuleMocks(): void {
   }))
 
   mock.module('@/tenants/tenant-context', () => ({
-    hasTenantContext: (ctx: unknown) => {
-      return (
-        typeof ctx === 'object' &&
-        ctx !== null &&
-        'tenant' in ctx &&
-        typeof (ctx as { tenant: unknown }).tenant === 'object' &&
-        (ctx as { tenant: unknown }).tenant !== null &&
-        'tenant' in ((ctx as { tenant: unknown }).tenant as object) &&
-        'resources' in ((ctx as { tenant: unknown }).tenant as object)
-      )
-    },
-    getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
+    hasTenantContext: hasTenantContextStub,
+    getTenantContext: getTenantContextStub,
     resolveTenantBindings: () => ({
       db: mockWorkerEnv.DB,
       kv: mockWorkerEnv.CACHE,

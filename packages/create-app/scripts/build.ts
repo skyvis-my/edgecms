@@ -1,53 +1,19 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { bundleWithBun, packageRoots, resetDist, runTsc } from '../../../scripts/build-package-lib.mjs'
 
-const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)))
-const repoRoot = dirname(dirname(packageRoot))
+const { packageRoot, repoRoot } = packageRoots(import.meta.url)
 const distDir = join(packageRoot, 'dist')
 
-if (existsSync(distDir)) {
-  rmSync(distDir, { recursive: true, force: true })
-}
-mkdirSync(distDir, { recursive: true })
+resetDist(distDir, { mkdir: true })
 
-if (typeof globalThis.Bun !== 'undefined') {
-  const bundleResult = await Bun.build({
-    entrypoints: [join(packageRoot, 'src', 'index.ts')],
-    outdir: distDir,
-    target: 'node',
-    format: 'esm',
-    minify: false,
-    sourcemap: 'none',
-  })
-
-  if (!bundleResult.success) {
-    console.error('Bundle failed:')
-    for (const log of bundleResult.logs) {
-      console.error(log)
-    }
-    process.exit(1)
-  }
-} else {
-  const res = spawnSync('bun', [
-    'build',
-    join(packageRoot, 'src', 'index.ts'),
-    '--outdir',
-    distDir,
-    '--target',
-    'node',
-    '--format',
-    'esm',
-  ], {
-    cwd: packageRoot,
-    stdio: 'inherit',
-  })
-  if (res.status !== 0) {
-    console.error('Failed to bundle with bun')
-    process.exit(1)
-  }
-}
+await bundleWithBun({
+  packageRoot,
+  entrypoints: [join(packageRoot, 'src', 'index.ts')],
+  outdir: distDir,
+  target: 'node',
+})
 
 const outFile = join(distDir, 'index.js')
 let code = readFileSync(outFile, 'utf8')
@@ -80,40 +46,16 @@ writeFileSync(
   ),
 )
 
+let declarationStatus = 1
 try {
-  const localTsc = [
-    join(packageRoot, 'node_modules', '.bin', 'tsc'),
-    join(repoRoot, 'node_modules', '.bin', 'tsc'),
-  ].find((f) => existsSync(f))
-
-  const tscArgs = ['-p', tsconfigBuildPath]
-  const candidates = localTsc
-    ? [{ command: localTsc, args: tscArgs }]
-    : [
-        { command: 'bunx', args: ['tsc', ...tscArgs] },
-        { command: join(process.env.HOME ?? '', '.bun', 'bin', 'bunx'), args: ['tsc', ...tscArgs] },
-      ]
-
-  let tscSuccess = false
-  for (const candidate of candidates) {
-    const res = spawnSync(candidate.command, candidate.args, {
-      cwd: packageRoot,
-      encoding: 'utf8',
-      env: { ...process.env },
-    })
-    if (res.error?.code === 'ENOENT') continue
-    if (res.status === 0) {
-      tscSuccess = true
-      break
-    }
-  }
-
-  if (!tscSuccess) {
-    console.error('Declaration emit failed with tsc')
-    process.exit(1)
-  }
+  declarationStatus = runTsc({ packageRoot, repoRoot, args: ['-p', tsconfigBuildPath], retry: true })
 } finally {
   rmSync(tsconfigBuildPath, { force: true })
+}
+
+if (declarationStatus !== 0) {
+  console.error('Declaration emit failed with tsc')
+  process.exit(1)
 }
 
 const dtsFile = join(distDir, 'index.d.ts')

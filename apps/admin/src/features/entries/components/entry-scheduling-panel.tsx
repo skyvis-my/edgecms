@@ -7,7 +7,7 @@ import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import type { Entry } from '../api/entries-api'
 
 type EntrySchedulingPanelProps = {
-  entry: Entry
+  entry?: Entry
   scheduledPublishAt: string
   setScheduledPublishAt: (val: string) => void
   scheduledUnpublishAt: string
@@ -39,6 +39,8 @@ export function EntrySchedulingPanel({
   isUnpublishPending,
   isCancelPending,
 }: EntrySchedulingPanelProps) {
+  if (!entry) return null
+
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const hasActiveSchedule =
     entry.status === 'scheduled' || Boolean(entry.unpublishAt)

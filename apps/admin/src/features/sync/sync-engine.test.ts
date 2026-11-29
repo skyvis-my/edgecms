@@ -28,6 +28,15 @@ const mockBulkPut = vi.fn().mockResolvedValue(undefined)
 const mockBulkDelete = vi.fn().mockResolvedValue(undefined)
 const mockSyncStateGet = vi.fn().mockResolvedValue({ cursor: 0 })
 
+function mockedRecordStore() {
+  return {
+    bulkPut: (...args: unknown[]) => mockBulkPut(...args),
+    bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
+    put: (...args: unknown[]) => mockPut(...args),
+    delete: (...args: unknown[]) => mockDelete(...args),
+  }
+}
+
 vi.mock('./local-db', () => ({
   db: {
     commandQueue: {
@@ -43,24 +52,9 @@ vi.mock('./local-db', () => ({
       })),
       update: (...args: unknown[]) => mockUpdate(...args),
     },
-    collections: {
-      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
-      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
-      put: (...args: unknown[]) => mockPut(...args),
-      delete: (...args: unknown[]) => mockDelete(...args),
-    },
-    entries: {
-      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
-      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
-      put: (...args: unknown[]) => mockPut(...args),
-      delete: (...args: unknown[]) => mockDelete(...args),
-    },
-    relations: {
-      bulkPut: (...args: unknown[]) => mockBulkPut(...args),
-      bulkDelete: (...args: unknown[]) => mockBulkDelete(...args),
-      put: (...args: unknown[]) => mockPut(...args),
-      delete: (...args: unknown[]) => mockDelete(...args),
-    },
+    collections: mockedRecordStore(),
+    entries: mockedRecordStore(),
+    relations: mockedRecordStore(),
     syncState: {
       get: (...args: unknown[]) => mockSyncStateGet(...args),
       put: (...args: unknown[]) => mockPut(...args),
@@ -77,6 +71,96 @@ const { pullChanges, pushPendingCommands, sync } = await import(
   `./sync-engine?bypass=${Date.now()}`
 )
 
+type QueuedCommand = (typeof mockCommandQueueItems)[number]
+
+const stamp = (seconds: number) => `2026-01-15T10:00:${String(seconds).padStart(2, '0')}.000Z`
+const BASE_TIME = stamp(0)
+
+function queueCommand(
+  id: number,
+  envelope: Record<string, unknown>,
+  opts: { createdAt?: string; tenantSlug?: string } = {}
+): QueuedCommand {
+  const item: QueuedCommand = {
+    id,
+    envelope,
+    status: 'pending',
+    createdAt: opts.createdAt ?? BASE_TIME,
+    ...(opts.tenantSlug === undefined ? {} : { tenantSlug: opts.tenantSlug }),
+  }
+  mockCommandQueueItems.push(item)
+  return item
+}
+
+function queueUpdateEntry(
+  id: number,
+  payload: Record<string, unknown>,
+  at: string,
+  optimisticVersion?: number
+) {
+  return queueCommand(
+    id,
+    {
+      type: 'updateEntry',
+      payload,
+      ...(optimisticVersion === undefined ? {} : { optimisticVersion }),
+      timestamp: at,
+    },
+    { createdAt: at }
+  )
+}
+
+function queueHttpMutation(id: number, payload: Record<string, unknown>, at = BASE_TIME) {
+  return queueCommand(
+    id,
+    {
+      type: 'httpMutation',
+      payload,
+      actor: { userId: 'local', source: 'admin' },
+      timestamp: at,
+    },
+    { createdAt: at }
+  )
+}
+
+const successResults = (entryIds: string[]) => ({
+  results: entryIds.map((id, index) => ({ index, status: 'success', data: { id } })),
+})
+
+function expectPushSent(commands: unknown[], tenantSlug: string | null = null) {
+  expect(mockedEdenPostForTenant).toHaveBeenCalledWith('/admin/sync/push', { commands }, tenantSlug)
+}
+
+function expectQueueUpdate(id: number, status: string, extra: Record<string, unknown> = {}) {
+  expect(mockUpdate).toHaveBeenCalledWith(id, expect.objectContaining({ status, ...extra }))
+}
+
+function pullChange(
+  sequence: number,
+  entityId: string,
+  opts: {
+    entityType?: string
+    changeType?: string
+    payload?: Record<string, unknown>
+    at?: string
+  } = {}
+) {
+  return {
+    sequence,
+    id: `cl-${sequence}`,
+    entityType: opts.entityType ?? 'entry',
+    entityId,
+    commandId: `cmd-${sequence}`,
+    changeType: opts.changeType ?? 'create',
+    payload: opts.payload ?? { id: entityId },
+    timestamp: opts.at ?? BASE_TIME,
+  }
+}
+
+function mockPullPage(changes: unknown[], cursor: number, hasMore = false) {
+  mockedEdenGet.mockResolvedValueOnce({ changes, cursor, hasMore })
+}
+
 describe('pushPendingCommands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -91,49 +175,28 @@ describe('pushPendingCommands', () => {
   })
 
   it('pushes pending commands to the server', async () => {
-    mockCommandQueueItems.push({
-      id: 1,
-      envelope: { type: 'createEntry', payload: { title: 'Test' } },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
-    })
-
-    mockedEdenPostForTenant.mockResolvedValueOnce({
-      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
-    })
+    const item = queueCommand(1, { type: 'createEntry', payload: { title: 'Test' } })
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
-      {
-        commands: [mockCommandQueueItems[0].envelope],
-      },
-      null
-    )
-    expect(result.synced).toBe(1)
-    expect(result.conflicted).toBe(0)
-    expect(result.failed).toBe(0)
+    expectPushSent([item.envelope])
+    expect(result).toEqual({ synced: 1, conflicted: 0, failed: 0 })
   })
 
   it('handles conflict results correctly', async () => {
-    mockCommandQueueItems.push({
-      id: 2,
-      envelope: { type: 'updateEntry', payload: { entryId: 'e1' } },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
-    })
-
+    queueCommand(2, { type: 'updateEntry', payload: { entryId: 'e1' } })
+    const serverState = {
+      entry: { id: 'e1', title: 'Server title' },
+      version: 5,
+      conflictingFields: ['title'],
+    }
     mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [
         {
           index: 0,
           status: 'conflict',
-          serverState: {
-            entry: { id: 'e1', title: 'Server title' },
-            version: 5,
-            conflictingFields: ['title'],
-          },
+          serverState,
           error: { code: 'VERSION_CONFLICT', message: 'Version mismatch' },
         },
       ],
@@ -142,212 +205,78 @@ describe('pushPendingCommands', () => {
     const result = await pushPendingCommands()
 
     expect(result.conflicted).toBe(1)
-    expect(mockUpdate).toHaveBeenCalledWith(
-      2,
-      expect.objectContaining({
-        status: 'conflicted',
-        serverState: {
-          entry: { id: 'e1', title: 'Server title' },
-          version: 5,
-          conflictingFields: ['title'],
-        },
-        error: 'Version mismatch',
-      })
-    )
+    expectQueueUpdate(2, 'conflicted', { serverState, error: 'Version mismatch' })
   })
 
   it('coalesces consecutive updateEntry commands for the same entry', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 10,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { title: 'Draft' } },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-      },
-      {
-        id: 11,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { subtitle: 'Hello' }, status: 'published' },
-          timestamp: '2026-01-15T10:00:01.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-      }
-    )
-
-    mockedEdenPostForTenant.mockResolvedValueOnce({
-      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
-    })
+    queueUpdateEntry(10, { entryId: 'entry-1', data: { title: 'Draft' } }, stamp(0))
+    queueUpdateEntry(11, { entryId: 'entry-1', data: { subtitle: 'Hello' }, status: 'published' }, stamp(1))
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
+    expectPushSent([
       {
-        commands: [
-          {
-            type: 'updateEntry',
-            payload: {
-              entryId: 'entry-1',
-              data: { title: 'Draft', subtitle: 'Hello' },
-              status: 'published',
-            },
-            timestamp: '2026-01-15T10:00:01.000Z',
-          },
-        ],
+        type: 'updateEntry',
+        payload: {
+          entryId: 'entry-1',
+          data: { title: 'Draft', subtitle: 'Hello' },
+          status: 'published',
+        },
+        timestamp: stamp(1),
       },
-      null
-    )
-    expect(mockUpdate).toHaveBeenCalledWith(
-      10,
-      expect.objectContaining({
-        status: 'synced',
-      })
-    )
-    expect(mockUpdate).toHaveBeenCalledWith(
-      11,
-      expect.objectContaining({
-        status: 'synced',
-      })
-    )
+    ])
+    expectQueueUpdate(10, 'synced')
+    expectQueueUpdate(11, 'synced')
   })
 
   it('coalesces updateEntry commands with optimisticVersion preserving initial version', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 12,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { title: 'First Edit' } },
-          optimisticVersion: 1,
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-      },
-      {
-        id: 13,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { subtitle: 'Second Edit' } },
-          optimisticVersion: 2,
-          timestamp: '2026-01-15T10:00:01.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-      }
-    )
-
-    mockedEdenPostForTenant.mockResolvedValueOnce({
-      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
-    })
+    queueUpdateEntry(12, { entryId: 'entry-1', data: { title: 'First Edit' } }, stamp(0), 1)
+    queueUpdateEntry(13, { entryId: 'entry-1', data: { subtitle: 'Second Edit' } }, stamp(1), 2)
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
+    expectPushSent([
       {
-        commands: [
-          {
-            type: 'updateEntry',
-            payload: {
-              entryId: 'entry-1',
-              data: { title: 'First Edit', subtitle: 'Second Edit' },
-            },
-            optimisticVersion: 1,
-            timestamp: '2026-01-15T10:00:01.000Z',
-          },
-        ],
+        type: 'updateEntry',
+        payload: {
+          entryId: 'entry-1',
+          data: { title: 'First Edit', subtitle: 'Second Edit' },
+        },
+        optimisticVersion: 1,
+        timestamp: stamp(1),
       },
-      null
-    )
+    ])
   })
 
   it('coalesces non-consecutive updateEntry commands for the same entry', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 21,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { title: 'A' } },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-      },
-      {
-        id: 22,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-2', data: { title: 'Other' } },
-          timestamp: '2026-01-15T10:00:01.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-      },
-      {
-        id: 23,
-        envelope: {
-          type: 'updateEntry',
-          payload: { entryId: 'entry-1', data: { description: 'B' } },
-          timestamp: '2026-01-15T10:00:02.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:02.000Z',
-      }
-    )
-
-    mockedEdenPostForTenant.mockResolvedValueOnce({
-      results: [
-        { index: 0, status: 'success', data: { id: 'entry-1' } },
-        { index: 1, status: 'success', data: { id: 'entry-2' } },
-      ],
-    })
+    queueUpdateEntry(21, { entryId: 'entry-1', data: { title: 'A' } }, stamp(0))
+    queueUpdateEntry(22, { entryId: 'entry-2', data: { title: 'Other' } }, stamp(1))
+    queueUpdateEntry(23, { entryId: 'entry-1', data: { description: 'B' } }, stamp(2))
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1', 'entry-2']))
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(3)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
+    expectPushSent([
       {
-        commands: [
-          {
-            type: 'updateEntry',
-            payload: {
-              entryId: 'entry-1',
-              data: { title: 'A', description: 'B' },
-            },
-            timestamp: '2026-01-15T10:00:02.000Z',
-          },
-          {
-            type: 'updateEntry',
-            payload: {
-              entryId: 'entry-2',
-              data: { title: 'Other' },
-            },
-            timestamp: '2026-01-15T10:00:01.000Z',
-          },
-        ],
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { title: 'A', description: 'B' } },
+        timestamp: stamp(2),
       },
-      null
-    )
+      {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-2', data: { title: 'Other' } },
+        timestamp: stamp(1),
+      },
+    ])
   })
 
   it('handles failed results correctly', async () => {
-    mockCommandQueueItems.push({
-      id: 3,
-      envelope: { type: 'deleteEntry', payload: { entryId: 'e1' } },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
-    })
-
+    queueCommand(3, { type: 'deleteEntry', payload: { entryId: 'e1' } })
     mockedEdenPostForTenant.mockResolvedValueOnce({
       results: [{ index: 0, status: 'failed', error: 'Not found' }],
     })
@@ -358,13 +287,7 @@ describe('pushPendingCommands', () => {
   })
 
   it('reverts commands to pending on network error', async () => {
-    mockCommandQueueItems.push({
-      id: 4,
-      envelope: { type: 'createEntry', payload: {} },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
-    })
-
+    queueCommand(4, { type: 'createEntry', payload: {} })
     mockedEdenPostForTenant.mockRejectedValueOnce(new Error('Network error'))
 
     await expect(pushPendingCommands()).rejects.toThrow('Network error')
@@ -373,60 +296,30 @@ describe('pushPendingCommands', () => {
   })
 
   it('pushes queued commands using each command tenant context', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 20,
-        envelope: { type: 'createEntry', payload: { collectionId: 'col-1' } },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-        tenantSlug: 'tenant-a',
-      },
-      {
-        id: 21,
-        envelope: { type: 'createEntry', payload: { collectionId: 'col-2' } },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-        tenantSlug: 'tenant-b',
-      }
-    )
-
-    mockedEdenPostForTenant.mockResolvedValue({
-      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    const itemA = queueCommand(20, { type: 'createEntry', payload: { collectionId: 'col-1' } }, {
+      createdAt: stamp(0),
+      tenantSlug: 'tenant-a',
     })
+    const itemB = queueCommand(21, { type: 'createEntry', payload: { collectionId: 'col-2' } }, {
+      createdAt: stamp(1),
+      tenantSlug: 'tenant-b',
+    })
+    mockedEdenPostForTenant.mockResolvedValue(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
     expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(2)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
-      {
-        commands: [mockCommandQueueItems[0].envelope],
-      },
-      'tenant-a'
-    )
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
-      {
-        commands: [mockCommandQueueItems[1].envelope],
-      },
-      'tenant-b'
-    )
+    expectPushSent([itemA.envelope], 'tenant-a')
+    expectPushSent([itemB.envelope], 'tenant-b')
   })
 
   it('replays httpMutation commands as direct HTTP calls', async () => {
-    mockCommandQueueItems.push({
-      id: 30,
-      envelope: {
-        type: 'httpMutation',
-        payload: { method: 'POST', path: '/admin/webhooks', body: { url: 'https://example.com' } },
-        actor: { userId: 'local', source: 'admin' },
-        timestamp: '2026-01-15T10:00:00.000Z',
-      },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
+    queueHttpMutation(30, {
+      method: 'POST',
+      path: '/admin/webhooks',
+      body: { url: 'https://example.com' },
     })
-
     mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
 
     const result = await pushPendingCommands()
@@ -437,38 +330,12 @@ describe('pushPendingCommands', () => {
     expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
     expect(result.synced).toBe(1)
     expect(mockUpdate).toHaveBeenCalledWith(30, { status: 'syncing' })
-    expect(mockUpdate).toHaveBeenCalledWith(
-      30,
-      expect.objectContaining({ status: 'synced' })
-    )
+    expectQueueUpdate(30, 'synced')
   })
 
   it('replays httpMutation PUT and DELETE commands', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 31,
-        envelope: {
-          type: 'httpMutation',
-          payload: { method: 'PUT', path: '/admin/webhooks/w1', body: { status: 'disabled' } },
-          actor: { userId: 'local', source: 'admin' },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-      },
-      {
-        id: 32,
-        envelope: {
-          type: 'httpMutation',
-          payload: { method: 'DELETE', path: '/admin/webhooks/w2' },
-          actor: { userId: 'local', source: 'admin' },
-          timestamp: '2026-01-15T10:00:01.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-      }
-    )
-
+    queueHttpMutation(31, { method: 'PUT', path: '/admin/webhooks/w1', body: { status: 'disabled' } }, stamp(0))
+    queueHttpMutation(32, { method: 'DELETE', path: '/admin/webhooks/w2' }, stamp(1))
     mockedEdenPut.mockResolvedValueOnce({ id: 'w1' })
     mockedEdenDelete.mockResolvedValueOnce(undefined)
 
@@ -480,18 +347,7 @@ describe('pushPendingCommands', () => {
   })
 
   it('marks httpMutation as conflicted on 4xx error', async () => {
-    mockCommandQueueItems.push({
-      id: 33,
-      envelope: {
-        type: 'httpMutation',
-        payload: { method: 'POST', path: '/admin/webhooks', body: {} },
-        actor: { userId: 'local', source: 'admin' },
-        timestamp: '2026-01-15T10:00:00.000Z',
-      },
-      status: 'pending',
-      createdAt: '2026-01-15T10:00:00.000Z',
-    })
-
+    queueHttpMutation(33, { method: 'POST', path: '/admin/webhooks', body: {} })
     const clientError = new Error('Bad Request')
     ;(clientError as unknown as { status: number }).status = 400
     mockedEdenPost.mockRejectedValueOnce(clientError)
@@ -499,49 +355,22 @@ describe('pushPendingCommands', () => {
     const result = await pushPendingCommands()
 
     expect(result.failed).toBe(1)
-    expect(mockUpdate).toHaveBeenCalledWith(
-      33,
-      expect.objectContaining({ status: 'conflicted', error: 'Bad Request' })
-    )
+    expectQueueUpdate(33, 'conflicted', { error: 'Bad Request' })
   })
 
   it('processes httpMutation commands before regular commands', async () => {
-    mockCommandQueueItems.push(
-      {
-        id: 40,
-        envelope: {
-          type: 'httpMutation',
-          payload: { method: 'POST', path: '/admin/webhooks', body: {} },
-          actor: { userId: 'local', source: 'admin' },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:00.000Z',
-      },
-      {
-        id: 41,
-        envelope: { type: 'createEntry', payload: { collectionId: 'col-1' } },
-        status: 'pending',
-        createdAt: '2026-01-15T10:00:01.000Z',
-      }
-    )
-
-    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
-    mockedEdenPostForTenant.mockResolvedValueOnce({
-      results: [{ index: 0, status: 'success', data: { id: 'entry-1' } }],
+    queueHttpMutation(40, { method: 'POST', path: '/admin/webhooks', body: {} })
+    queueCommand(41, { type: 'createEntry', payload: { collectionId: 'col-1' } }, {
+      createdAt: stamp(1),
     })
+    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
     expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {})
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
-      '/admin/sync/push',
-      {
-        commands: [{ type: 'createEntry', payload: { collectionId: 'col-1' } }],
-      },
-      null
-    )
+    expectPushSent([{ type: 'createEntry', payload: { collectionId: 'col-1' } }])
   })
 })
 
@@ -552,22 +381,10 @@ describe('pullChanges', () => {
   })
 
   it('fetches changes from server and applies them', async () => {
-    mockedEdenGet.mockResolvedValueOnce({
-      changes: [
-        {
-          sequence: 1,
-          id: 'cl-1',
-          entityType: 'entry',
-          entityId: 'entry-1',
-          commandId: 'cmd-1',
-          changeType: 'create',
-          payload: { id: 'entry-1', title: 'New Entry' },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-      ],
-      cursor: 1,
-      hasMore: false,
-    })
+    mockPullPage(
+      [pullChange(1, 'entry-1', { payload: { id: 'entry-1', title: 'New Entry' } })],
+      1
+    )
 
     const result = await pullChanges()
 
@@ -578,22 +395,13 @@ describe('pullChanges', () => {
   })
 
   it('applies collection changes', async () => {
-    mockedEdenGet.mockResolvedValueOnce({
-      changes: [
-        {
-          sequence: 1,
-          id: 'cl-1',
-          entityType: 'collection',
-          entityId: 'col-1',
-          commandId: 'cmd-1',
-          changeType: 'update',
-          payload: { id: 'col-1', name: 'Updated' },
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-      ],
-      cursor: 1,
-      hasMore: false,
-    })
+    mockPullPage([
+      pullChange(1, 'col-1', {
+        entityType: 'collection',
+        changeType: 'update',
+        payload: { id: 'col-1', name: 'Updated' },
+      }),
+    ], 1)
 
     await pullChanges()
 
@@ -601,22 +409,7 @@ describe('pullChanges', () => {
   })
 
   it('handles delete changes', async () => {
-    mockedEdenGet.mockResolvedValueOnce({
-      changes: [
-        {
-          sequence: 1,
-          id: 'cl-1',
-          entityType: 'entry',
-          entityId: 'entry-1',
-          commandId: 'cmd-1',
-          changeType: 'delete',
-          payload: {},
-          timestamp: '2026-01-15T10:00:00.000Z',
-        },
-      ],
-      cursor: 1,
-      hasMore: false,
-    })
+    mockPullPage([pullChange(1, 'entry-1', { changeType: 'delete', payload: {} })], 1)
 
     await pullChanges()
 
@@ -624,11 +417,7 @@ describe('pullChanges', () => {
   })
 
   it('returns zero changes when server has none', async () => {
-    mockedEdenGet.mockResolvedValueOnce({
-      changes: [],
-      cursor: 0,
-      hasMore: false,
-    })
+    mockPullPage([], 0)
 
     const result = await pullChanges()
 
@@ -637,39 +426,8 @@ describe('pullChanges', () => {
   })
 
   it('paginates when hasMore is true', async () => {
-    mockedEdenGet
-      .mockResolvedValueOnce({
-        changes: [
-          {
-            sequence: 1,
-            id: 'cl-1',
-            entityType: 'entry',
-            entityId: 'e-1',
-            commandId: 'cmd-1',
-            changeType: 'create',
-            payload: { id: 'e-1' },
-            timestamp: '2026-01-15T10:00:00.000Z',
-          },
-        ],
-        cursor: 1,
-        hasMore: true,
-      })
-      .mockResolvedValueOnce({
-        changes: [
-          {
-            sequence: 2,
-            id: 'cl-2',
-            entityType: 'entry',
-            entityId: 'e-2',
-            commandId: 'cmd-2',
-            changeType: 'create',
-            payload: { id: 'e-2' },
-            timestamp: '2026-01-15T10:00:01.000Z',
-          },
-        ],
-        cursor: 2,
-        hasMore: false,
-      })
+    mockPullPage([pullChange(1, 'e-1')], 1, true)
+    mockPullPage([pullChange(2, 'e-2', { at: stamp(1) })], 2)
 
     const result = await pullChanges()
 
