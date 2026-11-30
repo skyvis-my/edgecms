@@ -1,8 +1,10 @@
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
+import { edenGet } from '@/lib/eden-client'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -57,18 +59,52 @@ type EntryFormProps = {
  * Validates the free-text preview target URL and returns its origin, or null
  * when the URL is missing, malformed, or not http(s). Draft content and preview
  * tokens must never be sent to (or accepted from) arbitrary origins/schemes.
+ *
+ * `allowedOrigins` is the active tenant's declared front-end origin set. When the
+ * tenant declares at least one usable origin, a target outside it is rejected:
+ * the minted token is bound to a specific front-end and must not be delivered to
+ * an origin the operator never configured.
  */
-export function getPreviewTargetOrigin(rawUrl: string): string | null {
+export function getPreviewTargetOrigin(rawUrl: string, allowedOrigins?: string[]): string | null {
   if (!rawUrl || typeof rawUrl !== 'string') return null
   try {
     const base =
       typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
     const url = new URL(rawUrl, base)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (allowedOrigins && allowedOrigins.length > 0 && !allowedOrigins.includes(url.origin)) {
+      return null
+    }
     return url.origin
   } catch {
     return null
   }
+}
+
+type TenantPreviewConfig = {
+  targetUrl?: string | null
+  corsOrigin?: string | null
+}
+
+/**
+ * Origins the active tenant declares as its own front-end. Wildcard or malformed
+ * values are ignored rather than treated as "anything goes".
+ */
+export function collectTenantPreviewOrigins(tenant: TenantPreviewConfig | undefined): string[] {
+  if (!tenant) return []
+  const origins: string[] = []
+  for (const candidate of [tenant.targetUrl, tenant.corsOrigin]) {
+    if (typeof candidate !== 'string' || !candidate) continue
+    try {
+      const parsed = new URL(candidate)
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== 'null') {
+        if (!origins.includes(parsed.origin)) origins.push(parsed.origin)
+      }
+    } catch {
+      // Not a URL (for example "*"): contributes no allowed origin.
+    }
+  }
+  return origins
 }
 
 const ENTRY_STATUSES = ['draft', 'published', 'scheduled', 'archived'] as const satisfies EntryStatus[]
@@ -164,16 +200,33 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const [showLivePreview, setShowLivePreview] = useState(false)
   const [previewTargetUrl, setPreviewTargetUrl] = useState('http://localhost:3000/preview')
   const [previewToken, setPreviewToken] = useState<string | null>(null)
+  const [previewMintedOrigin, setPreviewMintedOrigin] = useState<string | null>(null)
   const [previewDevice, setPreviewDevice] = useState<'desktop' | 'tablet' | 'mobile'>('desktop')
   const [previewView, setPreviewView] = useState<'iframe' | 'inspector'>('iframe')
   const [iframeReady, setIframeReady] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement>(null)
   const watchedFormValues = useWatch({ control })
 
+  // The preview target must be the tenant's own front-end, not whatever is typed
+  // into the target box. Loaded only while the preview pane is open.
+  const tenantPreviewConfig = useQuery({
+    queryKey: ['tenant-preview-config', tenantSlug],
+    queryFn: () =>
+      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}`),
+    enabled: showLivePreview && !!tenantSlug && tenantSlug !== 'default',
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  const tenantPreviewOrigins = useMemo(
+    () => collectTenantPreviewOrigins(tenantPreviewConfig.data),
+    [tenantPreviewConfig.data]
+  )
+
   const fetchPreviewToken = useCallback(async () => {
     if (!tenantSlug) return
-    if (!getPreviewTargetOrigin(previewTargetUrl)) {
-      toast.error('Preview target URL must be a valid http(s) URL')
+    const mintedOrigin = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    if (!mintedOrigin) {
+      toast.error('Preview target URL must be a valid http(s) URL on the tenant front-end')
       return
     }
     try {
@@ -192,11 +245,12 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       if (res.ok) {
         const data = (await res.json()) as { token: string }
         setPreviewToken(data.token)
+        setPreviewMintedOrigin(mintedOrigin)
       }
     } catch (err) {
       logger.warn('Failed to fetch preview token', err)
     }
-  }, [tenantSlug, getValues, entry?.slug, entry?.id, collection.slug, previewTargetUrl])
+  }, [tenantSlug, getValues, entry?.slug, entry?.id, collection.slug, previewTargetUrl, tenantPreviewOrigins])
 
   const toggleLivePreview = () => {
     setShowLivePreview((prev) => {
@@ -208,7 +262,27 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     })
   }
 
-  const previewOrigin = useMemo(() => getPreviewTargetOrigin(previewTargetUrl), [previewTargetUrl])
+  // Delivery is pinned twice over: the target must be an origin the tenant owns,
+  // and it must still be the origin the token was minted for. Editing the target
+  // after a mint drops the stale binding instead of reusing it elsewhere.
+  const previewOrigin = useMemo(() => {
+    const current = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    if (!current) return null
+    if (previewToken && previewMintedOrigin !== current) return null
+    return current
+  }, [previewTargetUrl, tenantPreviewOrigins, previewToken, previewMintedOrigin])
+
+  const handlePreviewTargetUrlChange = useCallback(
+    (url: string) => {
+      if (url !== previewTargetUrl) {
+        setPreviewToken(null)
+        setPreviewMintedOrigin(null)
+        setIframeReady(false)
+      }
+      setPreviewTargetUrl(url)
+    },
+    [previewTargetUrl]
+  )
 
   const computedPreviewUrl = useMemo(() => {
     if (!previewOrigin) return ''
@@ -795,7 +869,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
               iframeRef={iframeRef}
               onClosePreview={() => setShowLivePreview(false)}
               previewTargetUrl={previewTargetUrl}
-              setPreviewTargetUrl={setPreviewTargetUrl}
+              setPreviewTargetUrl={handlePreviewTargetUrlChange}
               previewToken={previewToken}
               onFetchPreviewToken={fetchPreviewToken}
               onIframeLoad={() => {

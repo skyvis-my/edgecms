@@ -1,6 +1,7 @@
 import * as React from 'react'
 import type { TipTapMark, TipTapNode } from './types'
 import { sanitizeHtmlString } from './serializer'
+import { resolveContentUrl } from './url-safety'
 
 export type EdgeContentComponents = {
   paragraph?: React.ComponentType<{ children: React.ReactNode; node: TipTapNode }> | undefined
@@ -18,24 +19,6 @@ export type EdgeContentProps = {
   content: unknown
   className?: string | undefined
   components?: EdgeContentComponents | undefined
-}
-
-function sanitizeUrl(url?: unknown): string {
-  if (typeof url !== 'string') return ''
-  const trimmed = url.trim()
-  if (
-    trimmed.startsWith('http://') ||
-    trimmed.startsWith('https://') ||
-    trimmed.startsWith('mailto:') ||
-    trimmed.startsWith('tel:') ||
-    trimmed.startsWith('/') ||
-    trimmed.startsWith('#') ||
-    trimmed.startsWith('./') ||
-    trimmed.startsWith('../')
-  ) {
-    return trimmed
-  }
-  return '#'
 }
 
 function renderReactMarks(text: string, marks?: TipTapMark[], components?: EdgeContentComponents): React.ReactNode {
@@ -68,7 +51,7 @@ function renderReactMarks(text: string, marks?: TipTapMark[], components?: EdgeC
         element = <u key={key}>{element}</u>
         break
       case 'link': {
-        const href = sanitizeUrl(mark.attrs?.href)
+        const href = resolveContentUrl(mark.attrs?.href) ?? ''
         const target = mark.attrs?.target ? String(mark.attrs.target) : undefined
         const rel = target === '_blank' ? 'noopener noreferrer' : undefined
 
@@ -201,7 +184,7 @@ function renderReactNode(
     }
 
     case 'image': {
-      const src = sanitizeUrl(node.attrs?.src)
+      const src = resolveContentUrl(node.attrs?.src) ?? ''
       const alt = node.attrs?.alt ? String(node.attrs.alt) : ''
       const title = node.attrs?.title ? String(node.attrs.title) : undefined
       if (components?.image) {

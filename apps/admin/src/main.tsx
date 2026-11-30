@@ -13,6 +13,7 @@ import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { registerQueryClient } from '@/lib/query-client'
 import { shouldRetryQuery } from '@/lib/query-retry'
 import { createSessionExpiryHandler } from '@/lib/session-expiry'
+import { buildRelativeRedirect } from '@/routes/(auth)/sign-in'
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -76,7 +77,7 @@ const handleSessionExpiry = createSessionExpiryHandler({
   signOut,
   notify: () => toast.error('Session expired!'),
   onSignedOut: () => {
-    const redirect = `${router.history.location.href}`
+    const redirect = buildRelativeRedirect(router.history.location)
     router.navigate({ to: '/sign-in', search: { redirect } })
   },
 })

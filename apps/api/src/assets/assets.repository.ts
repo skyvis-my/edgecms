@@ -1,4 +1,4 @@
-import { and, count, desc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from 'drizzle-orm'
+import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
@@ -26,6 +26,22 @@ function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetV
     }
   }
   return map
+}
+
+/**
+ * SQLite has no default LIKE escape character, so an escaping backslash only
+ * means anything when the predicate says `ESCAPE '\'`. Every user-derived
+ * pattern must therefore go through `likeLiteral`, which escapes the escape
+ * character plus `%` and `_` and emits a bound parameter.
+ */
+const LIKE_ESCAPE_CHAR = '\\'
+
+function escapeLikeLiteral(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `${LIKE_ESCAPE_CHAR}${char}`)
+}
+
+function likeLiteral(column: typeof assets.filename | typeof assets.mimeType, pattern: string) {
+  return sql`${column} LIKE ${pattern} ESCAPE ${LIKE_ESCAPE_CHAR}`
 }
 
 export const assetsRepository = {
@@ -338,17 +354,22 @@ export const assetsRepository = {
     input: { term: string; limit: number; folder?: string; mimeTypePrefix?: string; tenantId?: string }
   ): Promise<AssetWithVariants[]> {
     const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 50)
-    const escapedTerm = input.term.replace(/[%_]/g, (char) => `\\${char}`)
-    const likeTerm = `%${escapedTerm}%`
+    // Every pattern below is built from user input, so wildcards are escaped and
+    // the escape character is declared. The values stay bound parameters (never
+    // interpolated into the SQL text).
+    const likeTerm = `%${escapeLikeLiteral(input.term)}%`
     const tenantScope = resolveTenantScope(input.tenantId)
+    const prefixPattern = `${escapeLikeLiteral(input.term)}%`
     const filters = [
       eq(assets.tenantId, tenantScope),
       isNull(assets.deletedAt),
-      or(like(assets.filename, likeTerm), like(assets.mimeType, likeTerm)),
+      or(likeLiteral(assets.filename, likeTerm), likeLiteral(assets.mimeType, likeTerm)),
       input.folder
-        ? like(assets.filename, `${input.folder.replace(/[%_]/g, (char) => `\\${char}`)}/%`)
+        ? likeLiteral(assets.filename, `${escapeLikeLiteral(input.folder)}/%`)
         : undefined,
-      input.mimeTypePrefix ? like(assets.mimeType, `${input.mimeTypePrefix}%`) : undefined,
+      input.mimeTypePrefix
+        ? likeLiteral(assets.mimeType, `${escapeLikeLiteral(input.mimeTypePrefix)}%`)
+        : undefined,
     ].filter((value) => value !== undefined)
 
     const rows = await db
@@ -357,7 +378,7 @@ export const assetsRepository = {
       .where(and(...filters))
       .orderBy(
         // Prioritize prefix filename matches before generic contains matches.
-        sql`CASE WHEN lower(${assets.filename}) LIKE lower(${`${input.term}%`}) THEN 0 ELSE 1 END`,
+        sql`CASE WHEN lower(${assets.filename}) LIKE lower(${prefixPattern}) ESCAPE ${LIKE_ESCAPE_CHAR} THEN 0 ELSE 1 END`,
         desc(assets.createdAt)
       )
       .limit(limit)

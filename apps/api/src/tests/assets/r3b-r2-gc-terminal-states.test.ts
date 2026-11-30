@@ -225,13 +225,24 @@ describe('r2_gc_outbox terminal-row pruning (D2a)', () => {
     expect(await r2GcRepository.claimPending(db, 10, T1)).toHaveLength(1)
   })
 
-  it('prunes abandoned rows too (the ceiling is only useful if they leave)', async () => {
+  // An `abandoned` row is not history, it is a debt record: it is the only place
+  // the un-deleted R2 key still exists, and nothing in src/ ever calls r2.list,
+  // so pruning it makes the object permanently unreclaimable while still billed.
+  // Only `sent` rows (work proven finished) are reclaimable.
+  it('keeps abandoned rows as the leak ledger and prunes only proven-sent rows', async () => {
     await r2GcRepository.enqueueKeys(db, T1, [KEY])
     await failUntilTerminal()
     const [row] = await ledger(T1)
     expect(row?.status).toBe('abandoned')
     await backdate(row!.id, AGED_MS)
 
+    expect(await prune(db)).toBe(0)
+    const survivors = await ledger(T1)
+    expect(survivors).toHaveLength(1)
+    expect(survivors[0]?.status).toBe('abandoned')
+
+    await r2GcRepository.markSentByKey(db, KEY, T1)
+    await backdate((await ledger(T1))[0]!.id, AGED_MS)
     expect(await prune(db)).toBe(1)
     expect(await ledger(T1)).toHaveLength(0)
   })

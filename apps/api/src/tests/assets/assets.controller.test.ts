@@ -63,11 +63,19 @@ describe('assetsController', () => {
   const makeTenantApp = (tenantId = 't1') =>
     new Elysia()
       .derive(() => ({
+        // A resolved tenant context in production always arrives with an
+        // authenticated principal; the destructive routes now require one, so the
+        // harness has to supply what api-security would rather than skip it.
+        user: { id: 'u1', email: 'admin@example.com', role: 'admin' },
         tenant: {
           tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
           resources: { mode: 'shared' as const },
         },
       }))
+      .use(assetsController)
+  const makeActorApp = () =>
+    new Elysia()
+      .derive(() => ({ user: { id: 'u1', email: 'admin@example.com', role: 'admin' } }))
       .use(assetsController)
   const mockService = assetsService as unknown as {
     upload: ReturnType<typeof vi.fn>
@@ -328,7 +336,9 @@ describe('assetsController', () => {
   })
 
   it('POST /api/admin/assets/delete bulk deletes assets', async () => {
-    const missing = await app.handle(
+    // A principal is supplied here so the request actually reaches the tenant
+    // check being asserted; the no-principal case is covered by the role-gate suite.
+    const missing = await makeActorApp().handle(
       new Request('http://localhost/api/admin/assets/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -367,7 +377,7 @@ describe('assetsController', () => {
   it('DELETE /api/admin/assets/:assetId soft deletes an asset', async () => {
     mockService.softDelete.mockResolvedValue({ deletedIds: ['a1'] })
 
-    const response = await app.handle(
+    const response = await makeActorApp().handle(
       new Request('http://localhost/api/admin/assets/a1', {
         method: 'DELETE',
       })
@@ -382,7 +392,7 @@ describe('assetsController', () => {
   it('DELETE /api/admin/assets/:assetId returns 404 when asset does not exist', async () => {
     mockService.softDelete.mockResolvedValue({ deletedIds: [] })
 
-    const response = await app.handle(
+    const response = await makeActorApp().handle(
       new Request('http://localhost/api/admin/assets/missing', {
         method: 'DELETE',
       })

@@ -1,7 +1,9 @@
 import { eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
+import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { assets } from '@/database/schema/assets.schema'
 import { r2GcRepository, sweepR2GcOutbox } from './r2-gc.repository'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
@@ -54,6 +56,44 @@ async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Pr
   }
   if (failures.length > 0) {
     throw failures[0] instanceof Error ? failures[0] : new Error(String(failures[0] ?? 'chunk failed'))
+  }
+}
+
+/**
+ * Same bounded-chunk shape as `runInChunks`, but per-item outcomes are kept and
+ * index-aligned with the input so a caller can report which keys failed instead
+ * of aborting on the first rejection.
+ */
+async function settleInChunks<T>(
+  items: T[],
+  chunkSize: number,
+  fn: (item: T) => Promise<unknown>
+): Promise<Array<PromiseSettledResult<unknown>>> {
+  const outcomes: Array<PromiseSettledResult<unknown>> = []
+  for (let i = 0; i < items.length; i += chunkSize) {
+    const chunk = items.slice(i, i + chunkSize)
+    outcomes.push(...(await Promise.allSettled(chunk.map((item) => fn(item)))))
+  }
+  return outcomes
+}
+
+/**
+ * Bulk asset id lists share the entries batch convention, so one request can
+ * never carry an unbounded destructive fan-out.
+ */
+export const ASSET_BATCH_MAX_IDS = ENTRY_BATCH_MAX_IDS
+/** r2.delete + D1 UPDATE pairs issued concurrently. */
+export const ASSET_GC_CHUNK_SIZE = 8
+/**
+ * R2 deletes attempted inside a single request. Workers cap subrequests per
+ * invocation, so the remainder stays as pending outbox rows and the GC cron
+ * drains them — durable, not lost.
+ */
+export const ASSET_GC_DIRECT_DELETE_BUDGET = 48
+
+function assertAssetBatchWithinCap(uniqueIds: string[], operation: string) {
+  if (uniqueIds.length > ASSET_BATCH_MAX_IDS) {
+    throw new Error(`Maximum ${ASSET_BATCH_MAX_IDS} IDs per asset ${operation} request`)
   }
 }
 
@@ -439,6 +479,7 @@ export const assetsService = {
   ) {
     const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+    assertAssetBatchWithinCap(uniqueIds, 'delete')
     if (uniqueIds.length === 0) {
       return { deletedIds: [] as string[] }
     }
@@ -480,6 +521,7 @@ export const assetsService = {
   ): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
     const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+    assertAssetBatchWithinCap(uniqueIds, 'hard-delete')
     if (uniqueIds.length === 0) {
       return { deletedIds: [], r2Failures: [] }
     }
@@ -504,6 +546,19 @@ export const assetsService = {
         ].filter((key): key is string => typeof key === 'string' && key.length > 0),
       ])
     )
+    const enqueuedKeys = existingAssets.flatMap((asset) => keysById.get(asset.id) ?? [])
+
+    // Durable intent FIRST. The outbox row is the only durable copy of an
+    // object key: enqueueing after `deleteByIds` meant a crash between the
+    // commit and the enqueue left the asset rows gone, the outbox empty, and
+    // the keys held only in `keysById` — objects referenced by nothing, forever
+    // (nothing in src/ ever calls r2.list). Enqueueing first makes the
+    // comment below true: a crash between the commit and r2.delete leaves a
+    // pending row for sweepR2GcOutbox to replay (see gcSoftDeleted / POST /gc).
+    const durable = await r2GcRepository
+      .enqueueKeys(db, tenantScope, enqueuedKeys)
+      .catch(() => false)
+
     const deletedIds = await assetsRepository.deleteByIds(
       db,
       existingAssets.map((asset) => asset.id),
@@ -511,17 +566,20 @@ export const assetsService = {
     )
     const keysToDelete = deletedIds.flatMap((id) => keysById.get(id) ?? [])
 
-    // Durable path: enqueue every key BEFORE attempting R2 deletes so a crash
-    // between DB commit and r2.delete never leaks objects — pending rows are
-    // replayed by sweepR2GcOutbox (see gcSoftDeleted / POST /gc). Degrades to
-    // direct best-effort deletes when the outbox table is unavailable.
     const r2Failures: string[] = []
-    const durable = await r2GcRepository
-      .enqueueKeys(db, tenantScope, keysToDelete)
-      .catch(() => false)
     if (durable) {
-      const outcomes = await Promise.allSettled(
-        keysToDelete.map(async (key) => {
+      // Bounded by design: one r2.delete plus one D1 UPDATE per key, issued in
+      // chunks of ASSET_GC_CHUNK_SIZE, up to ASSET_GC_DIRECT_DELETE_BUDGET keys
+      // per invocation. A few hundred ids used to exceed the Worker subrequest
+      // budget and get the request aborted mid-loop, leaving a partial state.
+      // Everything past the budget is already durable in the ledger and stays
+      // pending for the GC cron — deferring it is not data loss.
+      const attempted = keysToDelete.slice(0, ASSET_GC_DIRECT_DELETE_BUDGET)
+      const deferred = keysToDelete.slice(ASSET_GC_DIRECT_DELETE_BUDGET)
+      const outcomes = await settleInChunks(
+        attempted,
+        ASSET_GC_CHUNK_SIZE,
+        async (key) => {
           try {
             await r2.delete(key)
             // Tenant-predicate-scoped mark: this path just enqueued under
@@ -532,17 +590,37 @@ export const assetsService = {
             await r2GcRepository.markFailedByKey(db, key, tenantScope)
             throw err
           }
-        })
+        }
       )
       outcomes.forEach((outcome, index) => {
-        if (outcome.status === 'rejected') r2Failures.push(keysToDelete[index] as string)
+        if (outcome.status === 'rejected') r2Failures.push(attempted[index] as string)
       })
+      if (deferred.length > 0) {
+        logger.warn('asset_gc_deferred_to_outbox', {
+          tenantId: tenantScope,
+          deferred: deferred.length,
+          attempted: attempted.length,
+          budget: ASSET_GC_DIRECT_DELETE_BUDGET,
+        })
+        incrementMetric('asset_gc_deferred_keys_total', { reason: 'in_request_budget' })
+      }
     } else {
-      // Best-effort: DB rows are committed, so R2 failures are reported, not thrown.
-      const outcomes = await Promise.allSettled(keysToDelete.map((key) => r2.delete(key)))
+      // No ledger: keys cannot be deferred, so every one is attempted now (with
+      // bounded concurrency) and reported rather than thrown — the DB rows are
+      // already committed. Loud, because anything that fails here is leaked.
+      const outcomes = await settleInChunks(
+        keysToDelete,
+        ASSET_GC_CHUNK_SIZE,
+        (key) => r2.delete(key)
+      )
       keysToDelete.forEach((key, index) => {
         if (outcomes[index]?.status === 'rejected') r2Failures.push(key)
       })
+      logger.warn('asset_gc_outbox_unavailable', {
+        tenantId: tenantScope,
+        keys: keysToDelete.length,
+      })
+      incrementMetric('asset_gc_outbox_unavailable_total', { reason: 'enqueue_failed' })
     }
     if (r2Failures.length > 0) {
       logger.warn('asset_r2_cleanup_failed', {

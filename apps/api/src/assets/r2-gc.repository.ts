@@ -2,33 +2,67 @@ import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { r2GcOutbox } from '@/database/schema/assets.schema'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 
 /** Row type inferred from the r2_gc_outbox table. */
 export type R2GcRow = typeof r2GcOutbox.$inferSelect
 
+/** First retry delay. Subsequent failures double it, up to the cap below. */
 export const R2_GC_RETRY_DELAY_MS = 5 * 60 * 1000
+/** Ceiling for a single retry delay, so a long outage never schedules absurdly far out. */
+export const R2_GC_MAX_RETRY_DELAY_MS = 6 * 60 * 60 * 1000
+const R2_GC_BACKOFF_MULTIPLIER = 2
 
 /**
  * Attempts a key gets before GC gives up on it. `status` is a plain TEXT
  * column with no CHECK constraint (0030:2-9, preserved by the 0036 rebuild),
  * so 'abandoned' is a legal terminal value without a migration.
+ *
+ * The ceiling is deliberately paired with exponential backoff: with a fixed
+ * 5-minute delay, five attempts burned through in ~20 minutes and a short R2
+ * outage terminally abandoned every queued key. At 5/10/20/40 minutes the same
+ * five attempts span ~75 minutes of real time.
  */
 export const R2_GC_MAX_ATTEMPTS = 5
 
-/** Terminal states: no sweeper may claim them, and they are prune candidates. */
+/** Terminal states: no sweeper may claim them. */
 export const R2_GC_TERMINAL_STATUSES = ['sent', 'abandoned'] as const
 
 /**
- * How long a terminal row stays in the ledger before pruning. Not zero on
- * purpose: 'sent' is the audit trail proving an object was reclaimed, and
- * abandoned rows are the only remaining evidence of a key GC could never
- * delete. Rows younger than this are never deleted by any code path.
+ * Terminal states that are safe to DELETE. Only 'sent': the object is gone and
+ * the row is pure history. An 'abandoned' row is the LAST durable reference to
+ * an R2 object that GC could never delete (nothing in src/ ever calls
+ * `r2.list`), so pruning it would destroy the only evidence of the leak.
+ * Abandoned means "still owed", not "done".
+ */
+export const R2_GC_PRUNABLE_STATUSES = ['sent'] as const
+
+/**
+ * How long a prunable ('sent') row stays in the ledger. Not zero on purpose:
+ * 'sent' is the audit trail proving an object was reclaimed. Rows younger than
+ * this are never deleted by any code path, and 'abandoned' rows are never
+ * deleted at any age.
  */
 export const R2_GC_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000
 
-function backoffIso(): string {
-  return new Date(Date.now() + R2_GC_RETRY_DELAY_MS).toISOString()
+function retryDelayMs(failuresSoFar: number): number {
+  const exponent = Math.max(0, Math.floor(failuresSoFar))
+  return Math.min(
+    R2_GC_MAX_RETRY_DELAY_MS,
+    R2_GC_RETRY_DELAY_MS * R2_GC_BACKOFF_MULTIPLIER ** Math.min(exponent, 10)
+  )
 }
+
+function backoffIso(failuresSoFar: number): string {
+  return new Date(Date.now() + retryDelayMs(failuresSoFar)).toISOString()
+}
+
+/**
+ * Rows per enqueue INSERT. D1 binds values as statement parameters (7 per row
+ * here) and caps a statement at 100 of them, so a bulk enqueue of hundreds of
+ * keys must be chunked rather than sent as one multi-row INSERT.
+ */
+export const R2_GC_ENQUEUE_CHUNK_SIZE = 12
 
 /**
  * Durable R2-delete outbox repository + sweeper.
@@ -43,53 +77,40 @@ export const r2GcRepository = {
    * the old UNIQUE(object_key) silently dropped a second tenant's row when
    * keys collided, leaking that tenant's R2 objects). The same key under a
    * different tenant is a distinct row. Returns false when the driver
-   * cannot persist (caller falls back to direct best-effort deletes).
+   * cannot persist EVERY key (caller falls back to direct best-effort
+   * deletes) — a partial ledger is not a durable one, so this never reports
+   * success on a partially applied batch.
    */
   async enqueueKeys(db: Database, tenantId: string, keys: string[]): Promise<boolean> {
     const uniqueKeys = [...new Set(keys)].filter((k) => k.length > 0)
     if (uniqueKeys.length === 0) return true
     if (typeof (db as unknown as { insert?: unknown }).insert !== 'function') return false
     const now = new Date().toISOString()
-    const rows = uniqueKeys.map((objectKey) => ({
-      id: crypto.randomUUID(),
-      tenantId,
-      objectKey,
-      status: 'pending',
-      attempts: 0,
-      nextAttemptAt: null as string | null,
-      createdAt: now,
-    }))
-    try {
-      const insert = db.insert(r2GcOutbox) as unknown as {
-        values?: (rows: unknown) => unknown
-        onConflictDoNothing?: (args: unknown) => Promise<unknown>
-      } & PromiseLike<unknown>
-      if (typeof insert?.values !== 'function') return false
-      const pending = insert.values(rows) as unknown as {
-        onConflictDoNothing?: (args: unknown) => Promise<unknown>
-      } & PromiseLike<unknown>
-      if (pending && typeof pending.onConflictDoNothing === 'function') {
-        // Composite target mirrors UNIQUE(tenant_id, object_key) (0036). The
-        // old object_key-only target both relied on a globally-unique column
-        // and silently swallowed a second tenant's row on collision.
-        await pending.onConflictDoNothing({
-          target: [r2GcOutbox.tenantId, r2GcOutbox.objectKey],
-        })
-        return true
-      }
-      await pending
-      return true
-    } catch (err) {
-      // Concurrent enqueue of the same key is benign; anything else fails open
-      // (caller still attempts the direct delete) but is logged.
-      if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return true
-      logger.warn('r2_gc_enqueue_failed', {
+
+    for (let i = 0; i < uniqueKeys.length; i += R2_GC_ENQUEUE_CHUNK_SIZE) {
+      const chunk = uniqueKeys.slice(i, i + R2_GC_ENQUEUE_CHUNK_SIZE)
+      const rows = chunk.map((objectKey) => ({
+        id: crypto.randomUUID(),
         tenantId,
-        count: uniqueKeys.length,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
+        objectKey,
+        status: 'pending',
+        attempts: 0,
+        nextAttemptAt: null as string | null,
+        createdAt: now,
+      }))
+      const persisted = await enqueueChunk(db, rows)
+      if (!persisted) {
+        // Fail closed and loud: the caller must not treat this as durable.
+        logger.warn('r2_gc_enqueue_incomplete', {
+          tenantId,
+          persistedBefore: i,
+          total: uniqueKeys.length,
+          chunkSize: R2_GC_ENQUEUE_CHUNK_SIZE,
+        })
+        return false
+      }
     }
+    return true
   },
 
   /**
@@ -149,12 +170,14 @@ export const r2GcRepository = {
   },
 
   /**
-   * Leave a key pending with a +5min backoff after a failed r2.delete — until
-   * it hits `R2_GC_MAX_ATTEMPTS`, at which point the row becomes terminally
-   * 'abandoned' and stops being claimable.
+   * Leave a key pending with an exponential (+5min, +10min, +20min, capped at
+   * R2_GC_MAX_RETRY_DELAY_MS) backoff after a failed r2.delete — until it hits
+   * `R2_GC_MAX_ATTEMPTS`, at which point the row becomes terminally
+   * 'abandoned', stops being claimable, and is NEVER pruned: it is the only
+   * remaining reference to an object GC could not reclaim.
    *
    * The ceiling is enforced HERE rather than in the sweep because
-   * `assets.service.ts:532` marks failures directly from hardDelete: a caller
+   * `assets.service.ts` marks failures directly from hardDelete: a caller
    * could not be made to honor it without editing that file. The current
    * attempt count is read first (the row is the source of truth, and the
    * increment in `applyGcUpdate` stays a single atomic statement), so a caller
@@ -164,28 +187,37 @@ export const r2GcRepository = {
     const attempts = await readAttempts(db, objectKey, tenantId)
     if (attempts !== null && attempts + 1 >= R2_GC_MAX_ATTEMPTS) {
       await applyGcUpdate(db, objectKey, tenantId, { status: 'abandoned', nextAttemptAt: null })
+      incrementMetric('r2_gc_abandoned_total', { reason: 'attempt_ceiling' })
       logger.warn('r2_gc_abandoned', {
         objectKey,
         tenantId: tenantId ?? 'unscoped',
         attempts: attempts + 1,
         ceiling: R2_GC_MAX_ATTEMPTS,
-        reason: 'attempt ceiling reached; the key is no longer retried and will be pruned',
+        reason:
+          'attempt ceiling reached; the key is no longer retried and its row is kept as the only record of the leaked object',
       })
       return
     }
-    await applyGcUpdate(db, objectKey, tenantId, { status: 'pending', nextAttemptAt: backoffIso() })
+    await applyGcUpdate(db, objectKey, tenantId, {
+      status: 'pending',
+      nextAttemptAt: backoffIso(attempts ?? 0),
+    })
   },
 
   /**
-   * Delete terminal ('sent' / 'abandoned') rows older than the retention
-   * window. This is what stops the ledger growing without bound: a successful
-   * GC used to leave its row in the table forever.
+   * Delete COMPLETED ('sent') rows older than the retention window. This is
+   * what stops the ledger growing without bound: a successful GC used to leave
+   * its row in the table forever.
    *
-   * Pending rows are never touched regardless of age — an old queued delete is
-   * still owed work, not history. Selection is capped so one sweep cannot issue
-   * an unbounded DELETE, and ids are what gets deleted (a re-read between
-   * select and delete only risks re-queuing a fresh row, never dropping one).
-   * Returns the number of rows removed; degrades to 0 on partial drivers.
+   * 'abandoned' rows are deliberately excluded at every age — they are owed
+   * work plus the only durable evidence of an unreclaimable key, so deleting
+   * them would make the leak unrecoverable.
+   *
+   * Pending rows are never touched regardless of age either. Selection is
+   * capped so one sweep cannot issue an unbounded DELETE, and ids are what gets
+   * deleted (a re-read between select and delete only risks re-queuing a fresh
+   * row, never dropping one). Returns the number of rows removed; degrades to 0
+   * on partial drivers.
    */
   async pruneTerminalRows(
     db: Database,
@@ -204,7 +236,7 @@ export const r2GcRepository = {
         .from(r2GcOutbox)
         .where(
           and(
-            inArray(r2GcOutbox.status, [...R2_GC_TERMINAL_STATUSES]),
+            inArray(r2GcOutbox.status, [...R2_GC_PRUNABLE_STATUSES]),
             lte(r2GcOutbox.createdAt, cutoff),
             ...(opts.tenantId ? [eq(r2GcOutbox.tenantId, opts.tenantId)] : [])
           )
@@ -240,6 +272,55 @@ export const r2GcRepository = {
       return 0
     }
   },
+}
+
+/**
+ * Persist one enqueue chunk. True means every key in the chunk is now durable
+ * (a UNIQUE collision is the same key already being queued, so it is benign).
+ */
+async function enqueueChunk(
+  db: Database,
+  rows: Array<{
+    id: string
+    tenantId: string
+    objectKey: string
+    status: string
+    attempts: number
+    nextAttemptAt: string | null
+    createdAt: string
+  }>
+): Promise<boolean> {
+  try {
+    const insert = db.insert(r2GcOutbox) as unknown as {
+      values?: (rows: unknown) => unknown
+      onConflictDoNothing?: (args: unknown) => Promise<unknown>
+    } & PromiseLike<unknown>
+    if (typeof insert?.values !== 'function') return false
+    const pending = insert.values(rows) as unknown as {
+      onConflictDoNothing?: (args: unknown) => Promise<unknown>
+    } & PromiseLike<unknown>
+    if (pending && typeof pending.onConflictDoNothing === 'function') {
+      // Composite target mirrors UNIQUE(tenant_id, object_key) (0036). The
+      // old object_key-only target both relied on a globally-unique column
+      // and silently swallowed a second tenant's row on collision.
+      await pending.onConflictDoNothing({
+        target: [r2GcOutbox.tenantId, r2GcOutbox.objectKey],
+      })
+      return true
+    }
+    await pending
+    return true
+  } catch (err) {
+    // Concurrent enqueue of the same key is benign; anything else means this
+    // chunk is NOT durable.
+    if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return true
+    logger.warn('r2_gc_enqueue_failed', {
+      tenantId: rows[0]?.tenantId ?? 'unscoped',
+      count: rows.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return false
+  }
 }
 
 /**

@@ -180,11 +180,14 @@ describe('assetsController destructive role gate', () => {
     expect(response.status).toBe(200)
   })
 
-  it('keeps working when the auth plugin is absent (isolated unit harness)', async () => {
+  // The route used to fall through to the service when it could not resolve a
+  // principal, which is what made mounting it without api-security dangerous.
+  // "Works standalone" therefore means "denies standalone", not "succeeds".
+  it('denies instead of falling through when the auth plugin is absent', async () => {
     const app = makeApp()
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/a1', { method: 'DELETE' })
     )
-    expect(response.status).toBe(200)
+    expect(response.status).toBe(403)
   })
 })

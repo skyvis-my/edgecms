@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
@@ -11,11 +11,22 @@ type AuditEntry = {
 }
 
 export const commandsRepository = {
-  async findById(db: Database, commandId: string) {
+  /**
+   * Look up a processed command. When the caller has a tenant scope the
+   * predicate must carry it: `id` alone is a caller-supplied idempotency key,
+   * so an unscoped read would hand back another tenant's stored result and
+   * command metadata. A null/undefined scope means the global namespace, whose
+   * ids carry no tenant prefix and therefore cannot collide with a scoped row.
+   */
+  async findById(db: Database, commandId: string, tenantScope?: string | null) {
     const rows = await db
       .select()
       .from(processedCommands)
-      .where(eq(processedCommands.id, commandId))
+      .where(
+        tenantScope
+          ? and(eq(processedCommands.id, commandId), eq(processedCommands.tenantScope, tenantScope))
+          : eq(processedCommands.id, commandId)
+      )
       .limit(1)
     return rows[0] ?? null
   },
@@ -46,7 +57,7 @@ export const commandsRepository = {
       // Pending->terminal guard: only allow overwriting a 'pending' reservation.
       // Drizzle sqlite onConflictDoUpdate has no WHERE support, so enforce in code:
       // never overwrite a terminal (success/failed/dry_run) outcome with another terminal state.
-      const existing = await this.findById(db, commandId).catch(() => null)
+      const existing = await this.findById(db, commandId, tenantScope).catch(() => null)
       if (existing && existing.status !== 'pending' && status !== existing.status) {
         // Keep the first terminal outcome (idempotent replay returns it via checkIdempotency).
         return

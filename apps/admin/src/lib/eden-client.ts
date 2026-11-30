@@ -7,7 +7,9 @@ import {
   refreshAccessTokenIfExpiring,
 } from './access-token'
 import { getCookie } from './cookies'
+import { logger } from './logger'
 import { clearQueryCache } from './query-client'
+import { isValidTenantSlug } from './tenant-slug'
 import {
   ACTIVE_TENANT_STORAGE_KEY,
   TENANT_SWITCH_EVENT,
@@ -44,24 +46,38 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const CSRF_COOKIE_NAME = 'csrf_token'
 let cachedTenantSlug: string | null | undefined
 
+/**
+ * Storage, switch events and explicit callers are all independent sources for
+ * the active slug, and a crafted/legacy value can reach `request()` without ever
+ * passing through `setCurrentTenantSlug`. Revalidate here so the `x-tenant`
+ * header and the tenant path segment never receive an unvalidated value.
+ */
+function scopeTenantSlug(slug: string | null | undefined): string | null {
+  if (slug === null || slug === undefined) return null
+  if (isValidTenantSlug(slug)) return slug
+  // Length only: the value is attacker-controlled and may contain newlines.
+  logger.warn('invalid_tenant_slug_dropped', { length: String(slug).length })
+  return null
+}
+
 function getCachedTenantSlug(): string | null {
   if (cachedTenantSlug !== undefined) {
     if (cachedTenantSlug === null) {
-      const refreshed = getCurrentTenantSlug()
+      const refreshed = scopeTenantSlug(getCurrentTenantSlug())
       if (refreshed) {
         cachedTenantSlug = refreshed
       }
     }
     return cachedTenantSlug
   }
-  cachedTenantSlug = getCurrentTenantSlug()
+  cachedTenantSlug = scopeTenantSlug(getCurrentTenantSlug())
   return cachedTenantSlug
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener(TENANT_SWITCH_EVENT, (event) => {
     const detail = (event as CustomEvent<{ slug: string | null }>).detail
-    cachedTenantSlug = detail?.slug ?? null
+    cachedTenantSlug = scopeTenantSlug(detail?.slug ?? null)
     // Drop the previous scope's token; the next request mints lazily and the
     // authenticated layout prefetches. Never the old tenant's token.
     clearAccessTokens()
@@ -71,7 +87,7 @@ if (typeof window !== 'undefined') {
   })
   window.addEventListener('storage', (event) => {
     if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
-      cachedTenantSlug = event.newValue
+      cachedTenantSlug = scopeTenantSlug(event.newValue)
       // Cross-tab tenant switch: same cache-leak risk as in-tab switches.
       clearAccessTokens()
       clearQueryCache()
@@ -163,7 +179,7 @@ async function request<T>(
   options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart' }
 ): Promise<T> {
   const headers: Record<string, string> = {}
-  const tenantSlug = options?.tenantSlug ?? getCachedTenantSlug()
+  const tenantSlug = scopeTenantSlug(options?.tenantSlug ?? getCachedTenantSlug())
   const bodyType = options?.bodyType ?? 'json'
 
   if (tenantSlug) {

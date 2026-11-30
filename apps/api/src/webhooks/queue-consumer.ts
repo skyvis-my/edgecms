@@ -18,7 +18,7 @@ import {
   type WebhookQueueMessage,
 } from './queue-producer'
 import {
-  parseAllowedWebhookHosts,
+  resolveWebhookDestinationPolicy,
   validateWebhookDestination,
 } from './webhook-destination-policy'
 import { isUniqueConstraintViolation } from './outbox.repository'
@@ -38,6 +38,9 @@ export const WEBHOOK_CONSUMER_CONCURRENCY = 5
  */
 const IN_FLIGHT_LEASE_GRACE_MS = 30_000
 const IN_FLIGHT_DEFER_DELAY_SECONDS = 30
+
+/** Re-queue delay while dead_deliveries cannot be written (D1 unavailable). */
+const DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS = 60
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -243,7 +246,7 @@ async function finalizeFailedDelivery(
   if (persisted) {
     msg.ack()
   } else {
-    msg.retry({ delaySeconds: 60 })
+    msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
   }
 }
 
@@ -429,9 +432,10 @@ export async function handleQueue(
         return
       }
 
-      const destinationValidation = validateWebhookDestination(webhook.url, {
-        allowedHosts: parseAllowedWebhookHosts(env.WEBHOOK_ALLOWED_HOSTS),
-      })
+      const destinationValidation = validateWebhookDestination(
+        webhook.url,
+        resolveWebhookDestinationPolicy(env)
+      )
       if (!destinationValidation.valid) {
         logger.warn('webhook_delivery_invalid_destination_dropped', {
           webhookId: message.webhookId,
@@ -573,13 +577,24 @@ export async function handleQueue(
 
       const attempts = (msg.attempts || 0) + 1
       if (attempts >= QUEUE_MAX_RETRIES) {
-        // Retry budget exhausted: persist to dead_deliveries and ack so the
-        // message cannot hot-loop or be silently dropped by the queue.
-        await recordDeadDelivery(env.DB, {
+        // Retry budget exhausted: persist to dead_deliveries, and ack only once
+        // the row is stored. Acking an unpersisted message would drop the only
+        // copy of the payload with no recoverable record during a D1 outage, so
+        // the write failure re-queues on the same gate finalizeFailedDelivery uses.
+        const persisted = await recordDeadDelivery(env.DB, {
           payload: message,
           error: errorMessage.slice(0, 2000),
           attempts,
         })
+        if (!persisted) {
+          logger.error('webhook_delivery_dead_letter_persist_failed', {
+            webhookId: message.webhookId,
+            eventId: message.eventPayload?.id,
+            attempts,
+          })
+          msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
+          return
+        }
         msg.ack()
         logger.error('webhook_delivery_dead_lettered', {
           webhookId: message.webhookId,

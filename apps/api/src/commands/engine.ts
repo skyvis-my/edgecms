@@ -520,18 +520,27 @@ async function recordChangeLog(
 /**
  * Check if a command has already been processed with the same idempotency key.
  * If yes, return the cached result directly. If conflicts are detected, return IDEMPOTENCY_CONFLICT.
+ *
+ * The lookup is tenant-scoped: without it, a caller-supplied idempotency key is
+ * a cross-tenant read primitive (the stored result and commandType of another
+ * tenant come back in the response) and a mutation-suppression vector (tenant B
+ * reserving a key first makes tenant A's command conflict and never execute).
+ * A row owned by another tenant must be indistinguishable from "no such
+ * command", so the caller proceeds to normal execution.
  */
 async function checkIdempotency(
   db: Database,
   commandId: string,
   envelope: CommandEnvelope,
-  defaultFailureCode: string
+  defaultFailureCode: string,
+  tenantScope: string | null,
+  idempotencyKey: string
 ): Promise<CommandResult | null> {
   try {
-    const existing = await commandsRepository.findById(db, commandId)
+    const existing = await commandsRepository.findById(db, commandId, tenantScope)
     if (!existing) return null
 
-    const keyName = envelope.idempotencyKey ?? commandId.replace(/^idem_/, '')
+    const keyName = envelope.idempotencyKey ?? idempotencyKey
 
     if (existing.commandType !== envelope.type) {
       return {
@@ -935,6 +944,20 @@ async function handlePostExecution(
 }
 
 /**
+ * processed_commands id for an idempotency-keyed command.
+ *
+ * The key namespace is prefixed with the tenant scope so two tenants using the
+ * same key can never land on the same primary key: an unprefixed shared id makes
+ * the second tenant's reservation either replay the first tenant's outcome or,
+ * through the onConflictDoUpdate terminalization path, overwrite their row.
+ * The global (unscoped) namespace keeps the historical bare `idem_<key>` id, and
+ * commands without an idempotency key keep using a random uuid.
+ */
+function idempotencyCommandId(tenantScope: string | null, idempotencyKey: string): string {
+  return tenantScope ? `${tenantScope}:idem_${idempotencyKey}` : `idem_${idempotencyKey}`
+}
+
+/**
  * Execute a single (non-transaction) command.
  *
  * 1. Checks for dry-run mode and computes diff if enabled
@@ -948,8 +971,8 @@ async function executeSingleCommand(
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
   const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
-  const commandId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
   const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  const commandId = idempotencyKey ? idempotencyCommandId(tenantScope, idempotencyKey) : crypto.randomUUID()
   const pluginHookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', pluginHookContext)
 
@@ -969,8 +992,16 @@ async function executeSingleCommand(
   // (CONCURRENT_REQUEST) instead of both passing the check and duplicating
   // mutations. D1 enforces this via the primary-key constraint on
   // processed_commands.id; collisions fall back to re-reading the winner.
+  let slotReserved = false
   if (idempotencyKey) {
-    const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+    const cached = await checkIdempotency(
+      ctx.db,
+      commandId,
+      envelope,
+      'COMMAND_FAILED',
+      tenantScope,
+      idempotencyKey
+    )
     if (cached) return finalize(cached)
 
     // Pre-reserve idempotency slot with 'pending' status
@@ -984,8 +1015,16 @@ async function executeSingleCommand(
         result: null,
         executedAt: new Date().toISOString(),
       })
+      slotReserved = true
     } catch {
-      const concurrent = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+      const concurrent = await checkIdempotency(
+        ctx.db,
+        commandId,
+        envelope,
+        'COMMAND_FAILED',
+        tenantScope,
+        idempotencyKey
+      )
       if (concurrent) return finalize(concurrent)
     }
   }
@@ -1071,12 +1110,29 @@ async function executeSingleCommand(
       })
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
+      // A payload the executing handler would also reject (e.g. more than
+      // ENTRY_BATCH_MAX_IDS bulkUpdate ids) keeps its 400 contract here instead
+      // of surfacing as a 500 DRY_RUN_ERROR.
+      const boundsRejection = (err as { code?: unknown } | null)?.code === 'BAD_REQUEST'
+      const error = boundsRejection
+        ? { code: 'BAD_REQUEST', message }
+        : { code: 'DRY_RUN_ERROR', message }
+      if (boundsRejection && slotReserved) {
+        // R2-D2 equivalent for the single-command path: a rejection after the
+        // 'pending' reservation must terminalize the slot, or every retry of the
+        // key reports CONCURRENT_REQUEST forever.
+        try {
+          await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, { error })
+        } catch {
+          // Audit of the rejection is best-effort; never mask the outcome.
+        }
+      }
       incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
       return finalize({
         commandId,
         type: envelope.type,
         status: 'failed',
-        error: { code: 'DRY_RUN_ERROR', message },
+        error,
         executedAt: new Date().toISOString(),
       })
     }
@@ -1179,7 +1235,14 @@ async function executeSingleCommand(
     })
   } catch (err) {
     if (idempotencyKey) {
-      const cached = await checkIdempotency(ctx.db, commandId, envelope, 'COMMAND_FAILED')
+      const cached = await checkIdempotency(
+        ctx.db,
+        commandId,
+        envelope,
+        'COMMAND_FAILED',
+        tenantScope,
+        idempotencyKey
+      )
       if (cached) return finalize(cached)
     }
 
@@ -1222,8 +1285,8 @@ async function handleTransaction(
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
   const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
-  const transactionId = idempotencyKey ? `idem_${idempotencyKey}` : crypto.randomUUID()
   const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  const transactionId = idempotencyKey ? idempotencyCommandId(tenantScope, idempotencyKey) : crypto.randomUUID()
   const pluginHookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', pluginHookContext)
 
@@ -1241,7 +1304,14 @@ async function handleTransaction(
   // concurrent identical transactions see CONCURRENT_REQUEST instead of
   // double-executing. PK constraint arbitrates the race.
   if (idempotencyKey) {
-    const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
+    const cached = await checkIdempotency(
+      ctx.db,
+      transactionId,
+      envelope,
+      'TRANSACTION_FAILED',
+      tenantScope,
+      idempotencyKey
+    )
     if (cached) return finalize(cached)
     try {
       await commandsRepository.insertProcessedCommand({
@@ -1254,7 +1324,14 @@ async function handleTransaction(
         executedAt: new Date().toISOString(),
       })
     } catch {
-      const concurrent = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
+      const concurrent = await checkIdempotency(
+        ctx.db,
+        transactionId,
+        envelope,
+        'TRANSACTION_FAILED',
+        tenantScope,
+        idempotencyKey
+      )
       if (concurrent) return finalize(concurrent)
     }
   }
@@ -1442,7 +1519,14 @@ async function handleTransaction(
     )
   } catch (err) {
     if (idempotencyKey) {
-      const cached = await checkIdempotency(ctx.db, transactionId, envelope, 'TRANSACTION_FAILED')
+      const cached = await checkIdempotency(
+        ctx.db,
+        transactionId,
+        envelope,
+        'TRANSACTION_FAILED',
+        tenantScope,
+        idempotencyKey
+      )
       if (cached) return finalize(cached)
     }
     logger.error('transaction_saga_record_failed', {

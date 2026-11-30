@@ -3,7 +3,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
-import { parseAllowedWebhookHosts } from './webhook-destination-policy'
+import { resolveWebhookDestinationPolicy } from './webhook-destination-policy'
 import { redriveDeadDeliveries, type DeadLetterScope } from './dead-letter.repository'
 import { webhooksService } from './webhooks.service'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
@@ -32,11 +32,9 @@ function isWebhookAdmin(
   )
 }
 
-function resolveWebhookDestinationPolicy(workerEnv: { WEBHOOK_ALLOWED_HOSTS?: string }) {
-  return {
-    allowedHosts: parseAllowedWebhookHosts(workerEnv.WEBHOOK_ALLOWED_HOSTS),
-  }
-}
+// The policy shape (including `denyWhenAllowlistUnset`) is owned by
+// webhook-destination-policy.ts so the registration, queue-send and test-delivery
+// paths cannot drift apart.
 
 /**
  * ElysiaJS controller for webhook CRUD endpoints.
@@ -211,11 +209,15 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   /**
    * POST /:webhookId/test — Send a test delivery to the webhook.
    */
-  .post('/:webhookId/test', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .post('/:webhookId/test', { auth: true }, async ({ db, params, set, workerEnv, tenantCtx }) => {
+    // The policy has to arrive from the request env: without it testDelivery only
+    // gets the base SSRF block and a stored host can escape the configured
+    // allowlist through the endpoint that exists precisely to reach it.
     const result = await webhooksService.testDelivery(
       db,
       params.webhookId,
-      tenantCtx?.tenant.id
+      tenantCtx?.tenant.id,
+      resolveWebhookDestinationPolicy(workerEnv)
     )
     return toServiceResponse(set, result, { defaultErrorStatus: 500 })
   })

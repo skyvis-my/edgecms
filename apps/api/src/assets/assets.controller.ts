@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { getCachedMembership } from '@/tenants/tenant-cache'
@@ -116,12 +117,39 @@ function parseUploadBody(body: unknown): UploadAssetInput {
   const payload = body as Partial<UploadAssetInput>
   if (
     typeof payload.filename !== 'string' ||
+    payload.filename.trim().length === 0 ||
     typeof payload.mimeType !== 'string' ||
     typeof payload.contentBase64 !== 'string'
   ) {
-    throw new Error('Upload payload requires filename, mimeType, and contentBase64')
+    throw new Error('Upload payload requires a non-empty filename, mimeType, and contentBase64')
   }
   return payload as UploadAssetInput
+}
+
+/** Bulk asset ids follow the entries batch convention. */
+const ASSET_DELETE_MAX_IDS = ENTRY_BATCH_MAX_IDS
+/** Boundary/part-header bytes a multipart body carries on top of the file. */
+const UPLOAD_ENVELOPE_HEADROOM_BYTES = 8 * 1024
+
+/**
+ * Wire budget for a decoded-size cap: base64 inflates by 4/3 and multipart adds
+ * envelope bytes, so a declared length must be compared against the ENCODED
+ * budget or an upload sitting exactly at the cap gets refused.
+ */
+function encodedUploadBudget(maxBytes: number): number {
+  return Math.ceil(maxBytes / 3) * 4 + UPLOAD_ENVELOPE_HEADROOM_BYTES
+}
+
+function declaredLengthExceeds(request: Request, budgetBytes: number): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared > budgetBytes ? declared : null
+}
+
+function buildDeclaredSizeMessage(declared: number, budgetBytes: number) {
+  return `Upload body declares ${declared} bytes, over the ${budgetBytes} byte request budget`
 }
 
 async function normalizeUploadInput(ctx: {
@@ -202,9 +230,12 @@ const ASSET_DESTRUCTIVE_TENANT_ROLES = new Set(['owner', 'admin', 'editor'])
  * delete). `auth: true` only proves a session; this mirrors the
  * editor/admin mutation requirement from auth/authorization.ts at the route
  * level so the controller stays safe even when mounted without the global
- * api-security guard. When the auth plugin is not mounted (isolated unit
- * harnesses) there is no principal to check; in production the auth macro
- * guarantees `user` or responds 401 before this guard runs.
+ * api-security guard.
+ *
+ * A missing principal DENIES: this gate is the last check before an
+ * irreversible delete, and "no principal" is exactly what a misconfigured or
+ * unwired auth macro produces. Fail-closed here means such a deployment breaks
+ * loudly instead of handing out unauthenticated bulk deletes.
  */
 async function requireAssetDestructiveRole(ctx: {
   user?: { id?: unknown; email?: unknown; role?: unknown }
@@ -214,7 +245,17 @@ async function requireAssetDestructiveRole(ctx: {
   set: { status?: number | string | unknown }
 }) {
   const { user, set } = ctx
-  if (!user) return
+  if (!user) {
+    set.status = 403
+    logger.warn('asset_destructive_missing_principal', {
+      method: ctx.request.method,
+      path: new URL(ctx.request.url).pathname,
+    })
+    return createErrorEnvelope(
+      'FORBIDDEN',
+      'Authenticated principal required for destructive asset operations'
+    )
+  }
 
   const role = typeof user.role === 'string' ? user.role : ''
   if (ASSET_DESTRUCTIVE_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) return
@@ -250,9 +291,36 @@ async function requireAssetDestructiveRole(ctx: {
   )
 }
 
+/**
+ * Pre-parse size gate for /upload. Elysia's parse stage buffers the whole body
+ * (and for multipart hands it to `formData()`), so the request lifecycle is the
+ * only place an oversized upload can be refused before it is read. The tenant
+ * cap is not resolved yet at this point, so this gate uses the server hard
+ * ceiling and the exact per-tenant check stays in the handler.
+ * A request with no declared length (chunked) falls through to the size checks
+ * that run once the bytes are known.
+ */
+const UPLOAD_PATH_SUFFIX = '/assets/upload'
+const HARD_UPLOAD_REQUEST_BUDGET = encodedUploadBudget(MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING)
+
+function rejectOversizedUploadRequest(ctx: { request: Request; set: { status?: unknown } }) {
+  const url = new URL(ctx.request.url)
+  if (ctx.request.method !== 'POST' || !url.pathname.endsWith(UPLOAD_PATH_SUFFIX)) return
+  const declared = declaredLengthExceeds(ctx.request, HARD_UPLOAD_REQUEST_BUDGET)
+  if (declared === null) return
+  logger.warn('asset_upload_declared_size_rejected', {
+    declaredBytes: declared,
+    budgetBytes: HARD_UPLOAD_REQUEST_BUDGET,
+    stage: 'on_request',
+  })
+  ctx.set.status = 413
+  return createErrorEnvelope('PAYLOAD_TOO_LARGE', buildDeclaredSizeMessage(declared, HARD_UPLOAD_REQUEST_BUDGET))
+}
+
 export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
+  .onRequest(rejectOversizedUploadRequest)
   .post('/upload', {
     auth: true,
     body: t.Any(),
@@ -271,6 +339,23 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
   
     let uploadInput: UploadAssetInput
     try {
+      // Tenant cap, from the declared length, BEFORE formData()/arrayBuffer()/
+      // base64 handling: an oversized body is refused without being decoded.
+      const tenantBudget = encodedUploadBudget(maxUploadBytes)
+      const declared = declaredLengthExceeds(ctx.request, tenantBudget)
+      if (declared !== null) {
+        logger.warn('asset_upload_declared_size_rejected', {
+          declaredBytes: declared,
+          budgetBytes: tenantBudget,
+          tenantId: tenantCtx?.tenant.id ?? 'global',
+          stage: 'before_parse',
+        })
+        ctx.set.status = 413
+        return createErrorEnvelope(
+          'PAYLOAD_TOO_LARGE',
+          buildDeclaredSizeMessage(declared, tenantBudget)
+        )
+      }
       uploadInput = await normalizeUploadInput({ ...ctx, maxUploadBytes })
     } catch (error) {
       const isPayloadTooLarge =
@@ -428,7 +513,10 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         auth: true,
         beforeHandle: requireAssetDestructiveRole,
         body: t.Object({
-          ids: t.Array(t.String()),
+          ids: t.Array(t.String({ minLength: 1 }), {
+            maxItems: ASSET_DELETE_MAX_IDS,
+            error: () => `Maximum ${ASSET_DELETE_MAX_IDS} IDs per delete request`,
+          }),
         }),
       }, async (ctx) => {
         const { db, r2, body, set, tenantCtx, workerEnv } = ctx

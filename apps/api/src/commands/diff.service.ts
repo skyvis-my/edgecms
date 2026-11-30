@@ -1,4 +1,5 @@
-import { entriesRepository } from '@/entries/entries.repository'
+import { entriesRepository, ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
+import type { EntryRow } from '@/entries/entries.repository'
 import type { CommandContext } from './engine'
 
 /**
@@ -11,6 +12,31 @@ export type DiffEntry = {
   before: unknown
   after: unknown
   action: 'add' | 'update' | 'remove'
+}
+
+/** Command types whose preview reads fan out over a caller-supplied id list. */
+const BOUNDED_ID_LIST_COMMANDS = new Set(['bulkUpdate'])
+
+/**
+ * Preview bound for the fan-out command types.
+ *
+ * A dry-run never reaches the command handlers, so the cap they enforce on the
+ * same payload has to be applied here too; otherwise one request turns into an
+ * unbounded number of entry reads. Message text mirrors handleBulkUpdate so the
+ * preview and the mutation reject identically.
+ */
+function diffBoundsError(
+  commandType: string,
+  payload: Record<string, unknown>
+): Error & { code: string } | null {
+  if (!BOUNDED_ID_LIST_COMMANDS.has(commandType)) return null
+  const entryIds = payload.entryIds
+  if (!Array.isArray(entryIds) || entryIds.length <= ENTRY_BATCH_MAX_IDS) return null
+  const error = new Error(`entryIds exceeds maximum of ${ENTRY_BATCH_MAX_IDS}`) as Error & {
+    code: string
+  }
+  error.code = 'BAD_REQUEST'
+  return error
 }
 
 /**
@@ -106,6 +132,56 @@ async function computeCreateEntryDiff(
 }
 
 /**
+ * Field-level diffs of one loaded entry against a proposed update.
+ *
+ * Shared by the single-entry and bulk preview paths so both produce identical
+ * output regardless of how the rows were fetched.
+ */
+function buildUpdateDiffs(
+  existing: EntryRow,
+  proposed: { slug?: string; status?: string; data?: Record<string, unknown> }
+): DiffEntry[] {
+  const diffs: DiffEntry[] = []
+
+  if (proposed.slug !== undefined && proposed.slug !== existing.slug) {
+    diffs.push({
+      field: 'slug',
+      before: existing.slug,
+      after: proposed.slug,
+      action: 'update',
+    })
+  }
+
+  if (proposed.status !== undefined && proposed.status !== existing.status) {
+    diffs.push({
+      field: 'status',
+      before: existing.status,
+      after: proposed.status,
+      action: 'update',
+    })
+  }
+
+  if (proposed.data) {
+    for (const [fieldName, newValue] of Object.entries(proposed.data)) {
+      const oldValue = existing.data[fieldName]
+
+      // Simple equality check (deep equality would be more robust but adds complexity)
+      if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) {
+        const action = oldValue === undefined ? 'add' : 'update'
+        diffs.push({
+          field: fieldName,
+          before: oldValue,
+          after: newValue,
+          action,
+        })
+      }
+    }
+  }
+
+  return diffs
+}
+
+/**
  * Compute diff for updateEntry command.
  *
  * Fetches the current entry and compares each field in the payload.
@@ -127,47 +203,7 @@ async function computeUpdateEntryDiff(
     return []
   }
 
-  const diffs: DiffEntry[] = []
-
-  // Check slug change
-  if (slug !== undefined && slug !== existing.slug) {
-    diffs.push({
-      field: 'slug',
-      before: existing.slug,
-      after: slug,
-      action: 'update',
-    })
-  }
-
-  // Check status change
-  if (status !== undefined && status !== existing.status) {
-    diffs.push({
-      field: 'status',
-      before: existing.status,
-      after: status,
-      action: 'update',
-    })
-  }
-
-  // Check data field changes
-  if (data) {
-    for (const [fieldName, newValue] of Object.entries(data)) {
-      const oldValue = existing.data[fieldName]
-
-      // Simple equality check (deep equality would be more robust but adds complexity)
-      if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) {
-        const action = oldValue === undefined ? 'add' : 'update'
-        diffs.push({
-          field: fieldName,
-          before: oldValue,
-          after: newValue,
-          action,
-        })
-      }
-    }
-  }
-
-  return diffs
+  return buildUpdateDiffs(existing, { slug, status, data })
 }
 
 /**
@@ -232,24 +268,35 @@ async function computeBulkUpdateDiff(
     updates: { status?: string; data?: Record<string, unknown> }
   }
 
+  const boundError = diffBoundsError('bulkUpdate', payload)
+  if (boundError) throw boundError
+
   const allDiffs: DiffEntry[] = []
 
+  // DV-01: one batched read for the whole id list instead of N sequential
+  // round trips. Same capability probe as handleBulkUpdate (entry-handlers.ts
+  // QRY-02), which also keeps doubles that only implement findById working.
+  const prefetched =
+    typeof entriesRepository.findByIds === 'function' ? await loadBulkEntries(ctx, entryIds) : null
+
   for (const entryId of entryIds) {
-    const entryDiffs = await computeUpdateEntryDiff(ctx, {
-      entryId,
-      ...updates,
-    })
+    const existing = prefetched
+      ? prefetched.get(entryId)
+      : await entriesRepository.findById(ctx.db, entryId, ctx.tenantScope)
+    if (!existing) continue
 
     // Prefix field names with entry ID for disambiguation
-    for (const diff of entryDiffs) {
-      allDiffs.push({
-        ...diff,
-        field: `[${entryId}].${diff.field}`,
-      })
+    for (const diff of buildUpdateDiffs(existing, updates)) {
+      allDiffs.push({ ...diff, field: `[${entryId}].${diff.field}` })
     }
   }
 
   return allDiffs
+}
+
+async function loadBulkEntries(ctx: CommandContext, entryIds: string[]): Promise<Map<string, EntryRow>> {
+  const rows = await entriesRepository.findByIds(ctx.db, entryIds, ctx.tenantScope)
+  return new Map(rows.map((row) => [row.id, row]))
 }
 
 /**

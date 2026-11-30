@@ -330,7 +330,8 @@ export const webhooksService = {
   async testDelivery(
     db: Database,
     webhookId: string,
-    tenantId?: string
+    tenantId?: string,
+    policy?: WebhookDestinationPolicy
   ): Promise<ServiceResult<TestDeliveryResult>> {
     const webhook = tenantId
       ? await webhooksRepository.findById(db, webhookId, tenantId)
@@ -349,6 +350,45 @@ export const webhooksService = {
       data: { test: true },
     }
 
+    /**
+     * Every non-success outcome lands in the delivery log, so a refused
+     * destination is visible to operators instead of looking like an
+     * untested webhook.
+     */
+    const recordFailedDelivery = async (
+      responseStatus: number | null,
+      reason: string
+    ): Promise<void> => {
+      const now = new Date().toISOString()
+      await webhooksRepository.createDelivery(db, {
+        id: crypto.randomUUID(),
+        webhookId: webhook.id,
+        eventId: crypto.randomUUID(),
+        eventType: 'test',
+        payload: testPayload,
+        status: 'failed',
+        attempts: 1,
+        lastAttemptAt: now,
+        nextRetryAt: null,
+        responseStatus,
+        responseBody: reason.slice(0, MAX_STORED_RESPONSE_BODY_BYTES),
+        createdAt: now,
+      })
+    }
+
+    // The same destination policy the queue send path applies, BEFORE the
+    // request: this endpoint reflects up to 10KB of the response body back to an
+    // editor-role caller, so an unvalidated URL would be an arbitrary
+    // scheme/port proxy with readable responses.
+    const destination = validateWebhookDestination(webhook.url, policy)
+    if (!destination.valid) {
+      await recordFailedDelivery(null, destination.error)
+      return {
+        success: false,
+        error: { code: 'FORBIDDEN', message: `Test delivery refused: ${destination.error}` },
+      }
+    }
+
     // Send POST request to webhook URL
     try {
       const headers: Record<string, string> = {
@@ -361,12 +401,24 @@ export const webhooksService = {
         Object.assign(headers, webhook.headers)
       }
 
+      // Redirects are refused: following them would move the request to a
+      // destination that was never validated.
       const response = await fetch(webhook.url, {
         method: 'POST',
         headers,
         body: JSON.stringify(testPayload),
         signal: AbortSignal.timeout(webhook.retryTimeout * 1000),
+        redirect: 'manual',
       })
+
+      if (response.status >= 300 && response.status < 400) {
+        const reason = `Delivery refused: webhook endpoint returned redirect (${response.status}); redirects are not followed`
+        await recordFailedDelivery(response.status, reason)
+        return {
+          success: false,
+          error: { code: 'DELIVERY_FAILED', message: `Failed to deliver test webhook: ${reason}` },
+        }
+      }
 
       const body = (await response.text()).slice(0, MAX_STORED_RESPONSE_BODY_BYTES)
 
@@ -396,27 +448,8 @@ export const webhooksService = {
         },
       }
     } catch (error) {
-      const errorMessage = (error instanceof Error ? error.message : 'Unknown error').slice(
-        0,
-        MAX_STORED_RESPONSE_BODY_BYTES
-      )
-
-      // Record failed test delivery
-      const now = new Date().toISOString()
-      await webhooksRepository.createDelivery(db, {
-        id: crypto.randomUUID(),
-        webhookId: webhook.id,
-        eventId: crypto.randomUUID(),
-        eventType: 'test',
-        payload: testPayload,
-        status: 'failed',
-        attempts: 1,
-        lastAttemptAt: now,
-        nextRetryAt: null,
-        responseStatus: null,
-        responseBody: errorMessage,
-        createdAt: now,
-      })
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+      await recordFailedDelivery(null, errorMessage)
 
       return {
         success: false,

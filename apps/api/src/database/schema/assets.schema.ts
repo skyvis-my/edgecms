@@ -53,8 +53,11 @@ export const assetVariants = sqliteTable(
 /**
  * R2 GC outbox — durable intent log for R2 object deletes.
  *
- * hardDelete removes D1 rows first, then enqueues one row per object key
- * here BEFORE attempting the R2 deletes. Each key is marked sent after a
+ * hardDelete enqueues one row per object key here FIRST, then removes the D1
+ * asset rows. The order is the invariant: if the process dies between the two,
+ * the ledger still names the keys and the sweeper can finish the job, whereas a
+ * committed row delete with no ledger leaves the objects unreferenced and
+ * unrecoverable. Each key is marked sent after a
  * successful r2.delete, or left pending with a backoff for the sweeper
  * (see sweepR2GcOutbox, invoked by gcSoftDeleted / POST /gc). R2 deletes
  * are idempotent, so crash-replayed rows are safe. Uniqueness is

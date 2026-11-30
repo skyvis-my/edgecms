@@ -3,6 +3,7 @@ import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
 import { getSessionIfNeeded } from '@/lib/auth-client'
 import { ensureAccessToken } from '@/lib/access-token'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { buildRelativeRedirect } from '@/routes/(auth)/sign-in'
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
@@ -12,7 +13,7 @@ export const Route = createFileRoute('/_authenticated')({
       throw redirect({
         to: '/sign-in',
         search: {
-          redirect: location.href,
+          redirect: buildRelativeRedirect(location),
         },
       })
     }

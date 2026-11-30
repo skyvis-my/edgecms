@@ -154,7 +154,9 @@ export function EntryPreviewPanel({
             size='icon'
             className='size-7'
             onClick={() => {
-              if (iframeRef.current) {
+              // An empty URL resolves to the hosting document: writing it would
+              // nest the authenticated admin app inside its own preview frame.
+              if (iframeRef.current && computedPreviewUrl) {
                 iframeRef.current.src = computedPreviewUrl
               }
             }}
@@ -226,7 +228,7 @@ export function EntryPreviewPanel({
           >
             <iframe
               ref={iframeRef}
-              src={computedPreviewUrl}
+              src={computedPreviewUrl || undefined}
               className='w-full h-[620px] border-0'
               title='Live Split-Pane Draft Preview'
               data-testid='live-preview-iframe'

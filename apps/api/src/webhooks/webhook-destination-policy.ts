@@ -1,5 +1,8 @@
+import { isDevEnvironment, type Env } from '@/env'
+
 export type WebhookDestinationPolicy = {
   allowedHosts?: string[]
+  denyWhenAllowlistUnset?: boolean
 }
 
 type ValidationResult = { valid: true } | { valid: false; error: string }
@@ -20,8 +23,14 @@ function normalizeAllowedHost(hostname: string): string | null {
   return normalized.length > 0 ? normalized : null
 }
 
-function isAllowedHost(hostname: string, allowedHosts: string[]): boolean {
-  if (allowedHosts.length === 0) return true
+function isAllowedHost(
+  hostname: string,
+  allowedHosts: string[],
+  denyWhenAllowlistUnset: boolean
+): boolean {
+  // An allowlist with no entries carries no information, so the only safe
+  // reading of it is "nothing may be called".
+  if (allowedHosts.length === 0) return !denyWhenAllowlistUnset
   const normalizedHost = normalizeHost(hostname)
   return allowedHosts.some((allowedHost) => {
     const normalizedAllowed = normalizeAllowedHost(allowedHost)
@@ -198,6 +207,35 @@ export function parseAllowedWebhookHosts(raw: string | undefined): string[] {
     .filter((value): value is string => Boolean(value))
 }
 
+/**
+ * Build the destination policy from worker bindings.
+ *
+ * An allowlist is only a control if an absent one blocks: in a deployed
+ * environment (one that declares a non-dev `ENVIRONMENT` marker, the same value
+ * `isDevEnvironment` reads) no entries means no destination is permitted, so a
+ * deploy that forgot WEBHOOK_ALLOWED_HOSTS fails closed instead of silently
+ * allowing every public host.
+ *
+ * An env with NO marker at all stays permissive. That is deliberate and is the
+ * convention env.ts already uses for bare processes (`relaxesBindingValidation`
+ * treats an absent marker as a unit test or local tooling run rather than a
+ * deploy); every wrangler vars block in this repo declares a marker, so real
+ * deploys never take this branch. Tightening it to deny-on-unknown needs the
+ * whole env-marker trust surface to agree, which is owner-gated.
+ *
+ * Never grants a private/loopback destination: `isPrivateOrLocalHost`, HTTPS
+ * only, credentials and non-standard ports are refused in every environment.
+ */
+export function resolveWebhookDestinationPolicy(
+  env: Partial<Env> | undefined
+): WebhookDestinationPolicy {
+  const declaresEnvironment = (env?.ENVIRONMENT ?? '').trim().length > 0
+  return {
+    allowedHosts: parseAllowedWebhookHosts(env?.WEBHOOK_ALLOWED_HOSTS),
+    denyWhenAllowlistUnset: declaresEnvironment && !isDevEnvironment(env),
+  }
+}
+
 export function validateWebhookDestination(
   url: string,
   policy: WebhookDestinationPolicy = {}
@@ -221,7 +259,7 @@ export function validateWebhookDestination(
     }
 
     const allowedHosts = policy.allowedHosts ?? []
-    if (!isAllowedHost(parsed.hostname, allowedHosts)) {
+    if (!isAllowedHost(parsed.hostname, allowedHosts, policy.denyWhenAllowlistUnset === true)) {
       return {
         valid: false,
         error: 'Webhook URL host is not in the configured allowed host list',

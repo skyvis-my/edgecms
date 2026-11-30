@@ -22,12 +22,17 @@ export const ALLOWED_VARIANT_FORMATS: ReadonlySet<string> = new Set([
   'gif',
 ])
 
+/** Fallback object name for a blank upload, matching the multipart convention. */
+const FALLBACK_OBJECT_NAME = 'upload.bin'
+
 export function buildOriginalKey(
   tenantId: string | undefined,
   assetId: string,
   filename: string
 ): string {
-  const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '-')
+  // A blank name must not produce a key ending in `/original/`: that object is
+  // unreachable by the serving path and unrecoverable by prefix GC.
+  const safeName = filename.trim().replace(/[^a-zA-Z0-9._-]/g, '-') || FALLBACK_OBJECT_NAME
   return tenantId
     ? `tenants/${tenantId}/assets/${assetId}/original/${safeName}`
     : `assets/${assetId}/original/${safeName}`
