@@ -4,7 +4,7 @@ This document covers end-to-end deployment of EdgeCMS, from initial resource pro
 
 ## Prerequisites
 
-Before deploying EdgeCMS, ensure the following are installed and configured:
+Before deploying EdgeCMS, confirm that the checkout, target Worker, and D1 migration history belong to the same product. Ensure the following are installed and configured:
 
 | Prerequisite | Minimum Version | Notes |
 |---|---|---|
@@ -60,6 +60,9 @@ wrangler r2 bucket create edgecms-media-<env>
 ```bash
 # Create the webhook delivery queue
 wrangler queues create edgecms-webhook-queue-<env>
+
+# Create the queue for messages that exhaust platform retries
+wrangler queues create edgecms-webhook-dlq-<env>
 ```
 
 ### Vectorize Index
@@ -113,6 +116,7 @@ wrangler secret put <SECRET_NAME> --env <env>
 | `GEMINI_API_KEY` | Google Gemini API key (fallback AI provider) | Yes (if AI enabled) |
 | `AI_GATEWAY_URL` | Cloudflare AI Gateway endpoint URL | Yes (if AI enabled) |
 | `ENABLE_AI_IMPORT_REVIEW` | Enables post-launch AI import review beta endpoints | No for `0.1.0`; yes only for beta |
+| `WEBHOOK_ALLOWED_HOSTS` | Comma-separated outbound webhook destination hosts or parent domains (e.g., `hooks.example.com,frontend.app`) | Yes if any webhook exists — staging and production deny **every** host when this is unset, so deliveries fail closed instead of reaching an arbitrary destination |
 
 ### Example: Setting All Secrets for Production
 
@@ -157,7 +161,7 @@ Configure these GitHub environment or repository secrets before using the workfl
 | `CLOUDFLARE_API_TOKEN` | Authenticates Wrangler in GitHub Actions |
 | `CLOUDFLARE_ACCOUNT_ID` | Selects the Cloudflare account for Wrangler |
 
-Set repository variables `STAGING_URL` and `PRODUCTION_URL` to your deployed Worker URLs, and replace the `STAGING_*` / `PRODUCTION_*` placeholder IDs in `apps/api/wrangler.toml` with your own D1 and KV IDs. `bun run check:release` fails until those placeholders are replaced.
+Set repository variables `STAGING_URL` and `PRODUCTION_URL` to the deployed Worker URLs. Set the staging and production D1 and KV IDs in `apps/api/wrangler.toml`. Deployment workflows capture a D1 Time Travel recovery point and check the target migration ledger before applying changes. A ledger with applied files missing from the candidate stops the release. Production smoke also checks the health status and package version on the live endpoint.
 
 Runtime Worker secrets such as `BETTER_AUTH_SECRET`, `JWT_HS256_SECRET`, `SUPER_ADMIN_EMAILS`, `CORS_ALLOWED_ORIGINS`, and `BASE_URL` still belong in Cloudflare via `wrangler secret put --env <env>`. GitHub Actions does not write those runtime secrets during deploy.
 
@@ -170,7 +174,7 @@ Use the root smoke runner instead of remembering individual Playwright commands:
 | Local mocked admin smoke | `bun run smoke:e2e:local` |
 | Local admin + Wrangler API smoke | `bun run smoke:e2e:local-live` |
 | Seed local smoke tenant/user/collection | `bun run db:seed:smoke` |
-| Local persisted smoke | `E2E_ADMIN_EMAIL=smoke.admin@example.com E2E_ADMIN_PASSWORD=<seed-password> E2E_TENANT_SLUG=smoke E2E_COLLECTION_SLUG=smoke-posts bun run smoke:e2e:local-live -- --live-persisted` |
+| Local persisted smoke | `bun run smoke:e2e:local-live -- --live-persisted` |
 | Custom deployed URL | `BASE_URL=https://<worker-url> bun run smoke:e2e:remote` |
 | Staging deployment | `STAGING_URL=https://<worker-url> bun run smoke:e2e:staging` |
 | Production deployment | `PRODUCTION_URL=https://<worker-url> bun run smoke:e2e:production` |
@@ -179,7 +183,7 @@ Use the root smoke runner instead of remembering individual Playwright commands:
 
 The runner performs merge-marker, admin typecheck, admin build, Playwright Chromium, and mode-specific health checks before the smoke specs. It exits non-zero on failed specs, browser page errors, console errors, visible 500/503 error pages, or a failed `/api/health` check, then prints a compact JSON summary.
 
-Default remote smoke validates health and deployed admin UI regressions. The optional live persisted smoke is the P1 gate for first publish, public API read, and media upload against real backend state.
+Default remote smoke validates health and deployed admin UI regressions. The persisted smoke covers first publish, public API read, and media upload against real backend state. Local runs seed an isolated Wrangler state directory and remove it when the run ends.
 
 ## Database Migrations
 
@@ -233,7 +237,7 @@ cd apps/api
 bun run deploy:staging
 ```
 
-This runs `wrangler deploy --env staging`, which:
+This runs `cf deploy --mode staging`, which:
 1. Bundles the Worker from `src/main.ts`
 2. Uploads static assets from `apps/admin/dist/`
 3. Deploys to the `edgecms-api-staging` Worker
@@ -245,7 +249,7 @@ cd apps/api
 bun run deploy:production
 ```
 
-This runs `wrangler deploy --env production`, deploying to the `edgecms-api-production` Worker.
+This runs `cf deploy --mode production`, deploying to the `edgecms-api-production` Worker. Use the GitHub Actions workflow to run the production approval and migration gates.
 
 ### Default Environment (Development)
 
@@ -282,11 +286,11 @@ wrangler rollback --env <env>
 ### Rollback with a Specific Version
 
 ```bash
-# List deployments to find the target version ID
+# List deployments to find the target Worker version ID
 wrangler deployments list --env <env>
 
-# Roll back to a specific deployment
-wrangler rollback --env <env> --version-id <deployment-id>
+# Roll back to a specific version
+wrangler rollback <version-id> --env <env>
 ```
 
 ### Database Rollback Considerations
@@ -299,7 +303,7 @@ Worker rollback does **not** revert D1 database changes. If a deployment include
    cd apps/api
    # Edit the schema to revert changes, then generate a new migration
    bun run db:generate
-   bun run db:migrate:remote -- --env <env>
+   bun run db:migrate:remote --env <env>
    ```
 3. Alternatively, use D1 Time Travel to restore the database to a point before the migration (see the [Operations Guide](./operations-guide.md) for details).
 

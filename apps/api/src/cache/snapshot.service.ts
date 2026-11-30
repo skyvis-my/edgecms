@@ -3,8 +3,22 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
 import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
+import { incrementMetric } from '@/observability/metrics'
+import { logger } from '@/observability/logger'
 import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
+import { publicEntryStatuses } from '@/shared/schemas/entry'
+
+/**
+ * Hard ceiling on the `cache_tags` rows written for a single snapshot key.
+ *
+ * Tag rows are the purge index: an unbounded payload per snapshot turns one
+ * content read into an unbounded D1 insert, and every later tag-based
+ * invalidation has to fan out KV writes over whatever accumulated. Truncation
+ * is LOUD (warn + counter) because a dropped tag means a purge that quietly
+ * stops working.
+ */
+export const CACHE_TAG_STORE_MAX_TAGS = 64
 
 /**
  * List snapshot structure returned by generateListSnapshot.
@@ -29,6 +43,7 @@ export interface ListSnapshot {
   total: number
   tenantId?: string
   cache?: SnapshotCacheTtls
+  hasRelationTargets?: true
 }
 
 /**
@@ -53,6 +68,7 @@ export interface EntrySnapshot {
   generatedAt: string
   tenantId?: string
   cache?: SnapshotCacheTtls
+  hasRelationTargets?: true
 }
 
 /**
@@ -83,7 +99,8 @@ async function populateSingleEntry(
   entry: EntryRow,
   fieldNames: string[],
   maxDepth: number,
-  tenantId?: string
+  tenantId: string | undefined,
+  includeTarget: (entry: EntryRow) => boolean
 ): Promise<PopulatedEntry> {
   if (typeof relationsResolver.populateMany === 'function') {
     const [populated] = await relationsResolver.populateMany(
@@ -93,11 +110,12 @@ async function populateSingleEntry(
       1,
       maxDepth,
       new Set(),
-      tenantId
+      tenantId,
+      includeTarget
     )
     return populated ?? entry
   }
-  return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId)
+  return relationsResolver.populate(db, entry, fieldNames, 1, maxDepth, new Set(), tenantId, includeTarget)
 }
 
 function isEntryVisibleAtRequestTime(
@@ -108,8 +126,7 @@ function isEntryVisibleAtRequestTime(
   },
   nowIso: string
 ): boolean {
-  // Never expose authoring-only states publicly.
-  if (entry.status === 'draft' || entry.status === 'archived') {
+  if (!(publicEntryStatuses as readonly string[]).includes(entry.status)) {
     return false
   }
 
@@ -161,6 +178,27 @@ function deriveTenantScope(snapshotKey: string): string | null {
   // `{tenant}:v3:snapshot:…` is a versioned legacy key, not a tenant prefix.
   if (VERSION_SCOPE_RE.test(prefix)) return null
   return normalizeCacheTagTenantScope(prefix)
+}
+
+/**
+ * Normalize a tag payload to the distinct tags that fit the per-snapshot
+ * budget. Duplicates are removed BEFORE the cap so a repeated tag cannot eat
+ * the budget of a distinct one; anything past the cap is reported, not dropped
+ * in silence.
+ */
+function dedupeWithinTagBudget(tags: string[], snapshotKey: string): string[] {
+  const unique = Array.from(new Set(tags.filter((tag) => typeof tag === 'string' && tag.length > 0)))
+  if (unique.length <= CACHE_TAG_STORE_MAX_TAGS) return unique
+
+  const dropped = unique.length - CACHE_TAG_STORE_MAX_TAGS
+  incrementMetric('cache_tags_truncated_total', {})
+  logger.warn('cache_tags_truncated', {
+    snapshotKey,
+    kept: CACHE_TAG_STORE_MAX_TAGS,
+    dropped,
+    attempted: unique.length,
+  })
+  return unique.slice(0, CACHE_TAG_STORE_MAX_TAGS)
 }
 
 /**
@@ -223,13 +261,21 @@ export const snapshotService = {
       return null
     }
 
+    const now = new Date().toISOString()
     const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
       collectionId: collectionData.id,
+      now,
       page: Math.max(1, pagination?.page ?? 1),
       perPage: Math.min(100, Math.max(1, pagination?.perPage ?? 20)),
       skipCount: true,
       ...queryOptions,
     })
+
+    const relationState = { hasRelationTargets: false }
+    const includeTarget = (entry: EntryRow) => {
+      relationState.hasRelationTargets = true
+      return isEntryVisibleAtRequestTime(entry, now)
+    }
 
     // Resolve relation fields in batch across all visible entries (depth 1 for list snapshots)
     const populatedEntries =
@@ -241,11 +287,12 @@ export const snapshotService = {
             1,
             1,
             new Set(),
-            tenantId
+            tenantId,
+            includeTarget
           )
         : await Promise.all(
             visibleEntries.map((entry) =>
-              relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId)
+              relationsResolver.populate(db, entry, [], 1, 1, new Set(), tenantId, includeTarget)
             )
           )
 
@@ -279,6 +326,7 @@ export const snapshotService = {
       generatedAt: new Date().toISOString(),
       total: processedEntries.length,
       ...(tenantId && { tenantId }),
+      ...(relationState.hasRelationTargets && { hasRelationTargets: true as const }),
     }
   },
 
@@ -352,8 +400,15 @@ export const snapshotService = {
       return null
     }
 
-    if (!isEntryVisibleAtRequestTime(entry, new Date().toISOString())) {
+    const now = new Date().toISOString()
+    if (!isEntryVisibleAtRequestTime(entry, now)) {
       return null
+    }
+
+    const relationState = { hasRelationTargets: false }
+    const includeTarget = (target: EntryRow) => {
+      relationState.hasRelationTargets = true
+      return isEntryVisibleAtRequestTime(target, now)
     }
 
     let populated = entry
@@ -363,11 +418,11 @@ export const snapshotService = {
       if (requestedFields.length > 0) {
         const relationFields =
           requestedFields.length === 1 && requestedFields[0] === '*' ? [] : requestedFields
-        populated = await populateSingleEntry(db, entry, relationFields, maxDepth, tenantId)
+        populated = await populateSingleEntry(db, entry, relationFields, maxDepth, tenantId, includeTarget)
       }
     } else {
       // Preserve historical behavior when no explicit query pattern is provided.
-      populated = await populateSingleEntry(db, entry, [], 2, tenantId)
+      populated = await populateSingleEntry(db, entry, [], 2, tenantId, includeTarget)
     }
 
     // Flatten localized fields to the target locale
@@ -395,6 +450,7 @@ export const snapshotService = {
       },
       generatedAt: new Date().toISOString(),
       ...(tenantId && { tenantId }),
+      ...(relationState.hasRelationTargets && { hasRelationTargets: true as const }),
     }
   },
 
@@ -470,7 +526,7 @@ export const snapshotService = {
     const explicit = options?.tenantId
     const tenantId =
       explicit === undefined ? deriveTenantScope(snapshotKey) : normalizeCacheTagTenantScope(explicit)
-    const rows = tags.map((tag) => ({
+    const rows = dedupeWithinTagBudget(tags, snapshotKey).map((tag) => ({
       id: crypto.randomUUID(),
       tag,
       snapshotKey,

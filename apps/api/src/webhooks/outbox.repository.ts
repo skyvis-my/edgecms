@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookOutbox } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { recordDeadDelivery } from './dead-letter.repository'
 
 /**
@@ -61,6 +62,101 @@ export function outboxBatchLeaseMs(limit: number): number {
   return OUTBOX_CLAIM_LEASE_MS + (rows - 1) * OUTBOX_PER_ROW_LEASE_MS
 }
 
+/**
+ * Default / ceiling for one relay claim batch. `relayOutbox` budgets 20 rows on
+ * the request path and 50 on the cron path, so 100 leaves headroom while still
+ * bounding what a single Worker invocation can push onto the queue.
+ */
+export const OUTBOX_DEFAULT_CLAIM_LIMIT = 20
+export const OUTBOX_CLAIM_LIMIT_MAX = 100
+
+/**
+ * Bound a claim batch size. Drizzle only emits `LIMIT` for a number `>= 0`
+ * (drizzle-orm/sqlite-core/dialect.js:213), so a NaN or negative value silently
+ * removes the clause and leases EVERY due row in the table — and a fractional
+ * value makes SQLite reject the statement outright. A value that cannot be
+ * interpreted falls back to the default; anything below zero claims nothing
+ * (`limit: 0` is how the light retention pass says "do not relay").
+ */
+export function clampOutboxClaimLimit(limit: number): number {
+  const requested = Number.isFinite(limit)
+    ? Math.floor(limit)
+    : OUTBOX_DEFAULT_CLAIM_LIMIT
+  return Math.min(OUTBOX_CLAIM_LIMIT_MAX, Math.max(0, requested))
+}
+
+/**
+ * Dead-letter discriminator for an exhausted OUTBOX row.
+ *
+ * An outbox dead row is NOT a queue message: it holds the ORIGINAL event and
+ * the tenant scope, because the message shape (webhookId, url, retry config)
+ * belongs to the subscriptions that exist AT RELAY TIME, not at failure time.
+ * The tag is what lets `redriveDeadDeliveries` tell an intent apart from a
+ * consumer-written queue-message row instead of casting a payload to a type it
+ * was never (see dead-letter.repository).
+ */
+export const OUTBOX_DEAD_LETTER_KIND = 'outbox_intent'
+
+/** Reconstructed outbox intent, as stored in dead_deliveries.payload. */
+export type OutboxDeadLetterIntent = {
+  eventId: string
+  eventType: string
+  tenantScope: string
+  commandId: string | null
+  event: Record<string, unknown>
+}
+
+/**
+ * Single source of truth for the dead-letter payload of an exhausted row. The
+ * redrive path reads this same shape back through
+ * `parseOutboxDeadLetterIntent`, so the two halves cannot drift.
+ */
+export function outboxDeadLetterPayload(row: OutboxRow) {
+  return {
+    kind: OUTBOX_DEAD_LETTER_KIND,
+    outboxEventId: row.eventId,
+    eventType: row.eventType,
+    tenantId: row.tenantScope,
+    commandId: row.commandId ?? null,
+    reason: 'outbox_attempts_exhausted',
+    event: row.payload,
+  }
+}
+
+/**
+ * True when a dead-letter payload CLAIMS to be an outbox intent. Kept apart
+ * from `parseOutboxDeadLetterIntent` so a tagged-but-malformed row is still
+ * routed to the intent branch instead of being mistaken for a queue message.
+ */
+export function isOutboxDeadLetterPayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
+  const raw = payload as Record<string, unknown>
+  return raw.kind === OUTBOX_DEAD_LETTER_KIND ||
+    (raw.kind === undefined && raw.reason === 'outbox_attempts_exhausted')
+}
+
+/**
+ * Read an intent back out of a dead-letter payload. Returns null for anything
+ * that is not a complete, well-typed intent (including a plain
+ * `WebhookQueueMessage`, which has no `kind`) — callers must then keep the row.
+ * Fail closed: a partially-shaped intent must never be rebuilt into a queueable
+ * row, because the rebuild would be invented rather than recovered.
+ */
+export function parseOutboxDeadLetterIntent(payload: unknown): OutboxDeadLetterIntent | null {
+  if (!isOutboxDeadLetterPayload(payload)) return null
+  const raw = payload as Record<string, unknown>
+  const eventId = typeof raw.outboxEventId === 'string' ? raw.outboxEventId.trim() : ''
+  const eventType = typeof raw.eventType === 'string' ? raw.eventType.trim() : ''
+  const tenantScope = typeof raw.tenantId === 'string' ? raw.tenantId.trim() : ''
+  const event = raw.event
+  if (!eventId || !eventType || !tenantScope) return null
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return null
+  const commandId = typeof raw.commandId === 'string' && raw.commandId.trim().length > 0
+    ? raw.commandId.trim()
+    : null
+  return { eventId, eventType, tenantScope, commandId, event: event as Record<string, unknown> }
+}
+
 /** Raw D1 binding behind a Drizzle instance (needed by the dead-letter SQL). */
 function rawD1(db: Database): D1Database | undefined {
   const client =
@@ -76,15 +172,9 @@ function rawD1(db: Database): D1Database | undefined {
  * original outbox intent (event id, type, tenant, event body) for operators;
  * it is an audit/recovery record, not a ready-made queue message.
  */
-async function deadLetterOutboxRow(db: Database, row: OutboxRow): Promise<void> {
-  await recordDeadDelivery(rawD1(db), {
-    payload: {
-      outboxEventId: row.eventId,
-      eventType: row.eventType,
-      tenantId: row.tenantScope,
-      reason: 'outbox_attempts_exhausted',
-      event: row.payload,
-    },
+async function deadLetterOutboxRow(db: Database, row: OutboxRow): Promise<boolean> {
+  return recordDeadDelivery(rawD1(db), {
+    payload: outboxDeadLetterPayload(row),
     error: `Outbox relay exhausted after ${row.attempts} relay attempts`,
     attempts: row.attempts,
   })
@@ -101,15 +191,20 @@ async function routeExhausted(db: Database, rows: OutboxRow[]): Promise<OutboxRo
       relayable.push(row)
       continue
     }
-    await deadLetterOutboxRow(db, row)
-    await applyOutboxUpdate(db, row.eventId, { status: 'failed', nextAttemptAt: null })
+    if (await deadLetterOutboxRow(db, row)) {
+      await applyOutboxUpdate(db, row.eventId, { status: 'failed', nextAttemptAt: null })
+    }
   }
   return relayable
 }
 
 export function isUniqueConstraintViolation(err: unknown): boolean {
-  const message = err instanceof Error ? err.message : String(err ?? '')
-  return /unique|SQLITE_CONSTRAINT/i.test(message)
+  let cause = err
+  while (cause instanceof Error) {
+    if (/UNIQUE constraint|SQLITE_CONSTRAINT_UNIQUE/i.test(cause.message)) return true
+    cause = cause.cause
+  }
+  return typeof cause === 'string' && /UNIQUE constraint|SQLITE_CONSTRAINT_UNIQUE/i.test(cause)
 }
 
 export function outboxInsertValues(entry: OutboxEntry, now = new Date().toISOString()) {
@@ -152,7 +247,7 @@ export const outboxRepository = {
   /**
    * Claim up to `limit` pending rows, oldest first, as an ATOMIC lease:
    * a single UPDATE ... WHERE id IN (due rows LIMIT n) RETURNING pushes
-   * nextAttemptAt forward by outboxBatchLeaseMs(limit), so two overlapping
+   * nextAttemptAt forward by outboxBatchLeaseMs(claimLimit), so two overlapping
    * relays can never claim the same row (the second UPDATE's due-row
    * subquery no longer matches the leased rows). The batch, not the single
    * row, sets the lease: the relay walks rows sequentially, so a fixed
@@ -176,6 +271,7 @@ export const outboxRepository = {
     opts?: { staleOnlyMs?: number }
   ): Promise<OutboxRow[]> {
     const now = new Date().toISOString()
+    const claimLimit = clampOutboxClaimLimit(limit)
     const conditions = [
       eq(webhookOutbox.status, 'pending'),
       or(isNull(webhookOutbox.nextAttemptAt), lte(webhookOutbox.nextAttemptAt, now)),
@@ -194,12 +290,12 @@ export const outboxRepository = {
           .from(webhookOutbox)
           .where(and(...conditions))
           .orderBy(asc(webhookOutbox.createdAt))
-          .limit(limit)
+          .limit(claimLimit)
         // Capability probe: only real drizzle builders expose getSQL().
         // Partial mocks must not even see the lease UPDATE (their recorded
         // set() calls are asserted by existing relay tests).
         if (typeof (dueRows as unknown as { getSQL?: unknown }).getSQL === 'function') {
-          const leaseExpiry = new Date(Date.now() + outboxBatchLeaseMs(limit)).toISOString()
+          const leaseExpiry = new Date(Date.now() + outboxBatchLeaseMs(claimLimit)).toISOString()
           const updateChain = db
             .update(webhookOutbox)
             .set({ nextAttemptAt: leaseExpiry })
@@ -246,22 +342,22 @@ export const outboxRepository = {
         all?: () => Promise<OutboxRow[]>
       } & PromiseLike<OutboxRow[]>
       if (typeof ordered.limit === 'function') {
-        const limited = ordered.limit(limit) as unknown as {
+        const limited = ordered.limit(claimLimit) as unknown as {
           all?: () => Promise<OutboxRow[]>
         } & PromiseLike<OutboxRow[]>
         if (typeof limited.all === 'function') return routeExhausted(db, await limited.all())
         return routeExhausted(db, (await limited) as OutboxRow[])
       }
       if (typeof ordered.all === 'function') {
-        return routeExhausted(db, (await ordered.all()).slice(0, limit))
+        return routeExhausted(db, (await ordered.all()).slice(0, claimLimit))
       }
-      return routeExhausted(db, ((await ordered) as OutboxRow[]).slice(0, limit))
+      return routeExhausted(db, ((await ordered) as OutboxRow[]).slice(0, claimLimit))
     }
     // Legacy mock drivers without orderBy: JS-side cap.
     if (typeof chain.all === 'function') {
-      return routeExhausted(db, (await chain.all()).slice(0, limit))
+      return routeExhausted(db, (await chain.all()).slice(0, claimLimit))
     }
-    return routeExhausted(db, ((await chain) as OutboxRow[]).slice(0, limit))
+    return routeExhausted(db, ((await chain) as OutboxRow[]).slice(0, claimLimit))
   },
 
   /** Mark a row sent after successful queue.sendBatch. */
@@ -278,6 +374,55 @@ export const outboxRepository = {
       status: 'pending',
       nextAttemptAt,
     })
+  },
+
+  /**
+   * Restore an exhausted (or already-pruned) outbox row so the relay picks the
+   * event up again with a FRESH relay budget. This is the only honest redrive
+   * for an outbox intent: the queue message is rebuilt at relay time from the
+   * subscriptions that exist then, instead of a dead payload being cast into a
+   * shape it never had.
+   *
+   * Returns true ONLY when the row is proven 'pending' afterwards. Callers must
+   * keep the dead-letter record until then — deleting it first would destroy the
+   * only evidence that the event is owed.
+   */
+  async requeueForRedrive(
+    db: Database,
+    intent: OutboxDeadLetterIntent | null
+  ): Promise<boolean> {
+    if (!intent) return false
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
+      logger.warn('webhook_outbox_redrive_unsupported', { eventId: intent.eventId })
+      return false
+    }
+    const before = await readOutboxStatus(db, intent.eventId)
+    // Already pending (e.g. a duplicate dead row): nothing to restore.
+    if (before === 'pending') return true
+    try {
+      if (before === null) await insertRequeuedRow(db, intent)
+      else await reopenOutboxRow(db, intent)
+    } catch (err) {
+      logger.warn('webhook_outbox_redrive_failed', {
+        eventId: intent.eventId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+    const after = await readOutboxStatus(db, intent.eventId)
+    if (after !== 'pending') {
+      incrementMetric('webhook_outbox_redrive_unproven_total', {})
+      logger.warn('webhook_outbox_redrive_unproven', {
+        eventId: intent.eventId,
+        status: after ?? 'missing',
+      })
+      return false
+    }
+    logger.info('webhook_outbox_redriven', {
+      eventId: intent.eventId,
+      recreated: before === null,
+    })
+    return true
   },
 
   /**
@@ -328,6 +473,71 @@ export const outboxRepository = {
       return 0
     }
   },
+}
+
+/** Status of one outbox row by event id, or null when there is no such row. */
+async function readOutboxStatus(db: Database, eventId: string): Promise<string | null> {
+  try {
+    const chain = db
+      .select({ status: webhookOutbox.status })
+      .from(webhookOutbox)
+      .where(eq(webhookOutbox.eventId, eventId))
+      .limit(1) as unknown as { all?: () => Promise<Array<{ status?: unknown }>> } & PromiseLike<
+      Array<{ status?: unknown }>
+    >
+    const rows = typeof chain?.all === 'function' ? await chain.all() : await chain
+    const first = Array.isArray(rows) ? rows[0] : undefined
+    return typeof first?.status === 'string' ? first.status : null
+  } catch (err) {
+    logger.warn('webhook_outbox_redrive_read_failed', {
+      eventId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
+}
+
+/** Reopen a terminal row: pending, zeroed budget, original payload kept intact. */
+async function reopenOutboxRow(db: Database, intent: OutboxDeadLetterIntent): Promise<void> {
+  const chain = db.update(webhookOutbox).set({
+    status: 'pending',
+    attempts: 0,
+    nextAttemptAt: null,
+    eventType: intent.eventType,
+    tenantScope: intent.tenantScope,
+    payload: intent.event,
+  }) as unknown as {
+    where: (cond: unknown) => PromiseLike<unknown> | unknown
+  }
+  await chain.where(eq(webhookOutbox.eventId, intent.eventId))
+}
+
+/**
+ * Rebuild a row the retention prune already removed. A UNIQUE collision means
+ * the event id came back in the meantime (concurrent redrive), which is the
+ * outcome we wanted anyway.
+ */
+async function insertRequeuedRow(db: Database, intent: OutboxDeadLetterIntent): Promise<void> {
+  const values = outboxInsertValues({
+    eventId: intent.eventId,
+    eventType: intent.eventType,
+    payload: intent.event,
+    tenantScope: intent.tenantScope,
+    commandId: intent.commandId,
+  })
+  const builder = db.insert(webhookOutbox).values(values) as unknown as {
+    onConflictDoNothing?: (args: unknown) => PromiseLike<unknown> | unknown
+  } & PromiseLike<unknown>
+  if (typeof builder.onConflictDoNothing === 'function') {
+    await builder.onConflictDoNothing({ target: webhookOutbox.eventId })
+    return
+  }
+  try {
+    await builder
+  } catch (err) {
+    if (isUniqueConstraintViolation(err)) return
+    throw err
+  }
 }
 
 async function applyOutboxUpdate(

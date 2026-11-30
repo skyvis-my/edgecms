@@ -1,4 +1,4 @@
-import { Type, createSchema } from './typebox'
+import { SchemaError, Type, createSchema } from './typebox'
 
 /**
  * Locale-related schemas for EdgeCMS i18n support.
@@ -23,6 +23,18 @@ export const locale = createSchema(
 )
 
 export type Locale = typeof locale.infer
+
+/**
+ * Whether a string may be used as a locale key anywhere in the system.
+ *
+ * Locale tags are interpolated into KV snapshot keys, `cache_tags` rows and
+ * entry `data` objects, so the read side (public cache keys) and the write side
+ * (tenant `localeCatalog`, collection `supportedLocales`) must agree on one
+ * rule or published content can become unreachable through the public API.
+ */
+export function isLocaleCode(value: string): boolean {
+  return !(locale(value) instanceof SchemaError)
+}
 
 /**
  * A localized value object — maps locale codes to their translated values.

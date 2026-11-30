@@ -242,6 +242,46 @@ describe('TenantsService', () => {
       }
     })
 
+    it('rejects a locale catalog the public read side would deny', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+
+      for (const localeCatalog of [['en-us'], ['en_US'], ['*'], ['EN'], ['a'.repeat(40)]]) {
+        const result = await tenantsService.create(db, {
+          name: 'Acme Corp',
+          slug: 'acme-corp',
+          localeCatalog,
+        })
+
+        expect(result.success).toBe(false)
+        if (!result.success) {
+          expect(result.error.code).toBe('VALIDATION_ERROR')
+          expect(result.error.message).toContain('unsupported locale codes')
+        }
+      }
+      expect(mockRepo.create).not.toHaveBeenCalled()
+    })
+
+    it('accepts the BCP 47 shapes the admin locale picker offers', async () => {
+      mockRepo.findBySlug.mockResolvedValue(undefined)
+      mockRepo.create.mockResolvedValue({
+        id: 'mock-uuid',
+        slug: 'acme-corp',
+        name: 'Acme Corp',
+        status: 'active',
+        localeCatalog: ['en', 'zh-Hans-CN', 'pt-BR'],
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      })
+
+      const result = await tenantsService.create(db, {
+        name: 'Acme Corp',
+        slug: 'acme-corp',
+        localeCatalog: ['en', 'zh-Hans-CN', 'pt-BR'],
+      })
+
+      expect(result.success).toBe(true)
+    })
+
     it('creates a tenant with valid slug', async () => {
       mockRepo.findBySlug.mockResolvedValue(undefined)
       const created = {

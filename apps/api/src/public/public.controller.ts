@@ -2,10 +2,13 @@ import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { isLocaleCode } from '@/shared/schemas/locale'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
-import { publicService, type ImageTransformOptions } from './public.service'
+import { clampPage, clampPerPage, parsePositiveInt } from '@/shared/utils/pagination'
+import { publicService, type ImageTransformOptions, type PublicCacheMeta } from './public.service'
+import { buildAssetCacheTags } from './asset-cache-tags'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
@@ -13,6 +16,32 @@ type CacheHeaders = Record<string, string | number | string[] | undefined>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
 const PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS = 3600
 const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
+const DEFAULT_PUBLIC_LOCALE = 'en'
+
+/**
+ * `locale` is interpolated into KV snapshot keys, version counters and the
+ * `cache_tags` index, so an unvalidated query-parameter value lets any visitor
+ * mint unbounded cache keys and tag rows (each of which a later publish has to
+ * fan out KV writes for). Deny instead of coercing, so a bad value cannot
+ * silently borrow another locale's cache entry. The shared predicate is also
+ * what `tenants.service.ts` validates a `localeCatalog` against, so a tag that
+ * reaches a collection is by construction readable here.
+ */
+function resolvePublicLocale(raw: unknown): { ok: true; locale: string } | { ok: false } {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  const candidate = value || DEFAULT_PUBLIC_LOCALE
+  return isLocaleCode(candidate) ? { ok: true, locale: candidate } : { ok: false }
+}
+
+/** Only formats whose bytes this system actually stores may be declared. */
+const KNOWN_FORMAT_CONTENT_TYPES: Record<string, string> = {
+  avif: 'image/avif',
+  webp: 'image/webp',
+  jpeg: 'image/jpeg',
+  jpg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+}
 
 function parseImageTransformQuery(query: Record<string, string | undefined>): ImageTransformOptions {
   const w = query.w || query.width
@@ -32,26 +61,27 @@ function parseImageTransformQuery(query: Record<string, string | undefined>): Im
   }
 }
 
-function parsePositiveInt(value: string | undefined, fallback: number): number {
-  if (!value) return fallback
-  const parsed = Number.parseInt(value, 10)
-  if (Number.isNaN(parsed) || parsed < 1) return fallback
-  return parsed
-}
-
 function setPublicMissCache(headers: CacheHeaders) {
   headers['Cache-Control'] = 'no-store'
   headers['CDN-Cache-Control'] = 'no-store'
   headers['x-edgecms-cache'] = 'miss'
 }
 
+function rejectInvalidLocale(set: { status?: number | string; headers: CacheHeaders }) {
+  set.status = 400
+  setPublicMissCache(set.headers)
+  return { error: 'Invalid locale parameter' }
+}
+
 function setPublicCacheHeaders(
   headers: CacheHeaders,
-  cacheTag: string,
-  browserTTL: number,
-  cdnTTL: number,
-  debugHeaders?: Record<string, string>
+  { cacheTag, browserTTL, cdnTTL, debugHeaders, noStore }: PublicCacheMeta
 ) {
+  if (noStore || headers['X-402-Settled'] === 'true') {
+    setPublicMissCache(headers)
+    return
+  }
+
   headers['Cache-Control'] =
     `public, max-age=${browserTTL}, ` +
     `stale-while-revalidate=${PUBLIC_STALE_WHILE_REVALIDATE_SECONDS}, ` +
@@ -60,7 +90,7 @@ function setPublicCacheHeaders(
     `public, max-age=${cdnTTL}, ` +
     `stale-while-revalidate=${PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS}, ` +
     `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
-  headers.Vary = 'Accept-Encoding'
+  headers.Vary = 'Accept-Encoding, X-402-Require'
   headers['Cache-Tag'] = cacheTag
   headers['x-edgecms-cache'] =
     debugHeaders?.['x-edgecms-cache'] ??
@@ -114,16 +144,20 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return fallback.data
     }
 
-    return new Response(result.object.body, {
-      headers: {
-        'Content-Type':
-          result.object.httpMetadata?.contentType ?? `image/${params.format}`,
-        'Cache-Control': 'public, max-age=31536000, immutable',
-        'CDN-Cache-Control': 'public, max-age=31536000',
-        Vary: 'Accept, x-edgecms-raw-image',
-        'x-edgecms-cache': 'hit',
-      },
-    })
+    const assetHeaders: Record<string, string> = {
+      'Content-Type':
+        result.object.httpMetadata?.contentType ??
+        KNOWN_FORMAT_CONTENT_TYPES[params.format.toLowerCase()] ??
+        'application/octet-stream',
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'CDN-Cache-Control': 'public, max-age=31536000',
+      Vary: 'Accept, x-edgecms-raw-image',
+      'x-edgecms-cache': 'hit',
+    }
+    const assetCacheTag = buildAssetCacheTags(params.assetId, params.variant)
+    if (assetCacheTag) assetHeaders['Cache-Tag'] = assetCacheTag
+
+    return new Response(result.object.body, { headers: assetHeaders })
   })
   .get('/assets/:assetId/:variant', {
     params: t.Object({
@@ -196,11 +230,12 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, kv, tenantCtx, workerEnv } = ctx
-    const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
-    // Upper bound mirrors the entries listing cap: page * perPage <= 10000,
-    // so deep-offset scans cannot be weaponized against D1.
-    const maxPage = Math.max(1, Math.floor(10000 / perPage))
-    const page = Math.min(parsePositiveInt(query.page as string | undefined, 1), maxPage)
+    const localeResult = resolvePublicLocale(query.locale)
+    if (!localeResult.ok) return rejectInvalidLocale(set)
+    const perPage = clampPerPage(parsePositiveInt(query.perPage as string | undefined, 20))
+    // Mirrors the entries listing cap: page * perPage <= MAX_PAGE_WINDOW, so a
+    // deep-offset scan cannot be weaponized against D1 from a cached public route.
+    const page = clampPage(parsePositiveInt(query.page as string | undefined, 1), perPage)
 
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || '',
@@ -227,7 +262,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       db,
       kv,
       collectionSlug: params.collectionSlug,
-      locale: (query.locale as string) || 'en',
+      locale: localeResult.locale,
       page,
       perPage,
       tenantId: tenantCtx?.tenant.id ?? 'global',
@@ -240,18 +275,12 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         db,
         kv,
         collectionSlug: params.collectionSlug,
-        locale: (query.locale as string) || 'en',
+        locale: localeResult.locale,
         tenantId: tenantCtx?.tenant.id ?? 'global',
       })
 
       if (singletonFallback.success) {
-        setPublicCacheHeaders(
-          set.headers,
-          singletonFallback.data.cache.cacheTag,
-          singletonFallback.data.cache.browserTTL,
-          singletonFallback.data.cache.cdnTTL,
-          singletonFallback.data.cache.debugHeaders
-        )
+        setPublicCacheHeaders(set.headers, singletonFallback.data.cache)
         return singletonFallback.data.payload
       }
     }
@@ -262,13 +291,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: result.error.message }
     }
 
-    setPublicCacheHeaders(
-      set.headers,
-      result.data.cache.cacheTag,
-      result.data.cache.browserTTL,
-      result.data.cache.cdnTTL,
-      result.data.cache.debugHeaders
-    )
+    setPublicCacheHeaders(set.headers, result.data.cache)
 
     return result.data.payload
   })
@@ -284,6 +307,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }),
   }, async (ctx) => {
     const { params, query, set, db, kv, tenantCtx, workerEnv } = ctx
+    const entryLocale = resolvePublicLocale(query.locale)
+    if (!entryLocale.ok) return rejectInvalidLocale(set)
     const depthParam = Number.parseInt((query.depth as string) || '1', 10)
     const depth = Math.min(Math.max(depthParam, 1), 3)
 
@@ -299,7 +324,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       kv,
       collectionSlug: params.collectionSlug,
       idOrSlug: params.entryIdOrSlug,
-      locale: (query.locale as string) || 'en',
+      locale: entryLocale.locale,
       populateParam: (query.populate as string) || '',
       depth,
       tenantId: tenantCtx?.tenant.id ?? 'global',
@@ -311,13 +336,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: result.error.message }
     }
 
-    setPublicCacheHeaders(
-      set.headers,
-      result.data.cache.cacheTag,
-      result.data.cache.browserTTL,
-      result.data.cache.cdnTTL,
-      result.data.cache.debugHeaders
-    )
+    setPublicCacheHeaders(set.headers, result.data.cache)
 
     return result.data.payload
   })
@@ -330,6 +349,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }),
   }, async (ctx) => {
     const { params, query, set, db, kv, tenantCtx, workerEnv } = ctx
+    const singletonLocale = resolvePublicLocale(query.locale)
+    if (!singletonLocale.ok) return rejectInvalidLocale(set)
 
     const x402Res = await handleX402Gate(ctx, {
       secret: workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || '',
@@ -342,7 +363,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       db,
       kv,
       collectionSlug: params.collectionSlug,
-      locale: (query.locale as string) || 'en',
+      locale: singletonLocale.locale,
       tenantId: tenantCtx?.tenant.id ?? 'global',
     })
 
@@ -352,13 +373,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { error: result.error.message }
     }
 
-    setPublicCacheHeaders(
-      set.headers,
-      result.data.cache.cacheTag,
-      result.data.cache.browserTTL,
-      result.data.cache.cdnTTL,
-      result.data.cache.debugHeaders
-    )
+    setPublicCacheHeaders(set.headers, result.data.cache)
 
     return result.data.payload
   })

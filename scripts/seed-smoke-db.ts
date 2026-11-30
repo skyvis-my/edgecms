@@ -6,6 +6,7 @@ export type SeedOptions = {
   remote: boolean
   allowProduction: boolean
   skipMigrations?: boolean
+  persistTo?: string
   email: string
   password: string
   tenantSlug: string
@@ -38,12 +39,16 @@ export function parseSeedOptions(
   }
 
   const skipMigrations = args.includes('--skip-migrations') || args.includes('--no-migrate')
+  const persistTo = getArg(args, '--persist-to')
+  const remote = args.includes('--remote') || targetEnv !== 'local'
+  if (persistTo && remote) throw new Error('--persist-to requires a local seed')
 
   return {
     env: targetEnv,
-    remote: args.includes('--remote') || targetEnv !== 'local',
+    remote,
     allowProduction: args.includes('--allow-production'),
     ...(skipMigrations ? { skipMigrations: true } : {}),
+    ...(persistTo ? { persistTo } : {}),
     email: getArg(args, '--email') ?? env.E2E_ADMIN_EMAIL ?? 'smoke.admin@example.com',
     password: getArg(args, '--password') ?? env.E2E_ADMIN_PASSWORD ?? 'SmokePassw0rd!',
     tenantSlug: getArg(args, '--tenant-slug') ?? env.E2E_TENANT_SLUG ?? 'smoke',
@@ -63,7 +68,7 @@ function sqlJson(value: unknown) {
 
 export function buildSeedSql(options: SeedOptions, passwordHash: string, now = new Date()) {
   const nowIso = now.toISOString()
-  const nowMs = now.getTime()
+  const nowSeconds = Math.floor(now.getTime() / 1000)
   const userId = 'smoke-user'
   const accountId = 'smoke-account-credential'
   const tenantId = 'smoke-tenant'
@@ -80,7 +85,7 @@ export function buildSeedSql(options: SeedOptions, passwordHash: string, now = n
 
   return `
 INSERT INTO "user" ("id", "name", "email", "role", "emailVerified", "image", "createdAt", "updatedAt")
-VALUES (${sqlString(userId)}, 'Smoke Admin', ${sqlString(options.email)}, 'admin', 1, NULL, ${nowMs}, ${nowMs})
+VALUES (${sqlString(userId)}, 'Smoke Admin', ${sqlString(options.email)}, 'admin', 1, NULL, ${nowSeconds}, ${nowSeconds})
 ON CONFLICT("id") DO UPDATE SET
   "name" = excluded."name",
   "email" = excluded."email",
@@ -89,7 +94,7 @@ ON CONFLICT("id") DO UPDATE SET
   "updatedAt" = excluded."updatedAt";
 
 INSERT INTO "account" ("id", "accountId", "providerId", "userId", "accessToken", "refreshToken", "idToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "scope", "password", "createdAt", "updatedAt")
-VALUES (${sqlString(accountId)}, ${sqlString(userId)}, 'credential', ${sqlString(userId)}, NULL, NULL, NULL, NULL, NULL, NULL, ${sqlString(passwordHash)}, ${nowMs}, ${nowMs})
+VALUES (${sqlString(accountId)}, ${sqlString(userId)}, 'credential', ${sqlString(userId)}, NULL, NULL, NULL, NULL, NULL, NULL, ${sqlString(passwordHash)}, ${nowSeconds}, ${nowSeconds})
 ON CONFLICT("id") DO UPDATE SET
   "password" = excluded."password",
   "updatedAt" = excluded."updatedAt";
@@ -123,20 +128,21 @@ ON CONFLICT("tenantId", "slug") DO UPDATE SET
 `.trim()
 }
 
-export async function applyLocalMigrations(runner?: () => Promise<number>, cwd = apiDir) {
+export async function applyLocalMigrations(runner?: () => Promise<number>, cwd = apiDir, persistTo?: string) {
   if (runner) {
     const exitCode = await runner()
-    if (exitCode !== 0) throw new Error(`cf d1 migrations apply failed with exit code ${exitCode}`)
+    if (exitCode !== 0) throw new Error(`Local D1 migrations failed with exit code ${exitCode}`)
     return
   }
-  const cmd = ['node', 'scripts/cf.mjs', 'd1', 'migrations', 'apply', '0c56034e-97bf-4695-9244-16ab9bb6c5bd', '--local', '--dir', 'drizzle/migrations']
+  const cmd = ['bun', 'run', 'db:migrate:local']
+  if (persistTo) cmd.push('--persist-to', persistTo)
   const proc = Bun.spawn(cmd, {
     cwd,
     stdout: 'inherit',
     stderr: 'inherit',
   })
   const exitCode = await proc.exited
-  if (exitCode !== 0) throw new Error(`cf d1 migrations apply failed with exit code ${exitCode}`)
+  if (exitCode !== 0) throw new Error(`Local D1 migrations failed with exit code ${exitCode}`)
 }
 
 async function runWranglerSeed(options: SeedOptions, sql: string) {
@@ -145,7 +151,7 @@ async function runWranglerSeed(options: SeedOptions, sql: string) {
   }
 
   if (options.env === 'local' && !options.remote && !options.skipMigrations) {
-    await applyLocalMigrations()
+    await applyLocalMigrations(undefined, apiDir, options.persistTo)
   }
 
   const dir = await Bun.$`mktemp -d`.text()
@@ -191,6 +197,7 @@ async function runWranglerSeed(options: SeedOptions, sql: string) {
         '--file',
         file,
       ]
+      if (options.persistTo) cmd.push('--persist-to', options.persistTo)
 
       const proc = Bun.spawn(cmd, {
         cwd: apiDir,
@@ -224,8 +231,9 @@ export async function main(args = Bun.argv.slice(2)) {
   console.log('E2E_ADMIN_PASSWORD=<seed password>')
   console.log(`E2E_TENANT_SLUG=${options.tenantSlug}`)
   console.log(`E2E_COLLECTION_SLUG=${options.collectionSlug}`)
+  const smokeTarget = !options.remote ? 'local-live' : options.env === 'production' ? 'production' : 'staging'
   console.log(
-    `Run: E2E_ADMIN_EMAIL=${options.email} E2E_ADMIN_PASSWORD=<seed password> E2E_TENANT_SLUG=${options.tenantSlug} E2E_COLLECTION_SLUG=${options.collectionSlug} bun run smoke:e2e:${options.env === 'production' ? 'production' : 'staging'} -- --live-persisted`
+    `Run: E2E_ADMIN_EMAIL=${options.email} E2E_ADMIN_PASSWORD=<seed password> E2E_TENANT_SLUG=${options.tenantSlug} E2E_COLLECTION_SLUG=${options.collectionSlug} bun run smoke:e2e:${smokeTarget} -- --live-persisted`
   )
 }
 

@@ -2,6 +2,7 @@ import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
+import { clampCount, clampPage, clampPerPage } from '@/shared/utils/pagination'
 import { collections, entries, entryVersions } from '@/database/schema'
 
 /** Row type inferred from the entries table. */
@@ -68,15 +69,6 @@ function resolveTenantScope(tenantId?: string): string {
   return tenantId
 }
 
-/** Upper bound on page*perPage to stop unbounded OFFSET scans and cache-key cardinality. */
-const MAX_PAGE_WINDOW = 10000
-
-function clampPage(page: number, perPage: number): number {
-  const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
-  const maxPage = Math.max(1, Math.floor(MAX_PAGE_WINDOW / perPage))
-  return Math.min(safePage, maxPage)
-}
-
 /**
  * Data access layer for the entries and entry_versions tables.
  *
@@ -99,7 +91,7 @@ export const entriesRepository = {
       extraConditions = [],
       orderByClause,
     } = filters
-    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+    const safePerPage = clampPerPage(perPage, 20, 100)
     const safePage = clampPage(page, safePerPage)
     // Always tenant-scope admin reads. A missing tenantId throws (fail-closed);
     // global callers must pass 'global' explicitly.
@@ -163,7 +155,7 @@ export const entriesRepository = {
       orderByClause,
     } = filters
 
-    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+    const safePerPage = clampPerPage(perPage, 20, 100)
     const safePage = clampPage(page, safePerPage)
 
     const baseConditions = [
@@ -345,8 +337,8 @@ export const entriesRepository = {
     entryId: string,
     options: { limit?: number; offset?: number } = {}
   ): Promise<EntryVersionRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 50))
-    const offset = Math.max(0, options.offset ?? 0)
+    const limit = clampCount(options.limit, 50, 100)
+    const offset = Math.max(0, Number.isFinite(options.offset) ? Math.floor(options.offset as number) : 0)
     return db
       .select()
       .from(entryVersions)
@@ -362,7 +354,7 @@ export const entriesRepository = {
     entryId: string,
     options: { limit?: number } = {}
   ): Promise<Array<Pick<EntryVersionRow, 'id' | 'entryId' | 'version' | 'createdBy' | 'createdAt'>>> {
-    const limit = Math.min(500, Math.max(1, options.limit ?? 200))
+    const limit = clampCount(options.limit, 200, 500)
     return db
       .select({
         id: entryVersions.id,

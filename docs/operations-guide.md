@@ -72,7 +72,7 @@ If the health endpoint returns a non-200 status or times out:
 
 | Error | Cause | Resolution |
 |---|---|---|
-| `Error: D1_ERROR: no such table` | Migrations not applied | Run `bun run db:migrate:remote -- --env <env>` |
+| `Error: D1_ERROR: no such table` | Migrations not applied | From `apps/api`, run `bun run db:migrate:remote --env <env>` |
 | `Error: Network connection lost` | D1 transient failure | Automatic retry in most cases; monitor frequency |
 | `Durable Object not found` | Missing DO migration or binding | Verify `[[migrations]]` tag and `[[durable_objects.bindings]]` in wrangler.toml |
 | `Queue send failed` | Queue does not exist or binding mismatch | Verify queue was provisioned and binding name matches wrangler.toml |
@@ -106,7 +106,7 @@ Cloudflare D1 includes built-in Time Travel, which retains a continuous history 
 #### Restoring to a Point in Time
 
 ```bash
-# List available bookmarks (automatic restore points)
+# Get the current recovery bookmark
 wrangler d1 time-travel info edgecms-db-<env> --env <env>
 
 # Restore the database to a specific timestamp
@@ -138,41 +138,16 @@ wrangler d1 export edgecms-db-<env> \
 
 ### Pre-Migration Backup
 
-Always export the database before applying schema migrations in production:
+Capture a D1 Time Travel bookmark before applying schema migrations in production. Run these commands from `apps/api`:
 
 ```bash
-# 1. Export current state
-wrangler d1 export edgecms-db-production \
-  --output ./backups/pre-migration-$(date +%Y%m%d%H%M).sql \
-  --env production
-
-# 2. Note the current timestamp for Time Travel fallback
-date -u +"%Y-%m-%dT%H:%M:%SZ"
-
-# 3. Apply migrations
-cd apps/api
-bun run db:migrate:remote -- --env production
+bunx wrangler d1 time-travel info DB --env production --json
+bun run db:migrate:remote --env production
 ```
 
-#### Automated CI Backup (required, non-skippable)
+#### Automated CI recovery point
 
-Both `deploy-staging.yml` and `deploy-production.yml` now run a dedicated
-`backup` job before the job that applies migrations:
-
-```bash
-bunx wrangler d1 export DB --env <staging|production> --remote -y \
-  --output "$GITHUB_WORKSPACE/<env>-d1-backup.sql"
-test -s "$GITHUB_WORKSPACE/<env>-d1-backup.sql"
-```
-
-The upload uses `if-no-files-found: error` and the migration/deploy job declares
-`needs: [ci, backup]`, so a failed or empty export **blocks the deploy** instead
-of warning. Cost note: this uploads a full data dump as an artifact on every
-deploy (retention 30 days) and runs a remote export each time — keep the repo
-private.
-
-`wrangler d1 exports save` is not a command in the pinned wrangler (`^4.148`);
-`wrangler d1 export` is the supported spelling.
+Both deployment workflows require a valid D1 Time Travel bookmark before applying migrations. The `<env>-d1-bookmark` artifact contains the recovery reference. The recovery point, migration preview, and migration apply all use the `DB` binding for the selected Wrangler environment. The bookmark can restore data within the [D1 Time Travel retention window](https://developers.cloudflare.com/d1/reference/time-travel/). Keep longer-lived SQL exports in access-controlled backup storage.
 
 ### Migration Classification Gate
 
@@ -324,7 +299,7 @@ wrangler queues info edgecms-webhook-queue-<env>
 
 ### Delivery Failures
 
-When a webhook delivery fails, the queue automatically retries up to the configured `max_retries` (5). After exhausting retries, the message is dead-lettered.
+EdgeCMS records exhausted deliveries in D1 for admin redrive. When the Worker keeps asking Cloudflare to retry, such as during a D1 outage, Cloudflare moves the message to `edgecms-webhook-dlq-<env>` after five retries. Monitor that queue and recover messages within the four-day retention window for a dead-letter queue without a consumer. [Cloudflare Dead Letter Queues](https://developers.cloudflare.com/queues/configuration/dead-letter-queues/)
 
 #### Diagnosing Failures
 
@@ -343,17 +318,16 @@ When a webhook delivery fails, the queue automatically retries up to the configu
 
 #### Reprocessing Failed Webhooks
 
-Dead-lettered messages can be inspected in the Cloudflare dashboard. To replay them:
+After fixing the underlying delivery error, a tenant administrator can re-enqueue a batch of failed deliveries recorded in D1:
 
-1. Identify the failed event payload from the dead letter queue in the dashboard.
-2. Manually re-trigger the event through the admin API, or
-3. Use the API to resend the webhook for the specific entry/event:
-   ```bash
-   curl -X POST https://<your-domain>/api/tenants/<slug>/admin/webhooks/replay \
-     -H "Authorization: Bearer <token>" \
-     -H "Content-Type: application/json" \
-     -d '{"eventId": "<event-id>"}'
-   ```
+```bash
+curl -X POST https://<your-domain>/api/tenants/<slug>/api/admin/webhooks/dead-letter/redrive \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"limit": 20}'
+```
+
+Recover Cloudflare platform dead-letter messages through a Cloudflare queue consumer. The D1 redrive endpoint processes records written by EdgeCMS. Resolve payload errors before retrying, since the individual queue message limit is 128,000 bytes.
 
 ### Webhook Delivery SLA
 

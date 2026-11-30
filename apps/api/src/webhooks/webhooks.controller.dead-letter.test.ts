@@ -17,7 +17,7 @@ type SessionUser = { id: string; email: string; name: string; role?: string }
 let mockUser: SessionUser | null = null
 let harness: RealD1Harness
 
-const send = vi.fn(async (_msg: { body: unknown }) => undefined)
+const send = vi.fn(async (_msg: { tenantId: string }) => undefined)
 const mockEnv: Record<string, unknown> = {
   DB: {} as D1Database,
   CACHE: { get: vi.fn(async () => null), put: vi.fn(async () => {}) } as unknown as KVNamespace,
@@ -223,7 +223,7 @@ describe('POST /api/tenants/:slug/api/admin/webhooks/dead-letter/redrive (tenant
     const body = (await res.json()) as { data: { redriven: number } }
     expect(body.data.redriven).toBe(1)
     expect(send).toHaveBeenCalledTimes(1)
-    expect((send.mock.calls[0]![0] as { body: { tenantId: string } }).body.tenantId).toBe('tenant-acme')
+    expect(send.mock.calls[0]?.[0].tenantId).toBe('tenant-acme')
     // Other tenants' rows (including the NULL-column legacy row whose payload
     // says tenant-ghost) are untouched.
     expect((await deadIds()).sort()).toEqual(['legacy-null', 'other-1'])

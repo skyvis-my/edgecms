@@ -465,7 +465,8 @@ async function persistMerged(
       }
 
       const outCount = Math.max(plannedCount, liveLocal, liveRemote)
-      const ttlSeconds = Math.max(1, Math.ceil((plannedResetAt - Date.now()) / 1000))
+      // Workers KV requires at least 60 seconds. resetAt controls the window.
+      const ttlSeconds = Math.max(60, Math.ceil((plannedResetAt - Date.now()) / 1000))
       const state = JSON.stringify({ count: outCount, resetAt: plannedResetAt })
 
       if (casUsable && snapshot.casUsable) {

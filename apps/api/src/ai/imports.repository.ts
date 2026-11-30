@@ -7,6 +7,7 @@ import {
   aiSuggestions,
   aiToolInvocations,
 } from '@/database/schema'
+import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 
 export type AiImportBatch = typeof aiImportBatches.$inferSelect
 export type AiImportSource = typeof aiImportSources.$inferSelect
@@ -85,7 +86,7 @@ export const aiImportsRepository = {
     tenantId?: string,
     options: { limit?: number } = {}
   ): Promise<AiImportSource[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampPerPage(options.limit, 100, 100)
     return db
       .select()
       .from(aiImportSources)
@@ -165,8 +166,8 @@ export const aiImportsRepository = {
     tenantId: string | undefined,
     input: { page?: number; perPage?: number; status?: string } = {}
   ): Promise<{ rows: AiSuggestion[]; total: number }> {
-    const page = input.page ?? 1
-    const perPage = Math.min(input.perPage ?? 20, 100)
+    const perPage = clampPerPage(input.perPage, 20, 100)
+    const page = clampPage(input.page, perPage)
     const filters = [
       eq(aiSuggestions.suggestionSetId, suggestionSetId),
       eq(aiSuggestions.tenantId, tenantScope(tenantId)),

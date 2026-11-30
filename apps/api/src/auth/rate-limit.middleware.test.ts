@@ -101,3 +101,19 @@ describe('short-TTL L1 memory bucket for safe public paths (regression)', () => 
     expect(calls.get).toBe(2)
   })
 })
+
+it('persists a short remaining window with a KV-supported TTL and preserves its reset time', async () => {
+  const now = Date.now() - 5_000
+  const writes: Array<{ state: unknown; expirationTtl: number }> = []
+  const kv = {
+    get: async () => null,
+    put: async (_key: string, value: string, options: { expirationTtl: number }) => {
+      if (options.expirationTtl < 60) throw new Error('KV expirationTtl must be at least 60')
+      writes.push({ state: JSON.parse(value), expirationTtl: options.expirationTtl })
+    },
+  } as unknown as KVNamespace
+
+  await consumeRateLimitDistributed('global:user:u1:POST:/api/admin', { kv, now })
+
+  expect(writes).toEqual([{ state: { count: 1, resetAt: now + 60_000 }, expirationTtl: 60 }])
+})

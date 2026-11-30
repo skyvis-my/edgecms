@@ -1,15 +1,17 @@
 import { assetsService } from '@/assets/assets.service'
 import { CacheMetadataTracker } from '@/cache/cache-metadata'
 import { kvService } from '@/cache/kv.service'
-import { snapshotService } from '@/cache/snapshot.service'
+import { snapshotService, type EntrySnapshot, type ListSnapshot } from '@/cache/snapshot.service'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { incrementMetric } from '@/observability/metrics'
+import { logger } from '@/observability/logger'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 
 import { buildDrizzleConditions, buildSortClause, enforceSearchAllowlist, hashFilterParams } from '@/public/query-filter'
 import { publicRepository } from './public.repository'
+import { buildAssetCacheTags } from './asset-cache-tags'
 
 const DEFAULT_BROWSER_TTL = 60
 const DEFAULT_CDN_TTL = 300
@@ -21,6 +23,8 @@ const DEFAULT_CDN_TTL = 300
  * the repository-layer 'global' tenant fallback convention.
  */
 const GLOBAL_CACHE_SCOPE = 'global'
+// Older snapshot payloads can contain related entries without a visibility check.
+const PUBLIC_SNAPSHOT_REVISION = 'delivery2'
 
 type EmbeddedSnapshotTtls = {
   dynamicTTL: number
@@ -107,6 +111,7 @@ export type PublicCacheMeta = {
   browserTTL: number
   cdnTTL: number
   debugHeaders: Record<string, string>
+  noStore?: boolean
 }
 
 type PublicError = {
@@ -117,6 +122,66 @@ type PublicError = {
 type PublicResult<T> = { success: true; data: T } | { success: false; error: PublicError }
 
 type PublicSnapshotResult = PublicResult<{ payload: unknown; cache: PublicCacheMeta }>
+
+async function finalizeSnapshot(
+  snapshot: EntrySnapshot | ListSnapshot,
+  options: {
+    db: Database
+    kv: KVNamespace
+    collection: CollectionRow
+    locale: string
+    entryId?: string
+    versionedKey: string
+    scopedBaseKey: string
+    cacheTag: string
+    tracker: CacheMetadataTracker
+    resolvesRelations: boolean
+  }
+): Promise<PublicSnapshotResult> {
+  const { db, kv, collection, locale, entryId, versionedKey, scopedBaseKey, cacheTag, tracker, resolvesRelations } = options
+  const { hasRelationTargets, ...payload } = snapshot
+  const localized =
+    locale === (collection.defaultLocale ?? 'en') || collection.supportedLocales?.includes(locale)
+  const hasRelationFields = resolvesRelations && collection.fields?.some(({ type }) => type === 'relation')
+  // Related content can independently change publication state in a different
+  // collection. Keep its visibility tied to a fresh read of the target rows.
+  if (!localized || hasRelationTargets || hasRelationFields) {
+    return {
+      success: true,
+      data: {
+        payload,
+        cache: { cacheTag, browserTTL: 0, cdnTTL: 0, debugHeaders: tracker.toHeaders(), noStore: true },
+      },
+    }
+  }
+
+  const tags = snapshotService.generateCacheTags(collection.id, entryId, locale)
+  const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
+  const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
+  await Promise.all([
+    kvService.putSnapshot(
+      kv,
+      versionedKey,
+      withEmbeddedTtls(payload, { dynamicTTL, browserTTL, cdnTTL, tags }),
+      dynamicTTL
+    ),
+    // The stable index key replaces existing rows regardless of snapshot version.
+    snapshotService.storeCacheTags(db, scopedBaseKey, tags),
+  ])
+
+  return {
+    success: true,
+    data: {
+      payload,
+      cache: {
+        cacheTag: mergeCacheTags(cacheTag, tags),
+        browserTTL,
+        cdnTTL,
+        debugHeaders: tracker.toHeaders(),
+      },
+    },
+  }
+}
 
 // Singleflight: concurrent requests for the same versioned snapshot share one
 // generation pipeline instead of stampeding D1 + KV writes.
@@ -298,6 +363,8 @@ export const publicService = {
           edgeHeaders.set('x-image-transform', 'cf-edge')
           // Body depends on client Accept and the raw-image bypass header.
           edgeHeaders.set('Vary', 'Accept, x-edgecms-raw-image')
+          const edgeAssetCacheTag = buildAssetCacheTags(assetId, variant)
+          if (edgeAssetCacheTag) edgeHeaders.set('Cache-Tag', edgeAssetCacheTag)
           return {
             success: true,
             data: new Response(edgeRes.body, {
@@ -335,6 +402,29 @@ export const publicService = {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
     }
 
+    // The bytes below are the R2 object as stored: the edge transform never ran
+    // (it was bypassed with x-edgecms-raw-image, unavailable in this runtime, or
+    // failed). Declaring the *requested* format here would label a PNG as
+    // image/webp — or image/json — on a response cached immutably for a year, so
+    // every consumer trusting the declared type would parse the wrong thing.
+    // Authoritative order for the declared type: the bytes' own stored metadata,
+    // then the DB-derived variant type. Never the requested transform format.
+    const storedType = (object as unknown as { httpMetadata?: { contentType?: unknown } })
+      .httpMetadata?.contentType
+    const servedContentType =
+      typeof storedType === 'string' && storedType.length > 0 ? storedType : contentType
+
+    if (hasTransform && transform?.format && transform.format !== 'auto') {
+      logger.warn('asset_transform_fallback_type_mismatch', {
+        assetId,
+        variant,
+        requestedFormat: transform.format,
+        servedContentType,
+      })
+      incrementMetric('asset_transform_fallback_total', { requested_format: transform.format })
+    }
+
+    const assetCacheTag = buildAssetCacheTags(assetId, variant)
     const headers: Record<string, string> = {
       'Cache-Control': 'public, max-age=31536000, immutable',
       'CDN-Cache-Control': 'public, max-age=31536000',
@@ -342,13 +432,15 @@ export const publicService = {
       // the client-settable x-edgecms-raw-image bypass header — caches must
       // not serve one variant for another.
       Vary: 'Accept, x-edgecms-raw-image',
-      'Content-Type':
-        transform?.format && transform.format !== 'auto'
-          ? `image/${transform.format}`
-          : contentType,
+      'Content-Type': servedContentType,
       'x-edgecms-cache': 'hit',
       'x-image-transform': hasTransform ? 'fallback' : 'none',
       'Accept-Ranges': 'bytes',
+    }
+    if (assetCacheTag) {
+      // Pairs with cdnPurgeService.purgeCloudflareCacheTags: without a tag there
+      // is no way to evict a year-immutable asset when it is deleted or re-rendered.
+      headers['Cache-Tag'] = assetCacheTag
     }
     if (hasTransform) {
       headers['x-image-transform-params'] = JSON.stringify(transform)
@@ -420,7 +512,7 @@ export const publicService = {
     const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
+    const versionedKey = kvService.getVersionedKey(`${baseKey}:${PUBLIC_SNAPSHOT_REVISION}`, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale}`
@@ -464,33 +556,17 @@ export const publicService = {
         return { success: false, error: { status: 404, message: 'Collection not found' } }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const tags = snapshotService.generateCacheTags(collection.id, undefined, locale)
-      await Promise.all([
-        kvService.putSnapshot(
-          kv,
-          versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
-          dynamicTTL
-        ),
-        // Tags live against the stable BASE key (tenant-scoped, unversioned)
-        // so re-stores replace rows instead of orphaning them per version.
-        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
-      ])
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag: mergeCacheTags(cacheTag, tags),
-            browserTTL,
-            cdnTTL,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      return finalizeSnapshot(generatedSnapshot, {
+        db,
+        kv,
+        collection,
+        locale,
+        versionedKey,
+        scopedBaseKey: `${tenantScope}:${baseKey}`,
+        cacheTag,
+        tracker,
+        resolvesRelations: true,
+      })
     })
   },
 
@@ -522,7 +598,7 @@ export const publicService = {
     const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
+    const versionedKey = kvService.getVersionedKey(`${baseKey}:${PUBLIC_SNAPSHOT_REVISION}`, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale},entry:${idOrSlug}`
@@ -559,35 +635,18 @@ export const publicService = {
         }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const tags = snapshotService.generateCacheTags(
-        collection.id,
-        generatedSnapshot.entry.id,
-        locale
-      )
-      await Promise.all([
-        kvService.putSnapshot(
-          kv,
-          versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
-          dynamicTTL
-        ),
-        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
-      ])
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag: mergeCacheTags(cacheTag, tags),
-            browserTTL,
-            cdnTTL,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      return finalizeSnapshot(generatedSnapshot, {
+        db,
+        kv,
+        collection,
+        locale,
+        entryId: generatedSnapshot.entry.id,
+        versionedKey,
+        scopedBaseKey: `${tenantScope}:${baseKey}`,
+        cacheTag,
+        tracker,
+        resolvesRelations: fieldNames.length > 0,
+      })
     })
   },
 
@@ -604,7 +663,7 @@ export const publicService = {
     const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:singleton`
     const version = await kvService.getCurrentVersion(kv, collectionSlug, locale, tenantScope)
-    const versionedKey = kvService.getVersionedKey(baseKey, version, tenantScope)
+    const versionedKey = kvService.getVersionedKey(`${baseKey}:${PUBLIC_SNAPSHOT_REVISION}`, version, tenantScope)
 
     const snapshot = await kvService.getSnapshot(kv, versionedKey, tracker)
     const cacheTag = `collection:${collectionSlug},locale:${locale}`
@@ -646,31 +705,18 @@ export const publicService = {
         return { success: false, error: { status: 404, message: 'Failed to generate snapshot' } }
       }
 
-      const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
-      const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
-      const tags = snapshotService.generateCacheTags(collection.id, entry.id, locale)
-      await Promise.all([
-        kvService.putSnapshot(
-          kv,
-          versionedKey,
-          withEmbeddedTtls(generatedSnapshot, { dynamicTTL, browserTTL, cdnTTL, tags }),
-          dynamicTTL
-        ),
-        snapshotService.storeCacheTags(db, `${tenantScope}:${baseKey}`, tags),
-      ])
-
-      return {
-        success: true,
-        data: {
-          payload: generatedSnapshot,
-          cache: {
-            cacheTag: mergeCacheTags(cacheTag, tags),
-            browserTTL,
-            cdnTTL,
-            debugHeaders: tracker.toHeaders(),
-          },
-        },
-      }
+      return finalizeSnapshot(generatedSnapshot, {
+        db,
+        kv,
+        collection,
+        locale,
+        entryId: entry.id,
+        versionedKey,
+        scopedBaseKey: `${tenantScope}:${baseKey}`,
+        cacheTag,
+        tracker,
+        resolvesRelations: true,
+      })
     })
   },
 }

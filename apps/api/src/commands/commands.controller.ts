@@ -103,11 +103,10 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         t.Literal('transaction'),
       ]),
       payload: t.Record(t.String(), t.Unknown()),
-      // actor.source is server-owned: this endpoint always executes as the
-      // authenticated admin session ('admin'). Any client-supplied source
-      // (e.g. 'sync'/'scheduler' to dodge executor RBAC, or 'ai') is ignored.
+      // Legacy client metadata. Execution always uses the session user and
+      // the admin source, regardless of the actor supplied by the client.
       actor: t.Object({
-        userId: t.String({ minLength: 1 }),
+        userId: t.Optional(t.String({ minLength: 1 })),
       }),
       optimisticVersion: t.Optional(t.Integer({ minimum: 1 })),
       transactionId: t.Optional(t.String({ minLength: 1 })),

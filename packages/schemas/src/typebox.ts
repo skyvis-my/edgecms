@@ -1,5 +1,5 @@
 import { Type, type TSchema, type Static } from '@sinclair/typebox'
-import { TypeCompiler } from '@sinclair/typebox/compiler'
+import { Value } from '@sinclair/typebox/value'
 
 const rawSymbol = Symbol.for('TypeBox.Raw')
 
@@ -34,11 +34,11 @@ export type CallableSchema<T extends TSchema> = T & {
 
 export function createSchema<T extends TSchema>(schema: T): CallableSchema<T> {
   const raw = unwrapSchema(schema)
-  const compiled = TypeCompiler.Compile(raw)
+  // The admin app's CSP forbids dynamically generated JavaScript.
   // oxlint-disable-next-line lint/suspicious/noExplicitAny
   const fn: any = (data: unknown) => {
-    if (compiled.Check(data)) return data as Static<T>
-    const errors = [...compiled.Errors(data)].map((e) => ({
+    if (Value.Check(raw, data)) return data as Static<T>
+    const errors = [...Value.Errors(raw, data)].map((e) => ({
       path: e.path,
       message: e.message,
       value: e.value,

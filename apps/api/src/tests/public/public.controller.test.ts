@@ -258,6 +258,13 @@ describe('publicController', () => {
         }))
         .use(publicController)
     )
+    publicRepository.findCollectionBySlug.mockResolvedValue({
+      id: 'c1',
+      slug: 'posts',
+      singleton: false,
+      defaultLocale: 'en',
+      supportedLocales: ['en', 'fr'],
+    })
     kvService.getSnapshot.mockResolvedValueOnce(null)
     snapshotService.generateEntrySnapshot.mockResolvedValueOnce({
       data: { collection: { id: 'c1' } },
@@ -591,7 +598,11 @@ describe('publicController', () => {
 
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toContain('max-age=31536000')
-    expect(response.headers.get('content-type')).toContain('image/webp')
+    // The mock resolves to the ORIGINAL jpeg (`contentType: 'image/jpeg'`, and the
+    // route reports `x-image-transform: fallback`), so asserting `image/webp` here
+    // pinned the defect: declaring a media type the served bytes are not, on a
+    // response cached for a year. The declared type must follow the bytes.
+    expect(response.headers.get('content-type')).toContain('image/jpeg')
     expect(response.headers.get('x-image-transform')).toBe('fallback')
     const transformParams = JSON.parse(response.headers.get('x-image-transform-params') ?? '{}')
     expect(transformParams).toMatchObject({

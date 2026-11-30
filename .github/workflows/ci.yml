@@ -208,6 +208,9 @@ jobs:
       - name: Run visual E2E
         run: bun run test:e2e:visual
 
+      - name: Run persisted customer journey against the local Worker
+        run: bun run smoke:e2e:local-live -- --live-persisted
+
       - name: Upload Playwright test results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

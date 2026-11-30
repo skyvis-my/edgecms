@@ -8,10 +8,17 @@
  */
 
 import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm'
-import type { Database } from '@/database/db'
+import { createDb, type Database } from '@/database/db'
 import { deadDeliveries } from '@/database/schema/dead-deliveries.schema'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
+import {
+  isOutboxDeadLetterPayload,
+  outboxRepository,
+  parseOutboxDeadLetterIntent,
+} from './outbox.repository'
+import { assertQueueMessageFits } from './queue-payload-budget'
 import type { WebhookQueueMessage } from './queue-producer'
 
 export const DEAD_DELIVERIES_QUEUE_NAME = 'webhook-delivery'
@@ -124,8 +131,30 @@ async function deleteDeadDelivery(db: D1Database, id: string): Promise<void> {
 }
 
 /**
- * Re-enqueue dead deliveries onto the webhook queue and remove the rows.
- * Per-row failures are contained: a row that fails to send stays dead.
+ * Re-enqueue dead deliveries and remove the rows they were recovered from.
+ * Per-row failures are contained: a row that fails to re-enter the pipeline
+ * stays dead.
+ *
+ * Two payload shapes reach this path, and they are dispatched BY CONSTRUCTION
+ * rather than by casting:
+ *
+ * - `kind: 'outbox_intent'` (written by `outbox.routeExhausted`): the row holds
+ *   the ORIGINAL event, not a queue message. Its only valid redrive is restoring
+ *   the webhook_outbox row (`requeueForRedrive`), which lets `relayOutbox`
+ *   rebuild a genuine `WebhookQueueMessage` from the subscriptions that exist
+ *   NOW. Sending the intent itself would put a body with no webhookId /
+ *   eventPayload / webhookUrl in front of the consumer (poison), and deleting
+ *   the dead row right after would erase the only record that the event is owed.
+ * - everything else (the consumer's rows, and legacy rows written before the
+ *   tag existed) already ARE a `WebhookQueueMessage`, so they are re-sent.
+ *   NOTE: untagged payloads are not shape-validated here because the committed
+ *   suite pins that permissive behaviour; strict validation is reported as a
+ *   follow-up instead of being smuggled in.
+ *
+ * A tagged row whose intent cannot be parsed stays dead (counted as failed) —
+ * it is never demoted to the raw-send branch.
+ *
+ * In both branches the dead row is deleted ONLY after the re-enqueue is proven.
  *
  * `opts.scope` is REQUIRED (fail closed). Tenant-scoped redrives can only
  * touch that tenant's rows; a cross-tenant redrive must pass the explicit
@@ -142,8 +171,42 @@ export async function redriveDeadDeliveries(
   let failed = 0
   for (const row of rows) {
     try {
-      const body = JSON.parse(row.payload) as WebhookQueueMessage
-      await env.WEBHOOK_QUEUE.send({ body })
+      const parsed: unknown = JSON.parse(row.payload)
+      if (isOutboxDeadLetterPayload(parsed)) {
+        // Tagged rows belong to the OUTBOX branch even when they cannot be
+        // parsed into a usable intent: they are definitely not a
+        // `WebhookQueueMessage`, so the raw-send branch would poison the queue.
+        const intent = parseOutboxDeadLetterIntent(parsed)
+        const proven = intent !== null && (await outboxRepository.requeueForRedrive(createDb(env.DB), intent))
+        if (!proven) {
+          // Fail closed: the event is not recoverable, so its only durable
+          // record must survive for the next attempt / for an operator.
+          failed++
+          incrementMetric('dead_delivery_redrive_unproven_total', {
+            reason: intent === null ? 'malformed_intent' : 'requeue_unproven',
+          })
+          logger.warn('dead_delivery_redrive_unproven', {
+            id: row.id,
+            eventId: intent?.eventId ?? 'unreadable',
+            tenantId: intent?.tenantScope ?? 'unknown',
+            reason:
+              intent === null
+                ? 'dead-letter intent is incomplete or malformed'
+                : 'outbox row could not be proven pending after requeue',
+          })
+          continue
+        }
+        await deleteDeadDelivery(env.DB, row.id)
+        redriven++
+        continue
+      }
+
+      const body = parsed as WebhookQueueMessage
+      // A body that can never fit the queue cap must not be sent-and-deleted:
+      // `assertQueueMessageFits` throws, so the row stays dead and the operator
+      // sees the oversize warning instead of losing it.
+      assertQueueMessageFits(body, { id: row.id, source: 'dead_letter_redrive' })
+      await env.WEBHOOK_QUEUE.send(body, { contentType: 'json' })
       await deleteDeadDelivery(env.DB, row.id)
       redriven++
     } catch (err) {

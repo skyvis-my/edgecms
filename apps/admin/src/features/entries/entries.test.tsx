@@ -7,6 +7,7 @@ const { render } = await import('@testing-library/react')
 const { cleanup } = await import('@testing-library/react')
 
 let routeSearch: Record<string, unknown> = {}
+let routeCollection = 'test-collection-id'
 
 vi.mock('@tanstack/react-router', () => {
   const navigateMock = vi.fn()
@@ -15,9 +16,7 @@ vi.mock('@tanstack/react-router', () => {
     Link: ({ children, ...props }: { children: ReactNode; to: string }) => (
       <a href={props.to}>{children}</a>
     ),
-    useParams: vi
-      .fn()
-      .mockReturnValue({ tenantSlug: 'tenant-a', collectionId: 'test-collection-id' }),
+    useParams: () => ({ tenantSlug: 'tenant-a', collectionId: routeCollection }),
     useNavigate: vi.fn().mockReturnValue(navigateMock),
     useLocation: vi.fn().mockReturnValue({ pathname: '/' }),
     getRouteApi: vi.fn().mockReturnValue({
@@ -90,6 +89,7 @@ describe('Entries', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     routeSearch = {}
+    routeCollection = 'test-collection-id'
   })
 
   afterEach(() => {
@@ -260,6 +260,7 @@ describe('Entries', () => {
 
   it('passes URL search filters and pagination to entries query', async () => {
     routeSearch = { page: 2, pageSize: 20, status: ['published'] }
+    routeCollection = 'blog-posts'
 
     mockedUseCollectionByIdentifier.mockReturnValue({
       data: {
@@ -281,7 +282,7 @@ describe('Entries', () => {
 
     expect(mockedUseEntries).toHaveBeenCalledWith({
       collectionId: 'test-collection-id',
-      collectionSlug: 'test-collection-id',
+      enabled: true,
       page: 2,
       perPage: 20,
       status: 'published',

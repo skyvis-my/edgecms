@@ -44,6 +44,13 @@ describe('seed-smoke-db options', () => {
     expect(parseSeedOptions(['--skip-migrations'], {}).skipMigrations).toBe(true)
     expect(parseSeedOptions(['--no-migrate'], {}).skipMigrations).toBe(true)
   })
+
+  it('parses the local Wrangler state directory', () => {
+    expect(parseSeedOptions(['--persist-to', '/tmp/edgecms-smoke'], {}).persistTo).toBe('/tmp/edgecms-smoke')
+    expect(() => parseSeedOptions(['--persist-to', '/tmp/edgecms-smoke'], { SEED_ENV: 'staging' })).toThrow(
+      '--persist-to requires a local seed',
+    )
+  })
 })
 
 describe('seed-smoke-db SQL', () => {
@@ -59,6 +66,8 @@ describe('seed-smoke-db SQL', () => {
     expect(sql).toContain("'credential'")
     expect(sql).toContain("'owner'")
     expect(sql).toContain("'smoke-posts'")
+    const authTimestamp = Date.parse('2026-06-04T00:00:00Z') / 1000
+    expect(sql.match(new RegExp(`${authTimestamp}, ${authTimestamp}`, 'g'))).toHaveLength(2)
   })
 
   it('keeps smoke seed idempotent with conflict-safe writes', () => {
@@ -103,6 +112,6 @@ describe('applyLocalMigrations', () => {
 
   it('rejects with error when runner exits with non-zero code', async () => {
     const { applyLocalMigrations } = await import('./seed-smoke-db')
-    await expect(applyLocalMigrations(async () => 1)).rejects.toThrow('cf d1 migrations apply failed')
+    await expect(applyLocalMigrations(async () => 1)).rejects.toThrow('Local D1 migrations failed')
   })
 })

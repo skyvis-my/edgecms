@@ -98,7 +98,7 @@ function createDedupDb() {
         set: vi.fn().mockImplementation((v: Record<string, unknown>) => {
           setCalls.push(v)
           if (deliveries[0]) Object.assign(deliveries[0], v)
-          return { where: vi.fn().mockResolvedValue(undefined) }
+          return { where: vi.fn().mockResolvedValue({ meta: { changes: 1 } }) }
         }),
       })),
     },

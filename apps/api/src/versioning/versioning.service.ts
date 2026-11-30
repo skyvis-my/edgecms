@@ -8,6 +8,7 @@ import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
 import { retentionService } from './retention.service'
 import { versioningRepository } from './versioning.repository'
+import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 
 /** Diff entry for version comparison. */
 export interface VersionDiffEntry {
@@ -105,8 +106,10 @@ export const versioningService = {
     options: { page?: number; limit?: number } = {},
     tenantId?: string
   ): Promise<ServiceResult<VersionListResult>> {
-    const page = Math.max(1, options.page ?? 1)
-    const perPage = Math.min(100, Math.max(1, options.limit ?? 20))
+    // Math.max(1, NaN) is NaN, and a NaN drizzle limit emits no LIMIT clause at
+    // all, so both bounds come from the shared pagination clamps.
+    const perPage = clampPerPage(options.limit, 20, 100)
+    const page = clampPage(options.page, perPage)
     const offset = (page - 1) * perPage
 
     // Verify entry exists (tenant-scoped)

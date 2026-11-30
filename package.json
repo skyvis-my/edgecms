@@ -45,7 +45,7 @@
     "coverage:api": "bun run --filter edgecms-api test:coverage --coverage-reporter=lcov --coverage-dir=../../coverage/api",
     "coverage:admin": "bun run --filter edgecms-admin test:coverage --coverage-reporter=lcov --coverage-dir=../../coverage/admin",
     "coverage:all": "bun run coverage:api && bun run coverage:admin",
-    "check:coverage": "bun run coverage:all && bun scripts/coverage-gate.ts --target api:coverage/api/lcov.info --target admin:coverage/admin/lcov.info --min-lines=80 --min-functions=72 --min-branches=0",
+    "check:coverage": "bun run coverage:all && bun scripts/coverage-gate.ts --target api:coverage/api/lcov.info --target admin:coverage/admin/lcov.info --min-lines=83 --min-functions=73 --min-branches=0",
     "check:coverage:100": "bun run coverage:all && bun scripts/coverage-gate.ts --target api:coverage/api/lcov.info --target admin:coverage/admin/lcov.info",
     "smoke:e2e:local": "bun scripts/smoke-e2e.ts --mode local",
     "smoke:e2e:local-live": "bun scripts/smoke-e2e.ts --mode local-live",

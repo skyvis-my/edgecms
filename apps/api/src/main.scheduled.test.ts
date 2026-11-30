@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { Env } from '@/env'
 
 type SweepCall = { sweep: string; opts?: unknown }
-type RelayResult = { pruned?: { outbox: number; deadDeliveries: number } }
+type RelayResult = { pruned?: { outbox: number; deadDeliveries: number; deliveries?: number } }
 
 const sweepCalls: SweepCall[] = []
 let bootstrapCalls = 0
@@ -106,7 +106,9 @@ beforeEach(() => {
 })
 
 const pruneOf = (call: SweepCall | undefined) =>
-  (call?.opts as { prune?: { olderThanDays?: number; limit?: number } } | undefined)?.prune
+  (call?.opts as
+    | { prune?: { olderThanDays?: number; limit?: number; tenantId?: string; deliveries?: boolean } }
+    | undefined)?.prune
 const limitOf = (call: SweepCall | undefined) =>
   (call?.opts as { limit?: number } | undefined)?.limit
 
@@ -132,7 +134,7 @@ describe('worker.scheduled', () => {
     expect(sweepCalls.map((call) => call.sweep)).toEqual(['cache_tags', 'webhook_outbox'])
     const light = sweepCalls[1]
     expect(limitOf(light)).toBe(0)
-    expect(pruneOf(light)).toEqual({ olderThanDays: 30, limit: 1000 })
+    expect(pruneOf(light)).toEqual({ olderThanDays: 30, limit: 1000, deliveries: true })
   })
 
   it('passes bounded retention pruning on the daily trigger', async () => {
@@ -184,7 +186,18 @@ describe('worker.scheduled', () => {
     ])
     // H5: only the first pass relays.
     expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0, 0])
-    expect(pruneOf(sweepCalls[1])).toEqual({ olderThanDays: 30, limit: 1000 })
+    expect(pruneOf(sweepCalls[1])).toEqual({ olderThanDays: 30, limit: 1000, deliveries: true })
+  })
+
+  it('continues draining when only the delivery ledger still has eligible rows', async () => {
+    relayScript = [
+      { pruned: { outbox: 0, deadDeliveries: 0, deliveries: 1000 } },
+      { pruned: { outbox: 0, deadDeliveries: 0, deliveries: 20 } },
+      { pruned: { outbox: 0, deadDeliveries: 0, deliveries: 0 } },
+    ]
+    const scheduled = await getScheduled()
+    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0])
   })
 
   it('stops after one pass when the prune result is unmeasurable, and never throws', async () => {

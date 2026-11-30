@@ -145,4 +145,21 @@ describe('entries api hooks', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.lists() })
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: entriesKeys.detail('e1') })
   })
+
+  it('refreshes the slug-based editor for the collection of a published entry', async () => {
+    const { entriesKeys, usePublishEntry } = await importEntriesApi()
+    const draft = { id: 'e1', collectionId: 'c1', slug: 'article', status: 'draft' }
+    mutateAsync.mockResolvedValueOnce({ data: { ...draft, status: 'published' } })
+    const { wrapper, queryClient } = createWrapper()
+    const editorKey = entriesKeys.byIdentifier('article', 'c1')
+    const otherCollectionKey = entriesKeys.byIdentifier('article', 'c2')
+    queryClient.setQueryData(editorKey, draft)
+    queryClient.setQueryData(otherCollectionKey, { ...draft, id: 'e2', collectionId: 'c2' })
+
+    const publish = renderHook(() => usePublishEntry(), { wrapper })
+    await publish.result.current.mutateAsync('e1')
+
+    expect(queryClient.getQueryState(editorKey)?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(otherCollectionKey)?.isInvalidated).toBe(false)
+  })
 })

@@ -1,5 +1,6 @@
 import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { clampCount } from '@/shared/utils/pagination'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
 export type AssetRow = typeof assets.$inferSelect
@@ -107,7 +108,7 @@ export const assetsRepository = {
     options: { limit?: number } = {}
   ): Promise<AssetWithVariants[]> {
     const tenantScope = resolveTenantScope(tenantId)
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     const assetRows = await db
       .select()
       .from(assets)

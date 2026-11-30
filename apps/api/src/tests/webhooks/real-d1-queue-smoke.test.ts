@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import { createDb, type Database } from '@/database/db'
 import { createRealD1, type RealD1Harness } from '../../../test-utils/real-d1'
-import { createMockQueue } from '../../../test-utils/mock-env'
-import { outboxRepository } from '@/webhooks/outbox.repository'
+import { createMockEnv, createMockQueue } from '../../../test-utils/mock-env'
+import { MAX_OUTBOX_ATTEMPTS, outboxRepository } from '@/webhooks/outbox.repository'
+import { relayOutbox } from '@/webhooks/outbox-relay'
+import { buildMessagesForEvent, initWebhookProducer, type WebhookQueueMessage } from '@/webhooks/queue-producer'
+import type { EventListener } from '@/webhooks/event-bus'
+import { handleQueue } from '@/webhooks/queue-consumer'
+import { webhooksRepository } from '@/webhooks/webhooks.repository'
 import {
   recordDeadDelivery,
   listDeadDeliveries,
@@ -13,23 +18,8 @@ vi.mock('@/observability/logger', () => ({
   logger: { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() },
 }))
 
-/**
- * DO/Queue integration smoke against the REAL D1 harness.
- *
- * Covers the cheap, real-SQL portion of the webhook queue pipeline:
- *  - the transactional outbox (Drizzle insert/update/select with UNIQUE
- *    idempotency, ordered claim, and backoff predicates), and
- *  - dead-letter persistence + redrive (raw D1 `prepare/bind/run/all` with
- *    numbered `?NNN` params) onto a mocked Queue binding.
- *
- * These assertions are impossible against the null-object D1 mock: UNIQUE
- * enforcement, WHERE filtering on status/nextAttemptAt, and round-tripping
- * persisted rows all require a real engine.
- *
- * FOLLOW-UP (not built here): a full miniflare/workerd harness exercising real
- * Durable Objects (PUBLISH_SCHEDULER) and real Queue delivery end-to-end. The
- * DO/Queue bindings remain mocked in this smoke.
- */
+// Apply the real schema to SQLite for outbox, queue consumption and redrive
+// assertions. Queue delivery and the receiving HTTP endpoint are simulated.
 
 let harness: RealD1Harness
 let db: Database
@@ -42,8 +32,39 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.restoreAllMocks()
   harness?.close()
 })
+
+function publishedDelivery(): WebhookQueueMessage {
+  return {
+    webhookId: 'publish-hook',
+    webhookUrl: 'https://example.com/webhooks',
+    tenantId: 'global',
+    maxRetries: 5,
+    timeout: 30,
+    eventPayload: {
+      id: 'published-1',
+      event: 'entry.published',
+      timestamp: new Date().toISOString(),
+      data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+    },
+  }
+}
+
+async function createPublishSubscription() {
+  const timestamp = new Date().toISOString()
+  return webhooksRepository.create(db, {
+    id: 'publish-hook', tenantId: 'global', url: 'https://example.com/webhooks',
+    events: ['entry.published'], secret: 'test-signing-secret', createdAt: timestamp, updatedAt: timestamp,
+  })
+}
+
+function makeQueueDelivery(body: WebhookQueueMessage, attempts = 1) {
+  const message = { body, attempts, ack: vi.fn(), retry: vi.fn() }
+  const batch = { messages: [message] } as unknown as MessageBatch<WebhookQueueMessage>
+  return { message, batch }
+}
 
 describe('webhook outbox durability (real D1)', () => {
   it('enqueue then claimPending returns the pending row', async () => {
@@ -92,6 +113,108 @@ describe('webhook outbox durability (real D1)', () => {
     expect(claimed.map((r) => r.eventId)).toEqual(['bo'])
     expect(claimed[0]!.attempts).toBeGreaterThanOrEqual(2)
   })
+
+  it('replays a publish event after a transient subscription query failure', async () => {
+    await createPublishSubscription()
+    await outboxRepository.enqueue(db, {
+      eventId: 'published-1', eventType: 'entry.published', tenantScope: 'global',
+      payload: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+    })
+    const prepare = harness.db.prepare.bind(harness.db)
+    const fault = vi.spyOn(harness.db, 'prepare').mockImplementation((statement) => {
+      if (statement.includes('from "webhooks"')) throw new Error('Subscription query unavailable')
+      return prepare(statement)
+    })
+
+    expect(await relayOutbox(db, queue, (event) => buildMessagesForEvent(db, event)))
+      .toEqual({ relayed: 0, pending: 1 })
+    expect(queue.sendBatch).not.toHaveBeenCalled()
+    const afterFailure = await harness.execute('SELECT status, attempts FROM webhook_outbox')
+    expect(afterFailure.rows).toEqual([['pending', 1]])
+
+    fault.mockRestore()
+    await harness.execute('UPDATE webhook_outbox SET next_attempt_at = NULL')
+    expect(await relayOutbox(db, queue, (event) => buildMessagesForEvent(db, event)))
+      .toEqual({ relayed: 1, pending: 0 })
+    expect(queue.sendBatch).toHaveBeenCalledWith([{
+      body: expect.objectContaining({ webhookId: 'publish-hook', eventPayload: expect.objectContaining({ id: 'published-1' }) }),
+    }])
+  })
+
+  it('keeps an exhausted intent pending until the dead-letter write succeeds', async () => {
+    await outboxRepository.enqueue(db, {
+      eventId: 'exhausted', eventType: 'entry.published', payload: {}, tenantScope: 'global',
+    })
+    await harness.execute('UPDATE webhook_outbox SET attempts = ?', [MAX_OUTBOX_ATTEMPTS])
+    await harness.execute(`CREATE TRIGGER unavailable BEFORE INSERT ON dead_deliveries
+      BEGIN SELECT RAISE(ABORT, 'dead-letter storage unavailable'); END`)
+
+    expect(await outboxRepository.claimPending(db)).toEqual([])
+    expect((await harness.execute('SELECT status FROM webhook_outbox')).rows).toEqual([['pending']])
+    expect(await listDeadDeliveries(harness.db, 20, { allTenants: true })).toEqual([])
+
+    await harness.execute('DROP TRIGGER unavailable')
+    await harness.execute('UPDATE webhook_outbox SET next_attempt_at = NULL')
+    expect(await outboxRepository.claimPending(db)).toEqual([])
+    expect((await harness.execute('SELECT status FROM webhook_outbox')).rows).toEqual([['failed']])
+    expect(await listDeadDeliveries(harness.db, 20, { allTenants: true })).toHaveLength(1)
+  })
+
+  it('sees a subscription committed by a different worker before the next publish', async () => {
+    let publish: EventListener | undefined
+    initWebhookProducer({
+      on(eventType, listener) {
+        if (eventType === 'entry.published') publish = listener
+      },
+    }, harness.db, queue)
+    const { eventPayload } = publishedDelivery()
+    await publish!(eventPayload)
+    expect(queue.sendBatch).not.toHaveBeenCalled()
+
+    await createPublishSubscription()
+    await publish!({ ...eventPayload, id: 'published-2' })
+    expect(queue.sendBatch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('publish webhook consumption (real D1 and simulated receiver)', () => {
+  it('persists a successful delivery and acknowledges its replay without another POST', async () => {
+    await createPublishSubscription()
+    const receiver = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('OK'))
+    const env = createMockEnv({ DB: harness.db })
+    const body = publishedDelivery()
+    const first = makeQueueDelivery(body)
+    await handleQueue(first.batch, env)
+
+    expect((await harness.execute('SELECT status, response_status, attempts FROM webhook_deliveries')).rows)
+      .toEqual([['delivered', 200, 1]])
+    expect(first.message.ack).toHaveBeenCalledTimes(1)
+    expect(first.message.retry).not.toHaveBeenCalled()
+
+    const duplicate = makeQueueDelivery(body)
+    await handleQueue(duplicate.batch, env)
+    expect(duplicate.message.ack).toHaveBeenCalledTimes(1)
+    expect(receiver).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows only one receiver call when duplicate queue messages race to retry a pending delivery', async () => {
+    await createPublishSubscription()
+    const body = publishedDelivery()
+    await harness.execute(`INSERT INTO webhook_deliveries
+      (id, webhook_id, event_id, event_type, payload, status, attempts, last_attempt_at, created_at)
+      VALUES (?, ?, ?, ?, ?, 'pending', 1, ?, ?)`, [
+      'delivery-1', body.webhookId, body.eventPayload.id, body.eventPayload.event,
+      JSON.stringify(body.eventPayload), '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+    ])
+    const receiver = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('OK'))
+    const env = createMockEnv({ DB: harness.db })
+    const first = makeQueueDelivery(body, 1)
+    const duplicate = makeQueueDelivery(body, 1)
+    await Promise.all([handleQueue(first.batch, env), handleQueue(duplicate.batch, env)])
+
+    expect(receiver).toHaveBeenCalledTimes(1)
+    expect((await harness.execute('SELECT status FROM webhook_deliveries')).rows).toEqual([['delivered']])
+  })
 })
 
 describe('dead-letter queue persistence (real D1 + mock queue)', () => {
@@ -114,14 +237,14 @@ describe('dead-letter queue persistence (real D1 + mock queue)', () => {
   })
 
   it('redriveDeadDeliveries re-enqueues onto the queue and deletes the rows', async () => {
-    await recordDeadDelivery(harness.db, { payload: { eventId: 'd1' }, error: 'x', attempts: 3 })
-    await recordDeadDelivery(harness.db, { payload: { eventId: 'd2' }, error: 'y', attempts: 4 })
+    const payload = publishedDelivery()
+    await recordDeadDelivery(harness.db, { payload, error: 'x', attempts: 3 })
     const result = await redriveDeadDeliveries(
       { DB: harness.db, WEBHOOK_QUEUE: queue },
       { limit: 50, scope: { allTenants: true } }
     )
-    expect(result).toEqual({ redriven: 2, failed: 0 })
-    expect(queue.send).toHaveBeenCalledTimes(2)
+    expect(result).toEqual({ redriven: 1, failed: 0 })
+    expect(queue.send).toHaveBeenCalledWith(payload, { contentType: 'json' })
     expect(await listDeadDeliveries(harness.db, 50, { allTenants: true })).toEqual([])
   })
 })

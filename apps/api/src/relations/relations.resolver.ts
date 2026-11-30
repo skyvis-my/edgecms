@@ -41,7 +41,8 @@ export const relationsResolver = {
     depth = 1,
     maxDepth = 3,
     visited: Set<string> = new Set(),
-    tenantId?: string
+    tenantId?: string,
+    includeTarget?: (entry: EntryRow) => boolean
   ): Promise<PopulatedEntry> {
     // Prevent circular references
     if (visited.has(entry.id)) {
@@ -63,7 +64,8 @@ export const relationsResolver = {
       depth,
       maxDepth,
       visited,
-      tenantId
+      tenantId,
+      includeTarget
     )
     return populated ?? (entry as PopulatedEntry)
   },
@@ -107,7 +109,8 @@ export const relationsResolver = {
     depth = 1,
     maxDepth = 2,
     visited = new Set<string>(),
-    tenantId?: string
+    tenantId?: string,
+    includeTarget?: (entry: EntryRow) => boolean
   ): Promise<PopulatedEntry[]> {
     if (entriesList.length === 0) return []
     if (depth > maxDepth) return entriesList as PopulatedEntry[]
@@ -139,11 +142,12 @@ export const relationsResolver = {
     }
 
     // Batch fetch target entries
-    const targetEntries = await this.batchFetchEntries(
+    const fetchedTargets = await this.batchFetchEntries(
       db,
       Array.from(targetEntryIdSet),
       tenantId
     )
+    const targetEntries = includeTarget ? fetchedTargets.filter(includeTarget) : fetchedTargets
     const targetEntriesMap = new Map<string, EntryRow>(targetEntries.map((e) => [e.id, e]))
 
     // If depth < maxDepth, recursively populate target entries in batch
@@ -162,7 +166,8 @@ export const relationsResolver = {
           depth + 1,
           maxDepth,
           nextVisited,
-          tenantId
+          tenantId,
+          includeTarget
         )
         const resultMap = new Map<string, PopulatedEntry>(
           targetEntriesMap as Map<string, PopulatedEntry>

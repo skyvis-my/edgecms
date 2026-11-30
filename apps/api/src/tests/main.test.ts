@@ -98,7 +98,7 @@ async function signedCsrfHeaders(): Promise<Record<string, string>> {
 }
 
 function buildMockAuth(sessionResult: unknown) {
-  const handler = vi.fn((request: Request) => {
+  const handler = vi.fn(async (request: Request) => {
     void request
     return new Response('Not Found', { status: 404 })
   })
@@ -374,6 +374,22 @@ describe('Main API app (Elysia integration)', () => {
     }
     const forwardedRequest = firstCall[0]
     expect(forwardedRequest.url).toBe('http://localhost/api/auth/sign-in?next=/admin')
+  })
+
+  it('leaves sign-in request bodies for the auth handler to read', async () => {
+    const app = await importApp()
+    const { handler } = buildMockAuth(null)
+    const credentials = { email: 'editor@example.com', password: 'test-password' }
+    handler.mockImplementation(async (request) => Response.json(await request.json()))
+
+    const response = await app.handle(new Request('http://localhost/api/auth/sign-in/email', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(credentials),
+    }))
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(credentials)
   })
 
   it('registers assets upload route exactly once', async () => {

@@ -58,7 +58,7 @@ function createOrm(webhookHeaders: Record<string, string> | null = null) {
       values: vi.fn().mockResolvedValue(undefined),
     })),
     update: vi.fn().mockImplementation(() => ({
-      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue({ meta: { changes: 1 } }) }),
     })),
   }
 }

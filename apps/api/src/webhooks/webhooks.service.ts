@@ -1,6 +1,5 @@
 import type { Database } from '@/database/db'
 import type { ServiceResult } from '@/shared/types/result'
-import { invalidateWebhookSubscriptionCache } from './queue-producer'
 import {
   type WebhookDestinationPolicy,
   validateWebhookDestination,
@@ -226,7 +225,6 @@ export const webhooksService = {
       updatedAt: now,
     })
 
-    invalidateWebhookSubscriptionCache()
     return { success: true, data: row }
   },
 
@@ -303,7 +301,6 @@ export const webhooksService = {
       }
     }
 
-    invalidateWebhookSubscriptionCache()
     return { success: true, data: updated }
   },
 
@@ -322,7 +319,6 @@ export const webhooksService = {
         error: { code: 'NOT_FOUND', message: `Webhook '${id}' not found` },
       }
     }
-    invalidateWebhookSubscriptionCache()
     return { success: true, data: { id } }
   },
 

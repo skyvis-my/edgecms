@@ -1,134 +1,103 @@
-import { expect, test } from '@playwright/test'
+import { randomUUID } from 'node:crypto'
+import { expect, test, type Page } from '@playwright/test'
 import { installSmokeGuards } from './smoke-guards'
 
 installSmokeGuards()
 
 test.skip(process.env.E2E_LIVE_PERSISTED !== '1', 'Requires E2E_LIVE_PERSISTED=1')
 
-function getEnvOrDefault(name: string, fallback: string) {
-  return process.env[name] || fallback
+async function uploadFile(page: Page, file: { name: string; mimeType: string; buffer: Buffer }) {
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Upload files' }).click()
+  await (await chooser).setFiles(file)
 }
 
-test('live persisted smoke: first publish, public API read, and media upload work', async ({ page }) => {
-  const email = getEnvOrDefault('E2E_ADMIN_EMAIL', 'smoke.admin@example.com')
-  const password = getEnvOrDefault('E2E_ADMIN_PASSWORD', 'SmokePassw0rd!')
-  const tenantSlug = getEnvOrDefault('E2E_TENANT_SLUG', 'smoke')
-  const collectionSlug = getEnvOrDefault('E2E_COLLECTION_SLUG', 'smoke-posts')
-  const runId = `smoke-${Date.now()}`
-  const title = `Smoke ${runId}`
+test('live persisted smoke: publish an entry and upload media through the admin app', async ({ page, request }) => {
+  const email = process.env.E2E_ADMIN_EMAIL || 'smoke.admin@example.com'
+  const password = process.env.E2E_ADMIN_PASSWORD || 'SmokePassw0rd!'
+  const tenantSlug = process.env.E2E_TENANT_SLUG || 'smoke'
+  const collectionSlug = process.env.E2E_COLLECTION_SLUG || 'smoke-posts'
+  const slug = `smoke-${randomUUID()}`
+  const title = `Smoke ${slug}`
+  const tenantPath = `/tenants/${tenantSlug}`
+  const publicPath = `/api${tenantPath}/api/public`
+  const publicEntryPath = `${publicPath}/${collectionSlug}/${slug}`
 
-  await page.goto('/sign-in')
-  await page.getByRole('textbox', { name: 'Email' }).fill(email)
-  const passwordInput = page.getByRole('textbox', { name: 'Password' })
-  await passwordInput.fill(password)
-  await passwordInput.press('Enter')
-  await expect(page).not.toHaveURL(/\/sign-in/)
+  await test.step('Sign in and open the tenant collection', async () => {
+    await page.goto('/sign-in')
+    await page.getByLabel('Email', { exact: true }).fill(email)
+    await page.getByLabel('Password', { exact: true }).fill(password)
+    const signInResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/auth/sign-in/email' &&
+      response.request().method() === 'POST'
+    )
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click()
+    expect((await signInResponse).status()).toBe(200)
+    const tenantSwitcher = page.getByRole('button', { name: /EdgeCMS Super Admin/ })
+    await tenantSwitcher.click()
+    await page.getByRole('menuitem').filter({ hasText: tenantSlug }).click()
+    await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
 
-  const result = await page.evaluate(
-    async ({ collectionSlug, runId, tenantSlug, title }) => {
-      const getCsrfToken = async () => {
-        const response = await fetch('/api/csrf', { credentials: 'include' })
-        const payload = (await response.json()) as { success?: boolean; data?: { csrfToken?: string } }
-        return payload.data?.csrfToken
-      }
+    const collection = page.getByRole('row').filter({
+      has: page.getByRole('cell', { name: collectionSlug, exact: true }),
+    })
+    await collection.getByRole('button', { name: 'Open menu' }).click()
+    await page.getByRole('menuitem', { name: 'Entries' }).click()
+    await expect(page.getByRole('link', { name: 'Create new entry' })).toBeVisible()
+  })
 
-      const csrfToken = await getCsrfToken()
-      const headers: Record<string, string> = {
-        'content-type': 'application/json',
-        'x-tenant': tenantSlug,
-      }
-      if (csrfToken) headers['x-csrf-token'] = csrfToken
+  await test.step('Save a draft and verify it is private', async () => {
+    await page.getByRole('link', { name: 'Create new entry' }).click()
+    await page.getByLabel(/^title\b/i).fill(title)
+    await page.getByRole('textbox', { name: 'Slug' }).fill(slug)
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.getByText('Entry created successfully')).toBeVisible()
+    await page.getByRole('link', { name: 'Back to Entries' }).click()
+    const entryRow = page.getByRole('row').filter({ hasText: slug })
+    await expect(entryRow.getByText('Draft', { exact: true })).toBeVisible()
+    // The standalone request fixture does not share the browser's sign-in cookies.
+    expect((await request.get(publicEntryPath)).status()).toBe(404)
+    await entryRow.getByRole('link', { name: 'Edit', exact: true }).click()
+    await expect(page.getByLabel(/^title\b/i)).toHaveValue(title)
+  })
 
-      const api = async <T>(path: string, init: RequestInit = {}) => {
-        const response = await fetch(`/api/tenants/${tenantSlug}${path}`, {
-          credentials: 'include',
-          ...init,
-          headers: {
-            ...headers,
-            ...(init.headers as Record<string, string> | undefined),
-          },
-        })
-        const body = (await response.json().catch(() => null)) as T
-        if (!response.ok) {
-          throw new Error(`${init.method ?? 'GET'} ${path} failed ${response.status}: ${JSON.stringify(body)}`)
-        }
-        return body
-      }
+  await test.step('Publish and verify anonymous delivery', async () => {
+    await page.getByRole('button', { name: 'Publish', exact: true }).click()
+    await expect(page.getByRole('button', { name: 'Unpublish', exact: true })).toBeVisible()
+    const published = await request.get(publicEntryPath)
+    await expect(published).toBeOK()
+    expect(await published.json()).toMatchObject({
+      collection: { slug: collectionSlug },
+      entry: { slug, data: { title } },
+    })
+  })
 
-      const collectionResponse = await api<{ data?: { id?: string; slug?: string }; id?: string; slug?: string }>(
-        `/admin/collections/${collectionSlug}`
-      )
-      const collection = collectionResponse.data ?? collectionResponse
-      if (!collection.id || !collection.slug) {
-        throw new Error(`Collection lookup did not return id/slug: ${JSON.stringify(collectionResponse)}`)
-      }
-      const createResponse = await api<{
-        data?: { data?: { id?: string; slug?: string }; id?: string; slug?: string }
-        id?: string
-        slug?: string
-      }>(
-        '/admin/commands',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            type: 'createEntry',
-            payload: {
-              collectionId: collection.id,
-              slug: runId,
-              data: { title },
-              status: 'draft',
-            },
-            actor: { source: 'admin', userId: 'smoke-live' },
-            timestamp: new Date().toISOString(),
-          }),
-        }
-      )
-      const entryId = createResponse.data?.data?.id ?? createResponse.data?.id ?? createResponse.id
-      if (!entryId) throw new Error(`Create entry did not return an entry id: ${JSON.stringify(createResponse)}`)
+  await test.step('Upload media and verify stored content', async () => {
+    await page.getByRole('link', { name: 'Media', exact: true }).click()
+    const filename = `${slug}.txt`
+    const content = `EdgeCMS media upload for ${slug}`
+    const uploadResponse = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api${tenantPath}/admin/assets/upload` &&
+      response.request().method() === 'POST'
+    )
+    await uploadFile(page, { name: filename, mimeType: 'text/plain', buffer: Buffer.from(content) })
+    const uploaded = await uploadResponse
+    expect(uploaded.ok()).toBe(true)
+    const uploadBody = await uploaded.json() as { data: { id: string; filename: string } }
+    expect(uploadBody.data.filename).toBe(filename)
+    await expect(page.getByText(filename, { exact: true })).toBeVisible()
+    await page.reload()
+    await expect(page.getByText(filename, { exact: true })).toBeVisible()
 
-      await api('/admin/commands', {
-        method: 'POST',
-        body: JSON.stringify({
-          type: 'publishNow',
-          payload: { entryId },
-          actor: { source: 'admin', userId: 'smoke-live' },
-          timestamp: new Date().toISOString(),
-        }),
-      })
+    const stored = await request.get(`${publicPath}/assets/${uploadBody.data.id}`)
+    await expect(stored).toBeOK()
+    expect(await stored.text()).toBe(content)
+  })
 
-      const publicResponse = await fetch(`/api/tenants/${tenantSlug}/api/public/${collection.slug}/${runId}`, {
-        credentials: 'include',
-      })
-      const publicBody = (await publicResponse.json().catch(() => null)) as unknown
-      if (!publicResponse.ok) {
-        throw new Error(`Public API read failed ${publicResponse.status}: ${JSON.stringify(publicBody)}`)
-      }
-
-      const form = new FormData()
-      form.set('file', new File(['edgecms smoke'], `${runId}.txt`, { type: 'text/plain' }))
-      const mediaHeaders: Record<string, string> = { 'x-tenant': tenantSlug }
-      if (csrfToken) mediaHeaders['x-csrf-token'] = csrfToken
-      const mediaResponse = await fetch(`/api/tenants/${tenantSlug}/admin/assets/upload`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: mediaHeaders,
-        body: form,
-      })
-      const mediaBody = (await mediaResponse.json().catch(() => null)) as unknown
-      if (!mediaResponse.ok) {
-        throw new Error(`Media upload failed ${mediaResponse.status}: ${JSON.stringify(mediaBody)}`)
-      }
-
-      return {
-        entryId,
-        publicBody,
-        mediaBody,
-      }
-    },
-    { collectionSlug, runId, tenantSlug, title }
-  )
-
-  expect(result.entryId).toBeTruthy()
-  expect(JSON.stringify(result.publicBody)).toContain(title)
-  expect(JSON.stringify(result.mediaBody)).toContain(runId)
+  await test.step('Explain a blocked file upload', async () => {
+    const filename = `${slug}.html`
+    await uploadFile(page, { name: filename, mimeType: 'text/html', buffer: Buffer.from('Smoke fixture') })
+    await expect(page.getByText('No files uploaded. 1 blocked by tenant file policy.')).toBeVisible()
+    await expect(page.getByText(filename, { exact: true })).toBeHidden()
+  })
 })

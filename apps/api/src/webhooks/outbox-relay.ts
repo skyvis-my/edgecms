@@ -3,6 +3,8 @@ import type { Database } from '@/database/db'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository, type OutboxRow } from './outbox.repository'
 import { pruneFailedDeadDeliveries } from './dead-letter.repository'
+import { sendQueueMessages } from './queue-payload-budget'
+import { webhooksRepository } from './webhooks.repository'
 import type { WebhookQueueMessage } from './queue-producer'
 
 /**
@@ -27,7 +29,6 @@ import type { WebhookQueueMessage } from './queue-producer'
 
 export type ResolveOutboxMessages = (event: WebhookEvent) => Promise<WebhookQueueMessage[]>
 
-const RELAY_SEND_BATCH_SIZE = 100
 const RELAY_RETRY_DELAY_MS = 60_000
 
 function toWebhookEvent(row: OutboxRow): WebhookEvent {
@@ -61,12 +62,19 @@ function toWebhookEvent(row: OutboxRow): WebhookEvent {
 /**
  * Claim due outbox rows and send each through the queue. Marks rows sent on
  * success; on sendBatch failure leaves the row pending with +60s backoff.
- * Never throws — per-row failures are contained.
+ * Sends go through `sendQueueMessages`, so a batch is sized by SERIALIZED BYTES
+ * and a rejected response counts as a failure — an unacked row is replayed by a
+ * later sweep instead of being lost. Never throws — per-row failures are
+ * contained.
  *
  * Pass opts.prune to additionally run BOUNDED retention pruning in the same
  * sweep: sent webhook_outbox rows and webhook dead_deliveries older than
  * olderThanDays (default 30), at most limit rows each (default 500).
  * Pruning is opt-in so existing callers keep their exact result shape.
+ *
+ * opts.prune.deliveries opts the `webhook_deliveries` ledger into the SAME
+ * sweep (adds `pruned.deliveries`); it only ever deletes superseded 'delivered'
+ * rows, never owed or unreconciled ones — see webhooksRepository.pruneDeliveries.
  *
  * opts.prune.tenantId is enforced by BOTH prunes: when set, only rows
  * scoped to that tenant (webhook_outbox.tenant_scope / dead_deliveries
@@ -81,12 +89,12 @@ export async function relayOutbox(
   opts?: {
     limit?: number
     staleOnlyMs?: number
-    prune?: { olderThanDays?: number; limit?: number; tenantId?: string }
+    prune?: { olderThanDays?: number; limit?: number; tenantId?: string; deliveries?: boolean }
   }
 ): Promise<{
   relayed: number
   pending: number
-  pruned?: { outbox: number; deadDeliveries: number }
+  pruned?: { outbox: number; deadDeliveries: number; deliveries?: number }
 }> {
   const finalize = async (base: { relayed: number; pending: number }) => {
     if (!opts?.prune) return base
@@ -94,9 +102,21 @@ export async function relayOutbox(
       outboxRepository.pruneSent(db, opts.prune),
       pruneFailedDeadDeliveries(db, opts.prune),
     ])
-    return { ...base, pruned: { outbox, deadDeliveries: dead } }
+    const pruned: { outbox: number; deadDeliveries: number; deliveries?: number } = {
+      outbox,
+      deadDeliveries: dead,
+    }
+    // Opt-in: `webhook_deliveries` is the highest-volume webhook ledger and had
+    // no retention path at all. Callers that sweep it must say so, so the
+    // existing relay result shape stays stable.
+    if (opts.prune.deliveries) {
+      pruned.deliveries = await webhooksRepository.pruneDeliveries(db, opts.prune)
+    }
+    return { ...base, pruned }
   }
-  if (!queue) return { relayed: 0, pending: 0 }
+  // Retention still runs without a queue binding: pruning is independent of
+  // relaying, and an unwired WEBHOOK_QUEUE must not silently disable it.
+  if (!queue) return finalize({ relayed: 0, pending: 0 })
   let claimed: OutboxRow[]
   try {
     claimed = await outboxRepository.claimPending(db, opts?.limit ?? 20, {
@@ -115,10 +135,14 @@ export async function relayOutbox(
     const event = toWebhookEvent(row)
     try {
       const messages = resolveMessages ? await resolveMessages(event) : []
-      for (let i = 0; i < messages.length; i += RELAY_SEND_BATCH_SIZE) {
-        const chunk = messages.slice(i, i + RELAY_SEND_BATCH_SIZE)
-        await queue.sendBatch(chunk.map((body) => ({ body })))
-      }
+      // Byte-bounded batches, and a throw (oversize payload OR a rejected
+      // sendBatch response) means NOTHING was proven queued: the row must stay
+      // pending for the next sweep instead of being acked.
+      await sendQueueMessages(queue, messages, {
+        eventId: row.eventId,
+        eventType: row.eventType,
+        source: 'outbox_relay',
+      })
       await outboxRepository.markSent(db, row.eventId)
       relayed++
     } catch (err) {
@@ -154,10 +178,11 @@ export async function relayOutboxForCommand(
   if (!queue || !event) return 0
   try {
     const messages = resolveMessages ? await resolveMessages(event) : []
-    for (let i = 0; i < messages.length; i += RELAY_SEND_BATCH_SIZE) {
-      const chunk = messages.slice(i, i + RELAY_SEND_BATCH_SIZE)
-      await queue.sendBatch(chunk.map((body) => ({ body })))
-    }
+    await sendQueueMessages(queue, messages, {
+      eventId: event.id,
+      eventType: event.event,
+      source: 'outbox_relay_command',
+    })
     await outboxRepository.markSent(db, event.id)
     return messages.length
   } catch (err) {

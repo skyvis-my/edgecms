@@ -35,12 +35,12 @@ function createFailingOrm() {
     select: vi.fn().mockReturnValue(selectChain),
     insert: vi.fn().mockImplementation(() => ({ values: vi.fn().mockResolvedValue(undefined) })),
     update: vi.fn().mockImplementation(() => ({
-      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue(undefined) }),
+      set: vi.fn().mockReturnValue({ where: vi.fn().mockResolvedValue({ meta: { changes: 1 } }) }),
     })),
   }
 }
 
-/** Last attempt of the budget: attempts+1 === QUEUE_MAX_RETRIES. */
+/** Last attempt of the budget: attempts === QUEUE_MAX_RETRIES. */
 function createPoisonMessage() {
   const message: WebhookQueueMessage = {
     webhookId: 'webhook-1',
@@ -59,7 +59,7 @@ function createPoisonMessage() {
     id: 'msg-poison',
     timestamp: new Date(),
     body: message,
-    attempts: 4,
+    attempts: 5,
     ack: vi.fn(),
     retry: vi.fn(),
   }

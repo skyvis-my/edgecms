@@ -29,10 +29,6 @@ concurrency:
 env:
   DEPLOY_URL: ${{ vars.STAGING_URL }}
   STAGING_URL: ${{ vars.STAGING_URL }}
-  # Documented default: current staging D1 database_id in apps/api/wrangler.toml.
-  # Override via the STAGING_DATABASE_ID repository variable; scripts/check-release-readiness.sh
-  # asserts the default stays in parity with wrangler.toml.
-  STAGING_DATABASE_ID: ${{ vars.STAGING_DATABASE_ID || '0c56034e-97bf-4695-9244-16ab9bb6c5bd' }}
 
 jobs:
   ci:
@@ -40,15 +36,12 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   backup:
-    name: D1 Backup (Staging)
+    name: D1 Recovery Point (Staging)
     runs-on: ubuntu-latest
     needs: ci
     if: ${{ vars.STAGING_URL != '' }}
     timeout-minutes: 20
-    # Staging auto-deploys on every push to main; back up before the deploy
-    # job can apply migrations. Same gating/secrets as the deploy job.
-    # NOTE (owner): a full staging data dump becomes a downloadable artifact;
-    # export size/cost grows with DB size.
+    # The migration job requires a validated Time Travel bookmark.
     environment:
       name: staging
       url: ${{ vars.STAGING_URL }}
@@ -62,26 +55,21 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Export staging D1 database (remote snapshot)
+      - name: Capture staging D1 Time Travel bookmark
         working-directory: apps/api
-        # `wrangler d1 exports save` does not exist in the pinned wrangler
-        # (^4.148); `wrangler d1 export` writes a .sql dump. -y skips the
-        # interactive confirmation.
         run: |
-          bunx wrangler d1 export DB --env staging --remote -y \
-            --output "$GITHUB_WORKSPACE/staging-d1-backup.sql"
-          test -s "$GITHUB_WORKSPACE/staging-d1-backup.sql"
+          bunx wrangler d1 time-travel info DB --env staging --json \
+            > "$GITHUB_WORKSPACE/staging-d1-bookmark.json"
+          bun -e 'const { bookmark } = await Bun.file(process.argv[1]).json(); if (typeof bookmark !== "string" || !bookmark.trim()) throw new Error("Missing D1 Time Travel bookmark")' "$GITHUB_WORKSPACE/staging-d1-bookmark.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Upload staging D1 backup
-        # No continue-on-error: a failed backup blocks the deploy job
-        # (deploy `needs: [ci, backup]`), which is where migrations apply.
+      - name: Upload staging D1 recovery reference
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: staging-d1-backup
-          path: staging-d1-backup.sql
+          name: staging-d1-bookmark
+          path: staging-d1-bookmark.json
           retention-days: 30
           if-no-files-found: error
 
@@ -116,24 +104,15 @@ jobs:
           bunx wrangler d1 execute DB --env staging --remote --json \
             --command "SELECT name FROM d1_migrations ORDER BY id" \
             > ../../applied-migrations.json 2> ../../applied-migrations.err || {
-            if grep -qi "no such table" ../../applied-migrations.err; then
+            if grep -qi 'no such table: d1_migrations' ../../applied-migrations.json ../../applied-migrations.err; then
               echo '[{"results":[]}]' > ../../applied-migrations.json
             else
-              cat ../../applied-migrations.err >&2
+              cat ../../applied-migrations.json ../../applied-migrations.err >&2
               exit 1
             fi
           }
-          node <<'NODE'
-          const fs = require('node:fs')
-          const raw = JSON.parse(fs.readFileSync('../../applied-migrations.json', 'utf8'))
-          const rows = (Array.isArray(raw) ? raw : [raw]).flatMap((r) => r.results ?? [])
-          const applied = new Set(rows.map((r) => r.name))
-          const files = fs.readdirSync('drizzle/migrations').filter((f) => f.endsWith('.sql')).sort()
-          const pending = files.filter((f) => !applied.has(f)).map((name) => ({ name, status: 'Pending' }))
-          fs.writeFileSync('../../pending-migrations.json', JSON.stringify(pending, null, 2))
-          console.log(`Applied migrations: ${applied.size}; pending: ${pending.length}`)
-          for (const p of pending) console.log(`PENDING ${p.name}`)
-          NODE
+          bun ../../scripts/preview-d1-migrations.ts \
+            ../../applied-migrations.json drizzle/migrations ../../pending-migrations.json
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -163,7 +142,7 @@ jobs:
 
       - name: Apply D1 migrations
         working-directory: apps/api
-        run: echo y | node scripts/cf.mjs d1 migrations apply "$STAGING_DATABASE_ID" --dir drizzle/migrations
+        run: bunx wrangler d1 migrations apply DB --env staging --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

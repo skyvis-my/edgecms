@@ -27,17 +27,17 @@ import { getSidebarNavGroups, sidebarData } from './data/sidebar-data'
 import { NavGroup } from './nav-group'
 import { NavUser } from './nav-user'
 
-export function AppSidebar() {
+export function AppSidebar({ user }: { user?: { id?: unknown; role?: unknown } }) {
   const { collapsible, variant } = useLayout()
   const { pathname } = useLocation()
   const { state, isMobile, setOpenMobile } = useSidebar()
   const { data: sessionData } = useSession()
-  const { data: collections, isLoading: isLoadingCollections } = useCollections()
+  const activeTenantSlug = resolveTenantSlugFromPathname(pathname || '/')
+  const { data: collections, isLoading: isLoadingCollections } = useCollections(!!activeTenantSlug)
   const [collectionFilter, setCollectionFilter] = useState('')
   const [debouncedCollectionFilter, setDebouncedCollectionFilter] = useState('')
   const sessionUser = sessionData?.user
-  const activeTenantSlug = resolveTenantSlugFromPathname(pathname || '/')
-  const navGroups = buildNavGroups(getSidebarNavGroups(activeTenantSlug), activeTenantSlug)
+  const navGroups = buildNavGroups(getSidebarNavGroups(activeTenantSlug, user?.role), activeTenantSlug)
   useEffect(() => {
     const timeout = window.setTimeout(() => {
       setDebouncedCollectionFilter(collectionFilter)
@@ -70,7 +70,7 @@ export function AppSidebar() {
   return (
     <Sidebar collapsible={collapsible} variant={variant}>
       <SidebarHeader>
-        <TenantSwitcher />
+        <TenantSwitcher user={user} />
 
         {/* Replace <TenantSwitcher /> with the following <AppTitle />
          /* if you want to use the normal app title instead of tenant switcher dropdown */}

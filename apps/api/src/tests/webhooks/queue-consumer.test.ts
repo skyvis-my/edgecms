@@ -66,7 +66,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -124,7 +124,7 @@ describe('handleQueue', () => {
       id: 'msg-dry-run',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -168,7 +168,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -230,7 +230,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 2, // 3rd attempt
+      attempts: 3, // 3rd attempt
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -274,7 +274,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 4, // 5th attempt (last one)
+      attempts: 5, // 5th attempt (last one)
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -316,7 +316,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -353,7 +353,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -405,7 +405,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message1,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -414,7 +414,7 @@ describe('handleQueue', () => {
       id: 'msg-2',
       timestamp: new Date(),
       body: message2,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -468,7 +468,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -525,7 +525,7 @@ describe('handleQueue', () => {
       id: 'msg-db-source',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -580,7 +580,7 @@ describe('handleQueue', () => {
       id: 'msg-disabled-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -621,7 +621,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -669,7 +669,7 @@ describe('handleQueue', () => {
       id: 'msg-tenant-mismatch',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -720,7 +720,7 @@ describe('handleQueue', () => {
       id: 'msg-tenant-match',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -754,7 +754,7 @@ describe('handleQueue', () => {
       id: 'msg-malformed-1',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -793,7 +793,7 @@ describe('handleQueue', () => {
       id: 'msg-malformed-2',
       timestamp: new Date(),
       body: message,
-      attempts: 0,
+      attempts: 1,
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -834,7 +834,7 @@ describe('handleQueue', () => {
         id: 'msg-retry-1',
         timestamp: new Date(),
         body: message,
-        attempts: 0,
+        attempts: 1,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -847,7 +847,7 @@ describe('handleQueue', () => {
         id: 'msg-retry-2',
         timestamp: new Date(),
         body: message,
-        attempts: 1,
+        attempts: 2,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -859,7 +859,7 @@ describe('handleQueue', () => {
         id: 'msg-retry-3',
         timestamp: new Date(),
         body: message,
-        attempts: 2,
+        attempts: 3,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -890,7 +890,7 @@ describe('handleQueue', () => {
         id: 'msg-dead-1',
         timestamp: new Date(),
         body: message,
-        attempts: 4, // currentAttempt becomes 5 (>= maxRetries)
+        attempts: 5, // attempt 5 (>= maxRetries)
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -935,7 +935,7 @@ describe('handleQueue', () => {
         id: 'msg-err-1',
         timestamp: new Date(),
         body: message,
-        attempts: 1,
+        attempts: 2,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -978,7 +978,7 @@ describe('handleQueue', () => {
         id: 'msg-blocked-1',
         timestamp: new Date(),
         body: message,
-        attempts: 0,
+        attempts: 1,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -1017,7 +1017,7 @@ describe('handleQueue', () => {
           timeout: 30,
           tenantId: 'global',
         } as WebhookQueueMessage,
-        attempts: 0,
+        attempts: 1,
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -1039,7 +1039,7 @@ describe('handleQueue', () => {
           timeout: 30,
           tenantId: 'global',
         } as WebhookQueueMessage,
-        attempts: 1, // currentAttempt = 2 < 5
+        attempts: 2, // currentAttempt = 2 < 5
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -1061,7 +1061,7 @@ describe('handleQueue', () => {
           timeout: 30,
           tenantId: 'global',
         } as WebhookQueueMessage,
-        attempts: 4, // currentAttempt = 5 >= 5
+        attempts: 5, // currentAttempt = 5 >= 5
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -1088,8 +1088,7 @@ describe('handleQueue', () => {
 // ============================================================================
 
 /**
- * Creates a mock Drizzle-like DB with support for insert operations.
- * Supports the pattern: db.insert(table).values(data) -> Promise<void>
+ * Creates a mock Drizzle-like DB that records claims and their final outcomes.
  */
 function createMockDrizzleDb(opts?: {
   webhookRows?: Array<{
@@ -1127,6 +1126,17 @@ function createMockDrizzleDb(opts?: {
       values: vi.fn((value: Record<string, unknown>) => {
         insertValues.push(value)
         return Promise.resolve(undefined)
+      }),
+    })),
+    update: vi.fn(() => ({
+      set: (value: Record<string, unknown>) => ({
+        where: async () => {
+          const delivery = insertValues.find((row) =>
+            row.payload === value.payload && row.status === 'in_flight'
+          )
+          Object.assign(delivery!, value)
+          return { meta: { changes: 1 } }
+        },
       }),
     })),
     insertValues,

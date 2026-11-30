@@ -7,7 +7,7 @@
  */
 
 import { drizzle } from 'drizzle-orm/d1'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
@@ -80,65 +80,45 @@ type DeliveryValues = {
 }
 
 /**
- * H2 dedup: find an existing delivery row for (eventId, webhookId).
- * Fail-open (undefined) on mock drivers that cannot serve the query —
- * delivery then proceeds and the insert path still dedups via UNIQUE.
+ * Find the ledger entry for one logical delivery.
  */
 async function findExistingDelivery(
   orm: ReturnType<typeof drizzle>,
   eventId: string,
   webhookId: string
 ): Promise<DeliveryRow | undefined> {
-  try {
-    const chain = orm
-      .select()
-      .from(webhookDeliveries)
-      .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.webhookId, webhookId)))
-      .limit(1) as unknown as {
-      all?: () => Promise<DeliveryRow[]>
-    } & PromiseLike<DeliveryRow[]>
-    const rows = typeof chain.all === 'function' ? await chain.all() : await chain
-    return rows[0]
-  } catch {
-    return undefined
-  }
+  const rows = await orm
+    .select()
+    .from(webhookDeliveries)
+    .where(and(eq(webhookDeliveries.eventId, eventId), eq(webhookDeliveries.webhookId, webhookId)))
+    .limit(1)
+    .all()
+  return rows[0]?.status ? rows[0] : undefined
 }
 
 /**
- * H2 dedup: insert a delivery row, collapsing queue at-least-once
- * redelivery into an update of the existing (eventId, webhookId) row
- * instead of inflating retry accounting with duplicate rows.
+ * Store the result only while this attempt still owns the claim.
  */
 async function recordDelivery(
   orm: ReturnType<typeof drizzle>,
   values: DeliveryValues
 ): Promise<void> {
-  try {
-    await orm.insert(webhookDeliveries).values(values)
-    return
-  } catch (err) {
-    if (!isUniqueConstraintViolation(err)) throw err
-  }
-  // UNIQUE hit: update the existing row (race or redelivery).
-  await updateDeliveryRow(orm, values)
+  const recorded = await updateDeliveryRow(orm, values, { ...values, status: 'in_flight' })
+  if (!recorded) throw new Error('Webhook delivery claim changed before its result was stored')
 }
 
 /**
- * Best-effort UPDATE of the existing (eventId, webhookId) delivery row.
- * Fail-open on mock drivers without an update chain, mirroring recordDelivery.
+ * Compare the previous claim before updating so concurrent workers cannot
+ * both take over a pending row or replace a newer attempt's result.
  */
 async function updateDeliveryRow(
   orm: ReturnType<typeof drizzle>,
-  values: DeliveryValues
-): Promise<void> {
-  try {
-    const updateFn = (orm as unknown as { update?: unknown }).update
-    if (typeof updateFn !== 'function') return
-    const chain = (
-      updateFn as (table: typeof webhookDeliveries) => {
-        set: (v: Record<string, unknown>) => unknown
-      }
-    )(webhookDeliveries).set({
+  values: DeliveryValues,
+  previous: Pick<DeliveryRow, 'status' | 'lastAttemptAt' | 'attempts'>
+): Promise<boolean> {
+  const result = await orm
+    .update(webhookDeliveries)
+    .set({
       eventType: values.eventType,
       payload: values.payload,
       status: values.status,
@@ -147,27 +127,19 @@ async function updateDeliveryRow(
       nextRetryAt: values.nextRetryAt,
       responseStatus: values.responseStatus,
       responseBody: values.responseBody,
-    }) as unknown as {
-      where?: (cond: unknown) => Promise<unknown> | unknown
-      run?: () => Promise<unknown>
-    } & PromiseLike<unknown>
-    if (chain && typeof chain.where === 'function') {
-      await chain.where(
-        and(
-          eq(webhookDeliveries.eventId, values.eventId),
-          eq(webhookDeliveries.webhookId, values.webhookId)
-        )
+    })
+    .where(
+      and(
+        eq(webhookDeliveries.eventId, values.eventId),
+        eq(webhookDeliveries.webhookId, values.webhookId),
+        eq(webhookDeliveries.status, previous.status),
+        eq(webhookDeliveries.attempts, previous.attempts),
+        previous.lastAttemptAt === null
+          ? isNull(webhookDeliveries.lastAttemptAt)
+          : eq(webhookDeliveries.lastAttemptAt, previous.lastAttemptAt)
       )
-      return
-    }
-    if (chain && typeof chain.run === 'function') {
-      await chain.run()
-      return
-    }
-    await chain
-  } catch {
-    // Best-effort dedup update; the row already exists.
-  }
+    )
+  return result.meta.changes > 0
 }
 
 /**
@@ -204,8 +176,7 @@ async function claimDelivery(
   const resolveExisting = async (existing: DeliveryRow): Promise<DeliveryClaim> => {
     if (existing.status === 'delivered') return 'already-delivered'
     if (existing.status === 'in_flight' && isInFlightLive(existing, leaseMs)) return 'in-flight'
-    await updateDeliveryRow(orm, values)
-    return 'claimed'
+    return (await updateDeliveryRow(orm, values, existing)) ? 'claimed' : 'in-flight'
   }
 
   const existing = await findExistingDelivery(orm, values.eventId, values.webhookId)
@@ -217,9 +188,7 @@ async function claimDelivery(
   } catch (err) {
     if (!isUniqueConstraintViolation(err)) throw err
     const raced = await findExistingDelivery(orm, values.eventId, values.webhookId)
-    // Fail-open: a driver that cannot read the row back still proceeds, and the
-    // result write below collapses into the existing row via UNIQUE.
-    if (!raced) return 'claimed'
+    if (!raced) throw err
     return resolveExisting(raced)
   }
 }
@@ -458,7 +427,7 @@ export async function handleQueue(
       // H2/W2a dedup: claim the (eventId, webhookId) delivery BEFORE the POST so
       // that queue at-least-once redelivery — including a worker evicted between
       // the request and the result write — can never fire a second live POST.
-      const currentAttempt = (msg.attempts || 0) + 1
+      const currentAttempt = Math.max(1, msg.attempts)
       const deliveryValues: DeliveryValues = {
         id: crypto.randomUUID(),
         webhookId: message.webhookId,
@@ -496,18 +465,7 @@ export async function handleQueue(
           eventType: message.eventPayload.event,
           attempt: currentAttempt,
         })
-        if (currentAttempt >= effectiveMessage.maxRetries) {
-          await finalizeFailedDelivery(
-            orm,
-            env,
-            msg,
-            deliveryValues,
-            message,
-            `Delivery deferred: another attempt still held the in-flight claim when the retry budget ran out after ${currentAttempt} attempts`
-          )
-        } else {
-          msg.retry({ delaySeconds: IN_FLIGHT_DEFER_DELAY_SECONDS })
-        }
+        msg.retry({ delaySeconds: IN_FLIGHT_DEFER_DELAY_SECONDS })
         return
       }
 
@@ -575,7 +533,7 @@ export async function handleQueue(
         error: errorMessage,
       })
 
-      const attempts = (msg.attempts || 0) + 1
+      const attempts = Math.max(1, msg.attempts)
       if (attempts >= QUEUE_MAX_RETRIES) {
         // Retry budget exhausted: persist to dead_deliveries, and ack only once
         // the row is stored. Acking an unpersisted message would drop the only

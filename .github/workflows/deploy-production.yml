@@ -22,10 +22,6 @@ concurrency:
 env:
   DEPLOY_URL: ${{ vars.PRODUCTION_URL }}
   PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
-  # Documented default: current production D1 database_id in apps/api/wrangler.toml.
-  # Override via the PRODUCTION_DATABASE_ID repository variable; scripts/check-release-readiness.sh
-  # asserts the default stays in parity with wrangler.toml.
-  PRODUCTION_DATABASE_ID: ${{ vars.PRODUCTION_DATABASE_ID || '6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a' }}
 
 jobs:
   ci:
@@ -33,19 +29,22 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   backup:
-    name: D1 Backup (Production)
+    name: D1 Recovery Point (Production)
     runs-on: ubuntu-latest
     needs: ci
-    if: ${{ vars.PRODUCTION_URL != '' }}
     timeout-minutes: 20
-    # Same environment gate as the migrate job so the export + artifact upload
-    # only happen once the owner approves this deployment. A full dump of
-    # production data is uploaded as an artifact — repo readers can download
-    # it; keep the repo private / retention tight (owner call).
+    # The migration job requires a validated Time Travel bookmark.
     environment:
       name: production
       url: ${{ vars.PRODUCTION_URL }}
     steps:
+      - name: Require a production URL
+        run: |
+          if [ -z "$DEPLOY_URL" ]; then
+            echo '::error::Configure the PRODUCTION_URL repository variable before deploying.'
+            exit 1
+          fi
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -55,28 +54,21 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Export production D1 database (remote snapshot)
+      - name: Capture production D1 Time Travel bookmark
         working-directory: apps/api
-        # `wrangler d1 exports save` does not exist in the pinned wrangler
-        # (^4.148); the supported command is `wrangler d1 export`, which
-        # writes a .sql dump. -y skips the interactive confirmation.
-        # NOTE (owner): export size/cost grows with DB size — this runs a
-        # remote export on every production deploy.
         run: |
-          bunx wrangler d1 export DB --env production --remote -y \
-            --output "$GITHUB_WORKSPACE/production-d1-backup.sql"
-          test -s "$GITHUB_WORKSPACE/production-d1-backup.sql"
+          bunx wrangler d1 time-travel info DB --env production --json \
+            > "$GITHUB_WORKSPACE/production-d1-bookmark.json"
+          bun -e 'const { bookmark } = await Bun.file(process.argv[1]).json(); if (typeof bookmark !== "string" || !bookmark.trim()) throw new Error("Missing D1 Time Travel bookmark")' "$GITHUB_WORKSPACE/production-d1-bookmark.json"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-      - name: Upload production D1 backup
-        # No continue-on-error anywhere in this job: a failed backup must
-        # block the migration job (migrate `needs: backup`).
+      - name: Upload production D1 recovery reference
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: production-d1-backup
-          path: production-d1-backup.sql
+          name: production-d1-bookmark
+          path: production-d1-bookmark.json
           retention-days: 30
           if-no-files-found: error
 
@@ -84,7 +76,6 @@ jobs:
     name: D1 Migrations (Production)
     runs-on: ubuntu-latest
     needs: [ci, backup]
-    if: ${{ vars.PRODUCTION_URL != '' }}
     timeout-minutes: 20
     # Environment gate: owner must configure required reviewers on `production`.
     # Both workflow_dispatch and tag pushes run this same job (same readiness gates).
@@ -116,24 +107,15 @@ jobs:
           bunx wrangler d1 execute DB --env production --remote --json \
             --command "SELECT name FROM d1_migrations ORDER BY id" \
             > ../../applied-migrations.json 2> ../../applied-migrations.err || {
-            if grep -qi "no such table" ../../applied-migrations.err; then
+            if grep -qi 'no such table: d1_migrations' ../../applied-migrations.json ../../applied-migrations.err; then
               echo '[{"results":[]}]' > ../../applied-migrations.json
             else
-              cat ../../applied-migrations.err >&2
+              cat ../../applied-migrations.json ../../applied-migrations.err >&2
               exit 1
             fi
           }
-          node <<'NODE'
-          const fs = require('node:fs')
-          const raw = JSON.parse(fs.readFileSync('../../applied-migrations.json', 'utf8'))
-          const rows = (Array.isArray(raw) ? raw : [raw]).flatMap((r) => r.results ?? [])
-          const applied = new Set(rows.map((r) => r.name))
-          const files = fs.readdirSync('drizzle/migrations').filter((f) => f.endsWith('.sql')).sort()
-          const pending = files.filter((f) => !applied.has(f)).map((name) => ({ name, status: 'Pending' }))
-          fs.writeFileSync('../../pending-migrations.json', JSON.stringify(pending, null, 2))
-          console.log(`Applied migrations: ${applied.size}; pending: ${pending.length}`)
-          for (const p of pending) console.log(`PENDING ${p.name}`)
-          NODE
+          bun ../../scripts/preview-d1-migrations.ts \
+            ../../applied-migrations.json drizzle/migrations ../../pending-migrations.json
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -159,7 +141,7 @@ jobs:
 
       - name: Apply D1 migrations
         working-directory: apps/api
-        run: echo y | node scripts/cf.mjs d1 migrations apply "$PRODUCTION_DATABASE_ID" --dir drizzle/migrations
+        run: bunx wrangler d1 migrations apply DB --env production --remote
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -179,7 +161,6 @@ jobs:
     name: Deploy to Production
     runs-on: ubuntu-latest
     needs: [ci, migrate]
-    if: ${{ vars.PRODUCTION_URL != '' }}
     timeout-minutes: 30
     environment:
       name: production
@@ -235,14 +216,15 @@ jobs:
       - name: Smoke health endpoint
         run: |
           node <<'NODE'
+          const { version } = require('./package.json')
           const url = `${process.env.DEPLOY_URL}/api/health`
-          const res = await fetch(url)
+          const res = await fetch(url, { redirect: 'error', signal: AbortSignal.timeout(15000) })
           if (!res.ok) throw new Error(`Health check failed: ${res.status}`)
           const body = await res.json()
-          if (!['ok', 'degraded'].includes(body.status)) {
-            throw new Error(`Unexpected health status: ${body.status}`)
+          if (body.status !== 'ok' || body.version !== version) {
+            throw new Error(`Expected healthy release ${version}, received ${body.status} ${body.version}`)
           }
-          console.log(`Health check passed: ${body.status}`)
+          console.log(`Health check passed for release ${version}`)
           NODE
 
       - name: Install Playwright browsers

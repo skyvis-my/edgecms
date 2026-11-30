@@ -321,6 +321,7 @@ export async function handleX402Gate(
         'X-402-Currency': challenge.currency,
         'X-402-Challenge': challenge.challengeId,
         'Cache-Control': 'no-store',
+        'CDN-Cache-Control': 'no-store',
       },
     }
   )

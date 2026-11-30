@@ -1,6 +1,7 @@
-import { and, count, desc, eq, sql } from 'drizzle-orm'
+import { and, asc, count, desc, eq, inArray, lte, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
+import { logger } from '@/observability/logger'
 
 /** Row type inferred from the webhooks table. */
 export type WebhookRow = typeof webhooks.$inferSelect
@@ -28,6 +29,57 @@ function resolveTenantScope(tenantId?: string): string {
 }
 
 /**
+ * Drizzle's SQLite dialect only emits `LIMIT` when the value is a number `>= 0`
+ * and `OFFSET` only when it is truthy, so NaN or a negative number silently
+ * removes the clause and makes the read unbounded. Math.min/Math.max cannot fix
+ * that (`Math.max(1, NaN)` is NaN), so the value is validated and floored first
+ * — the same order as entries.repository.ts `safePerPage`.
+ */
+function clampPositiveInt(value: number | undefined, fallback: number, max: number): number {
+  const requested = Number.isFinite(value) ? Math.floor(value as number) : fallback
+  return Math.min(max, Math.max(1, requested))
+}
+
+function clampOffset(value: number | undefined): number {
+  const requested = Number.isFinite(value) ? Math.floor(value as number) : 0
+  // Above MAX_SAFE_INTEGER the floored value is no longer an exact integer and
+  // SQLite rejects it as an OFFSET the same way it rejects `limit 2.9`.
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, requested))
+}
+
+/**
+ * How long a terminal, reconciled `webhook_deliveries` row is kept.
+ *
+ * This table had NO retention path at all: it is the highest-volume webhook
+ * ledger (one row per event x subscription, each carrying the event payload and
+ * the captured response body) while `webhook_outbox`, `dead_deliveries` and the
+ * R2 GC ledger all prune themselves. 30 days matches the retention already
+ * assumed by `outboxRepository.pruneSent` / `pruneFailedDeadDeliveries`
+ * defaults, so one cron budget covers the whole feature.
+ *
+ * CHANGE HERE, not in an env var: the repo has no precedent for a
+ * per-table retention knob, and a missing/invalid env value would silently mean
+ * "prune everything".
+ */
+export const WEBHOOK_DELIVERY_RETENTION_DAYS = 30
+
+/** Rows deleted per prune call — keeps one sweep's DELETE bounded. */
+export const WEBHOOK_DELIVERY_PRUNE_MAX_ROWS = 1000
+
+/**
+ * The ONLY status eligible for deletion: finished and reconciled.
+ *
+ * - 'pending' (retry timer) and 'in_flight' (lease held by a worker, possibly
+ *   crashed) are owed work.
+ * - 'failed' is the unreconciled state the dashboard reports —
+ *   `summarizeByTenant` derives its failed count from the LATEST delivery row
+ *   per webhook, so deleting a 'failed' row would erase the only operator-visible
+ *   proof that a webhook is broken. Recoverable payloads live in
+ *   `dead_deliveries`, not here.
+ */
+export const WEBHOOK_DELIVERY_PRUNABLE_STATUSES = ['delivered'] as const
+
+/**
  * Data access layer for the webhooks and webhook_deliveries tables.
  *
  * Every method receives a Drizzle DB instance as its first argument
@@ -38,7 +90,7 @@ export const webhooksRepository = {
   /** List all webhooks ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampPositiveInt(options.limit, 100, 100)
     return db
       .select()
       .from(webhooks)
@@ -168,8 +220,8 @@ export const webhooksRepository = {
     webhookId: string,
     options?: { limit?: number; offset?: number; tenantId?: string }
   ): Promise<WebhookDeliveryRow[]> {
-    const limit = Math.min(100, Math.max(1, options?.limit ?? 50))
-    const offset = Math.max(0, options?.offset ?? 0)
+    const limit = clampPositiveInt(options?.limit, 50, 100)
+    const offset = clampOffset(options?.offset)
 
     // Tenant scoping: deliveries join webhooks to enforce tenant ownership when provided.
     if (options?.tenantId) {
@@ -193,6 +245,89 @@ export const webhooksRepository = {
       .limit(limit)
       .offset(offset)
       .all()
+  },
+
+  /**
+   * Bounded pruning of terminal, reconciled `webhook_deliveries` rows older
+   * than `olderThanDays` (default WEBHOOK_DELIVERY_RETENTION_DAYS).
+   *
+   * Safety rules, in order of how much they cost to get wrong:
+   * - ONLY `WEBHOOK_DELIVERY_PRUNABLE_STATUSES` ('delivered') is eligible. A
+   *   'pending' row has a retry timer, an 'in_flight' row is under a worker
+   *   lease, and a 'failed' row is the only operator-visible proof of an
+   *   unreconciled delivery (`summarizeByTenant` derives its failed count from
+   *   the latest row per webhook). Deleting any of them deletes owed work.
+   * - The NEWEST prunable row per webhook is always kept, so a webhook's status
+   *   card keeps reporting after a sweep instead of going blank, and the ledger
+   *   settles at a bounded trail instead of an empty one.
+   * - Rows are selected by id first and deleted by `IN (ids)` with a clamped
+   *   limit, so one call can never issue an unbounded DELETE.
+   *
+   * Tenant scoping is enforced through the parent webhook, because this table
+   * has no tenant column: when `tenantId` is set, only rows whose webhook
+   * belongs to that tenant are eligible. Omitting it is an EXPLICIT
+   * cross-tenant system prune (the retention sweep's job), never a default a
+   * tenant-facing caller may rely on.
+   *
+   * Best-effort: returns 0 on drivers that cannot serve the query.
+   */
+  async pruneDeliveries(
+    db: Database,
+    opts: { olderThanDays?: number; limit?: number; tenantId?: string } = {}
+  ): Promise<number> {
+    if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
+    const days = clampPositiveInt(opts.olderThanDays, WEBHOOK_DELIVERY_RETENTION_DAYS, 365)
+    const limit = clampPositiveInt(opts.limit, 500, WEBHOOK_DELIVERY_PRUNE_MAX_ROWS)
+    const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
+    try {
+      // `newer.<col>` is alias-qualified from the schema so a rename cannot
+      // leave this predicate silently matching nothing.
+      const newerWebhookId = sql.raw(`newer.${webhookDeliveries.webhookId.name}`)
+      const newerCreatedAt = sql.raw(`newer.${webhookDeliveries.createdAt.name}`)
+      const newerId = sql.raw(`newer.${webhookDeliveries.id.name}`)
+      const newerStatus = sql.raw(`newer.${webhookDeliveries.status.name}`)
+      const conditions = [
+        inArray(webhookDeliveries.status, [...WEBHOOK_DELIVERY_PRUNABLE_STATUSES]),
+        lte(webhookDeliveries.createdAt, cutoff),
+        sql`EXISTS (
+          SELECT 1 FROM ${webhookDeliveries} AS newer
+          WHERE ${newerWebhookId} = ${webhookDeliveries.webhookId}
+            AND ${newerStatus} = ${webhookDeliveries.status}
+            AND (${newerCreatedAt} > ${webhookDeliveries.createdAt}
+              OR (${newerCreatedAt} = ${webhookDeliveries.createdAt} AND ${newerId} > ${webhookDeliveries.id}))
+        )`,
+        ...(opts.tenantId !== undefined
+          ? [
+              sql`EXISTS (SELECT 1 FROM ${webhooks} WHERE ${webhooks.id} = ${webhookDeliveries.webhookId} AND ${webhooks.tenantId} = ${opts.tenantId})`,
+            ]
+          : []),
+      ]
+      const staleRows = db
+        .select({ id: webhookDeliveries.id })
+        .from(webhookDeliveries)
+        .where(and(...conditions))
+        .orderBy(asc(webhookDeliveries.createdAt))
+        .limit(limit)
+      const deleted = (await db
+        .delete(webhookDeliveries)
+        .where(inArray(webhookDeliveries.id, staleRows))
+        .returning({ id: webhookDeliveries.id })) as Array<{ id: string }>
+      const pruned = Array.isArray(deleted) ? deleted.length : 0
+      if (pruned > 0) {
+        logger.info('webhook_delivery_pruned', {
+          pruned,
+          tenantId: opts.tenantId ?? 'all',
+          olderThanDays: days,
+        })
+      }
+      return pruned
+    } catch (err) {
+      logger.warn('webhook_delivery_prune_failed', {
+        tenantId: opts.tenantId ?? 'all',
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return 0
+    }
   },
 
   /** Insert a new webhook delivery record. */

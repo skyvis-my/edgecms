@@ -24,7 +24,7 @@ This deploys EdgeCMS to Cloudflare Workers with required D1 database, KV cache, 
 
 ## Prerequisites
 
-- Bun `1.3.x`
+- Bun `1.4.2` or later in the `1.4.x` series
 - Cloudflare Wrangler access for local Worker and D1 commands
 - Repo checkout at the project root
 
@@ -51,7 +51,11 @@ Expected: command exits `0`.
 
 ## Start Local Services
 
-Use two terminals:
+Build the admin assets Wrangler serves, then start the API and Vite in separate terminals.
+
+```bash
+bun run build:admin
+```
 
 ```bash
 bun run dev:api
@@ -72,7 +76,7 @@ Automated live health check:
 bun run smoke:e2e:local-live
 ```
 
-Expected: wrapper starts local API/admin processes and runs live API smoke checks.
+The runner starts local API and admin processes and checks the Vite proxy. For manual sign-in, configure `BETTER_AUTH_SECRET` and `JWT_HS256_SECRET` as local Worker variables. Include the seeded email in `SUPER_ADMIN_EMAILS` when testing the super-admin flow.
 
 Run this from a clean terminal when `localhost:8787` is free. Keep the manual dev terminals for browsing the app.
 
@@ -150,17 +154,13 @@ bun run smoke:e2e:local
 
 Expected: Playwright PRD smoke passes against mocked backend responses.
 
-Live persisted smoke after seed:
+Live persisted smoke with a fresh local D1 and R2 environment:
 
 ```bash
-E2E_ADMIN_EMAIL=smoke.admin@example.com \
-E2E_ADMIN_PASSWORD='SmokePassw0rd!' \
-E2E_TENANT_SLUG=smoke \
-E2E_COLLECTION_SLUG=smoke-posts \
 bun run smoke:e2e:local-live -- --live-persisted
 ```
 
-Expected: smoke publishes first content, reads it through the public API, and verifies media upload.
+The runner seeds the test workspace and opens the built admin app in Chromium. It signs in, publishes content, reads it through the anonymous public API, and verifies the uploaded media.
 
 ## Release Proof Boundaries
 
@@ -204,7 +204,7 @@ Copy/paste local read shape after live smoke creates published content:
 curl http://localhost:8787/api/tenants/smoke/api/public/smoke-posts/<entry-slug>
 ```
 
-Expected public read headers include `Cache-Control`, `CDN-Cache-Control`, and `Cache-Tag`. Public misses and invalid filters return `no-store`.
+Cacheable public reads include `Cache-Control`, `CDN-Cache-Control`, and `Cache-Tag`. Misses, invalid filters, unconfigured locales, and reads that resolve related publication state use `no-store`.
 
 Draft content is not readable from public routes. `filter[status]=published` is allowed for explicit public list checks; `filter[status]=draft` returns a validation error instead of querying draft snapshots.
 
@@ -249,7 +249,7 @@ This is local docs/UI proof only. It does not prove a deployed onboarding flow.
 
 ## Revalidation Setup
 
-Create frontend revalidation webhooks with HTTPS destinations only. For local testing, use a public HTTPS tunnel and set `WEBHOOK_ALLOWED_HOSTS` to the exact host or parent domain you expect.
+Create frontend revalidation webhooks with HTTPS destinations only. Set `WEBHOOK_ALLOWED_HOSTS` to the exact host or parent domain you expect before the first delivery: outside a recognised development environment an unset or empty list permits no host at all, so webhooks fail closed rather than reaching anything arbitrary. For local testing, use a public HTTPS tunnel and list that tunnel's host.
 
 Use webhook dry-run first to validate tenant scope, destination policy, and signing without sending an outbound request. Then publish an entry and confirm the frontend handler receives an `entry.published` event with `data.metadata.revalidate.paths` or `data.metadata.revalidate.tags`.
 

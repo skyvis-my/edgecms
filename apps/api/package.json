@@ -16,7 +16,7 @@
     "./observability/metrics": "./src/observability/metrics.ts"
   },
   "scripts": {
-    "dev": "cf dev",
+    "dev": "wrangler dev",
     "build:worker": "bun scripts/build-worker.ts",
     "build": "tsc --noEmit && bun run build:worker",
     "test": "bun test --isolate",
@@ -32,8 +32,8 @@
     "format": "oxlint --fix .",
     "format:check": "oxlint .",
     "db:generate": "node drizzle/check-migration-journal.mjs && drizzle-kit generate",
-    "db:migrate:local": "node scripts/cf.mjs d1 migrations apply 0c56034e-97bf-4695-9244-16ab9bb6c5bd --local --dir drizzle/migrations",
-    "db:migrate:remote": "node scripts/cf.mjs d1 migrations apply 0c56034e-97bf-4695-9244-16ab9bb6c5bd --dir drizzle/migrations",
+    "db:migrate:local": "wrangler d1 migrations apply DB --local",
+    "db:migrate:remote": "wrangler d1 migrations apply DB --remote",
     "db:seed:smoke": "bun ../../scripts/seed-smoke-db.ts",
     "db:studio": "drizzle-kit studio",
     "db:studio:local": "drizzle-kit studio --config=drizzle.local.config.ts"

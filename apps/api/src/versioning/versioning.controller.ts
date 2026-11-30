@@ -3,6 +3,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { versioningService } from './versioning.service'
+import { parseOptionalPositiveInt } from '@/shared/utils/pagination'
 
 /**
  * ElysiaJS controller for version management endpoints.
@@ -34,8 +35,11 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
-    const page = query.page ? Number.parseInt(query.page, 10) : undefined
-    const limit = query.limit ? Number.parseInt(query.limit, 10) : undefined
+    // Number.parseInt yields NaN for `?limit=abc`, and a NaN limit defeats even a
+    // Math.max(1, ...) floor, so unparsable values fall through to the service
+    // default instead of reaching the query builder.
+    const page = parseOptionalPositiveInt(query.page)
+    const limit = parseOptionalPositiveInt(query.limit)
     return toServiceResponse(
       set,
       await versioningService.listVersions(db, params.entryId, { page, limit }, tenantCtx.tenant.id)

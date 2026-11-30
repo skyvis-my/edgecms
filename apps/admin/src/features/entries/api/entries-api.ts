@@ -1,4 +1,4 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   buildCancelScheduleCommand,
   buildCreateEntryCommand,
@@ -50,6 +50,15 @@ export type Entry = {
   serverDraftVersion?: number
   createdAt: string
   updatedAt: string
+}
+
+function invalidateSavedEntry(queryClient: QueryClient, id: string, entry: Entry | undefined) {
+  if (!entry) return
+  void queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+  void queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
+  if (entry.slug && entry.slug !== id) {
+    void queryClient.invalidateQueries({ queryKey: entriesKeys.byIdentifier(entry.slug, entry.collectionId) })
+  }
 }
 
 export type CreateEntryInput = {
@@ -196,18 +205,15 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
   return useQuery({
     queryKey: entriesKeys.byIdentifier(identifier, collectionId),
     queryFn: async () => {
-      // Scoped fallback: keep the page small (perPage=50). The 200-row
-      // client-side find was the main over-fetch; the direct GET above
-      // covers the common case so this only runs on slug lookups / misses.
-      // NOTE: if the backend gains `?slug=` support, prefer that single-row
-      // lookup here instead of the scoped list fetch.
+      // Entry slugs are scoped to the collection, while the detail endpoint
+      // accepts an entry ID.
       const findByCollectionScope = async (): Promise<Entry | null> => {
         if (!collectionId) return null
 
         const queryParams = new URLSearchParams()
         queryParams.set('collectionId', collectionId)
-        queryParams.set('page', '1')
-        queryParams.set('perPage', '50')
+        queryParams.set('filter[slug][eq]', identifier)
+        queryParams.set('perPage', '1')
 
         const response = await edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
         return response.data.find((entry) => entry.slug === identifier || entry.id === identifier) ?? null
@@ -245,10 +251,10 @@ export function useCreateEntry() {
       )
 
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+    onSuccess: (entry) => {
+      if (entry) void queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
     },
   })
 }
@@ -279,12 +285,9 @@ export function useUpdateEntry() {
       )
 
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
-    },
+    onSuccess: (entry, { id }) => invalidateSavedEntry(queryClient, id, entry),
   })
 }
 
@@ -333,12 +336,9 @@ export function usePublishEntry() {
     mutationFn: async (id: string) => {
       const command = buildPublishNowCommand(id)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
-    },
+    onSuccess: (entry, id) => invalidateSavedEntry(queryClient, id, entry),
   })
 }
 
@@ -353,12 +353,9 @@ export function useUnpublishEntry() {
     mutationFn: async (id: string) => {
       const command = buildUnpublishNowCommand(id)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
-    },
+    onSuccess: (entry, id) => invalidateSavedEntry(queryClient, id, entry),
   })
 }
 
@@ -373,12 +370,9 @@ export function useSchedulePublish() {
     mutationFn: async ({ id, publishAt }: { id: string; publishAt: string }) => {
       const command = buildSchedulePublishCommand(id, publishAt)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
-    },
+    onSuccess: (entry, { id }) => invalidateSavedEntry(queryClient, id, entry),
   })
 }
 
@@ -393,12 +387,9 @@ export function useScheduleUnpublish() {
     mutationFn: async ({ id, unpublishAt }: { id: string; unpublishAt: string }) => {
       const command = buildScheduleUnpublishCommand(id, unpublishAt)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(variables.id) })
-    },
+    onSuccess: (entry, { id }) => invalidateSavedEntry(queryClient, id, entry),
   })
 }
 
@@ -413,11 +404,8 @@ export function useCancelSchedule() {
     mutationFn: async (id: string) => {
       const command = buildCancelScheduleCommand(id)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry
+      return result.data as Entry | undefined
     },
-    onSuccess: (_data, id) => {
-      queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(id) })
-    },
+    onSuccess: (entry, id) => invalidateSavedEntry(queryClient, id, entry),
   })
 }

@@ -20,6 +20,7 @@ import {
   tenantsRepository,
 } from './tenants.repository'
 import { invalidateCorsCache } from './cors-cache'
+import { isLocaleCode } from '@/shared/schemas/locale'
 
 /** Input for creating a tenant. */
 export interface CreateTenantInput {
@@ -89,6 +90,13 @@ function validateLocaleCatalog(locales: string[]): string | null {
   if (locales.length === 0) return 'localeCatalog must be a non-empty array of locale codes'
   const unique = new Set(locales)
   if (unique.size !== locales.length) return 'localeCatalog must not contain duplicate locale codes'
+  // The public cache keys a locale straight into KV and `cache_tags`, and public
+  // reads reject anything outside this grammar, so accepting a tag here would let
+  // a tenant publish content its own site can no longer fetch.
+  const invalid = locales.filter((code) => !isLocaleCode(code))
+  if (invalid.length > 0) {
+    return `localeCatalog contains unsupported locale codes: ${invalid.join(', ')} (expected BCP 47, e.g. "en", "en-US", "zh-Hans-CN")`
+  }
   return null
 }
 

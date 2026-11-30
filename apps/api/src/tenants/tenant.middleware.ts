@@ -7,7 +7,7 @@ import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/a
 import { createDb } from '@/database/db'
 import { isDevEnvironment, type Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
-import { isValidTenantSlug } from './tenant-path'
+import { extractTenantSlug, isValidTenantSlug } from './tenant-path'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
@@ -66,12 +66,12 @@ function tenantInactiveError() {
 
 export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   .use(betterAuthPlugin).derive('plugin', async ({ params, request }): Promise<{ tenant?: TenantContext }> => {
-  // Extract tenant slug from path params
-  const tenantSlug = (params as { tenantSlug?: string } | undefined)?.tenantSlug
-
-  // If no tenantSlug in params, this is not a tenant-scoped route
-  // Return empty context (will be ignored by non-tenant routes)
+  // Route-level params schemas may remove the enclosing group's tenantSlug.
+  const pathname = getRequestUrl(request).pathname
+  const tenantSlug =
+    (params as { tenantSlug?: string } | undefined)?.tenantSlug ?? extractTenantSlug(pathname)
   if (!tenantSlug) {
+    if (pathname.startsWith('/api/tenants/')) throw status(404, tenantUnavailableError())
     return {}
   }
 

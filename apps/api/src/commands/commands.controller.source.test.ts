@@ -87,6 +87,14 @@ describe('commandsController server-owned actor', () => {
     expect(envelope.actor.source).toBe('admin')
   })
 
+  it('accepts admin app commands without a client-supplied user ID', async () => {
+    const response = await post({ ...baseBody, actor: { source: 'admin' } })
+
+    expect(response.status).toBe(200)
+    const [, envelope] = mockExecuteCommand.mock.calls[0]!
+    expect(envelope.actor).toEqual({ source: 'admin', userId: 'auth-user-1' })
+  })
+
   it('never forwards a caller-supplied top-level transactionId', async () => {
     const response = await post({ ...baseBody, transactionId: 'tx-smuggled' })
     expect(response.status).toBe(200)

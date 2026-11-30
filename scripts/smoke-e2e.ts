@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 export type SmokeMode = 'local' | 'local-live' | 'remote'
 
 export type SmokeOptions = {
@@ -27,7 +31,7 @@ const repoRoot = new URL('..', import.meta.url).pathname
 const adminDir = new URL('../apps/admin', import.meta.url).pathname
 const apiDir = new URL('../apps/api', import.meta.url).pathname
 const localAdminUrl = 'http://127.0.0.1:4173'
-const localApiHealthUrl = 'http://127.0.0.1:8787/api/health'
+const localWorkerUrl = 'http://127.0.0.1:8787'
 const defaultSmokeAdminEmail = 'smoke.admin@example.com'
 const artifactPaths = ['apps/admin/.playwright/test-results']
 
@@ -301,6 +305,7 @@ const runSmoke = async (options: SmokeOptions) => {
   let healthStatus: HealthStatus | undefined
   let apiServer: ReturnType<typeof startServer> | undefined
   let adminServer: ReturnType<typeof startServer> | undefined
+  let localStateDir: string | undefined
   let failed = false
   let failureMessage: string | undefined
 
@@ -328,8 +333,11 @@ const runSmoke = async (options: SmokeOptions) => {
     }
 
     if (options.mode === 'local-live') {
+      localStateDir = await mkdtemp(join(tmpdir(), 'edgecms-live-smoke-'))
       if (options.livePersisted) {
-        await runCommand('seed local d1 smoke db', ['bun', 'run', 'scripts/seed-smoke-db.ts'])
+        await runCommand('seed local d1 smoke db', [
+          'bun', 'run', 'scripts/seed-smoke-db.ts', '--env', 'local', '--persist-to', localStateDir,
+        ])
       }
       apiServer = startServer(
         'start local api',
@@ -339,14 +347,18 @@ const runSmoke = async (options: SmokeOptions) => {
           'dev',
           '--port',
           '8787',
+          '--persist-to',
+          localStateDir,
           '--var',
           'BETTER_AUTH_SECRET:test-secret-at-least-32-characters',
+          '--var',
+          'JWT_HS256_SECRET:local-smoke-jwt-secret-at-least-32-characters',
           '--var',
           `SUPER_ADMIN_EMAILS:${process.env.E2E_ADMIN_EMAIL ?? defaultSmokeAdminEmail}`,
         ],
         { cwd: apiDir }
       )
-      healthStatus = await waitForHealth(localApiHealthUrl)
+      healthStatus = await waitForHealth(`${localWorkerUrl}/api/health`)
       if (!healthStatus.ok) {
         throw new Error(`Local health check failed: ${JSON.stringify(healthStatus)}`)
       }
@@ -357,7 +369,7 @@ const runSmoke = async (options: SmokeOptions) => {
       await waitForPage(localAdminUrl)
       await runLiveApiSmoke()
       if (options.livePersisted) {
-        await runLivePersistedSmoke(localAdminUrl)
+        await runLivePersistedSmoke(localWorkerUrl)
       }
     }
   } catch (error) {
@@ -366,6 +378,7 @@ const runSmoke = async (options: SmokeOptions) => {
   } finally {
     if (adminServer) await stopServer(adminServer)
     if (apiServer) await stopServer(apiServer)
+    if (localStateDir) await rm(localStateDir, { recursive: true, force: true })
   }
 
   return {

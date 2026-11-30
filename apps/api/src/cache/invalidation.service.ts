@@ -1,8 +1,21 @@
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
+import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
+
+/**
+ * Concurrent `incrementVersion` KV writes allowed for one invalidation sweep.
+ * A wide `cache_tags` index (see `CACHE_TAG_STORE_MAX_TAGS`, and the public
+ * locale validation that keeps it from flooding) otherwise turns a single
+ * publish into one KV write per distinct snapshot locale variant, in flight at
+ * the same time.
+ */
+export const INVALIDATION_FANOUT_CONCURRENCY = 10
+
+/** Above this tuple count a sweep is abnormal and must be visible in logs. */
+export const INVALIDATION_FANOUT_WARN_AFTER = 200
 
 /**
  * Cache Invalidation Service — Tag-based invalidation for content snapshots.
@@ -109,67 +122,56 @@ export async function invalidateByTags(
         ).flat()
   const affectedKeys = new Set<string>(affectedKeysList)
 
-  // Step 2: Parse keys to extract unique tenant+collection+locale tuples
-  const tuples = new Set<string>()
-  const parsedKeyCache = new Map<string, ReturnType<typeof parseSnapshotKey>>()
+  // Group keys in one pass so each completed bump only visits its own keys.
+  const tuples = new Map<
+    string,
+    { tenantSlug?: string; collectionSlug: string; locale: string; keys: string[] }
+  >()
   for (const key of affectedKeys) {
     const parsed = parseSnapshotKey(key)
-    parsedKeyCache.set(key, parsed)
-    if (parsed) {
-      const tuple = parsed.tenantSlug
-        ? `${parsed.tenantSlug}:${parsed.collectionSlug}:${parsed.locale}`
-        : `${parsed.collectionSlug}:${parsed.locale}`
-      tuples.add(tuple)
-    }
+    if (!parsed) continue
+    const tuple = parsed.tenantSlug
+      ? `${parsed.tenantSlug}:${parsed.collectionSlug}:${parsed.locale}`
+      : `${parsed.collectionSlug}:${parsed.locale}`
+    const existing = tuples.get(tuple)
+    if (existing) existing.keys.push(key)
+    else tuples.set(tuple, { ...parsed, keys: [key] })
   }
 
-  // Step 3: Increment version counter for each tenant+collection+locale tuple in parallel.
-  const invalidatedKeys: string[] = []
-  await Promise.all(
-    [...tuples].map(async (tuple) => {
-      const parts = tuple.split(':')
-      let tenantSlug: string | undefined
-      let collectionSlug: string
-      let locale: string
-
-    if (parts.length === 3) {
-      // Multi-tenant: tenantSlug:collectionSlug:locale
-      tenantSlug = parts[0]
-      collectionSlug = parts[1] as string
-      locale = parts[2] as string
-    } else if (parts.length === 2) {
-      // Single-tenant: collectionSlug:locale
-      collectionSlug = parts[0] as string
-      locale = parts[1] as string
-    } else {
-      return
-    }
-
-    try {
-      await kvService.incrementVersion(kv, collectionSlug, locale, tenantSlug)
-      // Record all keys affected by this tuple for logging
-      for (const key of affectedKeys) {
-        const parsed = parsedKeyCache.get(key)
-        if (
-          parsed?.collectionSlug === collectionSlug &&
-          parsed?.locale === locale &&
-          parsed?.tenantSlug === tenantSlug
-        ) {
-          invalidatedKeys.push(key)
-        }
-      }
-    } catch (err) {
-      const logTuple = tenantSlug
-        ? `${tenantSlug}:${collectionSlug}:${locale}`
-        : `${collectionSlug}:${locale}`
-      logger.error('cache_version_increment_failed', {
-        tuple: logTuple,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      // Continue with remaining invalidations even if one fails
-    }
+  // Step 3: Increment version counter for each tenant+collection+locale tuple.
+  const tupleList = [...tuples]
+  if (tupleList.length > INVALIDATION_FANOUT_WARN_AFTER) {
+    incrementMetric('cache_invalidation_fanout_oversized_total', {})
+    logger.warn('cache_invalidation_fanout_oversized', {
+      tuples: tupleList.length,
+      tags: tags.length,
+      threshold: INVALIDATION_FANOUT_WARN_AFTER,
+      detail: 'one invalidation is bumping many version counters; check cache_tags cardinality',
     })
-  )
+  }
+
+  const invalidatedKeys: string[] = []
+  // Bounded chunks rather than one Promise.all: no tuple may be skipped (a
+  // skipped bump leaves stale published content reachable at an old version
+  // key), but a wide tag index must not open thousands of concurrent KV writes
+  // from a single command.
+  for (let i = 0; i < tupleList.length; i += INVALIDATION_FANOUT_CONCURRENCY) {
+    await Promise.all(
+      tupleList.slice(i, i + INVALIDATION_FANOUT_CONCURRENCY).map(async ([tuple, group]) => {
+        const { collectionSlug, locale, tenantSlug, keys } = group
+        try {
+          await kvService.incrementVersion(kv, collectionSlug, locale, tenantSlug)
+          for (const key of keys) invalidatedKeys.push(key)
+        } catch (err) {
+          logger.error('cache_version_increment_failed', {
+            tuple,
+            error: err instanceof Error ? err.message : String(err),
+          })
+          // Continue with remaining invalidations even if one fails
+        }
+      })
+    )
+  }
 
   return { invalidatedKeys }
 }

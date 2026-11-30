@@ -16,6 +16,15 @@ fail() {
   FAILURES=$((FAILURES + 1))
 }
 
+# Visible but non-blocking: an operator decision that does not stop a remote
+# deploy must still appear in the release report, never disappear from it.
+warn() {
+  echo "[WARN] $1"
+  if [ "${2:-}" != "" ]; then
+    echo "       ${2}"
+  fi
+}
+
 json_version() {
   bun -e 'const file = process.argv[1]; const pkg = JSON.parse(await Bun.file(file).text()); console.log(pkg.version);' "$1"
 }
@@ -83,46 +92,6 @@ wrangler_env_database_id() {
     const id = block.match(/^\s*database_id\s*=\s*"([^"]+)"/m)?.[1] ?? "";
     console.log(id);
   ' "$WRANGLER_FILE" "$1"
-}
-
-workflow_database_id_default() {
-  bun -e '
-    const file = process.argv[1];
-    const varName = process.argv[2];
-    const text = await Bun.file(file).text();
-    const line = text.match(new RegExp(`^\\s*${varName}:\\s*(.+)$`, "m"))?.[1] ?? "";
-    const withDefault = line.match(/\|\|\s*'"'"'([^'"'"']+)'"'"'/) ?? line.match(/\|\|\s*"([^"]+)"/);
-    const literal = line.match(/^'"'"'?"?([A-Za-z0-9-]+)"?'"'"'?$/);
-    console.log(withDefault?.[1] ?? literal?.[1] ?? "");
-  ' "$1" "$2"
-}
-
-check_env_database_id_parity() {
-  local env_name="$1"
-  local workflow_rel="$2"
-  local var_name="$3"
-  local workflow_file="$REPO_ROOT/$workflow_rel"
-  local wrangler_id
-  local workflow_id
-
-  if [ ! -f "$workflow_file" ]; then
-    fail "$workflow_rel exists" "missing file: $workflow_rel"
-    return
-  fi
-
-  wrangler_id="$(wrangler_env_database_id "$env_name")"
-  workflow_id="$(workflow_database_id_default "$workflow_file" "$var_name")"
-
-  if [ -z "$workflow_id" ]; then
-    fail "$workflow_rel documents $var_name default" "expected env $var_name: \${{ vars.$var_name || '<database_id>' }} with a documented default"
-    return
-  fi
-
-  if [ -n "$wrangler_id" ] && [ "$workflow_id" = "$wrangler_id" ]; then
-    pass "$workflow_rel $var_name default matches wrangler.toml env.$env_name database_id: $workflow_id"
-  else
-    fail "$workflow_rel $var_name default matches wrangler.toml env.$env_name database_id" "workflow default ${workflow_id}, wrangler.toml ${wrangler_id:-<missing>}"
-  fi
 }
 
 check_env_do_migrations() {
@@ -288,11 +257,27 @@ else
 fi
 
 if [ -f "$WRANGLER_FILE" ]; then
-  PLACEHOLDER_MATCHES="$(grep -n -E "STAGING_DATABASE_ID|STAGING_KV_NAMESPACE_ID|PRODUCTION_DATABASE_ID|PRODUCTION_KV_NAMESPACE_ID|LOCAL_[A-Z_]+" "$WRANGLER_FILE" || true)"
+  PLACEHOLDER_MATCHES="$(awk '
+    /^[[:space:]]*\[\[?env\./ { remote = 1 }
+    remote && /^[[:space:]]*(database_id|id)[[:space:]]*=/ &&
+      /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/ { print NR ":" $0 }
+  ' "$WRANGLER_FILE" || true)"
   if [ -z "$PLACEHOLDER_MATCHES" ]; then
     pass "wrangler.toml Cloudflare binding placeholders removed"
   else
     fail "wrangler.toml Cloudflare binding placeholders removed" "$PLACEHOLDER_MATCHES"
+  fi
+
+  LOCAL_PLACEHOLDERS="$(awk '
+    /^[[:space:]]*\[\[?env\./ { remote = 1 }
+    !remote && /^[[:space:]]*(database_id|id)[[:space:]]*=/ &&
+      /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/ { print NR ":" $0 }
+  ' "$WRANGLER_FILE" || true)"
+  if [ -n "$LOCAL_PLACEHOLDERS" ]; then
+    warn "wrangler.toml default (non-env) bindings still use placeholders" \
+      "$LOCAL_PLACEHOLDERS -- remote deploys never read these, but any command that resolves the
+       default DB/KV binding (e.g. 'bun run --filter edgecms-api db:migrate:local') fails until a
+       local D1 database and KV namespace are provisioned and their ids are filled in."
   fi
 
   if grep -q -E "^\[env\.${PRODUCTION_ENV}\]" "$WRANGLER_FILE"; then
@@ -301,16 +286,18 @@ if [ -f "$WRANGLER_FILE" ]; then
     fail "wrangler.toml defines production environment: $PRODUCTION_ENV" "missing [env.${PRODUCTION_ENV}]"
   fi
 
-  check_env_migrations_dir "staging"
-  check_env_migrations_dir "$PRODUCTION_ENV"
-  check_env_do_migrations "staging"
-  check_env_do_migrations "$PRODUCTION_ENV"
+  for env_name in staging "$PRODUCTION_ENV"; do
+    if [ -n "$(wrangler_env_database_id "$env_name")" ]; then
+      pass "wrangler.toml env.$env_name defines a D1 database ID"
+    else
+      fail "wrangler.toml env.$env_name defines a D1 database ID"
+    fi
+    check_env_migrations_dir "$env_name"
+    check_env_do_migrations "$env_name"
+  done
 else
   fail "apps/api/wrangler.toml exists" "missing file: apps/api/wrangler.toml"
 fi
-
-check_env_database_id_parity "staging" ".github/workflows/deploy-staging.yml" "STAGING_DATABASE_ID"
-check_env_database_id_parity "$PRODUCTION_ENV" ".github/workflows/deploy-production.yml" "PRODUCTION_DATABASE_ID"
 
 if [ -f "$API_PACKAGE_JSON" ]; then
   # Tool-aware environment selection, proven against the pinned CLIs

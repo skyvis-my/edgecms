@@ -138,8 +138,6 @@ async function createFixture(options?: {
     '.github/workflows/deploy-staging.yml',
     options?.stagingWorkflow ??
       [
-        'env:',
-        "  STAGING_DATABASE_ID: ${{ vars.STAGING_DATABASE_ID || 'real-staging-db-id' }}",
         'steps:',
         '  - run: bun install --frozen-lockfile',
         '  - run: bun run check:release',
@@ -152,8 +150,6 @@ async function createFixture(options?: {
     '.github/workflows/deploy-production.yml',
     options?.productionWorkflow ??
       [
-        'env:',
-        "  PRODUCTION_DATABASE_ID: ${{ vars.PRODUCTION_DATABASE_ID || 'real-production-db-id' }}",
         'steps:',
         '  - run: bun install --frozen-lockfile',
         '  - run: bun run check:release',
@@ -198,8 +194,6 @@ describe('check-release-readiness.sh', () => {
     expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml gates deploy:production with check:release')
     expect(stdout).toContain('[PASS] wrangler.toml env.staging Durable Object migrations cover: PublishScheduler')
     expect(stdout).toContain('[PASS] wrangler.toml env.production Durable Object migrations cover: PublishScheduler')
-    expect(stdout).toContain('[PASS] .github/workflows/deploy-staging.yml STAGING_DATABASE_ID default matches wrangler.toml env.staging database_id: real-staging-db-id')
-    expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml PRODUCTION_DATABASE_ID default matches wrangler.toml env.production database_id: real-production-db-id')
   })
 
   it('passes when production deploy script targets --mode production (cf CLI)', async () => {
@@ -435,61 +429,6 @@ describe('check-release-readiness.sh', () => {
     expect(stdout).toContain('missing script perf:public-read:local')
   })
 
-  it('fails when workflow database_id default drifts from wrangler.toml', async () => {
-    const fixtureRoot = await createFixture({
-      productionWorkflow: [
-        'env:',
-        "  PRODUCTION_DATABASE_ID: ${{ vars.PRODUCTION_DATABASE_ID || 'wrong-production-db-id' }}",
-        'steps:',
-        '  - run: bun run check:release',
-        '  - run: cd apps/api && bun run deploy:production',
-        '',
-      ].join('\n'),
-    })
-    createdRoots.push(fixtureRoot)
-
-    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
-      cwd: process.cwd(),
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-
-    const stdout = await new Response(proc.stdout).text()
-    const exitCode = await proc.exited
-
-    expect(exitCode).toBe(1)
-    expect(stdout).toContain(
-      '[FAIL] .github/workflows/deploy-production.yml PRODUCTION_DATABASE_ID default matches wrangler.toml env.production database_id'
-    )
-    expect(stdout).toContain('workflow default wrong-production-db-id, wrangler.toml real-production-db-id')
-  })
-
-  it('fails when workflow uses a vars database ID without a documented default', async () => {
-    const fixtureRoot = await createFixture({
-      stagingWorkflow: [
-        'env:',
-        '  STAGING_DATABASE_ID: ${{ vars.STAGING_DATABASE_ID }}',
-        'steps:',
-        '  - run: bun run check:release',
-        '  - run: cd apps/api && bun run deploy:staging',
-        '',
-      ].join('\n'),
-    })
-    createdRoots.push(fixtureRoot)
-
-    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
-      cwd: process.cwd(),
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-
-    const stdout = await new Response(proc.stdout).text()
-    const exitCode = await proc.exited
-
-    expect(exitCode).toBe(1)
-    expect(stdout).toContain('[FAIL] .github/workflows/deploy-staging.yml documents STAGING_DATABASE_ID default')
-  })
-
   it('fails when a DO binding has no env migrations coverage', async () => {
     const fixtureRoot = await createFixture({
       wranglerToml: [
@@ -533,7 +472,7 @@ describe('check-release-readiness.sh', () => {
     expect(stdout).toContain('[PASS] wrangler.toml env.staging Durable Object migrations cover: PublishScheduler')
   })
 
-  it('fails when wrangler.toml contains LOCAL_* placeholder IDs', async () => {
+  it('allows emulator-only IDs outside remote environment blocks', async () => {
     const fixtureRoot = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
@@ -567,9 +506,32 @@ describe('check-release-readiness.sh', () => {
     const stdout = await new Response(proc.stdout).text()
     const exitCode = await proc.exited
 
-    expect(exitCode).toBe(1)
-    expect(stdout).toContain('[FAIL] wrangler.toml Cloudflare binding placeholders removed')
-    expect(stdout).toContain('LOCAL_DATABASE_ID')
-    expect(stdout).toContain('LOCAL_KV_NAMESPACE_ID')
+    expect(exitCode).toBe(0)
+    expect(stdout).toContain('Release readiness: GO')
+  })
+
+  it('uses the same D1 binding for recovery, preview and migration in each environment', async () => {
+    for (const environment of ['staging', 'production']) {
+      const workflow = await Bun.file(`.github/workflows/deploy-${environment}.yml`).text()
+      expect(workflow).toContain(`wrangler d1 time-travel info DB --env ${environment} --json`)
+      expect(workflow).toContain(`wrangler d1 execute DB --env ${environment} --remote`)
+      expect(workflow).toContain(`wrangler d1 migrations apply DB --env ${environment} --remote`)
+      expect(workflow).toContain(`path: ${environment}-d1-bookmark.json`)
+      expect(workflow).not.toContain('wrangler d1 export')
+    }
+  })
+
+  it('configures a platform dead-letter queue for each webhook consumer', async () => {
+    const config = Bun.TOML.parse(await Bun.file('apps/api/wrangler.toml').text()) as {
+      queues: { consumers: Array<{ queue: string; dead_letter_queue?: string }> }
+      env: Record<string, { queues: { consumers: Array<{ queue: string; dead_letter_queue?: string }> } }>
+    }
+    for (const [environment, target] of Object.entries({ local: config, ...config.env })) {
+      const suffix = environment === 'local' ? '' : `-${environment}`
+      expect(target.queues.consumers).toContainEqual(expect.objectContaining({
+        queue: `edgecms-webhook-queue${suffix}`,
+        dead_letter_queue: `edgecms-webhook-dlq${suffix}`,
+      }))
+    }
   })
 })

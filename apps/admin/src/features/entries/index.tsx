@@ -43,8 +43,8 @@ function EntriesWorkspace() {
     isLoading: isLoadingEntries,
     error: entriesError,
   } = useEntries({
-    collectionId,
-    collectionSlug: collectionId,
+    collectionId: collection?.id,
+    enabled: !!collection,
     status: selectedStatus,
     page: search.page,
     perPage: search.pageSize,

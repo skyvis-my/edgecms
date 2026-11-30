@@ -85,10 +85,8 @@ export default worker
  * removes nothing, or RETENTION_PRUNE_BUDGET's iteration/deadline runs out, then logs the residual
  * backlog so the operator can see the size of what is left.
  *
- * Caller-side only: relayOutbox already returns `pruned: { outbox, deadDeliveries }`, so no
- * repository change was needed. Two degradations are handled explicitly:
- *  - a pass that reports no `pruned` field at all (relayOutbox returns early when the queue binding
- *    is unset) stops the loop after one pass and is reported as `inconclusive` rather than spinning;
+ * Two degradations are handled explicitly:
+ *  - a pass that reports no `pruned` field stops the loop and reports `inconclusive`;
  *  - the backlog COUNT only runs on the non-converged path, and any failure there is swallowed into
  *    `backlog: null` — observability must never turn a successful prune into a failed sweep.
  * Only the first pass relays; later passes pass limit 0 so draining cannot multiply queue.send
@@ -103,6 +101,7 @@ async function drainRetentionPrune(
   let passes = 0
   let outbox = 0
   let deadDeliveries = 0
+  let deliveries = 0
   let converged = false
   let inconclusive = false
 
@@ -114,7 +113,7 @@ async function drainRetentionPrune(
       {
         limit: passes === 0 ? budget.relayLimit : 0,
         staleOnlyMs: 60_000,
-        prune: { olderThanDays: budget.olderThanDays, limit: budget.pruneLimit },
+        prune: { olderThanDays: budget.olderThanDays, limit: budget.pruneLimit, deliveries: true },
       }
     )
     passes += 1
@@ -125,7 +124,9 @@ async function drainRetentionPrune(
     }
     outbox += pruned.outbox
     deadDeliveries += pruned.deadDeliveries
-    if (pruned.outbox === 0 && pruned.deadDeliveries === 0) {
+    const deliveryPrunes = pruned.deliveries ?? 0
+    deliveries += deliveryPrunes
+    if (pruned.outbox === 0 && pruned.deadDeliveries === 0 && deliveryPrunes === 0) {
       converged = true
       break
     }
@@ -134,7 +135,7 @@ async function drainRetentionPrune(
 
   const summary: Record<string, unknown> = {
     passes,
-    pruned: { outbox, deadDeliveries },
+    pruned: { outbox, deadDeliveries, deliveries },
     converged,
     inconclusive,
     elapsedMs: Date.now() - startedAt,
@@ -213,6 +214,7 @@ async function handleScheduled(
         prune: {
           olderThanDays: RETENTION_PRUNE_LIGHT.olderThanDays,
           limit: RETENTION_PRUNE_LIGHT.pruneLimit,
+          deliveries: true,
         },
       }),
     retention_prune: () => drainRetentionPrune(db, env),

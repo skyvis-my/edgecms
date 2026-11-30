@@ -37,7 +37,7 @@ function mockQueue() {
   // Declared with the real Queue.send parameter shape so `send.mock.calls[*][0]`
   // is a typed assertion target (an unparameterised vi.fn gives a length-0
   // tuple and the [0] index could never typecheck).
-  const send = vi.fn(async (_msg: { body: unknown }) => undefined)
+  const send = vi.fn(async (_msg: { tenantId: string }) => undefined)
   return { queue: { send } as unknown as Queue, send }
 }
 
@@ -154,7 +154,7 @@ describe('redriveDeadDeliveries (real D1 + mock queue)', () => {
 
     expect(result).toEqual({ redriven: 2, failed: 0 })
     expect(send).toHaveBeenCalledTimes(2)
-    const payloads = send.mock.calls.map((c) => (c[0] as { body: { tenantId: string } }).body)
+    const payloads = send.mock.calls.map(([payload]) => payload)
     expect(payloads.every((p) => p.tenantId === 'tenant-acme')).toBe(true)
     // The other tenant's dead row survives — behavioral cross-tenant proof.
     expect(await deadIds()).toEqual(['other-1'])

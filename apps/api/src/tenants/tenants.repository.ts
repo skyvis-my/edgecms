@@ -1,6 +1,7 @@
 import { and, count, eq, sql } from 'drizzle-orm'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/assets/file-policy'
 import type { Database } from '@/database/db'
+import { clampCount } from '@/shared/utils/pagination'
 import { user } from '@/database/schema/auth.schema'
 import { tenantResources, tenants, tenantUsers } from '@/database/schema'
 
@@ -80,9 +81,22 @@ function withDefaultTenantColumns<
  * Provides CRUD operations for tenants, user membership, and resource tracking.
  */
 export const tenantsRepository = {
+  /** List active workspaces assigned to the signed-in user. */
+  async listActiveMemberships(
+    db: Database,
+    userId: string
+  ): Promise<Array<Pick<TenantRow, 'id' | 'name' | 'slug'>>> {
+    return db
+      .select({ id: tenants.id, name: tenants.name, slug: tenants.slug })
+      .from(tenantUsers)
+      .innerJoin(tenants, eq(tenants.id, tenantUsers.tenantId))
+      .where(and(eq(tenantUsers.userId, userId), eq(tenants.status, 'active')))
+      .orderBy(tenants.slug)
+  },
+
   /** List all tenants ordered by creation date (newest first). */
   async findAll(db: Database, options: { limit?: number } = {}): Promise<TenantRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     try {
       return await db.select().from(tenants).limit(limit).all()
     } catch (error) {
@@ -104,7 +118,7 @@ export const tenantsRepository = {
 
   /** List all tenants with their user counts. */
   async findAllWithUserCount(db: Database, options: { limit?: number } = {}): Promise<TenantWithUserCount[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     const userCountSubquery = db
       .select({
         tenantId: tenantUsers.tenantId,

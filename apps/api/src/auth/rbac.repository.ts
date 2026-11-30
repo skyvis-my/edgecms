@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { clampCount } from '@/shared/utils/pagination'
 import { permissions, roles } from '@/database/schema'
 
 /** Row type inferred from the roles table. */
@@ -32,7 +33,7 @@ export const rbacRepository = {
     tenantId: string,
     options: { limit?: number } = {}
   ): Promise<RoleRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     return await db
       .select()
       .from(roles)
@@ -82,7 +83,7 @@ export const rbacRepository = {
     roleId: string,
     options: { limit?: number } = {}
   ): Promise<PermissionRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     return await db
       .select()
       .from(permissions)

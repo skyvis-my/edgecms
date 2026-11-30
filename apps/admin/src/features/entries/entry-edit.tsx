@@ -27,11 +27,8 @@ export function EntryEdit() {
     isLoading: isLoadingEntry,
     error: entryError,
   } = useEntryByIdentifier(entryId, {
-    // Parallelize with the collection query: resolve scoping from the route
-    // param instead of waiting for `collection?.id`.
-    collectionId,
-    enabled: !!collectionId,
-    preferCollectionLookup: true,
+    collectionId: collection?.id,
+    enabled: !!collection,
   })
 
   const isLoading = isLoadingCollection || isLoadingEntry

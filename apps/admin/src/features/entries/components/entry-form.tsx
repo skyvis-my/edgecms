@@ -426,11 +426,12 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const onSubmit = async (formData: EntryFormValues) => {
     try {
       if (mode === 'create') {
-        await createMutation.mutateAsync({
+        const created = await createMutation.mutateAsync({
           collectionId: collection.id,
           slug: formData.slug,
           data: formData.data,
         })
+        if (!created) return
         toast.success('Entry created successfully')
       } else if (entry) {
         const updated = await updateMutation.mutateAsync({
@@ -441,7 +442,8 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           },
           optimisticVersion: currentVersionRef.current,
         })
-        if (updated?.version) {
+        if (!updated) return
+        if (updated.version) {
           currentVersionRef.current = updated.version
         }
         toast.success('Entry updated successfully')
@@ -498,7 +500,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           if (updated?.version) {
             currentVersionRef.current = updated.version
           }
-          setLastAutosavedAt(new Date())
+          if (updated) setLastAutosavedAt(new Date())
           curForm.reset(values)
         } catch (err) {
           logger.warn('Draft background autosave failed:', err)
@@ -514,7 +516,8 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const handlePublishNow = async () => {
     if (!entry) return
     try {
-      await publishMutation.mutateAsync(entry.id)
+      const published = await publishMutation.mutateAsync(entry.id)
+      if (!published) return
       toast.success('Entry published successfully')
     } catch {
       toast.error('Failed to publish entry')
@@ -524,7 +527,8 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const handleUnpublishNow = async () => {
     if (!entry) return
     try {
-      await unpublishMutation.mutateAsync(entry.id)
+      const unpublished = await unpublishMutation.mutateAsync(entry.id)
+      if (!unpublished) return
       toast.success('Entry unpublished (moved to draft)')
     } catch {
       toast.error('Failed to unpublish entry')
@@ -543,10 +547,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       return
     }
     try {
-      await schedulePublishMutation.mutateAsync({
+      const scheduled = await schedulePublishMutation.mutateAsync({
         id: entry.id,
         publishAt: date.toISOString(),
       })
+      if (!scheduled) return
       toast.success('Publish scheduled successfully')
       setShowScheduleControls(false)
     } catch {
@@ -566,10 +571,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       return
     }
     try {
-      await scheduleUnpublishMutation.mutateAsync({
+      const scheduled = await scheduleUnpublishMutation.mutateAsync({
         id: entry.id,
         unpublishAt: date.toISOString(),
       })
+      if (!scheduled) return
       toast.success('Unpublish scheduled successfully')
       setShowScheduleControls(false)
     } catch {
@@ -580,7 +586,8 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const handleCancelSchedule = async () => {
     if (!entry) return
     try {
-      await cancelScheduleMutation.mutateAsync(entry.id)
+      const cancelled = await cancelScheduleMutation.mutateAsync(entry.id)
+      if (!cancelled) return
       toast.success('Schedule cancelled')
     } catch {
       toast.error('Failed to cancel schedule')

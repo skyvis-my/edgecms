@@ -465,7 +465,11 @@ async function setupMockApi(page: Page, state: MockState) {
 
     // Users
     if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
-      await fulfillJson(route, { success: true, data: state.users })
+      await fulfillJson(route, {
+        success: true,
+        data: state.users,
+        pagination: { page: 1, perPage: 100, total: state.users.length, hasMore: false },
+      })
       return
     }
 

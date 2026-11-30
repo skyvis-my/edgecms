@@ -68,6 +68,14 @@ function createOrm(opts?: { failSelect?: boolean; webhookRows?: Record<string, u
         return Promise.resolve(undefined)
       }),
     })),
+    update: vi.fn(() => ({
+      set: (value: Record<string, unknown>) => ({
+        where: async () => {
+          Object.assign(insertValues[0]!, value)
+          return { meta: { changes: 1 } }
+        },
+      }),
+    })),
     insertValues,
   }
 }
@@ -121,7 +129,7 @@ describe('queue consumer poison-message handling', () => {
   it('retries unexpected processing errors with backoff delay, not immediately', async () => {
     const orm = createOrm({ failSelect: true })
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
-    const msg = createMessage(0)
+    const msg = createMessage(1)
 
     await handleQueue(createBatch([msg]), mockEnv)
 
@@ -134,7 +142,7 @@ describe('queue consumer poison-message handling', () => {
   it('escalates backoff with the attempt count', async () => {
     const orm = createOrm({ failSelect: true })
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
-    const msg = createMessage(2)
+    const msg = createMessage(3)
 
     await handleQueue(createBatch([msg]), mockEnv)
 
@@ -146,7 +154,7 @@ describe('queue consumer poison-message handling', () => {
   it('persists poison messages to dead_deliveries after the retry budget and acks', async () => {
     const orm = createOrm({ failSelect: true })
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
-    const msg = createMessage(4) // 5th attempt = QUEUE_MAX_RETRIES
+    const msg = createMessage(5) // 5th attempt = QUEUE_MAX_RETRIES
 
     await handleQueue(createBatch([msg]), mockEnv)
 
@@ -168,7 +176,7 @@ describe('queue consumer poison-message handling', () => {
     const orm = createOrm()
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
     mockFetch.mockResolvedValue(new Response('server error', { status: 500 }))
-    const msg = createMessage(4) // attempts+1 = 5 >= maxRetries
+    const msg = createMessage(5) // attempt 5 reaches maxRetries
 
     await handleQueue(createBatch([msg]), mockEnv)
 
@@ -194,7 +202,7 @@ describe('queue consumer redirect refusal', () => {
     mockFetch.mockResolvedValue(
       new Response(null, { status: 302, headers: { Location: 'https://evil.internal/' } })
     )
-    const msg = createMessage(0)
+    const msg = createMessage(1)
 
     await handleQueue(createBatch([msg]), mockEnv)
 

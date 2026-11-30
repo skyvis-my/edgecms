@@ -165,23 +165,25 @@ Do not treat this catalog as a stable envelope guarantee. It documents current t
 
 Public reads should declare cache behavior through headers or response metadata. Publish actions should invalidate or refresh public caches without blocking the authoring request path.
 
-Successful public content reads set:
+Cacheable public content reads set these headers.
 
 ```text
 Cache-Control: public, max-age=<browser ttl>, stale-while-revalidate=300, stale-if-error=86400
 CDN-Cache-Control: public, max-age=<cdn ttl>, stale-while-revalidate=3600, stale-if-error=86400
 Cache-Tag: collection:<slug>,locale:<locale>[,entry:<entry id or slug>]
-Vary: Accept-Encoding
+Vary: Accept-Encoding, X-402-Require
 ```
 
-Public misses and validation failures set:
+Public misses, validation failures, settled payment responses, unconfigured locale reads, and reads that resolve related publication state use these headers.
 
 ```text
 Cache-Control: no-store
 CDN-Cache-Control: no-store
 ```
 
-Use signed webhooks or queue-backed revalidation for external frontend apps. Webhook deliveries include both `x-edgecms-signature` and `x-webhook-signature` using `sha256=<hex digest>` HMAC-SHA256 over the JSON request body. Delivery URLs must pass the destination policy: HTTPS, no embedded credentials, standard port 443, no local/private hosts, and optional `WEBHOOK_ALLOWED_HOSTS` allow-list matching.
+Populated relationships include currently public targets. An unavailable one-to-one target resolves to `null`, and lists omit unavailable targets. A target can be published or unpublished independently of the source collection, so requests that resolve these relationships read their current state.
+
+Use signed webhooks or queue-backed revalidation for external frontend apps. Webhook deliveries include both `x-edgecms-signature` and `x-webhook-signature` using `sha256=<hex digest>` HMAC-SHA256 over the JSON request body. Delivery URLs must pass the destination policy: HTTPS, no embedded credentials, standard port 443, no local/private hosts, and no followed redirects. The `WEBHOOK_ALLOWED_HOSTS` allow-list is not optional in staging or production: when the deployment declares a non-development `ENVIRONMENT`, an unset or empty list permits **no** host, so every delivery is refused until you list the exact hosts or parent domains you expect. Only a recognised development environment treats an unset list as unrestricted, and even then the checks above still apply.
 
 Revalidation events should carry frontend-facing paths or cache tags in event metadata:
 
@@ -296,7 +298,9 @@ The current public API docs are a hand-maintained contract guide backed by focus
 
 ## Locale Fallback Boundary
 
-Locale reads should be deterministic. If fallback behavior changes, update public route tests and this guide together. Until fallback is proven by tests, frontend examples should request a specific `locale` and handle missing localized content explicitly.
+Public routes accept locale tags such as `en`, `fr`, `en-US`, `zh-Hans-CN`, and `pt-BR`. An omitted or whitespace-only locale resolves to `en`. Invalid tags return `400 {"error":"Invalid locale parameter"}` and `Cache-Control: no-store` before reaching the snapshot cache.
+
+Localizable fields use the requested value, the collection's default locale value, then `null`. A well-formed locale outside the collection's configured locales can still return fallback content. That read uses `no-store` and skips snapshot indexing. Tenant locale catalogs use the same syntax validation. Check older collection configurations if their locale codes fail validation.
 
 Current contract proof covers a policy shape with:
 

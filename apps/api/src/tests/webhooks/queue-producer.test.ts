@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { createMockQueue } from '../../../test-utils'
 import { eventBus } from '../../webhooks/event-bus'
 
-const { initWebhookProducer, invalidateWebhookSubscriptionCache } = await import(
+const { initWebhookProducer } = await import(
   `../../webhooks/queue-producer?bypass=${Date.now()}`
 )
 
@@ -43,6 +43,7 @@ describe('initWebhookProducer', () => {
     return eventBus
       .emit('entry.created', {
         after: { id: 'entry-1', title: 'Test Entry' },
+        metadata: { syncChannel: 'global' },
       })
       .then(() => {
         expect(mockOrm.select).toHaveBeenCalledTimes(1)
@@ -186,60 +187,6 @@ describe('initWebhookProducer', () => {
         }),
       },
     ])
-  })
-
-  it('reuses an event subscription index instead of querying enabled webhooks per event', async () => {
-    const allResult = [
-      {
-        id: 'webhook-1',
-        url: 'https://example.com/webhook1',
-        events: ['entry.created', 'entry.updated'],
-        secret: 'secret-1',
-        headers: null,
-        enabled: true,
-        retryMaxRetries: 5,
-        retryTimeout: 30,
-      },
-    ]
-
-    mockOrm = createMockDrizzleDb({ allResult })
-    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
-
-    initWebhookProducer(eventBus, mockDb, mockQueue)
-
-    await eventBus.emit('entry.created', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
-    await eventBus.emit('entry.updated', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-
-    expect(mockOrm.select).toHaveBeenCalledTimes(1)
-    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(2)
-  })
-
-  it('refreshes subscriptions after explicit cache invalidation', async () => {
-    const allResult = [
-      {
-        id: 'webhook-1',
-        url: 'https://example.com/webhook1',
-        events: ['entry.created'],
-        secret: 'secret-1',
-        headers: null,
-        enabled: true,
-        retryMaxRetries: 5,
-        retryTimeout: 30,
-      },
-    ]
-
-    mockOrm = createMockDrizzleDb({ allResult })
-    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
-    initWebhookProducer(eventBus, mockDb, mockQueue)
-
-    await eventBus.emit('entry.created', { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } })
-    invalidateWebhookSubscriptionCache()
-    await eventBus.emit('entry.created', { after: { id: 'entry-2' }, metadata: { syncChannel: 'global' } })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-
-    expect(mockOrm.select).toHaveBeenCalledTimes(2)
-    expect(mockQueue.sendBatch).toHaveBeenCalledTimes(2)
   })
 
   it('does not enqueue disabled webhooks', async () => {

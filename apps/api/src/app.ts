@@ -280,8 +280,9 @@ export const createApp = (options: CreateAppOptions = {}) => {
           })
         )
         .use(betterAuthPlugin)
-        .all('/api/auth', ({ request }) => handleBetterAuth(request))
-        .all('/api/auth/*', ({ request }) => handleBetterAuth(request))
+        // Better Auth parses its own request bodies.
+        .all('/api/auth', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
+        .all('/api/auth/*', { parse: 'none' }, ({ request }) => handleBetterAuth(request))
         .get('/api/csrf', async ({ request, set }) => {
           const token = await createSignedCsrfToken((env as Env).BETTER_AUTH_SECRET!)
           ;(set.headers as MutableHeaders)['Set-Cookie'] = formatCsrfCookieHeader(token, {
@@ -433,6 +434,12 @@ export const createApp = (options: CreateAppOptions = {}) => {
             email: user.email,
             role,
           }
+        })
+        .get('/api/me/tenants', { auth: true }, async ({ user, set }) => {
+          set.headers['Cache-Control'] = 'no-store'
+          set.headers['CDN-Cache-Control'] = 'no-store'
+          const data = await tenantsRepository.listActiveMemberships(createDb((env as Env).DB), user.id)
+          return { success: true as const, data }
         })
         // Prometheus scrape endpoint — admin-only, reads the in-memory registry
         // (replaces the removed per-increment KV metric sink). Authorization uses

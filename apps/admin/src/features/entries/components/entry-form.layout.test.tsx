@@ -1,10 +1,12 @@
 import '../../../../test-utils/setup'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-const { cleanup, fireEvent, render, waitFor } = await import('@testing-library/react')
+import { toast } from 'sonner'
+const { act, cleanup, fireEvent, render, waitFor } = await import('@testing-library/react')
 
 const mockCreateEntryMutateAsync = vi.fn()
 const mockUpdateEntryMutateAsync = vi.fn()
+const mockPublishEntryMutateAsync = vi.fn()
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: vi.fn().mockReturnValue(vi.fn()),
@@ -24,7 +26,7 @@ vi.mock('../api/entries-api', () => ({
   },
   useCreateEntry: vi.fn().mockReturnValue({ mutateAsync: mockCreateEntryMutateAsync }),
   useUpdateEntry: vi.fn().mockReturnValue({ mutateAsync: mockUpdateEntryMutateAsync }),
-  usePublishEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
+  usePublishEntry: vi.fn().mockReturnValue({ mutateAsync: mockPublishEntryMutateAsync, isPending: false }),
   useUnpublishEntry: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
   useSchedulePublish: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
   useScheduleUnpublish: vi.fn().mockReturnValue({ mutateAsync: vi.fn(), isPending: false }),
@@ -266,6 +268,43 @@ describe('EntryForm layout', () => {
         optimisticVersion: 2,
       })
     })
+  })
+
+  it('does not announce a publish before a queued command is saved', async () => {
+    const showSuccess = vi.spyOn(toast, 'success')
+    mockPublishEntryMutateAsync.mockResolvedValueOnce(undefined)
+    const view = render(
+      <EntryForm
+        mode='edit'
+        entry={{
+          id: 'entry-1',
+          collectionId: 'collection-1',
+          slug: 'entry-1',
+          status: 'draft',
+          version: 1,
+          data: { title: 'Sample title' },
+          createdAt: '2026-01-10T00:00:00.000Z',
+          updatedAt: '2026-01-10T00:00:00.000Z',
+        }}
+        collection={{
+          id: 'collection-1',
+          name: 'Articles',
+          slug: 'articles',
+          singleton: false,
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        }}
+      />,
+      { wrapper: createWrapper() }
+    )
+
+    await act(async () => {
+      fireEvent.click(view.getByRole('button', { name: 'Publish', exact: true }))
+    })
+
+    expect(mockPublishEntryMutateAsync).toHaveBeenCalledWith('entry-1')
+    expect(showSuccess).not.toHaveBeenCalledWith('Entry published successfully')
   })
 
   it('renders schedule button and opens scheduling panel with datetime pickers (C-07)', () => {

@@ -116,10 +116,11 @@ const deleteCollectionMutationDescriptor: OfflineMutationDescriptor<string> = {
 /**
  * Hook to fetch all collections
  */
-export function useCollections() {
+export function useCollections(enabled = true) {
   return useQuery({
     queryKey: collectionsKeys.all,
     queryFn: async () => edenGet<CollectionDefinition[]>('/admin/collections'),
+    enabled,
     staleTime: 5 * 60 * 1000,
   })
 }

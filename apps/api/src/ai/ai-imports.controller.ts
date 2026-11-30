@@ -4,6 +4,7 @@ import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { aiImportService } from './imports.service'
 import { getRequestPathname } from '@/shared/utils/request-url'
+import { parseOptionalPositiveInt } from '@/shared/utils/pagination'
 
 export function isAiImportReviewEnabled(workerEnv: Env) {
   return workerEnv.ENABLE_AI_IMPORT_REVIEW === 'true'
@@ -175,8 +176,8 @@ export const aiImportsController = new Elysia()
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
     try {
       const detail = await aiImportService.getBatchDetail(db, params.batchId, tenantCtx?.tenant.id, {
-        page: query.page ? Number(query.page) : undefined,
-        perPage: query.perPage ? Number(query.perPage) : undefined,
+        page: parseOptionalPositiveInt(query.page),
+        perPage: parseOptionalPositiveInt(query.perPage),
         status: query.status,
       })
       return { success: true as const, data: detail }

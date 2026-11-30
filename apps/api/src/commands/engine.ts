@@ -868,7 +868,7 @@ async function handlePostExecution(
     )
   }
 
-  // 4. Emit webhook event (non-blocking) with revalidation metadata
+  // 4. Keep webhook listeners alive until they finish queueing the event.
   try {
     const derived = deriveWebhookEvent(
       envelope,
@@ -889,11 +889,16 @@ async function handlePostExecution(
           }
         | undefined)
 
-      await eventBus.emit(derived.eventType, {
-        before: derived.before,
-        after: derived.after,
-        metadata: derived.metadata,
-      })
+      const dispatch = eventBus.emit(
+        derived.eventType,
+        { before: derived.before, after: derived.after, metadata: derived.metadata },
+        { mode: 'sync' }
+      )
+      if (ctx.executionCtx) {
+        scheduleDeferredWork(ctx, dispatch, 'webhook_event_dispatch')
+      } else {
+        await dispatch
+      }
 
       if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
         scheduleDeferredWork(

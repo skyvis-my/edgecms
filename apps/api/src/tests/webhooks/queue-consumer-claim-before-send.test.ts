@@ -18,7 +18,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils'
-import { webhooks, webhookDeliveries } from '../../database/schema/webhooks.schema'
+import { webhooks } from '../../database/schema/webhooks.schema'
 import { signPayload } from '../../webhooks/webhook-delivery.service'
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 
@@ -85,7 +85,11 @@ function createFakeDb(headers: Record<string, string> | null = null) {
     update: vi.fn().mockImplementation(() => ({
       set: vi.fn().mockImplementation((patch: Record<string, unknown>) => ({
         where: vi.fn().mockImplementation(async () => {
+          if (failWriteStatuses.has(String(patch.status))) {
+            throw new Error('D1 write failed: worker evicted before commit')
+          }
           if (deliveries[0]) Object.assign(deliveries[0], patch)
+          return { meta: { changes: 1 } }
         }),
       })),
     })),
@@ -111,7 +115,7 @@ function buildMessage(eventId: string): WebhookQueueMessage {
   }
 }
 
-function queueMessage(body: WebhookQueueMessage, attempts = 0) {
+function queueMessage(body: WebhookQueueMessage, attempts = 1) {
   return {
     id: `msg-${body.eventPayload.id}-${attempts}`,
     timestamp: new Date(),
@@ -200,7 +204,7 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
 
     // Attempt 1: POST succeeds, the 'delivered' write throws (eviction).
     fake.failWriteStatuses.add('delivered')
-    const first = queueMessage(buildMessage('event-inflight-1'), 0)
+    const first = queueMessage(buildMessage('event-inflight-1'), 1)
     await handleQueue(createBatch([first]), mockEnv)
     expect(mockFetch).toHaveBeenCalledTimes(1)
     expect(first.retry).toHaveBeenCalledTimes(1)
@@ -216,7 +220,7 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
 
     // Attempt 2 (redelivery of the same message body): must NOT re-POST.
     fake.failWriteStatuses.clear()
-    const second = queueMessage(buildMessage('event-inflight-1'), 1)
+    const second = queueMessage(buildMessage('event-inflight-1'), 2)
     await handleQueue(createBatch([second]), mockEnv)
 
     expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -229,8 +233,8 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
     const fake = createFakeDb()
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
 
-    const a = queueMessage(buildMessage('event-twin-1'), 0)
-    const b = queueMessage(buildMessage('event-twin-1'), 0)
+    const a = queueMessage(buildMessage('event-twin-1'), 1)
+    const b = queueMessage(buildMessage('event-twin-1'), 1)
     await handleQueue(createBatch([a, b]), mockEnv)
 
     expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -244,10 +248,10 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
     const fake = createFakeDb()
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
 
-    await handleQueue(createBatch([queueMessage(buildMessage('event-done-1'), 0)]), mockEnv)
+    await handleQueue(createBatch([queueMessage(buildMessage('event-done-1'), 1)]), mockEnv)
     expect(fake.deliveries[0]).toMatchObject({ status: 'delivered' })
 
-    const again = queueMessage(buildMessage('event-done-1'), 1)
+    const again = queueMessage(buildMessage('event-done-1'), 2)
     await handleQueue(createBatch([again]), mockEnv)
     expect(mockFetch).toHaveBeenCalledTimes(1)
     expect(again.ack).toHaveBeenCalledTimes(1)
@@ -274,7 +278,7 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
       createdAt: stale,
     })
 
-    const msg = queueMessage(buildMessage('event-stale-1'), 1)
+    const msg = queueMessage(buildMessage('event-stale-1'), 2)
     await handleQueue(createBatch([msg]), mockEnv)
 
     expect(mockFetch).toHaveBeenCalledTimes(1)
@@ -288,7 +292,7 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
     mockFetch.mockResolvedValue(new Response('Internal Server Error', { status: 500 }))
 
-    const msg = queueMessage(buildMessage('event-fail-1'), 0)
+    const msg = queueMessage(buildMessage('event-fail-1'), 1)
     await handleQueue(createBatch([msg]), mockEnv)
 
     expect(mockFetch).toHaveBeenCalledTimes(1)

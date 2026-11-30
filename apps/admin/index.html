@@ -28,31 +28,6 @@
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 
-    <!--
-      Report-only CSP: observe violations before enforcing. It shadows the
-      ENFORCED policy shipped in public/_headers (same img/frame/connect shape)
-      plus the allowances only the dev server needs: Vite HMR websocket (ws:/wss:),
-      a directly reached API (http://localhost:8787) and the default live-preview
-      target (http://localhost:3000).
-      - img-src https: keeps OAuth avatars (user.image: Google/Microsoft sign-in)
-        and remote content images loading; the admin itself serves media from 'self'.
-      - frame-src must admit the live-preview iframe target, which is a free-text
-        editor field (any http(s) origin), so remote https framing cannot be
-        narrowed to configured origins without a preview-origin allowlist.
-      - connect-src is 'self' + localhost dev only: the SPA always calls the API
-        through the relative /api base path on its own origin (see
-        src/lib/api-base-path.ts), so no environment API host belongs in a
-        build artifact that ships everywhere.
-      There is no CSP violation collector yet (no report-to/report-uri endpoint in
-      the API), so reports land in the devtools console only.
-      Note: Vite dev's inline react-refresh preamble will report under
-      script-src 'self'; production builds emit no inline scripts.
-    -->
-    <meta
-      http-equiv="Content-Security-Policy-Report-Only"
-      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' http://localhost:8787 ws: wss:; frame-src 'self' blob: http://localhost:3000 http://127.0.0.1:3000 http://localhost:* http://127.0.0.1:* https:; object-src 'none'; base-uri 'self'"
-    />
-
     <!-- Primary Meta Tags -->
     <title>EdgeCMS Admin</title>
     <meta name="title" content="EdgeCMS Admin" />

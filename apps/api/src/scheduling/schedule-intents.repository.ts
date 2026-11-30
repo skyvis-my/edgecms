@@ -1,5 +1,6 @@
 import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
+import { clampCount } from '@/shared/utils/pagination'
 import { scheduleIntents } from '@/database/schema/scheduling.schema'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
@@ -150,8 +151,11 @@ export const scheduleIntentsRepository = {
    * tenant users must never be able to act on other tenants' intents.
    * Drivers without update/RETURNING degrade to the legacy plain SELECT.
    */
-  async claimPending(db: Database, limit = 20, tenantScope?: string): Promise<ScheduleIntentRow[]> {
+  async claimPending(db: Database, requestedLimit = 20, tenantScope?: string): Promise<ScheduleIntentRow[]> {
     if (!hasSelect(db)) return []
+    // A negative or NaN drizzle limit emits no LIMIT clause at all, which would
+    // let the sweeper claim every due intent in one pass.
+    const limit = clampCount(requestedLimit, 20, 100)
     const now = new Date().toISOString()
     const conditions = [
       inArray(scheduleIntents.status, ['pending', 'cancelled']),

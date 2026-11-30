@@ -542,7 +542,11 @@ async function setupMockApi(page: Page, state: MockState) {
     }
 
     if (method === 'GET' && routeMatches(pathname, '/admin/users')) {
-      await fulfillJson(route, state.users)
+      await fulfillJson(route, {
+        success: true,
+        data: state.users,
+        pagination: { page: 1, perPage: 100, total: state.users.length, hasMore: false },
+      })
       return
     }
 
@@ -632,9 +636,10 @@ test('smoke: entries CRUD flow (create + delete)', async ({ page }) => {
   await page.getByRole('link', { name: 'Back to Entries' }).click()
 
   await expect(page).toHaveURL(/\/tenants\/acme\/collections\/posts\/entries/)
-  await expect(page.getByText('smoke-entry').first()).toBeVisible()
+  const entry = page.getByRole('row').filter({ hasText: 'smoke-entry' })
+  await expect(entry).toBeVisible()
 
-  await page.getByRole('button', { name: 'Delete' }).first().click()
+  await entry.getByRole('button', { name: 'Delete' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
 
   await expect(page.getByText('smoke-entry')).toHaveCount(0)
