@@ -24,9 +24,9 @@ function fullBindings(): Partial<Env> {
 }
 
 describe('isDevEnvironment', () => {
-  it('treats unset marker as dev (bare tests / local tooling)', () => {
-    expect(isDevEnvironment(undefined)).toBe(true)
-    expect(isDevEnvironment({})).toBe(true)
+  it('refuses an unset marker (fail closed; dev needs an explicit marker)', () => {
+    expect(isDevEnvironment(undefined)).toBe(false)
+    expect(isDevEnvironment({})).toBe(false)
   })
 
   it('recognizes dev markers case-insensitively', () => {

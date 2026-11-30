@@ -131,8 +131,17 @@ function hashIdsKey(joined: string): string {
   return `hash:${hash.toString(16)}:${joined.length}`
 }
 
+/**
+ * Canonical id set → sorted, deduplicated. Callers pass ids in render order, so
+ * without this the same set produced one cache entry per permutation and every
+ * permutation re-fetched the same rows.
+ */
+export function canonicalEntryIds(ids: readonly string[]): string[] {
+  return Array.from(new Set(ids.filter((id) => id.length > 0))).sort()
+}
+
 export function useEntriesByIds(ids: string[]) {
-  const sortedIds = [...ids].sort()
+  const sortedIds = canonicalEntryIds(ids)
   const joinedIds = sortedIds.join(',')
   // Keep the query key small: hash when the joined key would exceed ~200 chars.
   const batchKey = joinedIds.length > 200 ? hashIdsKey(joinedIds) : joinedIds

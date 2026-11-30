@@ -14,6 +14,7 @@ export type AuthorizationSubject =
   | 'asset'
   | 'user'
   | 'settings'
+  | 'webhooks'
 
 export type AuthorizationAbility = ReturnType<typeof createAuthorizationAbility>
 
@@ -187,6 +188,11 @@ export function createAuthorizationAbility(
   // Apply custom permissions from database
   if (customPermissions && customPermissions.length > 0) {
     for (const perm of customPermissions) {
+      // A row carrying conditions states a restriction this gate cannot evaluate
+      // (no field/ownership predicates exist yet). Honouring it as a plain grant
+      // would over-grant, so it grants nothing. `permissions.conditions` is
+      // therefore write-refused at rbac.service.ts, not just ignored here.
+      if (hasUnenforceableConditions(perm)) continue
       const subject = mapDbSubjectToAuthorizationSubject(perm.subject)
       const action = mapDbActionToAuthorizationAction(perm.action)
       if (subject && action) {
@@ -198,22 +204,100 @@ export function createAuthorizationAbility(
   return build()
 }
 
+/**
+ * True when a permission row asserts a restriction the runtime cannot evaluate.
+ * NULL / blank conditions mean "no restriction" and stay fully honoured, so only
+ * hand-written or future rows are affected.
+ */
+export function hasUnenforceableConditions(perm: { conditions?: string | null }): boolean {
+  return typeof perm.conditions === 'string' && perm.conditions.trim() !== ''
+}
+
+
+/**
+ * The vocabulary of `permissions.subject` values this gate consumes.
+ *
+ * SINGLE SOURCE OF TRUTH: `mapDbSubjectToAuthorizationSubject` reads this table
+ * and `isTenantAssignableDbSubject` validates writes against the same table, so
+ * the writable set can never be wider than what the gate honours. Adding a new
+ * resource here is a deliberate act; until then a tenant cannot pre-mint a
+ * subject that silently starts granting on upgrade.
+ */
+type DbSubjectKind = {
+  readonly prefix: string
+  readonly instance: AuthorizationSubject
+  readonly wildcard?: AuthorizationSubject
+}
+
+const DB_SUBJECT_KINDS: readonly DbSubjectKind[] = [
+  { prefix: 'collection', instance: 'collection', wildcard: 'collection:*' },
+  { prefix: 'entry', instance: 'entry' },
+  { prefix: 'asset', instance: 'asset' },
+  { prefix: 'user', instance: 'user' },
+  { prefix: 'settings', instance: 'settings' },
+  // builtin-roles.ts grants admin `webhooks:*`; unmapped until now, so the row
+  // was stored and silently ignored. Nothing in resolveRequirement asserts
+  // 'webhooks' yet, so this adds no reachable grant — it only stops the row
+  // from being a lie.
+  { prefix: 'webhooks', instance: 'webhooks' },
+]
+
+/**
+ * Subjects `createAuthorizationAbility` asserts from the principal's own role.
+ * A tenant must never be able to store one:
+ * `TenantAdminApi`/`GlobalAdminApi` rows are already honoured by every
+ * tenant-admin mutation (resolveRequirement) and by the AI-command gate in
+ * commands/engine.ts, so minting one is privilege escalation, not a content
+ * grant. Read-only legacy rows are still honoured (see the compat pin in
+ * r3b-rbac-subject-allowlist.test.ts); the write path is what closes.
+ */
+const GATE_ASSERTED_SUBJECTS: readonly string[] = [
+  'all',
+  'GlobalAdminApi',
+  'TenantAdminApi',
+  'GlobalAdminUsers',
+  'TenantAdminUsers',
+]
+
+const DB_ACTION_GRANTING = ['manage', '*', 'read', 'mutate', 'create', 'update', 'delete', 'publish'] as const
+
+/** Pattern form of DB_SUBJECT_KINDS, for request-schema validation. */
+export const DB_SUBJECT_PATTERN = `^(\\*:\\*|${DB_SUBJECT_KINDS.map((k) => `${escapeRe(k.prefix)}:.+`).join('|')})$`
+
+/** Pattern form of the granting actions, for request-schema validation. */
+export const DB_ACTION_PATTERN = `^(${DB_ACTION_GRANTING.map(escapeRe).join('|')})$`
+
+/** Human-readable vocabulary for rejection messages. */
+export function describeDbSubjectVocabulary(): string {
+  return `*:* or one of ${DB_SUBJECT_KINDS.map((k) => `${k.prefix}:<slug|*>`).join(', ')}`
+}
+
+export function describeDbActionVocabulary(): string {
+  return DB_ACTION_GRANTING.join(', ')
+}
+
+function escapeRe(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
 /** Map database permission subject to authorization subject. */
-function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSubject | null {
+export function mapDbSubjectToAuthorizationSubject(dbSubject: string): AuthorizationSubject | null {
   // Direct mapping for API subjects
   if (dbSubject === 'TenantAdminApi') return 'TenantAdminApi'
   if (dbSubject === 'GlobalAdminApi') return 'GlobalAdminApi'
-  if (dbSubject === '*:*' || dbSubject.startsWith('collection:*')) return 'collection:*'
-  if (dbSubject.startsWith('collection:')) return 'collection'
-  if (dbSubject.startsWith('entry:')) return 'entry'
-  if (dbSubject.startsWith('asset:')) return 'asset'
-  if (dbSubject.startsWith('user:')) return 'user'
-  if (dbSubject.startsWith('settings:')) return 'settings'
+  if (dbSubject === '*:*') return 'collection:*'
+
+  for (const kind of DB_SUBJECT_KINDS) {
+    if (!dbSubject.startsWith(`${kind.prefix}:`)) continue
+    return dbSubject.slice(kind.prefix.length + 1) === '*' && kind.wildcard
+      ? kind.wildcard
+      : kind.instance
+  }
   return null
 }
 
 /** Map database permission action to authorization action. */
-function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
+export function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction | null {
   if (dbAction === 'manage' || dbAction === '*') return 'manage'
   if (dbAction === 'read') return 'read'
   if (dbAction === 'mutate') return 'mutate'
@@ -222,6 +306,24 @@ function mapDbActionToAuthorizationAction(dbAction: string): AuthorizationAction
   }
   return null
 }
+
+/**
+ * Can a tenant store a permission row with this subject? True only when the gate
+ * actually consumes the subject AND the subject is not one the gate reserves for
+ * role identity. Unknown subjects therefore fail CLOSED both here (write) and in
+ * `createAuthorizationAbility` (read), which keeps pre-existing rows readable
+ * without ever widening access.
+ */
+export function isTenantAssignableDbSubject(dbSubject: string): boolean {
+  if (GATE_ASSERTED_SUBJECTS.includes(dbSubject)) return false
+  return mapDbSubjectToAuthorizationSubject(dbSubject) !== null
+}
+
+/** Can a tenant store a permission row with this action? */
+export function isTenantAssignableDbAction(dbAction: string): boolean {
+  return mapDbActionToAuthorizationAction(dbAction) !== null
+}
+
 
 export function defineAbilityForPrincipal(principal: AuthorizationPrincipal): AuthorizationAbility {
   return createAuthorizationAbility(principal)

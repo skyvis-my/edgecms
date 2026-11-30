@@ -189,12 +189,16 @@ bun scripts/classify-migrations.ts \
 
 Verdicts: exit `0` all additive (auto-apply), `1` at least one destructive
 (halt), `2` input error or unparseable SQL (halt, fail closed). A file is
-destructive when it contains `TRUNCATE`, any `DELETE`, `UPDATE` without `WHERE`,
-any leading `DROP`, `ALTER TABLE ... DROP|RENAME`, or a `CREATE UNIQUE INDEX`
-targeting a table the file does not create. All four SQLite identifier forms
+destructive when it contains `TRUNCATE`, any `DELETE`, `UPDATE` without a real
+`WHERE` (a wholly tautological `WHERE 1 = 1` / `WHERE true` counts as absent),
+`DROP TABLE|INDEX|VIEW|TRIGGER|COLUMN` anywhere in a statement, `ALTER TABLE ...
+DROP|RENAME`, `INSERT OR REPLACE`, `ON CONFLICT ... DO UPDATE`, or a
+`CREATE UNIQUE INDEX` targeting a table the file does not create. All four SQLite identifier forms
 (bare, `"double"`, `[bracket]`, `` `backtick` ``) are understood, and this repo's
 own migrations use backticks, so plain-regex scanning of raw text is not a
-substitute. `UPDATE ... WHERE` is reported as `review`, not blocked.
+substitute. `UPDATE ... WHERE <predicate>` is reported as `review`, not blocked:
+"guarded" means only that a non-tautological predicate is present, not that the
+affected row count is small or that the predicate is correct.
 
 Override path when a destructive migration is intentional (guarded table
 rebuilds such as `0036_r2_gc_tenant_unique.sql` / `0037_dead_deliveries_tenant_id.sql`):

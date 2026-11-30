@@ -152,6 +152,7 @@ const mockUsersService = {
 }
 const mockUsersRepository = {
   countAll: vi.fn(async () => 1),
+  hasAnyUser: vi.fn(async () => true),
   findRoleById: vi.fn(async () => 'admin'),
   findFirstUserId: vi.fn(async () => 'bench-user-1'),
 }
@@ -775,7 +776,10 @@ describe('API in-process benchmark contract', () => {
         assertResponse: (_response, body) => {
           const parsed = parseJsonBody(body) as { needsOnboarding?: unknown }
           expect(parsed.needsOnboarding).toBe(false)
-          expect(mockUsersRepository.countAll).toHaveBeenCalled()
+          // Anonymous hot path must answer from the existence probe; the
+          // whole-table aggregate is reserved for authenticated callers.
+          expect(mockUsersRepository.hasAnyUser).toHaveBeenCalled()
+          expect(mockUsersRepository.countAll).not.toHaveBeenCalled()
         },
       },
       {

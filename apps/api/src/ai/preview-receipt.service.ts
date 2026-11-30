@@ -314,7 +314,13 @@ export async function verifyPreviewReceipt(options: {
     }
   }
 
-  // Optional: check caller-provided commands if passed
+  // Optional: check caller-provided commands if passed.
+  // Contract with the engine: `commandsToVerify` must be the canonical plan the
+  // receipt was minted over. For a transaction that is the staged TOP-LEVEL
+  // array — `[transactionParent]`, since createPreviewReceipt hashes exactly
+  // what it was handed — and the engine verifies against the parent envelope
+  // first (commands/engine.ts:verifyTransactionReceiptSafely). The subset branch
+  // below stays for receipts whose staged commands are replayed individually.
   if (commandsToVerify && commandsToVerify.length > 0) {
     if (commandsToVerify.length === receipt.commands.length) {
       const callerHash = await computeCommandsHash(commandsToVerify)

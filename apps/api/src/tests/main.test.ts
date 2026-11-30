@@ -180,6 +180,7 @@ describe('Main API app (Elysia integration)', () => {
     __resetRateLimitState()
     __resetCorsCacheForTests()
     mockWorkerEnv.EDGE_PLUGINS_JSON = undefined
+    mockWorkerEnv.API_DOCS = undefined
     mockWorkerEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS = undefined
     mockWorkerEnv.JWT_HS256_SECRET = undefined
     mockWorkerEnv.JWT_ISSUER = undefined
@@ -260,12 +261,23 @@ describe('Main API app (Elysia integration)', () => {
     expect(body.subsystems.webhooks.status).toBe('ok')
   })
 
-  it('serves the scoped OpenAPI docs route without admin auth', async () => {
+  it('serves the scoped OpenAPI docs route only on explicit opt-in', async () => {
+    mockWorkerEnv.API_DOCS = 'true'
     const app = await importApp()
     const response = await app.handle(new Request('http://localhost/api/docs'))
 
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toContain('text/html')
+  })
+
+  it('hides the OpenAPI docs route by default (route map is not public)', async () => {
+    mockWorkerEnv.API_DOCS = undefined
+    const app = await importApp()
+    const response = await app.handle(new Request('http://localhost/api/docs'))
+
+    expect(response.status).toBe(404)
+    const subPath = await app.handle(new Request('http://localhost/api/docs/openapi.json'))
+    expect(subPath.status).toBe(404)
   })
 
   it('serves API root health endpoint with per-subsystem status', async () => {

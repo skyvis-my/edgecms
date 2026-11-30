@@ -29,6 +29,8 @@ export type AccessTokenClaims = {
   trl?: string
   rv?: number
   pv?: number
+  /** Revision of the users GLOBAL role; revokes role/admin demotion. */
+  grv?: number
   email?: string
   sa?: number
   iss?: string
@@ -45,6 +47,7 @@ export type CreateAccessTokenInput = {
   trl?: string
   rv?: number
   pv?: number
+  grv?: number
   email?: string
   sa?: boolean
 }
@@ -107,8 +110,9 @@ async function signHs256Signature(signingInput: string, secret: string): Promise
 /**
  * Mint a short-lived stateless RBAC access token.
  *
- * Encodes global role + single-tenant membership so the hot path can
- * authorize without D1 reads. Covers one tenant per token to bound size.
+ * Encodes global role (+ its revision, `grv`) and single-tenant membership so
+ * the hot path can authorize without D1 reads. Covers one tenant per token to
+ * bound size.
  */
 export async function createAccessToken(
   input: CreateAccessTokenInput,
@@ -132,6 +136,7 @@ export async function createAccessToken(
   if (input.trl) payload.trl = input.trl
   if (typeof input.rv === 'number') payload.rv = input.rv
   if (typeof input.pv === 'number') payload.pv = input.pv
+  if (typeof input.grv === 'number') payload.grv = input.grv
   if (input.email) payload.email = input.email
   if (input.sa) payload.sa = 1
 
@@ -175,6 +180,8 @@ export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenCla
   if (rv !== undefined) claims.rv = rv
   const pv = asRevision(record.pv)
   if (pv !== undefined) claims.pv = pv
+  const grv = asRevision(record.grv)
+  if (grv !== undefined) claims.grv = grv
   const email = asClaimString(record.email)
   if (email) claims.email = email
   if (record.sa === 1 || record.sa === true) claims.sa = 1

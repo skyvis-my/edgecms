@@ -22,6 +22,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { commandScopeOf } from '../command-scope'
 import { type CommandQueueItem, db } from '../local-db'
 import { queueCommand } from '../queue-command'
 import { triggerSync } from '../sync-scheduler'
@@ -109,8 +110,9 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         },
       }
 
-      // Queue the merged command as pending
-      await queueCommand(mergedEnvelope as never)
+      // Queue the merged command under the conflicted record's own scope, so a
+      // retry can never move the write into whichever tenant is active now.
+      await queueCommand(mergedEnvelope as never, commandScopeOf(conflict))
 
       // Delete the conflicted item
       if (conflict.id !== undefined) {

@@ -1,5 +1,5 @@
 import type { Database } from '@/database/db'
-import { type EntryRow, entriesRepository } from '@/entries/entries.repository'
+import { type EntryRow, entriesRepository, ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import { type RelationRow, relationsRepository } from './relations.repository'
 
 /**
@@ -70,6 +70,10 @@ export const relationsResolver = {
 
   /**
    * Batch-fetch multiple entries by IDs to avoid N+1 queries.
+   *
+   * A page can legitimately link more targets than one batch accepts (the
+   * repository throws above ENTRY_BATCH_MAX_IDS and truncates at it), so the
+   * ids are chunked and the results concatenated instead of failing the read.
    */
   async batchFetchEntries(
     db: Database,
@@ -79,7 +83,17 @@ export const relationsResolver = {
     if (entryIds.length === 0) {
       return []
     }
-    return entriesRepository.findByIds(db, entryIds, tenantId)
+    if (entryIds.length <= ENTRY_BATCH_MAX_IDS) {
+      return entriesRepository.findByIds(db, entryIds, tenantId)
+    }
+    const chunks: string[][] = []
+    for (let i = 0; i < entryIds.length; i += ENTRY_BATCH_MAX_IDS) {
+      chunks.push(entryIds.slice(i, i + ENTRY_BATCH_MAX_IDS))
+    }
+    const batches = await Promise.all(
+      chunks.map((chunk) => entriesRepository.findByIds(db, chunk, tenantId))
+    )
+    return batches.flat()
   },
 
   /**

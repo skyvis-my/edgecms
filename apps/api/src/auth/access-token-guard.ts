@@ -1,10 +1,12 @@
 import type { ActorRole, TenantActorRole } from './rbac'
 import type { AccessTokenClaims } from './jwt'
 import {
-  getAuthRevision,
-  getPermissionRevision,
+  isGlobalRevisionRevoked,
   isRevisionFresh,
   isTokenFresh,
+  readAuthRevision,
+  readGlobalAuthRevision,
+  readPermissionRevision,
 } from './auth-revision'
 
 export type FastPathActor = {
@@ -41,8 +43,9 @@ function asFastPathTenantRole(role: string | undefined): TenantActorRole | undef
  * Stateless fast path: trust signature-verified RBAC claims instead of D1 reads.
  *
  * - `hit`: claims cover this request; use `actor` with zero D1 reads.
- * - `stale`: claims are for this tenant but a revision bump invalidated them.
- *   Caller must reject with `TOKEN_STALE` so the client refreshes — never
+ * - `stale`: a revision bump (tenant auth, tenant permissions, or the users
+ *   global role) invalidated these claims. Caller must reject with
+ *   `TOKEN_STALE` so the client refreshes — never
  *   silently fall back, or role demotions would stay effective until TTL expiry.
  * - `miss`: token cannot cover this request (wrong tenant, global-only token
  *   on a tenant route, unrecognized shape). Caller falls back to the D1 path.
@@ -61,11 +64,17 @@ export async function resolveFastPathActor(input: {
     if (!claims.tid || !claims.trl || claims.tsl !== tenantSlug) return { kind: 'miss' }
 
     if (!isTokenFresh(claims.iat)) {
-      const [storedRv, storedPv] = await Promise.all([
-        getAuthRevision(kv, claims.sub, claims.tid),
-        getPermissionRevision(kv, claims.tid),
+      const [storedRv, storedPv, storedGrv] = await Promise.all([
+        readAuthRevision(kv, claims.sub, claims.tid),
+        readPermissionRevision(kv, claims.tid),
+        readGlobalAuthRevision(kv, claims.sub),
       ])
-      if (!isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv })) {
+      // Tenant revocations use the match rule; the global revision uses the
+      // revoked rule, so a global-role bump also kills this tenant token.
+      if (
+        !isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv }) ||
+        isGlobalRevisionRevoked({ tokenGrv: claims.grv, storedGrv })
+      ) {
         return { kind: 'stale' }
       }
     }
@@ -88,8 +97,14 @@ export async function resolveFastPathActor(input: {
     return { kind: 'miss' }
   }
 
+  // Global-only token: same bump-and-check primitive as the tenant path, on
+  // the user's global-role revision. Young tokens keep the zero-I/O window;
+  // a token with no `iat` is treated as aged, so it is always checked.
   if (!isTokenFresh(claims.iat)) {
-    // Global-only token: TTL bounds staleness; KV has no global-role key yet.
+    const storedGrv = await readGlobalAuthRevision(kv, claims.sub)
+    if (isGlobalRevisionRevoked({ tokenGrv: claims.grv, storedGrv })) {
+      return { kind: 'stale' }
+    }
   }
   return {
     kind: 'hit',

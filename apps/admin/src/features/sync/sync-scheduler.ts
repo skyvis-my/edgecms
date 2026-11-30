@@ -1,6 +1,7 @@
 import { resolveApiBasePath } from '@/lib/api-base-path'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { prefixTenantPath } from '@/lib/tenant-path'
+import { syncStateKey } from './command-scope'
 import { db } from './local-db'
 import { sync } from './sync-engine'
 import { useSyncStore } from './sync-store'
@@ -121,7 +122,7 @@ async function executeSyncWithStateUpdates(): Promise<void> {
     const summary = await sync()
 
     // Update last sync time
-    const syncState = await db.syncState.get('global')
+    const syncState = await db.syncState.get(syncStateKey(getCurrentTenantSlug()))
     if (syncState?.lastSyncAt) {
       store.setLastSyncAt(syncState.lastSyncAt)
     }

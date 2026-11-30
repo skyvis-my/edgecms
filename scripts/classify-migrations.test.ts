@@ -288,6 +288,46 @@ describe('classify-migrations: pending-list + CLI contract (workflow consumption
     }))
 })
 
+describe('classify-migrations: row-replacing writes and blind guards (round-3 tightening)', () => {
+  it('flags INSERT OR REPLACE, which silently overwrites existing rows', () => {
+    const sql = 'INSERT OR REPLACE INTO entries (id, slug) VALUES (1, "a")'
+    expect(rules('x.sql', sql)).toContain('insert-or-replace')
+    expect(classifySql('x.sql', sql).status).toBe('destructive')
+  })
+
+  it('flags an upsert DO UPDATE leg but leaves DO NOTHING additive', () => {
+    expect(
+      rules('u.sql', 'INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET x = 1')
+    ).toContain('upsert-do-update')
+    expect(rules('n.sql', 'INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO NOTHING')).toEqual([])
+  })
+
+  it('treats a wholly tautological WHERE as unguarded', () => {
+    expect(rules('a.sql', 'UPDATE entries SET status = "draft" WHERE 1 = 1')).toContain(
+      'update-tautological-where'
+    )
+    expect(rules('b.sql', 'UPDATE entries SET status = "draft" WHERE true')).toContain(
+      'update-tautological-where'
+    )
+  })
+
+  it('keeps a bounded `WHERE 1=1 AND <predicate>` reviewable rather than destructive', () => {
+    // Generated SQL commonly prefixes `1=1` to make optional predicates easy to
+    // append; treating that as unguarded would block legitimate backfills.
+    const verdict = classifySql('c.sql', 'UPDATE entries SET x = 1 WHERE 1 = 1 AND tenant_id = "t"')
+    expect(verdict.status).toBe('additive')
+    expect(verdict.findings.map((f) => f.rule)).toContain('update-with-where')
+  })
+
+  it('catches an object drop that is not at the statement head', () => {
+    expect(rules('d.sql', 'CREATE TRIGGER t BEFORE INSERT ON a BEGIN DROP TABLE legacy; END')).toContain('drop')
+  })
+
+  it('does not forge a drop finding from the words inside a quoted value', () => {
+    expect(rules('q.sql', "INSERT INTO t (label) VALUES ('drop table evidence')")).toEqual([])
+  })
+})
+
 function mkdirLike(dir: string): string {
   mkdirSync(dir, { recursive: true })
   return dir

@@ -35,6 +35,25 @@ const casRejectedBindings = new WeakSet<object>()
 const VERSION_INCREMENT_MAX_ATTEMPTS = 3
 
 /**
+ * Wall-clock pause before retry attempt N+1 (index 0 -> before attempt 2).
+ *
+ * Workers KV accepts one write per key per second, so a retry issued
+ * immediately re-uses the window that just rejected the write and burns an
+ * attempt. These delays are what make attempts 2 and 3 able to land; they are
+ * paid only after a failure, never on the happy path.
+ */
+export const VERSION_INCREMENT_RETRY_DELAYS_MS: readonly number[] = [1_100, 2_200]
+
+function retryDelayMs(delays: readonly number[], attempt: number): number {
+  if (attempt >= delays.length) return delays[delays.length - 1] ?? 0
+  return delays[attempt] ?? 0
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+/**
  * `cas` is not declared in the pinned @cloudflare/workers-types
  * (KVNamespacePutOptions in 4.20260702.1 has only expiration/expirationTtl/
  * metadata, and getWithMetadata exposes `metadata`, not `metadatas`). The
@@ -262,7 +281,9 @@ export const kvService = {
    * fresh authoritative KV read (never the L1) clamped up to the isolate
    * high-water mark, and the write is issued with KV compare-and-swap when the
    * binding exposes a cas token, retried up to
-   * {@link VERSION_INCREMENT_MAX_ATTEMPTS} times on conflict. A peer isolate
+   * {@link VERSION_INCREMENT_MAX_ATTEMPTS} times on conflict, pausing
+   * {@link VERSION_INCREMENT_RETRY_DELAYS_MS} between attempts so a retry does
+   * not re-use the same one-write-per-second KV window. A peer isolate
    * holding a stale L1 therefore cannot publish a lower counter and resurrect
    * invalidated snapshot keys; worst case it loses the CAS race, re-reads, and
    * bumps higher.
@@ -283,8 +304,10 @@ export const kvService = {
     kv: KVNamespace,
     collectionSlug: string,
     locale: string,
-    tenantScope?: string
+    tenantScope?: string,
+    options?: { retryDelaysMs?: readonly number[] }
   ): Promise<number> {
+    const delays = options?.retryDelaysMs ?? VERSION_INCREMENT_RETRY_DELAYS_MS
     const cacheKey = versionCacheKey(collectionSlug, locale, tenantScope)
     const key = versionKey(collectionSlug, locale, tenantScope)
     const binding = kv as unknown as CasAwareKvBinding
@@ -332,6 +355,12 @@ export const kvService = {
           attempt,
           error: message,
         })
+        // A same-key throttle or CAS loss needs a real window before the next
+        // write; the cas-unsupported branch above intentionally does not wait,
+        // because it is capability discovery and the plain put always follows.
+        if (attempt < VERSION_INCREMENT_MAX_ATTEMPTS) {
+          await sleepMs(retryDelayMs(delays, attempt - 1))
+        }
       }
     }
 

@@ -1,23 +1,45 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
 // Mock the local-db module so Dexie is never actually instantiated
-vi.mock('./local-db', () => ({
-  db: {
-    commandQueue: {
-      where: vi.fn().mockReturnValue({
-        equals: vi.fn().mockReturnValue({
-          count: vi.fn().mockResolvedValue(0),
-        }),
+//
+// Fixture update (lane l2-admin-sync-tenancy): the store now reads through the
+// tenant-scoped helpers, which query the `[tenantSlug+status]` compound index.
+// The helpers below are wired to the same mocked `commandQueue.where` the tests
+// already stub, so every existing assertion still describes the same behaviour.
+vi.mock('./local-db', () => {
+  const GLOBAL_TENANT_SCOPE = '__global__'
+  const UNASSIGNED_TENANT_SCOPE = '__unassigned__'
+
+  const commandQueue = {
+    where: vi.fn().mockReturnValue({
+      equals: vi.fn().mockReturnValue({
+        count: vi.fn().mockResolvedValue(0),
       }),
+    }),
+  }
+
+  const currentCommandScope = () =>
+    (typeof localStorage !== 'undefined' && localStorage.getItem('edgecms:active-tenant')) ||
+    GLOBAL_TENANT_SCOPE
+
+  return {
+    GLOBAL_TENANT_SCOPE,
+    UNASSIGNED_TENANT_SCOPE,
+    currentCommandScope,
+    countCommandsForCurrentTenant: (status: string) =>
+      commandQueue.where('[tenantSlug+status]').equals([currentCommandScope(), status]).count(),
+    countUnassignedCommands: vi.fn().mockResolvedValue(0),
+    db: {
+      commandQueue,
+      collections: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
+      entries: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
+      schemaSnapshots: { count: vi.fn().mockResolvedValue(0) },
+      relations: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
+      syncState: { get: vi.fn(), put: vi.fn() },
+      transaction: vi.fn(),
     },
-    collections: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
-    entries: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
-    schemaSnapshots: { count: vi.fn().mockResolvedValue(0) },
-    relations: { toArray: vi.fn(), put: vi.fn(), bulkPut: vi.fn() },
-    syncState: { get: vi.fn(), put: vi.fn() },
-    transaction: vi.fn(),
-  },
-}))
+  }
+})
 
 const { useSyncStore } = await import(`./sync-store?bypass=${Date.now()}`)
 
@@ -123,11 +145,15 @@ describe('SyncStore', () => {
 
       db.commandQueue.where.mockImplementation((field: string) => {
         return {
-          equals: (value: string) => {
-            if (field === 'status' && value === 'pending') {
+          equals: (value: string | string[]) => {
+            // Both the legacy `status` index and the tenant-scoped compound
+            // index resolve to the same requested status here.
+            const status = Array.isArray(value) ? value[1] : value
+            const byStatus = field === 'status' || field === '[tenantSlug+status]'
+            if (byStatus && status === 'pending') {
               return { count: pendingCountMock }
             }
-            if (field === 'status' && value === 'conflicted') {
+            if (byStatus && status === 'conflicted') {
               return { count: conflictCountMock }
             }
             return { count: vi.fn().mockResolvedValue(0) }

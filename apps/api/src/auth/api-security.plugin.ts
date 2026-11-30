@@ -16,6 +16,7 @@ import {
   consumeRateLimitDistributed,
   getRateLimitKey,
   getRateLimitPolicy,
+  resolveRateLimitClientIdentity,
 } from './rate-limit.middleware'
 import {
   type ActorRole,
@@ -93,6 +94,21 @@ function shouldRateLimitRequest(pathname: string): boolean {
   if (!isApiRequestPath(pathname)) return false
   if (isHealthPath(pathname) || pathname === '/api/docs') return false
   return true
+}
+
+/**
+ * The OpenAPI document enumerates every admin and tenant route with its
+ * parameters and auth scheme, so it is a roadmap for attackers. It is served
+ * only on explicit opt-in: exposing a public route is a deploy decision, and
+ * keying it to the dev marker would publish the map from a production worker
+ * that merely has ENVIRONMENT=development left in it.
+ */
+function isApiDocsPath(pathname: string): boolean {
+  return pathname === '/api/docs' || pathname.startsWith('/api/docs/')
+}
+
+function apiDocsExposed(workerEnv: Partial<Env> | undefined): boolean {
+  return parseBooleanEnv(workerEnv?.API_DOCS)
 }
 
 function isAssetsUploadPath(pathname: string): boolean {
@@ -173,6 +189,10 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const method = ctx.request.method
       const tenantSlug = extractTenantSlug(pathname)
       const typedEnv = env as Env
+      if (isApiDocsPath(pathname) && !apiDocsExposed(typedEnv)) {
+        ctx.set.status = 404
+        return createErrorEnvelope('NOT_FOUND', 'Not found')
+      }
       const shouldCheckAuthorization = requiresAuthorizationCheck(pathname, method)
 
       let accessClaims: AccessTokenClaims | undefined
@@ -244,7 +264,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       }
 
       if (shouldRateLimitRequest(pathname)) {
-        const clientIp = ctx.request.headers.get('cf-connecting-ip') ?? undefined
+        const { clientIp, clientHint } = resolveRateLimitClientIdentity(ctx.request.headers)
         const rateLimitPolicy = getRateLimitPolicy(pathname, method)
         // Safe-method public paths (no authorization requirement) are often
         // CDN-cacheable; a short-TTL L1 bucket avoids a blocking KV get per
@@ -252,7 +272,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         const isSafePublicRequest =
           SAFE_METHODS.has(method.toUpperCase()) && !shouldCheckAuthorization
         const rate = await consumeRateLimitDistributed(
-          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp),
+          getRateLimitKey(pathname, method, actorId, tenantSlug, clientIp, clientHint),
           {
             kv: typedEnv.CACHE,
             windowMs: rateLimitPolicy.windowMs,

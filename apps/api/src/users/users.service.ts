@@ -78,16 +78,27 @@ export function clampAdminUserPage(
   return { page: clampedPage, perPage: clampedPerPage }
 }
 
+export type AdminUserListResult = {
+  users: AdminUser[]
+  page: number
+  perPage: number
+  total: number
+  hasMore: boolean
+}
+
 export const usersService = {
   async findAdminUsers(
     db: Database,
     options: { tenantId?: string; superAdminEmails: string[]; page?: number; perPage?: number }
-  ): Promise<{ users: AdminUser[]; page: number; perPage: number }> {
+  ): Promise<AdminUserListResult> {
     const { page, perPage } = clampAdminUserPage(options.page, options.perPage)
-    const rows = await usersRepository.findForAdminListing(db, options.tenantId, {
-      limit: perPage,
-      offset: (page - 1) * perPage,
-    })
+    const [rows, total] = await Promise.all([
+      usersRepository.findForAdminListing(db, options.tenantId, {
+        limit: perPage,
+        offset: (page - 1) * perPage,
+      }),
+      usersRepository.countForAdminListing(db, options.tenantId),
+    ])
     const seen = new Set<string>()
     const users: AdminUser[] = []
 
@@ -113,6 +124,6 @@ export const usersService = {
       })
     }
 
-    return { users, page, perPage }
+    return { users, page, perPage, total, hasMore: page * perPage < total }
   },
 }

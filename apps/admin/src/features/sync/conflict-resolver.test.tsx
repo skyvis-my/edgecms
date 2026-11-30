@@ -4,6 +4,7 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { toast } from 'sonner'
 import { ConflictResolver } from './components/conflict-resolver'
+import { GLOBAL_TENANT_SCOPE } from './local-db'
 import * as queueModule from './queue-command'
 import * as schedulerModule from './sync-scheduler'
 import * as storeModule from './sync-store'
@@ -18,6 +19,9 @@ describe('ConflictResolver', () => {
       lastSyncAt: null,
       conflictCount: 0,
       pendingCount: 0,
+      schemaSnapshotCount: 0,
+      unassignedCount: 0,
+      countsForScope: GLOBAL_TENANT_SCOPE,
       error: null,
       setStatus: vi.fn(),
       setLastSyncAt: vi.fn(),
@@ -58,12 +62,17 @@ describe('ConflictResolver', () => {
     await user.click(screen.getByRole('button', { name: 'Apply Merge' }))
 
     await waitFor(() => {
+      // Restated assertion (contract change, lane l2-admin-sync-tenancy): a merged
+      // conflict is re-queued under the conflicted record's own tenant scope, so
+      // `queueCommand` now takes the scope as its second argument. The conflict in
+      // this fixture has no recorded tenant, i.e. the unscoped/global queue.
       expect(queueModule.queueCommand).toHaveBeenCalledWith(
         expect.objectContaining({
           payload: expect.objectContaining({
             data: { title: 'Server title', body: 'Server body' },
           }),
-        })
+        }),
+        GLOBAL_TENANT_SCOPE
       )
     })
 

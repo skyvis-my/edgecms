@@ -1,5 +1,6 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { commandScopeForTenant } from './command-scope'
 import { db } from './local-db'
 import { canQueueOfflineMutation, type OfflineHttpMethod } from './offline-http-queue'
 import { useSyncStore } from './sync-store'
@@ -41,7 +42,7 @@ async function enqueueHttpMutationCommand(request: {
       actor: { userId: 'local', source: 'admin' },
       timestamp: new Date().toISOString(),
     },
-    tenantSlug: getCurrentTenantSlug(),
+    tenantSlug: commandScopeForTenant(getCurrentTenantSlug()),
     status: 'pending',
     createdAt: new Date().toISOString(),
   })

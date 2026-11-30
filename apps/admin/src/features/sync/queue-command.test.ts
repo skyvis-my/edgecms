@@ -5,14 +5,20 @@ const { queueCommand } = await import(`./queue-command?bypass=${Date.now()}`)
 const mockAdd = vi.fn().mockResolvedValue(1)
 const mockRefreshCounts = vi.fn().mockResolvedValue(undefined)
 
-vi.mock('./local-db', () => ({
-  db: {
-    commandQueue: {
-      add: (...args: unknown[]) => mockAdd(...args),
-      where: vi.fn(),
+vi.mock('./local-db', async () => {
+  // Spread the real module so `commandScopeForTenant` keeps its production
+  // mapping; only the Dexie handle is stubbed.
+  const actual = await import('./local-db?queueCommandReal')
+  return {
+    ...actual,
+    db: {
+      commandQueue: {
+        add: (...args: unknown[]) => mockAdd(...args),
+        where: vi.fn(),
+      },
     },
-  },
-}))
+  }
+})
 
 vi.mock('./sync-store', () => ({
   useSyncStore: {

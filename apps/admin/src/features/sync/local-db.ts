@@ -1,4 +1,11 @@
+import {
+  GLOBAL_TENANT_SCOPE,
+  UNASSIGNED_TENANT_SCOPE,
+  currentCommandScope,
+  syncStateKey,
+} from './command-scope'
 import Dexie, { type Table } from 'dexie'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { logger } from '@/lib/logger'
 
 /**
@@ -79,6 +86,10 @@ export interface LocalRelation {
 
 /**
  * Command queue item for offline command storage and sync
+ *
+ * `tenantSlug` is the storage scope the command was queued under and is always a
+ * non-empty string for records written from now on: the active tenant slug, or
+ * one of the `GLOBAL_TENANT_SCOPE` / `UNASSIGNED_TENANT_SCOPE` sentinels.
  */
 export interface CommandQueueItem {
   id?: number // Auto-incremented by Dexie
@@ -110,6 +121,60 @@ export interface MediaQueueItem {
   createdAt: string
   syncedAt?: string
   error?: string
+}
+
+/**
+ * The scope vocabulary lives in `./command-scope` so that writers which only
+ * need to stamp a scope (for example `use-offline-mutation`) never import the
+ * Dexie singleton. Queue readers get it from this module, next to the records
+ * it describes.
+ */
+export { GLOBAL_TENANT_SCOPE, UNASSIGNED_TENANT_SCOPE, currentCommandScope, syncStateKey }
+
+function byQueueOrder(a: CommandQueueItem, b: CommandQueueItem): number {
+  return (a.id ?? 0) - (b.id ?? 0)
+}
+
+/**
+ * Conflicted commands visible in the active tenant scope.
+ *
+ * Unassigned (unknown provenance) conflicts are only listed from the unscoped
+ * view, so switching tenants cannot expose another tenant's payload.
+ */
+export async function listConflictsForCurrentTenant(): Promise<CommandQueueItem[]> {
+  const scope = currentCommandScope()
+  const [scoped, unassigned] = await Promise.all([
+    db.commandQueue.where('[tenantSlug+status]').equals([scope, 'conflicted']).toArray(),
+    scope === GLOBAL_TENANT_SCOPE
+      ? db.commandQueue
+          .where('[tenantSlug+status]')
+          .equals([UNASSIGNED_TENANT_SCOPE, 'conflicted'])
+          .toArray()
+      : Promise.resolve<CommandQueueItem[]>([]),
+  ])
+  return [...scoped, ...unassigned].sort(byQueueOrder)
+}
+
+export async function countCommandsForCurrentTenant(
+  status: CommandQueueItem['status']
+): Promise<number> {
+  const scope = currentCommandScope()
+  return db.commandQueue.where('[tenantSlug+status]').equals([scope, status]).count()
+}
+
+/** Queued commands whose tenant cannot be proven (pending or conflicted). */
+export async function countUnassignedCommands(): Promise<number> {
+  const [pending, conflicted] = await Promise.all([
+    db.commandQueue
+      .where('[tenantSlug+status]')
+      .equals([UNASSIGNED_TENANT_SCOPE, 'pending'])
+      .count(),
+    db.commandQueue
+      .where('[tenantSlug+status]')
+      .equals([UNASSIGNED_TENANT_SCOPE, 'conflicted'])
+      .count(),
+  ])
+  return pending + conflicted
 }
 
 /**
@@ -180,6 +245,9 @@ class EdgeCMSDatabase extends Dexie {
               actor: { userId: 'local', source: 'admin' },
               timestamp: item.createdAt,
             },
+            // The legacy HTTP queue never recorded a tenant, so the converted
+            // command cannot be attributed to one.
+            tenantSlug: UNASSIGNED_TENANT_SCOPE,
             status: 'pending',
             createdAt: item.createdAt,
           })
@@ -196,6 +264,36 @@ class EdgeCMSDatabase extends Dexie {
       syncState: 'id',
       mediaQueue: '++id, status, createdAt, type',
     })
+
+    // Version 6 namespaces the command queue by tenant: every record carries a
+    // scope and all queue reads go through [tenantSlug+status].
+    this.version(6)
+      .stores({
+        collections: 'id, slug',
+        entries: 'id, collectionId, slug, status, [collectionId+status]',
+        assets: 'id, filename, mimeType, createdAt',
+        schemaSnapshots: 'id, tenantId, schemaVersion, createdAt',
+        relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+        commandQueue: '++id, status, createdAt, tenantSlug, [tenantSlug+status]',
+        syncState: 'id',
+        mediaQueue: '++id, status, createdAt, type',
+      })
+      .upgrade(async (trans) => {
+        const commandQueue = trans.table('commandQueue')
+        // IndexedDB omits records whose indexed property is missing, so the
+        // unscoped rows are invisible to an index read and must be walked.
+        const records = (await commandQueue.toArray()) as CommandQueueItem[]
+        for (const record of records) {
+          if (record.id === undefined) continue
+          const tenantSlug = record.tenantSlug
+          const scope =
+            tenantSlug === undefined || tenantSlug === null || tenantSlug === ''
+              ? UNASSIGNED_TENANT_SCOPE
+              : tenantSlug
+          if (scope === tenantSlug) continue
+          await commandQueue.update(record.id, { tenantSlug: scope })
+        }
+      })
   }
 }
 
@@ -206,13 +304,13 @@ const db = new EdgeCMSDatabase()
  * Initialize the database with default sync state if needed
  */
 async function initializeDatabase(): Promise<void> {
-  // Check if global sync state exists
-  const globalState = await db.syncState.get('global')
+  const stateKey = syncStateKey(getCurrentTenantSlug())
+  const state = await db.syncState.get(stateKey)
 
-  if (!globalState) {
+  if (!state) {
     // Create initial sync state
     await db.syncState.put({
-      id: 'global',
+      id: stateKey,
       cursor: 0,
       lastSyncAt: '',
       status: 'idle',

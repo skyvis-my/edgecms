@@ -22,17 +22,21 @@
  * Destructive rules (fail-closed):
  *   - TRUNCATE (any)
  *   - DELETE (any, with or without WHERE)
- *   - UPDATE without WHERE
- *   - DROP (any statement starting with DROP)
+ *   - UPDATE without WHERE, or with a wholly tautological WHERE (`1=1`, `TRUE`)
+ *   - DROP (any statement starting with DROP, and any DROP TABLE|INDEX|VIEW|
+ *     TRIGGER|COLUMN appearing inside a statement)
  *   - ALTER TABLE ... DROP / RENAME
+ *   - INSERT OR REPLACE, and ON CONFLICT ... DO UPDATE (row-replacing writes)
  *   - CREATE UNIQUE INDEX ON a table this file does not create (data-
  *     dependent failure: unique constraint on populated columns)
  *   - unparseable input (unterminated comment/quote) is destructive, not
  *     silently skipped.
  *
- * UPDATE ... WHERE is reported as a non-destructive `update-with-where`
- * finding (per policy: guarded data mutation like backfills may auto-apply),
- * but it is still surfaced in the verdict for human review.
+ * UPDATE ... WHERE with a real predicate is reported as a non-destructive
+ * `update-with-where` finding (per policy: guarded data mutation like backfills
+ * may auto-apply), but it is still surfaced in the verdict for human review.
+ * "Guarded" means only that a non-tautological predicate is present — it is not
+ * a claim that the row count is small or that the predicate is correct.
  *
  * NOTE (audit findings that are deliberately NOT handled): comments are
  * stripped before matching (they could never hide keywords here), and
@@ -58,6 +62,9 @@ export type DestructiveRule =
   | 'drop'
   | 'alter-drop'
   | 'alter-rename'
+  | 'insert-or-replace'
+  | 'upsert-do-update'
+  | 'update-tautological-where'
   | 'create-unique-index-existing-table'
   | 'unparseable'
 
@@ -237,8 +244,32 @@ export function classifyStatement(
 
   if (head === 'DROP') findings.push({ rule: 'drop', destructive: true, statement: snippet })
 
+  // Head-only matching is blind to a chunk that merely CONTAINS an object drop
+  // (a trigger body, a compound statement). Match the object-form keywords
+  // anywhere instead; keyword-targeted rather than bare `\bDROP\b` so quoted
+  // values cannot forge a finding. ALTER is excluded — it reports alter-drop.
+  if (head !== 'DROP' && head !== 'ALTER' && /\bDROP\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)\b/i.test(dmlText)) {
+    findings.push({ rule: 'drop', destructive: true, statement: snippet })
+  }
+
+  // Row-replacing writes are the INSERT-shaped equivalent of an unguarded
+  // UPDATE: existing rows are silently overwritten, and an upsert's DO UPDATE
+  // leg can clobber the row it was meant to preserve.
+  if (/\bINSERT\s+OR\s+REPLACE\b/i.test(dmlText)) {
+    findings.push({ rule: 'insert-or-replace', destructive: true, statement: snippet })
+  }
+  if (/\bON\s+CONFLICT\b.*\bDO\s+UPDATE\b/i.test(dmlText)) {
+    findings.push({ rule: 'upsert-do-update', destructive: true, statement: snippet })
+  }
+
   if (/\bUPDATE\b/i.test(dmlText)) {
-    if (/\bWHERE\b/i.test(statement)) {
+    const whereClause = statement.match(/\bWHERE\b(.*)$/i)?.[1] ?? ''
+    // Presence of a WHERE was counted as a guard, so `WHERE 1=1` shipped as
+    // review-only. Only a predicate that is *entirely* tautological counts as
+    // unguarded — `WHERE 1=1 AND tenant_id = ?` is still bounded.
+    if (/\bWHERE\b/i.test(statement) && /^\s*(?:1\s*=\s*1|TRUE)\s*$/i.test(whereClause)) {
+      findings.push({ rule: 'update-tautological-where', destructive: true, statement: snippet })
+    } else if (/\bWHERE\b/i.test(statement)) {
       findings.push({ rule: 'update-with-where', destructive: false, statement: snippet })
     } else {
       findings.push({ rule: 'update-without-where', destructive: true, statement: snippet })

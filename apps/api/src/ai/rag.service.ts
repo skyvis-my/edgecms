@@ -168,6 +168,63 @@ export async function removeEntryVectors(
   }
 }
 
+/**
+ * Defense in depth for `searchRag`: Vectorize is an async projection of D1 and
+ * can always lag reality (a missed teardown, a direct SQL write, an in-flight
+ * unpublish). Re-read the candidate ids under the caller's tenant scope and
+ * keep only rows that are STILL published, so a stale vector can never serve a
+ * title/snippet for content that is no longer public.
+ *
+ * A read that ERRORS yields "nothing is visible" (the caller then falls through
+ * to the database ranking, which is authoritative by construction) rather than
+ * trusting the index. The one fail-open case is a driver that does not expose
+ * `findByIds` at all — same capability-probe idiom this file already uses for
+ * `collectionsRepository.findByIds`, logged so a silent degradation is visible.
+ */
+async function retainStillPublished(
+  db: Database,
+  matches: RagSearchResult[],
+  tenantScope: string
+): Promise<RagSearchResult[]> {
+  const ids = [
+    ...new Set(
+      matches
+        .map((match) => match.entryId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ),
+  ].slice(0, 100)
+  if (ids.length === 0) return []
+
+  if (typeof entriesRepository?.findByIds !== 'function') {
+    logger.warn('rag_visibility_recheck_unavailable', { candidates: ids.length })
+    return matches
+  }
+
+  let rows: Array<{ id: string; status: string }>
+  try {
+    rows = await entriesRepository.findByIds(db, ids, tenantScope)
+  } catch (err) {
+    logger.warn('rag_visibility_recheck_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return []
+  }
+
+  const published = new Set(
+    rows.filter((row) => row.status === 'published').map((row) => row.id)
+  )
+  const dropped = matches.filter((match) => !published.has(match.entryId))
+  if (dropped.length > 0) {
+    // Means the index still carries content D1 no longer publishes: teardown
+    // missed a path. Surface it instead of silently filtering forever.
+    logger.warn('rag_stale_vectors_filtered', {
+      entryIds: dropped.map((match) => match.entryId).join(','),
+      tenantScope,
+    })
+  }
+  return matches.filter((match) => published.has(match.entryId))
+}
+
 export const ragService = {
   /**
    * Removes an entry's vectors from Vectorize (see standalone
@@ -283,11 +340,21 @@ export const ragService = {
             }
           })
 
-        if (matches.length > 0) {
+        // Visibility is decided by D1, not by the index (see
+        // retainStillPublished). When every match is stale the request falls
+        // through to the database ranking below rather than returning empty.
+        const visible = await retainStillPublished(db, matches, tenantId ?? 'global')
+        if (visible.length > 0) {
           if (collectionSlug) {
-            return matches.filter((m) => m.collectionSlug === collectionSlug).slice(0, limit)
+            return visible.filter((m) => m.collectionSlug === collectionSlug).slice(0, limit)
           }
-          return matches.slice(0, limit)
+          return visible.slice(0, limit)
+        }
+        if (matches.length > 0) {
+          logger.info('rag_index_all_stale_falling_back', {
+            candidates: matches.length,
+            tenantScope: tenantId ?? 'global',
+          })
         }
       } catch (err) {
         logger.warn('vectorize_query_failed_falling_back', {

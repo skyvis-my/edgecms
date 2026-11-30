@@ -183,7 +183,16 @@ describe('queue consumer dedup (H2)', () => {
     expect(msg.ack).toHaveBeenCalledTimes(1)
     expect(fake.deliveries).toHaveLength(1)
     expect(fake.deliveries[0]).toMatchObject({ status: 'delivered', attempts: 1 })
-    expect(fake.setCalls).toHaveLength(1)
+    // Restated for the W2a contract: two UPDATEs, not one. The pre-POST
+    // in_flight claim (claimDelivery -> updateDeliveryRow) re-leases the
+    // existing row before the request goes out, and the result write
+    // (recordDelivery -> updateDeliveryRow) collapses the UNIQUE hit into the
+    // same row. The assertion's intent is unchanged: still ONE row, still
+    // collapsed by UNIQUE, still no second insert and no second POST (checked
+    // above by deliveries length + the fetch-count assertions in this file).
+    expect(fake.setCalls).toHaveLength(2)
+    expect(fake.setCalls[0]).toMatchObject({ status: 'in_flight' })
+    expect(fake.setCalls[1]).toMatchObject({ status: 'delivered' })
   })
 
   it('different events still produce separate delivery rows', async () => {

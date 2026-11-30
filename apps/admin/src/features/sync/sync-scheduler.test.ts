@@ -19,13 +19,19 @@ vi.mock('./sync-engine', () => ({
   sync: (...args: unknown[]) => mockSync(...args),
 }))
 
-vi.mock('./local-db', () => ({
-  db: {
-    syncState: {
-      get: (...args: unknown[]) => mockSyncStateGet(...args),
+vi.mock('./local-db', async () => {
+  // Spread the real module so `syncStateKey` keeps its production mapping;
+  // only the Dexie handle is stubbed.
+  const actual = await import('./local-db?schedulerReal')
+  return {
+    ...actual,
+    db: {
+      syncState: {
+        get: (...args: unknown[]) => mockSyncStateGet(...args),
+      },
     },
-  },
-}))
+  }
+})
 
 vi.mock('./sync-store', () => ({
   useSyncStore: {

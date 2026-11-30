@@ -16,6 +16,7 @@ import {
 import { rbacService } from '@/auth/rbac.service'
 import {
   getAuthRevision,
+  getGlobalAuthRevision,
   getPermissionRevision,
 } from '@/auth/auth-revision'
 import { resolveActorSessionDetails, resolveTenantRoleForActor, type TenantActorRole } from '@/auth/rbac'
@@ -308,6 +309,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
           let trl: string | undefined
           let rv = 0
           let pv = 0
+          // `grv` is user-scoped, so it is stamped even when no tenant is active:
+          // access-token-guard.ts:76 revokes tenant-scoped tokens on a global-role
+          // bump too. Omitting the claim is not neutral — isGlobalRevisionRevoked
+          // treats an absent claim as revoked once any bump exists, so the only
+          // minter in the app has to stamp it or the first bump turns every
+          // refresh into a permanent TOKEN_STALE loop.
+          const grv = (await getGlobalAuthRevision(typedEnv.CACHE, actor.actorId)) ?? 0
           if (tenantSlug) {
             const db = createDb(typedEnv.DB)
             const tenantResult = await tenantsService.findByIdOrSlug(db, tenantSlug)
@@ -336,6 +344,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
               trl,
               rv,
               pv,
+              grv,
               email: actor.actorEmail,
               sa:
                 hasSuperAdminRole(actor.actorSessionRoleRaw) ||
@@ -384,12 +393,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
           const authenticated = await isAuthenticatedRequest(request)
           try {
             const db = createDb(typedEnv.DB)
-            const userCount = await usersRepository.countAll(db)
-
-            return {
-              needsOnboarding: userCount === 0,
-              ...(authenticated ? { userCount } : {}),
+            if (authenticated) {
+              const userCount = await usersRepository.countAll(db)
+              return { needsOnboarding: userCount === 0, userCount }
             }
+            // Same anonymous rule as /api/health: never pay a full-table
+            // aggregate for a caller who is only told a boolean.
+            return { needsOnboarding: !(await usersRepository.hasAnyUser(db)), userCount: undefined as number | undefined }
           } catch {
             return {
               needsOnboarding: true,

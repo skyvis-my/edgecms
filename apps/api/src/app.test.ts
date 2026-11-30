@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
 const mockCountAll = vi.fn(async () => 3)
+const mockHasAnyUser = vi.fn(async () => true)
 
 let mockSession: {
   user: { id: string; name: string; email: string; role?: string }
@@ -40,7 +41,7 @@ mock.module('@/auth/auth', () => ({
 }))
 
 mock.module('@/users/users.repository', () => ({
-  usersRepository: { countAll: mockCountAll },
+  usersRepository: { countAll: mockCountAll, hasAnyUser: mockHasAnyUser },
 }))
 
 const { createApp } = await import('./app')
@@ -59,6 +60,7 @@ describe('GET /api/admin/metrics', () => {
     mockSession = null
     vi.clearAllMocks()
     mockCountAll.mockResolvedValue(3)
+    mockHasAnyUser.mockResolvedValue(true)
   })
 
   it('requires authentication', async () => {

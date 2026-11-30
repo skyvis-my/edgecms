@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
 const mockCountAll = vi.fn()
+const mockHasAnyUser = vi.fn()
 const mockWorkerEnv = {
   DB: {} as D1Database,
   CACHE: {} as KVNamespace,
@@ -15,6 +16,7 @@ mock.module('cloudflare:workers', () => ({ env: mockWorkerEnv }))
 mock.module('@/users/users.repository', () => ({
   usersRepository: {
     countAll: mockCountAll,
+    hasAnyUser: mockHasAnyUser,
   },
 }))
 
@@ -29,7 +31,7 @@ describe('GET /api/bootstrap/status', () => {
   })
 
   it('returns onboarding required when no users exist', async () => {
-    mockCountAll.mockResolvedValue(0)
+    mockHasAnyUser.mockResolvedValue(false)
     const app = await importApp()
 
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
@@ -43,7 +45,7 @@ describe('GET /api/bootstrap/status', () => {
   })
 
   it('returns onboarding not required when users exist', async () => {
-    mockCountAll.mockResolvedValue(3)
+    mockHasAnyUser.mockResolvedValue(true)
     const app = await importApp()
 
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
@@ -54,8 +56,17 @@ describe('GET /api/bootstrap/status', () => {
     expect(body.userCount).toBeUndefined()
   })
 
+  it('answers an anonymous request with the existence probe, never the aggregate', async () => {
+    mockHasAnyUser.mockResolvedValue(true)
+    const app = await importApp()
+
+    await app.handle(new Request('http://localhost/api/bootstrap/status'))
+    expect(mockHasAnyUser).toHaveBeenCalledTimes(1)
+    expect(mockCountAll).not.toHaveBeenCalled()
+  })
+
   it('fails safe to onboarding required on repository error', async () => {
-    mockCountAll.mockRejectedValue(new Error('db failed'))
+    mockHasAnyUser.mockRejectedValue(new Error('db failed'))
     const app = await importApp()
 
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))

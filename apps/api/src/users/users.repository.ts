@@ -1,4 +1,4 @@
-import { and, count, eq, sql } from 'drizzle-orm'
+import { and, count, countDistinct, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { tenantUsers, user } from '@/database/schema'
 
@@ -66,6 +66,31 @@ export const usersRepository = {
     return rows[0]?.role ?? undefined
   },
 
+  /**
+   * Count the users the admin listing can page over. The scope predicate mirrors
+   * findForAdminListing exactly: a defined tenantId innerJoins tenant_users on
+   * that tenant, an undefined tenantId counts every user with no membership join.
+   * `countDistinct(user.id)` keeps the total equal to the number of rows the
+   * listing can return even if a membership row ever duplicated.
+   */
+  async countForAdminListing(db: Database, tenantId?: string): Promise<number> {
+    const selection = { value: countDistinct(user.id) }
+    const rows =
+      tenantId !== undefined
+        ? await db
+            .select(selection)
+            .from(user)
+            .innerJoin(
+              tenantUsers,
+              and(eq(tenantUsers.userId, user.id), eq(tenantUsers.tenantId, tenantId))
+            )
+            .all()
+        : await db.select(selection).from(user).all()
+
+    const value = (rows as Array<{ value: unknown }>)[0]?.value
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  },
+
   async findFirstUserId(db: Database): Promise<string | undefined> {
     const rows = await db.select({ id: user.id }).from(user).orderBy(user.createdAt).limit(1)
     return rows[0]?.id ?? undefined
@@ -75,5 +100,15 @@ export const usersRepository = {
     const rows = await db.select({ value: count(user.id) }).from(user)
     const value = rows[0]?.value
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  },
+
+  /**
+   * Existence probe for callers that only need "is the instance onboarded".
+   * COUNT(*) aggregates the whole table on every hit, which is wasteful on an
+   * unauthenticated endpoint; LIMIT 1 stops at the first row.
+   */
+  async hasAnyUser(db: Database): Promise<boolean> {
+    const rows = await db.select({ id: user.id }).from(user).limit(1)
+    return rows.length > 0
   },
 }

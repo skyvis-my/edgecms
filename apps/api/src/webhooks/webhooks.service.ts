@@ -39,6 +39,50 @@ export interface TestDeliveryResult {
 const MAX_STORED_RESPONSE_BODY_BYTES = 10_240
 const MAX_QUEUE_RETRIES = 5
 
+/**
+ * Header names the delivery signer owns. A webhook row that carries any of them
+ * would send a static attacker-chosen "signature" instead of the HMAC computed
+ * over the payload, so they are denied at write time and stripped on the send
+ * path. Compared case-insensitively: HTTP header names are case-insensitive, and
+ * a mixed-case variant would otherwise be sent alongside the real signature.
+ */
+export const RESERVED_WEBHOOK_HEADER_NAMES = ['x-edgecms-signature', 'x-webhook-signature']
+
+export function findReservedWebhookHeaderNames(
+  headers?: Record<string, string> | null
+): string[] {
+  if (!headers) return []
+  return Object.keys(headers).filter((name) =>
+    RESERVED_WEBHOOK_HEADER_NAMES.includes(name.trim().toLowerCase())
+  )
+}
+
+export function stripReservedWebhookHeaders(
+  headers?: Record<string, string> | null
+): Record<string, string> {
+  if (!headers) return {}
+  const safe: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (RESERVED_WEBHOOK_HEADER_NAMES.includes(name.trim().toLowerCase())) continue
+    safe[name] = value
+  }
+  return safe
+}
+
+function reservedHeaderError(
+  headers?: Record<string, string> | null
+): ServiceResult<never> | null {
+  const reserved = findReservedWebhookHeaderNames(headers)
+  if (reserved.length === 0) return null
+  return {
+    success: false,
+    error: {
+      code: 'VALIDATION_ERROR',
+      message: `Reserved signing headers cannot be configured on a webhook: ${reserved.join(', ')}. The signature is computed from the payload and the webhook secret.`,
+    },
+  }
+}
+
 function normalizeRetryMaxRetries(value: number | undefined): number {
   if (typeof value !== 'number' || Number.isNaN(value)) {
     return MAX_QUEUE_RETRIES
@@ -158,6 +202,10 @@ export const webhooksService = {
       }
     }
 
+    // Deny stored headers that would override the delivery HMAC (W1).
+    const reservedError = reservedHeaderError(input.headers)
+    if (reservedError) return reservedError
+
     // Generate ID and secret
     const id = crypto.randomUUID()
     const secret = generateSecret(32)
@@ -220,6 +268,11 @@ export const webhooksService = {
           error: { code: 'VALIDATION_ERROR', message: eventsValidation.error },
         }
       }
+    }
+
+    if (input.headers) {
+      const reservedError = reservedHeaderError(input.headers)
+      if (reservedError) return reservedError
     }
 
     const now = new Date().toISOString()

@@ -7,6 +7,7 @@ import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/a
 import { createDb } from '@/database/db'
 import { isDevEnvironment, type Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
+import { isValidTenantSlug } from './tenant-path'
 import type { TenantContext } from './tenant-context'
 import { verifyTenantMembership } from './tenant-context'
 import { tenantsRepository } from './tenants.repository'
@@ -41,6 +42,28 @@ import {
  * D1/KV/R2 resources) will be implemented when the provisioning service
  * (Task 6.3) is ready.
  */
+/**
+ * One indistinguishable body for every "this tenant is not usable" case that the
+ * invalid/unknown split can produce. No slug, no id, no status is reflected.
+ */
+function tenantUnavailableError() {
+  return {
+    success: false,
+    error: { code: 'NOT_FOUND', message: 'Tenant not found' },
+  }
+}
+
+/**
+ * Body for a tenant row that exists but is not serving. Kept at 403 so the
+ * existing contract holds; the slug and the raw status are no longer echoed.
+ */
+function tenantInactiveError() {
+  return {
+    success: false,
+    error: { code: 'FORBIDDEN', message: 'Tenant is not available' },
+  }
+}
+
 export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   .use(betterAuthPlugin).derive('plugin', async ({ params, request }): Promise<{ tenant?: TenantContext }> => {
   // Extract tenant slug from path params
@@ -50,6 +73,14 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // Return empty context (will be ignored by non-tenant routes)
   if (!tenantSlug) {
     return {}
+  }
+
+  // A slug outside the writer's grammar cannot exist in the table, so answer it
+  // exactly like an unknown tenant and do it BEFORE any lookup: an invalid slug
+  // must allocate nothing (no D1 read, no per-slug cache entry, no per-slug
+  // rate-limit scope) and must not be distinguishable from a missing tenant.
+  if (!isValidTenantSlug(tenantSlug)) {
+    throw status(404, tenantUnavailableError())
   }
 
   // Get global database binding
@@ -63,23 +94,15 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   }
   const tenant = await tenantPromise
 
-  // Tenant not found
+  // Tenant not found. The slug is deliberately not echoed: reflecting it would
+  // make an invalid-grammar probe and a well-formed unknown one differ.
   if (!tenant) {
-    throw status(404, {
-      success: false,
-      error: { code: 'NOT_FOUND', message: `Tenant '${tenantSlug}' not found` },
-    })
+    throw status(404, tenantUnavailableError())
   }
 
   // Check tenant status
   if (tenant.status !== 'active') {
-    throw status(403, {
-      success: false,
-      error: {
-        code: 'FORBIDDEN',
-        message: `Tenant '${tenantSlug}' is not active (status: ${tenant.status})`,
-      },
-    })
+    throw status(403, tenantInactiveError())
   }
 
   // Verify tenant membership for authenticated users

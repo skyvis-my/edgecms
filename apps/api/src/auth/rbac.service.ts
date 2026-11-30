@@ -6,6 +6,13 @@ import {
   buildBuiltInSeedRows,
   type BuiltInRoleName,
 } from './builtin-roles'
+import {
+  describeDbActionVocabulary,
+  describeDbSubjectVocabulary,
+  hasUnenforceableConditions,
+  isTenantAssignableDbAction,
+  isTenantAssignableDbSubject,
+} from './authorization'
 import { rbacRepository } from './rbac.repository'
 
 /** Custom role input for creation. */
@@ -22,6 +29,39 @@ export type RoleWithPermissionCount = RoleRow & { permissionCount: number }
 
 // Import types from repository
 type RoleRow = import('./rbac.repository').RoleRow
+
+/**
+ * Rejects a tenant-supplied permission tuple the CASL gate cannot consume.
+ *
+ * `isTenantAssignableDbSubject` is derived from `mapDbSubjectToAuthorizationSubject`
+ * itself, so this is not a second list that can drift: the write path can never be
+ * wider than the gate. Without it a tenant could store e.g. `workflow:*` today
+ * (inert) and start granting the moment code learns that subject.
+ */
+function validatePermissionTuple(perm: { subject: string; action: string }): string | null {
+  // `conditions` is deliberately absent from CreateRoleInput. Accepting it would
+  // store a restriction the CASL gate cannot evaluate (see authorization.ts
+  // hasUnenforceableConditions), i.e. a row that says "own records only" while
+  // behaving as unrestricted. The runtime has no conditions evaluator, so the API
+  // refuses the field instead of lying about it. Add the evaluator first if this
+  // is ever needed; do NOT relax this check.
+  if ('conditions' in (perm as Record<string, unknown>)) {
+    return "Permission 'conditions' are not supported: the authorization gate cannot evaluate them. Remove the field."
+  }
+  if (typeof perm.subject !== 'string' || perm.subject.length === 0) {
+    return 'Permission subject is required'
+  }
+  if (!isTenantAssignableDbSubject(perm.subject)) {
+    return `Permission subject '${perm.subject}' is not usable by the authorization gate. Allowed: ${describeDbSubjectVocabulary()}`
+  }
+  if (typeof perm.action !== 'string' || perm.action.length === 0) {
+    return `Permission action is required for subject '${perm.subject}'`
+  }
+  if (!isTenantAssignableDbAction(perm.action)) {
+    return `Permission action '${perm.action}' is not usable by the authorization gate. Allowed: ${describeDbActionVocabulary()}`
+  }
+  return null
+}
 
 /** D1 batch capability probe (mock drivers lack .batch). Call as a method to preserve `this`. */
 function batchCapable(db: Database) {
@@ -212,7 +252,9 @@ export const rbacService = {
 
     const permissions = result.data
     const canPerform = permissions.some(
-      (p) => this._permissionMatches(p.subject, p.action, subject, action)
+      (p) =>
+        !hasUnenforceableConditions(p) &&
+        this._permissionMatches(p.subject, p.action, subject, action)
     )
 
     return { success: true, data: canPerform }
@@ -224,6 +266,17 @@ export const rbacService = {
     tenantId: string,
     input: CreateRoleInput
   ): Promise<ServiceResult<RoleRow>> {
+    // Validate the grant vocabulary BEFORE any write, so a rejected request
+    // cannot leave an orphan role behind.
+    if (input.permissions && input.permissions.length > 0) {
+      for (const perm of input.permissions) {
+        const invalid = validatePermissionTuple(perm)
+        if (invalid) {
+          return { success: false, error: { code: 'VALIDATION', message: invalid } }
+        }
+      }
+    }
+
     // Check for name uniqueness per tenant
     const existing = await rbacRepository.findRoleByTenantAndName(db, tenantId, input.name)
     if (existing) {

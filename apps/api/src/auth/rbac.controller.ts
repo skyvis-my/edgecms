@@ -7,6 +7,7 @@ import type { Database } from '@/database/db'
 import { toServiceResponse } from '@/shared/utils/service-response'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { DB_ACTION_PATTERN, DB_SUBJECT_PATTERN } from './authorization'
 import { rbacService } from './rbac.service'
 
 function requireTenantContext(
@@ -102,10 +103,19 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
       description: t.Optional(t.String({ maxLength: 255 })),
       permissions: t.Optional(
         t.Array(
-          t.Object({
-            subject: t.String({ minLength: 1 }),
-            action: t.String({ minLength: 1 }),
-          })
+          t.Object(
+            {
+              // Vocabulary derived from the gate's own mapper (authorization.ts) —
+              // not a hand-maintained list. Authoritative rejection happens in
+              // rbacService.createCustomRole; this only surfaces it at the edge.
+              subject: t.String({ minLength: 1, pattern: DB_SUBJECT_PATTERN }),
+              action: t.String({ minLength: 1, pattern: DB_ACTION_PATTERN }),
+            },
+            // Elysia strips undeclared fields by default, which would turn a
+            // client-sent `conditions` into a stored grant with the restriction
+            // silently dropped. Refusing it keeps the contract honest.
+            { additionalProperties: false }
+          )
         )
       ),
     }),

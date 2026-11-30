@@ -1,5 +1,6 @@
-import { eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { entries, entryVersions } from '@/database/schema'
+import type { Database } from '@/database/db'
 import { entriesService } from '@/entries/entries.service'
 import type { EntryRow } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
@@ -7,6 +8,7 @@ import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
 import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
 import { retentionService } from '@/versioning/retention.service'
+import { snapshotTenantId } from '@/versioning/versioning.service'
 
 function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
   const command =
@@ -183,6 +185,19 @@ export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
 }
 
 /**
+ * Remove a snapshot row this call created but whose UPDATE leg did not apply, so
+ * a rejected write never leaves history describing a payload the entry carries.
+ * Best-effort: the conflict is the response, not the cleanup failure.
+ */
+async function deleteSnapshotByIdQuietly(db: Database, id: string): Promise<void> {
+  try {
+    await db.delete(entryVersions).where(eq(entryVersions.id, id))
+  } catch {
+    logger.warn('bulk_update_snapshot_orphan_cleanup_failed', { snapshotId: id })
+  }
+}
+
+/**
  * Handle bulkUpdate command.
  *
  * Iterates over entry IDs and applies the same updates to each.
@@ -263,11 +278,15 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     (updates as { slug?: string }).slug === undefined
   if (canBatch && prefetched) {
     const targets: EntryRow[] = []
+    const queued = new Set<string>()
     for (const entryId of entryIds) {
       const row = (prefetched as Map<string, EntryRow>).get(entryId)
       if (!row) {
         errors.push({ entryId, error: { code: 'NOT_FOUND', message: `Entry '${entryId}' not found` } })
-      } else {
+      } else if (!queued.has(row.id)) {
+        // A repeated id would queue two CAS legs against the same version: the
+        // first wins and the second reports a conflict the caller never caused.
+        queued.add(row.id)
         targets.push(row)
       }
     }
@@ -275,42 +294,73 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     const CHUNK_ENTRIES = 25
     for (let i = 0; i < targets.length; i += CHUNK_ENTRIES) {
       const chunk = targets.slice(i, i + CHUNK_ENTRIES)
-      const statements = chunk.flatMap((row) => [
-        ctx.db
-          .update(entries)
-          .set({
-            ...(updates.status !== undefined ? { status: updates.status } : {}),
-            ...(updates.data !== undefined ? { data: updates.data } : {}),
-            version: row.version + 1,
-            updatedAt: now,
-          })
-          .where(eq(entries.id, row.id))
-          .returning(),
-        ctx.db
-          .insert(entryVersions)
-          .values({
-            id: crypto.randomUUID(),
-            entryId: row.id,
-            // R2-SNAP-BATCH: label the snapshot with the version the UPDATE leg
-            // above leaves the entry at (`row.version + 1`), and with the payload
-            // that row now carries. Both other snapshot writers do the same:
-            // entries.service.ts:978-990 reads the written version back from the
-            // row and pairs it with `input.data ?? existing.data`;
-            // versioning.service.ts:316,342 uses `entry.version + 1` with the
-            // restored data. Labeling it `row.version` re-inserted a version the
-            // previous save already snapshotted, which violates
-            // entry_versions_entry_version_unique on every bulk/AI update and
-            // silently forced the sequential fallback below.
-            version: row.version + 1,
-            data: (updates.data ?? row.data) as Record<string, unknown>,
-            createdBy: ctx.actor.userId ?? null,
-            createdAt: now,
-          })
-          .returning(),
-      ])
+      const snapshotIds = new Map<string, string>()
+      const statements = chunk.flatMap((row) => {
+        const snapshotId = crypto.randomUUID()
+        snapshotIds.set(row.id, snapshotId)
+        return [
+          // R3-BULK-CAS: the UPDATE is compare-and-swap on the version this call
+          // read. Without the predicate a single-entry save that lands between the
+          // findByIds prefetch and this statement is silently replaced (lost
+          // update) and both writers label the SAME snapshot version. SQLite
+          // assigns the next version so the label can never be stale, and the
+          // miss is reported per entry as VERSION_CONFLICT instead of absorbed by
+          // the fallback below. Mirrors the single-entry CAS in entries.service
+          // `update` (DB-side `version + 1` + WHERE pin on the read version).
+          ctx.db
+            .update(entries)
+            .set({
+              ...(updates.status !== undefined ? { status: updates.status } : {}),
+              ...(updates.data !== undefined ? { data: updates.data } : {}),
+              version: sql`${entries.version} + 1`,
+              updatedAt: now,
+            })
+            .where(and(eq(entries.id, row.id), eq(entries.version, row.version)))
+            .returning(),
+          ctx.db
+            .insert(entryVersions)
+            .values({
+              id: snapshotId,
+              entryId: row.id,
+              // R3-BULK-TENANT: the denormalized scope is part of the snapshot
+              // contract — every other entryVersions writer sets it
+              // (entries.service.ts `update` batch + restore paths,
+              // versioning.service.ts:362,:444) and listVersions projects it
+              // (versioning.service.ts:133), so omitting it here published
+              // `tenantId: null` to API consumers and left the row unfindable for
+              // any tenant_id predicate.
+              tenantId: snapshotTenantId(ctx.tenantScope, row),
+              // Label with the version the DATABASE wrote (same batch, later
+              // statement), not this request's number, so the row can never
+              // collide with the snapshot the winning writer already stored.
+              version: sql`(SELECT ${entries.version} FROM ${entries} WHERE ${entries.id} = ${row.id})` as unknown as number,
+              data: (updates.data ?? row.data) as Record<string, unknown>,
+              createdBy: ctx.actor.userId ?? null,
+              createdAt: now,
+            })
+            .onConflictDoNothing({ target: [entryVersions.entryId, entryVersions.version] })
+            .returning(),
+        ]
+      })
+      let settled: EntryRow[][] | null = null
       try {
-        const settled = (await (ctx.db as any).batch(statements)) as unknown as EntryRow[][]
-        chunk.forEach((row, idx) => {
+        settled = (await (ctx.db as any).batch(statements)) as unknown as EntryRow[][]
+      } catch (batchErr) {
+        // Batch chunk failed: fall back to per-entry service updates for this
+        // chunk to preserve partial-success semantics. This used to be the
+        // NORMAL path for every bulk/AI update — the snapshot insert below
+        // labeled rows with the pre-update version, which collides with the
+        // snapshot the single-entry writers already leave at the entry's
+        // current version (entry_versions_entry_version_unique). A silent
+        // fallback hides that (and any other batch failure) as 2N sequential
+        // writes, so the reason is now logged.
+        logger.warn('bulk_update_batch_fallback', {
+          chunkSize: chunk.length,
+          error: batchErr instanceof Error ? batchErr.message : String(batchErr),
+        })
+      }
+      if (settled) {
+        for (const [idx, row] of chunk.entries()) {
           const updated = (settled[idx * 2] as EntryRow[] | undefined)?.[0]
           if (updated) {
             results.push(updated as unknown as Record<string, unknown>)
@@ -326,23 +376,29 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               retentionService.enforceRetention(ctx.db, row.id, {}, ctx.tenantScope ?? 'global'),
               'version_retention'
             )
-          } else {
-            errors.push({ entryId: row.id, error: { code: 'NOT_FOUND', message: `Entry '${row.id}' not found` } })
+            continue
           }
-        })
-      } catch (batchErr) {
-        // Batch chunk failed: fall back to per-entry service updates for this
-        // chunk to preserve partial-success semantics. This used to be the
-        // NORMAL path for every bulk/AI update — the snapshot insert below
-        // labeled rows with the pre-update version, which collides with the
-        // snapshot the single-entry writers already leave at the entry's
-        // current version (entry_versions_entry_version_unique). A silent
-        // fallback hides that (and any other batch failure) as 2N sequential
-        // writes, so the reason is now logged.
-        logger.warn('bulk_update_batch_fallback', {
-          chunkSize: chunk.length,
-          error: batchErr instanceof Error ? batchErr.message : String(batchErr),
-        })
+          // CAS miss: the row moved (or vanished) after the prefetch. Never keep
+          // a snapshot this call may have inserted for a write that did not land.
+          const orphan = snapshotIds.get(row.id)
+          if (orphan) await deleteSnapshotByIdQuietly(ctx.db, orphan)
+          const current = await entriesService.findById(ctx.db, row.id, ctx.tenantScope)
+          if (current.success) {
+            errors.push({
+              entryId: row.id,
+              error: {
+                code: 'VERSION_CONFLICT',
+                message: `Expected version ${row.version} but found ${current.data.version}`,
+              },
+            })
+          } else {
+            errors.push({
+              entryId: row.id,
+              error: { code: 'NOT_FOUND', message: `Entry '${row.id}' not found` },
+            })
+          }
+        }
+      } else {
         for (const row of chunk) {
           const result = await entriesService.update(
             ctx.db,

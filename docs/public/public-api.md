@@ -42,7 +42,7 @@ Use tenant-scoped routes for frontend adoption docs and smoke checks.
 
 ## API Docs Boundary
 
-The API worker mounts the Elysia OpenAPI plugin at `/api/docs` and tracks that route as an admin-CORS special-class route in the local API route manifest. This is scoped route documentation proof only. It is not a claim that every public/admin response has a complete generated OpenAPI contract.
+The API worker mounts the Elysia OpenAPI plugin at `/api/docs` and tracks that route as an admin-CORS special-class route in the local API route manifest. The document is served only when the worker is deployed with `API_DOCS=true`; with the variable unset or false — the default in every environment — `/api/docs` and its sub-paths return `404`, because the document enumerates admin and tenant routes, parameters, and the auth scheme. Serving it is a deliberate deploy choice and is not tied to the `ENVIRONMENT` marker. This is scoped route documentation proof only. It is not a claim that every public/admin response has a complete generated OpenAPI contract.
 
 Before expanding the OpenAPI claim, add focused API or manifest tests for the specific generated paths and response shapes being claimed. Keep frontend integration docs on the tenant-scoped REST routes above until a generated client or GraphQL-equivalent contract is designed, tested, and documented.
 

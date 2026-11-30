@@ -30,13 +30,83 @@ export type PendingTransition = {
 
 /**
  * Storage key for the pending transitions queue in DO storage.
+ *
+ * Queues that fit a single value keep this historical shape. A queue whose
+ * serialized form would approach the platform's hard 128KB per-value cap is
+ * split across QUEUE_SHARD_PREFIX records with a QUEUE_META_KEY pointer, so
+ * bulk scheduling persists instead of throwing. The two layouts are mutually
+ * exclusive per write — readers must consult the meta first.
  */
 const QUEUE_STORAGE_KEY = 'pending_transitions'
+const QUEUE_META_KEY = 'pending_transitions_meta'
+const QUEUE_SHARD_PREFIX = 'pending_transitions_shard_'
+
+/** DO storage caps one value at 128KB; shard well inside that. */
+const QUEUE_SHARD_BYTE_BUDGET = 64 * 1024
+const QUEUE_SHARD_ENTRY_LIMIT = 200
+
+/**
+ * Transitions executed per alarm invocation. Mass-due partitions used to run
+ * until Cloudflare aborted the invocation mid-batch, losing queue position.
+ */
+export const MAX_TRANSITIONS_PER_ALARM = 25
 
 /** Bounded retry policy for failed transitions (transient errors must not lose publishes). */
 const TRANSITION_MAX_RETRIES = 10
 const TRANSITION_BASE_BACKOFF_MS = 30_000
 const TRANSITION_MAX_BACKOFF_MS = 5 * 60_000
+
+type QueueShardMeta = { shards: number }
+
+const textEncoder = new TextEncoder()
+
+function byteLength(value: unknown): number {
+  const json = JSON.stringify(value)
+  return json === undefined ? 0 : textEncoder.encode(json).length
+}
+
+function shardKey(index: number): string {
+  return `${QUEUE_SHARD_PREFIX}${String(index).padStart(4, '0')}`
+}
+
+function shardCountOf(value: unknown): number {
+  const shards = (value as QueueShardMeta | undefined)?.shards
+  return typeof shards === 'number' && Number.isFinite(shards) ? Math.max(0, Math.trunc(shards)) : 0
+}
+
+/** Packs a queue into values that each stay under the DO per-value size cap. */
+function packQueueShards(queue: PendingTransition[]): PendingTransition[][] {
+  const shards: PendingTransition[][] = []
+  let current: PendingTransition[] = []
+  let currentBytes = 2 // "[]"
+
+  for (const transition of queue) {
+    const entryBytes = byteLength(transition) + 1 // + JSON array separator
+    if (entryBytes > QUEUE_SHARD_BYTE_BUDGET) {
+      // Indivisible: the write will be rejected by the platform. Surface it
+      // rather than silently dropping the scheduled transition.
+      logger.error('scheduler_transition_exceeds_shard_budget', {
+        entryId: transition.entryId,
+        transitionType: transition.transitionType,
+        bytes: entryBytes,
+      })
+    }
+    if (
+      current.length > 0 &&
+      (current.length >= QUEUE_SHARD_ENTRY_LIMIT ||
+        currentBytes + entryBytes > QUEUE_SHARD_BYTE_BUDGET)
+    ) {
+      shards.push(current)
+      current = []
+      currentBytes = 2
+    }
+    current.push(transition)
+    currentBytes += entryBytes
+  }
+
+  if (current.length > 0) shards.push(current)
+  return shards
+}
 
 function transitionBackoffMs(retryCount: number): number {
   return Math.min(TRANSITION_MAX_BACKOFF_MS, TRANSITION_BASE_BACKOFF_MS * 2 ** (retryCount - 1))
@@ -76,18 +146,59 @@ export class PublishScheduler {
   ) {}
 
   /**
-   * Get the current pending transitions queue from storage.
+   * Get the current pending transitions queue from storage, reassembling
+   * sharded state and falling back to the legacy single-value shape.
    */
   private async getQueue(): Promise<PendingTransition[]> {
-    const queue = await this.state.storage.get<PendingTransition[]>(QUEUE_STORAGE_KEY)
-    return queue || []
+    const shardCount = shardCountOf(await this.state.storage.get<QueueShardMeta>(QUEUE_META_KEY))
+
+    if (shardCount === 0) {
+      const queue = await this.state.storage.get<PendingTransition[]>(QUEUE_STORAGE_KEY)
+      return Array.isArray(queue) ? queue : []
+    }
+
+    const keys: string[] = []
+    for (let index = 0; index < shardCount; index++) keys.push(shardKey(index))
+    const shards = await Promise.all(
+      keys.map((key) => this.state.storage.get<PendingTransition[]>(key))
+    )
+
+    const queue: PendingTransition[] = []
+    for (const shard of shards) {
+      if (Array.isArray(shard)) queue.push(...shard)
+    }
+    return queue
   }
 
   /**
-   * Save the pending transitions queue to storage.
+   * Save the pending transitions queue, sharding it once a single value would
+   * approach the DO size cap, and clearing records of the layout no longer in
+   * use so stale transitions are never read back.
    */
   private async saveQueue(queue: PendingTransition[]): Promise<void> {
-    await this.state.storage.put(QUEUE_STORAGE_KEY, queue)
+    const previousShards = shardCountOf(
+      await this.state.storage.get<QueueShardMeta>(QUEUE_META_KEY)
+    )
+    const shards = packQueueShards(queue)
+    const chunked = shards.length > 1
+
+    if (chunked) {
+      let index = 0
+      for (const shard of shards) {
+        await this.state.storage.put(shardKey(index), shard)
+        index++
+      }
+      await this.state.storage.put(QUEUE_META_KEY, { shards: shards.length })
+      await this.state.storage.delete(QUEUE_STORAGE_KEY)
+    } else {
+      await this.state.storage.put(QUEUE_STORAGE_KEY, queue)
+      await this.state.storage.delete(QUEUE_META_KEY)
+    }
+
+    const retainedShards = chunked ? shards.length : 0
+    for (let index = retainedShards; index < previousShards; index++) {
+      await this.state.storage.delete(shardKey(index))
+    }
   }
 
   /**
@@ -197,6 +308,9 @@ export class PublishScheduler {
    * Remove a pending transition from the queue.
    * Used when a scheduled transition is cancelled.
    *
+   * The full queue is read and rewritten, so an entry held in a shard other than
+   * the first record is actually cancelled rather than left to publish.
+   *
    * @param entryId - The entry ID
    * @param transitionType - 'publish' or 'unpublish'
    */
@@ -223,8 +337,9 @@ export class PublishScheduler {
   /**
    * Alarm handler - fires when a scheduled transition is due.
    *
-   * Processes all due transitions (where scheduledAt <= now),
-   * then chains the alarm for the next pending transition.
+   * Processes at most MAX_TRANSITIONS_PER_ALARM due transitions per invocation,
+   * persisting the claimed batch out of the queue BEFORE executing it, then
+   * chains the alarm for whatever is still pending.
    */
   async alarm(): Promise<void> {
     // Serialize against concurrent /add and /remove: the queue snapshot
@@ -258,11 +373,30 @@ export class PublishScheduler {
         }
       }
 
-      // Process each due transition. Failed transitions are RE-QUEUED with
+      // Claim before execute: take at most MAX_TRANSITIONS_PER_ALARM due
+      // transitions and persist the queue WITHOUT them before anything runs. If
+      // Cloudflare aborts this invocation at the DO CPU/wall limit, the position
+      // of the rest of the queue is already durable and the re-armed alarm below
+      // keeps the backlog draining, instead of the same alarm re-firing forever.
+      const claimed = dueTransitions.slice(0, MAX_TRANSITIONS_PER_ALARM)
+      const deferred = dueTransitions.slice(MAX_TRANSITIONS_PER_ALARM)
+      const claimedQueue = this.sortQueue([...remainingTransitions, ...deferred])
+      await this.saveQueue(claimedQueue)
+      await this.scheduleNextAlarm(claimedQueue)
+
+      if (deferred.length > 0) {
+        logger.info('scheduler_alarm_batch_bound', {
+          handled: claimed.length,
+          deferred: deferred.length,
+          bound: MAX_TRANSITIONS_PER_ALARM,
+        })
+      }
+
+      // Process each claimed transition. Failed transitions are RE-QUEUED with
       // exponential backoff — a transient error must never permanently lose
       // a scheduled publish.
       const requeuedTransitions: PendingTransition[] = []
-      for (const transition of dueTransitions) {
+      for (const transition of claimed) {
         try {
           await this.executeTransition(transition)
         } catch (err) {
@@ -292,8 +426,8 @@ export class PublishScheduler {
         }
       }
 
-      // Save the remaining queue plus re-queued failed transitions.
-      const nextQueue = this.sortQueue([...remainingTransitions, ...requeuedTransitions])
+      // Save the still-pending queue plus re-queued failed transitions.
+      const nextQueue = this.sortQueue([...claimedQueue, ...requeuedTransitions])
       await this.saveQueue(nextQueue)
 
       // Chain alarm for the next pending transition (or the retry backoff).

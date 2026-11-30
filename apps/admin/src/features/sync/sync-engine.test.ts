@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import { ACTIVE_TENANT_STORAGE_KEY } from '@/lib/tenant-storage'
 
 const mockedEdenGet = vi.fn()
 const mockedEdenPost = vi.fn()
@@ -29,8 +30,11 @@ const mockBulkPut = vi.fn().mockResolvedValue(undefined)
 const mockBulkDelete = vi.fn().mockResolvedValue(undefined)
 const mockSyncStateGet = vi.fn().mockResolvedValue({ cursor: 0 })
 
-vi.mock('./local-db', () => ({
-  db: {
+vi.mock('./local-db', async () => {
+  const actual = await import('./local-db?engineReal')
+  return {
+    ...actual,
+    db: {
     commandQueue: {
       where: vi.fn().mockImplementation(() => ({
         equals: vi.fn().mockImplementation(() => ({
@@ -72,7 +76,8 @@ vi.mock('./local-db', () => ({
         await fn()
       }),
   },
-}))
+  }
+})
 
 const { pullChanges, pushPendingCommands, sync } = await import(
   `./sync-engine?bypass=${Date.now()}`
@@ -252,7 +257,12 @@ describe('pushPendingCommands', () => {
     expect(mockUpdate).toHaveBeenCalledWith(4, { status: 'pending' })
   })
 
+  // RESTATED for S1/S2 (contract change, reported): this case used to drain two
+  // tenants' queues in a single pass. The queue is now namespaced, so one sync
+  // drains the active tenant scope only and addresses the push with the tenant
+  // recorded on each command rather than the ambient route.
   it('pushes queued commands using each command tenant context', async () => {
+    localStorage.setItem(ACTIVE_TENANT_STORAGE_KEY, 'tenant-a')
     mockCommandQueueItems.push(
       {
         id: 20,
@@ -276,8 +286,8 @@ describe('pushPendingCommands', () => {
 
     const result = await pushPendingCommands()
 
-    expect(result.synced).toBe(2)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(2)
+    expect(result.synced).toBe(1)
+    expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(1)
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
       {
@@ -285,13 +295,16 @@ describe('pushPendingCommands', () => {
       },
       'tenant-a'
     )
-    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+    // tenant-b's queued work stays pending for a tenant-b session instead of
+    // riding along in tenant-a's batch.
+    expect(mockedEdenPostForTenant).not.toHaveBeenCalledWith(
       '/admin/sync/push',
       {
         commands: [mockCommandQueueItems[1].envelope],
       },
       'tenant-b'
     )
+    expect(mockCommandQueueItems[1].status).toBe('pending')
   })
 
   it('replays httpMutation commands as direct HTTP calls', async () => {

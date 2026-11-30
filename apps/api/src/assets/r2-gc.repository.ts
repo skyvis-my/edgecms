@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { r2GcOutbox } from '@/database/schema/assets.schema'
 import { logger } from '@/observability/logger'
@@ -7,6 +7,24 @@ import { logger } from '@/observability/logger'
 export type R2GcRow = typeof r2GcOutbox.$inferSelect
 
 export const R2_GC_RETRY_DELAY_MS = 5 * 60 * 1000
+
+/**
+ * Attempts a key gets before GC gives up on it. `status` is a plain TEXT
+ * column with no CHECK constraint (0030:2-9, preserved by the 0036 rebuild),
+ * so 'abandoned' is a legal terminal value without a migration.
+ */
+export const R2_GC_MAX_ATTEMPTS = 5
+
+/** Terminal states: no sweeper may claim them, and they are prune candidates. */
+export const R2_GC_TERMINAL_STATUSES = ['sent', 'abandoned'] as const
+
+/**
+ * How long a terminal row stays in the ledger before pruning. Not zero on
+ * purpose: 'sent' is the audit trail proving an object was reclaimed, and
+ * abandoned rows are the only remaining evidence of a key GC could never
+ * delete. Rows younger than this are never deleted by any code path.
+ */
+export const R2_GC_TERMINAL_RETENTION_MS = 24 * 60 * 60 * 1000
 
 function backoffIso(): string {
   return new Date(Date.now() + R2_GC_RETRY_DELAY_MS).toISOString()
@@ -117,21 +135,152 @@ export const r2GcRepository = {
   },
 
   /**
-   * Mark a key deleted after successful r2.delete. ALWAYS pass the row's
-   * tenantId: from 0036 on, (tenant, key) is the uniqueness unit, and an
-   * objectKey-only update can touch another tenant's row if keys ever
-   * collide. Without tenantId this falls back to key-only matching, which
-   * is safe only while keys stay tenant-prefixed by construction
-   * (r2-keys.ts) — callers holding a tenant boundary must pass tenantId.
+   * Mark a key deleted after successful r2.delete. Terminal: the row is now
+   * history and becomes eligible for `pruneTerminalRows` once it ages past the
+   * retention window. ALWAYS pass the row's tenantId: from 0036 on,
+   * (tenant, key) is the uniqueness unit, and an objectKey-only update can
+   * touch another tenant's row if keys ever collide. Without tenantId this
+   * falls back to key-only matching, which is safe only while keys stay
+   * tenant-prefixed by construction (r2-keys.ts) — callers holding a tenant
+   * boundary must pass tenantId.
    */
   async markSentByKey(db: Database, objectKey: string, tenantId?: string): Promise<void> {
     await applyGcUpdate(db, objectKey, tenantId, { status: 'sent', nextAttemptAt: null })
   },
 
-  /** Leave a key pending with a +5min backoff after a failed r2.delete. */
+  /**
+   * Leave a key pending with a +5min backoff after a failed r2.delete — until
+   * it hits `R2_GC_MAX_ATTEMPTS`, at which point the row becomes terminally
+   * 'abandoned' and stops being claimable.
+   *
+   * The ceiling is enforced HERE rather than in the sweep because
+   * `assets.service.ts:532` marks failures directly from hardDelete: a caller
+   * could not be made to honor it without editing that file. The current
+   * attempt count is read first (the row is the source of truth, and the
+   * increment in `applyGcUpdate` stays a single atomic statement), so a caller
+   * that lost track of its own counter cannot reset a key's retry budget.
+   */
   async markFailedByKey(db: Database, objectKey: string, tenantId?: string): Promise<void> {
+    const attempts = await readAttempts(db, objectKey, tenantId)
+    if (attempts !== null && attempts + 1 >= R2_GC_MAX_ATTEMPTS) {
+      await applyGcUpdate(db, objectKey, tenantId, { status: 'abandoned', nextAttemptAt: null })
+      logger.warn('r2_gc_abandoned', {
+        objectKey,
+        tenantId: tenantId ?? 'unscoped',
+        attempts: attempts + 1,
+        ceiling: R2_GC_MAX_ATTEMPTS,
+        reason: 'attempt ceiling reached; the key is no longer retried and will be pruned',
+      })
+      return
+    }
     await applyGcUpdate(db, objectKey, tenantId, { status: 'pending', nextAttemptAt: backoffIso() })
   },
+
+  /**
+   * Delete terminal ('sent' / 'abandoned') rows older than the retention
+   * window. This is what stops the ledger growing without bound: a successful
+   * GC used to leave its row in the table forever.
+   *
+   * Pending rows are never touched regardless of age — an old queued delete is
+   * still owed work, not history. Selection is capped so one sweep cannot issue
+   * an unbounded DELETE, and ids are what gets deleted (a re-read between
+   * select and delete only risks re-queuing a fresh row, never dropping one).
+   * Returns the number of rows removed; degrades to 0 on partial drivers.
+   */
+  async pruneTerminalRows(
+    db: Database,
+    opts: { tenantId?: string; olderThanMs?: number; now?: number; limit?: number } = {}
+  ): Promise<number> {
+    if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') return 0
+
+    const retentionMs = Math.max(0, opts.olderThanMs ?? R2_GC_TERMINAL_RETENTION_MS)
+    const cutoff = new Date((opts.now ?? Date.now()) - retentionMs).toISOString()
+    const limit = Math.min(500, Math.max(1, Math.floor(opts.limit ?? 200) || 200))
+
+    try {
+      const found = db
+        .select({ id: r2GcOutbox.id })
+        .from(r2GcOutbox)
+        .where(
+          and(
+            inArray(r2GcOutbox.status, [...R2_GC_TERMINAL_STATUSES]),
+            lte(r2GcOutbox.createdAt, cutoff),
+            ...(opts.tenantId ? [eq(r2GcOutbox.tenantId, opts.tenantId)] : [])
+          )
+        ) as unknown as { limit?: (n: number) => unknown } & PromiseLike<Array<{ id: string }>>
+      const rows =
+        typeof found?.limit === 'function'
+          ? ((await (found.limit as (n: number) => PromiseLike<Array<{ id: string }>>)(limit)) as Array<{
+              id: string
+            }>)
+          : ((await found) as Array<{ id: string }>)
+
+      const ids = (Array.isArray(rows) ? rows : [])
+        .map((row) => row?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      if (ids.length === 0) return 0
+
+      const del = (db as unknown as {
+        delete: (table: typeof r2GcOutbox) => { where: (cond: unknown) => Promise<unknown> }
+      }).delete(r2GcOutbox)
+      await del.where(inArray(r2GcOutbox.id, ids))
+
+      logger.info('r2_gc_pruned', {
+        pruned: ids.length,
+        tenantId: opts.tenantId ?? 'all',
+        retentionMs,
+      })
+      return ids.length
+    } catch (err) {
+      logger.warn('r2_gc_prune_failed', {
+        tenantId: opts.tenantId ?? 'all',
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return 0
+    }
+  },
+}
+
+/**
+ * Current attempt count for one (tenant, key) row, or null when it cannot be
+ * determined (driver without select, no matching row, query error). `null`
+ * means "unknown" and keeps the row retryable: an outage must not be
+ * laundered into abandoning a delete that is still owed.
+ */
+async function readAttempts(
+  db: Database,
+  objectKey: string,
+  tenantId: string | undefined
+): Promise<number | null> {
+  if (typeof (db as unknown as { select?: unknown }).select !== 'function') return null
+  try {
+    const chain = db
+      .select({ attempts: r2GcOutbox.attempts })
+      .from(r2GcOutbox)
+      .where(
+        and(
+          eq(r2GcOutbox.objectKey, objectKey),
+          ...(tenantId !== undefined ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
+        )
+      ) as unknown as { limit?: (n: number) => unknown } & PromiseLike<
+      Array<{ attempts?: number | null }>
+    >
+    const rows =
+      typeof chain?.limit === 'function'
+        ? ((await (chain.limit as (n: number) => PromiseLike<Array<{ attempts?: number | null }>>)(
+            1
+          )) as Array<{ attempts?: number | null }>)
+        : ((await chain) as Array<{ attempts?: number | null }>)
+    const value = Array.isArray(rows) ? rows[0]?.attempts : undefined
+    return typeof value === 'number' && Number.isFinite(value) ? value : null
+  } catch (err) {
+    logger.warn('r2_gc_attempts_read_failed', {
+      objectKey,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return null
+  }
 }
 
 async function applyGcUpdate(
@@ -191,6 +340,13 @@ export async function sweepR2GcOutbox(
   opts: { limit?: number; tenantId?: string } = {}
 ): Promise<{ deleted: number; failed: number }> {
   const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 50) || 50))
+  // Housekeeping runs BEFORE the claim so an idle tenant still drains its
+  // ledger (a tenant that deletes nothing would otherwise keep terminal rows
+  // forever), and so rows this sweep is about to mark 'sent' are inside the
+  // retention window and survive it. The returned shape is deliberately
+  // unchanged: `assets.service.ts:611` and the committed suite both pin
+  // `{ deleted, failed }`, and prune counts are logged, not surfaced.
+  await r2GcRepository.pruneTerminalRows(db, { tenantId: opts.tenantId })
   let rows: R2GcRow[]
   try {
     rows = await r2GcRepository.claimPending(db, limit, opts.tenantId)

@@ -328,6 +328,27 @@ function serverAiActor(userId: string): CommandEnvelope['actor'] {
 }
 
 /**
+ * Fields a transaction sub-command may never choose for itself.
+ *
+ * `transaction` is the only AI tool whose arguments are complete command
+ * envelopes (prompts/tools/transaction.ts:18 validates against
+ * `commandEnvelope`, packages/schemas/src/commands.ts:144-163), and its
+ * `toCommands` passes the model's `args` straight into `payload.commands`
+ * (ai.service.ts:144-154). Left in place, a model-set `dryRun: true` makes the
+ * engine return `dry_run` for that sub — a status the saga used to treat as
+ * success, so a transaction could report success having mutated nothing — and a
+ * model-set `idempotencyKey` lets two subs fight over one processed_commands
+ * slot mid-saga. `previewReceipt`/`transactionId` are this service's and the
+ * engine's correlation fields, not the model's.
+ */
+const SERVER_OWNED_SUB_FIELDS = {
+  dryRun: undefined,
+  idempotencyKey: undefined,
+  previewReceipt: undefined,
+  transactionId: undefined,
+} satisfies Partial<CommandEnvelope>
+
+/**
  * Rebuild an envelope so its actor — and, for `transaction`, the actors of the
  * sub-envelopes inside `payload.commands` — are the server's.
  *
@@ -349,7 +370,11 @@ function withServerActor(command: CommandEnvelope, userId: string): CommandEnvel
     actor,
     payload: {
       ...payload,
-      commands: (payload.commands as CommandEnvelope[]).map((sub) => ({ ...sub, actor })),
+      commands: (payload.commands as CommandEnvelope[]).map((sub) => ({
+        ...sub,
+        ...SERVER_OWNED_SUB_FIELDS,
+        actor,
+      })),
     },
   }
 }
@@ -440,7 +465,12 @@ export async function executeGeneratedCommands(options: {
           : { ...envelope, previewReceipt }
       const result = await executeCommand(executionContext, envelopeToRun)
       results.push(result)
-      if (result.status === 'failed') {
+      // Anything but 'success' ends the batch. The receipt is spent either way:
+      // commands before this one already persisted (D1 has no rollback) and
+      // their per-command receipts were stripped above, so leaving the batch
+      // receipt live would let a replay duplicate the applied commands.
+      if (result.status !== 'success') {
+        await markPreviewReceiptConsumed(previewReceipt, kv, metadata?.tenantId)
         incrementMetric('ai_command_runs_total', { status: 'failed' })
         return {
           commands: receiptCommands,
@@ -532,7 +562,10 @@ export async function executeGeneratedCommands(options: {
         : { ...envelope, previewReceipt: receipt.receiptId }
     const result = await executeCommand(executionContext, envelopeToRun)
     results.push(result)
-    if (result.status === 'failed') {
+    // Same rule as the replay path: a non-success outcome ends the batch, and
+    // the receipt must not survive it (earlier commands already applied).
+    if (result.status !== 'success') {
+      await markPreviewReceiptConsumed(receipt.receiptId, kv, metadata?.tenantId)
       incrementMetric('ai_command_runs_total', { status: 'failed' })
       return {
         commands: stagedCommands,

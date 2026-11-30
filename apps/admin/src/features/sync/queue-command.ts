@@ -1,5 +1,6 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { commandScopeForTenant } from './command-scope'
 import { db } from './local-db'
 import { useSyncStore } from './sync-store'
 import { logger } from '@/lib/logger'
@@ -12,6 +13,9 @@ import { logger } from '@/lib/logger'
  * pending commands and push them during the next sync cycle.
  *
  * @param envelope - The command envelope to queue
+ * @param tenantScope - Storage scope to record. Defaults to the tenant the
+ *   console is scoped to; callers replaying an existing record pass its stored
+ *   scope so a retry cannot move the command to a different tenant.
  * @returns Promise that resolves when the command is queued
  *
  * @example
@@ -28,13 +32,16 @@ import { logger } from '@/lib/logger'
  * await queueCommand(command)
  * ```
  */
-export async function queueCommand(envelope: CommandEnvelope): Promise<void> {
-  const tenantSlug = getCurrentTenantSlug()
+export async function queueCommand(
+  envelope: CommandEnvelope,
+  tenantScope?: string
+): Promise<void> {
+  const scope = tenantScope ?? commandScopeForTenant(getCurrentTenantSlug())
 
   try {
     await db.commandQueue.add({
       envelope: envelope as unknown as Record<string, unknown>,
-      tenantSlug,
+      tenantSlug: scope,
       status: 'pending',
       createdAt: new Date().toISOString(),
     })

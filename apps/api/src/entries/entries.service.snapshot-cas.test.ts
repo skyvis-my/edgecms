@@ -137,7 +137,12 @@ describe('snapshot version semantics (atomic batch path)', () => {
     // concurrent saves cannot both label a snapshot with the same version.
     expect(inserted!.version).toBeInstanceOf(SQL)
     expect(conflictTarget).toBeDefined()
-    expect(inserted!.data).toEqual({ title: 'new' })
+    // Same rule for the payload: it is read back out of the row the database
+    // committed, not from this request's arguments, so a snapshot can never
+    // describe `input.data` under a version someone else's write reached.
+    // The VALUE semantics are pinned against a real sqlite batch by
+    // entries.service.r3-snapshot-provenance.test.ts (D3a/D3b).
+    expect(inserted!.data).toBeInstanceOf(SQL)
   })
 
   it('CAS conflict returns VERSION_CONFLICT and cleans up the orphan snapshot row', async () => {

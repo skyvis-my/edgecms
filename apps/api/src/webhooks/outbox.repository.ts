@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookOutbox } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
+import { recordDeadDelivery } from './dead-letter.repository'
 
 /**
  * Transactional webhook outbox repository.
@@ -34,6 +35,77 @@ export type OutboxRow = typeof webhookOutbox.$inferSelect
  * which the next sweep reclaims it (status stays 'pending' — no schema change).
  */
 export const OUTBOX_CLAIM_LEASE_MS = 5 * 60_000
+
+/**
+ * Worst-case time the relay spends on ONE claimed row (subscription lookup +
+ * queue.sendBatch) — see outbox-relay.ts walking the batch sequentially.
+ */
+export const OUTBOX_PER_ROW_LEASE_MS = 10_000
+
+/**
+ * Relay budget for a row. applyOutboxUpdate() counts every markSent/markFailed
+ * and nothing else decrements it, so past this ceiling the row stops joining
+ * the relay path and is recorded in dead_deliveries instead — otherwise a row
+ * that can never be sent is re-claimed on every sweep forever.
+ */
+export const MAX_OUTBOX_ATTEMPTS = 10
+
+/**
+ * Lease for a whole claim batch. One fixed deadline for the entire batch meant
+ * rows near the end were still unprocessed once their lease expired, so an
+ * overlapping sweep re-claimed and re-sent them. The deadline must therefore
+ * cover the worst case for the LAST row of a `limit`-row batch.
+ */
+export function outboxBatchLeaseMs(limit: number): number {
+  const rows = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 1
+  return OUTBOX_CLAIM_LEASE_MS + (rows - 1) * OUTBOX_PER_ROW_LEASE_MS
+}
+
+/** Raw D1 binding behind a Drizzle instance (needed by the dead-letter SQL). */
+function rawD1(db: Database): D1Database | undefined {
+  const client =
+    (db as unknown as { $client?: unknown }).$client ??
+    (db as unknown as { session?: { client?: unknown } }).session?.client
+  return typeof (client as D1Database | undefined)?.prepare === 'function'
+    ? (client as D1Database)
+    : undefined
+}
+
+/**
+ * Record an exhausted relay row in dead_deliveries. The payload keeps the
+ * original outbox intent (event id, type, tenant, event body) for operators;
+ * it is an audit/recovery record, not a ready-made queue message.
+ */
+async function deadLetterOutboxRow(db: Database, row: OutboxRow): Promise<void> {
+  await recordDeadDelivery(rawD1(db), {
+    payload: {
+      outboxEventId: row.eventId,
+      eventType: row.eventType,
+      tenantId: row.tenantScope,
+      reason: 'outbox_attempts_exhausted',
+      event: row.payload,
+    },
+    error: `Outbox relay exhausted after ${row.attempts} relay attempts`,
+    attempts: row.attempts,
+  })
+}
+
+/**
+ * W3 ceiling gate: split claimed rows into relayable vs exhausted, dead-lettering
+ * the exhausted ones and taking them out of the pending set permanently.
+ */
+async function routeExhausted(db: Database, rows: OutboxRow[]): Promise<OutboxRow[]> {
+  const relayable: OutboxRow[] = []
+  for (const row of rows) {
+    if ((row.attempts ?? 0) < MAX_OUTBOX_ATTEMPTS) {
+      relayable.push(row)
+      continue
+    }
+    await deadLetterOutboxRow(db, row)
+    await applyOutboxUpdate(db, row.eventId, { status: 'failed', nextAttemptAt: null })
+  }
+  return relayable
+}
 
 export function isUniqueConstraintViolation(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err ?? '')
@@ -80,13 +152,20 @@ export const outboxRepository = {
   /**
    * Claim up to `limit` pending rows, oldest first, as an ATOMIC lease:
    * a single UPDATE ... WHERE id IN (due rows LIMIT n) RETURNING pushes
-   * nextAttemptAt forward by OUTBOX_CLAIM_LEASE_MS, so two overlapping
+   * nextAttemptAt forward by outboxBatchLeaseMs(limit), so two overlapping
    * relays can never claim the same row (the second UPDATE's due-row
-   * subquery no longer matches the leased rows). Rows with a future
+   * subquery no longer matches the leased rows). The batch, not the single
+   * row, sets the lease: the relay walks rows sequentially, so a fixed
+   * per-batch deadline left late rows re-claimable while still queued.
+   * Rows with a future
    * nextAttemptAt (backoff OR an unexpired lease) are skipped; expired
    * leases are reclaimed automatically. Pass staleOnlyMs to only claim
    * rows created before now-staleOnlyMs (opportunistic orphan replay
    * without touching fresh rows the producer listener is about to send).
+   *
+   * Rows at or past MAX_OUTBOX_ATTEMPTS are NOT returned: they are marked
+   * terminal ('failed') and recorded in dead_deliveries, which is what stops a
+   * permanently failing row from relaying on every sweep forever.
    *
    * Drivers without update/RETURNING degrade to the legacy plain SELECT
    * (mock-only path; real D1 always takes the atomic lease).
@@ -120,7 +199,7 @@ export const outboxRepository = {
         // Partial mocks must not even see the lease UPDATE (their recorded
         // set() calls are asserted by existing relay tests).
         if (typeof (dueRows as unknown as { getSQL?: unknown }).getSQL === 'function') {
-          const leaseExpiry = new Date(Date.now() + OUTBOX_CLAIM_LEASE_MS).toISOString()
+          const leaseExpiry = new Date(Date.now() + outboxBatchLeaseMs(limit)).toISOString()
           const updateChain = db
             .update(webhookOutbox)
             .set({ nextAttemptAt: leaseExpiry })
@@ -140,7 +219,7 @@ export const outboxRepository = {
                   typeof row.status === 'string'
               )
             ) {
-              return leased
+              return routeExhausted(db, leased)
             }
           }
         }
@@ -170,15 +249,19 @@ export const outboxRepository = {
         const limited = ordered.limit(limit) as unknown as {
           all?: () => Promise<OutboxRow[]>
         } & PromiseLike<OutboxRow[]>
-        if (typeof limited.all === 'function') return limited.all()
-        return (await limited) as OutboxRow[]
+        if (typeof limited.all === 'function') return routeExhausted(db, await limited.all())
+        return routeExhausted(db, (await limited) as OutboxRow[])
       }
-      if (typeof ordered.all === 'function') return (await ordered.all()).slice(0, limit)
-      return ((await ordered) as OutboxRow[]).slice(0, limit)
+      if (typeof ordered.all === 'function') {
+        return routeExhausted(db, (await ordered.all()).slice(0, limit))
+      }
+      return routeExhausted(db, ((await ordered) as OutboxRow[]).slice(0, limit))
     }
     // Legacy mock drivers without orderBy: JS-side cap.
-    if (typeof chain.all === 'function') return (await chain.all()).slice(0, limit)
-    return ((await chain) as OutboxRow[]).slice(0, limit)
+    if (typeof chain.all === 'function') {
+      return routeExhausted(db, (await chain.all()).slice(0, limit))
+    }
+    return routeExhausted(db, ((await chain) as OutboxRow[]).slice(0, limit))
   },
 
   /** Mark a row sent after successful queue.sendBatch. */
@@ -198,8 +281,11 @@ export const outboxRepository = {
   },
 
   /**
-   * Bounded pruning of SENT outbox rows older than `olderThanDays`.
-   * Only 'sent' rows are eligible — pending/leased rows are never pruned.
+   * Bounded pruning of TERMINAL outbox rows older than `olderThanDays`.
+   * 'sent' (queued) and 'failed' (relay budget exhausted, already recorded in
+   * dead_deliveries) are eligible — pending/leased rows are never pruned.
+   * Deleting only 'sent' leaked every row that never made it out of the relay
+   * path, because those rows are exactly the ones that become 'failed'.
    * Deletes at most `limit` rows per call (oldest first) so a sweep can
    * never issue an unbounded DELETE. Best-effort: returns 0 on drivers
    * that cannot serve the query.
@@ -220,7 +306,7 @@ export const outboxRepository = {
     if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
     try {
       const conditions = [
-        eq(webhookOutbox.status, 'sent'),
+        inArray(webhookOutbox.status, ['sent', 'failed']),
         lte(webhookOutbox.createdAt, cutoff),
         ...(opts.tenantId !== undefined ? [eq(webhookOutbox.tenantScope, opts.tenantId)] : []),
       ]

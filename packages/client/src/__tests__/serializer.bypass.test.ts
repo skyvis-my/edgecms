@@ -26,6 +26,29 @@ type Tag = { name: string; closing: boolean; attrs: Attr[] }
 const isWs = (c: string | undefined) =>
   c === ' ' || c === '\t' || c === '\n' || c === '\f' || c === '\r'
 
+/**
+ * Index just past the end of a comment opened at `start`, or n when it never closes.
+ * Spec states: comment end state closes on `-->`, comment end bang state closes on
+ * `--!>`, and comment start dash state closes abruptly on `<!-->` / `<!--->`.
+ * (The previous oracle only searched for `-->`, which matched the sanitizer's own bug
+ * and reported `<!----!><script>…` as clean text.)
+ */
+export function skipHtmlComment(html: string, start: number): number {
+  const n = html.length
+  const from = html.startsWith('<!--', start) ? start + 4 : start + 3
+  if (html.startsWith('<!--', start)) {
+    if (html[start + 4] === '>') return start + 5
+    if (html[start + 4] === '-' && html[start + 5] === '>') return start + 6
+  }
+  let at = -1
+  for (const terminator of ['-->', '--!>']) {
+    const found = html.indexOf(terminator, from)
+    if (found !== -1 && (at === -1 || found < at)) at = found
+  }
+  if (at === -1) return n
+  return at + (html.startsWith('--!>', at) ? 4 : 3)
+}
+
 /** Tokenize the way a browser does: `/` and direct-after-quote both start attributes. */
 export function tokenizeHtml(html: string): Tag[] {
   const tags: Tag[] = []
@@ -38,15 +61,15 @@ export function tokenizeHtml(html: string): Tag[] {
     i = lt
 
     // Comments pass through as opaque text (never produce elements).
-    if (html.startsWith('<!--', i)) {
-      const end = html.indexOf('-->', i + 4)
-      i = end === -1 ? n : end + 3
+    if (html.startsWith('<!--', i) || (html[i + 1] === '!' && html[i + 2] === '-')) {
+      i = skipHtmlComment(html, i)
       continue
     }
-    // <!doctype ...>, <?pi ?>, bogus declarations: end at first `>`.
+    // <!doctype ...>, <?pi ?>, bogus declarations: end at first `>`, or run to EOF.
     if (html[i + 1] === '!' || html[i + 1] === '?') {
       const end = html.indexOf('>', i + 2)
-      i = end === -1 ? n : end + 1
+      if (end === -1) break
+      i = end + 1
       continue
     }
 
@@ -195,6 +218,7 @@ function browserUrlView(value: string): string {
 const ORACLE_BLOCKED_TAGS = new Set([
   'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'link', 'meta', 'base',
   'form', 'input', 'button', 'textarea', 'select', 'option', 'frame', 'frameset', 'applet',
+  'xmp', 'noembed', 'noframes', 'template',
 ])
 const ORACLE_BLOCKED_ATTRS = new Set([
   'style', 'srcset', 'srcdoc', 'formaction', 'xlink:href', 'ping', 'background', 'action', 'data',
@@ -244,6 +268,46 @@ function clean(input: string): string {
   expect(findLiveIssues(out), `payload ${JSON.stringify(input)} sanitized to ${JSON.stringify(out)}`).toEqual([])
   return out
 }
+
+describe('tokenizer oracle self-check (must match the browser, not the sanitizer)', () => {
+  it('honours --!> comment termination instead of scanning only for -->', () => {
+    // The old oracle shared the sanitizer's bug and reported no elements at all here.
+    const names = (input: string) =>
+      tokenizeHtml(input).map((t) => (t.closing ? '/' : '') + t.name.toLowerCase())
+    expect(names('<!----!><script>alert(1)</script>')).toEqual(['script', '/script'])
+    expect(names('<!---><img src=x>')).toEqual(['img'])
+    expect(names('<!--> <b>x</b>')).toEqual(['b', '/b'])
+    expect(names('<!-- unclosed <script>x</script>')).toEqual([])
+    expect(names('<!--a--!-b--><i>x</i>')).toEqual(['i', '/i'])
+    expect(names('<!x no close <img src=y')).toEqual([])
+    // Browser cross-check recorded during the audit: parse5 yields a script element for
+    // the first payload, because the comment ends at `--!>`.
+    expect(findLiveIssues('<!----!><script>alert(1)</script>')).toEqual([
+      'executable/blocked tag remnant <script>',
+    ])
+  })
+})
+
+describe('sanitizeHtmlString: comment / raw-text literals (browser-executed payloads)', () => {
+  it('does not emit the document tail verbatim after a --!> comment', () => {
+    expect(sanitizeHtmlString('<!----!><script>alert(1)</script>')).toBe('<!----!>')
+    expect(sanitizeHtmlString('<!--x--!><img src="y" onerror="alert(1)">')).toBe('<!--x--!><img src="y">')
+    expect(sanitizeHtmlString('<!-- unterminated <script>alert(1)</script>')).toBe('')
+    expect(sanitizeHtmlString('<style>*{background:url("javascript:alert(1)")}' + 'x</p>')).toBe('')
+    expect(sanitizeHtmlString('<textarea>unclosed <img src="x">')).toBe('')
+    expect(sanitizeHtmlString('<xmp><style></xmp><img src="x" onerror="alert(1)"></xmp>'))
+      .toBe('<img src="x">')
+    expect(sanitizeHtmlString('<template><img src="x" onerror="alert(1)"></template>')).toBe('')
+    expect(sanitizeHtmlString('<video poster="javascript:alert(1)"></video>')).toBe('<video poster="#"></video>')
+  })
+
+  it('keeps already-safe comment and raw-text output stable', () => {
+    expect(sanitizeHtmlString('<p>a</p><!-- b --><p>c</p>')).toBe('<p>a</p><!-- b --><p>c</p>')
+    expect(sanitizeHtmlString('<style>body{color:red}</style><p>x</p>')).toBe('<p>x</p>')
+    expect(sanitizeHtmlString('<video poster="https://cdn/x.jpg"></video>'))
+      .toBe('<video poster="https://cdn/x.jpg"></video>')
+  })
+})
 
 describe('sanitizeHtmlString: proven tokenizer bypasses (attribute separators)', () => {
   it('neutralizes event handlers separated by SOLIDUS (browser treats / as a separator)', () => {

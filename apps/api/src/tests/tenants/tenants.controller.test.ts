@@ -17,6 +17,11 @@ const mockEnv = {
   DB: mockDb,
   CACHE: {} as KVNamespace,
   MEDIA: {} as R2Bucket,
+  // Recognised dev marker: this file exercises the handlers behind the
+  // super-admin guard, and r3-env-trust-defaults made the
+  // SUPER_ADMIN_DEV_MODE bypass require one. Production refusal is covered in
+  // super-admin-env-gate.test.ts.
+  ENVIRONMENT: 'development' as string | undefined,
   SUPER_ADMIN_EMAILS: undefined as string | undefined,
   SUPER_ADMIN_DEV_MODE: 'true' as string | undefined,
 }
@@ -59,6 +64,7 @@ describe('tenantsController (repo-backed)', () => {
 
   beforeEach(() => {
     vi.resetAllMocks()
+    mockEnv.ENVIRONMENT = 'development'
     mockEnv.SUPER_ADMIN_EMAILS = undefined
     mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
     mockUser = { id: 'u1', email: 'admin@example.com' }
@@ -345,7 +351,11 @@ describe('tenantsController (repo-backed)', () => {
       expect(response.status).toBe(403)
     })
 
-    it('allows access when SUPER_ADMIN_DEV_MODE is explicitly enabled', async () => {
+    // Restated by r3-env-trust-defaults: the bypass now additionally requires a
+    // recognised dev marker. Assertion unchanged (200); only the preconditions
+    // name the environment the flag is allowed to mean anything in.
+    it('allows access when SUPER_ADMIN_DEV_MODE is explicitly enabled in a dev environment', async () => {
+      mockEnv.ENVIRONMENT = 'development'
       mockEnv.SUPER_ADMIN_EMAILS = undefined
       mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
       mockUser = { id: 'u1', email: 'anyone@example.com' }

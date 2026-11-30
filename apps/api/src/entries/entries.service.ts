@@ -11,6 +11,7 @@ import type { ServiceResult } from '@/shared/types/result'
 import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
 import { slugify } from '@/shared/utils/slugify'
 import { retentionService } from '@/versioning/retention.service'
+import { snapshotTenantId } from '@/versioning/versioning.service'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 import { type PublishingEffectsOptions, runPublishingEffects } from './publishing-effects'
 
@@ -43,14 +44,60 @@ function collectErrorText(err: unknown): string {
   return parts.join(' ')
 }
 
-/** True when the error is a (entryId, version) snapshot uniqueness violation. */
-function isSnapshotUniqueViolation(errorText: string): boolean {
-  return /entry_versions/i.test(errorText) && /unique|constraint/i.test(errorText)
+/**
+ * The `table.column` list SQLite prints after "UNIQUE constraint failed:".
+ *
+ * A unique index belongs to exactly one table, so a non-empty list names the failing
+ * constraint unambiguously. A bare table-name mention does NOT: Drizzle's
+ * "Failed query: <sql>\nparams: <values>" text carries the caller's `data` JSON as a
+ * bound param, so user content can (and did) inject "entry_versions" into a slug
+ * collision's text and invert the attribution below.
+ */
+function uniqueConstraintTargets(errorText: string): string[] {
+  const match = /unique constraint failed:\s*([^\n"']*)/i.exec(errorText)
+  const listed = match?.[1]
+  if (!listed) return []
+  return listed
+    .split(',')
+    .map((target) => target.trim().toLowerCase())
+    .filter((target) => target.length > 0)
 }
 
-/** True when the error is the entries slug uniqueness violation. */
+/** True for any SQLite/D1 uniqueness violation, whether or not the text names its columns. */
+function isUniqueViolation(errorText: string): boolean {
+  return (
+    /unique constraint failed/i.test(errorText) ||
+    /sqlite_constraint/i.test(errorText) ||
+    /entries_collection_slug_unique|entry_versions_entry_version_unique/i.test(errorText) ||
+    (/unique/i.test(errorText) && /(violat|failed)/i.test(errorText))
+  )
+}
+
+/** True when the error is a (entryId, version) snapshot uniqueness violation. */
+function isSnapshotUniqueViolation(errorText: string): boolean {
+  const targets = uniqueConstraintTargets(errorText)
+  if (targets.length > 0) return targets.some((target) => target.startsWith('entry_versions.'))
+  return (
+    /entry_versions_entry_version_unique/i.test(errorText) ||
+    (isUniqueViolation(errorText) && /entry_versions/i.test(errorText))
+  )
+}
+
+/**
+ * True when the error is the entries slug uniqueness violation.
+ *
+ * Ambiguity that text cannot resolve: a violation carrying no column list (D1 surfaces
+ * some constraint errors as a bare code) names no target at all, so the failing batch
+ * leg cannot be identified from the message — the last resort below is the legacy
+ * table-mention heuristic, and callers that need certainty must isolate the leg.
+ */
 function isSlugUniqueViolation(errorText: string): boolean {
-  return /unique|UNIQUE/.test(errorText) && !/entry_versions/i.test(errorText)
+  const targets = uniqueConstraintTargets(errorText)
+  if (targets.length > 0) return targets.some((target) => target.startsWith('entries.'))
+  return (
+    /entries_collection_slug_unique/i.test(errorText) ||
+    (isUniqueViolation(errorText) && !/entry_versions/i.test(errorText))
+  )
 }
 
 /** Best-effort removal of a snapshot row this call created (never throws). */
@@ -60,6 +107,41 @@ async function deleteSnapshotByIdQuietly(db: Database, snapshotId: string): Prom
   } catch {
     // Orphan cleanup is best-effort; retention's fail-closed guard is the backstop.
     logger.warn('entry_snapshot_orphan_cleanup_failed', { snapshotId })
+  }
+}
+
+/**
+ * Record the state of a freshly written entry as its version row (never throws).
+ *
+ * Provenance comes from the row the database returned, so the version label and the
+ * payload always describe the same write. Collision-safe by construction: a row already
+ * at that version is left alone. A missing snapshot must not fail the entry write it
+ * would describe — retention fails closed on the gap instead.
+ */
+async function recordSnapshotQuietly(
+  db: Database,
+  row: { id: string; version: number; data: Record<string, unknown>; tenantId?: string | null },
+  userId: string | undefined,
+  tenantId: string | undefined,
+  createdAt: string
+): Promise<void> {
+  try {
+    await db
+      .insert(entryVersions)
+      .values({
+        id: crypto.randomUUID(),
+        entryId: row.id,
+        // Never NULL: a snapshot with no tenant scope is unfindable for every
+        // tenant_id predicate, and 'global' is what the backfill migration uses.
+        tenantId: snapshotTenantId(tenantId, row),
+        version: row.version,
+        data: row.data,
+        createdBy: userId ?? null,
+        createdAt,
+      })
+      .onConflictDoNothing({ target: [entryVersions.entryId, entryVersions.version] })
+  } catch {
+    logger.warn('entry_initial_snapshot_failed', { entryId: row.id, version: row.version })
   }
 }
 
@@ -671,7 +753,7 @@ export const entriesService = {
   async create(
     db: Database,
     input: CreateEntryInput,
-    _userId?: string,
+    userId?: string,
     tenantId?: string,
     effects?: PublishingEffectsOptions
   ): Promise<ServiceResult<EntryRow>> {
@@ -787,6 +869,7 @@ export const entriesService = {
         createdAt: now,
         updatedAt: now,
       })
+      await recordSnapshotQuietly(db, row, userId, tenantId, now)
       await runPublishingEffects({
         db,
         effects,
@@ -800,7 +883,11 @@ export const entriesService = {
       return { success: true, data: row }
     } catch (err) {
       // UNIQUE race: slug claimed concurrently — retry once with a fresh suffix.
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+      // This call writes only `entries`, so any uniqueness violation that is not the
+      // snapshot index is a slug/id race. Gated on collectErrorText because Drizzle
+      // keeps the constraint text on `cause` (see :20-28).
+      const errorText = collectErrorText(err)
+      if (isUniqueViolation(errorText) && !isSnapshotUniqueViolation(errorText)) {
         const retrySlug = `${slug}-${crypto.randomUUID().slice(0, 6)}`
         try {
           const row = await entriesRepository.create(db, {
@@ -813,6 +900,7 @@ export const entriesService = {
             createdAt: now,
             updatedAt: now,
           })
+          await recordSnapshotQuietly(db, row, userId, tenantId, now)
           await runPublishingEffects({
             db,
             effects,
@@ -967,23 +1055,26 @@ export const entriesService = {
                 .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
                 .returning()
             : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
-        // Snapshot the version the DATABASE wrote (post-update state), not this
-        // request's stale in-memory number: retention's never-delete-current guard
-        // and rollback provenance both match entry.version against version rows, so
-        // the row must carry the version the update produced. The statement is built
-        // in the same batch as the update, so the number is read back from the row.
+        // Snapshot what the DATABASE wrote, not this request's in-memory values:
+        // retention's never-delete-current guard and rollback provenance both match
+        // entry.version against version rows, so a version row must describe the row that
+        // carries that version. Label and payload come from correlated subqueries against
+        // `entries` in the same statement as the update leg, so they cannot end up paired
+        // from two different writers (D1 batches are neither atomic nor isolated).
         // DO NOTHING (never DO UPDATE) keeps an existing history row from being
-        // overwritten when the update leg did not apply; the miss path below still
-        // deletes the row this call created.
+        // overwritten when the update leg did not apply; the miss path below deletes the
+        // row this call created, and the skip path repairs only once the write is known
+        // to have applied.
         const writtenVersion = sql`(SELECT ${entries.version} FROM ${entries} WHERE ${entries.id} = ${id})`
+        const writtenData = sql`(SELECT ${entries.data} FROM ${entries} WHERE ${entries.id} = ${id})`
         const versionBuilder = db
           .insert(entryVersions)
           .values({
             id: snapshotId,
             entryId: id,
-            tenantId: tenantId ?? null,
+            tenantId: snapshotTenantId(tenantId, existing),
             version: writtenVersion as unknown as number,
-            data: (input.data ?? existing.data) as Record<string, unknown>,
+            data: writtenData as unknown as Record<string, unknown>,
             createdBy: userId ?? null,
             createdAt: now,
           })
@@ -1013,14 +1104,29 @@ export const entriesService = {
           }
         }
         if (snapshotRows.length === 0) {
-          // The snapshot was skipped because a row already exists at the version the
-          // DB wrote — only reachable from the legacy partial-batch state. The write
-          // stands (last write wins) and retention still sees a row at entries.version.
+          // The insert was skipped: a row already sits at the version SQLite assigned this
+          // write. Since the version came from SQLite's own increment, no other applied
+          // write shares it, so that pre-existing row cannot describe this state — warn and
+          // re-derive it from the written row instead of leaving the committed state with no
+          // snapshot (retention/rollback both key on that row).
           logger.warn('entry_snapshot_version_preexisting', {
             entryId: id,
             writtenVersion: updated.version,
             staleReadVersion: existing.version,
           })
+          try {
+            await db
+              .update(entryVersions)
+              .set({ data: writtenData, createdBy: userId ?? null })
+              .where(
+                and(
+                  eq(entryVersions.entryId, id),
+                  sql`${entryVersions.version} = ${writtenVersion}`
+                )
+              )
+          } catch {
+            logger.warn('entry_snapshot_repair_failed', { entryId: id, writtenVersion: updated.version })
+          }
         }
         scheduleDeferredWork(
           undefined,
@@ -1153,7 +1259,7 @@ export const entriesService = {
       await entriesRepository.createVersion(db, {
         id: crypto.randomUUID(),
         entryId: id,
-        tenantId: tenantId ?? null,
+        tenantId: snapshotTenantId(tenantId, updated),
         version: snapshotVersion,
         data: updated.data,
         createdBy: userId ?? null,
@@ -1251,7 +1357,7 @@ export const entriesService = {
   async duplicate(
     db: Database,
     entryId: string,
-    _userId?: string,
+    userId?: string,
     tenantId?: string
   ): Promise<ServiceResult<EntryRow>> {
     const existing = await entriesRepository.findById(db, entryId, tenantId)
@@ -1307,9 +1413,14 @@ export const entriesService = {
         createdAt: now,
         updatedAt: now,
       })
+      await recordSnapshotQuietly(db, newEntry, userId, tenantId, now)
       return { success: true, data: newEntry }
     } catch (err) {
-      if (err instanceof Error && /unique|UNIQUE/i.test(err.message)) {
+      // Only `entries` is written here, so a uniqueness violation that is not the
+      // snapshot index is the copied slug being claimed concurrently. Drizzle moves
+      // the constraint text to `cause`, so match the flattened chain, not err.message.
+      const errorText = collectErrorText(err)
+      if (isUniqueViolation(errorText) && !isSnapshotUniqueViolation(errorText)) {
         return {
           success: false,
           error: { code: 'DUPLICATE_SLUG', message: `Slug '${slug}' already exists in this collection` },

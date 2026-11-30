@@ -94,15 +94,74 @@ function enforceBucketLimit(now: number): void {
   }
 }
 
+/**
+ * Trust model for anonymous client identity.
+ *
+ * On Cloudflare Workers `cf-connecting-ip` is written by the edge and is not
+ * client-overridable, so it is safe to key one distributed bucket per value.
+ * `x-forwarded-for` / `x-real-ip` are NOT: a client sends its own first hop, and
+ * when `cf-connecting-ip` is missing there is no trusted proxy in front that
+ * appended a hop we can rely on (worker self-fetch, service bindings, local
+ * runtimes). We still use them — ignoring them collapses every anonymous
+ * visitor into one shared bucket, which lets any single client lock out all
+ * anonymous traffic. But we fold them into a FIXED number of hash slots, so
+ * spoofing a new value can never mint more than ANON_HINT_SLOTS buckets per
+ * (tenant, method, path). Honest clients mostly land on their own slot; an
+ * attacker gets bounded, not unlimited, fan-out.
+ */
+const ANON_HINT_SLOTS = 256
+const ANON_HINT_FALLBACK = 'anon:shared'
+
+export type RateLimitClientIdentity = {
+  /** Edge-verified client IP (`cf-connecting-ip`), safe as a direct bucket key. */
+  clientIp?: string
+  /** Client-influenceable IP seen only when no edge IP exists. */
+  clientHint?: string
+}
+
+function lastForwardedHop(value: string | null): string | undefined {
+  if (!value) return undefined
+  const hops = value.split(',').map((hop) => hop.trim()).filter(Boolean)
+  return hops[hops.length - 1]
+}
+
+export function resolveRateLimitClientIdentity(headers: Headers): RateLimitClientIdentity {
+  const edgeIp = headers.get('cf-connecting-ip')?.trim()
+  if (edgeIp) return { clientIp: edgeIp }
+  const hint =
+    lastForwardedHop(headers.get('x-forwarded-for')) ?? headers.get('x-real-ip')?.trim() ?? ''
+  return hint ? { clientHint: hint } : {}
+}
+
+/** FNV-1a over the hint, folded into a bounded slot space. */
+function anonHintSlot(hint: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < hint.length; index++) {
+    hash ^= hint.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return (hash % ANON_HINT_SLOTS).toString(36)
+}
+
+function resolveAnonymousIdentity(clientIp?: string, clientHint?: string): string {
+  if (clientIp) return `ip:${clientIp}`
+  if (clientHint) return `fh:${anonHintSlot(clientHint)}`
+  return ANON_HINT_FALLBACK
+}
+
 export function getRateLimitKey(
   pathname: string,
   method: string,
   actorId: string | undefined,
   tenantSlug?: string,
-  clientIp?: string
+  clientIp?: string,
+  /** Untrusted fallback identity; ignored when `actorId` or `clientIp` is present. */
+  clientHint?: string
 ): string {
   const tenantScope = tenantSlug ?? 'global'
-  const identity = actorId ? `user:${actorId}` : clientIp ? `ip:${clientIp}` : 'anon:shared'
+  const identity = actorId
+    ? `user:${actorId}`
+    : resolveAnonymousIdentity(clientIp?.trim(), clientHint?.trim())
   const normalizedPath = normalizePathForRateLimit(pathname)
   return `${tenantScope}:${identity}:${method.toUpperCase()}:${normalizedPath}`
 }
@@ -201,34 +260,107 @@ type CasCapableKV = {
   getWithMetadata?(key: string): Promise<{ value: string | null; cas?: string | null }>
 }
 
-type KeyLockEntry = { chain: Promise<void>; done: boolean }
+type KeyLockEntry = { chain: Promise<void>; done: boolean; pending: number }
 const keyLocks = new Map<string, KeyLockEntry>()
+
+/** Request-path deadline for one KV round-trip (get / getWithMetadata / put). */
+const KV_TIMEOUT_MS = 400
+/** Coroutines allowed to queue on one key's lock before new arrivals are shed. */
+const MAX_LOCK_WAITERS = 64
+/** How long a request may wait for the per-key lock before it is shed. */
+const LOCK_WAIT_TIMEOUT_MS = 150
+
+/** A KV promise that outlived the request-path deadline. */
+class KvDeadlineError extends Error {
+  constructor(operation: string, timeoutMs: number) {
+    super(`rate limit ${operation} exceeded ${timeoutMs}ms`)
+    this.name = 'KvDeadlineError'
+  }
+}
+
+/** Lock queue was shed (depth or wait deadline) — degrade, never queue forever. */
+class LockSaturatedError extends Error {
+  constructor(reason: 'depth' | 'wait' | 'lock-map-pressure') {
+    super(`rate limit lock shed: ${reason}`)
+    this.name = 'LockSaturatedError'
+  }
+}
+
+/**
+ * Bounded KV await. The losing promise is abandoned (the subrequest still runs
+ * to completion in the runtime), but the REQUEST is no longer hostage to it, and
+ * the rejection routes into the same degrade path as a KV that throws.
+ */
+function withKvDeadline<T>(operation: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (!(timeoutMs > 0)) {
+    return operation
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new KvDeadlineError(label, timeoutMs)), timeoutMs)
+  })
+  return Promise.race([operation, deadline]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
 
 /**
  * Serializes read-decide sequences for one KV key inside this isolate.
  * Interleaving in Workers happens at await points; without this, N coroutines
  * in the SAME isolate all read the same counter value and all write +1.
+ *
+ * Bounded on all three axes a hung backend can abuse: the KV await itself
+ * (`kvTimeoutMs`), queue depth (`MAX_LOCK_WAITERS`) and queue wait
+ * (`min(LOCK_WAIT_TIMEOUT_MS, kvTimeoutMs)`). Every shed is a rejection, so the
+ * caller falls into the policy-driven degrade instead of queueing forever, and
+ * `run()` is skipped for an abandoned arrival so a shed cannot double-charge.
  */
-function withKeyLock<T>(lockKey: string, run: () => Promise<T>): Promise<T> {
+function withKeyLock<T>(
+  lockKey: string,
+  run: () => Promise<T>,
+  kvTimeoutMs: number
+): Promise<T> {
+  const existing = keyLocks.get(lockKey)
+  if (existing && !existing.done && existing.pending >= MAX_LOCK_WAITERS) {
+    incrementMetric('rate_limit_lock_shed_total', { reason: 'depth' })
+    return Promise.reject(new LockSaturatedError('depth'))
+  }
+
   if (keyLocks.size > MAX_BUCKETS) {
     for (const [existingKey, entry] of keyLocks) {
       if (entry.done) {
         keyLocks.delete(existingKey)
       }
     }
+    if (keyLocks.size > MAX_BUCKETS) {
+      incrementMetric('rate_limit_lock_shed_total', { reason: 'lock-map-pressure' })
+      return Promise.reject(new LockSaturatedError('lock-map-pressure'))
+    }
   }
-  const previous = keyLocks.get(lockKey)?.chain ?? Promise.resolve()
+
+  const previous = existing && !existing.done ? existing.chain : Promise.resolve()
   let release!: () => void
   const held = new Promise<void>((resolve) => {
     release = resolve
   })
   const chain = previous.then(() => held)
-  const entry: KeyLockEntry = { chain, done: false }
+  const entry: KeyLockEntry = {
+    chain,
+    done: false,
+    pending: existing && !existing.done ? existing.pending + 1 : 1,
+  }
   keyLocks.set(lockKey, entry)
-  return previous
+
+  // Set when the caller has already been shed: the queued arrival must not
+  // charge the bucket a second time.
+  let abandoned = false
+  const execution = previous
     .catch(() => undefined)
     .then(async () => {
       try {
+        if (abandoned) {
+          return undefined as T
+        }
         return await run()
       } finally {
         release()
@@ -238,6 +370,23 @@ function withKeyLock<T>(lockKey: string, run: () => Promise<T>): Promise<T> {
         }
       }
     })
+
+  if (!existing || existing.done) {
+    return execution
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waitTimeoutMs = Math.min(LOCK_WAIT_TIMEOUT_MS, kvTimeoutMs)
+  const giveUp = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      abandoned = true
+      incrementMetric('rate_limit_lock_shed_total', { reason: 'wait' })
+      reject(new LockSaturatedError('wait'))
+    }, waitTimeoutMs)
+  })
+  return Promise.race([execution, giveUp]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
 }
 
 function parseCounter(raw: string | null): CounterSnapshot | null {
@@ -261,17 +410,18 @@ function parseCounter(raw: string | null): CounterSnapshot | null {
 async function readCounter(
   kv: CasCapableKV,
   kvKey: string,
-  casUsable: boolean
+  casUsable: boolean,
+  timeoutMs: number
 ): Promise<CounterRead> {
   if (casUsable && typeof kv.getWithMetadata === 'function') {
-    const res = await kv.getWithMetadata(kvKey)
+    const res = await withKvDeadline(kv.getWithMetadata(kvKey), timeoutMs, 'read')
     return {
       entry: parseCounter(res?.value ?? null),
       cas: res?.cas,
       casUsable: typeof res?.cas !== 'undefined',
     }
   }
-  const raw = await kv.get(kvKey)
+  const raw = await withKvDeadline(kv.get(kvKey), timeoutMs, 'read')
   return { entry: parseCounter(raw), cas: undefined, casUsable: false }
 }
 
@@ -290,13 +440,14 @@ async function persistMerged(
   plannedResetAt: number,
   plannedNow: number,
   casUsable: boolean,
+  timeoutMs: number,
   seed?: CounterRead
 ): Promise<void> {
   let lastError: unknown
   for (let attempt = 1; attempt <= MAX_CAS_ATTEMPTS; attempt++) {
     try {
       const snapshot =
-        attempt === 1 && seed !== undefined ? seed : await readCounter(kv, kvKey, casUsable)
+        attempt === 1 && seed !== undefined ? seed : await readCounter(kv, kvKey, casUsable, timeoutMs)
       const bucket = buckets.get(key)
       const liveLocal =
         bucket && bucket.resetAt === plannedResetAt && Date.now() < bucket.resetAt
@@ -318,7 +469,11 @@ async function persistMerged(
       const state = JSON.stringify({ count: outCount, resetAt: plannedResetAt })
 
       if (casUsable && snapshot.casUsable) {
-        const ok = await kv.put(kvKey, state, { expirationTtl: ttlSeconds, cas: snapshot.cas })
+        const ok = await withKvDeadline(
+          kv.put(kvKey, state, { expirationTtl: ttlSeconds, cas: snapshot.cas }),
+          timeoutMs,
+          'write'
+        )
         if (ok === false) {
           // Lost the race for this token: re-read the winning state and retry.
           incrementMetric('rate_limit_cas_conflict_total')
@@ -327,7 +482,11 @@ async function persistMerged(
       } else {
         // Backend without CAS support (test fakes, non-Workers runtimes).
         // Monotonicity then relies on the read-merge above inside the lock.
-        await kv.put(kvKey, state, { expirationTtl: ttlSeconds })
+        await withKvDeadline(
+          kv.put(kvKey, state, { expirationTtl: ttlSeconds }),
+          timeoutMs,
+          'write'
+        )
       }
 
       const refreshed = buckets.get(key)
@@ -341,6 +500,12 @@ async function persistMerged(
       return
     } catch (err) {
       lastError = err
+      if (err instanceof KvDeadlineError) {
+        // A hung backend will not converge by retrying three more times against
+        // the same hang; stop here and let the local bucket keep enforcing.
+        incrementMetric('rate_limit_kv_timeout_total', { op: 'write' })
+        break
+      }
     }
   }
   logger.warn('rate_limit_persist_not_converged', {
@@ -396,6 +561,11 @@ export async function consumeRateLimitDistributed(
      * is monotonic, so unpersisted counts never lower the distributed ledger.
      */
     l1TtlMs?: number
+    /**
+     * Request-path deadline for each KV round-trip and, transitively, for the
+     * per-key lock wait. Defaults to KV_TIMEOUT_MS; the plugin never overrides it.
+     */
+    kvTimeoutMs?: number
   }
 ): Promise<RateLimitResult> {
   const now = options?.now ?? Date.now()
@@ -404,6 +574,7 @@ export async function consumeRateLimitDistributed(
   const cost = Math.max(1, Math.floor(options?.cost ?? 1))
   const source = options?.source
   const l1TtlMs = options?.l1TtlMs
+  const kvTimeoutMs = options?.kvTimeoutMs ?? KV_TIMEOUT_MS
   const failureMode =
     options?.failureMode ?? (isSensitiveRateLimitKey(key) ? 'bounded' : 'open')
 
@@ -455,7 +626,7 @@ export async function consumeRateLimitDistributed(
           // other isolates promptly, so it persists with a fresh read-merge.
           const persist =
             count >= limit
-              ? () => persistMerged(kv, key, kvKey, count, resetAt, now, casUsable)
+              ? () => persistMerged(kv, key, kvKey, count, resetAt, now, casUsable, kvTimeoutMs)
               : undefined
           return {
             result: { allowed: true, remaining: Math.max(0, limit - count), resetAt },
@@ -465,7 +636,7 @@ export async function consumeRateLimitDistributed(
       }
 
       // Blocking reconciliation read (token captured when CAS is supported).
-      const snapshot = await readCounter(kv, kvKey, casUsable)
+      const snapshot = await readCounter(kv, kvKey, casUsable, kvTimeoutMs)
       const remote = snapshot.entry
       const local = buckets.get(key)
       const remoteLive = remote !== null && now < remote.resetAt
@@ -526,10 +697,11 @@ export async function consumeRateLimitDistributed(
             resetAt,
             now,
             casUsable,
+            kvTimeoutMs,
             throttleExpired ? snapshot : undefined
           ),
       }
-    })
+    }, kvTimeoutMs)
 
     if (decision.persist) {
       const write = decision.persist()

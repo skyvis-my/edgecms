@@ -326,9 +326,25 @@ async function authorizeCommandExecution(
   ) {
     try {
       const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, role)
-      if (perms.success) customPermissions = perms.data
-    } catch {
-      // Custom grant lookup failed: evaluate built-in abilities only.
+      if (perms.success) {
+        customPermissions = perms.data
+      } else {
+        // Denied-but-quiet would look identical to "this role has no grants"
+        // when an operator is debugging why a custom role got blocked.
+        logger.warn('executor_custom_permissions_unavailable', {
+          role,
+          reason: perms.error?.code ?? 'unknown',
+        })
+      }
+    } catch (error) {
+      // Custom grant lookup failed: evaluate built-in abilities only. That is
+      // fail-closed for a custom role (it loses the admin abilities), so the
+      // only risk is a silent availability loss — make it visible.
+      logger.warn('executor_custom_permissions_lookup_failed', {
+        role,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      incrementMetric('executor_custom_permissions_lookup_failed_total')
     }
   }
 
@@ -627,6 +643,34 @@ async function verifyReceiptSafely(
     commandsToVerify,
   })
   return verification.valid ? { valid: true } : { valid: false, message: verification.message }
+}
+
+/**
+ * Verify the preview receipt of a `transaction` envelope against every canonical
+ * plan the receipt could legitimately have been minted over.
+ *
+ * Primary contract: receipts are minted over the TOP-LEVEL staged array, which
+ * for an AI transaction is `[this parent envelope]` (ai.service.ts stages the
+ * transaction envelope itself). Hashing the normalized sub list instead compares
+ * `hash([sub])` against `hash([parent])` and denies every staged transaction.
+ * `payload.commands` is inside the hashed payload, so the parent form still binds
+ * the whole sub plan, and a spoofed sub actor is denied before this runs.
+ *
+ * Secondary form: a caller that staged N separate commands and replays them as
+ * one synthetic transaction (mcp-server.ts builds exactly that envelope) has a
+ * receipt whose stored commands ARE the sub list. Both candidates are derived
+ * from what is about to execute, so accepting either adds no forgery surface:
+ * the executed plan still has to equal the staged plan.
+ */
+async function verifyTransactionReceiptSafely(
+  envelope: CommandEnvelope,
+  subEnvelopes: CommandEnvelope[],
+  ctx: CommandContext,
+  tenantScope: string | null
+): Promise<{ valid: true } | { valid: false; message?: string }> {
+  const asStagedTransaction = await verifyReceiptSafely(envelope, [envelope], ctx, tenantScope)
+  if (asStagedTransaction.valid) return asStagedTransaction
+  return verifyReceiptSafely(envelope, subEnvelopes, ctx, tenantScope)
 }
 
 async function consumeReceiptSafely(
@@ -1326,10 +1370,15 @@ async function handleTransaction(
     }
   }
 
-  // Verify preview receipt if supplied for transaction (against the
-  // normalized sub-commands; normalization is a no-op for legitimately
-  // staged receipts, whose sub actors already match the parent).
-  const receiptCheck = await verifyReceiptSafely(envelope, commands, ctx, ctx.tenantScope ?? tenantScope)
+  // Verify preview receipt if supplied for transaction. The staged plan may be
+  // the parent transaction envelope (what ai.service mints) or the sub list
+  // itself (what mcp-server replays); see verifyTransactionReceiptSafely.
+  const receiptCheck = await verifyTransactionReceiptSafely(
+    envelope,
+    commands,
+    ctx,
+    ctx.tenantScope ?? tenantScope
+  )
   if (!receiptCheck.valid) {
     return failTransaction({
       code: 'INVALID_PREVIEW_RECEIPT',
@@ -1340,22 +1389,36 @@ async function handleTransaction(
   const subResults: CommandResult[] = []
   let allSucceeded = true
 
-  for (const subEnvelope of commands) {
+  for (const [index, subEnvelope] of commands.entries()) {
     // Attach the transaction ID to each sub-command and clear previewReceipt
     // so individual commands do not prematurely consume the transaction
     // receipt. The actor is already the normalized parent actor (R2-D1).
+    //
+    // Sub-commands must never inherit `ctx.idempotencyKey` (the fallback in
+    // executeSingleCommand): the controller sets it from the request's
+    // Idempotency-Key header, which is the same key the parent reserved its
+    // 'pending' slot under, and the stored commandType is 'transaction' — so
+    // every sub would fail checkIdempotency's type comparison with
+    // IDEMPOTENCY_CONFLICT and no keyed transaction could execute at all. The
+    // parent slot stays authoritative for the saga; subs get deterministic
+    // derived keys.
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       transactionId,
+      idempotencyKey: idempotencyKey
+        ? `${idempotencyKey}:${index}`
+        : subEnvelope.idempotencyKey,
       previewReceipt: undefined,
     }
 
     const result = await executeSingleCommand(ctx, enrichedEnvelope)
     subResults.push(result)
 
-    if (result.status === 'failed') {
+    // Only 'success' advances the saga: a 'dry_run' sub persists nothing, so
+    // counting it as success would report a transaction that mutated nothing.
+    if (result.status !== 'success') {
       allSucceeded = false
-      break // Stop executing remaining commands on first failure
+      break // Stop executing remaining commands on first non-success
     }
   }
 
@@ -1407,7 +1470,7 @@ async function handleTransaction(
       ? undefined
       : {
           code: 'TRANSACTION_FAILED',
-          message: `Transaction failed: ${subResults.filter((r) => r.status === 'failed').length} command(s) failed. Note: D1 does not support rollback — completed sub-commands were persisted.`,
+          message: `Transaction failed: ${subResults.filter((r) => r.status !== 'success').length} command(s) did not complete successfully. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
   })

@@ -27,6 +27,10 @@ import { usersService } from './users.service'
  *   10000, mirroring the entries/public listing caps). Default perPage 100
  *   preserves the historical single-window behavior; the rest of the listing
  *   is reachable via subsequent pages instead of being silently truncated.
+ * - Response is additive: `{ success, data, pagination: { page, perPage,
+ *   total, hasMore } }`. `total`/`hasMore` come from a tenant-scoped COUNT in
+ *   users.service so clients can render a real page count; existing consumers
+ *   that read only `data`/`pagination.page` are unaffected.
  */
 export const usersController = new Elysia({ prefix: '/api/admin/users' })
   .use(betterAuthPlugin)
@@ -98,7 +102,7 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
 
       const rawPage = query.page ? Number(query.page) : undefined
       const rawPerPage = query.perPage ? Number(query.perPage) : undefined
-      const { users, page, perPage } = await usersService.findAdminUsers(db, {
+      const { users, page, perPage, total, hasMore } = await usersService.findAdminUsers(db, {
         tenantId,
         superAdminEmails,
         page: rawPage !== undefined && Number.isFinite(rawPage) ? Math.floor(rawPage) : undefined,
@@ -111,7 +115,7 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
       return {
         success: true as const,
         data: users,
-        pagination: { page, perPage },
+        pagination: { page, perPage, total, hasMore },
       }
     }
   )

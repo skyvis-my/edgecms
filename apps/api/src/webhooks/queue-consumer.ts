@@ -24,11 +24,20 @@ import {
 import { isUniqueConstraintViolation } from './outbox.repository'
 import { recordDeadDelivery } from './dead-letter.repository'
 import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
+import { stripReservedWebhookHeaders } from './webhooks.service'
 
 const QUEUE_MAX_RETRIES = 5
 const MIN_WEBHOOK_TIMEOUT_SECONDS = 5
 const MAX_WEBHOOK_TIMEOUT_SECONDS = 120
 export const WEBHOOK_CONSUMER_CONCURRENCY = 5
+
+/**
+ * Extra time an `in_flight` claim outlives the attempt that took it, so a slow
+ * but healthy delivery is not stolen mid-flight, plus the delay used to re-queue
+ * a message whose delivery another attempt currently owns.
+ */
+const IN_FLIGHT_LEASE_GRACE_MS = 30_000
+const IN_FLIGHT_DEFER_DELAY_SECONDS = 30
 
 async function runWithConcurrency<T>(
   items: readonly T[],
@@ -108,6 +117,17 @@ async function recordDelivery(
     if (!isUniqueConstraintViolation(err)) throw err
   }
   // UNIQUE hit: update the existing row (race or redelivery).
+  await updateDeliveryRow(orm, values)
+}
+
+/**
+ * Best-effort UPDATE of the existing (eventId, webhookId) delivery row.
+ * Fail-open on mock drivers without an update chain, mirroring recordDelivery.
+ */
+async function updateDeliveryRow(
+  orm: ReturnType<typeof drizzle>,
+  values: DeliveryValues
+): Promise<void> {
   try {
     const updateFn = (orm as unknown as { update?: unknown }).update
     if (typeof updateFn !== 'function') return
@@ -144,6 +164,86 @@ async function recordDelivery(
     await chain
   } catch {
     // Best-effort dedup update; the row already exists.
+  }
+}
+
+/**
+ * A claim is live (another attempt owns the delivery) while it is younger than
+ * the owning attempt's worst-case duration: its own HTTP timeout plus grace.
+ */
+function inFlightLeaseMs(timeoutSeconds: number): number {
+  return clampWebhookTimeoutSeconds(timeoutSeconds) * 1000 + IN_FLIGHT_LEASE_GRACE_MS
+}
+
+function isInFlightLive(row: DeliveryRow, leaseMs: number): boolean {
+  const stamp = Date.parse(String(row.lastAttemptAt ?? row.createdAt ?? ''))
+  if (!Number.isFinite(stamp)) return false
+  return Date.now() - stamp < leaseMs
+}
+
+type DeliveryClaim = 'claimed' | 'already-delivered' | 'in-flight'
+
+/**
+ * H2/W2a: atomically take ownership of one (eventId, webhookId) delivery BEFORE
+ * the outbound POST. The pre-POST write is what closes the duplicate window:
+ * the terminal status used to be recorded only AFTER the request, so an
+ * eviction between the POST and the write redelivered into a second live POST.
+ *
+ * The claim rides the existing UNIQUE(event_id, webhook_id) index — insert if
+ * absent (atomic), otherwise re-lease the row — and the attempt number lives in
+ * `attempts`, so one row tracks one logical delivery across queue redeliveries.
+ */
+async function claimDelivery(
+  orm: ReturnType<typeof drizzle>,
+  values: DeliveryValues,
+  leaseMs: number
+): Promise<DeliveryClaim> {
+  const resolveExisting = async (existing: DeliveryRow): Promise<DeliveryClaim> => {
+    if (existing.status === 'delivered') return 'already-delivered'
+    if (existing.status === 'in_flight' && isInFlightLive(existing, leaseMs)) return 'in-flight'
+    await updateDeliveryRow(orm, values)
+    return 'claimed'
+  }
+
+  const existing = await findExistingDelivery(orm, values.eventId, values.webhookId)
+  if (existing) return resolveExisting(existing)
+
+  try {
+    await orm.insert(webhookDeliveries).values(values)
+    return 'claimed'
+  } catch (err) {
+    if (!isUniqueConstraintViolation(err)) throw err
+    const raced = await findExistingDelivery(orm, values.eventId, values.webhookId)
+    // Fail-open: a driver that cannot read the row back still proceeds, and the
+    // result write below collapses into the existing row via UNIQUE.
+    if (!raced) return 'claimed'
+    return resolveExisting(raced)
+  }
+}
+
+/**
+ * Terminal accounting for a delivery that will not be attempted again: mark the
+ * row 'failed', persist to dead_deliveries, and only ack once the dead row is
+ * safely stored, so exhaustion is never silently dropped.
+ */
+async function finalizeFailedDelivery(
+  orm: ReturnType<typeof drizzle>,
+  env: Env,
+  msg: Message<WebhookQueueMessage>,
+  values: DeliveryValues,
+  message: WebhookQueueMessage,
+  error: string
+): Promise<void> {
+  await recordDelivery(orm, { ...values, status: 'failed', nextRetryAt: null })
+  const persisted = await recordDeadDelivery(env.DB, {
+    payload: message,
+    error,
+    attempts: values.attempts,
+  })
+  if (persisted) {
+    msg.ack()
+  } else {
+    msg.retry({ delaySeconds: 60 })
   }
 }
 
@@ -208,15 +308,17 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
     }
 
     // Build headers. Trace headers propagate the delivery correlation id
-    // (stable across retries via the queue message body); signing headers and
-    // webhook-configured headers keep precedence.
+    // (stable across retries via the queue message body) and webhook-configured
+    // headers keep precedence over them — EXCEPT for reserved signing names,
+    // which are stripped from stored config and merged last from the HMAC, so a
+    // webhook row can never replace the signature it is supposed to carry.
     const traceHeaders = buildOutboundTraceHeaders(message)
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'EdgeCMS-Webhooks/1.0',
       ...traceHeaders,
+      ...stripReservedWebhookHeaders(message.webhookHeaders),
       ...signingHeaders,
-      ...message.webhookHeaders,
     }
 
     // Make HTTP POST request with timeout. Redirects are refused: following
@@ -349,14 +451,31 @@ export async function handleQueue(
         timeout: clampWebhookTimeoutSeconds(webhook.retryTimeout),
       }
 
-      // H2 dedup (idempotency key = eventId): queue at-least-once redelivery
-      // of an already-delivered (event, webhook) pair acks without re-POST.
-      const existingDelivery = await findExistingDelivery(
+      // H2/W2a dedup: claim the (eventId, webhookId) delivery BEFORE the POST so
+      // that queue at-least-once redelivery — including a worker evicted between
+      // the request and the result write — can never fire a second live POST.
+      const currentAttempt = (msg.attempts || 0) + 1
+      const deliveryValues: DeliveryValues = {
+        id: crypto.randomUUID(),
+        webhookId: message.webhookId,
+        eventId: message.eventPayload.id,
+        eventType: message.eventPayload.event,
+        payload: message.eventPayload as unknown as Record<string, unknown>,
+        status: 'in_flight',
+        attempts: currentAttempt,
+        lastAttemptAt: new Date().toISOString(),
+        nextRetryAt: null,
+        responseStatus: 0,
+        responseBody: '',
+        createdAt: new Date().toISOString(),
+      }
+      const claim = await claimDelivery(
         orm,
-        message.eventPayload.id,
-        message.webhookId
+        deliveryValues,
+        inFlightLeaseMs(effectiveMessage.timeout)
       )
-      if (existingDelivery && existingDelivery.status === 'delivered') {
+
+      if (claim === 'already-delivered') {
         logger.info('webhook_delivery_duplicate_skipped', {
           webhookId: message.webhookId,
           eventId: message.eventPayload.id,
@@ -366,27 +485,38 @@ export async function handleQueue(
         return
       }
 
+      if (claim === 'in-flight') {
+        logger.warn('webhook_delivery_in_flight_deferred', {
+          webhookId: message.webhookId,
+          eventId: message.eventPayload.id,
+          eventType: message.eventPayload.event,
+          attempt: currentAttempt,
+        })
+        if (currentAttempt >= effectiveMessage.maxRetries) {
+          await finalizeFailedDelivery(
+            orm,
+            env,
+            msg,
+            deliveryValues,
+            message,
+            `Delivery deferred: another attempt still held the in-flight claim when the retry budget ran out after ${currentAttempt} attempts`
+          )
+        } else {
+          msg.retry({ delaySeconds: IN_FLIGHT_DEFER_DELAY_SECONDS })
+        }
+        return
+      }
+
       // Attempt delivery
       const result = await deliverWebhook(effectiveMessage)
-
-      // Calculate current attempt number (0-based to 1-based)
-      const currentAttempt = (msg.attempts || 0) + 1
 
       if (result.success) {
         // Delivery succeeded — record as 'delivered'
         await recordDelivery(orm, {
-          id: crypto.randomUUID(),
-          webhookId: message.webhookId,
-          eventId: message.eventPayload.id,
-          eventType: message.eventPayload.event,
-          payload: message.eventPayload as unknown as Record<string, unknown>,
+          ...deliveryValues,
           status: 'delivered',
-          attempts: currentAttempt,
-          lastAttemptAt: new Date().toISOString(),
-          nextRetryAt: null,
           responseStatus: result.status,
           responseBody: result.body,
-          createdAt: new Date().toISOString(),
         })
 
         // Acknowledge the message to remove it from the queue
@@ -400,52 +530,31 @@ export async function handleQueue(
 
           // Record the failed attempt
           await recordDelivery(orm, {
-            id: crypto.randomUUID(),
-            webhookId: message.webhookId,
-            eventId: message.eventPayload.id,
-            eventType: message.eventPayload.event,
-            payload: message.eventPayload as unknown as Record<string, unknown>,
+            ...deliveryValues,
             status: 'pending',
-            attempts: currentAttempt,
-            lastAttemptAt: new Date().toISOString(),
             nextRetryAt,
             responseStatus: result.status,
             responseBody: result.body,
-            createdAt: new Date().toISOString(),
           })
 
           // Retry the message using Cloudflare Queue's native retry mechanism
           msg.retry({ delaySeconds })
         } else {
           // Max retries exhausted — mark as 'failed'
-          await recordDelivery(orm, {
-            id: crypto.randomUUID(),
-            webhookId: message.webhookId,
-            eventId: message.eventPayload.id,
-            eventType: message.eventPayload.event,
-            payload: message.eventPayload as unknown as Record<string, unknown>,
-            status: 'failed',
-            attempts: currentAttempt,
-            lastAttemptAt: new Date().toISOString(),
-            nextRetryAt: null,
-            responseStatus: result.status,
-            responseBody: result.body,
-            createdAt: new Date().toISOString(),
-          })
-
-          // Persist to the dead-letter table BEFORE acking so exhausted
-          // deliveries stay recoverable via admin redrive; if persistence
-          // fails, retry rather than silently losing the message.
-          const persisted = await recordDeadDelivery(env.DB, {
-            payload: message,
-            error: `Delivery exhausted after ${currentAttempt} attempts: HTTP ${result.status} ${result.body}`.slice(0, 2000),
-            attempts: currentAttempt,
-          })
-          if (persisted) {
-            msg.ack()
-          } else {
-            msg.retry({ delaySeconds: 60 })
-          }
+          // Dead-letter BEFORE acking so exhausted deliveries stay recoverable
+          // via admin redrive; if persistence fails, retry instead of silently
+          // losing the message.
+          await finalizeFailedDelivery(
+            orm,
+            env,
+            msg,
+            { ...deliveryValues, responseStatus: result.status, responseBody: result.body },
+            message,
+            `Delivery exhausted after ${currentAttempt} attempts: HTTP ${result.status} ${result.body}`.slice(
+              0,
+              2000
+            )
+          )
 
           logger.error('webhook_delivery_exhausted', {
             webhookId: message.webhookId,

@@ -6,6 +6,9 @@ import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
+import { aiImportSources } from '@/database/schema/ai-imports.schema'
+import { and, asc, eq, isNull, lte } from 'drizzle-orm'
+import { logger } from '@/observability/logger'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
 import { createPreviewReceipt, markPreviewReceiptConsumed } from './preview-receipt.service'
@@ -75,6 +78,39 @@ function nowIso(): string {
 
 function expiresAt(): string {
   return new Date(Date.now() + RETENTION_DAYS * 24 * 60 * 60 * 1000).toISOString()
+}
+
+/** Longest sanitized filename component allowed inside an R2 key. */
+const KEY_NAME_LIMIT = 96
+
+/**
+ * Turn a client-supplied filename into ONE safe R2 key component.
+ *
+ * `File.name` arriving on a multipart request is attacker-controlled text: it
+ * can carry path separators (`curl` sends the raw part filename, and
+ * `..`/absolute paths survive into the key) or sanitize to nothing at all. The
+ * asset pipeline already guards the same input by allowlisting characters
+ * (`r2-keys.ts:31`); the import path did not, so a name like
+ * `../../tenant-b/x.jpg` used to be appended verbatim to
+ * `<tenant>/ai-imports/<batch>/<source>/`, writing the object outside the
+ * prefix the GC and the retention sweep both assume.
+ *
+ * Separators are dropped by taking the basename (both `/` and `\`), everything
+ * outside `[A-Za-z0-9._-]` becomes `-`, and a result that is empty or pure dots
+ * falls back to the caller's unique id rather than producing a `.`/`..` segment.
+ */
+export function sanitizeKeyComponent(name: string, fallback: string): string {
+  const basename = name.split(/[/\\]/).pop() ?? ''
+  const cleaned = basename.replace(/[^a-zA-Z0-9._-]/g, '-').slice(0, KEY_NAME_LIMIT)
+  if (!cleaned || /^\.+$/.test(cleaned)) return fallback
+  return cleaned
+}
+
+export type PurgeExpiredSourcesResult = {
+  purged: number
+  failed: number
+  /** True when the read was capped, i.e. more expired rows are owed work. */
+  remaining: boolean
 }
 
 function assertLocale(locale: string | undefined): void {
@@ -263,7 +299,9 @@ export const aiImportService = {
 
     const bytes = await file.arrayBuffer()
     const sourceId = crypto.randomUUID()
-    const r2ObjectKey = `${tenantScope(tenantId)}/ai-imports/${batchId}/${sourceId}/${file.name}`
+    // One sanitized component, never the raw client string: the prefix below is
+    // what the retention sweep and R2 GC rely on when they key-match later.
+    const r2ObjectKey = `${tenantScope(tenantId)}/ai-imports/${batchId}/${sourceId}/${sanitizeKeyComponent(file.name, sourceId)}`
     await env.MEDIA.put(r2ObjectKey, bytes, {
       httpMetadata: { contentType },
       customMetadata: { tenantId: tenantScope(tenantId), batchId },
@@ -293,6 +331,133 @@ export const aiImportService = {
       await env.MEDIA.delete(r2ObjectKey).catch(() => undefined)
       throw err
     }
+  },
+
+  /**
+   * Enforce the `expiresAt` retention promise on import sources.
+   *
+   * Every source is written with `expiresAt = now + RETENTION_DAYS`
+   * (text/asset/file legs of `addSource`), and the schema already carries the
+   * matching `purged_at` / `purge_audit_json` ledger columns
+   * (drizzle/migrations/0022_ai_import_suggestions.sql:31-32) — but until now
+   * nothing ever read `expiresAt`, so uploads and extracted text lived forever.
+   * This is the missing reader:
+   *   - an expired source carrying an R2 object has that object deleted, and is
+   *     only stamped once the delete actually lands (a lost delete must stay
+   *     retryable, so a missing/throwing MEDIA binding counts as `failed`);
+   *   - an expired source whose content lives in D1 (kind 'text', no object)
+   *     has `extractedText` cleared, which is the payload the promise covers;
+   *   - `purged_at` + `purge_audit_json` make it idempotent and auditable.
+   *
+   * `tenantId` is optional by design: omitted, this is an explicit system-wide
+   * sweep (the same documented convention as `r2GcRepository.claimPending`).
+   * Callers holding a tenant boundary must pass it. The read is capped because
+   * no index covers (purged_at, expires_at) — adding one needs a migration,
+   * which this lane may not touch, so the sweep bounds its own fan-out instead.
+   */
+  async purgeExpiredSources(
+    db: Database,
+    env: Env | undefined,
+    opts: { tenantId?: string; now?: number; limit?: number } = {}
+  ): Promise<PurgeExpiredSourcesResult> {
+    const empty: PurgeExpiredSourcesResult = { purged: 0, failed: 0, remaining: false }
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') return empty
+
+    const nowIso = new Date(opts.now ?? Date.now()).toISOString()
+    const limit = Math.min(200, Math.max(1, Math.floor(opts.limit ?? 50) || 50))
+
+    let candidates: Array<typeof aiImportSources.$inferSelect>
+    try {
+      const chain = db
+        .select()
+        .from(aiImportSources)
+        .where(
+          and(
+            isNull(aiImportSources.purgedAt),
+            lte(aiImportSources.expiresAt, nowIso),
+            ...(opts.tenantId ? [eq(aiImportSources.tenantId, opts.tenantId)] : [])
+          )
+        )
+        .orderBy(asc(aiImportSources.expiresAt)) as unknown as {
+        limit?: (n: number) => PromiseLike<Array<typeof aiImportSources.$inferSelect>>
+      } & PromiseLike<Array<typeof aiImportSources.$inferSelect>>
+      candidates =
+        typeof chain?.limit === 'function'
+          ? await chain.limit(limit)
+          : ((await chain) as Array<typeof aiImportSources.$inferSelect>)
+    } catch (err) {
+      logger.warn('ai_import_purge_read_failed', {
+        tenantId: opts.tenantId ?? 'all',
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return empty
+    }
+
+    if (candidates.length === 0) return empty
+
+    let purged = 0
+    let failed = 0
+    for (const source of candidates) {
+      const objectKey = source.r2ObjectKey?.trim()
+      if (objectKey) {
+        const media = env?.MEDIA
+        if (!media || typeof media.delete !== 'function') {
+          failed++
+          continue
+        }
+        try {
+          await media.delete(objectKey)
+        } catch (err) {
+          logger.warn('ai_import_purge_object_failed', {
+            sourceId: source.id,
+            tenantId: source.tenantId,
+            error: err instanceof Error ? err.message : String(err),
+          })
+          failed++
+          continue
+        }
+      }
+
+      try {
+        await db
+          .update(aiImportSources)
+          .set({
+            purgedAt: nowIso,
+            purgeAuditJson: {
+              reason: 'retention_window_elapsed',
+              retentionDays: RETENTION_DAYS,
+              sourceId: source.id,
+              batchId: source.batchId,
+              tenantId: source.tenantId,
+              kind: source.kind,
+              expiresAt: source.expiresAt,
+              r2ObjectKey: objectKey ?? null,
+              r2KeyDeleted: Boolean(objectKey),
+              contentCleared: source.extractedText != null,
+              sizeBytes: source.sizeBytes ?? null,
+            },
+            // The retained payload itself: for kind 'text' there is no R2
+            // object, so this column IS the thing the promise covers.
+            extractedText: null,
+          })
+          .where(eq(aiImportSources.id, source.id))
+        purged++
+      } catch (err) {
+        logger.warn('ai_import_purge_stamp_failed', {
+          sourceId: source.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        failed++
+      }
+    }
+
+    logger.info('ai_import_purge_completed', {
+      purged,
+      failed,
+      tenantId: opts.tenantId ?? 'all',
+      capped: candidates.length === limit,
+    })
+    return { purged, failed, remaining: candidates.length === limit }
   },
 
   async analyze(db: Database, batchId: string, tenantId?: string) {

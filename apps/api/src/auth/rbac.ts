@@ -65,6 +65,27 @@ async function resolveFallbackRole(
 
 const actorSessionCache = new WeakMap<Request, Promise<ActorSessionDetails>>()
 
+/**
+ * STALENESS BOUND for the global role resolved here (verified 2026-11-30):
+ *
+ * - `session.user.role` comes from better-auth, whose cookie cache is enabled
+ *   with `maxAge: 60 * 5` (auth/auth.ts:151-154). Within that window a role
+ *   change made in D1 is NOT re-read, so the value returned here can be up to
+ *   **300s** behind the database. `actorSessionCache` itself is a WeakMap
+ *   keyed on the Request, so it adds no cross-request staleness.
+ * - When the cached session carries no usable role, `resolveFallbackRole`
+ *   reads D1 per request and is never stale.
+ * - Bearer-only callers are bounded by the access-token layer instead:
+ *   revision checks apply after `AUTH_REVISION_CHECK_AFTER_SECONDS` (60s,
+ *   auth/auth-revision.ts) and the token self-expires at 600s
+ *   (auth/jwt.ts:`ACCESS_TOKEN_DEFAULT_TTL_SECONDS`). A global-role bump
+ *   (`bumpGlobalAuthRevision`) cuts that to <=60s; nothing in the API wires a
+ *   bump to sign-out yet, so a plain logout stays bounded by the 600s TTL for
+ *   already-minted bearer tokens (session cookies die immediately).
+ *
+ * Callers that need the authoritative global role inside the 300s window must
+ * read `usersRepository.findRoleById`, not this function.
+ */
 export async function resolveActorSessionDetails(request: Request): Promise<ActorSessionDetails> {
   let cached = actorSessionCache.get(request)
   if (cached) {
@@ -139,6 +160,12 @@ export async function resolveActorFromSession(request: Request): Promise<{
   }
 }
 
+/**
+ * Tenant membership role, read straight from D1: NOT served from the
+ * better-auth cookie cache, so it is as fresh as the underlying row.
+ * The bearer-token equivalent (`trl` claim) is what the revision
+ * counters in auth/auth-revision.ts keep in check.
+ */
 export async function resolveTenantRoleForActor(
   d1: D1Database,
   actorId: string,

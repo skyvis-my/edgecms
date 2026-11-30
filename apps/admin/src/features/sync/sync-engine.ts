@@ -1,5 +1,13 @@
 import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { edenDelete, edenGet, edenPost, edenPostForTenant, edenPut } from '@/lib/eden-client'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import {
+  commandScopeOf,
+  currentCommandScope,
+  syncStateKey,
+  tenantSlugForScope,
+  UNASSIGNED_TENANT_SCOPE,
+} from './command-scope'
 import { db } from './local-db'
 
 /**
@@ -162,24 +170,26 @@ function buildQueueBatches(
     tenantSlug?: string | null
   }>
 ): QueueBatch[] {
-  const byTenant = new Map<string, Array<{ id?: number; envelope: Record<string, unknown> }>>()
+  const byScope = new Map<string, Array<{ id?: number; envelope: Record<string, unknown> }>>()
 
   for (const item of pendingItems) {
-    const tenantSlug = item.tenantSlug ?? null
-    const tenantKey = tenantSlug ?? '__global__'
-    const tenantItems = byTenant.get(tenantKey)
-    if (tenantItems) {
-      tenantItems.push(item)
+    const scope = commandScopeOf(item)
+    // A command whose tenant cannot be proven is never replayed automatically:
+    // its target tenant is unknown, so any scope would be a guess.
+    if (scope === UNASSIGNED_TENANT_SCOPE) continue
+    const scopeItems = byScope.get(scope)
+    if (scopeItems) {
+      scopeItems.push(item)
       continue
     }
-    byTenant.set(tenantKey, [item])
+    byScope.set(scope, [item])
   }
 
   const batches: QueueBatch[] = []
-  for (const [tenantKey, tenantItems] of byTenant.entries()) {
+  for (const [scope, scopeItems] of byScope.entries()) {
     batches.push({
-      tenantSlug: tenantKey === '__global__' ? null : tenantKey,
-      commands: compactQueuedCommands(tenantItems),
+      tenantSlug: tenantSlugForScope(scope),
+      commands: compactQueuedCommands(scopeItems),
     })
   }
 
@@ -245,12 +255,32 @@ async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Pr
  * 4. Push regular commands via /admin/sync/push
  * 5. Handle results
  */
+/**
+ * Pending commands of the active tenant scope, oldest first.
+ *
+ * The compound `[tenantSlug+status]` index is the namespace: a command written
+ * under another tenant is not returned by the read at all. The extra filter
+ * keeps that guarantee even when the index read is served by a pre-migration
+ * store that has no scope on the record.
+ */
+async function listPendingCommandsInScope(scope: string) {
+  const items = await db.commandQueue
+    .where('[tenantSlug+status]')
+    .equals([scope, 'pending'])
+    .toArray()
+  return items
+    .filter((item) => commandScopeOf(item) === scope)
+    .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
+}
+
 export async function pushPendingCommands(): Promise<PushSummary> {
   const summary: PushSummary = { synced: 0, conflicted: 0, failed: 0 }
 
-  // Get all pending commands
-  const pendingItems = await db.commandQueue.where('status').equals('pending').toArray()
-  const orderedPendingItems = [...pendingItems].sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
+  // Only the active tenant scope is drained: `edenPost`/`edenPut`/`edenDelete`
+  // resolve the tenant at call time, so replaying another tenant's command here
+  // would apply it to the tenant currently shown in the console.
+  const activeScope = currentCommandScope()
+  const orderedPendingItems = await listPendingCommandsInScope(activeScope)
 
   if (orderedPendingItems.length === 0) {
     return summary
@@ -441,8 +471,10 @@ export async function pullChanges(): Promise<PullSummary> {
   let totalChanges = 0
   let currentCursor = 0
 
-  // Get current sync state
-  const syncState = await db.syncState.get('global')
+  // The cursor is per tenant: one shared cursor would let the tenant that pulled
+  // last decide where every other tenant resumes, silently skipping changes.
+  const stateKey = syncStateKey(getCurrentTenantSlug())
+  const syncState = await db.syncState.get(stateKey)
   currentCursor = syncState?.cursor || 0
 
   let hasMore = true
@@ -522,7 +554,7 @@ export async function pullChanges(): Promise<PullSummary> {
 
         // Update sync state
         await db.syncState.put({
-          id: 'global',
+          id: stateKey,
           cursor: newCursor,
           lastSyncAt: new Date().toISOString(),
           status: 'idle',

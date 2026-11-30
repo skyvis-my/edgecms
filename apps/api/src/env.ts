@@ -5,6 +5,8 @@
 export interface Env {
   /** Deploy environment marker set via wrangler [vars] (development/staging/production). */
   ENVIRONMENT?: string
+  /** Set to 'true' to serve the OpenAPI document at /api/docs. Off by default in every environment. */
+  API_DOCS?: string
   DB: D1Database
   CACHE: KVNamespace
   MEDIA: R2Bucket
@@ -105,23 +107,42 @@ export const REQUIRED_ENV_BINDINGS = [
 
 const DEV_ENVIRONMENT_MARKERS = new Set(['development', 'dev', 'local', 'test'])
 
+function readEnvironmentMarker(env: Partial<Env> | undefined): string {
+  return (env?.ENVIRONMENT ?? '').trim().toLowerCase()
+}
+
 /**
- * Dev/test detection for boot validation. Deployed environments set
- * ENVIRONMENT via wrangler [vars] ("staging"/"production"); when the marker is
- * absent (bare unit tests, local tooling) validation stays relaxed so partial
- * env fixtures keep working.
+ * Dev/test detection for security grants (trusted localhost origins, admin
+ * CORS seeding, the super-admin dev bypass).
+ *
+ * FAILS CLOSED: only a recognised marker in `ENVIRONMENT` grants dev. An
+ * absent, blank or misspelled marker (for example `Prod`, or a worker deployed
+ * without an explicit `--env`) is treated as deployed, because granting dev on
+ * "unknown" would mean the default state of a misconfigured worker is the most
+ * permissive one.
  */
 export function isDevEnvironment(env: Partial<Env> | undefined): boolean {
-  const marker = (env?.ENVIRONMENT ?? '').trim().toLowerCase()
-  return marker.length === 0 || DEV_ENVIRONMENT_MARKERS.has(marker)
+  return DEV_ENVIRONMENT_MARKERS.has(readEnvironmentMarker(env))
+}
+
+/**
+ * Whether boot-time binding validation may be skipped.
+ *
+ * Deliberately wider than `isDevEnvironment`: an unmarked env is a bare unit
+ * test or local tooling process rather than a deploy, and partial fixtures
+ * must keep working. This is a fail-fast convenience, not a privilege, so it
+ * does not widen any of the grants `isDevEnvironment` controls.
+ */
+function relaxesBindingValidation(env: Partial<Env> | undefined): boolean {
+  return isDevEnvironment(env) || readEnvironmentMarker(env).length === 0
 }
 
 /**
  * Fail fast when required Cloudflare bindings are missing in a deployed
- * environment. No-op in dev/test (see isDevEnvironment).
+ * environment. No-op in dev/test (see `relaxesBindingValidation`).
  */
 export function validateEnvBindings(env: Partial<Env> | undefined): void {
-  if (isDevEnvironment(env)) return
+  if (relaxesBindingValidation(env)) return
   const missing = REQUIRED_ENV_BINDINGS.filter((name) => {
     const value = env?.[name]
     return value === undefined || value === null

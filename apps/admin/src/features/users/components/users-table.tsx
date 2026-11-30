@@ -33,9 +33,26 @@ type DataTableProps = {
   navigate: NavigateFn
   roleOptions: readonly UserRoleOption[]
   isLoading?: boolean
+  /**
+   * Server-driven pagination: the fetched array is one page of a larger
+   * listing, so the table must not slice it locally.
+   */
+  manualPagination?: boolean
+  /** Total page count reported by the server (from pagination.total). */
+  pageCount?: number
+  error?: unknown
 }
 
-export function UsersTable({ data, search, navigate, roleOptions, isLoading }: DataTableProps) {
+export function UsersTable({
+  data,
+  search,
+  navigate,
+  roleOptions,
+  isLoading,
+  manualPagination,
+  pageCount,
+  error,
+}: DataTableProps) {
   // Local UI-only states
   const [rowSelection, setRowSelection] = useState({})
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
@@ -77,6 +94,8 @@ export function UsersTable({ data, search, navigate, roleOptions, isLoading }: D
       columnVisibility,
     },
     enableRowSelection: true,
+    manualPagination: manualPagination === true,
+    pageCount: manualPagination ? (pageCount ?? -1) : undefined,
     onPaginationChange,
     onColumnFiltersChange,
     onRowSelectionChange: setRowSelection,
@@ -176,6 +195,13 @@ export function UsersTable({ data, search, navigate, roleOptions, isLoading }: D
                   ))}
                 </TableRow>
               ))
+            ) : error ? (
+              <TableRow>
+                <TableCell colSpan={columns.length} className='h-24 text-center text-destructive'>
+                  Could not load users.{' '}
+                  {error instanceof Error && error.message ? error.message : 'Please try again.'}
+                </TableCell>
+              </TableRow>
             ) : (
               <TableRow>
                 <TableCell colSpan={columns.length} className='h-24 text-center'>

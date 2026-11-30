@@ -273,17 +273,21 @@ describe('engine transaction actor integrity (server-owned sub actors)', () => {
     expect(mockCreateEntry).toHaveBeenCalledTimes(1)
     expect(mockPublishNow).toHaveBeenCalledTimes(1)
 
-    // FINDING (reported, not fixed here): when the transaction envelope carries
-    // the receipt directly (the single-command AI batch shape), the engine
-    // verifies the NORMALIZED SUB list against a receipt whose stored command is
-    // the PARENT transaction envelope, so the hashes cannot line up.
+    // R3-D1: the transaction receipt hash contract. ai.service mints the receipt
+    // over the staged TOP-LEVEL array, i.e. [this parent envelope], so the engine
+    // verifies the parent envelope against it instead of the normalized sub list.
+    // This used to be reported as a finding (every staged AI transaction died on
+    // INVALID_PREVIEW_RECEIPT); it now executes. The sub plan is still bound,
+    // because payload.commands is inside the hashed payload and a diverging
+    // sub-actor is denied by the spoof check before verification.
     mockCreateEntry.mockClear()
+    mockPublishNow.mockClear()
     const viaReceiptId = await executeCommand(
       ctx,
       { ...sanitized, previewReceipt: receipt.receiptId },
     )
-    expect(viaReceiptId.status).toBe('failed')
-    expect(viaReceiptId.error?.code).toBe('INVALID_PREVIEW_RECEIPT')
-    expect(mockCreateEntry).not.toHaveBeenCalled()
+    expect(viaReceiptId.status).toBe('success')
+    expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    expect(mockPublishNow).toHaveBeenCalledTimes(1)
   })
 })

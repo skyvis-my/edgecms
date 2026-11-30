@@ -3,27 +3,19 @@ import { describe, expect, it, vi } from 'bun:test'
 import { render, screen } from '@testing-library/react'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 
-// Self-contained mock of the preview bridge contract (the real bridge is
-// covered by packages/client/src/__tests__/preview.test.ts). The serializer is
-// loaded from source so this test does not depend on a fresh dist build.
+// The preview bridge is re-exported from source, not reimplemented: a hand-copied
+// body would guard a mirror while the shipped `preview.ts` regressed. The serializer
+// is loaded from source so this test does not depend on a fresh dist build.
 // Keep the mock shape identical to entry-form.preview-security.test.tsx because
 // bun:test shares mocked module records across files in one process.
 vi.mock('@edgecms/client', async () => {
   const serializer = await import('../../../../../../packages/client/src/serializer')
+  const preview = await import('../../../../../../packages/client/src/preview')
   return {
     renderContentToHtml: serializer.renderContentToHtml,
-    EDGECMS_PREVIEW_READY_TYPE: 'EDGECMS_PREVIEW_READY',
-    EDGECMS_PREVIEW_MESSAGE_TYPE: 'EDGECMS_PREVIEW_UPDATE',
-    sendDraftPreviewUpdate: (
-      targetWindow: { postMessage: (message: unknown, origin: string) => void },
-      payload: unknown,
-      options?: { targetOrigin?: string; token?: string }
-    ) => {
-      targetWindow.postMessage(
-        { type: 'EDGECMS_PREVIEW_UPDATE', token: options?.token, payload },
-        options?.targetOrigin || '*'
-      )
-    },
+    EDGECMS_PREVIEW_READY_TYPE: preview.EDGECMS_PREVIEW_READY_TYPE,
+    EDGECMS_PREVIEW_MESSAGE_TYPE: preview.EDGECMS_PREVIEW_MESSAGE_TYPE,
+    sendDraftPreviewUpdate: preview.sendDraftPreviewUpdate,
   }
 })
 

@@ -1,10 +1,11 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { CheckCircle, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Header } from '@/components/layout/header'
 import { HeaderActions } from '@/components/layout/header-actions'
 import { Main } from '@/components/layout/main'
 import { Search } from '@/components/search'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -19,7 +20,8 @@ import {
 } from '@/components/ui/table'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { ConflictResolver } from '../components/conflict-resolver'
-import { type CommandQueueItem, db } from '../local-db'
+import { currentCommandScope, UNASSIGNED_TENANT_SCOPE } from '../command-scope'
+import { type CommandQueueItem, listConflictsForCurrentTenant } from '../local-db'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
 
@@ -33,14 +35,16 @@ import { useSyncStore } from '../sync-store'
  */
 export function Conflicts() {
   const [selectedConflict, setSelectedConflict] = useState<CommandQueueItem | null>(null)
-  const { status } = useSyncStore()
+  const { status, unassignedCount, refreshCounts } = useSyncStore()
   const isSyncing = status === 'syncing'
 
-  // Use Dexie live query to reactively track conflicts
-  const conflicts = useLiveQuery(
-    () => db.commandQueue.where('status').equals('conflicted').toArray(),
-    []
-  )
+  useEffect(() => {
+    void refreshCounts()
+  }, [refreshCounts])
+
+  // Use Dexie live query to reactively track conflicts of the active tenant
+  // scope only — another tenant's conflicted payload must never be listed here.
+  const conflicts = useLiveQuery(() => listConflictsForCurrentTenant(), [currentCommandScope()])
 
   const handleManualSync = async () => {
     try {
@@ -91,6 +95,17 @@ export function Conflicts() {
           </Button>
         </div>
 
+        {unassignedCount > 0 && (
+          <Alert variant='destructive'>
+            <AlertTitle>Queued changes without a tenant</AlertTitle>
+            <AlertDescription>
+              {unassignedCount} change{unassignedCount === 1 ? ' has' : 's have'} no provable tenant
+              scope. They are never sent automatically and are listed here only in the unscoped
+              view — resolve or discard them before switching tenants.
+            </AlertDescription>
+          </Alert>
+        )}
+
         {conflicts === undefined && (
           <div className='space-y-4'>
             <Skeleton className='h-10 w-full' />
@@ -124,6 +139,11 @@ export function Conflicts() {
                     <TableRow key={conflict.id}>
                       <TableCell>
                         <Badge variant='secondary'>{envelope.type || 'unknown'}</Badge>
+                        {conflict.tenantSlug === UNASSIGNED_TENANT_SCOPE && (
+                          <Badge variant='destructive' className='ml-2 text-xs'>
+                            No tenant scope
+                          </Badge>
+                        )}
                       </TableCell>
                       <TableCell className='font-mono text-sm'>
                         {getCommandLabel(conflict)}

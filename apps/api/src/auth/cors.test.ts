@@ -61,10 +61,10 @@ describe('admin allow-list defaults fail closed on scheme and environment', () =
     expect(Array.from(cors.startupAdminCorsAllowedOrigins)).toEqual([])
   })
 
-  it('keeps the localhost dev default for development and marker-less test runs', async () => {
+  it('keeps the localhost dev default for recognised dev markers only', async () => {
     const cors = await importCorsFresh({ ENVIRONMENT: 'development' })
     expect(cors.buildAdminCorsAllowedOrigins({ ENVIRONMENT: 'development' }).has('http://localhost:5173')).toBe(true)
-    expect(cors.buildAdminCorsAllowedOrigins({}).has('http://localhost:5173')).toBe(true)
+    expect(cors.buildAdminCorsAllowedOrigins({}).has('http://localhost:5173')).toBe(false)
     expect(cors.buildAdminCorsAllowedOrigins({ ENVIRONMENT: 'test' }).has('http://localhost:5173')).toBe(true)
     expect(cors.startupAdminCorsAllowedOrigins.has('http://localhost:5173')).toBe(true)
   })

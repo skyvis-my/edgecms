@@ -3,7 +3,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import type { createDb } from '@/database/db'
-import type { Env } from '@/env'
+import { isDevEnvironment, type Env } from '@/env'
 import { bumpAuthRevision } from '@/auth/auth-revision'
 import { withTenantBindings } from './with-tenant-bindings'
 import { tenantsService } from './tenants.service'
@@ -42,8 +42,13 @@ async function resolveTenantOr404(
  * Super-admin authorization guard configuration.
  *
  * Checks either the authenticated user's superadmin role or email configured
- * in SUPER_ADMIN_EMAILS. If neither is present, access is denied unless
- * explicitly enabled by SUPER_ADMIN_DEV_MODE=true.
+ * in SUPER_ADMIN_EMAILS. If neither is present, access is denied.
+ *
+ * SUPER_ADMIN_EMAILS being empty is a *misconfiguration* signal, not an
+ * open door: SUPER_ADMIN_DEV_MODE only relaxes it inside a recognised
+ * development environment (see `isDevEnvironment`). A deployed worker that
+ * still carries the variable must not hand tenant create/delete and member
+ * role grants to every authenticated viewer.
  */
 const superAdminRoute = {
   auth: true,
@@ -64,13 +69,14 @@ const superAdminRoute = {
 
     const workerEnv = env as unknown as Env
     const superAdminEmails = parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
-    const allowDevMode = workerEnv.SUPER_ADMIN_DEV_MODE === 'true'
+    const allowDevMode =
+      workerEnv.SUPER_ADMIN_DEV_MODE === 'true' && isDevEnvironment(workerEnv)
 
     if (hasSuperAdminRole(user.role)) {
       return
     }
 
-    // Fail closed unless dev mode is explicitly enabled.
+    // Fail closed unless dev mode is explicitly enabled inside a dev environment.
     if (superAdminEmails.length === 0) {
       if (allowDevMode) {
         return

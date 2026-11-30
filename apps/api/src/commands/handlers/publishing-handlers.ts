@@ -105,6 +105,18 @@ export const handleUnpublishNow: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
+  // Symmetric with the publish leg above. Without this the command plane never
+  // reclaimed `content:<tenant>:<entry>`, so unpublished content stayed
+  // retrievable through RAG and the index only ever grew. Removal is
+  // unconditional rather than gated on `currentStatus === 'published'` so a
+  // failed earlier teardown cannot leave a permanent orphan: Vectorize
+  // `deleteByIds` is idempotent for missing ids.
+  scheduleDeferredWork(
+    ctx,
+    ragService.removeEntryVectors(ctx.db, ctx.env, entryId, ctx.tenantScope),
+    'rag_vector_teardown'
+  )
+
   return {
     success: true,
     data: result.data as unknown as Record<string, unknown>,

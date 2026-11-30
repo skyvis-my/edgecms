@@ -220,16 +220,35 @@ function isSafeRawUrl(rawUrl: string): boolean {
 const RAW_HTML_BLOCKED_TAGS = new Set([
   'script', 'style', 'iframe', 'object', 'embed', 'svg', 'math', 'link', 'meta', 'base',
   'form', 'input', 'button', 'textarea', 'select', 'option', 'frame', 'frameset', 'applet',
+  'xmp', 'noembed', 'noframes', 'template',
 ])
 
 /** Tags whose entire element (start tag, content, end tag) is removed when closed. */
-const RAW_HTML_BLOCKED_ELEMENTS = new Set(['script', 'style', 'iframe', 'object'])
+const RAW_HTML_BLOCKED_ELEMENTS = new Set([
+  'script', 'style', 'iframe', 'object', 'textarea', 'xmp', 'noembed', 'template',
+])
+
+/**
+ * Blocked elements whose content the tokenizer reads as raw text rather than markup.
+ * With no closing tag their content runs to EOF and is emitted as the element's data,
+ * so removing the element must remove the body too. `iframe`, `noframes` and `template`
+ * carry fallback content and stay in normal markup parsing, so their bodies are still
+ * sanitized rather than dropped.
+ */
+const RAW_HTML_RAWTEXT_ELEMENTS = new Set(['script', 'style', 'textarea', 'xmp', 'noembed'])
 
 const RAW_HTML_BLOCKED_ATTRS = new Set([
   'style', 'srcset', 'srcdoc', 'formaction', 'xlink:href', 'ping', 'background',
 ])
 
-const RAW_HTML_URL_ATTRS = new Set(['href', 'src'])
+/**
+ * URL sinks checked against the scheme allowlist. `srcset`, `formaction` and `background`
+ * are dropped earlier by RAW_HTML_BLOCKED_ATTRS and are listed only so the sink stays
+ * documented if that removal ever moves.
+ */
+const RAW_HTML_URL_ATTRS = new Set([
+  'href', 'src', 'action', 'formaction', 'data', 'srcset', 'poster', 'background',
+])
 
 type RawHtmlAttr = { name: string; value: string; hasValue: boolean }
 
@@ -376,6 +395,30 @@ function findRawHtmlElementEnd(html: string, from: number, tagName: string): num
 }
 
 /**
+ * Index just past a comment opened at `start` (`<!--` or `<!-`), or -1 when it never
+ * terminates. The tokenizer closes a comment in the comment end state (`-->`) and in the
+ * comment end bang state (`--!>`), and the comment start dash state closes abruptly on
+ * `<!-->` and `<!--->`. Taking the earliest of the two terminators reproduces the state
+ * machine: reaching either sequence means the last two characters moved the tokenizer into
+ * the comment end state, and from there `!` only advances to the comment end bang state.
+ */
+function findCommentEnd(html: string, start: number): number {
+  const marker = html.startsWith('<!--', start)
+  const from = marker ? start + 4 : start + 3
+  if (marker) {
+    if (html[start + 4] === '>') return start + 5
+    if (html[start + 4] === '-' && html[start + 5] === '>') return start + 6
+  }
+  let at = -1
+  for (const terminator of ['-->', '--!>']) {
+    const found = html.indexOf(terminator, from)
+    if (found !== -1 && (at === -1 || found < at)) at = found
+  }
+  if (at === -1) return -1
+  return at + (html.startsWith('--!>', at) ? 4 : 3)
+}
+
+/**
  * Single-pass tag sanitizer: parses tags with browser attribute-boundary rules,
  * removes blocked tags (and whole blocked elements), drops event-handler and
  * dangerous attributes, and neutralizes non-allowlisted href/src schemes.
@@ -397,18 +440,23 @@ function sanitizeRawHtmlTags(html: string): string {
     out += html.slice(i, lt)
     i = lt
 
-    if (html.startsWith('<!--', i)) {
-      const end = html.indexOf('-->', i + 4)
-      const stop = end === -1 ? n : end + 3
+    if (html.startsWith('<!--', i) || (html[i + 1] === '!' && html[i + 2] === '-')) {
+      const stop = findCommentEnd(html, i)
+      if (stop === -1) {
+        // Unterminated comment: the tokenizer keeps it open to EOF and emits nothing, so the
+        // tail is dropped. Stopping at `n` instead (the old behaviour) copied everything after
+        // `<!----!>` — a comment that browsers had already closed — straight into the DOM.
+        break
+      }
       out += html.slice(i, stop)
       i = stop
       continue
     }
     if (html[i + 1] === '!' || html[i + 1] === '?') {
       const gt = html.indexOf('>', i + 2)
-      const stop = gt === -1 ? n : gt + 1
-      out += html.slice(i, stop)
-      i = stop
+      if (gt === -1) break // bogus comment state runs to EOF; emit nothing rather than the tail
+      out += html.slice(i, gt + 1)
+      i = gt + 1
       continue
     }
 
@@ -426,6 +474,12 @@ function sanitizeRawHtmlTags(html: string): string {
         if (elemEnd !== -1) {
           i = elemEnd
           continue
+        }
+        if (RAW_HTML_RAWTEXT_ELEMENTS.has(lowerName)) {
+          // Never closed: its body is raw text to the tokenizer and dies with the element.
+          // Reaching here would emit `<style>`/`<script>` source as text, which turns live
+          // once the output is placed in a style, attribute or raw-text context.
+          break
         }
       }
       i = tag.end
@@ -486,10 +540,14 @@ function sanitizeRawHtmlTags(html: string): string {
  * untrusted HTML must still isolate it (e.g. a sandboxed iframe without
  * allow-same-origin). Parses tags with browser attribute-boundary rules
  * (whitespace, `/`, and post-closing-quote adjacency all start attributes) and
- * removes script/iframe/form tags (whole script/style/iframe/object elements are
- * dropped), event-handler attributes (on*), dangerous attributes (style, srcset,
- * srcdoc, formaction, xlink:href, ping, background), and neutralizes
- * non-allowlisted URL schemes in href/src, including entity-encoded variants.
+ * removes blocked tags (whole script/style/iframe/object/textarea/xmp/noembed/template
+ * elements are dropped, including the body of an unclosed raw-text element), event-handler
+ * attributes (on*), dangerous attributes (style, srcset, srcdoc, formaction, xlink:href,
+ * ping, background), and neutralizes non-allowlisted schemes in every URL sink (href, src,
+ * action, data, poster, …), including entity-encoded variants. Comments follow the
+ * tokenizer's end states (`-->`, `--!>`, `<!-->`, `<!--->`) and unterminated comments and
+ * declarations are dropped instead of copied, so neither can hand the rest of the document
+ * to the DOM untouched.
  * Because rules apply per parsed attribute (not per regex match on the raw
  * string), separator tricks such as `<img/onerror=...>` or
  * `<a href="x"onclick=...>` are caught.

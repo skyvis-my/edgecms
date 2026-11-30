@@ -2,10 +2,12 @@ import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
 const mockFindForAdminListing = vi.fn()
+const mockCountForAdminListing = vi.fn()
 
 mock.module('../../users/users.repository', () => ({
   usersRepository: {
     findForAdminListing: mockFindForAdminListing,
+    countForAdminListing: mockCountForAdminListing,
   },
 }))
 
@@ -20,6 +22,65 @@ describe('usersService', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockFindForAdminListing.mockResolvedValue([])
+    mockCountForAdminListing.mockResolvedValue(0)
+  })
+
+  // The listing is server-driven pagination, so `total` must come from the count
+  // over the same tenant scope as the rows, and `hasMore` from the window — not
+  // from the page length, which is capped at perPage.
+  it('reports the tenant-scoped total and derives hasMore from it', async () => {
+    const usersService = await loadUsersService()
+    mockFindForAdminListing.mockResolvedValue([
+      {
+        id: 'u1',
+        name: 'One Two',
+        email: 'u1@example.test',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        globalRole: 'admin',
+        tenantRole: 'admin',
+      },
+    ])
+    mockCountForAdminListing.mockResolvedValue(137)
+
+    const result = await usersService.findAdminUsers(db, {
+      tenantId: 't1',
+      superAdminEmails: [],
+      page: 1,
+      perPage: 1,
+    })
+
+    expect(mockCountForAdminListing).toHaveBeenCalledWith(db, 't1')
+    expect(result.total).toBe(137)
+    expect(result.page).toBe(1)
+    expect(result.perPage).toBe(1)
+    expect(result.hasMore).toBe(true)
+  })
+
+  it('reports hasMore false on the final page', async () => {
+    const usersService = await loadUsersService()
+    mockFindForAdminListing.mockResolvedValue([
+      {
+        id: 'u1',
+        name: 'One Two',
+        email: 'u1@example.test',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        globalRole: 'admin',
+        tenantRole: 'admin',
+      },
+    ])
+    mockCountForAdminListing.mockResolvedValue(3)
+
+    const result = await usersService.findAdminUsers(db, {
+      tenantId: 't1',
+      superAdminEmails: [],
+      page: 3,
+      perPage: 1,
+    })
+
+    expect(result.total).toBe(3)
+    expect(result.hasMore).toBe(false)
   })
 
   // Restated for the corrected listing contract: findAdminUsers now returns

@@ -7,6 +7,14 @@ import { collections, entries, entryVersions } from '@/database/schema'
 /** Row type inferred from the entries table. */
 export type EntryRow = typeof entries.$inferSelect
 
+/**
+ * Maximum ids `findByIds` accepts in one call. Callers that legitimately hold
+ * more ids (relation targets for a page) must chunk by this value — the
+ * repository rejects and truncates above it, so a single oversized list would
+ * otherwise throw or silently drop rows.
+ */
+export const ENTRY_BATCH_MAX_IDS = 100
+
 /** Insert type inferred from the entries table. */
 export type EntryInsert = typeof entries.$inferInsert
 
@@ -230,9 +238,10 @@ export const entriesRepository = {
     if (uniqueIds.length === 0) {
       return []
     }
-    // Cap both paths to avoid unbounded IN scans (matches MAX_IN_VALUES=50 convention).
-    if (uniqueIds.length > 100) {
-      throw new Error('Maximum 100 IDs per batch request')
+    // Cap one batch to keep the IN list bounded; internal read paths with more
+    // ids must chunk through ENTRY_BATCH_MAX_IDS rather than trip this throw.
+    if (uniqueIds.length > ENTRY_BATCH_MAX_IDS) {
+      throw new Error(`Maximum ${ENTRY_BATCH_MAX_IDS} IDs per batch request`)
     }
     // Always tenant-scope batch reads. A missing tenantId throws (fail-closed);
     // global callers must pass 'global' explicitly.
@@ -242,7 +251,7 @@ export const entriesRepository = {
       .from(entries)
       .innerJoin(collections, eq(entries.collectionId, collections.id))
       .where(and(inArray(entries.id, uniqueIds), eq(collections.tenantId, tenantScope)))
-      .limit(100)
+      .limit(ENTRY_BATCH_MAX_IDS)
     return rows.map((r) => r.entry)
   },
 

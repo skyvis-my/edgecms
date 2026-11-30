@@ -65,6 +65,27 @@ function computeFieldDiff(
 }
 
 /**
+ * Resolve the denormalized tenant scope stored on an `entry_versions` snapshot.
+ *
+ * Snapshot rows must carry a concrete scope, never NULL: `listVersions` projects
+ * the column to API consumers, and the column exists so history readers can
+ * filter without joining `collections` (migration 0033). A NULL row is invisible
+ * to any `WHERE tenant_id = ?` reader, and 0033's convergence backfill labels
+ * unmatched rows 'global' (0033_tenant_columns_backfill.sql:106), so 'global' is
+ * the codebase's explicit unscoped value.
+ *
+ * The request scope wins because tenant reads are fail-closed on
+ * `collections.tenant_id` (entries.repository.ts:193-201): it is the authoritative
+ * owner even when the entry's denormalized column was never backfilled.
+ */
+export function snapshotTenantId(
+  scope: string | null | undefined,
+  row?: { tenantId?: string | null } | null
+): string {
+  return scope ?? row?.tenantId ?? 'global'
+}
+
+/**
  * Business logic layer for version management.
  *
  * Provides version browsing, diff comparison, and rollback functionality.
@@ -338,7 +359,7 @@ export const versioningService = {
           .values({
             id: newVersionRowId,
             entryId,
-            tenantId: tenantId ?? null,
+            tenantId: snapshotTenantId(tenantId, entry),
             version: newVersionNumber,
             data: targetVersion.data || {},
             createdBy: userId ?? null,
@@ -420,7 +441,7 @@ export const versioningService = {
       newVersion = await versioningRepository.createVersion(db, {
         id: crypto.randomUUID(),
         entryId,
-        tenantId: tenantId ?? null,
+        tenantId: snapshotTenantId(tenantId, entry),
         version: newVersionNumber,
         data: targetVersion.data || {},
         createdBy: userId ?? null,
