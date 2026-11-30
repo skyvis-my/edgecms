@@ -40,6 +40,12 @@ interface PushResult {
     conflictingFields: string[]
   }
   error?: { code: string; message: string } | string
+  /**
+   * The server already reached a terminal outcome for this command's
+   * idempotency key, so this push applied nothing and `data`/`error` are the
+   * cached original result. Absent (or false) means the command really ran.
+   */
+  replayed?: boolean
 }
 
 interface PushResponse {
@@ -96,6 +102,53 @@ function normalizePushError(error: unknown): string | undefined {
     return message
   }
   return undefined
+}
+
+const FNV_PRIME = 0x01000193
+
+/** 32-bit FNV-1a over `input`, hex-padded. Synchronous so a push stays one tick. */
+function fnv1a32(input: string, offsetBasis: number): string {
+  let hash = offsetBasis >>> 0
+  for (let index = 0; index < input.length; index++) {
+    hash ^= input.charCodeAt(index)
+    hash = Math.imul(hash, FNV_PRIME) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+/** Two FNV lanes with different bases: 64 bits, enough that distinct payloads never collide. */
+function shortHash(input: string): string {
+  return fnv1a32(input, 0x811c9dc5) + fnv1a32(input, 0x6c8e9cf5)
+}
+
+/**
+ * Replay key for one queued command, sent as `idempotencyKey` on the envelope.
+ *
+ * Derived from the *persisted identity* of the work, never from its position in
+ * the batch: `pushPendingCommands` re-reads, tenant-partitions, compacts and
+ * slices the queue on every cycle, so an index-derived key shifts the moment a
+ * command drops off the front of the queue and the server would re-apply
+ * everything behind it. The two inputs used here are stable across all of that:
+ *
+ * - `queueItemIds`: the auto-incremented `commandQueue` rows the command was
+ *   built from. They survive compaction (the merged group carries every member
+ *   id), reordering, batching and app restarts, and they differ per device, so
+ *   two admins enqueueing the identical payload cannot dedup each other.
+ * - `JSON.stringify(command)`: the envelope as persisted (structured clone
+ *   preserves key order, so re-reading the same row re-hashes identically). It
+ *   makes the key change when the command genuinely changes — notably when
+ *   conflict resolution overrides a payload, which must not be swallowed by the
+ *   cached outcome of the pre-override command.
+ *
+ * `payload`-only or `timestamp`-only derivations are both wrong: the former
+ * collides across devices, the latter shifts on merge.
+ */
+export function buildPushIdempotencyKey(
+  queueItemIds: readonly number[],
+  command: CommandEnvelope
+): string {
+  const origin = [...queueItemIds].sort((a, b) => a - b).join('.')
+  return `sync:${shortHash(origin)}:${shortHash(JSON.stringify(command))}`
 }
 
 function canMergeUpdateCommands(previous: CommandEnvelope, next: CommandEnvelope): boolean {
@@ -252,7 +305,10 @@ async function bulkDeleteOrFallback(table: DexieDeleteTable, keys: string[]): Pr
  * 1. Query pending commands from commandQueue
  * 2. Separate httpMutation commands from regular commands
  * 3. Replay httpMutation commands as direct HTTP calls
- * 4. Push regular commands via /admin/sync/push
+ * 4. Push regular commands via /admin/sync/push, each envelope carrying a
+ *    stable per-command `idempotencyKey` (see buildPushIdempotencyKey) so a
+ *    batch whose response was lost is answered with the cached outcome
+ *    (`replayed: true`) instead of being applied a second time
  * 5. Handle results
  */
 /**
@@ -387,7 +443,10 @@ export async function pushPendingCommands(): Promise<PushSummary> {
         const response = await edenPostForTenant<PushResponse>(
           '/admin/sync/push',
           {
-            commands: batch.map((item) => item.command),
+            commands: batch.map((item) => ({
+              ...item.command,
+              idempotencyKey: buildPushIdempotencyKey(item.queueItemIds, item.command),
+            })),
           },
           queueBatch.tenantSlug
         )
@@ -430,6 +489,22 @@ export async function pushPendingCommands(): Promise<PushSummary> {
                 error: normalizePushError(result.error),
               })
               summary.conflicted += compactItem.queueItemIds.length
+              continue
+            }
+
+            // 'failed' + replayed means the server already ran this command and
+            // it definitively failed. Re-pushing returns the same cached failure
+            // forever, so the command is retired here instead of parking in the
+            // conflict inbox: mark it applied (out of the pending queue) and keep
+            // the reason on the row for forensics.
+            if (result.replayed === true) {
+              await markQueueItems(compactItem.queueItemIds, {
+                status: 'synced',
+                syncedAt: new Date().toISOString(),
+                error: normalizePushError(result.error) ?? 'Command already failed server-side',
+                serverState: undefined,
+              })
+              summary.synced += compactItem.queueItemIds.length
               continue
             }
 

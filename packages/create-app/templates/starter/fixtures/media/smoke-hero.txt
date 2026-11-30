@@ -1,1 +1,0 @@
-EdgeCMS smoke media fixture.

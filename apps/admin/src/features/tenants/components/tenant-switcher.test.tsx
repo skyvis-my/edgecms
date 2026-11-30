@@ -41,8 +41,11 @@ mock.module('@/components/ui/sidebar', () => ({
 mock.module('../api', () => ({
   getCurrentTenantSlug: () => 'acme',
   setCurrentTenantSlug: mock(() => {}),
-  useTenants: () => ({
-    data: [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }],
+  useTenants: (enabled: boolean) => ({
+    data: enabled ? [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }] : undefined,
+  }),
+  useTenantWorkspaces: (userId: unknown) => ({
+    data: userId === 'editor-1' ? [{ id: '2', name: 'Editorial', slug: 'editorial' }] : undefined,
   }),
   // Preserve exports that other test files may need
   tenantsKeys: { all: ['tenants'], detail: (slug: string) => ['tenants', slug], current: ['tenant-current'] },
@@ -75,6 +78,7 @@ mock.module('./tenant-history', () => ({
 }))
 
 const { TenantSwitcher } = await import('./tenant-switcher')
+const superAdmin = { role: 'superadmin' }
 
 function createWrapper() {
   const queryClient = new QueryClient({
@@ -98,7 +102,7 @@ describe('TenantSwitcher copy', () => {
   it('uses global wording when URL has no tenant slug', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue(null)
 
-    render(<TenantSwitcher />, { wrapper: createWrapper() })
+    render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
 
     expect(screen.getByText('Global')).toBeInTheDocument()
     expect(screen.getByText('Tenants')).toBeInTheDocument()
@@ -106,10 +110,20 @@ describe('TenantSwitcher copy', () => {
     expect(screen.queryByText('Workspaces')).not.toBeInTheDocument()
   })
 
+  it('shows an editor only their assigned workspaces', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+
+    render(<TenantSwitcher user={{ id: 'editor-1', role: 'editor' }} />, { wrapper: createWrapper() })
+
+    expect(screen.getByText('Editorial')).toBeInTheDocument()
+    expect(screen.queryByText('acme')).not.toBeInTheDocument()
+    expect(screen.queryByText('Super Admin')).not.toBeInTheDocument()
+  })
+
   it('uses tenant wording when URL includes tenant slug', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue('acme')
 
-    render(<TenantSwitcher />, { wrapper: createWrapper() })
+    render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
 
     expect(screen.getAllByText('Tenant').length).toBeGreaterThan(0)
     expect(screen.getByText('Tenants')).toBeInTheDocument()
@@ -117,13 +131,13 @@ describe('TenantSwitcher copy', () => {
 
   it('does not record current URL on first render, only when navigating away', () => {
     resolveTenantSlugFromLocationMock.mockReturnValue('acme')
-    const { rerender } = render(<TenantSwitcher />, { wrapper: createWrapper() })
+    const { rerender } = render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
 
     expect(recordTenantHistoryMock).not.toHaveBeenCalled()
 
     mockPathname = '/entries'
     recordTenantHistoryMock.mockReturnValueOnce(mockHistoryEntries)
-    rerender(<TenantSwitcher />)
+    rerender(<TenantSwitcher user={superAdmin} />)
 
     expect(recordTenantHistoryMock).toHaveBeenCalledTimes(1)
     expect(recordTenantHistoryMock.mock.calls[0]?.[1]).toBe('/collections')
@@ -134,7 +148,7 @@ describe('TenantSwitcher copy', () => {
     mockHistoryEntries = [
       { path: '/tenants/acme/collections', label: 'Collections', timestamp: 'now' },
     ]
-    render(<TenantSwitcher />, { wrapper: createWrapper() })
+    render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
 
     expect(screen.getByTestId('current-history-dot')).toBeInTheDocument()
     expect(screen.queryByText('Current URL')).not.toBeInTheDocument()
@@ -148,7 +162,7 @@ describe('TenantSwitcher copy', () => {
     ]
     removeTenantHistoryItemMock.mockReturnValueOnce([])
 
-    render(<TenantSwitcher />, { wrapper: createWrapper() })
+    render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
     fireEvent.click(screen.getByRole('button', { name: 'Clear history item Collections' }))
 
     expect(removeTenantHistoryItemMock).toHaveBeenCalled()

@@ -10,6 +10,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import { and, eq, isNull } from 'drizzle-orm'
 import { webhooks, webhookDeliveries } from '@/database/schema/webhooks.schema'
 import type { Env } from '@/env'
+import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
 import { buildTraceparent, isValidInboundRequestId } from '@/observability/tracing'
 import {
@@ -23,6 +24,8 @@ import {
 } from './webhook-destination-policy'
 import { isUniqueConstraintViolation } from './outbox.repository'
 import { recordDeadDelivery } from './dead-letter.repository'
+import { webhooksRepository } from './webhooks.repository'
+import { incrementMetric } from '@/observability/metrics'
 import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
 import { stripReservedWebhookHeaders } from './webhooks.service'
 
@@ -194,6 +197,72 @@ async function claimDelivery(
 }
 
 /**
+ * Persist the terminal record for a message that is about to be acked WITHOUT
+ * ever reaching the network.
+ *
+ * The producer `markSent`s the outbox row as soon as sendBatch returns, so the
+ * ack below is the last moment this intent exists anywhere. With no row written,
+ * `GET /:webhookId/deliveries` and `summarizeByTenant` stay empty and a dropped
+ * event is indistinguishable from "nothing ever changed".
+ *
+ * When the webhook row is gone (deleted between enqueue and delivery, or an
+ * unknown id) the FK on `webhook_deliveries.webhook_id` makes the ledger row
+ * impossible, so the event lands in `dead_deliveries` instead — still a row.
+ *
+ * A failed write is logged and metriced rather than thrown: throwing would hand
+ * a deterministic refusal to the poison-message `catch` and turn a single drop
+ * into QUEUE_MAX_RETRIES pointless redeliveries.
+ */
+async function recordValidationDrop(
+  orm: Database,
+  env: Env,
+  message: WebhookQueueMessage,
+  webhook: { tenantId: string } | undefined,
+  reason: 'malformed_scope' | 'scope_mismatch' | 'invalid_destination',
+  detail: string,
+  attempts: number
+): Promise<void> {
+  const eventId = message.eventPayload?.id ?? ''
+  if (webhook && eventId) {
+    try {
+      await webhooksRepository.recordRefusedDelivery(orm, {
+        webhookId: message.webhookId,
+        eventId,
+        eventType: message.eventPayload.event,
+        payload: message.eventPayload as unknown as Record<string, unknown>,
+        reason: detail,
+        attempts,
+      })
+      return
+    } catch (error) {
+      logger.warn('webhook_delivery_ledger_write_failed', {
+        reason,
+        webhookId: message.webhookId,
+        eventId,
+        error: error instanceof Error ? error.message : String(error),
+      })
+      incrementMetric('webhook_delivery_ledger_write_failed_total', { reason })
+      return
+    }
+  }
+
+  const persisted = await recordDeadDelivery(env.DB, {
+    payload: message,
+    error: detail,
+    attempts,
+  })
+  if (!persisted) {
+    logger.warn('webhook_delivery_ledger_write_failed', {
+      reason,
+      webhookId: message.webhookId,
+      eventId,
+      sink: 'dead_deliveries',
+    })
+    incrementMetric('webhook_delivery_ledger_write_failed_total', { reason })
+  }
+}
+
+/**
  * Terminal accounting for a delivery that will not be attempted again: mark the
  * row 'failed', persist to dead_deliveries, and only ack once the dead row is
  * safely stored, so exhaustion is never silently dropped.
@@ -237,10 +306,11 @@ async function finalizeFailedDelivery(
  * - `x-webhook-delivery-id` is the per-attempt deliveryAttemptId: distinct
  *   from the stable correlation identity above.
  *
- * Naming honesty: the originating HTTP request's trace id is NOT available
- * at enqueue time (the command engine does not propagate ctx.requestMeta
- * into event metadata), so correlation anchors on the event/command id
- * rather than the inbound request trace.
+ * Naming honesty: the originating HTTP request's trace id reaches the queue
+ * through `event.data.metadata.requestId` (engine.ts:913) and is what
+ * `correlationId` carries, so a command raised inside a request traces to that
+ * request. Events raised outside one — the scheduler, a backfill — have no
+ * requestId, and correlation then anchors on the event/command id instead.
  */
 function buildOutboundTraceHeaders(message: WebhookQueueMessage): Record<string, string> {
   const candidate = (message.correlationId ?? message.eventPayload?.id ?? '').trim()
@@ -377,6 +447,7 @@ export async function handleQueue(
         .all()
       const webhook = rows[0]
       const eventScope = resolveEventTenantScope(message.eventPayload)
+      const dropAttempts = Math.max(1, msg.attempts)
       if (eventScope === null) {
         logger.warn('webhook_delivery_malformed_scope_dropped', {
           webhookId: message.webhookId,
@@ -384,6 +455,15 @@ export async function handleQueue(
           eventType: message.eventPayload.event,
           messageTenantId: message.tenantId,
         })
+        await recordValidationDrop(
+          orm,
+          env,
+          message,
+          webhook,
+          'malformed_scope',
+          'Webhook delivery refused: malformed event tenant scope (metadata.syncChannel missing); delivery dropped without an outbound request',
+          dropAttempts
+        )
         msg.ack()
         return
       }
@@ -397,6 +477,17 @@ export async function handleQueue(
           resolvedEventScope: eventScope,
           webhookTenantId: webhook?.tenantId ?? null,
         })
+        await recordValidationDrop(
+          orm,
+          env,
+          message,
+          webhook,
+          'scope_mismatch',
+          webhook
+            ? `Webhook delivery refused: tenant scope mismatch or webhook disabled (webhook tenant ${webhook.tenantId}, event scope ${eventScope}, enabled ${webhook.enabled}); delivery dropped without an outbound request`
+            : `Webhook delivery refused: unknown or disabled webhook ${message.webhookId} for event scope ${eventScope}; delivery dropped without an outbound request`,
+          dropAttempts
+        )
         msg.ack()
         return
       }
@@ -411,6 +502,15 @@ export async function handleQueue(
           eventId: message.eventPayload.id,
           error: destinationValidation.error,
         })
+        await recordValidationDrop(
+          orm,
+          env,
+          message,
+          webhook,
+          'invalid_destination',
+          `Webhook delivery refused: invalid destination - ${destinationValidation.error}`,
+          dropAttempts
+        )
         msg.ack()
         return
       }

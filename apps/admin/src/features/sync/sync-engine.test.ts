@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { ACTIVE_TENANT_STORAGE_KEY } from '@/lib/tenant-storage'
 
 const mockedEdenGet = vi.fn()
@@ -22,6 +23,10 @@ const mockCommandQueueItems: Array<{
   status: string
   createdAt: string
   tenantSlug?: string
+  // EXTENDED test doubles (this ticket): the fields `update` writes back.
+  syncedAt?: string
+  error?: string
+  serverState?: Record<string, unknown>
 }> = []
 const mockUpdate = vi.fn().mockResolvedValue(1)
 const mockPut = vi.fn().mockResolvedValue(undefined)
@@ -46,7 +51,16 @@ vi.mock('./local-db', async () => {
           count: vi.fn().mockResolvedValue(0),
         })),
       })),
-      update: (...args: unknown[]) => mockUpdate(...args),
+      // EXTENDED test double (this ticket): `update` now applies the patch to the
+      // in-memory row the way Dexie does, so replay tests can assert on the
+      // resulting queue contents instead of only on the calls.
+      update: (...args: unknown[]) => {
+        mockUpdate(...args)
+        const [id, changes] = args as [number, Record<string, unknown>]
+        const item = mockCommandQueueItems.find((i) => i.id === id)
+        if (item) Object.assign(item, changes)
+        return Promise.resolve(1)
+      },
     },
     collections: {
       bulkPut: (...args: unknown[]) => mockBulkPut(...args),
@@ -79,9 +93,25 @@ vi.mock('./local-db', async () => {
   }
 })
 
-const { pullChanges, pushPendingCommands, sync } = await import(
+const { buildPushIdempotencyKey, pullChanges, pushPendingCommands, sync } = await import(
   `./sync-engine?bypass=${Date.now()}`
 )
+
+/** The command bodies the engine handed to POST /admin/sync/push on call `n`. */
+function pushedCommands(callIndex: number): Array<Record<string, unknown>> {
+  const call = mockedEdenPostForTenant.mock.calls[callIndex]
+  if (!call) throw new Error(`no /admin/sync/push request recorded at call ${callIndex}`)
+  return (call[1] as { commands: Array<Record<string, unknown>> }).commands
+}
+
+function pushedKeys(callIndex: number): string[] {
+  return pushedCommands(callIndex).map((command) => command.idempotencyKey as string)
+}
+
+/** The key the engine must derive for `envelope` as persisted under `queueIds`. */
+function expectedKey(queueIds: number[], envelope: Record<string, unknown>): string {
+  return buildPushIdempotencyKey(queueIds, envelope as unknown as CommandEnvelope)
+}
 
 describe('pushPendingCommands', () => {
   beforeEach(() => {
@@ -110,10 +140,18 @@ describe('pushPendingCommands', () => {
 
     const result = await pushPendingCommands()
 
+    // RESTATED (contract change, reported): the push envelope now carries a
+    // per-command `idempotencyKey`, so the body is the stored envelope plus that
+    // key. The derivation itself is pinned by the key-stability tests below.
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
       {
-        commands: [mockCommandQueueItems[0].envelope],
+        commands: [
+          {
+            ...mockCommandQueueItems[0].envelope,
+            idempotencyKey: expectedKey([1], mockCommandQueueItems[0].envelope),
+          },
+        ],
       },
       null
     )
@@ -193,6 +231,9 @@ describe('pushPendingCommands', () => {
     const result = await pushPendingCommands()
 
     expect(result.synced).toBe(2)
+    // RESTATED (contract change, reported): coalescing still produces one merged
+    // command, now keyed by the merged group's queue rows (10 + 11) rather than
+    // by its position in the batch.
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
       {
@@ -205,6 +246,15 @@ describe('pushPendingCommands', () => {
               status: 'published',
             },
             timestamp: '2026-01-15T10:00:01.000Z',
+            idempotencyKey: expectedKey([10, 11], {
+              type: 'updateEntry',
+              payload: {
+                entryId: 'entry-1',
+                data: { title: 'Draft', subtitle: 'Hello' },
+                status: 'published',
+              },
+              timestamp: '2026-01-15T10:00:01.000Z',
+            }),
           },
         ],
       },
@@ -288,10 +338,17 @@ describe('pushPendingCommands', () => {
 
     expect(result.synced).toBe(1)
     expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(1)
+    // RESTATED (contract change, reported): tenant-a's command is sent with its
+    // idempotency key; the address/tenant argument is unchanged.
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
       {
-        commands: [mockCommandQueueItems[0].envelope],
+        commands: [
+          {
+            ...mockCommandQueueItems[0].envelope,
+            idempotencyKey: expectedKey([20], mockCommandQueueItems[0].envelope),
+          },
+        ],
       },
       'tenant-a'
     )
@@ -428,13 +485,283 @@ describe('pushPendingCommands', () => {
 
     expect(result.synced).toBe(2)
     expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {})
+    // RESTATED (contract change, reported): same body as before plus the key
+    // derived from queue row 41.
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
       {
-        commands: [{ type: 'createEntry', payload: { collectionId: 'col-1' } }],
+        commands: [
+          {
+            type: 'createEntry',
+            payload: { collectionId: 'col-1' },
+            idempotencyKey: expectedKey([41], {
+              type: 'createEntry',
+              payload: { collectionId: 'col-1' },
+            }),
+          },
+        ],
       },
       null
     )
+  })
+})
+
+describe('pushPendingCommands idempotency keys', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockCommandQueueItems.length = 0
+  })
+
+  function queued(id: number, envelope: Record<string, unknown>) {
+    return {
+      id,
+      envelope,
+      status: 'pending',
+      createdAt: '2026-01-15T10:00:00.000Z',
+    }
+  }
+
+  const ok = (count: number) => ({
+    results: Array.from({ length: count }, (_unused, index) => ({
+      index,
+      status: 'success',
+      data: { id: `entry-${index}` },
+    })),
+  })
+
+  it('stamps every outgoing command with a hashed key, never a batch index', async () => {
+    mockCommandQueueItems.push(
+      queued(200, {
+        type: 'createEntry',
+        payload: { collectionId: 'c-1' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      }),
+      queued(201, {
+        type: 'deleteEntry',
+        payload: { entryId: 'e-9' },
+        timestamp: '2026-01-15T10:00:01.000Z',
+      }),
+      queued(202, {
+        type: 'publishNow',
+        payload: { entryId: 'e-9' },
+        timestamp: '2026-01-15T10:00:02.000Z',
+      })
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce(ok(3))
+
+    await pushPendingCommands()
+
+    const commands = pushedCommands(0)
+    expect(commands).toHaveLength(3)
+    for (const command of commands) {
+      // An index-derived key (`<batch key>:0`, `:1`, ...) has a one-character
+      // tail, so this shape check fails the moment position leaks back in.
+      expect(command.idempotencyKey).toMatch(/^sync:[0-9a-f]{8,}:[0-9a-f]{8,}$/)
+    }
+    expect(new Set(pushedKeys(0)).size).toBe(3)
+  })
+
+  it('keeps every key unchanged when an earlier command drops off the queue', async () => {
+    mockCommandQueueItems.push(
+      queued(300, {
+        type: 'createEntry',
+        payload: { collectionId: 'c-a' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      }),
+      queued(301, {
+        type: 'updateEntry',
+        payload: { entryId: 'e-1', data: { title: 'B' } },
+        timestamp: '2026-01-15T10:00:01.000Z',
+      }),
+      queued(302, {
+        type: 'deleteEntry',
+        payload: { entryId: 'e-2' },
+        timestamp: '2026-01-15T10:00:02.000Z',
+      })
+    )
+
+    // Push 1 dies in transit: nothing was retired, everything is still pending.
+    mockedEdenPostForTenant.mockRejectedValueOnce(new TypeError('response lost'))
+    await expect(pushPendingCommands()).rejects.toThrow('response lost')
+    const firstKeys = pushedKeys(0)
+    expect(firstKeys).toHaveLength(3)
+
+    // The operator discards the oldest command, so the two survivors are now at
+    // indexes 0 and 1 instead of 1 and 2.
+    mockCommandQueueItems.splice(0, 1)
+    mockedEdenPostForTenant.mockResolvedValueOnce(ok(2))
+    await pushPendingCommands()
+
+    const secondKeys = pushedKeys(1)
+    expect(secondKeys).toHaveLength(2)
+    expect(secondKeys[0]).toBe(firstKeys[1])
+    expect(secondKeys[1]).toBe(firstKeys[2])
+    expect(secondKeys[0]).not.toBe(firstKeys[0])
+  })
+
+  it('re-sends the identical key for a compacted group after a lost response', async () => {
+    mockCommandQueueItems.push(
+      queued(310, {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { title: 'Draft' } },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      }),
+      queued(311, {
+        type: 'updateEntry',
+        payload: { entryId: 'entry-1', data: { subtitle: 'Hello' } },
+        timestamp: '2026-01-15T10:00:01.000Z',
+      })
+    )
+
+    mockedEdenPostForTenant.mockRejectedValueOnce(new Error('response lost'))
+    await expect(pushPendingCommands()).rejects.toThrow('response lost')
+    expect(pushedCommands(0)).toHaveLength(1)
+    const firstKey = pushedKeys(0)[0]
+
+    mockedEdenPostForTenant.mockResolvedValueOnce(ok(1))
+    await pushPendingCommands()
+
+    expect(pushedKeys(1)).toEqual([firstKey])
+    expect(mockCommandQueueItems[0].status).toBe('synced')
+    expect(mockCommandQueueItems[1].status).toBe('synced')
+  })
+
+  it('does not let two identically worded commands queued twice share a key', async () => {
+    // Byte-identical envelopes: only the persisted row identity separates them,
+    // and a shared key would silently drop the second create on the server.
+    const envelope = {
+      type: 'createEntry',
+      payload: { collectionId: 'c-1', data: { title: 'Same' } },
+      timestamp: '2026-01-15T10:00:00.000Z',
+    }
+    mockCommandQueueItems.push(queued(320, envelope), queued(321, { ...envelope }))
+    mockedEdenPostForTenant.mockResolvedValueOnce(ok(2))
+
+    await pushPendingCommands()
+
+    expect(pushedCommands(0)).toHaveLength(2)
+    expect(pushedKeys(0)[0]).not.toBe(pushedKeys(0)[1])
+  })
+
+  it('retires a replayed failure out of the queue instead of re-pushing it', async () => {
+    mockCommandQueueItems.push(
+      queued(400, {
+        type: 'deleteEntry',
+        payload: { entryId: 'e-4' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      })
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'failed',
+          replayed: true,
+          error: { code: 'NOT_FOUND', message: 'Entry does not exist' },
+        },
+      ],
+    })
+
+    const summary = await pushPendingCommands()
+
+    // The cached outcome is terminal: re-pushing can never succeed, so the row
+    // must leave the pending queue and never come back.
+    expect(mockCommandQueueItems[0].status).toBe('synced')
+    expect(mockCommandQueueItems[0].error).toBe('Entry does not exist')
+    expect(summary).toEqual({ synced: 1, conflicted: 0, failed: 0 })
+
+    mockedEdenPostForTenant.mockClear()
+    const retry = await pushPendingCommands()
+    expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
+    expect(retry).toEqual({ synced: 0, conflicted: 0, failed: 0 })
+  })
+
+  it('retires a replayed success exactly like a freshly applied one', async () => {
+    mockCommandQueueItems.push(
+      queued(410, {
+        type: 'createEntry',
+        payload: { collectionId: 'c-1' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      })
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'success', replayed: true, data: { id: 'entry-1' } }],
+    })
+
+    const summary = await pushPendingCommands()
+
+    expect(summary.synced).toBe(1)
+    expect(mockCommandQueueItems[0].status).toBe('synced')
+  })
+
+  it('keeps a replayed conflict in the conflict inbox for the operator', async () => {
+    mockCommandQueueItems.push(
+      queued(420, {
+        type: 'updateEntry',
+        payload: { entryId: 'e-1', data: { title: 'Mine' } },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      })
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'conflict',
+          replayed: true,
+          error: { code: 'VERSION_CONFLICT', message: 'Version mismatch' },
+          serverState: { entry: { id: 'e-1' }, version: 5, conflictingFields: ['title'] },
+        },
+      ],
+    })
+
+    const summary = await pushPendingCommands()
+
+    // Retiring this would discard the operator's edit on a cached verdict they
+    // have never seen; it stays resolvable, and an override re-keys the command.
+    expect(summary.conflicted).toBe(1)
+    expect(mockCommandQueueItems[0].status).toBe('conflicted')
+    expect(mockCommandQueueItems[0].serverState).toEqual({
+      entry: { id: 'e-1' },
+      version: 5,
+      conflictingFields: ['title'],
+    })
+  })
+
+  it('leaves a non-replayed failure in the conflict inbox (older API shape)', async () => {
+    mockCommandQueueItems.push(
+      queued(430, {
+        type: 'deleteEntry',
+        payload: { entryId: 'e-5' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      })
+    )
+    // An API build that predates `replayed` never sets the field.
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [{ index: 0, status: 'failed', error: 'Not found' }],
+    })
+
+    const summary = await pushPendingCommands()
+
+    expect(summary).toEqual({ synced: 0, conflicted: 0, failed: 1 })
+    expect(mockCommandQueueItems[0].status).toBe('conflicted')
+    expect(mockCommandQueueItems[0].error).toBe('Not found')
+  })
+
+  it('sends the key even when the response is missing for a command', async () => {
+    mockCommandQueueItems.push(
+      queued(440, {
+        type: 'publishNow',
+        payload: { entryId: 'e-7' },
+        timestamp: '2026-01-15T10:00:00.000Z',
+      })
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({ results: [] })
+
+    const summary = await pushPendingCommands()
+
+    expect(pushedCommands(0)[0].idempotencyKey).toMatch(/^sync:[0-9a-f]{8,}:[0-9a-f]{8,}$/)
+    expect(summary.failed).toBe(1)
+    expect(mockCommandQueueItems[0].status).toBe('conflicted')
   })
 })
 

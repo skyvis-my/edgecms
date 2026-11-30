@@ -444,8 +444,16 @@ export class PublishScheduler {
     // Build the command based on transition type
     const commandType = transition.transitionType === 'publish' ? 'publishNow' : 'unpublishNow'
 
-    // Execute the command via the command engine
-    await executeCommand(
+    // Execute the command via the command engine.
+    //
+    // The engine reports command-level failures as a `{status:'failed'}`
+    // result rather than throwing, so the return value MUST be inspected:
+    // ignoring it would let a transient D1 error fall through to the "success"
+    // path and permanently lose the transition (the alarm loop only re-queues
+    // from its catch). Anything non-success is retryable here because
+    // scheduler transitions never set `dryRun`, so no non-executed outcome
+    // (dry_run) can be mistaken for a real one.
+    const result = await executeCommand(
       {
         db,
         actor: {
@@ -468,10 +476,17 @@ export class PublishScheduler {
           source: 'scheduler',
         },
         timestamp: new Date().toISOString(),
-        // Idempotency: same entry+time+type retries collapse to one execution.
-        idempotencyKey: `sched_${transition.entryId}_${transition.scheduledAt}_${transition.transitionType}`,
+        // Idempotency: collapses re-delivery of the SAME attempt. The attempt
+        // number must be part of the key, otherwise a re-queued retry replays
+        // the ledger row for this key and never executes (cached 'failed' /
+        // CONCURRENT_REQUEST short-circuit).
+        idempotencyKey: `sched_${transition.entryId}_${transition.scheduledAt}_${transition.transitionType}_${String(transition.retryCount ?? 0).padStart(2, '0')}`,
       }
     )
+
+    if (result.status !== 'success') {
+      throw new Error(result.error?.code ?? 'TRANSITION_FAILED')
+    }
 
     if (transition.collectionSlug) {
       const locales = transition.locales && transition.locales.length > 0 ? transition.locales : ['en']

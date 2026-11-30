@@ -16,15 +16,15 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from '@/components/ui/sidebar'
+import { hasSuperAdminRole } from '@/lib/admin-role'
 import {
   buildTenantAdminUrl,
   buildTenantRedirectUrl,
-  isTenantManagementPath,
   resolveTenantSlugFromLocation,
 } from '@/lib/tenant-route'
 import { cn } from '@/lib/utils'
 import { luxuryMotion } from '@/lib/luxury-motion'
-import { getCurrentTenantSlug, setCurrentTenantSlug, useTenants } from '../api'
+import { getCurrentTenantSlug, setCurrentTenantSlug, useTenants, useTenantWorkspaces } from '../api'
 import {
   extractTenantSlugFromHistoryPath,
   getTenantHistoryStorageKey,
@@ -35,17 +35,25 @@ import {
   type TenantHistoryItem,
 } from './tenant-history'
 
-export function TenantSwitcher() {
+export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown } }) {
   const { isMobile } = useSidebar()
   const location = useLocation()
   const navigate = useNavigate()
-  const { data: tenants = [] } = useTenants()
+  const canManageTenants = hasSuperAdminRole(user?.role)
+  const { data: allTenants } = useTenants(canManageTenants)
+  const { data: assignedTenants } = useTenantWorkspaces(canManageTenants ? null : user?.id)
+  const tenants = (canManageTenants ? allTenants : assignedTenants) ?? []
   const [history, setHistory] = useState<TenantHistoryItem[]>([])
 
   const activeSlugFromUrl =
     typeof window !== 'undefined' ? resolveTenantSlugFromLocation(window.location.href) : null
   const activeSlug = activeSlugFromUrl
   const activeTenant = activeSlug ? tenants.find((t) => t.slug === activeSlug) : null
+  const contextName = activeTenant?.name ?? activeSlug ?? 'EdgeCMS'
+  const contextLabel = activeSlug ? 'Tenant' : canManageTenants ? 'Global' : null
+  const contextDescription = activeSlug
+    ? contextName === activeSlug ? 'Tenant' : activeSlug
+    : canManageTenants ? 'Super Admin' : 'Workspaces'
   const historyStorageKey = useMemo(() => getTenantHistoryStorageKey(activeSlug), [activeSlug])
   const currentPathRef = useRef<string | null>(null)
   const historyRowRefs = useRef(new Map<string, HTMLDivElement>())
@@ -59,18 +67,17 @@ export function TenantSwitcher() {
   const handleTenantSwitch = (slug: string) => {
     const pathname = location.pathname || '/'
     const currentPath = `${pathname}${window.location.search}${window.location.hash}`
-    const targetPath =
-      isTenantManagementPath(pathname) || pathname.startsWith('/admin/')
-        ? buildTenantAdminUrl(slug)
-        : buildTenantRedirectUrl(currentPath, slug)
+    const targetPath = activeSlug
+      ? buildTenantRedirectUrl(currentPath, slug)
+      : buildTenantAdminUrl(slug)
 
     setCurrentTenantSlug(slug)
     window.location.assign(targetPath)
   }
 
-  const handleGlobalMode = () => {
+  const handleHome = () => {
     setCurrentTenantSlug(null)
-    window.location.assign('/admin/tenants')
+    window.location.assign(canManageTenants ? '/admin/tenants' : '/')
   }
 
   useEffect(() => {
@@ -142,19 +149,17 @@ export function TenantSwitcher() {
               </div>
               <div className='grid flex-1 text-start leading-tight'>
                 <span className='truncate text-sm font-semibold'>
-                  {activeTenant ? activeTenant.name : 'EdgeCMS'}
+                  {contextName}
                 </span>
                 <span className='truncate text-xs text-sidebar-foreground/70'>
-                  {activeTenant
-                    ? activeTenant.name === activeTenant.slug
-                      ? 'Tenant'
-                      : activeTenant.slug
-                    : 'Super Admin'}
+                  {contextDescription}
                 </span>
               </div>
-              <span className='rounded-md border border-sidebar-border/70 bg-sidebar/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sidebar-foreground/80 group-data-[collapsible=icon]:hidden'>
-                {activeTenant ? 'Tenant' : 'Global'}
-              </span>
+              {contextLabel && (
+                <span className='rounded-md border border-sidebar-border/70 bg-sidebar/80 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-sidebar-foreground/80 group-data-[collapsible=icon]:hidden'>
+                  {contextLabel}
+                </span>
+              )}
               <ChevronsUpDown className='ms-auto' />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
@@ -166,13 +171,12 @@ export function TenantSwitcher() {
           >
             <DropdownMenuLabel className='text-xs text-muted-foreground'>Tenants</DropdownMenuLabel>
 
-            {/* Super Admin / Global Mode */}
-            <DropdownMenuItem onClick={handleGlobalMode} className='gap-2 p-2'>
+            <DropdownMenuItem onClick={handleHome} className='gap-2 p-2'>
               <div className='flex size-6 items-center justify-center rounded-sm border'>
                 <Building2 className='size-4 shrink-0' />
               </div>
               <div className='flex flex-1 items-center justify-between'>
-                <span>Super Admin</span>
+                <span>{canManageTenants ? 'Super Admin' : 'Workspaces'}</span>
                 {!activeSlug && <Check className='size-4' />}
               </div>
             </DropdownMenuItem>

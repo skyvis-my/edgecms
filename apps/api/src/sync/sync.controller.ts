@@ -9,6 +9,7 @@ import {
   MAX_SYNC_PULL_LIMIT,
   normalizeSyncPullLimit,
   pullSyncChanges,
+  type SyncPushInputCommand,
 } from '@/sync/sync.service'
 import { type SyncEvent, subscribeSyncEvents } from '@/sync/sync-events'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
@@ -16,10 +17,52 @@ import type { Database } from '@/database/db'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+import {
+  IDEMPOTENCY_KEY_MAX_LENGTH,
+  resolveIdempotencyKey,
+} from '@/shared/utils/idempotency-key'
 
-const MAX_PUSH_COMMANDS = 100
+/** Exported so tests pin the push cap against TRANSACTION_MAX_COMMANDS. */
+export const MAX_PUSH_COMMANDS = 100
 const SSE_HEARTBEAT_MS = 25000
 const SSE_EVENT_FLUSH_MS = 50
+
+/**
+ * Bounds that must hold for the WHOLE batch before a single command runs.
+ *
+ * Lives at the boundary, next to the 400 envelope it produces, and not in
+ * sync.service: `executeSyncPushCommands` is the service's public surface and
+ * this is request validation.
+ *
+ * `transaction` is a first-class command on POST /api/admin/commands and the
+ * engine caps its sub-list at TRANSACTION_MAX_COMMANDS = 100. This route runs
+ * up to MAX_PUSH_COMMANDS = 100 commands sequentially, so accepting
+ * `transaction` here multiplies the two caps into ~10,000 mutations (several D1
+ * statements each) inside one Worker invocation: the wall-clock aborts the saga
+ * mid-list and D1 cannot roll a torn prefix back (engine.ts:181-183). Rejecting
+ * the type on this path is fail-closed and keeps one mutation unit per slot.
+ */
+function validateSyncPushBatch(
+  commands: readonly SyncPushInputCommand[],
+  maxCommands: number
+): { message: string } | null {
+  if (commands.length === 0) {
+    return { message: 'Request body must contain a non-empty "commands" array' }
+  }
+  if (commands.length > maxCommands) {
+    return { message: `Too many commands in one sync push. Max allowed: ${maxCommands}` }
+  }
+  const nested = commands.findIndex((command) => command?.type === 'transaction')
+  if (nested >= 0) {
+    return {
+      message:
+        `Command at index ${nested} uses type 'transaction', which is not accepted on the sync ` +
+        `push path: ${maxCommands} pushed transactions x ${maxCommands} sub-commands each exceeds ` +
+        `one Worker invocation. Send transactions to POST /api/admin/commands instead.`,
+    }
+  }
+  return null
+}
 
 type SyncUserLike = {
   id: string
@@ -286,13 +329,28 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
    * including conflict detection based on optimistic version numbers.
    *
    * Request body:
-   * - commands: Array of command envelopes
+   * - commands: Array of command envelopes. `type: 'transaction'` is rejected
+   *   for the whole batch (see validateSyncPushBatch): transactions belong on
+   *   POST /api/admin/commands, and allowing them here would multiply the
+   *   MAX_PUSH_COMMANDS and TRANSACTION_MAX_COMMANDS caps into ~10k mutations in
+   *   one Worker invocation.
+   *
+   * Replay safety: a push carries its guard either as an `Idempotency-Key`
+   * header (expanded to `<key>:<index>` per command) or as a per-command
+   * `idempotencyKey` in the body. Both land in the same tenant-namespaced
+   * `processed_commands` slot that POST /api/admin/commands uses, so a client
+   * whose response was lost can re-send the identical batch and the engine
+   * returns the stored outcome instead of applying it a second time. A client
+   * that sends neither behaves exactly as before: no dedup, every push applies.
    *
    * Response:
    * - results: Array of per-command results with status:
    *   - 'success': Command executed successfully
    *   - 'conflict': Optimistic version mismatch (client is out of date)
    *   - 'failed': Command execution failed
+   *   - 'dry_run': Preview only, nothing applied
+   *   plus `replayed: true` when an earlier push already reached a terminal
+   *   outcome for that key, so this push applied nothing.
    */
   .post('/push', {
     auth: true,
@@ -311,6 +369,9 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           optimisticVersion: t.Optional(t.Number()),
           dryRun: t.Optional(t.Boolean()),
           transactionId: t.Optional(t.String()),
+          idempotencyKey: t.Optional(
+            t.String({ minLength: 1, maxLength: IDEMPOTENCY_KEY_MAX_LENGTH })
+          ),
         })
       ),
     }),
@@ -318,21 +379,25 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
     const { body, user, set, db, kv, tenantCtx, workerEnv } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
-  
-    if (!commands || commands.length === 0) {
-      set.status = 400
-      return createErrorEnvelope(
-        'VALIDATION_ERROR',
-        'Request body must contain a non-empty "commands" array'
-      )
-    }
 
-    if (commands.length > MAX_PUSH_COMMANDS) {
+    // Batch-level guard, resolved in the same order as POST /api/admin/commands
+    // (derived headers, then the raw request header). A per-command body key is
+    // handled by the service and wins over this one, so both endpoints write the
+    // same shape of `processed_commands` row.
+    const resolvedBatchKey = resolveIdempotencyKey({
+      headers: elysiaCtx.headers as Record<string, string | undefined>,
+      request: elysiaCtx.request,
+    })
+    if (resolvedBatchKey.error) {
       set.status = 400
-      return createErrorEnvelope(
-        'VALIDATION_ERROR',
-        `Too many commands in one sync push. Max allowed: ${MAX_PUSH_COMMANDS}`
-      )
+      return createErrorEnvelope('VALIDATION_ERROR', resolvedBatchKey.error)
+    }
+    const batchIdempotencyKey = resolvedBatchKey.key
+
+    const batchError = validateSyncPushBatch(commands ?? [], MAX_PUSH_COMMANDS)
+    if (batchError) {
+      set.status = 400
+      return createErrorEnvelope('VALIDATION_ERROR', batchError.message)
     }
   
     const results = await executeSyncPushCommands({
@@ -341,6 +406,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       db,
       kv,
       syncChannel,
+      batchIdempotencyKey,
       // Thread env so CDN revalidation + webhook outbox relay run for
       // synced commands, and tenant scope for conflict-state reads.
       env: workerEnv,
@@ -350,6 +416,7 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
   
     incrementMetric('sync_push_total', {
       status: results.every((r) => r.status === 'success') ? 'success' : 'mixed',
+      replayed: results.some((r) => r.replayed) ? 'true' : 'false',
     })
     return {
       success: true as const,

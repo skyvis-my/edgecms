@@ -9,7 +9,7 @@ import { logger } from '@/observability/logger'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 
-import { buildDrizzleConditions, buildSortClause, enforceSearchAllowlist, hashFilterParams } from '@/public/query-filter'
+import { buildDrizzleConditions, buildSortClause, enforceSearchAllowlist, hashFilterParams, MAX_VALUE_LEN } from '@/public/query-filter'
 import { publicRepository } from './public.repository'
 import { buildAssetCacheTags } from './asset-cache-tags'
 
@@ -159,12 +159,25 @@ async function finalizeSnapshot(
   const dynamicTTL = await computeDynamicTTL(db, collection.id, 3600)
   const { browserTTL, cdnTTL } = toHeaderTtls(dynamicTTL)
   await Promise.all([
-    kvService.putSnapshot(
-      kv,
-      versionedKey,
-      withEmbeddedTtls(payload, { dynamicTTL, browserTTL, cdnTTL, tags }),
-      dynamicTTL
-    ),
+    // Best-effort by design: a KV rejection -- an over-long key, an outage, a write
+    // rate limit -- costs the NEXT reader a cache miss. Letting it propagate made it
+    // cost THIS reader a 500 for a snapshot that was already generated successfully.
+    // The tag write below stays strict: a snapshot stored without its cache tags
+    // would outlive an unpublish, which is a correctness bug rather than a latency one.
+    Promise.resolve(
+      kvService.putSnapshot(
+        kv,
+        versionedKey,
+        withEmbeddedTtls(payload, { dynamicTTL, browserTTL, cdnTTL, tags }),
+        dynamicTTL
+      )
+    ).catch((error: unknown) => {
+        logger.error('public_snapshot_store_failed', {
+          collectionSlug: collection.slug,
+          locale,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }),
     // The stable index key replaces existing rows regardless of snapshot version.
     snapshotService.storeCacheTags(db, scopedBaseKey, tags),
   ])
@@ -255,6 +268,26 @@ function resolveVariantParam(variantParam: string): string {
   return variantParam.includes('.') ? (variantParam.split('.')[0] ?? variantParam) : variantParam
 }
 
+/**
+ * A populate name is attacker text that lands verbatim in the snapshot key, so
+ * it first has to look like a field name at all. The character class is the one
+ * the filter surface already enforces for field paths (DATA_FIELD_REGEX in
+ * query-filter.ts) and MAX_VALUE_LEN is its existing per-value cap; dots are
+ * dropped because relations are matched on a whole `field_name`, never a path.
+ * Together they stop a name from injecting `:` key segments or growing a key
+ * without bound.
+ */
+const POPULATE_NAME_REGEX = new RegExp(`^[A-Za-z0-9_-]{1,${MAX_VALUE_LEN}}$`)
+
+function isPopulateNameSyntax(name: string): boolean {
+  return POPULATE_NAME_REGEX.test(name)
+}
+
+/** Codepoint compare: locale-aware sorting is not stable across runtimes. */
+function compareCodepoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function normalizePopulateQuery(populateParam: string): { cacheToken: string; fieldNames: string[] } {
   const trimmed = populateParam.trim()
   if (!trimmed) {
@@ -270,15 +303,51 @@ function normalizePopulateQuery(populateParam: string): { cacheToken: string; fi
       trimmed
         .split(',')
         .map((field) => field.trim())
-        .filter((field) => field.length > 0)
+        .filter(isPopulateNameSyntax)
     )
-  ).sort((a, b) => a.localeCompare(b))
+  ).sort(compareCodepoints)
 
   if (fieldNames.length === 0) {
     return { cacheToken: 'none', fieldNames: [] }
   }
 
   return { cacheToken: fieldNames.join(','), fieldNames }
+}
+
+/**
+ * Bounds a populate list to names the collection actually declares.
+ *
+ * Unknown names resolve nothing (the relations lookup filters on field_name and
+ * matches no row) yet used to mint their own snapshot key, so one IP could inflate
+ * KV cardinality and its own write volume with `?populate=<random>`. Deriving the
+ * token from the surviving names collapses every such spelling onto the key the
+ * identical (relation-free) payload already uses.
+ *
+ * `fields` is NOT NULL in the collections schema, so a real row always declares
+ * its fields; a row handed to us without metadata keeps the pre-validation token
+ * instead of losing every name, because absent metadata cannot prove a name is
+ * unknown. Legitimate names are untouched, so response shape does not change.
+ */
+function bindPopulateToCollection(
+  requested: { cacheToken: string; fieldNames: string[] },
+  collection: Pick<CollectionRow, 'fields'> | null | undefined
+): { cacheToken: string; fieldNames: string[] } {
+  if (requested.fieldNames.length === 0 || requested.fieldNames[0] === '*') {
+    return requested
+  }
+  const declared = collection?.fields
+  if (!Array.isArray(declared)) return requested
+
+  const declaredNames = new Set(
+    declared
+      .map((definition) => (definition as { name?: unknown })?.name)
+      .filter((name): name is string => typeof name === 'string')
+  )
+  const kept = requested.fieldNames.filter((name) => declaredNames.has(name))
+  if (kept.length === 0) {
+    return { cacheToken: 'none', fieldNames: [] }
+  }
+  return { cacheToken: kept.join(','), fieldNames: kept }
 }
 
 export type ImageTransformOptions = {
@@ -507,7 +576,7 @@ export const publicService = {
       sort,
       preloadedCollection,
     } = params
-    const filterHash = hashFilterParams(filters, sort ?? [])
+    const filterHash = await hashFilterParams(filters, sort ?? [])
     const tracker = new CacheMetadataTracker()
     const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
@@ -593,7 +662,18 @@ export const publicService = {
       preloadedCollection,
     } = params
     const tracker = new CacheMetadataTracker()
-    const { cacheToken, fieldNames } = normalizePopulateQuery(populateParam)
+    const requestedPopulate = normalizePopulateQuery(populateParam)
+    const needsDeclaredFields =
+      requestedPopulate.fieldNames.length > 0 && requestedPopulate.fieldNames[0] !== '*'
+    // A populate-bearing request can only mint its key against the collection's
+    // declared fields, so it pays the (indexed, single-row) collection read up
+    // front. Every other request — and the whole list/singleton path — keeps the
+    // zero-D1 KV-hit contract.
+    const populateCollection =
+      needsDeclaredFields && preloadedCollection === undefined
+        ? await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
+        : preloadedCollection
+    const { cacheToken, fieldNames } = bindPopulateToCollection(requestedPopulate, populateCollection)
     const normalizedDepth = Math.min(Math.max(depth, 1), 3)
     const tenantScope = tenantId ?? GLOBAL_CACHE_SCOPE
     const baseKey = `snapshot:${collectionSlug}:${locale}:entry:${idOrSlug}:${cacheToken}:${normalizedDepth}`
@@ -607,9 +687,9 @@ export const publicService = {
     }
 
     const collection =
-      preloadedCollection === undefined
+      populateCollection === undefined
         ? await publicRepository.findCollectionBySlug(db, collectionSlug, tenantId)
-        : preloadedCollection
+        : populateCollection
     if (!collection) {
       return { success: false, error: { status: 404, message: 'Collection not found' } }
     }
@@ -645,7 +725,11 @@ export const publicService = {
         scopedBaseKey: `${tenantScope}:${baseKey}`,
         cacheTag,
         tracker,
-        resolvesRelations: fieldNames.length > 0,
+        // Deliberately the RAW request rather than the surviving names: this feeds
+        // finalizeSnapshot's no-store branch for collections with relation fields.
+        // Keying it on validation would move those responses from no-store to
+        // cacheable, which is a caching-contract change this lane must not make.
+        resolvesRelations: requestedPopulate.fieldNames.length > 0,
       })
     })
   },

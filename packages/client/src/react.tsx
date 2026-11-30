@@ -2,6 +2,8 @@ import * as React from 'react'
 import type { TipTapMark, TipTapNode } from './types'
 import { sanitizeHtmlString } from './serializer'
 import { resolveContentUrl } from './url-safety'
+import { listenToDraftPreview } from './preview'
+import type { ListenPreviewOptions } from './preview'
 
 export type EdgeContentComponents = {
   paragraph?: React.ComponentType<{ children: React.ReactNode; node: TipTapNode }> | undefined
@@ -243,4 +245,34 @@ export function EdgeContent({ content, className, components }: EdgeContentProps
       {renderReactNode(parsedNode, 'root', components)}
     </div>
   )
+}
+
+/**
+ * React hook for consuming live draft preview updates in embedded preview components/pages.
+ * Lives here rather than in `preview.ts` so the optional `react` peer is only ever pulled in
+ * by a consumer that imports the `./react` subpath.
+ */
+export function useDraftPreview<T = unknown>(
+  initialData?: T,
+  options?: ListenPreviewOptions
+): { data: T | undefined; isPreview: boolean } {
+  const [data, setData] = React.useState<T | undefined>(initialData)
+  const [isPreview, setIsPreview] = React.useState<boolean>(false)
+
+  React.useEffect(() => {
+    if (initialData !== undefined) {
+      setData(initialData)
+    }
+  }, [initialData])
+
+  React.useEffect(() => {
+    const unsubscribe = listenToDraftPreview<T>((draft) => {
+      setIsPreview(true)
+      setData(draft)
+    }, options)
+
+    return unsubscribe
+  }, [options?.allowedOrigin, options?.token, options?.allowAnyOrigin])
+
+  return { data, isPreview }
 }

@@ -40,8 +40,12 @@ const html = renderContentToHtml(article.content)
 
 ### React Component
 
+React APIs are exposed only from the `@edgecms/client/react` subpath. The root entry is
+React-free, so a consumer that never installs React can import it safely; `react` is an
+optional peer.
+
 ```tsx
-import { EdgeContent } from '@edgecms/client/react'
+import { EdgeContent, useDraftPreview } from '@edgecms/client/react'
 
 export function PostPage({ post }) {
   return (
@@ -52,3 +56,13 @@ export function PostPage({ post }) {
   )
 }
 ```
+
+### Live Draft Preview
+
+The `postMessage` bridge itself has no React dependency, so it stays on the root entry:
+
+```typescript
+import { listenToDraftPreview, sendDraftPreviewUpdate } from '@edgecms/client'
+```
+
+Inside a React component, prefer the `useDraftPreview` hook from `@edgecms/client/react`.

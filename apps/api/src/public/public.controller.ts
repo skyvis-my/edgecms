@@ -19,6 +19,42 @@ const PUBLIC_STALE_IF_ERROR_SECONDS = 86400
 const DEFAULT_PUBLIC_LOCALE = 'en'
 
 /**
+ * Length caps for attacker-controlled identifiers on the unauthenticated surface.
+ * These values reach KV snapshot keys, `cache_tags` rows, D1 `WHERE` clauses and R2
+ * object keys, so an unbounded one mints an unbounded key space per request.
+ *
+ * Each number is the ceiling of an existing writer-side constraint, not a new policy:
+ * - ids: every primary key in this repo is `crypto.randomUUID()` (`entries.service.ts:859`,
+ *   `collections.service.ts:338`, `assets.service.ts:400`) — 36 chars; 64 leaves room for
+ *   the prefixed ids Better Auth mints.
+ * - slugs: grammar is `shared/schemas/common.ts:34` (enforced at `tenants.service.ts:72-74`
+ *   and `tenant-path.ts:17`), which is unbounded on length, so 255 is this repo's existing
+ *   short-text cap (`auth/rbac.controller.ts:103`).
+ * - variants: `assets/r2-keys.ts:8` allows `/^[a-z0-9][a-z0-9-]{0,63}$/` — 64 chars — for the
+ *   same path segment.
+ * - formats: longest member of `assets/r2-keys.ts:15` `ALLOWED_VARIANT_FORMATS` is 8.
+ * - tokens/urls: `public/preview-token.ts` is base64url(JSON payload) + 43-char HMAC-SHA256,
+ *   and `rag.service.ts:98` uses 2048 as this repo's untrusted-string ceiling.
+ */
+export const PUBLIC_ID_MAX_LENGTH = 64
+export const PUBLIC_SLUG_MAX_LENGTH = 255
+export const PUBLIC_VARIANT_MAX_LENGTH = 64
+export const PUBLIC_FORMAT_MAX_LENGTH = 32
+export const PUBLIC_TOKEN_MAX_LENGTH = 2048
+export const PUBLIC_URL_MAX_LENGTH = 2048
+/**
+ * `sort` and `populate` are comma lists, not identifiers. Their semantic bounds
+ * already live elsewhere — MAX_SORT_FIELDS / MAX_VALUE_LEN in `query-filter.ts`,
+ * POPULATE_NAME_REGEX plus the collection's declared relations in
+ * `public.service.ts` — and those are what actually cap the ORDER BY term count and
+ * the snapshot-key cardinality. These two ceilings exist only to stop a caller
+ * buying unbounded per-request work: both strings are split and tested term by term
+ * before any cap downstream can see them.
+ */
+export const PUBLIC_SORT_MAX_LENGTH = 512
+export const PUBLIC_POPULATE_MAX_LENGTH = 512
+
+/**
  * `locale` is interpolated into KV snapshot keys, version counters and the
  * `cache_tags` index, so an unvalidated query-parameter value lets any visitor
  * mint unbounded cache keys and tag rows (each of which a later publish has to
@@ -107,9 +143,9 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .use(betterAuthPlugin)
   .get('/assets/:assetId/:variant/:format', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
-      variant: t.String({ minLength: 1 }),
-      format: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: PUBLIC_ID_MAX_LENGTH }),
+      variant: t.String({ minLength: 1, maxLength: PUBLIC_VARIANT_MAX_LENGTH }),
+      format: t.String({ minLength: 1, maxLength: PUBLIC_FORMAT_MAX_LENGTH }),
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
@@ -161,8 +197,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .get('/assets/:assetId/:variant', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
-      variant: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: PUBLIC_ID_MAX_LENGTH }),
+      variant: t.String({ minLength: 1, maxLength: PUBLIC_VARIANT_MAX_LENGTH }),
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
@@ -191,7 +227,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .get('/assets/:assetId', {
     params: t.Object({
-      assetId: t.String({ minLength: 1 }),
+      assetId: t.String({ minLength: 1, maxLength: PUBLIC_ID_MAX_LENGTH }),
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, r2, tenantCtx } = ctx
@@ -220,13 +256,13 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .get('/:collectionSlug', {
     params: t.Object({
-      collectionSlug: t.String({ minLength: 1 }),
+      collectionSlug: t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH }),
     }),
     query: t.Object({
       locale: t.Optional(t.String()),
       page: t.Optional(t.String()),
       perPage: t.Optional(t.String()),
-      sort: t.Optional(t.String()),
+      sort: t.Optional(t.String({ maxLength: PUBLIC_SORT_MAX_LENGTH })),
     }),
   }, async (ctx) => {
     const { params, query, set, request, db, kv, tenantCtx, workerEnv } = ctx
@@ -297,12 +333,12 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .get('/:collectionSlug/:entryIdOrSlug', {
     params: t.Object({
-      collectionSlug: t.String({ minLength: 1 }),
-      entryIdOrSlug: t.String({ minLength: 1 }),
+      collectionSlug: t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH }),
+      entryIdOrSlug: t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH }),
     }),
     query: t.Object({
       locale: t.Optional(t.String()),
-      populate: t.Optional(t.String()),
+      populate: t.Optional(t.String({ maxLength: PUBLIC_POPULATE_MAX_LENGTH })),
       depth: t.Optional(t.String()),
     }),
   }, async (ctx) => {
@@ -342,7 +378,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .get('/singleton/:collectionSlug', {
     params: t.Object({
-      collectionSlug: t.String({ minLength: 1 }),
+      collectionSlug: t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH }),
     }),
     query: t.Object({
       locale: t.Optional(t.String()),
@@ -380,11 +416,11 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .post('/preview-token', {
     auth: true,
     body: t.Object({
-      tenantSlug: t.Optional(t.String()),
-      entrySlug: t.Optional(t.String()),
-      entryId: t.Optional(t.String()),
-      collectionSlug: t.Optional(t.String()),
-      previewUrl: t.Optional(t.String()),
+      tenantSlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
+      entrySlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
+      entryId: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_ID_MAX_LENGTH })),
+      collectionSlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
+      previewUrl: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_URL_MAX_LENGTH })),
       ttlSeconds: t.Optional(t.Number()),
     }),
   }, async (ctx) => {
@@ -453,8 +489,8 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   })
   .post('/preview-token/verify', {
     body: t.Object({
-      token: t.String(),
-      tenantSlug: t.Optional(t.String()),
+      token: t.String({ minLength: 1, maxLength: PUBLIC_TOKEN_MAX_LENGTH }),
+      tenantSlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
     }),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv } = ctx

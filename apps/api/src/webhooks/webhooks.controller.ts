@@ -6,6 +6,7 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { resolveWebhookDestinationPolicy } from './webhook-destination-policy'
 import { redriveDeadDeliveries, type DeadLetterScope } from './dead-letter.repository'
 import { webhooksService } from './webhooks.service'
+import { WEBHOOK_MAX_DELIVERIES_PAGE } from './webhooks.repository'
 import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 
 const MAX_WEBHOOK_RETRIES = 5
@@ -228,7 +229,10 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
   .get('/:webhookId/deliveries', {
     auth: true,
     query: t.Object({
-      limit: t.Optional(t.Number({ minimum: 1, maximum: 200, default: 50 })),
+      // The ceiling is the repository's own clamp, exported: declaring a larger
+      // maximum than the read applies turns every request above it into a silent
+      // truncation the client cannot detect.
+      limit: t.Optional(t.Number({ minimum: 1, maximum: WEBHOOK_MAX_DELIVERIES_PAGE, default: 50 })),
       offset: t.Optional(t.Number({ minimum: 0, default: 0 })),
     }),
   }, async ({ db, params, query, tenantCtx }) => {

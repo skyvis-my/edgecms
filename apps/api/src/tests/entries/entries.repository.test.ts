@@ -6,6 +6,7 @@ import type { Database } from '@/database/db'
 const mockAnd = vi.fn()
 const mockGt = vi.fn()
 const mockInArray = vi.fn()
+const mockIsNotNull = vi.fn()
 const mockIsNull = vi.fn()
 const mockLte = vi.fn()
 const mockOr = vi.fn()
@@ -58,6 +59,11 @@ vi.mock('drizzle-orm', () => {
     inArray: (left: unknown, right: unknown) => {
       const node = makeSqlNode('inArray', { left, right })
       mockInArray(left, right)
+      return node
+    },
+    isNotNull: (value: unknown) => {
+      const node = makeSqlNode('isNotNull', { value })
+      mockIsNotNull(value)
       return node
     },
     isNull: (value: unknown) => {
@@ -158,7 +164,15 @@ describe('entriesRepository', () => {
       expect(mockLte).toHaveBeenCalledWith(entries.publishAt, now)
       expect(mockIsNull).toHaveBeenCalledWith(entries.unpublishAt)
       expect(mockGt).toHaveBeenCalledWith(entries.unpublishAt, now)
-      expect(mockOr).toHaveBeenCalledTimes(2)
+      expect(mockOr).toHaveBeenCalledTimes(3)
+      // A 'scheduled' row must carry a publish date to be public; only a
+      // 'published' row may be dateless. Pinned as shape here and as behavior
+      // against real SQL in r5-undated-scheduled-not-public.test.ts.
+      expect(mockOr).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'eq', left: entries.status, right: 'published' }),
+        expect.objectContaining({ type: 'isNotNull', value: entries.publishAt })
+      )
+      expect(mockIsNotNull).toHaveBeenCalledWith(entries.publishAt)
       expect(mockOr).toHaveBeenCalledWith(expect.objectContaining({ type: 'isNull', value: entries.publishAt }), expect.objectContaining({ type: 'lte', left: entries.publishAt, right: now }))
       expect(mockOr).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'isNull', value: entries.unpublishAt }),

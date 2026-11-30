@@ -105,19 +105,24 @@ export const versioningController = new Elysia({ prefix: '/api/admin/entries' })
       entryId: t.String({ minLength: 1 }),
       versionId: t.String({ minLength: 1 }),
     }),
-  }, async ({ db, params, user, set, tenantCtx }) => {
+  }, async (ctx) => {
+    const { db, params, user, set, tenantCtx, kv, workerEnv } = ctx
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
     const userId = user?.id
 
+    // cacheCtx is what makes rollback invalidate the pre-rollback snapshot.
+    // Omitting it does not fail the request -- it silently leaves the old
+    // content served until TTL, which is the whole point of the feature.
     const result = await versioningService.rollback(
       db,
       params.entryId,
       params.versionId,
       userId,
-      tenantCtx.tenant.id
+      tenantCtx.tenant.id,
+      { kv, env: workerEnv, deferredSource: ctx }
     )
 
     if (!result.success) {

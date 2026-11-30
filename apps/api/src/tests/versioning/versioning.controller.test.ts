@@ -116,7 +116,15 @@ describe('versioningController', () => {
       'e1',
       'v2',
       'user-1',
-      't1'
+      't1',
+      expect.objectContaining({
+        // The cache context is what makes rollback invalidate the pre-rollback
+        // snapshot. Without it `invalidateAfterRollback` takes its missing_kv_binding
+        // skip path and stale content is served until TTL, silently.
+        kv: expect.anything(),
+        env: expect.objectContaining({ CACHE: expect.anything() }),
+        deferredSource: expect.anything(),
+      })
     )
   })
 

@@ -130,6 +130,14 @@ function isEntryVisibleAtRequestTime(
     return false
   }
 
+  // Mirrors buildPublicVisibilityConditions in entries/entries.repository.ts: a
+  // 'scheduled' row with no publishAt has no window to be due against, and the
+  // admin REST PUT can produce that state. `publishAt &&` alone would let it
+  // through, which desynchronises this copy from the SQL predicate that hides it.
+  if (entry.status === 'scheduled' && !entry.publishAt) {
+    return false
+  }
+
   if (entry.publishAt && entry.publishAt > nowIso) {
     return false
   }

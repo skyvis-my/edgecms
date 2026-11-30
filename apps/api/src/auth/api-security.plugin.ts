@@ -45,6 +45,70 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 /** Freshness window for the L1 memory rate-limit bucket on safe public paths. */
 const PUBLIC_SAFE_L1_TTL_MS = 5_000
 
+/**
+ * Requests that Elysia rejects before `onBeforeHandle` — a body that fails the
+ * route schema (422), a wrong content type (415) — never reach the limiter, and
+ * the JWT-failure branch used to return before it too. Each of those was a free
+ * request: a client could flood malformed payloads or forged tokens forever
+ * without ever seeing a 429. Actorless paths are therefore charged in
+ * `onRequest`, on exactly the key and policy the limiter would have used for
+ * them, and `onBeforeHandle` skips its own charge so a request still pays once.
+ *
+ * `isActorlessPath` is the whole safety argument: only where no actor can be
+ * resolved is the bucket key provably IP-based, so moving the charge earlier
+ * cannot merge two identities. On actor-resolvable paths (`/api/me`, every
+ * admin surface) the key depends on the actor, which is unknowable before the
+ * body is even parsed — charging there would replace per-user ledgers with one
+ * shared IP ledger. Those paths keep the `onBeforeHandle` charge, and are also
+ * covered on the rejection that happens inside the hook (the JWT branch below).
+ *
+ * OPTIONS is exempt: the preflight is answered from env-derived config with no
+ * I/O and no body.
+ */
+const preValidationCharged = new WeakMap<Request, true>()
+
+/** True when no code path can attach an actor to this request. */
+function isActorlessPath(pathname: string, method: string): boolean {
+  return !shouldResolveActorSession(pathname, method)
+}
+
+/**
+ * Charge the anonymous (IP/hint-keyed) bucket for `pathname`. Identical
+ * arguments to the `onBeforeHandle` limiter with `actorId` unset, so both call
+ * sites address the same ledger rather than minting a second one.
+ */
+async function consumeAnonymousBucket(options: {
+  request: Request
+  pathname: string
+  method: string
+  workerEnv: Env
+  source: unknown
+}): Promise<{ allowed: boolean }> {
+  const { clientIp, clientHint } = resolveRateLimitClientIdentity(options.request.headers)
+  const policy = getRateLimitPolicy(options.pathname, options.method)
+  const isSafePublicRequest =
+    SAFE_METHODS.has(options.method.toUpperCase()) &&
+    !requiresAuthorizationCheck(options.pathname, options.method)
+  return consumeRateLimitDistributed(
+    getRateLimitKey(
+      options.pathname,
+      options.method,
+      undefined,
+      extractTenantSlug(options.pathname),
+      clientIp,
+      clientHint
+    ),
+    {
+      kv: options.workerEnv.CACHE,
+      windowMs: policy.windowMs,
+      limit: policy.limit,
+      failureMode: policy.failureMode,
+      source: options.source,
+      l1TtlMs: isSafePublicRequest ? PUBLIC_SAFE_L1_TTL_MS : undefined,
+    }
+  )
+}
+
 function hasRequestPayload(request: Request): boolean {
   if (!['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase())) {
     return false
@@ -79,7 +143,7 @@ function isBootstrapAuthPath(pathname: string): boolean {
 }
 
 function isSessionAuthPath(pathname: string): boolean {
-  return pathname === '/api/me' || isBootstrapAuthPath(pathname)
+  return pathname === '/api/me' || pathname === '/api/me/tenants' || isBootstrapAuthPath(pathname)
 }
 
 function shouldResolveActorSession(pathname: string, method: string): boolean {
@@ -145,7 +209,8 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
   const { hstsHeader, resolveAllowedCorsOrigin } = options
 
   return new Elysia({ name: 'api-security-guard' })
-    .onRequest(({ request, set }) => {
+    .onRequest(async (ctx) => {
+      const { request, set } = ctx
       const url = getRequestUrl(request)
       const pathname = url.pathname
       const headers = set.headers as MutableHeaders
@@ -153,6 +218,26 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       const resolvedHstsHeader = typeof hstsHeader === 'function' ? hstsHeader() : hstsHeader
       if (resolvedHstsHeader && url.protocol === 'https:') {
         headers['Strict-Transport-Security'] = resolvedHstsHeader
+      }
+      // Charged before the content-type gate below and before Elysia parses or
+      // validates anything: those rejections are the cheapest abuse surface.
+      if (
+        shouldRateLimitRequest(pathname) &&
+        request.method !== 'OPTIONS' &&
+        isActorlessPath(pathname, request.method)
+      ) {
+        const rate = await consumeAnonymousBucket({
+          request,
+          pathname,
+          method: request.method,
+          workerEnv: env as Env,
+          source: ctx,
+        })
+        if (!rate.allowed) {
+          set.status = 429
+          return createErrorEnvelope('RATE_LIMITED', 'Too many requests')
+        }
+        preValidationCharged.set(request, true)
       }
       if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
         const contentType = request.headers.get('content-type')
@@ -204,6 +289,20 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           required: parseBooleanEnv(typedEnv.JWT_REQUIRED_FOR_ADMIN),
         })
         if (!jwtValidation.valid) {
+          // A forged or expired token is credential-free traffic wearing a
+          // header. Charge the same anonymous bucket before the rejection, or
+          // the 401 path stays free no matter how many tokens are tried.
+          const rate = await consumeAnonymousBucket({
+            request: ctx.request,
+            pathname,
+            method,
+            workerEnv: typedEnv,
+            source: ctx,
+          })
+          if (!rate.allowed) {
+            ctx.set.status = 429
+            return createErrorEnvelope('RATE_LIMITED', 'Too many requests')
+          }
           ctx.set.status = 401
           return createErrorEnvelope(jwtValidation.code, jwtValidation.message)
         }
@@ -263,7 +362,10 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         }
       }
 
-      if (shouldRateLimitRequest(pathname)) {
+      // Credential-free requests were already charged in onRequest against this
+      // same key (actorId is unset by definition when no credential was sent);
+      // charging again here would halve every anonymous budget.
+      if (shouldRateLimitRequest(pathname) && !preValidationCharged.has(ctx.request)) {
         const { clientIp, clientHint } = resolveRateLimitClientIdentity(ctx.request.headers)
         const rateLimitPolicy = getRateLimitPolicy(pathname, method)
         // Safe-method public paths (no authorization requirement) are often

@@ -78,7 +78,7 @@ const SESSION_CACHE = {
     id: 'user-admin',
     name: 'Admin User',
     email: 'admin@example.com',
-    role: 'admin',
+    role: 'superadmin',
   },
   session: {
     expiresAt: '2099-01-01T00:00:00.000Z',

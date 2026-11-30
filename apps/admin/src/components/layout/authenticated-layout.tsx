@@ -12,9 +12,10 @@ import { cn } from '@/lib/utils'
 
 type AuthenticatedLayoutProps = {
   children?: React.ReactNode
+  user?: { id?: unknown; role?: unknown }
 }
 
-export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
+export function AuthenticatedLayout({ children, user }: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
 
   useEffect(() => {
@@ -53,7 +54,7 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
         <LayoutProvider>
           <SidebarProvider defaultOpen={defaultOpen}>
             <SkipToMain />
-            <AppSidebar />
+            <AppSidebar user={user} />
             <SidebarInset
               className={cn(
                 // Set content container, so we can use container queries

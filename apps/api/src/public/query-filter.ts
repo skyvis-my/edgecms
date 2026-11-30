@@ -7,13 +7,28 @@ type FilterOperator = (typeof VALID_OPERATORS)[number]
 
 const SORTABLE_FIELDS = new Set(['createdAt', 'updatedAt', 'slug'])
 const FILTERABLE_TOP_LEVEL = new Set(['slug', 'createdAt', 'updatedAt', 'status'])
-const MAX_FILTERS = 10
+export const MAX_FILTERS = 10
 
 const FILTER_KEY_REGEX = /^filter\[([^\]]+)\](?:\[([^\]]+)\])?$/
 const DATA_FIELD_REGEX = /^data\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*$/
 // Perf guard: LIKE '%...%' scans are expensive — cap value length and IN list size.
-const MAX_VALUE_LEN = 100
-const MAX_IN_VALUES = 50
+// These caps also bound what a caller can push into a snapshot cache key, so they
+// apply to every operator (see parsePublicFilters) — not just `contains`.
+export const MAX_VALUE_LEN = 100
+export const MAX_IN_VALUES = 50
+/**
+ * A `?sort=` term is not a filter, so nothing in the MAX_FILTERS/MAX_IN_VALUES set
+ * bounded it: a caller could ask for 10,000 ORDER BY terms, each `data.*` one
+ * forcing a temp-btree scan over the JSON blob, all inside one D1 statement.
+ * DATA_FIELD_REGEX constrains the *shape* of a path, never its length, so an
+ * arbitrarily long single field name passed too — and `public.service.ts:608`
+ * echoes rejected field names back in the 400 body, which makes an unbounded name
+ * a response-amplification vector as well as a query-cost one.
+ */
+export const MAX_SORT_FIELDS = 10
+// 64 bits of the digest: wide enough that minting a colliding key is a
+// preimage search, short enough to stay a cheap key segment.
+const FILTER_HASH_HEX_LEN = 16
 
 export type ParsedFilter = {
   field: string
@@ -32,9 +47,27 @@ export type ParsedPublicQuery = {
   errors: string[]
 }
 
+export type PublicValueCapOptions = {
+  /**
+   * Per-value length ceiling. Defaults to MAX_VALUE_LEN, which exists because
+   * public filter values are hashed into snapshot cache keys: an unbounded value is
+   * a cache key the caller invents. `null` lifts the ceiling AND the matching
+   * `contains` needle truncation, and is only correct on a surface whose reads never
+   * reach that cache (the admin entry list), where the cap has no threat behind it.
+   * MAX_FILTERS / MAX_IN_VALUES stay regardless: they bound statement size.
+   */
+  valueMaxLen?: number | null
+}
+
+function resolveValueMaxLen(options: PublicValueCapOptions): number | null {
+  return options.valueMaxLen === undefined ? MAX_VALUE_LEN : options.valueMaxLen
+}
+
 export function parsePublicFilters(
-  query: Record<string, string | undefined>
+  query: Record<string, string | undefined>,
+  options: PublicValueCapOptions = {}
 ): ParsedPublicQuery {
+  const valueMaxLen = resolveValueMaxLen(options)
   const filters: ParsedFilter[] = []
   const errors: string[] = []
 
@@ -44,8 +77,18 @@ export function parsePublicFilters(
     const sortFields = sortParam.split(',').map((s) => s.trim())
     for (const sortField of sortFields) {
       if (!sortField) continue
+      if (sort.length >= MAX_SORT_FIELDS) {
+        errors.push(`Too many sort fields. Max: ${MAX_SORT_FIELDS}`)
+        break
+      }
       const isDesc = sortField.startsWith('-')
       const field = isDesc ? sortField.slice(1) : sortField
+      // Length gate runs BEFORE the allowlist branch below: the "not sortable"
+      // message quotes the field, so an over-long name must never reach it.
+      if (field.length > MAX_VALUE_LEN) {
+        errors.push(`Sort field is too long. Max: ${MAX_VALUE_LEN} characters`)
+        continue
+      }
       // Note: data.* sorts force temp-btree scans (kept allowed for compat;
       // callers should prefer indexed top-level sorts). No error here.
       if (isAllowedSortField(field)) {
@@ -106,12 +149,29 @@ export function parsePublicFilters(
       errors.push(`Filter "${field}" accepts at most ${MAX_IN_VALUES} values`)
       continue
     }
-    // Disallow long contains values (esp. on data.* JSON extracts which can't use indexes);
-    // fall back guidance: use eq or shorten the value.
-    if (operatorStr === 'contains' && typeof rawValue === 'string' && rawValue.length > MAX_VALUE_LEN) {
+    // Cap every operator's value length, not just `contains`: these strings
+    // reach both the SQL bind and the canonical JSON that is hashed into the
+    // snapshot cache key, so an unbounded `eq`/`in` value is a key the caller
+    // invents. Over-long values are rejected (the caller sees a 400), matching
+    // the guidance already given for `contains`.
+    if (
+      valueMaxLen !== null &&
+      typeof value === 'string' &&
+      value.length > valueMaxLen
+    ) {
       errors.push(
-        `Filter "${field}" with operator "contains" exceeds max length ${MAX_VALUE_LEN}; use "eq" or a shorter value`
+        operatorStr === 'contains'
+          ? `Filter "${field}" with operator "contains" exceeds max length ${valueMaxLen}; use "eq" or a shorter value`
+          : `Filter "${field}" with operator "${operatorStr}" exceeds max length ${valueMaxLen}`
       )
+      continue
+    }
+    if (
+      valueMaxLen !== null &&
+      Array.isArray(value) &&
+      value.some((v) => v.length > valueMaxLen)
+    ) {
+      errors.push(`Filter "${field}" values exceed max length ${valueMaxLen}`)
       continue
     }
     if (field === 'status' && !isPublishedStatusFilter(operatorStr, value)) {
@@ -178,19 +238,77 @@ export function enforceSearchAllowlist(
   return { filters: keptFilters, sort: keptSort, errors }
 }
 
-export function hashFilterParams(
+/**
+ * Truncated SHA-256 hex prefix over a canonical string. Same encoding as
+ * `sha256Hex` (src/ai/preview-receipt.service.ts) — kept local so this module
+ * stays free of service imports on the public read hot path.
+ */
+async function sha256HexPrefix(input: string, length: number): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+    .slice(0, length)
+}
+
+/** Codepoint compare: locale-aware sorting is not stable across runtimes. */
+function compareCodepoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+function normalizeFilter(filter: ParsedFilter): ParsedFilter {
+  return Array.isArray(filter.value)
+    ? {
+        field: filter.field,
+        operator: filter.operator,
+        value: [...new Set(filter.value)].sort(compareCodepoints),
+      }
+    : { field: filter.field, operator: filter.operator, value: filter.value }
+}
+
+/**
+ * Canonical form of a filter set. Conditions are AND-ed, so their order is not
+ * semantic and an `IN (...)` list is a set: sorting and de-duplicating them
+ * collapses differently-spelled equivalents onto one key. Sorts are NOT
+ * reordered — `ORDER BY a, b` and `ORDER BY b, a` are different result sets and
+ * must never share a snapshot.
+ */
+function canonicalFilterParams(filters: ParsedFilter[], sort: ParsedSort[]): string {
+  const uniqueFilters = new Map<string, ParsedFilter>()
+  for (const filter of filters) {
+    const normalized = normalizeFilter(filter)
+    const key = JSON.stringify(normalized)
+    if (!uniqueFilters.has(key)) uniqueFilters.set(key, normalized)
+  }
+  const normalizedFilters = [...uniqueFilters.values()].sort((a, b) =>
+    compareCodepoints(JSON.stringify(a), JSON.stringify(b))
+  )
+
+  const seenSorts = new Set<string>()
+  const normalizedSorts: ParsedSort[] = []
+  for (const entry of sort) {
+    const normalized = { field: entry.field, order: entry.order }
+    const key = JSON.stringify(normalized)
+    if (seenSorts.has(key)) continue
+    seenSorts.add(key)
+    normalizedSorts.push(normalized)
+  }
+
+  return JSON.stringify({ f: normalizedFilters, s: normalizedSorts })
+}
+
+/**
+ * Cache-key suffix for a filter/sort set. Must not be reversible or collidable:
+ * a caller who can predict (or match) the suffix can address another request's
+ * cached snapshot, so this is a digest of canonical JSON rather than the
+ * invertible 31-multiplier string fold it replaced.
+ */
+export async function hashFilterParams(
   filters: ParsedFilter[],
   sort: ParsedSort[]
-): string {
+): Promise<string> {
   if (filters.length === 0 && sort.length === 0) return 'none'
-
-  const canonical = JSON.stringify({ f: filters, s: sort })
-  let hash = 0
-  for (let i = 0; i < canonical.length; i++) {
-    const char = canonical.charCodeAt(i)
-    hash = ((hash << 5) - hash + char) | 0
-  }
-  return `q${Math.abs(hash).toString(36)}`
+  return `q${await sha256HexPrefix(canonicalFilterParams(filters, sort), FILTER_HASH_HEX_LEN)}`
 }
 
 const TOP_LEVEL_COLUMNS: Record<string, typeof entries.slug | typeof entries.createdAt | typeof entries.updatedAt | typeof entries.status> = {
@@ -200,11 +318,15 @@ const TOP_LEVEL_COLUMNS: Record<string, typeof entries.slug | typeof entries.cre
   status: entries.status,
 }
 
-export function buildDrizzleConditions(filters: ParsedFilter[]): SQL[] {
+export function buildDrizzleConditions(
+  filters: ParsedFilter[],
+  options: PublicValueCapOptions = {}
+): SQL[] {
+  const valueMaxLen = resolveValueMaxLen(options)
   const conditions: SQL[] = []
 
   for (const filter of filters) {
-    const condition = buildSingleCondition(filter)
+    const condition = buildSingleCondition(filter, valueMaxLen)
     if (condition) conditions.push(condition)
   }
 
@@ -232,24 +354,25 @@ export function buildSortClause(sort: ParsedSort[]): SQL | undefined {
   return sql.join(clauses, sql`, `)
 }
 
-function buildSingleCondition(filter: ParsedFilter): SQL | null {
+function buildSingleCondition(filter: ParsedFilter, valueMaxLen: number | null): SQL | null {
   const { field, operator, value } = filter
 
   if (field.startsWith('data.')) {
     const jsonPath = `$.${field.slice(5)}`
     const extract = sql`json_extract(${entries.data}, ${jsonPath})`
-    return applyOperator(extract, operator, value)
+    return applyOperator(extract, operator, value, valueMaxLen)
   }
 
   const column = TOP_LEVEL_COLUMNS[field]
   if (!column) return null
-  return applyOperator(sql`${column}`, operator, value)
+  return applyOperator(sql`${column}`, operator, value, valueMaxLen)
 }
 
 function applyOperator(
   column: SQL,
   operator: FilterOperator,
-  value: string | string[]
+  value: string | string[],
+  valueMaxLen: number | null
 ): SQL | null {
   const v = Array.isArray(value) ? value : value
   switch (operator) {
@@ -266,8 +389,10 @@ function applyOperator(
     case 'lte':
       return sql`${column} <= ${v as string}`
     case 'contains': {
-      // Truncate defensive cap (parse already rejects > MAX_VALUE_LEN).
-      const needle = String(v).slice(0, MAX_VALUE_LEN)
+      // Truncation must track the cap the parse used: leaving it pinned to
+      // MAX_VALUE_LEN while the parse was given a different (or no) ceiling would
+      // silently search for a substring nobody asked for.
+      const needle = valueMaxLen === null ? String(v) : String(v).slice(0, valueMaxLen)
       return sql`${column} LIKE ${'%' + needle + '%'}`
     }
     case 'in': {

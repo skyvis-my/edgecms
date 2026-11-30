@@ -164,10 +164,16 @@ describe('live producer byte budget', () => {
   /** Fake ORM: subscription read returns `rows`, status writes are recorded. */
   function stubOrm(rows: unknown[]) {
     const setValues: Record<string, unknown>[] = []
+    let capped = Number.POSITIVE_INFINITY
     const chain: Record<string, unknown> = {
       from: () => chain,
       where: () => chain,
-      all: async () => rows,
+      // The subscription scan is windowed with LIMIT; the fake has to model it.
+      limit: (count: number) => {
+        capped = count
+        return chain
+      },
+      all: async () => rows.slice(0, capped),
     }
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue({
       select: () => chain,

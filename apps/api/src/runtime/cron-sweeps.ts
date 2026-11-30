@@ -5,7 +5,8 @@
  * wrangler.toml (cron-sweeps.test.ts asserts the wrangler side matches).
  * Cadences:
  * - every 5 min: schedule intents + webhook outbox (latency-sensitive recovery)
- * - every 15 min: soft-deleted asset GC
+ * - every 15 min: soft-deleted asset GC + expired AI import source purge (both are
+ *   storage reclamation over the same R2 bucket, and the cadence matches an upload burst)
  * - every 30 min: stale cache-tag sweep + light retention prune
  * - daily 03:00: retention prune, drained to convergence inside an explicit budget
  *
@@ -24,6 +25,7 @@ export const SWEEP_NAMES = [
   'schedule_intents',
   'webhook_outbox',
   'asset_gc',
+  'ai_import_purge',
   'cache_tags',
   'retention_prune_light',
   'retention_prune',
@@ -33,7 +35,7 @@ export type SweepName = (typeof SWEEP_NAMES)[number]
 
 export const CRON_SWEEPS: Readonly<Record<string, readonly SweepName[]>> = {
   '*/5 * * * *': ['schedule_intents', 'webhook_outbox'],
-  '*/15 * * * *': ['asset_gc'],
+  '*/15 * * * *': ['asset_gc', 'ai_import_purge'],
   '*/30 * * * *': ['cache_tags', 'retention_prune_light'],
   '0 3 * * *': ['retention_prune'],
 }

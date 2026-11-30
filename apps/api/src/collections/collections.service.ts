@@ -1,7 +1,10 @@
 import { commandsRepository } from '@/commands/commands.repository'
+import { destroyCollectionCache } from '@/cache/invalidation.service'
 import type { Database } from '@/database/db'
+import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { FIELD_TYPES } from '@/shared/schemas'
+import { isLocaleCode } from '@/shared/schemas/locale'
 import type { ServiceResult } from '@/shared/types/result'
 import { slugify } from '@/shared/utils/slugify'
 import { type CollectionRow, collectionsRepository } from './collections.repository'
@@ -126,6 +129,27 @@ function validateSearchFields(
     if (declared.size > 0 && !declared.has(root)) {
       return `searchFields entry "${entry}" does not match any declared field`
     }
+  }
+  return null
+}
+
+/**
+ * Validate a collection's locale configuration against the same BCP 47 grammar
+ * the public read side enforces (`public.controller.ts`) and the tenant catalog
+ * is validated with (`tenants.service.ts`). A locale that fails here is still
+ * persisted into KV snapshot keys and `cache_tags` rows and then answered with a
+ * 400 on every public read — undeliverable content the operator believes is live.
+ */
+function validateCollectionLocales(
+  defaultLocale: string,
+  supportedLocales: string[]
+): string | null {
+  const invalid = supportedLocales.filter((code) => !isLocaleCode(code))
+  if (invalid.length > 0) {
+    return `supportedLocales contains unsupported locale codes: ${invalid.join(', ')} (expected BCP 47, e.g. "en", "en-US", "zh-Hans-CN")`
+  }
+  if (!isLocaleCode(defaultLocale)) {
+    return `defaultLocale '${defaultLocale}' is not a supported locale code (expected BCP 47, e.g. "en", "en-US", "zh-Hans-CN")`
   }
   return null
 }
@@ -270,6 +294,14 @@ export const collectionsService = {
           code: 'VALIDATION_ERROR',
           message: 'supportedLocales must be a non-empty array',
         },
+      }
+    }
+
+    const localeError = validateCollectionLocales(defaultLocale, supportedLocales)
+    if (localeError) {
+      return {
+        success: false,
+        error: { code: 'VALIDATION_ERROR', message: localeError },
       }
     }
 
@@ -441,6 +473,19 @@ export const collectionsService = {
       }
     }
 
+    // Only the pair being written is grammar-checked: a row that predates this
+    // validation must stay editable (e.g. rename) until its owner supplies
+    // locales again.
+    if (input.defaultLocale !== undefined || input.supportedLocales !== undefined) {
+      const updateLocaleError = validateCollectionLocales(defaultLocale, supportedLocales)
+      if (updateLocaleError) {
+        return {
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: updateLocaleError },
+        }
+      }
+    }
+
     if (!supportedLocales.includes(defaultLocale)) {
       return {
         success: false,
@@ -500,8 +545,15 @@ export const collectionsService = {
   async deleteById(
     db: Database,
     id: string,
-    tenantId?: string
+    tenantId?: string,
+    ctx?: { kv?: KVNamespace; env?: Partial<Env> }
   ): Promise<ServiceResult<{ id: string }>> {
+    // The row is the only source of the tag grammar the read side wrote
+    // (slug + id), so it has to be read before it is gone.
+    const existing = tenantId
+      ? await collectionsRepository.findById(db, id, tenantId)
+      : await collectionsRepository.findById(db, id)
+
     const deleted = tenantId
       ? await collectionsRepository.deleteById(db, id, tenantId)
       : await collectionsRepository.deleteById(db, id)
@@ -509,6 +561,25 @@ export const collectionsService = {
       return {
         success: false,
         error: { code: 'NOT_FOUND', message: `Collection '${id}' not found` },
+      }
+    }
+
+    // Cache teardown must never undo the delete: a KV/CDN outage leaves stale
+    // content until TTL, which `destroyCollectionCache` reports loudly.
+    if (existing) {
+      try {
+        await destroyCollectionCache({
+          db,
+          kv: ctx?.kv,
+          env: ctx?.env,
+          collectionId: existing.id,
+          collectionSlug: existing.slug,
+        })
+      } catch (err) {
+        logger.error('collection_cache_destroy_failed', {
+          collectionId: existing.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
       }
     }
 

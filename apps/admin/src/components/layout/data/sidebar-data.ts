@@ -22,6 +22,7 @@ import {
   Webhook,
   Wrench,
 } from 'lucide-react'
+import { hasGlobalAdminAccess, hasSuperAdminRole } from '@/lib/admin-role'
 import type { SidebarData } from '../types'
 
 const tenantNavGroups: SidebarData['navGroups'] = [
@@ -77,6 +78,7 @@ const tenantNavGroups: SidebarData['navGroups'] = [
   },
 ]
 
+const globalUsers = { title: 'Users', url: '/admin/users', icon: Users } as const
 const globalNavGroups: SidebarData['navGroups'] = [
   {
     title: 'Global',
@@ -91,11 +93,7 @@ const globalNavGroups: SidebarData['navGroups'] = [
   {
     title: 'Administration',
     items: [
-      {
-        title: 'Users',
-        url: '/admin/users',
-        icon: Users,
-      },
+      globalUsers,
       {
         title: 'Tenants',
         url: '/admin/tenants',
@@ -105,8 +103,17 @@ const globalNavGroups: SidebarData['navGroups'] = [
   },
 ]
 
-export function getSidebarNavGroups(activeTenantSlug: string | null): SidebarData['navGroups'] {
-  return activeTenantSlug ? tenantNavGroups : globalNavGroups
+export function getSidebarNavGroups(activeTenantSlug: string | null, role?: unknown): SidebarData['navGroups'] {
+  if (activeTenantSlug) return tenantNavGroups
+  if (hasSuperAdminRole(role)) return globalNavGroups
+
+  const groups: SidebarData['navGroups'] = [
+    { title: 'Workspace', items: [{ title: 'Workspaces', url: '/', icon: Building2 }] },
+  ]
+  if (hasGlobalAdminAccess(role)) {
+    groups.push({ title: 'Administration', items: [globalUsers] })
+  }
+  return groups
 }
 
 export const sidebarData: SidebarData = {

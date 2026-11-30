@@ -10,8 +10,10 @@ import { drizzle } from 'drizzle-orm/d1'
 import { webhooks } from '@/database/schema/webhooks.schema'
 import type { Database } from '@/database/db'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository } from './outbox.repository'
+import { WEBHOOK_FANOUT_CEILING, webhooksRepository } from './webhooks.repository'
 import { sendQueueMessages } from './queue-payload-budget'
 
 /**
@@ -105,11 +107,12 @@ function normalizeQueueMaxRetries(value: number): number {
  * Resolve the stable correlation identity for a delivery at enqueue time.
  *
  * Priority:
- * 1. metadata.requestId — the originating HTTP request's id, when the emit
- *    site propagates it. NOTE: the command engine does NOT propagate it
- *    today (deriveWebhookEvent only carries commandId/actor/syncChannel/
- *    outboxEventId), so in practice this branch is inert until engine.ts
- *    threads it through (tracked as a cross-agent follow-up).
+ * 1. metadata.requestId — the originating HTTP request's id. The command
+ *    engine threads it (`deriveWebhookEvent` emits `metadata.requestId` from
+ *    `ctx.requestMeta.requestId`, engine.ts:913), so a delivery can be tied to
+ *    the inbound request trace. It is absent for events raised outside a
+ *    request (the scheduler, backfill), which is why it is preferred rather
+ *    than required.
  * 2. event.id — the stable event id (equals the command's outboxEventId for
  *    command events), which links the delivery back to the originating
  *    request's committed command/outbox row.
@@ -162,6 +165,13 @@ export function toQueueMessages(
  * Resolve from current tenant subscriptions. An isolate-local cache could
  * miss a webhook registered by another Worker and permanently mark its
  * publish event as sent.
+ *
+ * The scan is windowed at WEBHOOK_FANOUT_CEILING: one event produces at most one
+ * queue message per subscription, so an unbounded read here turns a single admin
+ * mutation into an unbounded D1 read, an unbounded number of sendBatch requests,
+ * and an unbounded number of billed outbound POSTs inside one Worker invocation.
+ * Overflow is logged and metriced with the real locked-out count — a silently
+ * dropped subscriber is the same defect class as a silently dropped event.
  */
 async function findMessagesForEvent(
   db: Database,
@@ -176,12 +186,32 @@ async function findMessagesForEvent(
     return null
   }
 
+  // One row past the ceiling is what proves the ceiling was reached.
   const subscriptions = await db
     .select()
     .from(webhooks)
     .where(and(eq(webhooks.tenantId, eventScope), eq(webhooks.enabled, true)))
+    .limit(WEBHOOK_FANOUT_CEILING + 1)
     .all()
-  const matching = subscriptions.filter((webhook) => webhook.events.includes(event.event))
+
+  const overflow = subscriptions.length > WEBHOOK_FANOUT_CEILING
+  const windowed = overflow ? subscriptions.slice(0, WEBHOOK_FANOUT_CEILING) : subscriptions
+  const matching = windowed.filter((webhook) => webhook.events.includes(event.event))
+
+  if (overflow) {
+    const enabledTotal = await webhooksRepository.countEnabledByTenant(db, eventScope)
+    logger.warn('webhook_subscription_fanout_truncated', {
+      eventId: event.id,
+      eventType: event.event,
+      tenantScope: eventScope,
+      ceiling: WEBHOOK_FANOUT_CEILING,
+      enabledSubscriptions: enabledTotal,
+      delivered: matching.length,
+      truncated: Math.max(1, enabledTotal - WEBHOOK_FANOUT_CEILING),
+    })
+    incrementMetric('webhook_fanout_truncated_total', {})
+  }
+
   return toQueueMessages(matching, event)
 }
 

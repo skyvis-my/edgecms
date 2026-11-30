@@ -1,4 +1,5 @@
-import { createOpenAI } from '@ai-sdk/openai'
+import { createOpenAI, type OpenAIProvider } from '@ai-sdk/openai'
+import type { LanguageModel } from 'ai'
 
 /**
  * Qwen (DashScope) AI Provider Configuration
@@ -10,12 +11,23 @@ import { createOpenAI } from '@ai-sdk/openai'
  */
 
 /**
+ * Provider-backed Qwen model instance.
+ *
+ * The provider call returns `LanguageModelV3` from `@ai-sdk/provider`, a transitive
+ * dependency whose installed location is not a portable module specifier for
+ * declaration emit (TS2742). `Exclude<LanguageModel, string>` names the same value
+ * surface through the direct `ai` dependency and matches the type consumers
+ * (`providers/registry.ts`) already require.
+ */
+type QwenLanguageModel = Exclude<LanguageModel, string>
+
+/**
  * Create a Qwen provider instance configured for DashScope.
  *
  * @param apiKey - DashScope API key (from QWEN_API_KEY environment variable)
  * @returns OpenAI-compatible provider instance
  */
-export function createQwenProvider(apiKey: string) {
+export function createQwenProvider(apiKey: string): OpenAIProvider {
   return createOpenAI({
     apiKey,
     baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
@@ -29,7 +41,7 @@ export function createQwenProvider(apiKey: string) {
  *
  * @param apiKey - DashScope API key
  */
-export function getQwenTurbo(apiKey: string) {
+export function getQwenTurbo(apiKey: string): QwenLanguageModel {
   const provider = createQwenProvider(apiKey)
   return provider('qwen-turbo')
 }
@@ -41,7 +53,7 @@ export function getQwenTurbo(apiKey: string) {
  *
  * @param apiKey - DashScope API key
  */
-export function getQwen3_235B(apiKey: string) {
+export function getQwen3_235B(apiKey: string): QwenLanguageModel {
   const provider = createQwenProvider(apiKey)
   return provider('qwen3-235b-a22b')
 }
@@ -53,7 +65,7 @@ export function getQwen3_235B(apiKey: string) {
  *
  * @param apiKey - DashScope API key
  */
-export function getQwen3Max(apiKey: string) {
+export function getQwen3Max(apiKey: string): QwenLanguageModel {
   const provider = createQwenProvider(apiKey)
   return provider('qwen3-max')
 }

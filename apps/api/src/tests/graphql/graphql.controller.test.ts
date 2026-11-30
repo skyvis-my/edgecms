@@ -16,6 +16,8 @@ const mockEntriesRepository = {
   findAll: vi.fn(),
   findById: vi.fn(),
   findByCollectionAndSlug: vi.fn(),
+  // Public visibility read used by every entry resolver (lane d1).
+  findVisibleByCollection: vi.fn(),
 }
 
 vi.mock('@/collections/collections.repository', () => ({
@@ -142,7 +144,7 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
       },
     ])
 
-    mockEntriesRepository.findAll.mockResolvedValue({
+    const visiblePosts = {
       rows: [
         {
           id: 'post-1',
@@ -156,7 +158,9 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
         },
       ],
       total: 1,
-    })
+    }
+    mockEntriesRepository.findAll.mockResolvedValue(visiblePosts)
+    mockEntriesRepository.findVisibleByCollection.mockResolvedValue(visiblePosts)
 
     const response = await app.handle(
       new Request('http://localhost/api/tenants/acme/api/graphql', {

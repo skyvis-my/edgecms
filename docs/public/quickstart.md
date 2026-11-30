@@ -24,7 +24,7 @@ This deploys EdgeCMS to Cloudflare Workers with required D1 database, KV cache, 
 
 ## Prerequisites
 
-- Bun `1.4.2` or later in the `1.4.x` series
+- Bun `1.4.2` or later in the `1.x` series
 - Cloudflare Wrangler access for local Worker and D1 commands
 - Repo checkout at the project root
 

@@ -35,7 +35,12 @@ export function toServiceResponse<
             ? 401
             : result.error.code === 'FORBIDDEN'
               ? 403
-              : (options?.defaultErrorStatus ?? 400))
+              : // A quota refusal is not a malformed request: `defaultErrorStatus`
+                // is what a route uses for its own validation failures, so this
+                // branch sits ahead of it and cannot be overridden back to 400.
+                result.error.code === 'LIMIT_EXCEEDED'
+                ? 429
+                : (options?.defaultErrorStatus ?? 400))
     set.status = status
     return result
   }

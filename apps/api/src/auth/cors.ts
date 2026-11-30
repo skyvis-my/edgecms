@@ -229,6 +229,7 @@ export function classifyCorsSurface(pathname: string): CorsSurface {
   const normalizedPathname = normalizeTenantScopedPath(pathname)
   if (
     normalizedPathname === '/api/me' ||
+    normalizedPathname === '/api/me/tenants' ||
     normalizedPathname === '/api/csrf' ||
     normalizedPathname === '/api/docs' ||
     normalizedPathname === '/api/bootstrap' ||

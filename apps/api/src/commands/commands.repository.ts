@@ -1,6 +1,7 @@
 import { and, eq } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
+import { logger } from '@/observability/logger'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
 type AuditEntry = {
@@ -57,7 +58,21 @@ export const commandsRepository = {
       // Pending->terminal guard: only allow overwriting a 'pending' reservation.
       // Drizzle sqlite onConflictDoUpdate has no WHERE support, so enforce in code:
       // never overwrite a terminal (success/failed/dry_run) outcome with another terminal state.
-      const existing = await this.findById(db, commandId, tenantScope).catch(() => null)
+      // A failed lookup is NOT evidence of absence: treating it as null here would
+      // let ON CONFLICT DO UPDATE replace a recorded success with the retry's
+      // outcome, so the one invariant the ledger keeps under a duplicate execution
+      // survives by skipping the write instead.
+      let existing: { status: string } | null | undefined
+      try {
+        existing = await this.findById(db, commandId, tenantScope)
+      } catch (error) {
+        logger.error('processed_command_lookup_failed_keeping_ledger', {
+          commandId,
+          attemptedStatus: status,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        return
+      }
       if (existing && existing.status !== 'pending' && status !== existing.status) {
         // Keep the first terminal outcome (idempotent replay returns it via checkIdempotency).
         return

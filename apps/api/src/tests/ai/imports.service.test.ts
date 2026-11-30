@@ -3,6 +3,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import type { AiImportBatch, AiImportSource, AiSuggestion, AiSuggestionSet } from '../../ai/imports.repository'
 import { aiImportService, buildCommandPayloads } from '../../ai/imports.service'
+import { computeCommandsHash } from '../../ai/preview-receipt.service'
 
 const mockCollectionsRepo = {
   findBySlug: vi.fn(),
@@ -10,6 +11,12 @@ const mockCollectionsRepo = {
 }
 
 const mockEntriesRepo = {
+  findById: vi.fn(),
+}
+
+// Lane c1 item 5: the 'asset' leg looks the id up in the calling tenant before it
+// stores anything, so this stub has to answer that lookup.
+const mockAssetsRepo = {
   findById: vi.fn(),
 }
 
@@ -42,6 +49,10 @@ vi.mock('@/collections/collections.repository', () => ({
 
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: mockEntriesRepo,
+}))
+
+vi.mock('@/assets/assets.repository', () => ({
+  assetsRepository: mockAssetsRepo,
 }))
 
 vi.mock('../../ai/imports.repository', () => ({
@@ -220,6 +231,7 @@ describe('aiImportService', () => {
     it('creates asset source', async () => {
       mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1' } as AiImportBatch)
       mockAiImportsRepo.createSource.mockImplementation(async (_db, src) => src)
+      mockAssetsRepo.findById.mockResolvedValue({ id: 'asset-123' })
 
       const src = await aiImportService.addSource(
         mockDb,
@@ -230,6 +242,10 @@ describe('aiImportService', () => {
       )
       expect(src.kind).toBe('asset')
       expect(src.existingAssetId).toBe('asset-123')
+      // The lookup must be tenant-scoped: an unscoped findById would turn the batch
+      // detail endpoint into a cross-tenant asset-existence oracle. The refusal
+      // itself is pinned end-to-end in c1-inbound-bounds.test.ts.
+      expect(mockAssetsRepo.findById).toHaveBeenCalledWith(mockDb, 'asset-123', 'tenant-1')
     })
 
     it('creates file source and checks size/type limits', async () => {
@@ -441,32 +457,39 @@ describe('aiImportService', () => {
         aiImportService.applySuggestionSet(mockDb, mockKv, 's1', 'hash-1', 'user-1')
       ).rejects.toThrow('Suggestion set was not found')
 
-      const cmd = {
-        type: 'updateEntry' as const,
-        payload: { entryId: 'e1', data: { title: 'T' } },
-        actor: { userId: 'user-1', source: 'ai' as const },
-        dryRun: true,
-        timestamp: '2026-01-01',
-      }
-      const bytes = new TextEncoder().encode(JSON.stringify([cmd]))
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      const correctHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-
+      // The reviewed plan and its digest must come from a real dry-run: apply
+      // re-projects the live rows with the same module-private projector, so a
+      // hand-rolled digest could only ever encode the test's own assumption.
       mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
         id: 's1',
         batchId: 'b1',
-        dryRunHash: correctHash,
-        dryRunPayloadJson: [cmd],
+      } as AiSuggestionSet)
+      mockAiImportsRepo.listSuggestions.mockResolvedValue({ rows: [baseSuggestion], total: 1 })
+      mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-1', status: 'success' })
+      const dry = await aiImportService.dryRunSuggestionSet(
+        mockDb,
+        mockKv,
+        's1',
+        'user-1',
+        'tenant-1'
+      )
+      // Feed back what the dry-run actually persisted, the way D1 would.
+      const updateCalls = mockAiImportsRepo.updateSuggestionSet.mock.calls
+      const reviewed = updateCalls[updateCalls.length - 1]![3]
+      mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
+        id: 's1',
+        batchId: 'b1',
+        ...reviewed,
       } as AiSuggestionSet)
 
       // Test mismatched dryRunHash
       await expect(
-        aiImportService.applySuggestionSet(mockDb, mockKv, 's1', 'mismatched-hash', 'user-1')
+        aiImportService.applySuggestionSet(mockDb, mockKv, 's1', 'mismatched-hash', 'user-1', 'tenant-1')
       ).rejects.toThrow('Latest dry-run hash is required before apply')
 
       // Test successful apply
       mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-100', status: 'success' })
-      const applyRes = await aiImportService.applySuggestionSet(mockDb, mockKv, 's1', correctHash, 'user-1', 'tenant-1')
+      const applyRes = await aiImportService.applySuggestionSet(mockDb, mockKv, 's1', dry.dryRunHash, 'user-1', 'tenant-1')
       expect(applyRes.status).toBe('applied')
       expect(mockAiImportsRepo.updateBatch).toHaveBeenCalledWith(mockDb, 'b1', 'tenant-1', {
         status: 'applied',
@@ -475,30 +498,39 @@ describe('aiImportService', () => {
     })
 
     it('applySuggestionSet handles failed command execution', async () => {
-      const cmd = {
-        type: 'updateEntry' as const,
-        payload: { entryId: 'e1', data: { title: 'T' } },
-        actor: { userId: 'user-1', source: 'ai' as const },
-        dryRun: true,
-        timestamp: '2026-01-01',
-      }
-      const bytes = new TextEncoder().encode(JSON.stringify([cmd]))
-      const digest = await crypto.subtle.digest('SHA-256', bytes)
-      const correctHash = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
-
+      // Same dry-run round-trip as the apply case above.
       mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
         id: 's1',
         batchId: 'b1',
-        dryRunHash: correctHash,
-        dryRunPayloadJson: [cmd],
       } as AiSuggestionSet)
+      mockAiImportsRepo.listSuggestions.mockResolvedValue({ rows: [baseSuggestion], total: 1 })
+      mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-1', status: 'success' })
+      const dry = await aiImportService.dryRunSuggestionSet(
+        mockDb,
+        mockKv,
+        's1',
+        'user-1',
+        'tenant-1'
+      )
+      const updateCalls = mockAiImportsRepo.updateSuggestionSet.mock.calls
+      const reviewed = updateCalls[updateCalls.length - 1]![3]
+      mockAiImportsRepo.findSuggestionSet.mockResolvedValue({
+        id: 's1',
+        batchId: 'b1',
+        ...reviewed,
+      } as AiSuggestionSet)
+      mockAiImportsRepo.updateSuggestionSet.mockClear()
       mockExecuteCommand.mockResolvedValue({ commandId: 'cmd-err', status: 'failed' })
 
-      const failRes = await aiImportService.applySuggestionSet(mockDb, mockKv, 's1', correctHash, 'user-1', 'tenant-1')
+      const failRes = await aiImportService.applySuggestionSet(mockDb, mockKv, 's1', dry.dryRunHash, 'user-1', 'tenant-1')
       expect(failRes.status).toBe('partial_failure')
+      // The ledger row now carries the per-command digest (computeCommandsHash over the
+      // single envelope) so a retry can tell "this one landed" from "a canonically
+      // identical twin landed". Pinning the value, not just its presence.
+      const expectedCommandHash = await computeCommandsHash([dry.commands[0]!])
       expect(mockAiImportsRepo.updateSuggestionSet).toHaveBeenCalledWith(mockDb, 's1', 'tenant-1', {
         status: 'ready',
-        commandResultJson: [{ commandId: 'cmd-err', status: 'failed' }],
+        commandResultJson: [{ commandId: 'cmd-err', status: 'failed', commandHash: expectedCommandHash }],
       })
     })
   })

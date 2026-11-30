@@ -4,8 +4,28 @@ import { Elysia } from 'elysia'
 vi.mock('cloudflare:workers', () => ({
   env: {},
 }))
+// Fixture change (lane d3): this mock used to be a bare `new Elysia()`, which
+// stripped the `auth` macro entirely — so the PATCH case below was asserting the
+// worker-wide plugin toggle as an ANONYMOUS caller and pinned the privilege
+// defect. It now derives an instance-owner (`superadmin`) principal, the level
+// the route requires. The 403 cases for editor/admin/viewer live in
+// plugins.controller-privilege.test.ts.
 vi.mock('@/auth/auth.middleware', () => ({
-  betterAuthPlugin: new Elysia(),
+  betterAuthPlugin: new Elysia({ name: 'better-auth' }).macro({
+    auth: {
+      async derive() {
+        return {
+          user: {
+            id: 'root-1',
+            name: 'Root Admin',
+            email: 'root@example.com',
+            role: 'superadmin',
+          },
+          session: { id: 'session-root-1', userId: 'root-1', role: 'superadmin' },
+        }
+      },
+    },
+  }),
 }))
 
 // Import loadPlugins from the original module so it shares state (loadedPlugins)
@@ -199,6 +219,8 @@ describe('pluginsController', () => {
       })
     )
 
+    // 200 here is the instance-owner path (see the fixture note at the top of
+    // this file); a non-owner principal gets 403 with state unchanged.
     expect(patchResponse.status).toBe(200)
     expect(kv.put).toHaveBeenCalledWith('plugin:audit-trace:enabled', 'false')
 

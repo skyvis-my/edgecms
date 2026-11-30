@@ -16,6 +16,7 @@ import { sweepScheduleIntents } from '@/scheduling/schedule-intents.repository'
 import { relayOutbox } from '@/webhooks/outbox-relay'
 import { DEAD_DELIVERIES_QUEUE_NAME } from '@/webhooks/dead-letter.repository'
 import { assetsService } from '@/assets/assets.service'
+import { aiImportService } from '@/ai/imports.service'
 import { sweepCacheTags } from '@/cache/snapshot.service'
 import type { Env } from './env'
 
@@ -206,6 +207,14 @@ async function handleScheduled(
       relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), { limit: 50, staleOnlyMs: 60_000 }),
     asset_gc: () =>
       assetsService.gcSoftDeleted(db, env.MEDIA, { limit: 50 }, env, (promise) => ctx.waitUntil(promise)),
+    // Registered with waitUntil like asset_gc's tracked work, but nothing here is detached
+    // from the awaited sweep: the purge stamps a row only after its R2 delete lands, so the
+    // delete outcome must stay inside the observed path (see r3b-import-source-expiry.test.ts).
+    ai_import_purge: () => {
+      const sweep = aiImportService.purgeExpiredSources(db, env, { limit: 50 })
+      ctx.waitUntil(sweep)
+      return sweep
+    },
     cache_tags: () => sweepCacheTags(db),
     retention_prune_light: () =>
       relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), {

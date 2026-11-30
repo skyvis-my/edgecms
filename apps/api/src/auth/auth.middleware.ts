@@ -61,9 +61,9 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
       async derive({ status, request }) {
         // Stateless fast path: a verified FastPathActor cached on this Request
         // by the api-security guard synthesizes { user, session } with zero D1.
-        // /api/me always uses the session source of truth.
+        // Self-service identity and membership reads always use the session.
         const pathname = getRequestUrl(request).pathname
-        if (pathname !== '/api/me') {
+        if (pathname !== '/api/me' && pathname !== '/api/me/tenants') {
           const cached = getCachedFastActor(request)
           if (cached) {
             const fast = cached.actor

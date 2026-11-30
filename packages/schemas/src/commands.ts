@@ -169,9 +169,20 @@ export const commandEnvelopeSchema = commandEnvelope
 
 export type CommandEnvelope = typeof commandEnvelope.infer
 
+/**
+ * Upper bound on sub-commands per transaction. This is the single definition:
+ * the engine imports this value (apps/api/src/commands/engine.ts) instead of
+ * carrying its own copy, and re-exports it, so the TypeBox `maxItems` below and
+ * the runtime check in `handleTransaction` cannot drift apart. It matches the
+ * MAX_PUSH_COMMANDS / ENTRY_BATCH_MAX_IDS = 100 batch convention. D1 cannot roll
+ * a partial saga back, so an over-sized list means a torn committed prefix rather
+ * than a rejected request.
+ */
+export const TRANSACTION_MAX_COMMANDS = 100
+
 export const transactionPayload = createSchema(
   Type.Object({
-    commands: Type.Array(commandEnvelope),
+    commands: Type.Array(commandEnvelope, { maxItems: TRANSACTION_MAX_COMMANDS }),
   })
 )
 

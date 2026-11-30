@@ -12,11 +12,12 @@ export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/plugin
 })
 
 function PluginsPage() {
+  const { user } = Route.useRouteContext()
   return (
     <>
       <AuthPageHeader />
       <Main className='flex flex-1 flex-col gap-4 sm:gap-6'>
-        <PluginsPanel />
+        <PluginsPanel user={user} />
       </Main>
     </>
   )

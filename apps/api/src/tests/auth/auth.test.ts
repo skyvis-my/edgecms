@@ -106,6 +106,24 @@ describe('createAuth', () => {
     })
   })
 
+  it('revokes every session when a password is reset', async () => {
+    const { createAuth } = await import(`../../auth/auth?revokeOnReset=${Date.now()}`)
+
+    createAuth({} as D1Database, {
+      baseURL: 'https://cms.example.com',
+      secret: 'test-secret-at-least-32-characters',
+    })
+
+    const firstCall = betterAuthMock.mock.calls[0] as [unknown] | undefined
+    if (!firstCall) throw new Error('Expected betterAuth call')
+
+    // Without this the flag is off by default, so an attacker-held cookie session
+    // survives the victim's reset for the full 7-day expiry (better-auth
+    // api/routes/password.mjs gates deleteUserSessions on exactly this option).
+    const config = firstCall[0] as { emailAndPassword?: { revokeSessionsOnPasswordReset?: boolean } }
+    expect(config.emailAndPassword?.revokeSessionsOnPasswordReset).toBe(true)
+  })
+
   it('throws when auth secret is missing', async () => {
     const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
 

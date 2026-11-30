@@ -2,6 +2,8 @@ import { and, asc, count, desc, eq, inArray, lte, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
+import { clampCount } from '@/shared/utils/pagination'
+import { isUniqueConstraintViolation } from './outbox.repository'
 
 /** Row type inferred from the webhooks table. */
 export type WebhookRow = typeof webhooks.$inferSelect
@@ -32,14 +34,9 @@ function resolveTenantScope(tenantId?: string): string {
  * Drizzle's SQLite dialect only emits `LIMIT` when the value is a number `>= 0`
  * and `OFFSET` only when it is truthy, so NaN or a negative number silently
  * removes the clause and makes the read unbounded. Math.min/Math.max cannot fix
- * that (`Math.max(1, NaN)` is NaN), so the value is validated and floored first
- * — the same order as entries.repository.ts `safePerPage`.
+ * that (`Math.max(1, NaN)` is NaN), so bounds go through the shared
+ * `clampCount` (same order as entries.repository.ts `safePerPage`).
  */
-function clampPositiveInt(value: number | undefined, fallback: number, max: number): number {
-  const requested = Number.isFinite(value) ? Math.floor(value as number) : fallback
-  return Math.min(max, Math.max(1, requested))
-}
-
 function clampOffset(value: number | undefined): number {
   const requested = Number.isFinite(value) ? Math.floor(value as number) : 0
   // Above MAX_SAFE_INTEGER the floored value is no longer an exact integer and
@@ -80,6 +77,39 @@ export const WEBHOOK_DELIVERY_PRUNE_MAX_ROWS = 1000
 export const WEBHOOK_DELIVERY_PRUNABLE_STATUSES = ['delivered'] as const
 
 /**
+ * How much of a refusal reason is stored in `response_body`.
+ *
+ * Matches the 2000-char budget already applied to dead-letter errors
+ * (queue-consumer.ts), so one ledger row never carries an unbounded blob.
+ */
+export const WEBHOOK_REFUSAL_REASON_MAX_CHARS = 2000
+
+/**
+ * Per-tenant webhook registration ceiling.
+ *
+ * Every enabled subscription becomes one queue message PER EVENT, and the
+ * delivery/subscription reads are windowed at 100 rows, so an uncapped count can
+ * only grow cost and silent truncation — it cannot grow delivered events.
+ * Rejecting at creation is honest; truncating at delivery is not.
+ */
+export const WEBHOOK_MAX_PER_TENANT = 100
+
+/**
+ * Maximum subscription rows scanned (and therefore deliveries fanned out) for a
+ * single event. Same bound as `findAll`'s read clamp and the
+ * `relations.repository.ts` fan-out slice, so one mutation can never turn into an
+ * unbounded D1 read plus N queue sends inside one Worker invocation.
+ */
+export const WEBHOOK_FANOUT_CEILING = WEBHOOK_MAX_PER_TENANT
+
+/**
+ * Largest page `findDeliveries` will return. Exported so the controller's declared
+ * query ceiling is the SAME number the repository applies — a schema advertising
+ * 200 over a clamp of 100 silently truncates every request above 100.
+ */
+export const WEBHOOK_MAX_DELIVERIES_PAGE = 100
+
+/**
  * Data access layer for the webhooks and webhook_deliveries tables.
  *
  * Every method receives a Drizzle DB instance as its first argument
@@ -90,7 +120,7 @@ export const webhooksRepository = {
   /** List all webhooks ordered by creation date (newest first). */
   async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
-    const limit = clampPositiveInt(options.limit, 100, 100)
+    const limit = clampCount(options.limit, 100, 100)
     return db
       .select()
       .from(webhooks)
@@ -118,6 +148,24 @@ export const webhooksRepository = {
     } else {
       rows = await base
     }
+    const value = rows[0]?.value
+    return typeof value === 'number' && Number.isFinite(value) ? value : 0
+  },
+
+  /**
+   * Count ENABLED subscriptions for one tenant scope.
+   *
+   * Only read on the fan-out overflow path, so the truncation warning can report
+   * how many subscribers were actually locked out instead of the floor implied by
+   * the bounded scan window ("at least 1" is not an actionable number).
+   */
+  async countEnabledByTenant(db: Database, tenantId?: string): Promise<number> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const rows = await db
+      .select({ value: count() })
+      .from(webhooks)
+      .where(and(eq(webhooks.tenantId, tenantScope), eq(webhooks.enabled, true)))
+      .all()
     const value = rows[0]?.value
     return typeof value === 'number' && Number.isFinite(value) ? value : 0
   },
@@ -220,7 +268,7 @@ export const webhooksRepository = {
     webhookId: string,
     options?: { limit?: number; offset?: number; tenantId?: string }
   ): Promise<WebhookDeliveryRow[]> {
-    const limit = clampPositiveInt(options?.limit, 50, 100)
+    const limit = clampCount(options?.limit, 50, WEBHOOK_MAX_DELIVERIES_PAGE)
     const offset = clampOffset(options?.offset)
 
     // Tenant scoping: deliveries join webhooks to enforce tenant ownership when provided.
@@ -276,8 +324,8 @@ export const webhooksRepository = {
     opts: { olderThanDays?: number; limit?: number; tenantId?: string } = {}
   ): Promise<number> {
     if (typeof (db as unknown as { delete?: unknown }).delete !== 'function') return 0
-    const days = clampPositiveInt(opts.olderThanDays, WEBHOOK_DELIVERY_RETENTION_DAYS, 365)
-    const limit = clampPositiveInt(opts.limit, 500, WEBHOOK_DELIVERY_PRUNE_MAX_ROWS)
+    const days = clampCount(opts.olderThanDays, WEBHOOK_DELIVERY_RETENTION_DAYS, 365)
+    const limit = clampCount(opts.limit, 500, WEBHOOK_DELIVERY_PRUNE_MAX_ROWS)
     const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString()
     try {
       // `newer.<col>` is alias-qualified from the schema so a rename cannot
@@ -353,5 +401,107 @@ export const webhooksRepository = {
       .where(and(...conds))
       .returning()
     return rows[0]
+  },
+
+  /**
+   * Land a terminal `failed` row for a delivery that was refused BEFORE any
+   * outbound POST, so a validation drop is never an invisible drop.
+   *
+   * Returns false (without writing) when the (eventId, webhookId) row is already
+   * owned by a worker or already records success:
+   * - 'delivered' is a proven outcome; overwriting it with a refusal would
+   *   destroy the only true record of the delivery.
+   * - 'in_flight' is under another attempt's lease, which will write its own
+   *   terminal result.
+   * In both cases a row exists, which is the invariant this method exists to
+   * guarantee.
+   */
+  async recordRefusedDelivery(
+    db: Database,
+    input: {
+      webhookId: string
+      eventId: string
+      eventType: string
+      payload: Record<string, unknown>
+      reason: string
+      attempts?: number
+    }
+  ): Promise<boolean> {
+    const now = new Date().toISOString()
+    const terminal = {
+      eventType: input.eventType,
+      payload: input.payload,
+      status: 'failed',
+      attempts: Math.max(1, Math.trunc(input.attempts ?? 1) || 1),
+      lastAttemptAt: now,
+      nextRetryAt: null,
+      responseStatus: null,
+      responseBody: input.reason.slice(0, WEBHOOK_REFUSAL_REASON_MAX_CHARS),
+    }
+
+    const existing = await db
+      .select()
+      .from(webhookDeliveries)
+      .where(
+        and(
+          eq(webhookDeliveries.eventId, input.eventId),
+          eq(webhookDeliveries.webhookId, input.webhookId)
+        )
+      )
+      .limit(1)
+      .all()
+    const row = existing[0]
+
+    if (row) {
+      if (row.status === 'delivered' || row.status === 'in_flight') return false
+      // CAS on the status we read, so a concurrent terminal write is not clobbered.
+      const result = await db
+        .update(webhookDeliveries)
+        .set(terminal)
+        .where(and(eq(webhookDeliveries.id, row.id), eq(webhookDeliveries.status, row.status)))
+      return result.meta.changes > 0
+    }
+
+    try {
+      await db.insert(webhookDeliveries).values({
+        id: crypto.randomUUID(),
+        webhookId: input.webhookId,
+        eventId: input.eventId,
+        createdAt: now,
+        ...terminal,
+      })
+      return true
+    } catch (err) {
+      if (!isUniqueConstraintViolation(err)) throw err
+      return false
+    }
+  },
+
+  /**
+   * True delivery count for one webhook under the SAME filter as
+   * `findDeliveries`, so a paginated listing can report the whole trail instead
+   * of its own page length.
+   */
+  async countDeliveries(
+    db: Database,
+    webhookId: string,
+    options?: { tenantId?: string }
+  ): Promise<number> {
+    if (options?.tenantId) {
+      const tenantScope = resolveTenantScope(options.tenantId)
+      const rows = await db
+        .select({ value: count() })
+        .from(webhookDeliveries)
+        .innerJoin(webhooks, eq(webhooks.id, webhookDeliveries.webhookId))
+        .where(and(eq(webhookDeliveries.webhookId, webhookId), eq(webhooks.tenantId, tenantScope)))
+        .all()
+      return Number(rows[0]?.value ?? 0)
+    }
+    const rows = await db
+      .select({ value: count() })
+      .from(webhookDeliveries)
+      .where(eq(webhookDeliveries.webhookId, webhookId))
+      .all()
+    return Number(rows[0]?.value ?? 0)
   },
 }

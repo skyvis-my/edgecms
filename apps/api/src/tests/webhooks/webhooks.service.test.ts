@@ -14,6 +14,11 @@ vi.mock('../../webhooks/webhooks.repository', () => ({
     deleteById: vi.fn(),
     findDeliveries: vi.fn(),
     createDelivery: vi.fn(),
+    // Registration cap read; defaults to "no webhooks yet" so create() proceeds.
+    countByTenant: vi.fn().mockResolvedValue(0),
+    // Ledger COUNT behind getDeliveries().total; matches the single row the
+    // fixtures below return.
+    countDeliveries: vi.fn().mockResolvedValue(1),
   },
 }))
 
@@ -26,6 +31,8 @@ const mockWebhooksRepository = webhooksRepository as unknown as {
   deleteById: ReturnType<typeof vi.fn>
   findDeliveries: ReturnType<typeof vi.fn>
   createDelivery: ReturnType<typeof vi.fn>
+  countByTenant: ReturnType<typeof vi.fn>
+  countDeliveries: ReturnType<typeof vi.fn>
 }
 
 const mockFetch = vi.fn()

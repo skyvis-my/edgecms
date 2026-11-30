@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
+import type { CommandEnvelope } from '@/features/commands/command-builder'
 import { ACTIVE_TENANT_STORAGE_KEY } from '@/lib/tenant-storage'
 import { UNASSIGNED_TENANT_SCOPE } from './local-db'
 
@@ -72,7 +73,7 @@ vi.mock('./local-db', async () => {
   }
 })
 
-const { pullChanges, pushPendingCommands } = await import(
+const { buildPushIdempotencyKey, pullChanges, pushPendingCommands } = await import(
   `./sync-engine?tenancy=${Date.now()}`
 )
 
@@ -192,11 +193,34 @@ describe('pushPendingCommands tenant isolation', () => {
     await pushPendingCommands()
 
     expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(1)
+    // RESTATED (contract change, reported): acme's command now carries a
+    // per-command idempotency key derived from its own queue row (2), not from
+    // its position in the batch — beta's row 1 was never sent.
     expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
       '/admin/sync/push',
-      { commands: [mockCommandQueueItems[1].envelope] },
+      {
+        commands: [
+          {
+            ...mockCommandQueueItems[1].envelope,
+            idempotencyKey: buildPushIdempotencyKey(
+              [2],
+              mockCommandQueueItems[1].envelope as unknown as CommandEnvelope
+            ),
+          },
+        ],
+      },
       'acme'
     )
+    // The key must not be built from another tenant's rows: a shared
+    // `processed_commands` slot would let acme's replay retire beta's command.
+    const acmeEnvelope = mockCommandQueueItems[1].envelope as unknown as CommandEnvelope
+    expect(buildPushIdempotencyKey([2], acmeEnvelope)).not.toBe(
+      buildPushIdempotencyKey([1], acmeEnvelope)
+    )
+    expect(buildPushIdempotencyKey([2], acmeEnvelope)).not.toBe(
+      buildPushIdempotencyKey([1, 2], acmeEnvelope)
+    )
+    expect(mockCommandQueueItems[0].status).toBe('pending')
   })
 })
 

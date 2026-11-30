@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 type CliOptions = {
@@ -83,12 +83,31 @@ export function getTemplateDir(templateName: string): string {
   }
 
   const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
-  const bundledTemplateDir = resolve(packageDir, 'templates', templateName)
+  const bundledTemplateDir = resolve(packageDir, 'dist', 'templates', templateName)
+  const workspaceTemplateDir = resolve(packageDir, '..', '..', 'templates', templateName)
+
+  if (isWorkspaceCheckout(packageDir) && existsSync(workspaceTemplateDir)) {
+    return workspaceTemplateDir
+  }
+
   if (existsSync(bundledTemplateDir)) {
     return bundledTemplateDir
   }
 
-  return resolve(packageDir, '..', '..', 'templates', templateName)
+  throw new Error(
+    `Starter template not found. Looked in ${workspaceTemplateDir} and ${bundledTemplateDir}.`,
+  )
+}
+
+// A packed tarball is installed at <consumer>/node_modules/<name>, where the generated copy
+// under dist/ is the only template available. Only the workspace layout (<root>/packages/*)
+// may treat the root templates/ tree as the source, so an unrelated consumer directory can
+// never be picked up instead of the published template.
+function isWorkspaceCheckout(packageDir: string): boolean {
+  return (
+    basename(dirname(packageDir)) === 'packages' &&
+    existsSync(resolve(packageDir, '..', '..', 'package.json'))
+  )
 }
 
 export function assertCanWriteTarget(targetDir: string, force: boolean): void {

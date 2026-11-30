@@ -1,6 +1,7 @@
 import { and, eq, gt, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entries } from '@/database/schema/entries.schema'
+import { logger } from '@/observability/logger'
 
 /**
  * TTL Service — Computes dynamic cache TTL based on upcoming publish/unpublish transitions.
@@ -89,6 +90,18 @@ export async function getNearestTransitionSeconds(
     const nearestTransition = future.sort()[0] as string
 
     const transitionTime = new Date(nearestTransition).getTime()
+    // The `publishAt > now` filter above is a LEXICOGRAPHIC SQL/JS compare, so a
+    // non-ISO garbage value sorts above every ISO string and reaches here as NaN.
+    // A NaN TTL would propagate into kv.service and the public cache headers
+    // (which would then behave as an unbounded/invalid max-age), so treat an
+    // unparseable nearest value as "no usable transition".
+    if (!Number.isFinite(transitionTime)) {
+      logger.warn('ttl_scan_invalid_transition_timestamp', {
+        collectionId,
+        nearestTransition: nearestTransition.slice(0, 40),
+      })
+      return null
+    }
     return Math.floor((transitionTime - Date.now()) / 1000)
   }
 

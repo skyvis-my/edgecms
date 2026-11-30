@@ -1,9 +1,69 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import type { Env } from '@/env'
+import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import { isDevEnvironment, type Env } from '@/env'
 import { getLoadedPlugins, type PluginRuntime, reloadConfiguredPlugins } from './plugin-loader'
 import { pluginRegistry } from './plugin-registry'
+
+/**
+ * Instance-owner guard for the toggle. Mirrors the file-local `superAdminRoute`
+ * in tenants.controller.ts: enabling a plugin changes which operator-declared
+ * code runs worker-wide, which is not a content action, so the `mutate` /
+ * GlobalAdminApi classification that a global `editor` satisfies is too low a
+ * ceiling for it. Kept local on purpose — extracting a shared guard for two
+ * call sites would be a cross-cutting framework, not a reuse win.
+ */
+const instanceOwnerRoute = {
+  auth: true,
+  beforeHandle({
+    user,
+    set,
+  }: {
+    user?: { email: string; role?: unknown }
+    set: { status?: number | string | unknown }
+  }) {
+    if (!user) {
+      set.status = 401
+      return {
+        success: false as const,
+        error: { code: 'UNAUTHORIZED' as const, message: 'Unauthorized' },
+      }
+    }
+
+    const workerEnv = env as unknown as Env
+    const superAdminEmails = parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
+    const allowDevMode =
+      workerEnv.SUPER_ADMIN_DEV_MODE === 'true' && isDevEnvironment(workerEnv)
+
+    if (hasSuperAdminRole(user.role)) {
+      return
+    }
+
+    // Fail closed unless dev mode is explicitly enabled inside a dev environment.
+    if (superAdminEmails.length === 0) {
+      if (allowDevMode) {
+        return
+      }
+      set.status = 403
+      return {
+        success: false as const,
+        error: {
+          code: 'FORBIDDEN' as const,
+          message: 'Super-admin access is not configured. Set SUPER_ADMIN_EMAILS.',
+        },
+      }
+    }
+
+    if (!isSuperAdminEmail(user.email, superAdminEmails)) {
+      set.status = 403
+      return {
+        success: false as const,
+        error: { code: 'FORBIDDEN' as const, message: 'Super-admin access required' },
+      }
+    }
+  },
+}
 
 export function createPluginsController(runtime?: PluginRuntime) {
   return new Elysia({ prefix: '/api/admin/plugins' })
@@ -13,7 +73,7 @@ export function createPluginsController(runtime?: PluginRuntime) {
       data: getLoadedPlugins(runtime),
     }))
     .patch('/:pluginName', {
-      auth: true,
+      ...instanceOwnerRoute,
       body: t.Object({
         enabled: t.Boolean(),
       }),

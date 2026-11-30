@@ -151,10 +151,16 @@ describe('producer outbox close-out', () => {
       retryMaxRetries: 5,
       retryTimeout: 30,
     }
+    let capped = Number.POSITIVE_INFINITY
     const selectChainBase = {
       from: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
-      all: vi.fn().mockResolvedValue([webhookRow]),
+      // The subscription scan is windowed with LIMIT; the fake has to model it.
+      limit: vi.fn((count: number) => {
+        capped = count
+        return selectChain
+      }),
+      all: vi.fn().mockImplementation(() => Promise.resolve([webhookRow].slice(0, capped))),
     }
     const selectChain = Object.assign(Promise.resolve([webhookRow]), selectChainBase)
     const mockOrm = {

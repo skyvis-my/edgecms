@@ -24,8 +24,11 @@ describe('sweepsForCron', () => {
     })
   })
 
-  it('dispatches the 15-minute cron to asset GC only', () => {
-    expect(sweepsForCron('*/15 * * * *')).toEqual({ sweeps: ['asset_gc'], known: true })
+  it('dispatches the 15-minute cron to asset GC plus the expired import source purge', () => {
+    expect(sweepsForCron('*/15 * * * *')).toEqual({
+      sweeps: ['asset_gc', 'ai_import_purge'],
+      known: true,
+    })
   })
 
   it('dispatches the 30-minute cron to cache tags plus the light retention prune', () => {

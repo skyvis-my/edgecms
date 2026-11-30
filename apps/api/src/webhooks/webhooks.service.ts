@@ -4,7 +4,7 @@ import {
   type WebhookDestinationPolicy,
   validateWebhookDestination,
 } from './webhook-destination-policy'
-import { type WebhookRow, webhooksRepository } from './webhooks.repository'
+import { type WebhookRow, WEBHOOK_MAX_PER_TENANT, webhooksRepository } from './webhooks.repository'
 
 /** Input for creating a webhook. */
 export interface CreateWebhookInput {
@@ -205,6 +205,22 @@ export const webhooksService = {
     const reservedError = reservedHeaderError(input.headers)
     if (reservedError) return reservedError
 
+    // Per-tenant registration cap. Without it N is caller-controlled and every
+    // one of those N rows becomes a queue message per event, so the ceiling the
+    // producer scans under (WEBHOOK_FANOUT_CEILING) would silently discard
+    // subscribers instead of this call refusing to create them.
+    const tenantScope = tenantId ?? 'global'
+    const existingCount = await webhooksRepository.countByTenant(db, tenantScope)
+    if (existingCount >= WEBHOOK_MAX_PER_TENANT) {
+      return {
+        success: false,
+        error: {
+          code: 'LIMIT_EXCEEDED',
+          message: `Webhook limit reached: a tenant may register at most ${WEBHOOK_MAX_PER_TENANT} webhooks (found ${existingCount}). Delete or disable unused webhooks first.`,
+        },
+      }
+    }
+
     // Generate ID and secret
     const id = crypto.randomUUID()
     const secret = generateSecret(32)
@@ -212,7 +228,7 @@ export const webhooksService = {
 
     const row = await webhooksRepository.create(db, {
       id,
-      tenantId: tenantId ?? 'global',
+      tenantId: tenantScope,
       url: input.url,
       events: input.events,
       secret,
@@ -475,12 +491,18 @@ export const webhooksService = {
     }
 
     const deliveries = await webhooksRepository.findDeliveries(db, webhookId, options)
+    // The real trail length, not the page length: reporting `deliveries.length`
+    // made a clamped page look like the whole history, so an operator stopped
+    // paging and the audit trail past the first window was invisible. Tenant
+    // ownership is already enforced by the findById above, so this must stay
+    // unscoped to count exactly the rows the page above reads.
+    const total = await webhooksRepository.countDeliveries(db, webhookId)
 
     return {
       success: true,
       data: {
         deliveries,
-        total: deliveries.length,
+        total,
       },
     }
   },

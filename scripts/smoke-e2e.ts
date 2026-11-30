@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { localSmokeEditor } from './seed-smoke-db'
 
 export type SmokeMode = 'local' | 'local-live' | 'remote'
 
@@ -282,6 +283,10 @@ const runSmoke = async (options: SmokeOptions) => {
     if (missingEnv.length > 0) {
       throw new Error(`Live persisted smoke requires seed env: ${missingEnv.join(', ')}`)
     }
+    if (options.mode === 'local-live') {
+      effectiveEnv.E2E_EDITOR_EMAIL = localSmokeEditor.email
+      effectiveEnv.E2E_EDITOR_PASSWORD = localSmokeEditor.password
+    }
 
     try {
       await runCommand(
@@ -336,7 +341,7 @@ const runSmoke = async (options: SmokeOptions) => {
       localStateDir = await mkdtemp(join(tmpdir(), 'edgecms-live-smoke-'))
       if (options.livePersisted) {
         await runCommand('seed local d1 smoke db', [
-          'bun', 'run', 'scripts/seed-smoke-db.ts', '--env', 'local', '--persist-to', localStateDir,
+          'bun', 'run', 'scripts/seed-smoke-db.ts', '--env', 'local', '--persist-to', localStateDir, '--with-editor',
         ])
       }
       apiServer = startServer(

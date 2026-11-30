@@ -7,6 +7,10 @@ import {
 } from '@/assets/file-policy'
 import type { Env } from '@/env'
 import { normalizeTenantScopedPath } from '@/tenants/tenant-path-normalizer'
+// Evaluated at file load, i.e. before `installBenchmarkModuleMocks()` swaps this
+// module out, so this namespace object is the REAL sync.service surface. See
+// `buildSyncMockSurface()` for why the mock has to be derived from it.
+import * as realSyncService from '@/sync/sync.service'
 import {
   API_ROUTE_MANIFEST,
   EXPECTED_REGISTERED_ROUTE_SIGNATURES,
@@ -129,6 +133,7 @@ const mockTenantsService = {
   })),
 }
 const mockTenantsRepository = {
+  listActiveMemberships: vi.fn(async () => [{ id: mockTenant.id, name: mockTenant.name, slug: mockTenant.slug }]),
   findBySlug: vi.fn(async () => mockTenant),
   findTenantUser: vi.fn(async () => ({ tenantId: 'tenant-1', userId: 'bench-user-1', role: 'owner' })),
   findMembershipRole: vi.fn(async () => 'owner'),
@@ -357,13 +362,43 @@ async function executeBenchmarkSyncPushCommands(params: {
   return results
 }
 
-const mockSyncService = {
+// Only the exports the hot-path benchmark must NOT run for real. Everything else
+// on the sync.service surface is forwarded from the real module (see below).
+const benchmarkSyncStubs = {
   MAX_SYNC_PULL_LIMIT: 500,
   normalizeSyncPullLimit: vi.fn(normalizeBenchmarkSyncPullLimit),
   buildSyncPullPayload: vi.fn(buildBenchmarkSyncPullPayload),
   pullSyncChanges: vi.fn(pullBenchmarkSyncChanges),
   executeSyncPushCommands: vi.fn(executeBenchmarkSyncPushCommands),
 }
+
+// WHY the surface is derived instead of hand-listed: `mock.module` replaces the
+// target module's ENTIRE export list, and ESM linking is strict. The moment app
+// code statically imports a sync.service export that this file forgot to list,
+// Bun refuses to load the module and the whole benchmark file dies with
+// `SyntaxError: Export named '<x>' not found in module '.../sync.service.ts'`
+// (2 tests red) even though nothing measured here changed. Reproduced locally by
+// adding an export plus one static import of it in sync.controller.ts. Deriving
+// from `realSyncService` makes that class of failure unreachable: a new export
+// resolves, and it forwards to the real implementation until a lane decides the
+// measured path needs an explicit stub. The stubs are spread LAST so deriving can
+// never silently turn a measured hot path into a passthrough; the guard below
+// fails loudly if a rename removes something the stubs are supposed to shadow.
+function buildSyncMockSurface(): typeof benchmarkSyncStubs {
+  const realExportNames = Object.keys(realSyncService)
+  const staleStubs = Object.keys(benchmarkSyncStubs).filter(
+    (name) => !realExportNames.includes(name)
+  )
+  if (staleStubs.length > 0) {
+    throw new Error(
+      `sync.service no longer exports ${staleStubs.join(', ')}; the api-hot-paths benchmark stubs ` +
+        'must be renamed with it, otherwise /api/admin/sync/* benchmarks real code.',
+    )
+  }
+  return { ...realSyncService, ...benchmarkSyncStubs }
+}
+
+const mockSyncService = buildSyncMockSurface()
 const mockWebhooksService = {
   findAll: vi.fn(async () => ({ success: true, data: [] })),
   create: vi.fn(async () => ({ success: true, data: { id: 'webhook-1', url: 'https://example.com/hook' } })),
@@ -569,7 +604,7 @@ function installBenchmarkModuleMocks(): void {
     }
   })
 
-  mock.module('@/sync/sync.service', () => mockSyncService)
+  mock.module('@/sync/sync.service', () => buildSyncMockSurface())
 
   mock.module('@/webhooks/webhooks.service', () => ({
     webhooksService: mockWebhooksService,
@@ -751,6 +786,17 @@ describe('API in-process benchmark contract', () => {
         assertResponse: (_response, body) => {
           const parsed = parseJsonBody(body) as { id?: unknown }
           expect(parsed.id).toBe(benchActorId)
+        },
+      },
+      {
+        name: 'GET /api/me/tenants authenticated full app',
+        expectedStatus: 200,
+        request: () => new Request('http://localhost/api/me/tenants'),
+        assertResponse: (_response, body) => {
+          expect(parseJsonBody(body)).toEqual({
+            success: true,
+            data: [{ id: mockTenant.id, name: mockTenant.name, slug: mockTenant.slug }],
+          })
         },
       },
       {

@@ -23,6 +23,12 @@ const mockEntriesRepo = {
   findAll: vi.fn(),
   findById: vi.fn(),
   findByCollectionAndSlug: vi.fn(),
+  // Round-5 lane d1: the entry resolvers now read through the same public
+  // visibility predicate as /api/public, so the double has to carry it.
+  // `findVisibleByCollection` returns ONLY publicly-visible rows (status in
+  // publicEntryStatuses AND inside the publish/unpublish window); an entry that
+  // is draft, out-of-window or taken down comes back as an empty row set.
+  findVisibleByCollection: vi.fn(),
 }
 
 vi.mock('@/collections/collections.repository', () => ({
@@ -161,6 +167,28 @@ describe('graphql-schema.builder', () => {
       expect(mockCollectionsRepo.findAll).toHaveBeenCalledTimes(2)
     })
 
+    it('does not advertise list arguments the resolver ignores', async () => {
+      // A GraphQL argument that the resolver never reads is a contract lie: the
+      // server answers 200 with default ordering, so the client cannot tell that
+      // its `sort` was discarded. The builder declared `sort` and dropped it on
+      // the floor (findVisibleByCollection is called without an orderByClause),
+      // so it is removed from the schema instead of being silently accepted.
+      // Ordering returns as a documented feature only when it is wired to the
+      // same field whitelist the REST public path uses -- not as a second rule.
+      mockCollectionsRepo.findAll.mockResolvedValue(collections)
+      const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
+
+      // Slug 'articles' already ends in 's', so the plural (list) field keeps the
+      // bare name and the singular becomes 'article'.
+      const listField = schema.getQueryType()?.getFields().articles
+      expect(listField).toBeDefined()
+
+      const argNames = (listField?.args ?? []).map((arg) => arg.name).sort()
+      expect(argNames).not.toContain('sort')
+      // Positive control: the arguments the resolver genuinely honours stay.
+      expect(argNames).toEqual(['locale', 'page', 'perPage'])
+    })
+
     it('executes root meta query (_version and _collections)', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
@@ -177,15 +205,16 @@ describe('graphql-schema.builder', () => {
 
     it('resolves singleton query for published entry', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
-      mockEntriesRepo.findAll.mockResolvedValue({
-        rows: [
-          {
-            id: 'e-settings',
-            collectionId: 'col-settings',
-            status: 'published',
-            data: { siteTitle: 'My Edge Site', maxUsers: 100, isActive: true },
-          },
-        ],
+      const singletonRow = {
+        id: 'e-settings',
+        collectionId: 'col-settings',
+        status: 'published',
+        data: { siteTitle: 'My Edge Site', maxUsers: 100, isActive: true },
+      }
+      mockEntriesRepo.findAll.mockResolvedValue({ rows: [singletonRow] })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({
+        rows: [singletonRow],
+        total: 1,
       })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
@@ -206,6 +235,9 @@ describe('graphql-schema.builder', () => {
     it('returns null for singleton query if entry is missing or draft', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
       mockEntriesRepo.findAll.mockResolvedValue({ rows: [] })
+      // A draft (or out-of-window) entry is filtered by the repository, so the
+      // visible read yields no rows and the resolver must surface null.
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       const res = await execute({
@@ -229,6 +261,10 @@ describe('graphql-schema.builder', () => {
       mockEntriesRepo.findAll.mockResolvedValue({ rows: [mockArticle] })
       mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(mockArticle)
       mockEntriesRepo.findById.mockResolvedValue(mockArticle)
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({
+        rows: [mockArticle],
+        total: 1,
+      })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
 
@@ -263,6 +299,11 @@ describe('graphql-schema.builder', () => {
         id: 'draft-1',
         status: 'draft',
       })
+      // The single-entry resolver no longer re-checks `status` in the builder:
+      // it asks the repository for the publicly-visible row, and a draft (or an
+      // entry outside its publish/unpublish window) is not one. Real filtering
+      // is pinned in graphql-visibility-window.test.ts against live SQL.
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       const res = await execute({

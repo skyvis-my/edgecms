@@ -7,7 +7,7 @@ import type { EntryRow } from '@/entries/entries.repository'
 import { incrementMetric } from '@/observability/metrics'
 import type { PluginHookContext } from '@/plugins/plugin-hooks'
 import { pluginRegistry } from '@/plugins/plugin-registry'
-import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
+import { TRANSACTION_MAX_COMMANDS, type CommandEnvelope, type CommandResult } from '@edgecms/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import {
@@ -171,6 +171,25 @@ const handlers: Record<string, CommandHandler> = {
 const DEFAULT_PLUGIN_PATHNAME = '/internal/commands'
 const DEFAULT_PLUGIN_METHOD = 'INTERNAL'
 
+/**
+ * Upper bound on the sub-commands a single `transaction` envelope may carry.
+ *
+ * The value is single-sourced from @edgecms/schemas/commands, where the same
+ * constant sets the TypeBox `maxItems` on transactionPayload: before, the schema
+ * and the engine each held their own `= 100`, so raising one silently left the
+ * other as the real limit (and the runtime check, not the schema, produced the
+ * error shape callers saw).
+ *
+ * Rationale for 100: it matches MAX_PUSH_COMMANDS (sync/sync.controller.ts:20)
+ * and ENTRY_BATCH_MAX_IDS (entries/entries.repository.ts:17) -- the batched D1
+ * paths already cap one mutation unit at 100 ids, and the saga here is one
+ * mutation unit too. Each sub-command costs several sequential D1 round-trips
+ * inside a single Workers request, and D1 cannot roll a partial saga back (see
+ * handleTransaction), so an uncapped list trades a wall-clock abort for a torn
+ * prefix with no audit rows.
+ */
+export { TRANSACTION_MAX_COMMANDS }
+
 function buildPluginHookContext(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -231,11 +250,20 @@ function mapCommandToEvent(commandType: string): EventType | null {
 
 /**
  * Actor sources whose commands are executed on behalf of an authenticated
- * principal and therefore require executor-side RBAC. Internal machine
- * sources ('sync', 'scheduler') and envelopes without a userId are trusted
- * system flows and stay exempt.
+ * principal and therefore require executor-side RBAC.
+ *
+ * 'sync' belongs here, not with the machine sources: the only producer of
+ * `source: 'sync'` in the tree is sync.service.ts:235, which stamps the
+ * *authenticated caller's* userId behind `POST /api/admin/sync/push` (guard:
+ * `auth: true`, no role check). Treating it as a trusted system flow let a
+ * `viewer` run createEntry/updateEntry/deleteEntry through the engine on the
+ * exact command types the admin commands endpoint refuses them.
+ *
+ * Genuinely machine-originated sources ('scheduler' from the Durable Object)
+ * and userId-less system envelopes stay exempt; they carry no human principal to
+ * authorize.
  */
-const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai'])
+const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai', 'sync'])
 
 const BUILTIN_EXECUTOR_ROLES = new Set(['viewer', 'editor', 'admin', 'owner', 'member'])
 
@@ -405,7 +433,10 @@ async function forbiddenCommandResult(
  *
  * Uses db.batch() when available so the processed row + audit rows + webhook
  * outbox rows land together (H1: the outbox row is the durable webhook
- * intent); falls back to sequential inserts on mock drivers.
+ * intent); falls back to sequential inserts on mock drivers. For an
+ * idempotency-keyed command the processed row already exists as this
+ * execution's 'pending' reservation, so the batch finalizes it with an
+ * upsert rather than inserting a second time.
  */
 async function recordCommand(
   db: Database,
@@ -424,7 +455,14 @@ async function recordCommand(
   if (hasBatch && ((auditEntries ?? []).length > 0 || pendingOutbox.length > 0)) {
     try {
       const { auditLog, processedCommands, webhookOutbox } = await import('@/database/schema')
-      const processedBuilder = db.insert(processedCommands).values({
+      // The engine pre-reserves this exact id as 'pending' before handlers run
+      // (executeSingleCommand), so a bare INSERT conflicts on every keyed
+      // command and the "atomic commit" branch never committed: it degraded to
+      // sequential repository writes plus one warn per command. Finalize the
+      // reservation inside the batch instead, carrying the repository's
+      // pending->terminal guard so a row that already belongs to another
+      // execution cannot be rewritten.
+      const processedRow = {
         id: commandId,
         commandType: envelope.type,
         payload: envelope.payload,
@@ -433,8 +471,42 @@ async function recordCommand(
         status,
         tenantScope,
         executedAt: now,
-      })
-      const builders: unknown[] = [processedBuilder]
+      }
+      // A double may expose `batch` without `select` or conflict-upsert support;
+      // when the guard cannot be expressed, the insert keeps its plain shape.
+      const processedBuilder = db.insert(processedCommands).values(processedRow) as unknown as {
+        onConflictDoUpdate?: (args: unknown) => unknown
+      }
+      let existing: { status: string } | null = null
+      if (typeof (db as unknown as { select?: unknown }).select === 'function') {
+        existing = await commandsRepository.findById(db, commandId, tenantScope)
+      }
+      const builders: unknown[] = []
+      const keepExistingOutcome =
+        existing !== null && existing.status !== 'pending' && status !== existing.status
+      if (keepExistingOutcome) {
+        // Mirrors the repository path: the ledger row stays as recorded, while
+        // the audit and outbox intent for this execution still lands.
+        logger.warn('command_record_ledger_kept', {
+          commandId,
+          commandType: envelope.type,
+          existingStatus: existing!.status,
+          attemptedStatus: status,
+        })
+      } else if (
+        existing !== null &&
+        existing.status === 'pending' &&
+        typeof processedBuilder.onConflictDoUpdate === 'function'
+      ) {
+        builders.push(
+          processedBuilder.onConflictDoUpdate!({
+            target: processedCommands.id,
+            set: { status, result: result ?? null, executedAt: now },
+          })
+        )
+      } else {
+        builders.push(processedBuilder)
+      }
       if ((auditEntries ?? []).length > 0) {
         builders.push(
           db.insert(auditLog).values(
@@ -455,8 +527,20 @@ async function recordCommand(
       }
       await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch(builders)
       return
-    } catch {
-      // Fall through to repository path below.
+    } catch (err) {
+      // C2-CMD-CAPS: the batch above is the atomic commit of processed_commands +
+      // audit + webhook outbox. Falling through to the sequential repository path
+      // is a durability-relevant degradation (the outbox row can now land without
+      // its command row), so it is surfaced instead of swallowed. Control flow and
+      // the returned outcome are unchanged.
+      logger.warn('command_record_batch_fallback', {
+        commandId,
+        commandType: envelope.type,
+        auditCount: (auditEntries ?? []).length,
+        outboxCount: pendingOutbox.length,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      incrementMetric('command_record_batch_fallback_total', { type: envelope.type })
     }
   }
 
@@ -542,6 +626,36 @@ async function checkIdempotency(
 
     const keyName = envelope.idempotencyKey ?? idempotencyKey
 
+    /*
+     * An idempotency slot belongs to the actor that reserved it, not to the tenant.
+     * Identity is (tenant-scoped row id, commandType, payload) — which does NOT
+     * include `envelope.actor.userId` — so before this check two users of one tenant
+     * who reused a key suppressed each other's mutation and the second one was handed
+     * the first one's stored `result` in the response. That was latent while `/push`
+     * envelopes reached the engine keyless (round 5 made keys reachable, and keys are
+     * now also derived from client-visible command ids), and a `createEntry` result is
+     * an entry id.
+     *
+     * Only enforced when BOTH sides name a user: legacy rows and genuinely anonymous
+     * or machine envelopes carry no userId, and refusing those would break the
+     * first-user bootstrap flow and the global (unscoped) channel.
+     */
+    const storedUserId = (existing.actor as { userId?: string } | null)?.userId?.trim() ?? ''
+    const callerUserId = envelope.actor?.userId?.trim() ?? ''
+    if (storedUserId && callerUserId && storedUserId !== callerUserId) {
+      return {
+        commandId,
+        type: envelope.type,
+        status: 'failed',
+        error: {
+          code: 'IDEMPOTENCY_CONFLICT',
+          // Deliberately does not name the original actor or echo their id.
+          message: `Idempotency key '${keyName}' belongs to a different actor`,
+        },
+        executedAt: existing.executedAt,
+      }
+    }
+
     if (existing.commandType !== envelope.type) {
       return {
         commandId,
@@ -618,8 +732,19 @@ async function checkIdempotency(
         executedAt: existing.executedAt,
       }
     }
-  } catch {
-    // In case db findById is not supported or fails, proceed to normal execution
+  } catch (error) {
+    // Deliberately not fail-closed: deployments whose ledger table is absent must
+    // still execute. But the window this opens is real -- if the read failed for a
+    // command that already succeeded, execution below repeats its side effects
+    // (webhooks, change-log rows, cache invalidation), so it is reported rather
+    // than swallowed. Whether to fail closed here is an availability trade-off
+    // recorded for the owner, not a silent default.
+    logger.error('idempotency_lookup_failed_executing_anyway', {
+      commandId,
+      commandType: envelope.type,
+      error: error instanceof Error ? error.message : String(error),
+    })
+    incrementMetric('command_idempotency_lookup_failed_total', { type: envelope.type })
   }
   return null
 }
@@ -1284,6 +1409,14 @@ async function executeSingleCommand(
  * commands (delete created entries, unlink created relations) using the
  * returned subResults. Prefer repository-level db.batch() for true atomicity
  * of a fixed set of writes.
+ *
+ * D5: `dryRun` on the PARENT transaction envelope is a preview. It is propagated
+ * to every sub-command (a sub can never switch it off) so no sub reaches its
+ * mutation handler, and the outcome is reported honestly as `status: 'dry_run'`
+ * — never `success`, which would claim an applied saga — with the aggregated
+ * per-sub diff and a freshly minted receipt for the later `dryRun: false`
+ * execution. Callers that do not set the flag (scheduler/Durable-Object
+ * transitions, sync push) keep executing exactly as before.
  */
 async function handleTransaction(
   ctx: CommandContext,
@@ -1291,6 +1424,15 @@ async function handleTransaction(
 ): Promise<CommandResult> {
   const idempotencyKey = envelope.idempotencyKey || ctx.idempotencyKey
   const tenantScope = ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null
+  // D5: the ONLY flag that may put a transaction into preview mode. Sub-level
+  // `dryRun` cannot turn it off (see the saga loop), and the scheduler/DO
+  // transition callers never set it, so their transactions keep executing.
+  const previewRequested = envelope.dryRun === true
+  // Receipts are minted and verified under the same scope expression
+  // (`verifyTransactionReceiptSafely` below passes `ctx.tenantScope ?? tenantScope`);
+  // using the sync-channel value alone would mint a receipt the replay then
+  // rejects with TENANT_MISMATCH whenever a caller sets ctx.tenantScope.
+  const receiptTenantScope = ctx.tenantScope ?? tenantScope
   const transactionId = idempotencyKey ? idempotencyCommandId(tenantScope, idempotencyKey) : crypto.randomUUID()
   const pluginHookContext = buildPluginHookContext(ctx, envelope)
   await runPluginHookSafely('beforeCommand', pluginHookContext)
@@ -1373,6 +1515,17 @@ async function handleTransaction(
     return failTransaction({
       code: 'VALIDATION_ERROR',
       message: 'Transaction payload must contain a non-empty "commands" array',
+    })
+  }
+
+  // C2-CMD-CAPS: bound the fan-out BEFORE anything is inspected or executed.
+  // Every caller reaches this function (HTTP commands controller, MCP replay,
+  // Durable-Object scheduler, sync push) and none of them size-checks the list,
+  // so the cap lives here rather than at one boundary.
+  if (rawCommands.length > TRANSACTION_MAX_COMMANDS) {
+    return failTransaction({
+      code: 'VALIDATION_ERROR',
+      message: `Transaction commands exceeds maximum of ${TRANSACTION_MAX_COMMANDS}`,
     })
   }
 
@@ -1484,6 +1637,15 @@ async function handleTransaction(
     // IDEMPOTENCY_CONFLICT and no keyed transaction could execute at all. The
     // parent slot stays authoritative for the saga; subs get deterministic
     // derived keys.
+    //
+    // D5: the parent's preview intent is contagious — every sub of a previewed
+    // transaction runs `executeSingleCommand`'s dry-run pathway, which computes
+    // a diff and persists nothing. It is one-way: a sub cannot switch the
+    // parent's preview off, and `dryRun` is deliberately NOT written into
+    // `commands` (verified against the receipt above, and hashed from
+    // `payload.commands` by every minter), so the parent/sub-form receipt hash
+    // is unchanged. A sub's own `dryRun` survives untouched when the parent is
+    // executing, because the D3 saga pin relies on it short-circuiting.
     const enrichedEnvelope: CommandEnvelope = {
       ...subEnvelope,
       transactionId,
@@ -1491,20 +1653,64 @@ async function handleTransaction(
         ? `${idempotencyKey}:${index}`
         : subEnvelope.idempotencyKey,
       previewReceipt: undefined,
+      dryRun: previewRequested ? true : subEnvelope.dryRun,
     }
 
     const result = await executeSingleCommand(ctx, enrichedEnvelope)
     subResults.push(result)
 
-    // Only 'success' advances the saga: a 'dry_run' sub persists nothing, so
-    // counting it as success would report a transaction that mutated nothing.
-    if (result.status !== 'success') {
+    // Only 'success' advances an executing saga: a 'dry_run' sub persists
+    // nothing, so counting it as success would report a transaction that
+    // mutated nothing. Under an explicit parent preview 'dry_run' IS the
+    // expected outcome — anything else is a real failure of the plan.
+    const terminal = result.status === 'success' || (previewRequested && result.status === 'dry_run')
+    if (!terminal) {
       allSucceeded = false
-      break // Stop executing remaining commands on first non-success
+      break // Stop executing remaining commands on first non-terminal outcome
     }
   }
 
-  const status = allSucceeded ? 'success' : 'failed'
+  // A previewed transaction that ran every sub to a non-mutating outcome is
+  // neither 'success' (nothing was applied) nor 'failed' (nothing went wrong).
+  const previewed =
+    previewRequested && allSucceeded && subResults.every((r) => r.status === 'dry_run')
+  const status: 'success' | 'failed' | 'dry_run' = previewed
+    ? 'dry_run'
+    : allSucceeded
+      ? 'success'
+      : 'failed'
+
+  // Flatten the per-sub previews into the transaction diff so the caller sees
+  // the whole plan. Index-prefixed like bulkUpdate's `[entryId].field`
+  // convention, so equal field names from different subs stay attributable.
+  const aggregatedDiff: Record<string, unknown>[] = []
+  for (const [index, result] of subResults.entries()) {
+    for (const entry of result.diff ?? []) {
+      aggregatedDiff.push({ ...entry, field: `[${index}].${String(entry.field ?? '')}` })
+    }
+  }
+
+  // Mint the execution receipt over the PARENT envelope — the same primary
+  // staging shape `verifyTransactionReceiptSafely` tries first, so the later
+  // `dryRun: false` replay of this exact plan verifies. `canonicalizeCommandEnvelopes`
+  // ignores `dryRun`/`previewReceipt`, so the flag flip cannot diverge the hash.
+  let previewReceiptId: string | undefined
+  if (previewed) {
+    try {
+      const receipt = await createPreviewReceipt({
+        commands: [envelope],
+        userId: envelope.actor.userId,
+        tenantId: receiptTenantScope ?? undefined,
+        kv: ctx.kv,
+      })
+      previewReceiptId = receipt.receiptId
+    } catch (receiptErr) {
+      logger.warn('transaction_preview_receipt_failed', {
+        transactionId,
+        error: receiptErr instanceof Error ? receiptErr.message : String(receiptErr),
+      })
+    }
+  }
 
   // Record the transaction itself as a processed command
   // (compensating action note: sub-command effects persist; see saga comment above)
@@ -1513,13 +1719,16 @@ async function handleTransaction(
       ctx.db,
       transactionId,
       envelope,
-      status as 'success' | 'failed',
+      status,
       tenantScope,
       {
         subResults: subResults as unknown as Record<string, unknown>[],
         totalCommands: commands.length,
         completedCommands: subResults.filter((r) => r.status === 'success').length,
         failedCommands: subResults.filter((r) => r.status === 'failed').length,
+        ...(previewed
+          ? { diff: aggregatedDiff as unknown as Record<string, unknown>, previewReceipt: previewReceiptId }
+          : {}),
       }
     )
   } catch (err) {
@@ -1540,26 +1749,36 @@ async function handleTransaction(
     })
   }
 
-  // Consume transaction preview receipt upon overall success
-  if (allSucceeded) {
+  if (previewed) {
+    incrementMetric('command_runs_total', { type: 'transaction', status: 'dry_run' })
+  }
+
+  // Consume transaction preview receipt upon overall success. A preview never
+  // spends the receipt it was asked to produce — the caller still needs it to
+  // execute the reviewed plan.
+  if (status === 'success') {
     await consumeReceiptSafely(envelope.previewReceipt, ctx.kv, ctx.tenantScope ?? tenantScope)
   }
 
   return finalize({
     commandId: transactionId,
     type: 'transaction',
-    status: status as 'success' | 'failed',
+    status,
     data: {
       subResults: subResults as unknown as Record<string, unknown>[],
       totalCommands: commands.length,
       completedCommands: subResults.filter((r) => r.status === 'success').length,
       failedCommands: subResults.filter((r) => r.status === 'failed').length,
     },
+    diff: previewed ? aggregatedDiff : undefined,
+    previewReceipt: previewReceiptId,
     error: allSucceeded
       ? undefined
       : {
           code: 'TRANSACTION_FAILED',
-          message: `Transaction failed: ${subResults.filter((r) => r.status !== 'success').length} command(s) did not complete successfully. Note: D1 does not support rollback — completed sub-commands were persisted.`,
+          message: previewRequested
+            ? `Transaction preview failed: ${subResults.filter((r) => r.status === 'failed').length} command(s) were rejected. Nothing was applied — this was a preview.`
+            : `Transaction failed: ${subResults.filter((r) => r.status !== 'success').length} command(s) did not complete successfully. Note: D1 does not support rollback — completed sub-commands were persisted.`,
         },
     executedAt: new Date().toISOString(),
   })
@@ -1586,9 +1805,9 @@ export async function executeCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
-  // Executor-side RBAC: authenticated-principal envelopes ('admin'/'ai')
+  // Executor-side RBAC: authenticated-principal envelopes ('admin'/'ai'/'sync')
   // must hold a mutation ability regardless of which surface invoked the
-  // engine. Internal sources and userId-less system flows stay exempt.
+  // engine. Machine sources and userId-less system flows stay exempt.
   const authorization = await authorizeCommandExecution(ctx, envelope)
   if (!authorization.allowed) {
     return forbiddenCommandResult(ctx, envelope, authorization.message)

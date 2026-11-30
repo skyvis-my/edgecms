@@ -10,7 +10,7 @@ Before deploying EdgeCMS, confirm that the checkout, target Worker, and D1 migra
 |---|---|---|
 | Cloudflare account | — | With Workers Paid plan (required for Durable Objects, Queues, Vectorize) |
 | Wrangler CLI | >= 4.x | `npm install -g wrangler` then `wrangler login` |
-| Bun | >= 1.1 | [bun.sh](https://bun.sh) — used as the package manager and runtime |
+| Bun | 1.4.2 | [bun.sh](https://bun.sh) — CI uses the repository's pinned version |
 | Git | >= 2.x | For cloning the repository |
 
 Verify your setup:

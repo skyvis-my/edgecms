@@ -11,6 +11,10 @@ import { type CommandContext, executeCommand } from './engine'
 import type { WaitUntilContext } from './deferred-work'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+import {
+  IDEMPOTENCY_KEY_MAX_LENGTH,
+  resolveIdempotencyKey,
+} from '@/shared/utils/idempotency-key'
 
 /**
  * Resolve the Cloudflare execution context from the Elysia request context.
@@ -112,7 +116,9 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       transactionId: t.Optional(t.String({ minLength: 1 })),
       dryRun: t.Optional(t.Boolean()),
       previewReceipt: t.Optional(t.String({ minLength: 1 })),
-      idempotencyKey: t.Optional(t.String({ minLength: 1 })),
+      idempotencyKey: t.Optional(
+        t.String({ minLength: 1, maxLength: IDEMPOTENCY_KEY_MAX_LENGTH })
+      ),
       timestamp: t.String(),
     }),
   }, async (elysiaCtx) => {
@@ -120,10 +126,17 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
     const requestPathname = getRequestPathname(elysiaCtx.request)
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
   
-    const idempotencyKey =
-      (elysiaCtx.headers as Record<string, string | undefined>)['idempotency-key'] ||
-      elysiaCtx.request.headers.get('idempotency-key') ||
+    // Header, then raw request, then body — and bounded, because the resolved
+    // value becomes part of a `processed_commands` primary key.
+    const resolvedKey = resolveIdempotencyKey(
+      elysiaCtx,
       (body as { idempotencyKey?: string }).idempotencyKey
+    )
+    if (resolvedKey.error) {
+      set.status = COMMAND_ERROR_STATUS_MAP.VALIDATION_ERROR
+      return createErrorEnvelope('VALIDATION_ERROR', resolvedKey.error)
+    }
+    const idempotencyKey = resolvedKey.key
   
     // R2-D3: mirror the boundary super-admin email grant
     // (auth/api-security.plugin.ts) so the engine-side gate agrees with the

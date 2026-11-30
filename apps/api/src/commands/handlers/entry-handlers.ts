@@ -1,12 +1,18 @@
 import { and, eq, sql } from 'drizzle-orm'
+import { collectionsRepository } from '@/collections/collections.repository'
 import { entries, entryVersions } from '@/database/schema'
 import type { Database } from '@/database/db'
-import { entriesService } from '@/entries/entries.service'
+import {
+  entriesService,
+  validateEntryFieldData,
+  validateLocalizedFields,
+} from '@/entries/entries.service'
 import type { EntryRow } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
+import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
-import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
+import { entryStatuses, isCommandLifecycleStatus, isEntryStatus } from '@/shared/schemas/entry'
 import { retentionService } from '@/versioning/retention.service'
 import { snapshotTenantId } from '@/versioning/versioning.service'
 
@@ -252,6 +258,24 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     return entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   }
 
+  // C2-BULK-PARITY: the batched leg below writes `updates.status` / `updates.data`
+  // into the row verbatim, while the sequential fallback hands the same payload to
+  // entriesService.update. Whichever leg runs must therefore answer the same way,
+  // so the whole payload is validated once here — before a single statement is
+  // built — against the same contract `update` applies (status enum, lifecycle
+  // state machine, localized shape, declared field types). Read paths filter
+  // `status = 'published'` (public/query-filter.ts:312), so an out-of-enum status
+  // would silently hide up to 100 entries behind a success response.
+  if (updates.status !== undefined && !isEntryStatus(updates.status)) {
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid status '${updates.status}'. Valid values: ${entryStatuses.join(', ')}`,
+      },
+    }
+  }
+
   if (updates.status !== undefined) {
     for (const entryId of entryIds) {
       const beforeResult = await loadBefore(entryId)
@@ -265,6 +289,57 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
           success: false,
           error: lifecycleCommandError(updates.status, beforeStatus),
         }
+      }
+
+      // A same-status write is a data edit, not a transition (entries.service
+      // `update` applies the state machine only when the status changes).
+      if (updates.status !== beforeStatus) {
+        const transition = validateTransition(beforeStatus, updates.status)
+        if (!transition.valid) {
+          return {
+            success: false,
+            error: { code: 'INVALID_STATUS_TRANSITION', message: transition.error },
+          }
+        }
+      }
+    }
+  }
+
+  // Only the prefetched shape needs this: without a prefetch every leg already
+  // goes through `update`, which validates per entry (partial-success contract).
+  const incomingData = updates.data
+  if (incomingData !== undefined && prefetched) {
+    const collectionIds: string[] = []
+    for (const entryId of entryIds) {
+      const row = prefetched.get(entryId)
+      if (row && !collectionIds.includes(row.collectionId)) {
+        collectionIds.push(row.collectionId)
+      }
+    }
+    const found =
+      collectionIds.length > 0
+        ? await collectionsRepository.findByIds(ctx.db, collectionIds, ctx.tenantScope)
+        : []
+    const collectionsById = new Map(found.map((collection) => [collection.id, collection]))
+    for (const collectionId of collectionIds) {
+      const collection = collectionsById.get(collectionId)
+      if (!collection) {
+        return {
+          success: false,
+          error: { code: 'NOT_FOUND', message: `Collection '${collectionId}' not found` },
+        }
+      }
+      const localeValidation = validateLocalizedFields(
+        incomingData,
+        collection.fields,
+        collection.supportedLocales
+      )
+      if (!localeValidation.valid) {
+        return { success: false, error: { code: 'VALIDATION_ERROR', message: localeValidation.error } }
+      }
+      const fieldValidation = validateEntryFieldData(incomingData, collection.fields, false)
+      if (!fieldValidation.valid) {
+        return { success: false, error: { code: 'VALIDATION_ERROR', message: fieldValidation.error } }
       }
     }
   }

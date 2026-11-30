@@ -6,6 +6,8 @@ const mockEntriesRepository = {
   findAll: vi.fn(),
   findById: vi.fn(),
   findByCollectionAndSlug: vi.fn(),
+  // Public visibility read used by every entry resolver (lane d1).
+  findVisibleByCollection: vi.fn(),
 }
 const mockResolveActorSessionDetails = vi.fn()
 
@@ -146,6 +148,7 @@ describe('GraphiQL + introspection auth gating (regression)', () => {
       },
     ])
     mockEntriesRepository.findAll.mockResolvedValue({ rows: [], total: 0 })
+    mockEntriesRepository.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
 
     const response = await app.handle(
       new Request('http://localhost/api/graphql', {
@@ -158,7 +161,10 @@ describe('GraphiQL + introspection auth gating (regression)', () => {
       })
     )
     expect(response.status).toBe(200)
-    expect(mockEntriesRepository.findAll).toHaveBeenCalledWith(
+    // Same contract, now carried by the public-visibility read that lane d1
+    // switched the resolvers to: the coerced `perPage` variable must reach the
+    // repository rather than being dropped on the way.
+    expect(mockEntriesRepository.findVisibleByCollection).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ perPage: 5 })
     )

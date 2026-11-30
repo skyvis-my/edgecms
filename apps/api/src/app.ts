@@ -1,7 +1,11 @@
 import { env } from 'cloudflare:workers'
 import { openapi } from '@elysia/openapi'
 import { Elysia } from 'elysia'
-import { warmPublicCache } from '@/cache/cache-warming'
+import {
+  createWarmCacheBudget,
+  PUBLIC_WARM_COLLECTION_BUDGET,
+  warmPublicCache,
+} from '@/cache/cache-warming'
 import { betterAuthPlugin, handleBetterAuth } from '@/auth/auth.middleware'
 import {
   ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
@@ -40,6 +44,7 @@ import {
 import {
   createMetricsRegistry,
   defaultMetricsRegistry,
+  incrementMetric,
   renderPrometheusText,
   type MetricSink,
   type MetricsRegistry,
@@ -618,8 +623,21 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
     // Warm per tenant: an unscoped findAll would mix tenants' collections and
     // let the first tenant win on slug collisions (cross-tenant cache poisoning).
     const tenants = await tenantsRepository.findAll(db, { limit: 100 })
-    for (const tenant of tenants) {
-      await warmPublicCache({
+    // One budget for the whole invocation. The caps above are per-tenant (100 tenants)
+    // and per-collection-list (100 rows), so alone they multiply out to ~10k subrequests
+    // against Cloudflare's 1,000/request ceiling — warming could never finish. Tenants are
+    // still warmed one iteration each, so the per-tenant scoping intent is untouched.
+    const budget = createWarmCacheBudget(PUBLIC_WARM_COLLECTION_BUDGET)
+    let warmedTotal = 0
+    let shedCollections = 0
+    let shedTenants = 0
+
+    for (const [index, tenant] of tenants.entries()) {
+      if (budget.remaining <= 0) {
+        shedTenants = tenants.length - index
+        break
+      }
+      const result = await warmPublicCache({
         db,
         kv: targetEnv.CACHE,
         getCollections: async (scopedDb) => {
@@ -633,6 +651,20 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
         },
         getCollectionList: (p) => publicService.getCollectionList({ ...p, tenantId: tenant.id }),
         getSingletonEntry: (p) => publicService.getSingletonEntry({ ...p, tenantId: tenant.id }),
+        budget,
+      })
+      warmedTotal += result.warmed
+      shedCollections += result.shed
+    }
+
+    if (shedTenants > 0 || shedCollections > 0) {
+      incrementMetric('public_cache_warming_budget_exhausted_total', { surface: 'request' })
+      logger.warn('public_cache_warming_budget_exhausted', {
+        tenants: tenants.length,
+        shedTenants,
+        shedCollections,
+        warmed: warmedTotal,
+        budget: PUBLIC_WARM_COLLECTION_BUDGET,
       })
     }
   })().catch((err) => {

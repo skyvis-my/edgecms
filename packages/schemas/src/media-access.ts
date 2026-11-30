@@ -112,14 +112,14 @@ export function canMutateTenantSurface(
 
 export function buildMediaMetadataSummary(
   metadata: MediaAltTextMetadata,
-  focalPoint?: MediaFocalPointMetadata
+  focalPoint?: MediaFocalPointMetadata | undefined
 ): {
   tenantSlug: string
   assetId: string
   altText: string
-  caption?: string
-  credit?: string
-  focalPoint?: { x: number; y: number }
+  caption?: string | undefined
+  credit?: string | undefined
+  focalPoint?: { x: number; y: number } | undefined
 } {
   return {
     tenantSlug: metadata.tenantSlug,

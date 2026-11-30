@@ -145,11 +145,9 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Check release readiness
-        # ADVISORY until the owner-gated pre-existing FAIL is resolved
-        # (apps/api/wrangler.toml LOCAL_DATABASE_ID / LOCAL_KV_NAMESPACE_ID
-        # placeholders need real Cloudflare provisioning). Once that check is
-        # green locally, REMOVE this continue-on-error to make the gate hard.
-        continue-on-error: true
+        # Hard gate. The placeholder condition this step used to wait on is now
+        # a WARN (default env) while remote env blocks still FAIL, so the job
+        # exits 0 on a clean checkout and merge-time drift is genuinely blocked.
         run: bun run check:release
 
   build:

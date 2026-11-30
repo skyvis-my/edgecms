@@ -1,6 +1,7 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { afterEach, describe, expect, it } from 'bun:test'
 import {
@@ -205,6 +206,52 @@ EDGE_CMS_COLLECTION=smoke-posts
     )
   })
 
+  // Round 5: a foreign dev server answering /health with JSON passes every
+  // liveness check the smoke script used to make, so the suite silently validated
+  // another repo's seeded database and printed "Starter smoke passed." for code
+  // the user never ran. Identity, not liveness, is the adoption condition.
+  it('refuses to smoke against a foreign JSON server on the target port', async () => {
+    const cwd = makeTempDir()
+    const targetDir = join(cwd, 'demo')
+
+    runCreateApp(['demo'], cwd)
+    spawnSync(process.execPath, ['scripts/seed.ts', '--reset'], {
+      cwd: targetDir,
+      encoding: 'utf8',
+    })
+
+    const foreign = Bun.serve({
+      port: 0,
+      fetch: () => Response.json({ status: 'ok', service: 'a-different-edgecms-checkout' }),
+    })
+
+    try {
+      // Async spawn: the fake server lives on this thread, so a blocking
+      // spawnSync would starve it and the child would hang on the probe.
+      const proc = Bun.spawn([process.execPath, 'scripts/smoke.ts'], {
+        cwd: targetDir,
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: {
+          ...process.env,
+          EDGE_CMS_URL: `http://127.0.0.1:${foreign.port}`,
+          EDGE_CMS_ADMIN_URL: `http://127.0.0.1:${foreign.port}`,
+        },
+      })
+      const [stdout, stderr] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+      ])
+      await proc.exited
+      const out = `${stdout}${stderr}`
+      expect(proc.exitCode).not.toBe(0)
+      expect(out).toContain('PORT COLLISION')
+      expect(out).not.toContain('Starter smoke passed.')
+    } finally {
+      foreign.stop()
+    }
+  }, 30_000)
+
   it('starts generated starter API and admin processes and verifies real CMS JSON and admin UI responses', async () => {
     const cwd = makeTempDir()
     const targetDir = join(cwd, 'demo')
@@ -387,4 +434,57 @@ function formatProcessFailureMessage(params: {
       ).toBe(0)
     }
   }, 30_000)
+})
+
+describe('starter template source of truth', () => {
+  const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
+  const repoRoot = dirname(dirname(packageDir))
+  const rootTemplateDir = join(repoRoot, 'templates', 'starter')
+  const packedTemplateDir = join(packageDir, 'dist', 'templates', 'starter')
+  const legacyTemplateDir = join(packageDir, 'templates', 'starter')
+
+  it('resolves the root template tree rather than a copy inside the package', () => {
+    expect(realpathSync(getTemplateDir('starter'))).toBe(realpathSync(rootTemplateDir))
+  })
+
+  it('has no second committed template copy inside the package', () => {
+    const tracked = spawnSync('git', ['ls-files', 'packages/create-app/templates'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    })
+
+    expect(tracked.status, tracked.stderr).toBe(0)
+
+    // A tracked path whose working-tree copy is deleted is a pending removal; only a copy that
+    // is both tracked and present can drift from the root tree without anything reading it.
+    const committedCopy = tracked.stdout
+      .split('\n')
+      .filter(Boolean)
+      .filter((file) => existsSync(join(repoRoot, file)))
+
+    expect(committedCopy, `Template copy shadowing the root source: ${committedCopy.join(', ')}`).toEqual([])
+    expect(existsSync(legacyTemplateDir), `${legacyTemplateDir} must not exist`).toBe(false)
+  })
+
+  it('still resolves the root tree after packing materialized the template', () => {
+    const check = spawnSync('bun', ['scripts/check-package.ts'], {
+      cwd: packageDir,
+      encoding: 'utf8',
+    })
+
+    expect(check.status, `${check.stdout}\n${check.stderr}`).toBe(0)
+    expect(existsSync(packedTemplateDir)).toBe(true)
+    expect(realpathSync(getTemplateDir('starter'))).toBe(realpathSync(rootTemplateDir))
+  })
+
+  it('leaves no unignored artifacts under the package after the pack check', () => {
+    const leftovers = spawnSync(
+      'git',
+      ['ls-files', '--others', '--exclude-standard', '--', 'packages/create-app/dist/templates'],
+      { cwd: repoRoot, encoding: 'utf8' },
+    )
+
+    expect(leftovers.status, leftovers.stderr).toBe(0)
+    expect(leftovers.stdout.trim()).toBe('')
+  })
 })

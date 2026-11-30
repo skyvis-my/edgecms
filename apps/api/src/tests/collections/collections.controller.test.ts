@@ -195,7 +195,8 @@ describe('collectionsController', () => {
     expect(mockCollectionsService.deleteById).toHaveBeenCalledWith(
       expect.anything(),
       'missing',
-      't1'
+      't1',
+      expect.objectContaining({ kv: expect.anything(), env: expect.anything() })
     )
   })
 

@@ -1,5 +1,6 @@
 import type { CommandContext } from '@/commands/engine'
 import { executeCommand } from '@/commands/engine'
+import { assetsRepository } from '@/assets/assets.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
@@ -9,9 +10,15 @@ import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { aiImportSources } from '@/database/schema/ai-imports.schema'
 import { and, asc, eq, isNull, lte } from 'drizzle-orm'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
+import { MAX_PER_PAGE } from '@/shared/utils/pagination'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
-import { createPreviewReceipt, markPreviewReceiptConsumed } from './preview-receipt.service'
+import {
+  computeCommandsHash,
+  createPreviewReceipt,
+  markPreviewReceiptConsumed,
+} from './preview-receipt.service'
 import {
   stageWordPressImportCommands,
   parseWordPressWxr,
@@ -31,6 +38,23 @@ export {
 const TEXT_LIMIT = 100_000
 const FILE_LIMIT = 5_000_000
 const RETENTION_DAYS = 30
+/**
+ * Hard ceiling on sources per batch. `listSources` reads the newest
+ * `MAX_PER_PAGE` rows in one window, so a batch larger than the read window could
+ * only ever be analyzed as a silent subset; capping the inbound writes at the same
+ * number is what makes the window provably complete.
+ */
+export const MAX_SOURCES_PER_BATCH = MAX_PER_PAGE
+/** Byte ceilings the controller converts into pre-parse request budgets. */
+export const MAX_SOURCE_TEXT_BYTES = TEXT_LIMIT
+export const MAX_SOURCE_FILE_BYTES = FILE_LIMIT
+/**
+ * Accepted suggestions one dry-run/apply may project. Paging stops here and the read
+ * is refused (never truncated) past it: every suggestion turns into a sequential
+ * command against live content, so an unbounded set is both a wall-clock and a
+ * blast-radius risk on a Worker invocation.
+ */
+const MAX_APPLIED_SUGGESTIONS = 1_000
 const TEXT_CONTENT_TYPES = new Set([
   'text/plain',
   'text/csv',
@@ -155,12 +179,94 @@ function parseRecord(value: unknown): Record<string, unknown> {
     : {}
 }
 
-function commandHash(commands: CommandEnvelope[]): Promise<string> {
-  return sha256(JSON.stringify(commands))
-}
-
 function suggestionValue(suggestion: AiSuggestion): unknown {
   return suggestion.editedValueJson ?? suggestion.suggestedValueJson
+}
+
+/** An apply outcome tagged with the canonical hash of the command that produced it. */
+type ApplyOutcome = CommandResult & { commandHash?: string }
+
+/**
+ * Every `accepted` suggestion of a set, paged to convergence.
+ *
+ * `listSuggestions` clamps `perPage` to 100 and returns the real `total`, so a
+ * single-window read silently drops suggestion 101+ while the caller stamps the set
+ * `applied`. Refusing past `MAX_APPLIED_SUGGESTIONS` (naming the overflow) and
+ * stopping on a page that yields nothing new are both fail-closed: a truncated
+ * review must never look like a completed apply.
+ */
+async function collectAcceptedSuggestions(
+  db: Database,
+  suggestionSetId: string,
+  tenantId?: string
+): Promise<AiSuggestion[]> {
+  const rows: AiSuggestion[] = []
+  const seen = new Set<string>()
+  for (let page = 1; ; page += 1) {
+    const window = await aiImportsRepository.listSuggestions(db, suggestionSetId, tenantId, {
+      perPage: MAX_PER_PAGE,
+      page,
+      status: 'accepted',
+    })
+    if (window.total > MAX_APPLIED_SUGGESTIONS) {
+      throw new Error(
+        `AI import review supports at most ${MAX_APPLIED_SUGGESTIONS} accepted suggestions per set (${window.total} accepted, ${window.total - MAX_APPLIED_SUGGESTIONS} over the cap); narrow the selection before the dry-run`
+      )
+    }
+    let fresh = 0
+    for (const row of window.rows) {
+      if (seen.has(row.id)) continue
+      seen.add(row.id)
+      rows.push(row)
+      fresh += 1
+    }
+    if (rows.length >= window.total || window.rows.length === 0) return rows
+    if (fresh === 0) {
+      throw new Error(
+        `AI import review could not page past ${rows.length} of ${window.total} accepted suggestions`
+      )
+    }
+  }
+}
+
+/**
+ * Project accepted rows into the reviewed command plan. Both the dry-run hash and
+ * the apply execution source come from THIS function, so the two are comparable;
+ * `dryRunPayloadJson` stays as evidence of what was reviewed, never as the payload
+ * that runs.
+ *
+ * The rows are re-sorted here because `listSuggestions` orders by `createdAt` alone and
+ * `analyze` stamps every suggestion of a set with the same millisecond: without a unique
+ * tie-break the two projections could differ by ORDER alone, and the plan digest (which is
+ * order-sensitive) would report a stale dry-run for a review nobody touched.
+ */
+function planCommandsFromRows(rows: AiSuggestion[], userId: string): CommandEnvelope[] {
+  const ordered = [...rows].sort(
+    (left, right) =>
+      right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id)
+  )
+  return buildCommandPayloads(ordered).map((command) => ({
+    ...command,
+    actor: { userId, source: 'ai' as const },
+    dryRun: true,
+  }))
+}
+
+/**
+ * Prior successful outcomes, grouped by the canonical hash of the command they describe.
+ * A list per hash (not a set of hashes) so a plan containing two canonically identical
+ * commands consumes only as many skips as there were actual successes.
+ */
+function priorAppliedResults(stored: unknown[] | null | undefined): Map<string, ApplyOutcome[]> {
+  const applied = new Map<string, ApplyOutcome[]>()
+  for (const entry of (stored ?? []) as Partial<ApplyOutcome>[]) {
+    if (entry?.status === 'success' && typeof entry.commandHash === 'string' && entry.commandId) {
+      const prior = applied.get(entry.commandHash) ?? []
+      prior.push(entry as ApplyOutcome)
+      applied.set(entry.commandHash, prior)
+    }
+  }
+  return applied
 }
 
 export function buildCommandPayloads(suggestions: AiSuggestion[]): CommandEnvelope[] {
@@ -254,19 +360,31 @@ export const aiImportService = {
   ) {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')
+    // Inbound bound: without it a caller could queue an unbounded number of source
+    // rows that `analyze` can never read back (newest 100 only), i.e. a permanent
+    // invisible write amplification.
+    if ((batch.sourceCount ?? 0) >= MAX_SOURCES_PER_BATCH) {
+      throw new Error(
+        `Import batch supports at most ${MAX_SOURCES_PER_BATCH} sources (${batch.sourceCount} already added)`
+      )
+    }
 
     const timestamp = nowIso()
     if (input.kind === 'text') {
+      const rawBytes = new TextEncoder().encode(input.text).byteLength
+      // Byte-accurate size bound BEFORE `normalizeText`: the whole-buffer
+      // `replace(/\s+/g, ' ')` must not run on an attacker-sized string only for the
+      // caller to be told it was too large, and `length` under-reports UTF-8.
+      if (rawBytes > TEXT_LIMIT) throw new Error('Source text is too large')
       const text = normalizeText(input.text)
       if (!text) throw new Error('Source text is required')
-      if (input.text.length > TEXT_LIMIT) throw new Error('Source text is too large')
       return aiImportsRepository.createSource(db, {
         id: crypto.randomUUID(),
         batchId,
         tenantId,
         kind: 'text',
         contentType: 'text/plain',
-        sizeBytes: new TextEncoder().encode(input.text).byteLength,
+        sizeBytes: rawBytes,
         extractionStatus: 'ready',
         extractedText: text,
         hash: await sha256(text),
@@ -276,14 +394,21 @@ export const aiImportService = {
     }
 
     if (input.kind === 'asset') {
+      const existingAssetId = input.existingAssetId?.trim()
+      if (!existingAssetId) throw new Error('Existing asset id is required')
+      // Tenant-scoped existence check: the id is echoed back through
+      // GET /import-batches/:batchId, so an unvalidated write would turn the batch
+      // detail into a cross-tenant asset-existence oracle.
+      const asset = await assetsRepository.findById(db, existingAssetId, tenantId)
+      if (!asset) throw new Error('Existing asset was not found in this tenant')
       return aiImportsRepository.createSource(db, {
         id: crypto.randomUUID(),
         batchId,
         tenantId,
         kind: 'asset',
-        existingAssetId: input.existingAssetId,
+        existingAssetId,
         extractionStatus: 'ready',
-        mediaSummaryJson: { existingAssetId: input.existingAssetId },
+        mediaSummaryJson: { existingAssetId },
         expiresAt: expiresAt(),
         createdAt: timestamp,
       })
@@ -464,6 +589,15 @@ export const aiImportService = {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')
     const sources = await aiImportsRepository.listSources(db, batchId, tenantId)
+    // `listSources` is a newest-`MAX_SOURCES_PER_BATCH` window while
+    // `batch.sourceCount` is the true number, so a batch that outgrew the window must
+    // never certify a suggestion set as a complete analysis of the upload.
+    const sourceTotal = batch.sourceCount ?? 0
+    if (sourceTotal > sources.length) {
+      throw new Error(
+        `Import batch has ${sourceTotal} sources but only ${sources.length} fit the ${MAX_SOURCES_PER_BATCH}-row analysis window (${sourceTotal - sources.length} would be skipped); split the batch or remove sources`
+      )
+    }
     const usableSources = sources.filter((source) => source.extractionStatus === 'ready')
     if (usableSources.length === 0) throw new Error('No extracted source is ready for analysis')
 
@@ -631,15 +765,13 @@ export const aiImportService = {
   ) {
     const suggestionSet = await aiImportsRepository.findSuggestionSet(db, suggestionSetId, tenantId)
     if (!suggestionSet) throw new Error('Suggestion set was not found')
-    const { rows } = await aiImportsRepository.listSuggestions(db, suggestionSet.id, tenantId, {
-      perPage: 100,
-      status: 'accepted',
-    })
-    const commands = buildCommandPayloads(rows).map((command) => ({
-      ...command,
-      actor: { userId, source: 'ai' as const },
-      dryRun: true,
-    }))
+    const rows = await collectAcceptedSuggestions(db, suggestionSet.id, tenantId)
+    const commands = planCommandsFromRows(rows, userId)
+    // Nothing accepted means nothing to preview: without this, the dry-run stored the digest
+    // of an empty plan and Apply could then report the batch as applied without executing.
+    if (commands.length === 0) {
+      throw new Error('Suggestion set has no accepted suggestions to preview; accept suggestions or re-analyze first')
+    }
     const context: CommandContext = {
       db,
       kv,
@@ -651,7 +783,9 @@ export const aiImportService = {
     for (const command of commands) {
       results.push(await executeCommand(context, command))
     }
-    const dryRunHash = await commandHash(commands)
+    // Canonical (timestamp-free) digest: the apply pass re-projects the same rows
+    // later, and `nowIso()` inside each envelope must not be what decides staleness.
+    const dryRunHash = await computeCommandsHash(commands)
     await aiImportsRepository.updateSuggestionSet(db, suggestionSet.id, tenantId, {
       status: 'dry_run_ready',
       dryRunHash,
@@ -672,16 +806,58 @@ export const aiImportService = {
   ) {
     const suggestionSet = await aiImportsRepository.findSuggestionSet(db, suggestionSetId, tenantId)
     if (!suggestionSet) throw new Error('Suggestion set was not found')
+    // A spent set stays spent: without this, a second Apply re-ran every
+    // `create_entry` in the reviewed plan.
+    if (suggestionSet.status === 'applied') {
+      throw new Error('Suggestion set is already applied; re-analyze before applying again')
+    }
     if (!suggestionSet.dryRunHash || suggestionSet.dryRunHash !== dryRunHash) {
       throw new Error('Latest dry-run hash is required before apply')
     }
-    const commands = ((suggestionSet.dryRunPayloadJson ?? []) as CommandEnvelope[]).map((command) => ({
-      ...command,
-      actor: { userId, source: 'ai' as const },
-      dryRun: false,
-    }))
-    const currentHash = await commandHash(commands.map((command) => ({ ...command, dryRun: true })))
-    if (currentHash !== dryRunHash) throw new Error('Dry-run payload is stale')
+
+    // The execution source is the CURRENT accepted rows, re-projected exactly as the
+    // dry-run projected them. `dryRunPayloadJson` is evidence of what was reviewed —
+    // trusting it let a row rejected or edited after the dry-run apply anyway (the
+    // stored array was hashed against itself, so the staleness branch could not fire).
+    const rows = await collectAcceptedSuggestions(db, suggestionSet.id, tenantId)
+    const plan = planCommandsFromRows(rows, userId)
+    const planHash = await computeCommandsHash(plan)
+    if (planHash !== suggestionSet.dryRunHash) {
+      logger.warn('ai_import_apply_stale_dry_run', {
+        suggestionSetId: suggestionSet.id,
+        tenantId: tenantScope(tenantId),
+        acceptedNow: plan.length,
+        reviewed: (suggestionSet.dryRunPayloadJson ?? []).length,
+      })
+      incrementMetric('ai_import_apply_total', { outcome: 'stale' })
+      throw new Error(
+        'Dry-run payload is stale: the accepted suggestions changed after the dry-run, run the dry-run again before applying'
+      )
+    }
+
+    // Reachable only for a set whose empty dry-run predates the dry-run guard above: the
+    // staleness check passes (empty matches empty), so refuse here rather than mark the
+    // batch applied with nothing executed.
+    if (plan.length === 0) {
+      incrementMetric('ai_import_apply_total', { outcome: 'empty' })
+      throw new Error('Suggestion set has no accepted suggestions to apply; accept suggestions or re-analyze first')
+    }
+
+    const planHashes = await Promise.all(plan.map((command) => computeCommandsHash([command])))
+    const alreadyApplied = priorAppliedResults(suggestionSet.commandResultJson)
+    const outcomes: (ApplyOutcome | undefined)[] = Array.from({ length: plan.length })
+    const pending: { index: number; command: CommandEnvelope; commandHash: string }[] = []
+    plan.forEach((command, index) => {
+      const commandHash = planHashes[index] as string
+      // Carried forward verbatim (real command id and executedAt included) so the cursor
+      // survives this pass instead of being lost or restated.
+      const prior = alreadyApplied.get(commandHash)?.shift()
+      if (prior) {
+        outcomes[index] = prior
+        return
+      }
+      pending.push({ index, command, commandHash })
+    })
 
     const context: CommandContext = {
       db,
@@ -691,36 +867,55 @@ export const aiImportService = {
       requestMeta,
     }
     // AI-originated executions require a verified preview receipt (engine
-    // enforcement). Mint one for the exact reviewed payload; the dryRunHash
-    // check above already guarantees the payload matches the reviewed dry run.
-    const receipt = await createPreviewReceipt({ commands, userId, tenantId, kv })
-    const results: CommandResult[] = []
-    for (const command of commands) {
-      // Batch correlation via transactionId prevents premature receipt
-      // consumption on the first sub-command (mirrors ai.service execution).
+    // enforcement). Mint one for the reviewed plan; the hash check above guarantees
+    // the plan is what the reviewer saw.
+    const receipt = await createPreviewReceipt({ commands: plan, userId, tenantId, kv })
+    for (const { index, command, commandHash } of pending) {
       const envelopeToRun =
-        commands.length > 1
-          ? { ...command, previewReceipt: undefined, transactionId: receipt.receiptId }
-          : { ...command, previewReceipt: receipt.receiptId }
+        pending.length > 1
+          ? { ...command, dryRun: false, previewReceipt: undefined, transactionId: receipt.receiptId }
+          : { ...command, dryRun: false, previewReceipt: receipt.receiptId }
       const result = await executeCommand(context, envelopeToRun)
-      results.push(result)
+      outcomes[index] = { ...result, commandHash }
       if (result.status === 'failed') break
     }
+    const results = outcomes.filter((outcome): outcome is ApplyOutcome => outcome !== undefined)
     const failed = results.some((result) => result.status === 'failed')
+    const lastSuccess = [...results].reverse().find((result) => result.status === 'success')
     if (!failed) {
       await markPreviewReceiptConsumed(receipt.receiptId, kv, tenantId)
+    } else {
+      logger.warn('ai_import_apply_partial_failure', {
+        suggestionSetId: suggestionSet.id,
+        tenantId: tenantScope(tenantId),
+        planned: plan.length,
+        attempted: results.length,
+        succeeded: results.filter((result) => result.status === 'success').length,
+        skippedOnRetry: plan.length - pending.length,
+      })
     }
+    incrementMetric('ai_import_apply_total', { outcome: failed ? 'partial_failure' : 'applied' })
     await aiImportsRepository.updateSuggestionSet(db, suggestionSet.id, tenantId, {
+      // `commandResultJson` doubles as the apply cursor: each entry carries the
+      // canonical hash of the command it describes, so a retry after a partial
+      // failure skips what already landed instead of duplicating it.
       status: failed ? 'ready' : 'applied',
       commandResultJson: results,
     })
     if (!failed) {
       await aiImportsRepository.updateBatch(db, suggestionSet.batchId, tenantId, {
         status: 'applied',
-        appliedCommandId: results[0]?.commandId,
+        appliedCommandId: lastSuccess?.commandId,
       })
     }
-    return { commands, commandResults: results, status: failed ? 'partial_failure' : 'applied' }
+    return {
+      commands: plan.map((command) => ({ ...command, dryRun: false })),
+      commandResults: results,
+      status: failed ? ('partial_failure' as const) : ('applied' as const),
+      plannedCount: plan.length,
+      attemptedCount: pending.length,
+      skippedCount: plan.length - pending.length,
+    }
   },
 
   async stageWordPressImport(

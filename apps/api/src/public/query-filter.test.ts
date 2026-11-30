@@ -133,24 +133,24 @@ describe('parsePublicFilters', () => {
 })
 
 describe('hashFilterParams', () => {
-  it('returns stable hash for same filters', () => {
+  it('returns stable hash for same filters', async () => {
     const filters = [{ field: 'data.status', operator: 'eq' as const, value: 'active' }]
     const sort = [{ field: 'createdAt', order: 'desc' as const }]
-    const hash1 = hashFilterParams(filters, sort)
-    const hash2 = hashFilterParams(filters, sort)
+    const hash1 = await hashFilterParams(filters, sort)
+    const hash2 = await hashFilterParams(filters, sort)
     expect(hash1).toBe(hash2)
   })
 
-  it('returns "none" for empty filters and no sort', () => {
-    expect(hashFilterParams([], [])).toBe('none')
+  it('returns "none" for empty filters and no sort', async () => {
+    expect(await hashFilterParams([], [])).toBe('none')
   })
 
-  it('returns different hashes for different filters', () => {
-    const hash1 = hashFilterParams(
+  it('returns different hashes for different filters', async () => {
+    const hash1 = await hashFilterParams(
       [{ field: 'data.a', operator: 'eq' as const, value: 'x' }],
       []
     )
-    const hash2 = hashFilterParams(
+    const hash2 = await hashFilterParams(
       [{ field: 'data.b', operator: 'eq' as const, value: 'y' }],
       []
     )
@@ -225,13 +225,13 @@ describe('buildDrizzleConditions', () => {
     expect(clause).toBeDefined()
   })
 
-  it('hashes multi-sort for cache key', () => {
+  it('hashes multi-sort for cache key', async () => {
     const { hashFilterParams } = require(`../public/query-filter?bypass=${Date.now() + 6}`)
     const sort = [
       { field: 'createdAt', order: 'desc' as const },
       { field: 'slug', order: 'asc' as const },
     ]
-    const hash = hashFilterParams([], sort)
+    const hash = await hashFilterParams([], sort)
     expect(hash).not.toBe('none')
   })
 

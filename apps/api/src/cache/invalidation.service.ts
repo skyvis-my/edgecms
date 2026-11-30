@@ -1,7 +1,11 @@
+import { inArray } from 'drizzle-orm'
+import { cacheTags } from '@/database/schema'
 import type { Database } from '@/database/db'
+import type { Env } from '@/env'
 import { entriesRepository } from '@/entries/entries.repository'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
+import { cdnPurgeService } from './cdn-purge.service'
 import { kvService } from './kv.service'
 import { snapshotService } from './snapshot.service'
 
@@ -294,4 +298,147 @@ export async function extractCacheTagsFromCommand(
   }
 
   return [...tags]
+}
+
+/** `cache_tags` rows removed per DELETE statement (matches the tag read chunk). */
+export const CACHE_TAG_TEARDOWN_CHUNK_SIZE = 50
+
+function deletedRowCount(result: unknown): number {
+  const candidate = result as { meta?: { changes?: unknown }; changes?: unknown } | null | undefined
+  if (typeof candidate?.meta?.changes === 'number') return candidate.meta.changes
+  if (typeof candidate?.changes === 'number') return candidate.changes
+  return 0
+}
+
+export interface CollectionCacheDestroyResult {
+  /** Snapshot base keys whose version counter moved (KV blobs age out on TTL). */
+  invalidatedKeys: string[]
+  /** `cache_tags` mirror rows physically removed for this collection. */
+  tagRowsRemoved: number
+  /** CDN purge outcome, or `not_attempted` when no env was supplied. */
+  cdnPurge: string
+  /** Set when part of the teardown could not run. */
+  reason?: string
+}
+
+/**
+ * Tear down the whole cache family of a collection that no longer exists.
+ *
+ * `invalidateByTags` is the churn path: it bumps version counters and leaves the
+ * `cache_tags` rows for the periodic sweep. A destroyed collection has no future
+ * write to refresh those rows, so they would keep the purge index (and the stale
+ * payload behind it) alive for the sweep window. This entry point does three
+ * things the churn path cannot:
+ *
+ * 1. bumps every (tenant, collection, locale) version counter the collection is
+ *     indexed under, so the cached payload stops being addressable;
+ *  2. deletes the `cache_tags` rows resolved from those keys (by snapshot key,
+ *     never by tag — `locale:<code>` rows belong to other collections too);
+ *  3. purges both edge tag forms the public response carried: `collection:<id>`
+ *     (mirror tag) and `collection:<slug>` (response `Cache-Tag`). `locale:<code>`
+ *     is deliberately NOT purged: it is zone-wide and shared by every collection,
+ *     so purging it would evict unrelated tenants' hot content for one delete.
+ *
+ * Nothing here may fail the mutation it follows: a missing KV binding or a dead
+ * CDN API must leave the operator a loud record, not a rolled-back delete.
+ */
+export async function destroyCollectionCache(params: {
+  db: Database
+  kv?: KVNamespace
+  env?: Partial<Env>
+  collectionId: string
+  collectionSlug: string
+}): Promise<CollectionCacheDestroyResult> {
+  const { db, kv, env, collectionId, collectionSlug } = params
+  const mirrorTags = [`collection:${collectionId}`]
+  let invalidatedKeys: string[] = []
+  let tagRowsRemoved = 0
+  let reason: string | undefined
+
+  if (!kv) {
+    incrementMetric('collection_cache_destroy_skipped_total', { reason: 'missing_kv_binding' })
+    logger.warn('collection_cache_destroy_skipped', {
+      reason: 'missing_kv_binding',
+      collectionId,
+      collectionSlug,
+      detail: 'no KV binding: stale snapshots stay reachable until their TTL on this tenant',
+    })
+    reason = 'missing_kv_binding'
+  } else {
+    try {
+      const result = await invalidateByTags(db, kv, mirrorTags)
+      invalidatedKeys = result.invalidatedKeys
+    } catch (err) {
+      reason = 'kv_invalidate_failed'
+      incrementMetric('collection_cache_destroy_skipped_total', { reason })
+      logger.error('collection_cache_destroy_failed', {
+        collectionId,
+        collectionSlug,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  // Purge-index teardown runs even without KV: the rows are D1 state and would
+  // otherwise keep pointing at a collection that no longer exists.
+  try {
+    const snapshotKeys = await snapshotService.getSnapshotKeysByTags(db, mirrorTags)
+    for (let i = 0; i < snapshotKeys.length; i += CACHE_TAG_TEARDOWN_CHUNK_SIZE) {
+      const chunk = snapshotKeys.slice(i, i + CACHE_TAG_TEARDOWN_CHUNK_SIZE)
+      const result = await db.delete(cacheTags).where(inArray(cacheTags.snapshotKey, chunk))
+      tagRowsRemoved += deletedRowCount(result) || chunk.length
+    }
+  } catch (err) {
+    logger.error('collection_cache_tag_teardown_failed', {
+      collectionId,
+      collectionSlug,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+
+  let cdnPurge = 'not_attempted'
+  if (env) {
+    try {
+      const result = await cdnPurgeService.purgeCloudflareCacheTags(env, [
+        ...mirrorTags,
+        `collection:${collectionSlug}`,
+      ])
+      cdnPurge = result.outcome
+      if (result.skipped) {
+        incrementMetric('cdn_purge_skipped_total', {
+          reason: result.reason ?? 'unconfigured',
+          path: 'collection_destroy',
+        })
+        logger.warn('cdn_purge_skipped', {
+          path: 'collection_destroy',
+          reason: result.reason ?? 'unconfigured',
+          collectionSlug,
+          detail: 'edge cache still holds the deleted collection until TTL',
+        })
+      }
+    } catch (err) {
+      cdnPurge = 'failed'
+      logger.error('cdn_purge_error', {
+        path: 'collection_destroy',
+        collectionSlug,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  if (invalidatedKeys.length > 0 || tagRowsRemoved > 0) {
+    logger.info('collection_cache_destroyed', {
+      collectionSlug,
+      invalidatedKeys: invalidatedKeys.length,
+      tagRowsRemoved,
+      cdnPurge,
+    })
+  }
+
+  return {
+    invalidatedKeys,
+    tagRowsRemoved,
+    cdnPurge,
+    ...(reason ? { reason } : {}),
+  }
 }

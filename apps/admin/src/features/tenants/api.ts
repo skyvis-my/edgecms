@@ -61,6 +61,8 @@ export type Tenant = {
   userCount?: number
 }
 
+export type TenantWorkspace = Pick<Tenant, 'id' | 'name' | 'slug'>
+
 export type TenantDetail = Tenant & {
   users: TenantUser[]
 }
@@ -173,11 +175,22 @@ export function useCurrentTenantSlug() {
 /**
  * Hook to fetch all tenants (super-admin only)
  */
-export function useTenants() {
+export function useTenants(enabled = true) {
   return useQuery({
     queryKey: tenantsKeys.all,
     queryFn: async () => edenGet<Tenant[]>('/admin/tenants'),
+    enabled,
     staleTime: 10 * 60 * 1000,
+  })
+}
+
+/** Fetch the signed-in user's active tenant memberships. */
+export function useTenantWorkspaces(userId: unknown) {
+  const workspaceUserId = typeof userId === 'string' ? userId : null
+  return useQuery({
+    queryKey: ['tenant-workspaces', workspaceUserId],
+    queryFn: () => edenGet<TenantWorkspace[]>('/me/tenants'),
+    enabled: !!workspaceUserId,
   })
 }
 

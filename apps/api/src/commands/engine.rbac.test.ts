@@ -270,19 +270,43 @@ describe('executor-side RBAC in executeCommand', () => {
       )
       expect(result.status).toBe('success')
     })
+
+    it('gates source sync: it carries an authenticated user, not a machine identity', async () => {
+      // Round 5 root landing. The only producer of source 'sync' in the tree is
+      // sync.service.ts:235, reached solely from POST /api/admin/sync/push
+      // (auth: true, no role check), and it stamps the *caller's* userId. The
+      // exemption this case used to assert let a viewer-role device author
+      // createEntry/updateEntry/deleteEntry past the boundary that
+      // POST /api/admin/commands enforces for the same person.
+      const denied = await executeCommand(
+        { db: makeRoleDb({}), actor: { userId: 'user1', source: 'sync' }, actorRole: 'viewer' },
+        envelope({ actor: { userId: 'user1', source: 'sync' } })
+      )
+      expect(denied.status).toBe('failed')
+      expect(denied.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      const allowed = await executeCommand(
+        { db: makeRoleDb({}), actor: { userId: 'user1', source: 'sync' }, actorRole: 'editor' },
+        envelope({ actor: { userId: 'user1', source: 'sync' } })
+      )
+      expect(allowed.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
   })
 
   describe('internal / system flows stay exempt', () => {
-    it('allows sync and scheduler sources even with a viewer role present', async () => {
-      for (const source of ['sync', 'scheduler'] as const) {
-        const ctx: CommandContext = {
-          db: makeRoleDb({}),
-          actor: { userId: 'user1', source },
-          actorRole: 'viewer',
-        }
-        const result = await executeCommand(ctx, envelope({ actor: { userId: 'user1', source } }))
-        expect(result.status).toBe('success')
+    it('keeps the machine scheduler exempt even with a viewer role present', async () => {
+      const ctx: CommandContext = {
+        db: makeRoleDb({}),
+        actor: { userId: 'user1', source: 'scheduler' },
+        actorRole: 'viewer',
       }
+      const result = await executeCommand(
+        ctx,
+        envelope({ actor: { userId: 'user1', source: 'scheduler' } })
+      )
+      expect(result.status).toBe('success')
     })
 
     it('allows envelopes without a userId', async () => {

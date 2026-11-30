@@ -42,12 +42,102 @@ function scheduleOrAwaitSchedulerNotify(
 }
 
 /**
+ * Durable cancel of BOTH scheduler transitions for an entry.
+ *
+ * Returns `true` when the DO cancel could not be confirmed, so callers can
+ * surface `schedulerSyncRequired`. The cancelled intents are written BEFORE the
+ * best-effort DO calls and only marked done once the DO confirms, so a lost
+ * cancel is replayed by the sweeper instead of leaving a phantom publish armed.
+ *
+ * Shared with the immediate publish/unpublish handlers: any status change that
+ * supersedes a scheduled transition must de-arm it, not just rewrite the row.
+ */
+export async function cancelDurableSchedule(
+  ctx: Parameters<CommandHandler>[0],
+  entryId: string
+): Promise<boolean> {
+  await scheduleIntentsRepository.upsertIntent(ctx.db, {
+    entryId,
+    transitionType: 'publish',
+    scheduledAt: null,
+    tenantScope: ctx.tenantScope,
+    status: 'cancelled',
+  })
+  await scheduleIntentsRepository.upsertIntent(ctx.db, {
+    entryId,
+    transitionType: 'unpublish',
+    scheduledAt: null,
+    tenantScope: ctx.tenantScope,
+    status: 'cancelled',
+  })
+
+  let schedulerSyncRequired = false
+  try {
+    if (ctx.env) {
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: ctx.tenantScope ?? 'global' })
+      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: ctx.tenantScope ?? 'global' })
+      // Only done when the DO confirms: without env there is nothing to
+      // confirm against, so the intents stay open for the sweeper.
+      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')
+      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'unpublish')
+    }
+  } catch (err) {
+    schedulerSyncRequired = true
+    logger.error('scheduler_cancel_failed_sync_required', {
+      error: err instanceof Error ? err.message : String(err),
+      entryId,
+      retryable: true,
+    })
+  }
+  return schedulerSyncRequired
+}
+
+/**
+ * Is a schedule timestamp safe to persist and hand to the DO?
+ *
+ * `publishAt`/`unpublishAt` reach these handlers as unbounded strings: the
+ * published payload schemas declare `publishAt: timestamp` with no date format
+ * (packages/schemas/src/commands.ts:123-127) and the controller validates the
+ * body only as `Record(String, Unknown)`, then the handlers cast
+ * `as { publishAt: string }`. A non-parseable value poisons both downstream
+ * paths: the DO rejects it at /add but the command still reports success (the
+ * notify is detached and swallowed), and the intent row keeps the garbage
+ * forever — markFailed only pushes nextAttemptAt, `attempts` has no cap and
+ * claimPending orders by createdAt, so poison rows permanently occupy sweeper
+ * slots. Semantics intentionally match the DO's own `parseScheduledAtMs`
+ * (publish-scheduler.do.ts:121-125 — non-empty string, finite epoch millis), but
+ * it is NOT imported from there: that module value-imports
+ * `@/commands/engine`, so importing it here makes the registry literal at
+ * engine.ts:166 read `handleSchedulePublish` while it is still in its TDZ and
+ * the whole module graph fails to load. A shared home for this guard is filed as
+ * follow-up; a missing/blank value is rejected rather than defaulted.
+ */
+function isValidScheduleAt(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length === 0) return false
+  return Number.isFinite(new Date(value).getTime())
+}
+
+/**
  * Handle schedulePublish command.
  * Validates lifecycle transition, sets publishAt timestamp, transitions to 'scheduled' status,
  * and notifies the Durable Object scheduler.
  */
-export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
+export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimisticVersion) => {
   const { entryId, publishAt } = payload as { entryId: string; publishAt: string }
+
+  if (!isValidScheduleAt(publishAt)) {
+    logger.warn('schedule_publish_at_invalid', {
+      entryId,
+      publishAt: typeof publishAt === 'string' ? publishAt.slice(0, 40) : typeof publishAt,
+    })
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: "'publishAt' must be a parseable date string (ISO 8601)",
+      },
+    }
+  }
 
   // Fetch current entry
   const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
@@ -77,7 +167,7 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
     entryId,
     { status: 'scheduled', publishAt },
     ctx.actor.userId,
-    undefined,
+    optimisticVersion,
     ctx.tenantScope
   )
 
@@ -135,8 +225,23 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload) => {
  * Sets unpublishAt timestamp on a published entry and notifies the DO scheduler.
  * Entry stays 'published' — unpublish occurs when the alarm fires.
  */
-export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
+export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, optimisticVersion) => {
   const { entryId, unpublishAt } = payload as { entryId: string; unpublishAt: string }
+
+  if (!isValidScheduleAt(unpublishAt)) {
+    logger.warn('schedule_unpublish_at_invalid', {
+      entryId,
+      unpublishAt:
+        typeof unpublishAt === 'string' ? unpublishAt.slice(0, 40) : typeof unpublishAt,
+    })
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: "'unpublishAt' must be a parseable date string (ISO 8601)",
+      },
+    }
+  }
 
   // Fetch current entry
   const entryResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
@@ -171,7 +276,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
     entryId,
     { unpublishAt },
     ctx.actor.userId,
-    undefined,
+    optimisticVersion,
     ctx.tenantScope
   )
 
@@ -223,7 +328,7 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload) => {
  * Handle cancelSchedule command.
  * Clears publishAt/unpublishAt timestamps and transitions scheduled entries back to draft.
  */
-export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
+export const handleCancelSchedule: CommandHandler = async (ctx, payload, optimisticVersion) => {
   const { entryId } = payload as { entryId: string }
 
   // Fetch current entry
@@ -255,7 +360,7 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
     entryId,
     updates,
     ctx.actor.userId,
-    undefined,
+    optimisticVersion,
     ctx.tenantScope
   )
 
@@ -265,41 +370,9 @@ export const handleCancelSchedule: CommandHandler = async (ctx, payload) => {
 
   // Durable cancel intents first: if the DO cancel below is lost, the
   // sweeper re-issues it (prevents phantom publish after cancel).
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
-    entryId,
-    transitionType: 'publish',
-    scheduledAt: null,
-    tenantScope: ctx.tenantScope,
-    status: 'cancelled',
-  })
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
-    entryId,
-    transitionType: 'unpublish',
-    scheduledAt: null,
-    tenantScope: ctx.tenantScope,
-    status: 'cancelled',
-  })
-  // Outbox note: DB update committed; DO cancel best-effort with retry flag on failure.
-  // Fence: surface schedulerSyncRequired so callers/sweepers reconcile publishAt vs DO queue
-  // (prevents phantom publish after cancel when the DO call is lost).
-  let schedulerSyncRequired = false
-  try {
-    if (ctx.env) {
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: ctx.tenantScope ?? 'global' })
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: ctx.tenantScope ?? 'global' })
-      // Only done when the DO confirms: without env there is nothing to
-      // confirm against, so the intents stay open for the sweeper.
-      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')
-      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'unpublish')
-    }
-  } catch (err) {
-    schedulerSyncRequired = true
-    logger.error('scheduler_cancel_failed_sync_required', {
-      error: err instanceof Error ? err.message : String(err),
-      entryId,
-      retryable: true,
-    })
-  }
+  // Fence: surface schedulerSyncRequired so callers/sweepers reconcile publishAt
+  // vs DO queue (prevents phantom publish after cancel when the DO call is lost).
+  const schedulerSyncRequired = await cancelDurableSchedule(ctx, entryId)
 
   return {
     success: true,

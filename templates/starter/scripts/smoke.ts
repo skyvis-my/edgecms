@@ -1,3 +1,13 @@
+// Starter smoke entry point.
+//
+// Base URLs are read from the environment so a port collision with another local
+// project does not require editing this file:
+//   EDGE_CMS_URL        -> API base,   default http://localhost:8787
+//   EDGE_CMS_ADMIN_URL  -> Admin base, default http://localhost:5173
+// `bun run smoke` (this template's package.json) inherits the shell environment,
+// so `EDGE_CMS_URL=http://localhost:9787 bun run smoke` retargets the suite. The
+// defaults are not re-typed here: they come from `requiredEnv` below, which is
+// also the value contract asserted against `.env.example`, so the two cannot drift.
 import { existsSync, readFileSync } from 'node:fs'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { resolve } from 'node:path'
@@ -126,6 +136,65 @@ async function waitForEndpoint(url: string, timeoutMs = 8000): Promise<boolean> 
 
 const childrenToCleanup: ChildProcess[] = []
 
+// A response that is not JSON here means something else answered on this port:
+// `waitForEndpoint`/`res.ok` only prove *a* server replied, and a stray workerd,
+// wrangler or vite dev process from another repo happily answers 200 with HTML.
+// Parsing that with `res.json()` surfaces as a bare syntax error (Bun:
+// `Unrecognized token '<'`) that reads like a starter defect. Fail here instead,
+// naming the port collision and everything needed to clear it.
+async function readJsonResponse(res: Response, url: string): Promise<unknown> {
+  const contentType = res.headers.get('content-type') ?? ''
+  if (!contentType.toLowerCase().includes('json')) {
+    const snippet = (await res.text()).replace(/\s+/g, ' ').trim().slice(0, 200)
+    const port = new URL(url).port || '80'
+    throw new Error(
+      `PORT COLLISION: expected JSON from ${url} but received content-type "${contentType || '(none)'}". ` +
+        `A server other than this starter's API/admin is answering on ${new URL(url).origin}. ` +
+        `Body snippet: ${JSON.stringify(snippet)}. ` +
+        `Find and stop it with 'lsof -nP -iTCP:${port} -sTCP:LISTEN', or point this suite at a free port ` +
+        `with EDGE_CMS_URL / EDGE_CMS_ADMIN_URL.`,
+    )
+  }
+  return res.json()
+}
+
+/** The starter API's own `/health` identity (templates/starter/apps/api/src/index.ts). */
+const STARTER_API_HEALTH_NAME = 'edgecms-starter-api'
+
+/**
+ * Classify whatever is answering on a base URL. `foreign` — a JSON 200 that is
+ * not this starter — is the dangerous case: `readJsonResponse` cannot see it, and
+ * the suite would otherwise validate against another repo's seeded database and
+ * report a green smoke for code the user never ran.
+ */
+async function probeStarterService(
+  baseUrl: string,
+  identity: Record<string, unknown>,
+): Promise<'ours' | 'foreign' | 'down'> {
+  let res: Response
+  try {
+    res = await fetch(`${baseUrl}/health`, { signal: AbortSignal.timeout(2000) })
+  } catch {
+    return 'down'
+  }
+  if (!res.ok) return 'down'
+  const contentType = res.headers.get('content-type') ?? ''
+  if (!contentType.toLowerCase().includes('json')) return 'down'
+  const json = (await res.json().catch(() => null)) as Record<string, unknown> | null
+  if (!json) return 'down'
+  const matches = Object.entries(identity).every(([key, value]) => json[key] === value)
+  return matches ? 'ours' : 'foreign'
+}
+
+function wrongOwnerError(baseUrl: string, port: string): Error {
+  return new Error(
+    `PORT COLLISION: ${baseUrl}/health answered with JSON, but not as this starter's ` +
+      `service (the health identity fields did not match). Another server owns port ${port}. ` +
+      `Stop it with 'lsof -nP -iTCP:${port} -sTCP:LISTEN', or point this suite at a free port ` +
+      `with EDGE_CMS_URL / EDGE_CMS_ADMIN_URL.`,
+  )
+}
+
 async function cleanupChildren() {
   for (const child of childrenToCleanup) {
     if (child && !child.killed) {
@@ -144,14 +213,18 @@ try {
   const apiPort = new URL(apiUrl).port || '8787'
   const adminPort = new URL(adminUrl).port || '5173'
 
-  // Probe if API is already running; if not, spawn it
-  let apiRunning = false
-  try {
-    const probe = await fetch(`${apiUrl}/health`)
-    if (probe.ok) apiRunning = true
-  } catch {
-    apiRunning = false
+  // Probe if the starter API is already running; if not, spawn it. "Something
+  // answered" is not adoption-worthy: another EdgeCMS checkout or a stale
+  // `wrangler dev` on this port answers 200 with ITS seed data, and every
+  // assertion below would then validate a database this script never seeded.
+  const apiProbe = await probeStarterService(apiUrl, {
+    status: 'ok',
+    name: STARTER_API_HEALTH_NAME,
+  })
+  if (apiProbe === 'foreign') {
+    throw wrongOwnerError(apiUrl, apiPort)
   }
+  const apiRunning = apiProbe === 'ours'
 
   if (!apiRunning) {
     const apiProc = spawn(process.execPath, [resolve('apps/api/src/index.ts')], {
@@ -161,14 +234,16 @@ try {
     childrenToCleanup.push(apiProc)
   }
 
-  // Probe if Admin is already running; if not, spawn it
-  let adminRunning = false
-  try {
-    const probe = await fetch(`${adminUrl}/health`)
-    if (probe.ok) adminRunning = true
-  } catch {
-    adminRunning = false
+  // Same rule for Admin: a foreign dev server would serve a different UI bundle
+  // than the one generated here.
+  const adminProbe = await probeStarterService(adminUrl, {
+    status: 'ok',
+    role: 'admin',
+  })
+  if (adminProbe === 'foreign') {
+    throw wrongOwnerError(adminUrl, adminPort)
   }
+  const adminRunning = adminProbe === 'ours'
 
   if (!adminRunning) {
     const adminProc = spawn(process.execPath, [resolve('apps/admin/src/index.ts')], {
@@ -193,7 +268,10 @@ try {
   if (!apiHealthRes.ok) {
     throw new Error(`Starter API health responded with HTTP ${apiHealthRes.status}`)
   }
-  const apiHealthJson = (await apiHealthRes.json()) as { status?: string; name?: string }
+  const apiHealthJson = (await readJsonResponse(
+    apiHealthRes,
+    `${apiUrl}/health`,
+  )) as { status?: string; name?: string }
   if (apiHealthJson.status !== 'ok') {
     throw new Error(`Unexpected API health status: ${JSON.stringify(apiHealthJson)}`)
   }
@@ -203,7 +281,7 @@ try {
   if (!publicRes.ok) {
     throw new Error(`Starter API public read returned HTTP ${publicRes.status} for ${publicReadPath}`)
   }
-  const publicJson = (await publicRes.json()) as {
+  const publicJson = (await readJsonResponse(publicRes, `${apiUrl}${publicReadPath}`)) as {
     success?: boolean
     data?: { slug?: string; title?: string }
   }

@@ -11,7 +11,7 @@
     "README.md",
     "scripts/prepare-pack.ts",
     "src/index.ts",
-    "templates/starter"
+    "dist/templates/starter"
   ],
   "scripts": {
     "check:package": "bun scripts/check-package.ts",

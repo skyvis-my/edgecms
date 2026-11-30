@@ -1,14 +1,29 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { invalidateByTags } from '@/cache/invalidation.service'
+import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import { commandsRepository } from '@/commands/commands.repository'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions, collections } from '@/database/schema'
+import type { Env } from '@/env'
+import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
 import { retentionService } from './retention.service'
 import { versioningRepository } from './versioning.repository'
 import { clampPage, clampPerPage } from '@/shared/utils/pagination'
+
+/**
+ * Cache bindings a rollback may invalidate through. Optional so command/DO
+ * callers without a request context keep working, but a caller that has `kv`
+ * must pass it — otherwise the pre-rollback snapshot keeps being served.
+ */
+export interface RollbackCacheContext {
+  kv?: KVNamespace
+  env?: Partial<Env>
+  deferredSource?: unknown
+}
 
 /** Diff entry for version comparison. */
 export interface VersionDiffEntry {
@@ -84,6 +99,55 @@ export function snapshotTenantId(
   row?: { tenantId?: string | null } | null
 ): string {
   return scope ?? row?.tenantId ?? 'global'
+}
+
+/**
+ * Non-blocking cache teardown after a successful rollback.
+ *
+ * The entry row now carries the rolled-back payload, but the read side serves
+ * KV/edge snapshots keyed by a version counter — without a bump the
+ * pre-rollback payload keeps being delivered. Publish/unpublish already do this
+ * (see `entries/publishing-effects.ts`); rollback must not be the exception.
+ *
+ * Never fails the rollback: the write is committed by the time this runs, so a
+ * cache-layer outage is logged and counted, not thrown.
+ */
+async function invalidateAfterRollback(
+  db: Database,
+  ctx: RollbackCacheContext | undefined,
+  entry: Pick<EntryRow, 'collectionId'>,
+  entryId: string,
+  deferredSource?: unknown
+): Promise<void> {
+  if (!ctx?.kv) {
+    incrementMetric('rollback_cache_invalidation_skipped_total', { reason: 'missing_kv_binding' })
+    logger.warn('rollback_cache_invalidation_skipped', {
+      entryId,
+      reason: 'missing_kv_binding',
+      detail: 'caller supplied no KV binding: the pre-rollback snapshot stays reachable until TTL',
+    })
+    return
+  }
+
+  const cacheTags = [`collection:${entry.collectionId}`, `entry:${entryId}`]
+  try {
+    await invalidateByTags(db, ctx.kv, cacheTags)
+  } catch (err) {
+    incrementMetric('rollback_cache_invalidation_skipped_total', { reason: 'kv_invalidate_failed' })
+    logger.error('rollback_cache_invalidation_failed', {
+      entryId,
+      collectionId: entry.collectionId,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+
+  if (ctx.env) {
+    scheduleDeferredWork(
+      deferredSource,
+      cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
+      'rollback_cdn_purge'
+    )
+  }
 }
 
 /**
@@ -310,13 +374,15 @@ export const versioningService = {
    * @param versionId - Version ID to rollback to
    * @param userId - User performing the rollback
    * @param tenantId - Tenant scope (fail-closed: required for tenant entries)
+   * @param cacheCtx - KV/CDN bindings used to invalidate the stale snapshot
    */
   async rollback(
     db: Database,
     entryId: string,
     versionId: string,
     userId?: string,
-    tenantId?: string
+    tenantId?: string,
+    cacheCtx?: RollbackCacheContext
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
     // Fetch target version + current entry in parallel (independent reads).
     const [versionResult, entry] = await Promise.all([
@@ -401,6 +467,13 @@ export const versioningService = {
           } catch (err) {
             logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
           }
+          await invalidateAfterRollback(
+            db,
+            cacheCtx,
+            batchUpdated,
+            entryId,
+            cacheCtx?.deferredSource
+          )
           scheduleDeferredWork(
             undefined,
             retentionService.enforceRetention(db, entryId, {}, tenantId),
@@ -482,6 +555,8 @@ export const versioningService = {
     } catch (err) {
       logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
     }
+
+    await invalidateAfterRollback(db, cacheCtx, updated, entryId, cacheCtx?.deferredSource)
 
     scheduleDeferredWork(
       undefined,

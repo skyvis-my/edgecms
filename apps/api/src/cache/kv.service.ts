@@ -11,6 +11,25 @@ const memorySnapshotCache = new LRUMemoryCache({ maxSizeBytes: MEMORY_CACHE_MAX_
 /** Short-TTL L1 for collection/locale version counters (avoids a KV read per request). */
 const VERSION_CACHE_TTL_SECONDS = 10
 
+/** Cloudflare KV refuses keys longer than this. */
+export const MAX_KV_KEY_BYTES = 512
+
+/**
+ * Decide whether a key can be sent to the KV API at all. Snapshot keys embed
+ * caller-visible strings (collection slug, idOrSlug, locale), so the limit is
+ * reachable through ordinary published content rather than only through abuse.
+ * Returning false means "treat as absent": a key that cannot be written cannot be
+ * read, so both paths must agree or a long key would miss forever while logging a
+ * false "cache unavailable" signal.
+ */
+function isKeyWithinLimit(key: string, op: 'get' | 'put'): boolean {
+  // Byte length, not character count: the limit is on the UTF-8 encoded key.
+  if (new TextEncoder().encode(key).length <= MAX_KV_KEY_BYTES) return true
+  logger.warn('kv_key_exceeds_api_limit', { op, length: key.length, limit: MAX_KV_KEY_BYTES })
+  incrementMetric('kv_key_too_long_total', { op })
+  return false
+}
+
 /**
  * Per-isolate high-water mark for version counters.
  *
@@ -395,6 +414,7 @@ export const kvService = {
     tracker?: CacheMetadataTracker,
     namespace: CacheNamespace = CACHE_NAMESPACE.CONTENT
   ): Promise<unknown | null> {
+    if (!isKeyWithinLimit(key, 'get')) return null
     const inMemoryValue = readMemorySnapshot(key)
     if (inMemoryValue !== null) {
       incrementMetric('cache_hits_total', { layer: 'memory' })
@@ -445,6 +465,11 @@ export const kvService = {
     ttl: number,
     namespace: CacheNamespace = CACHE_NAMESPACE.CONTENT
   ): Promise<void> {
+    // Cloudflare refuses keys over 512 bytes. Snapshot keys embed the collection
+    // slug and the caller's idOrSlug, so an unusual-but-legal long slug produces a
+    // key the API will reject; that must degrade to "not cached", never to a failed
+    // request for content that was already generated.
+    if (!isKeyWithinLimit(key, 'put')) return
     // Clamp TTL between min (60s) and max (3600s) for safety
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     // Stringify once: the same payload serves KV and LRU size accounting.

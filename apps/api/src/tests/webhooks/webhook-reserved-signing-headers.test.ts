@@ -25,6 +25,9 @@ vi.mock('../../webhooks/webhooks.repository', () => ({
     deleteById: vi.fn(),
     findDeliveries: vi.fn(),
     createDelivery: vi.fn(),
+    // Registration-cap read; "no webhooks yet" keeps create() reaching the
+    // header assertion this file is about.
+    countByTenant: vi.fn().mockResolvedValue(0),
   },
 }))
 

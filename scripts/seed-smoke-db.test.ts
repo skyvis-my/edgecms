@@ -51,6 +51,11 @@ describe('seed-smoke-db options', () => {
       '--persist-to requires a local seed',
     )
   })
+
+  it('limits editor fixtures to an isolated local seed', () => {
+    expect(parseSeedOptions(['--with-editor', '--persist-to', '/tmp/edgecms-smoke'], {}).withEditor).toBe(true)
+    expect(() => parseSeedOptions(['--with-editor'], {})).toThrow('--with-editor requires an isolated local seed')
+  })
 })
 
 describe('seed-smoke-db SQL', () => {
@@ -80,6 +85,13 @@ describe('seed-smoke-db SQL', () => {
     expect(sql).toContain('ON CONFLICT("tenantId", "userId") DO UPDATE SET')
     expect(sql).toContain('ON CONFLICT("tenantId", "slug") DO UPDATE SET')
     expect(sql).not.toContain('INSERT OR IGNORE')
+  })
+
+  it('assigns the opt-in editor to the smoke tenant', () => {
+    const options = parseSeedOptions(['--with-editor', '--persist-to', '/tmp/edgecms-smoke'], {})
+    const sql = buildSeedSql(options, 'admin-hash', new Date('2026-06-04T00:00:00.000Z'), 'editor-hash')
+    expect(sql).toContain("'Smoke Editor', 'smoke.editor@example.com', 'editor'")
+    expect(sql).toContain("'smoke-tenant', 'smoke-user-editor', 'editor'")
   })
 
   it('uses stable smoke identities across repeated local seed builds', () => {

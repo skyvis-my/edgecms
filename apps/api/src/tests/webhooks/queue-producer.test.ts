@@ -562,12 +562,19 @@ describe('initWebhookProducer', () => {
  */
 function createMockDrizzleDb(opts: { allResult?: unknown[] }) {
   const allResult = opts.allResult ?? []
+  let appliedLimit = Number.POSITIVE_INFINITY
 
   // Select chain resolves as a thenable (Promise-like)
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
-    all: vi.fn().mockResolvedValue(allResult),
+    // The subscription scan is windowed with LIMIT; a fake that cannot express
+    // it would let an unbounded read look correct here. It slices for real.
+    limit: vi.fn((rows: number) => {
+      appliedLimit = rows
+      return selectChain
+    }),
+    all: vi.fn().mockImplementation(() => Promise.resolve(allResult.slice(0, appliedLimit))),
   }
   const selectChain = Object.assign(Promise.resolve(allResult), selectChainBase)
 
@@ -583,6 +590,9 @@ function createMockDrizzleDbWithError(error: Error) {
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
+    // Present so the simulated failure is the rejected read, not a missing
+    // chain method.
+    limit: vi.fn(() => selectChain),
     all: vi.fn().mockRejectedValue(error),
   }
   const selectChain = Object.assign(Promise.resolve([]), selectChainBase)

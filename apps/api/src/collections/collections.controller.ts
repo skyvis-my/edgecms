@@ -145,7 +145,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
   /**
    * DELETE /:collectionId — Delete a collection by ID.
    */
-  .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .delete('/:collectionId', { auth: true }, async ({ db, params, set, tenantCtx, kv, workerEnv }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
@@ -155,7 +155,8 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       await collectionsService.deleteById(
         db,
         params.collectionId,
-        tenantCtx.tenant.id
+        tenantCtx.tenant.id,
+        { kv, env: workerEnv }
       )
     )
   })

@@ -1,11 +1,17 @@
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Switch } from '@/components/ui/switch'
+import { hasSuperAdminRole } from '@/lib/admin-role'
 import { usePlugins, useTogglePlugin } from './api'
 
-export function PluginsPanel() {
+export function PluginsPanel({ user }: { user?: { role?: unknown } }) {
   const { data: plugins = [], isLoading } = usePlugins()
   const togglePlugin = useTogglePlugin()
+  // PATCH /api/admin/plugins/:pluginName is instance-owner only, so the switch is a
+  // guaranteed 403 for anyone else. Role-only: a SUPER_ADMIN_EMAILS holder whose stored
+  // role is not super_admin is allowed by the API but hides the switch here, which fails
+  // closed in the safe direction.
+  const canManagePlugins = hasSuperAdminRole(user?.role)
 
   return (
     <div className='space-y-4'>
@@ -16,6 +22,11 @@ export function PluginsPanel() {
         <p className='text-sm text-muted-foreground'>
           Runtime plugin manifests loaded from worker configuration.
         </p>
+        {!canManagePlugins ? (
+          <p className='text-sm text-muted-foreground'>
+            Only the instance owner can change plugin state.
+          </p>
+        ) : null}
       </div>
 
       {isLoading ? (
@@ -32,17 +43,19 @@ export function PluginsPanel() {
                     {plugin.metadata?.displayName ?? plugin.name}
                   </span>
                   <div className='flex items-center gap-2'>
-                    <Switch
-                      checked={plugin.enabled}
-                      onCheckedChange={(checked) =>
-                        togglePlugin.mutate({
-                          pluginName: plugin.name,
-                          enabled: checked,
-                        })
-                      }
-                      disabled={plugin.status === 'blocked' || togglePlugin.isPending}
-                      aria-label={`Toggle ${plugin.name}`}
-                    />
+                    {canManagePlugins ? (
+                      <Switch
+                        checked={plugin.enabled}
+                        onCheckedChange={(checked) =>
+                          togglePlugin.mutate({
+                            pluginName: plugin.name,
+                            enabled: checked,
+                          })
+                        }
+                        disabled={plugin.status === 'blocked' || togglePlugin.isPending}
+                        aria-label={`Toggle ${plugin.name}`}
+                      />
+                    ) : null}
                     <Badge
                       variant={
                         plugin.status === 'loaded'

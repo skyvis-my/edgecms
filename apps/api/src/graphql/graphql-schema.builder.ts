@@ -15,8 +15,10 @@ import {
   type ValidationContext,
   type ValueNode,
 } from 'graphql'
+import { eq } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
+import { entries } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import { flattenLocaleFields } from '@/shared/locale'
 import { API_VERSION } from '@/version'
@@ -232,15 +234,14 @@ export async function buildDynamicGraphQLSchema(
           locale: { type: GraphQLString },
         },
         resolve: async (_: unknown, args: { locale?: string }) => {
-          const { rows } = await entriesRepository.findAll(db, {
+          const { rows } = await entriesRepository.findVisibleByCollection(db, {
             collectionId: col.id,
-            status: 'published',
-            tenantId,
+            page: 1,
             perPage: 1,
             skipCount: true,
           })
           const entry = rows[0]
-          if (!entry || entry.status !== 'published') return null
+          if (!entry) return null
 
           const locale = args.locale || col.defaultLocale || 'en'
           const localizedData = flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale)
@@ -262,29 +263,30 @@ export async function buildDynamicGraphQLSchema(
       }
 
       // List query: posts(locale: String, page: Int, perPage: Int)
+      // No `sort` argument: the resolver below calls findVisibleByCollection
+      // without an orderByClause, so an advertised sort would be accepted and
+      // silently discarded. Re-add it wired to the REST field whitelist, not as a
+      // second ordering rule.
       assignUniqueQueryField(pluralFieldName, {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(EntryType))),
         args: {
           locale: { type: GraphQLString },
           page: { type: GraphQLInt },
           perPage: { type: GraphQLInt },
-          sort: { type: GraphQLString },
         },
         resolve: async (
           _: unknown,
-          args: { locale?: string; page?: number; perPage?: number; sort?: string }
+          args: { locale?: string; page?: number; perPage?: number }
         ) => {
           const locale = args.locale || col.defaultLocale || 'en'
-          const { rows: entries } = await entriesRepository.findAll(db, {
+          const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
             collectionId: col.id,
-            status: 'published',
-            tenantId,
             page: args.page || 1,
-            perPage: Math.min(args.perPage || 20, 100),
+            perPage: args.perPage || 20,
             skipCount: true,
           })
 
-          return entries.map((entry) => ({
+          return visibleEntries.map((entry) => ({
             ...entry,
             locale,
             data: flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale),
@@ -302,13 +304,27 @@ export async function buildDynamicGraphQLSchema(
         },
         resolve: async (_: unknown, args: { id?: string; slug?: string; locale?: string }) => {
           let entry: Awaited<ReturnType<typeof entriesRepository.findById>> = undefined
-          if (args.id) {
-            entry = await entriesRepository.findById(db, args.id, tenantId)
-          } else if (args.slug) {
-            entry = await entriesRepository.findByCollectionAndSlug(db, col.id, args.slug, tenantId)
+          const identityCondition = args.id
+            ? eq(entries.id, args.id)
+            : args.slug
+              ? eq(entries.slug, args.slug)
+              : undefined
+
+          if (identityCondition) {
+            // The window predicate and the identity predicate are ANDed by the
+            // repository, so an out-of-window row cannot be read back through
+            // either lookup shape.
+            const { rows } = await entriesRepository.findVisibleByCollection(db, {
+              collectionId: col.id,
+              page: 1,
+              perPage: 1,
+              skipCount: true,
+              extraConditions: [identityCondition],
+            })
+            entry = rows[0]
           }
 
-          if (!entry || entry.status !== 'published') return null
+          if (!entry) return null
 
           const locale = args.locale || col.defaultLocale || 'en'
           const localizedData = flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale)

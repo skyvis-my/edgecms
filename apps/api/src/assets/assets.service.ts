@@ -1,10 +1,13 @@
-import { eq } from 'drizzle-orm'
+import { eq, inArray } from 'drizzle-orm'
+import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 import { assets } from '@/database/schema/assets.schema'
+import { cacheTags } from '@/database/schema/cache.schema'
+import { buildAssetCacheTags } from '@/public/asset-cache-tags'
 import { r2GcRepository, sweepR2GcOutbox } from './r2-gc.repository'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import {
@@ -94,6 +97,86 @@ export const ASSET_GC_DIRECT_DELETE_BUDGET = 48
 function assertAssetBatchWithinCap(uniqueIds: string[], operation: string) {
   if (uniqueIds.length > ASSET_BATCH_MAX_IDS) {
     throw new Error(`Maximum ${ASSET_BATCH_MAX_IDS} IDs per asset ${operation} request`)
+  }
+}
+
+/** Asset tag rows deleted per statement, matching the tag-read chunk convention. */
+const ASSET_TAG_DELETE_CHUNK_SIZE = 50
+
+/**
+ * Purge tags for one asset, spelled by the same helper that writes the response
+ * `Cache-Tag` header — a purge that guesses the grammar does not match the edge.
+ */
+function assetCacheTagsFor(asset: Pick<AssetWithVariants, 'id' | 'variants'>): string[] {
+  const tags = new Set<string>()
+  const variants = new Set(
+    (asset.variants ?? []).map((variant) => variant.variant).filter((name) => typeof name === 'string')
+  )
+  tags.add(buildAssetCacheTags(asset.id))
+  for (const variant of variants) {
+    for (const tag of buildAssetCacheTags(asset.id, variant).split(',')) {
+      if (tag) tags.add(tag)
+    }
+  }
+  return [...tags].filter(Boolean)
+}
+
+/**
+ * Purge the edge copies of assets that stopped being servable.
+ *
+ * Asset responses are served `immutable` with `asset:<id>` /
+ * `asset-variant:<id>:<variant>` tags, so without a purge the bytes stay at the
+ * edge for the full freshness lifetime after the row is gone — soft delete
+ * included, because the public path stops serving the row the moment
+ * `deletedAt` is set. Runs inline rather than deferred: a detached purge can be
+ * cut off when the request ends, and there is no retry path for it.
+ *
+ * Never fails the delete it follows; a skipped or failed purge is logged and
+ * counted.
+ */
+async function purgeAssetCaches(
+  db: Database,
+  env: Partial<Env> | undefined,
+  deletedAssets: Array<Pick<AssetWithVariants, 'id' | 'variants'>>,
+  path: 'asset_delete' | 'asset_hard_delete'
+): Promise<void> {
+  const tags = [...new Set(deletedAssets.flatMap(assetCacheTagsFor))]
+  if (tags.length === 0) return
+
+  try {
+    for (let i = 0; i < tags.length; i += ASSET_TAG_DELETE_CHUNK_SIZE) {
+      await db
+        .delete(cacheTags)
+        .where(inArray(cacheTags.tag, tags.slice(i, i + ASSET_TAG_DELETE_CHUNK_SIZE)))
+    }
+  } catch (err) {
+    logger.error('asset_cache_tag_teardown_failed', {
+      path,
+      tags: tags.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+
+  try {
+    const result = await cdnPurgeService.purgeCloudflareCacheTags(env, tags)
+    if (result.skipped && result.reason !== 'no_tags') {
+      incrementMetric('cdn_purge_skipped_total', {
+        reason: result.reason ?? 'unconfigured',
+        path,
+      })
+      logger.warn('cdn_purge_skipped', {
+        path,
+        reason: result.reason ?? 'unconfigured',
+        tags: tags.length,
+        detail: 'asset responses are served immutable: edge copies stay until TTL',
+      })
+    }
+  } catch (err) {
+    logger.error('cdn_purge_error', {
+      path,
+      tags: tags.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
   }
 }
 
@@ -495,6 +578,16 @@ export const assetsService = {
       tenantScope
     )
 
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds)
+      await purgeAssetCaches(
+        db,
+        workerEnv,
+        existingAssets.filter((asset) => deletedSet.has(asset.id)),
+        'asset_delete'
+      )
+    }
+
     if (deletedIds.length > 0 && workerEnv) {
       scheduleAssetVectorWork(
         removeAssetVectors(workerEnv, deletedIds, tenantScope).catch((error) => {
@@ -628,6 +721,16 @@ export const assetsService = {
         count: r2Failures.length,
         objectKeys: r2Failures,
       })
+    }
+
+    if (deletedIds.length > 0) {
+      const deletedSet = new Set(deletedIds)
+      await purgeAssetCaches(
+        db,
+        workerEnv,
+        existingAssets.filter((asset) => deletedSet.has(asset.id)),
+        'asset_hard_delete'
+      )
     }
 
     if (deletedIds.length > 0 && workerEnv) {

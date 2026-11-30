@@ -52,14 +52,19 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
     }
     // Parse filter and sort params from query string
     const allQueryParams = query as Record<string, string | undefined>
-    const { filters, sort, errors } = parsePublicFilters(allQueryParams)
+    // The public value-length ceiling is lifted here on purpose: it exists because
+    // public filter values are hashed into snapshot cache keys, and this route never
+    // writes one. Keeping it would only reject legitimate admin searches whose exact
+    // value is longer than 100 characters. MAX_FILTERS / MAX_IN_VALUES still apply.
+    const ADMIN_QUERY_OPTIONS = { valueMaxLen: null } as const
+    const { filters, sort, errors } = parsePublicFilters(allQueryParams, ADMIN_QUERY_OPTIONS)
 
     if (errors.length > 0) {
       set.status = 400
       return createErrorEnvelope('VALIDATION_ERROR', errors.join('; '))
     }
 
-    const extraConditions = buildDrizzleConditions(filters)
+    const extraConditions = buildDrizzleConditions(filters, ADMIN_QUERY_OPTIONS)
     const orderByClause = buildSortClause(sort)
 
     const rawPage = query.page ? Number(query.page) : undefined

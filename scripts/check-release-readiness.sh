@@ -274,10 +274,9 @@ if [ -f "$WRANGLER_FILE" ]; then
       /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/ { print NR ":" $0 }
   ' "$WRANGLER_FILE" || true)"
   if [ -n "$LOCAL_PLACEHOLDERS" ]; then
-    warn "wrangler.toml default (non-env) bindings still use placeholders" \
-      "$LOCAL_PLACEHOLDERS -- remote deploys never read these, but any command that resolves the
-       default DB/KV binding (e.g. 'bun run --filter edgecms-api db:migrate:local') fails until a
-       local D1 database and KV namespace are provisioned and their ids are filled in."
+    warn "wrangler.toml default bindings use Wrangler emulator IDs" \
+      "$LOCAL_PLACEHOLDERS
+       Use a named environment for remote deployment with configured D1 and KV bindings."
   fi
 
   if grep -q -E "^\[env\.${PRODUCTION_ENV}\]" "$WRANGLER_FILE"; then

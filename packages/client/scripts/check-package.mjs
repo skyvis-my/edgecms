@@ -35,6 +35,27 @@ if (source.includes('apps/api') || source.includes('@/') || source.includes('@ed
   throw new Error('Client package must not import API runtime or backend modules.')
 }
 
+// `react` is an optional peer, so nothing reachable from the root entry may name it.
+// Tree-shaking cannot rescue a violation: the specifier is resolved before the binding is dropped.
+if (/from\s*["']\.\/react["']/.test(source)) {
+  throw new Error(
+    'Root barrel must not re-export ./react; the React surface is only reachable via the ./react subpath export.'
+  )
+}
+if (/["']react["']/.test(source)) {
+  throw new Error('Root barrel must not reference the optional "react" peer.')
+}
+
+const rootBundle = readFileSync(join(packageRoot, 'dist/index.js'), 'utf8')
+if (/from\s*["']react["']|require\(\s*["']react["']\s*\)|import\s*["']react["']/.test(rootBundle)) {
+  throw new Error(
+    'dist/index.js imports "react", which makes the optional react peer mandatory for no-React consumers.'
+  )
+}
+if (/\buseDraftPreview\b/.test(rootBundle)) {
+  throw new Error('dist/index.js exports the useDraftPreview React hook; move it to the ./react subpath.')
+}
+
 // Verify that dist/index.js can be imported cleanly
 await import(join(packageRoot, 'dist/index.js'))
 await import(join(packageRoot, 'dist/react.js'))

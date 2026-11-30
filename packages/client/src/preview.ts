@@ -1,5 +1,3 @@
-import * as React from 'react'
-
 export const EDGECMS_PREVIEW_MESSAGE_TYPE = 'EDGECMS_PREVIEW_UPDATE'
 export const EDGECMS_PREVIEW_READY_TYPE = 'EDGECMS_PREVIEW_READY'
 
@@ -147,32 +145,4 @@ export function listenToDraftPreview<T = unknown>(
   return () => {
     window.removeEventListener('message', handleMessage)
   }
-}
-
-/**
- * React hook for consuming live draft preview updates in embedded preview components/pages.
- */
-export function useDraftPreview<T = unknown>(
-  initialData?: T,
-  options?: ListenPreviewOptions
-): { data: T | undefined; isPreview: boolean } {
-  const [data, setData] = React.useState<T | undefined>(initialData)
-  const [isPreview, setIsPreview] = React.useState<boolean>(false)
-
-  React.useEffect(() => {
-    if (initialData !== undefined) {
-      setData(initialData)
-    }
-  }, [initialData])
-
-  React.useEffect(() => {
-    const unsubscribe = listenToDraftPreview<T>((draft) => {
-      setIsPreview(true)
-      setData(draft)
-    }, options)
-
-    return unsubscribe
-  }, [options?.allowedOrigin, options?.token, options?.allowAnyOrigin])
-
-  return { data, isPreview }
 }

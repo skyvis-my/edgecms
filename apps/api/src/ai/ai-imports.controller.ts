@@ -2,6 +2,8 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { aiImportService } from './imports.service'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { parseOptionalPositiveInt } from '@/shared/utils/pagination'
@@ -22,11 +24,91 @@ export function aiImportReviewDisabled(set: { status?: unknown }) {
 }
 
 /**
+ * Inbound size bound for source uploads.
+ *
+ * The sources route declares no body schema and reads the body itself
+ * (`request.formData()` / `request.json()`), so Elysia has already buffered and
+ * parsed it by the time the handler runs — the request lifecycle is the only place
+ * an oversized body can be refused BEFORE it is read. Same arithmetic as the asset
+ * upload gate (`assets.controller.ts:139-149`), which owns these helpers as module
+ * locals rather than exports.
+ */
+const SOURCE_PATH_SUFFIX = '/sources'
+/**
+ * Request-side byte ceilings, restated instead of imported from `./imports.service`:
+ * `src/tests/ai/ai.controller.test.ts:57` and `src/ai/ai.controller.dryrun.test.ts:35`
+ * replace that module with a stub factory, and a named import the stub does not carry is a
+ * module-link error rather than a mock. c1-inbound-bounds.test.ts pins these to the service
+ * values so the pre-parse budget cannot drift from the payload checks.
+ */
+export const MAX_SOURCE_TEXT_BYTES = 100_000
+export const MAX_SOURCE_FILE_BYTES = 5_000_000
+/** Boundary/part-header bytes a multipart body carries on top of the file. */
+const MULTIPART_ENVELOPE_HEADROOM_BYTES = 8 * 1024
+/** JSON framing plus the UTF-8 worst case for a `TEXT_LIMIT`-character string. */
+const JSON_TEXT_BUDGET_BYTES = MAX_SOURCE_TEXT_BYTES * 4 + 8 * 1024
+const MULTIPART_BUDGET_BYTES = MAX_SOURCE_FILE_BYTES + MULTIPART_ENVELOPE_HEADROOM_BYTES
+
+function declaredLength(request: Request): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared
+}
+
+/**
+ * The service owns the byte-accurate ceiling checks (`imports.service.ts:363` and
+ * `:403`); this maps only those two refusals to 413 so an oversized payload is not
+ * reported as a malformed request. Every other thrown message stays a 400.
+ */
+function isPayloadTooLargeMessage(message: string): boolean {
+  return message === 'Source text is too large' || message === 'File is too large'
+}
+
+/**
+ * Fails closed on the declared size when one is declared, and falls through
+ * otherwise — the same contract as the asset upload gate, whose handler-side
+ * `file.size` / byte-length checks are mapped to 413 below. Requiring a
+ * Content-Length outright would break streaming (`duplex: 'half'`) clients for no
+ * extra bound, because the post-parse checks refuse the payload either way.
+ */
+export function rejectOversizedImportSourceRequest(ctx: {
+  request: Request
+  set: { status?: unknown }
+}): { success: false; err: { code: string; msg: string } } | void {
+  if (ctx.request.method !== 'POST') return
+  if (!getRequestPathname(ctx.request).endsWith(SOURCE_PATH_SUFFIX)) return
+  const contentType = ctx.request.headers.get('content-type') ?? ''
+  const isMultipart = contentType.includes('multipart/form-data')
+  const budgetBytes = isMultipart ? MULTIPART_BUDGET_BYTES : JSON_TEXT_BUDGET_BYTES
+  const declared = declaredLength(ctx.request)
+  if (declared === null || declared <= budgetBytes) return
+  logger.warn('ai_import_source_declared_size_rejected', {
+    declaredBytes: declared,
+    budgetBytes,
+    stage: 'before_parse',
+  })
+  incrementMetric('ai_import_source_rejected_total', { reason: 'payload_too_large' })
+  ctx.set.status = 413
+  // Same envelope as every other route in this controller (`err: { code, msg }`), so
+  // the review UI surfaces the refusal message instead of an empty one.
+  return {
+    success: false as const,
+    err: {
+      code: 'AI_IMPORT_SOURCE_TOO_LARGE',
+      msg: `Import source body declares ${declared} bytes, over the ${budgetBytes} byte request budget`,
+    },
+  }
+}
+
+/**
  * Controller for AI-assisted content import reviews, suggestion sets, and approval flows.
  */
 export const aiImportsController = new Elysia()
   .use(betterAuthPlugin)
   .use(withTenantBindings)
+  .onRequest(rejectOversizedImportSourceRequest)
 
   .post('/import-batches', {
     auth: true,
@@ -133,12 +215,17 @@ export const aiImportsController = new Elysia()
       set.status = 201
       return { success: true as const, data: { source } }
     } catch (err) {
-      set.status = 400
+      const message = err instanceof Error ? err.message : 'Import source upload failed'
+      // The service checks the *byte* length before any lossy slicing, so an
+      // over-ceiling body is a payload-size refusal, not a malformed request.
+      const oversized = isPayloadTooLargeMessage(message)
+      if (oversized) incrementMetric('ai_import_source_rejected_total', { reason: 'payload_too_large' })
+      set.status = oversized ? 413 : 400
       return {
         success: false as const,
         err: {
-          code: 'AI_IMPORT_SOURCE_FAILED',
-          msg: err instanceof Error ? err.message : 'Import source upload failed',
+          code: oversized ? 'AI_IMPORT_SOURCE_TOO_LARGE' : 'AI_IMPORT_SOURCE_FAILED',
+          msg: message,
         },
       }
     }

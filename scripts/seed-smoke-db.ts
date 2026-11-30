@@ -7,6 +7,7 @@ export type SeedOptions = {
   allowProduction: boolean
   skipMigrations?: boolean
   persistTo?: string
+  withEditor?: boolean
   email: string
   password: string
   tenantSlug: string
@@ -16,6 +17,10 @@ export type SeedOptions = {
 }
 
 const apiDir = new URL('../apps/api', import.meta.url).pathname
+export const localSmokeEditor = {
+  email: 'smoke.editor@example.com',
+  password: 'SmokeEditorPassw0rd!',
+}
 const betterAuthCryptoUrl = new URL(
   '../apps/api/node_modules/better-auth/dist/crypto/index.mjs',
   import.meta.url
@@ -42,6 +47,8 @@ export function parseSeedOptions(
   const persistTo = getArg(args, '--persist-to')
   const remote = args.includes('--remote') || targetEnv !== 'local'
   if (persistTo && remote) throw new Error('--persist-to requires a local seed')
+  const withEditor = args.includes('--with-editor')
+  if (withEditor && !persistTo) throw new Error('--with-editor requires an isolated local seed')
 
   return {
     env: targetEnv,
@@ -49,6 +56,7 @@ export function parseSeedOptions(
     allowProduction: args.includes('--allow-production'),
     ...(skipMigrations ? { skipMigrations: true } : {}),
     ...(persistTo ? { persistTo } : {}),
+    ...(withEditor ? { withEditor: true } : {}),
     email: getArg(args, '--email') ?? env.E2E_ADMIN_EMAIL ?? 'smoke.admin@example.com',
     password: getArg(args, '--password') ?? env.E2E_ADMIN_PASSWORD ?? 'SmokePassw0rd!',
     tenantSlug: getArg(args, '--tenant-slug') ?? env.E2E_TENANT_SLUG ?? 'smoke',
@@ -66,11 +74,37 @@ function sqlJson(value: unknown) {
   return sqlString(JSON.stringify(value))
 }
 
-export function buildSeedSql(options: SeedOptions, passwordHash: string, now = new Date()) {
+function buildAuthSeedSql(user: {
+  id: string
+  accountId: string
+  name: string
+  email: string
+  role: 'admin' | 'editor'
+  passwordHash: string
+}, nowSeconds: number) {
+  return `
+INSERT INTO "user" ("id", "name", "email", "role", "emailVerified", "image", "createdAt", "updatedAt")
+VALUES (${sqlString(user.id)}, ${sqlString(user.name)}, ${sqlString(user.email)}, ${sqlString(user.role)}, 1, NULL, ${nowSeconds}, ${nowSeconds})
+ON CONFLICT("id") DO UPDATE SET
+  "name" = excluded."name",
+  "email" = excluded."email",
+  "role" = excluded."role",
+  "emailVerified" = excluded."emailVerified",
+  "updatedAt" = excluded."updatedAt";
+
+INSERT INTO "account" ("id", "accountId", "providerId", "userId", "accessToken", "refreshToken", "idToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "scope", "password", "createdAt", "updatedAt")
+VALUES (${sqlString(user.accountId)}, ${sqlString(user.id)}, 'credential', ${sqlString(user.id)}, NULL, NULL, NULL, NULL, NULL, NULL, ${sqlString(user.passwordHash)}, ${nowSeconds}, ${nowSeconds})
+ON CONFLICT("id") DO UPDATE SET
+  "password" = excluded."password",
+  "updatedAt" = excluded."updatedAt";
+`.trim()
+}
+
+export function buildSeedSql(options: SeedOptions, passwordHash: string, now = new Date(), editorHash?: string) {
   const nowIso = now.toISOString()
   const nowSeconds = Math.floor(now.getTime() / 1000)
   const userId = 'smoke-user'
-  const accountId = 'smoke-account-credential'
+  const editorId = 'smoke-user-editor'
   const tenantId = 'smoke-tenant'
   const collectionId = 'smoke-collection-posts'
   const mediaAllowedMimeTypes = ['image/*', 'text/plain', 'application/pdf']
@@ -83,21 +117,31 @@ export function buildSeedSql(options: SeedOptions, passwordHash: string, now = n
     },
   ]
 
-  return `
-INSERT INTO "user" ("id", "name", "email", "role", "emailVerified", "image", "createdAt", "updatedAt")
-VALUES (${sqlString(userId)}, 'Smoke Admin', ${sqlString(options.email)}, 'admin', 1, NULL, ${nowSeconds}, ${nowSeconds})
-ON CONFLICT("id") DO UPDATE SET
-  "name" = excluded."name",
-  "email" = excluded."email",
-  "role" = excluded."role",
-  "emailVerified" = excluded."emailVerified",
-  "updatedAt" = excluded."updatedAt";
+  const adminSql = buildAuthSeedSql({
+    id: userId,
+    accountId: 'smoke-account-credential',
+    name: 'Smoke Admin',
+    email: options.email,
+    role: 'admin',
+    passwordHash,
+  }, nowSeconds)
+  const editorSql = editorHash ? buildAuthSeedSql({
+    id: editorId,
+    accountId: 'smoke-editor-account-credential',
+    name: 'Smoke Editor',
+    email: localSmokeEditor.email,
+    role: 'editor',
+    passwordHash: editorHash,
+  }, nowSeconds) : ''
+  const roles = [[userId, 'owner']]
+  if (editorHash) roles.push([editorId, 'editor'])
+  const memberships = roles.map(([id, role]) =>
+    `(${sqlString(tenantId)}, ${sqlString(id)}, ${sqlString(role)}, ${sqlString(nowIso)})`
+  ).join(',\n')
 
-INSERT INTO "account" ("id", "accountId", "providerId", "userId", "accessToken", "refreshToken", "idToken", "accessTokenExpiresAt", "refreshTokenExpiresAt", "scope", "password", "createdAt", "updatedAt")
-VALUES (${sqlString(accountId)}, ${sqlString(userId)}, 'credential', ${sqlString(userId)}, NULL, NULL, NULL, NULL, NULL, NULL, ${sqlString(passwordHash)}, ${nowSeconds}, ${nowSeconds})
-ON CONFLICT("id") DO UPDATE SET
-  "password" = excluded."password",
-  "updatedAt" = excluded."updatedAt";
+  return `
+${adminSql}
+${editorSql}
 
 INSERT INTO "tenants" ("id", "slug", "name", "status", "localeCatalog", "targetUrl", "corsOrigin", "mediaUploadMaxBytes", "mediaUploadMaxDimension", "mediaAllowedMimeTypes", "createdAt", "updatedAt")
 VALUES (${sqlString(tenantId)}, ${sqlString(options.tenantSlug)}, ${sqlString(options.tenantName)}, 'active', ${sqlJson(['en'])}, NULL, NULL, 5242880, 2048, ${sqlJson(mediaAllowedMimeTypes)}, ${sqlString(nowIso)}, ${sqlString(nowIso)})
@@ -111,7 +155,7 @@ ON CONFLICT("slug") DO UPDATE SET
   "updatedAt" = excluded."updatedAt";
 
 INSERT INTO "tenant_users" ("tenantId", "userId", "role", "createdAt")
-VALUES (${sqlString(tenantId)}, ${sqlString(userId)}, 'owner', ${sqlString(nowIso)})
+VALUES ${memberships}
 ON CONFLICT("tenantId", "userId") DO UPDATE SET
   "role" = excluded."role";
 
@@ -222,7 +266,8 @@ async function hashSeedPassword(password: string) {
 export async function main(args = Bun.argv.slice(2)) {
   const options = parseSeedOptions(args)
   const passwordHash = await hashSeedPassword(options.password)
-  const sql = buildSeedSql(options, passwordHash)
+  const editorHash = options.withEditor ? await hashSeedPassword(localSmokeEditor.password) : undefined
+  const sql = buildSeedSql(options, passwordHash, new Date(), editorHash)
 
   await runWranglerSeed(options, sql)
 

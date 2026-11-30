@@ -56,9 +56,14 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const ADMIN_MUTATION_PREFIXES = ['/api/admin/', '/api/tenants/']
 const TENANT_ADMIN_PATH = /^\/api\/tenants\/[^/]+\/api\/admin(?:\/|$)/
 /**
- * Public GraphQL delivery endpoints (query-only, published-status-filtered).
- * These stay readable without authorization; any other GraphQL-shaped path
- * (e.g. under /api/admin/ or /api/tenants/:slug/api/admin/) is NOT exempt.
+ * Public GraphQL delivery endpoints. Query-only: mutations are not mounted here.
+ * Authorization stays off this path deliberately, but that does NOT mean
+ * unauthenticated readers see more than the REST public path does -- the resolvers
+ * read through `entriesRepository.findVisibleByCollection`, the same predicate
+ * /api/public uses (public status AND the publish/unpublish window, re-evaluated
+ * per request, including the rule that a 'scheduled' row with no publishAt is not
+ * public). Any other GraphQL-shaped path (e.g. under /api/admin/ or
+ * /api/tenants/:slug/api/admin/) is NOT exempt.
  */
 const PUBLIC_GRAPHQL_PATH = /^\/api(?:\/tenants\/[^/]+\/api)?\/graphql\/?$/
 
