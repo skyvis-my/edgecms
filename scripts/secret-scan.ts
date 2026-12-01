@@ -96,12 +96,12 @@ const PREFIX_RULES: Array<[string, RegExp]> = [
   ["stripe-live-key", new RegExp("\\b[rs]k" + "_live_[A-Za-z0-9]{16,}\\b")],
 ]
 
-const SECRET_SUFFIXES = ["SECRET", "API_TOKEN", "API_KEY", "ACCESS_KEY", "CLIENT_SECRET", "PASSWORD"]
 // KEY[:=] value — optional closing quote on the key covers JSON-style
 // "APP_SECRET": "value". The leading \b plus the required _ before the suffix
 // means bare `password:` / `secret:` fields never match.
+const SECRET_SUFFIXES = ["SECRET", "API_TOKEN", "API_KEY", "ACCESS_KEY", "CLIENT_SECRET", "PASSWORD"]
 const SUFFIX_ASSIGN_RE = new RegExp(
-  "\\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*?_(SECRET|API_TOKEN|API_KEY|ACCESS_KEY|CLIENT_SECRET|PASSWORD))['\"`]? ?[:=] ?(.*)",
+  "\\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*?_(" + SECRET_SUFFIXES.join("|") + "))['\"`]? ?[:=] ?(.*)",
   "gi",
 )
 const TOKEN_ASSIGN_RE = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_TOKEN)['"`]? ?[:=] ?(.*)/i
@@ -137,7 +137,7 @@ function isPlaceholder(value: string): boolean {
   // p4: mask conventions
   if (/^(.)\1{7,}$/.test(v)) return true
   if (/x{8,}/i.test(v) || /(.)\1{7,}/.test(v)) return true // masked runs inside the value (ghp_xxxxxxxx..., AAAAAAAA)
-  if (/^[x*.\/\\_-]{8,}$/i.test(v)) return true
+  if (/^[x*./\\_-]{8,}$/i.test(v)) return true
   // p5: human-readable fixture vocabulary
   const lower = v.toLowerCase()
   for (const word of PLACEHOLDER_WORDS) {
