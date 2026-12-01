@@ -26,7 +26,7 @@ const mockEnv: {
   SUPER_ADMIN_DEV_MODE: 'true',
 }
 
-let mockUser: { id: string; email: string; role?: string } = {
+let mockUser: { id: string; email: string; role?: string; emailVerified?: boolean } = {
   id: 'u1',
   email: 'viewer@example.com',
 }
@@ -205,15 +205,43 @@ describe('tenants super-admin bypass is environment-gated', () => {
     }
   )
 
-  it('does not require dev mode for a configured super-admin email in production', async () => {
+  // CORRECTED by r6-e-f-superadmin-email. This test previously armed a user with
+  // no emailVerified and asserted 200 — it was the escalation written down: an
+  // allowlisted address with no proof of mailbox control unlocked global tenant
+  // CRUD. The intent ("an allowlisted owner needs no dev-mode bypass") survives;
+  // it now carries the evidence the grant is built on.
+  it('does not require dev mode for a verified configured super-admin email in production', async () => {
     mockEnv.ENVIRONMENT = 'production'
     mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
     mockEnv.SUPER_ADMIN_DEV_MODE = undefined
-    mockUser = { id: 'u1', email: 'ROOT@example.com' }
+    mockUser = { id: 'u1', email: 'ROOT@example.com', emailVerified: true }
 
     const response = await app.handle(new Request('http://localhost:8787/api/admin/tenants'))
 
     expect(response.status).toBe(200)
+  })
+
+  it('refuses a configured super-admin email in production when the address is unverified', async () => {
+    mockEnv.ENVIRONMENT = 'production'
+    mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
+    mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+    mockUser = { id: 'u1', email: 'ROOT@example.com', emailVerified: false }
+
+    const response = await app.handle(new Request('http://localhost:8787/api/admin/tenants'))
+
+    expect(response.status).toBe(403)
+    expect(mockService.findAll).not.toHaveBeenCalled()
+  })
+
+  it('refuses an allowlisted email that carries no verification flag at all (fail closed)', async () => {
+    mockEnv.ENVIRONMENT = 'production'
+    mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
+    mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+    mockUser = { id: 'u1', email: 'root@example.com' }
+
+    const response = await app.handle(new Request('http://localhost:8787/api/admin/tenants'))
+
+    expect(response.status).toBe(403)
   })
 
   it('does not require dev mode for a superadmin role in production', async () => {

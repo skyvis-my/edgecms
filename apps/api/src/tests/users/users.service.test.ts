@@ -132,6 +132,7 @@ describe('usersService', () => {
         id: 'u2',
         name: 'Root User',
         email: 'root@example.com',
+        emailVerified: true,
         createdAt: '2026-01-01T00:00:00.000Z',
         updatedAt: '2026-01-01T00:00:00.000Z',
         globalRole: 'viewer',
@@ -145,6 +146,32 @@ describe('usersService', () => {
     })
 
     expect(result.users[0]?.role).toBe('superadmin')
+  })
+
+  // r6-e-f-superadmin-email: this path used to be a raw
+  // `superAdminEmails.includes(row.email.toLowerCase())`, i.e. a second copy of
+  // the grant rule that had no verification concept at all. It now shares the
+  // single predicate, so an unverified row is listed as what it is.
+  it('does not mark an allowlisted-but-unverified email as superadmin', async () => {
+    mockFindForAdminListing.mockResolvedValue([
+      {
+        id: 'u3',
+        name: 'Squatter',
+        email: 'Root@Example.com',
+        emailVerified: false,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        globalRole: 'viewer',
+        tenantRole: 'member',
+      },
+    ])
+
+    const usersService = await loadUsersService()
+    const result = await usersService.findAdminUsers(db, {
+      superAdminEmails: ['root@example.com'],
+    })
+
+    expect(result.users[0]?.role).not.toBe('superadmin')
   })
 
   it('translates page/perPage into the repository offset window', async () => {

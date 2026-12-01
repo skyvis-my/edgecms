@@ -1,7 +1,13 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminAllowlistConfigured,
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { isDevEnvironment, type Env } from '@/env'
 import { getLoadedPlugins, type PluginRuntime, reloadConfiguredPlugins } from './plugin-loader'
 import { pluginRegistry } from './plugin-registry'
@@ -41,7 +47,8 @@ const instanceOwnerRoute = {
     }
 
     // Fail closed unless dev mode is explicitly enabled inside a dev environment.
-    if (superAdminEmails.length === 0) {
+    // "Nothing configured" stays a distinct answer from "you are not the admin".
+    if (!hasSuperAdminAllowlistConfigured(superAdminEmails)) {
       if (allowDevMode) {
         return
       }
@@ -55,7 +62,8 @@ const instanceOwnerRoute = {
       }
     }
 
-    if (!isSuperAdminEmail(user.email, superAdminEmails)) {
+    // Allowlisted AND verified (r6-e-f-superadmin-email).
+    if (!isSuperAdminEmail(superAdminEmailSubject(user), superAdminEmails)) {
       set.status = 403
       return {
         success: false as const,

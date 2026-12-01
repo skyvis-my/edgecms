@@ -1,4 +1,5 @@
 import { collectionsRepository } from '@/collections/collections.repository'
+import type { Database } from '@/database/db'
 import { entriesService } from '@/entries/entries.service'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
@@ -56,30 +57,56 @@ export async function cancelDurableSchedule(
   ctx: Parameters<CommandHandler>[0],
   entryId: string
 ): Promise<boolean> {
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
+  return cancelArmedSchedule(ctx.db, ctx.env, ctx.tenantScope, entryId)
+}
+
+/**
+ * `cancelDurableSchedule` without a CommandContext.
+ *
+ * The REST entry boundary (entries.controller.ts) owns the same three inputs —
+ * db, workerEnv bindings and tenant id — but never builds a command context, and
+ * `entries/` must not import the scheduler's durable-cancel helper through a
+ * service that itself imports `entriesService` (the module graph here is already
+ * cycle-fragile: see the `isValidScheduleAt` note below). This is the single
+ * cancel implementation; `cancelDurableSchedule` delegates to it so the command
+ * plane and the REST plane cannot drift apart.
+ *
+ * Policy (deliberate, matches the command path): a DO cancel failure does NOT
+ * abort the caller's committed write, and it is NOT swallowed. It logs, leaves
+ * the intents open for the sweeper to replay, and returns `true` so the response
+ * carries `schedulerSyncRequired` — because the failure mode here is an unwanted
+ * publish, so "could not confirm" must never read as "nothing to do".
+ */
+export async function cancelArmedSchedule(
+  db: Database,
+  env: Env | undefined,
+  tenantScope: string | undefined,
+  entryId: string
+): Promise<boolean> {
+  await scheduleIntentsRepository.upsertIntent(db, {
     entryId,
     transitionType: 'publish',
     scheduledAt: null,
-    tenantScope: ctx.tenantScope,
+    tenantScope,
     status: 'cancelled',
   })
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
+  await scheduleIntentsRepository.upsertIntent(db, {
     entryId,
     transitionType: 'unpublish',
     scheduledAt: null,
-    tenantScope: ctx.tenantScope,
+    tenantScope,
     status: 'cancelled',
   })
 
   let schedulerSyncRequired = false
   try {
-    if (ctx.env) {
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'publish', { tenantScope: ctx.tenantScope ?? 'global' })
-      await cancelScheduleDO(ctx.env as unknown as Env, entryId, 'unpublish', { tenantScope: ctx.tenantScope ?? 'global' })
+    if (env) {
+      await cancelScheduleDO(env as unknown as Env, entryId, 'publish', { tenantScope: tenantScope ?? 'global' })
+      await cancelScheduleDO(env as unknown as Env, entryId, 'unpublish', { tenantScope: tenantScope ?? 'global' })
       // Only done when the DO confirms: without env there is nothing to
       // confirm against, so the intents stay open for the sweeper.
-      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'publish')
-      await scheduleIntentsRepository.markDone(ctx.db, entryId, 'unpublish')
+      await scheduleIntentsRepository.markDone(db, entryId, 'publish')
+      await scheduleIntentsRepository.markDone(db, entryId, 'unpublish')
     }
   } catch (err) {
     schedulerSyncRequired = true

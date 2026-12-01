@@ -25,12 +25,21 @@ warn() {
   fi
 }
 
+# Every structural read below (package.json versions, wrangler.toml sections,
+# workflow YAML) is bun-backed. A missing bun binary must FAIL the checks that
+# depend on it, never silently yield empty strings that compare equal and get
+# reported as [PASS].
+RUNTIME_OK=1
+if ! command -v bun >/dev/null 2>&1; then
+  RUNTIME_OK=0
+fi
+
 json_version() {
-  bun -e 'const file = process.argv[1]; const pkg = JSON.parse(await Bun.file(file).text()); console.log(pkg.version);' "$1"
+  bun -e 'const file = process.argv[1]; const pkg = JSON.parse(await Bun.file(file).text()); console.log(pkg.version ?? "");' "$1" 2>/dev/null
 }
 
 json_script() {
-  bun -e 'const file = process.argv[1]; const script = process.argv[2]; const pkg = JSON.parse(await Bun.file(file).text()); console.log(pkg.scripts?.[script] ?? "");' "$1" "$2"
+  bun -e 'const file = process.argv[1]; const script = process.argv[2]; const pkg = JSON.parse(await Bun.file(file).text()); console.log(pkg.scripts?.[script] ?? "");' "$1" "$2" 2>/dev/null
 }
 
 check_package_version() {
@@ -43,8 +52,19 @@ check_package_version() {
     return
   fi
 
+  # An unreadable root version must not turn every lockstep comparison into a
+  # vacuous "" == "" pass.
+  if [ -z "$expected_version" ]; then
+    fail "$relative_path version matches root package.json" "root package.json version is unreadable; refusing to compare $relative_path against an empty version"
+    return
+  fi
+
   local actual_version
-  actual_version="$(json_version "$absolute_path")"
+  actual_version="$(json_version "$absolute_path" || true)"
+  if [ -z "$actual_version" ]; then
+    fail "$relative_path version matches root package.json" "could not read a version from $relative_path (bun unavailable or malformed JSON); expected $expected_version"
+    return
+  fi
   if [ "$actual_version" = "$expected_version" ]; then
     pass "$relative_path version: $actual_version"
   else
@@ -52,25 +72,119 @@ check_package_version() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# wrangler.toml is parsed ONCE here with a single deterministic line scanner
+# (previously the same file was hand-parsed three different ways with
+# mutually inconsistent section-boundary handling). The scanner tracks the
+# current table header per line, so classification is section-scoped and
+# order-independent, and it tolerates trailing comments on headers.
+# Output JSON:
+# {
+#   envs: { <name>: { database_id, migrations_dir, do_binding_headers,
+#                     classes: [], migrated: [], missing: [] } },
+#   remote_placeholders:  ["<line>:<raw>", ...],  # inside [env.X...] sections
+#   default_placeholders: ["<line>:<raw>", ...]   # everywhere else
+# }
+# ---------------------------------------------------------------------------
+WRANGLER_REPORT=""
+
+build_wrangler_report() {
+  [ "$RUNTIME_OK" -eq 1 ] || return 0
+  WRANGLER_REPORT="$(
+    bun -e '
+      const file = process.argv[1];
+      const text = await Bun.file(file).text();
+      const lines = text.split("\n");
+      const HEADER = /^\s*(\[\[[^\]]*\]\]|\[[^\]]*\])(?:\s+#.*)?$/;
+      const KEY = /^\s*(database_id|id)\s*=/;
+      const PH = /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/;
+      const envFor = (sec) => {
+        const m = sec.match(/^\[+env\.([A-Za-z0-9_-]+)/);
+        return m ? m[1] : null;
+      };
+      const envs = {};
+      const ensureEnv = (name) => {
+        if (!envs[name]) {
+          envs[name] = { database_id: "", migrations_dir: "", do_binding_headers: 0, classes: [], migrated: [], missing: [] };
+        }
+        return envs[name];
+      };
+      const remotePlaceholders = [];
+      const defaultPlaceholders = [];
+      let section = "";
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const hdr = line.match(HEADER);
+        if (hdr) {
+          section = hdr[1].replace(/\s+/g, "");
+          const en = envFor(section);
+          if (en) {
+            const e = ensureEnv(en);
+            if (section === `[[env.${en}.durable_objects.bindings]]`) e.do_binding_headers += 1;
+          }
+          continue;
+        }
+        const envName = envFor(section);
+        if (KEY.test(line) && PH.test(line)) {
+          if (envName !== null) remotePlaceholders.push((i + 1) + ":" + line);
+          else defaultPlaceholders.push((i + 1) + ":" + line);
+        }
+        if (envName === null) continue;
+        const env = ensureEnv(envName);
+        if (section === `[[env.${envName}.d1_databases]]`) {
+          if (!env.database_id) {
+            const m = line.match(/^\s*database_id\s*=\s*"([^"]+)"/);
+            if (m) env.database_id = m[1];
+          }
+          if (!env.migrations_dir) {
+            const m = line.match(/^\s*migrations_dir\s*=\s*"([^"]+)"/);
+            if (m) env.migrations_dir = m[1];
+          }
+        }
+        if (section === `[[env.${envName}.durable_objects.bindings]]`) {
+          const m = line.match(/^\s*class_name\s*=\s*"([^"]+)"/);
+          if (m) env.classes.push(m[1]);
+        }
+        if (section === `[[env.${envName}.migrations]]`) {
+          const m = line.match(/^\s*(new_classes|new_sqlite_classes|renamed_classes|deleted_classes)\s*=\s*\[(.*)\]/);
+          if (m) for (const c of m[2].match(/"([^"]+)"/g) ?? []) {
+            const name = c.slice(1, -1);
+            if (!env.migrated.includes(name)) env.migrated.push(name);
+          }
+        }
+      }
+      for (const e of Object.values(envs)) {
+        e.missing = e.classes.filter((c) => !e.migrated.includes(c));
+      }
+      console.log(JSON.stringify({ envs, remote_placeholders: remotePlaceholders, default_placeholders: defaultPlaceholders }));
+    ' "$WRANGLER_FILE" 2>/dev/null || true
+  )"
+}
+
+# Evaluates a JS expression against the parsed wrangler report. Prints the
+# result (arrays are newline-joined, null/undefined become empty) and exits
+# non-zero when the report is missing/unreadable so callers can fail closed.
+wrangler_query() {
+  if [ -z "$WRANGLER_REPORT" ]; then
+    return 1
+  fi
+  printf '%s' "$WRANGLER_REPORT" | bun -e '
+    const expr = process.argv[1];
+    let r;
+    try { r = JSON.parse(await Bun.stdin.text()); } catch { process.exit(2); }
+    let out;
+    try { out = new Function("r", "return ((" + expr + ") ?? \"\")")(r); } catch { process.exit(3); }
+    if (Array.isArray(out)) out = out.join("\n");
+    console.log(out);
+  ' "$1" 2>/dev/null
+}
+
 check_env_migrations_dir() {
   local env_name="$1"
   local expected_dir="drizzle/migrations"
-  local actual_dir
+  local actual_dir=""
 
-  actual_dir="$(
-    bun -e '
-      const file = process.argv[1];
-      const envName = process.argv[2];
-      const text = await Bun.file(file).text();
-      const header = `[[env.${envName}.d1_databases]]`;
-      const start = text.indexOf(header);
-      const rest = start === -1 ? "" : text.slice(start + header.length);
-      const next = rest.search(/\n\[\[|\n\[env\./);
-      const block = next === -1 ? rest : rest.slice(0, next);
-      const dir = block.match(/^\s*migrations_dir\s*=\s*"([^"]+)"/m)?.[1] ?? "";
-      console.log(dir);
-    ' "$WRANGLER_FILE" "$env_name"
-  )"
+  actual_dir="$(wrangler_query "r.envs[\"$env_name\"]?.migrations_dir" || true)"
 
   if [ "$actual_dir" = "$expected_dir" ]; then
     pass "wrangler.toml env.$env_name D1 migrations_dir: $actual_dir"
@@ -80,65 +194,38 @@ check_env_migrations_dir() {
 }
 
 wrangler_env_database_id() {
-  bun -e '
-    const file = process.argv[1];
-    const envName = process.argv[2];
-    const text = await Bun.file(file).text();
-    const header = `[[env.${envName}.d1_databases]]`;
-    const start = text.indexOf(header);
-    const rest = start === -1 ? "" : text.slice(start + header.length);
-    const next = rest.search(/\n\[\[|\n\[env\./);
-    const block = next === -1 ? rest : rest.slice(0, next);
-    const id = block.match(/^\s*database_id\s*=\s*"([^"]+)"/m)?.[1] ?? "";
-    console.log(id);
-  ' "$WRANGLER_FILE" "$1"
+  wrangler_query "r.envs[\"$1\"]?.database_id" 2>/dev/null || true
 }
 
 check_env_do_migrations() {
   local env_name="$1"
-  local report
-  local classes
-  local missing
+  local label="wrangler.toml env.$env_name Durable Object migrations"
+  local classes headers missing
 
-  report="$(
-    bun -e '
-      const file = process.argv[1];
-      const envName = process.argv[2];
-      const text = await Bun.file(file).text();
-      let section = "";
-      const classes = [];
-      const migrated = new Set();
-      let hasMigrationsBlock = false;
-      for (const line of text.split("\n")) {
-        const header = line.match(/^\s*(\[\[?[^\]]+\]\]?)\s*$/);
-        if (header) { section = header[1]; continue; }
-        if (section === `[[env.${envName}.durable_objects.bindings]]`) {
-          const m = line.match(/^\s*class_name\s*=\s*"([^"]+)"/);
-          if (m) classes.push(m[1]);
-        }
-        if (section === `[[env.${envName}.migrations]]`) {
-          hasMigrationsBlock = true;
-          const m = line.match(/^\s*(new_classes|new_sqlite_classes|renamed_classes|deleted_classes)\s*=\s*\[(.*)\]/);
-          if (m) for (const c of m[2].match(/"([^"]+)"/g) ?? []) migrated.add(c.slice(1, -1));
-        }
-      }
-      const missing = classes.filter((c) => !migrated.has(c));
-      console.log(JSON.stringify({ classes, missing, hasMigrationsBlock }));
-    ' "$WRANGLER_FILE" "$env_name"
-  )"
+  if [ -z "$WRANGLER_REPORT" ]; then
+    fail "$label" "wrangler.toml could not be parsed (bun unavailable or parser error); DO migration coverage is unverifiable"
+    return
+  fi
 
-  classes="$(printf '%s' "$report" | bun -e 'const r = JSON.parse(await Bun.stdin.text()); console.log(r.classes.join(","));')"
-  missing="$(printf '%s' "$report" | bun -e 'const r = JSON.parse(await Bun.stdin.text()); console.log(r.missing.join(","));')"
+  classes="$(wrangler_query "r.envs[\"$env_name\"]?.classes?.join(\",\") ?? \"\"" || true)"
+  headers="$(wrangler_query "r.envs[\"$env_name\"]?.do_binding_headers ?? 0" || true)"
+  missing="$(wrangler_query "r.envs[\"$env_name\"]?.missing?.join(\",\") ?? \"\"" || true)"
 
   if [ -z "$classes" ]; then
-    pass "wrangler.toml env.$env_name Durable Object migrations (no DO bindings)"
+    if [ "$headers" = "0" ]; then
+      pass "$label (no DO bindings)"
+    else
+      # An empty parse next to a present bindings header is a PARSE FAILURE,
+      # not evidence of an environment without Durable Objects.
+      fail "$label" "parse failure: ${headers:-<unknown>} [[env.$env_name.durable_objects.bindings]] header(s) present but no class_name entries were parsed"
+    fi
     return
   fi
 
   if [ -z "$missing" ]; then
-    pass "wrangler.toml env.$env_name Durable Object migrations cover: $classes"
+    pass "$label cover: $classes"
   else
-    fail "wrangler.toml env.$env_name Durable Object migrations" "missing [[env.$env_name.migrations]] coverage for classes: $missing"
+    fail "$label" "missing [[env.$env_name.migrations]] coverage for classes: $missing"
   fi
 }
 
@@ -146,26 +233,116 @@ check_deploy_workflow_gate() {
   local relative_path="$1"
   local deploy_script="$2"
   local workflow_file="$REPO_ROOT/$relative_path"
-  local gate_line
-  local deploy_line
+  local label="$relative_path gates $deploy_script with check:release"
+  local legacy_detail="check:release must run before bun run $deploy_script"
 
   if [ ! -f "$workflow_file" ]; then
     fail "$relative_path exists" "missing file: $relative_path"
     return
   fi
 
-  gate_line="$(grep -n "bun run check:release" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
-  deploy_line="$(grep -n "bun run ${deploy_script}" "$workflow_file" | head -n 1 | cut -d: -f1 || true)"
-
-  if [ -z "$deploy_line" ]; then
-    fail "$relative_path runs $deploy_script" "missing deploy command: bun run $deploy_script"
+  if [ "$RUNTIME_OK" -eq 0 ]; then
+    fail "$label" "bun runtime unavailable: the workflow job graph cannot be verified, so $legacy_detail"
     return
   fi
 
-  if [ -n "$gate_line" ] && [ "$gate_line" -lt "$deploy_line" ]; then
-    pass "$relative_path gates $deploy_script with check:release"
+  # Proves the job graph, not string positions: the deploy step must either be
+  # preceded by a real (non-comment, non-echo) gate step in its own job, or
+  # live in a job that transitively needs a job with such a gate step; neither
+  # the gate step nor the deploy step may be continue-on-error.
+  local report ok detail
+  report="$(
+    bun -e '
+      const file = process.argv[1];
+      const deployCmd = "bun run " + process.argv[2];
+      const gateCmd = "bun run check:release";
+      const legacy = "check:release must run before " + deployCmd;
+      const details = [];
+      let doc = null;
+      try {
+        doc = Bun.YAML.parse(await Bun.file(file).text());
+      } catch (e) {
+        console.log(JSON.stringify({ ok: false, details: ["could not parse workflow YAML job graph: " + String((e && e.message) || e)] }));
+        process.exit(0);
+      }
+      const coe = (step) => {
+        const v = step?.["continue-on-error"];
+        if (v === undefined || v === false) return false;
+        if (typeof v === "string") return v.trim().toLowerCase() !== "false";
+        return Boolean(v);
+      };
+      const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const runsCmd = (step, cmd) => {
+        if (typeof step?.run !== "string") return false;
+        const re = new RegExp("^(?:.*(?:&&|\\|\\||;)\\s*)?" + esc(cmd) + "(?![A-Za-z0-9_-])");
+        for (const rawLine of step.run.split("\n")) {
+          const line = rawLine.trim();
+          if (!line || line.startsWith("#")) continue;
+          if (re.test(line)) return true;
+        }
+        return false;
+      };
+      const needsOf = (job) => {
+        const n = job?.needs;
+        if (!n) return [];
+        return Array.isArray(n) ? n.map(String) : [String(n)];
+      };
+      const jobsAll = doc?.jobs ?? {};
+      let jobs = Object.entries(jobsAll);
+      let synthetic = false;
+      if (jobs.length === 0 && Array.isArray(doc?.steps)) {
+        jobs = [["<inline>", { steps: doc.steps }]];
+        synthetic = true;
+      }
+      let deployFound = false;
+      for (const [jobId, job] of jobs) {
+        const steps = Array.isArray(job?.steps) ? job.steps : [];
+        const deployIdxs = steps.map((s, i) => (runsCmd(s, deployCmd) ? i : -1)).filter((i) => i >= 0);
+        if (deployIdxs.length === 0) continue;
+        deployFound = true;
+        const firstDeploy = deployIdxs[0];
+        for (const i of deployIdxs) {
+          if (coe(steps[i])) {
+            details.push("job " + jobId + ": deploy step " + i + " sets continue-on-error, so a failed deploy would not fail the workflow");
+          }
+        }
+        const inJobGate = steps.some((s, i) => i < firstDeploy && runsCmd(s, gateCmd) && !coe(s));
+        if (inJobGate) continue;
+        const seen = new Set();
+        const stack = needsOf(job);
+        let ancestorGate = false;
+        while (stack.length > 0) {
+          const id = stack.pop();
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const anc = jobsAll[id];
+          if (!anc) continue;
+          if (Array.isArray(anc.steps) && anc.steps.some((s) => runsCmd(s, gateCmd) && !coe(s))) {
+            ancestorGate = true;
+            break;
+          }
+          for (const n of needsOf(anc)) stack.push(n);
+        }
+        if (!ancestorGate) {
+          if (synthetic) {
+            details.push("workflow runs " + deployCmd + " without a preceding " + gateCmd + " step: " + legacy);
+          } else {
+            details.push("job " + jobId + ": " + legacy + " (the gate must be a real step earlier in this job or in a job it transitively needs, without continue-on-error)");
+          }
+        }
+      }
+      if (!deployFound) details.push("missing deploy command: " + deployCmd);
+      console.log(JSON.stringify({ ok: details.length === 0, details }));
+    ' "$workflow_file" "$deploy_script" 2>/dev/null || true
+  )"
+
+  ok="$(printf '%s' "$report" | bun -e 'try { const r = JSON.parse(await Bun.stdin.text()); console.log(r.ok === true ? "true" : "false"); } catch { console.log("false"); }' 2>/dev/null || echo false)"
+  detail="$(printf '%s' "$report" | bun -e 'try { const r = JSON.parse(await Bun.stdin.text()); console.log((r.details ?? []).join("\n")); } catch { console.log("workflow job graph report unreadable (bun unavailable or invalid output); " + process.argv[1]); }' "$legacy_detail" 2>/dev/null || true)"
+
+  if [ "$ok" = "true" ]; then
+    pass "$label"
   else
-    fail "$relative_path gates $deploy_script with check:release" "check:release must run before bun run $deploy_script"
+    fail "$label" "${detail:-$legacy_detail}"
   fi
 }
 
@@ -175,7 +352,7 @@ check_public_read_perf_script() {
   local label="$3"
   local script
 
-  script="$(json_script "$ROOT_PACKAGE_JSON" "$script_name")"
+  script="$(json_script "$ROOT_PACKAGE_JSON" "$script_name" || true)"
   if [ -z "$script" ]; then
     fail "$label" "missing script $script_name"
     return
@@ -195,6 +372,10 @@ WRANGLER_FILE="$REPO_ROOT/apps/api/wrangler.toml"
 API_PACKAGE_JSON="$REPO_ROOT/apps/api/package.json"
 PRODUCTION_ENV="production"
 
+if [ "$RUNTIME_OK" -eq 0 ]; then
+  fail "bun runtime available" "bun not found on PATH: every package.json, wrangler.toml and workflow check below is unverifiable and must fail closed"
+fi
+
 if [ ! -f "$ROOT_PACKAGE_JSON" ]; then
   fail "package.json exists" "missing file: package.json"
   echo
@@ -202,8 +383,15 @@ if [ ! -f "$ROOT_PACKAGE_JSON" ]; then
   exit 1
 fi
 
-ROOT_VERSION="$(json_version "$ROOT_PACKAGE_JSON")"
-pass "package.json version: $ROOT_VERSION"
+ROOT_VERSION=""
+if [ "$RUNTIME_OK" -eq 1 ]; then
+  ROOT_VERSION="$(json_version "$ROOT_PACKAGE_JSON" || true)"
+fi
+if [ -z "$ROOT_VERSION" ]; then
+  fail "package.json version readable" "could not read a non-empty version from package.json (bun unavailable or file malformed); version checks cannot proceed"
+else
+  pass "package.json version: $ROOT_VERSION"
+fi
 
 check_public_read_perf_script "perf:public-read:local" "local" "package.json wires local public read perf proof"
 check_public_read_perf_script "perf:public-read:remote" "remote" "package.json wires deployed public read perf proof"
@@ -219,7 +407,7 @@ check_package_version "packages/schemas/package.json" "$ROOT_VERSION"
 # verified under $REPO_ROOT.
 PUBLISHABLE_DIRS="$(
   SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-  bun -e 'try { const m = await import("file://" + process.argv[1]); console.log((m.PUBLISHABLE_PACKAGES ?? []).map((p) => p.dir).join("\n")); } catch { process.exit(1); }' "$SCRIPT_DIR/publish-packages.ts" || true
+  bun -e 'try { const m = await import("file://" + process.argv[1]); console.log((m.PUBLISHABLE_PACKAGES ?? []).map((p) => p.dir).join("\n")); } catch { process.exit(1); }' "$SCRIPT_DIR/publish-packages.ts" 2>/dev/null || true
 )"
 if [ -z "$PUBLISHABLE_DIRS" ]; then
   fail "publishable package list readable" "could not import PUBLISHABLE_PACKAGES from scripts/publish-packages.ts"
@@ -231,7 +419,9 @@ fi
 
 if [ -f "$API_VERSION_FILE" ]; then
   API_VERSION="$(sed -n "s/.*API_VERSION = '\\([^']*\\)'.*/\\1/p" "$API_VERSION_FILE" | head -n 1)"
-  if [ "$API_VERSION" = "$ROOT_VERSION" ]; then
+  if [ -z "$ROOT_VERSION" ]; then
+    fail "apps/api/src/version.ts matches package.json" "root package.json version unreadable; cannot verify $API_VERSION_FILE against it"
+  elif [ "$API_VERSION" = "$ROOT_VERSION" ]; then
     pass "apps/api/src/version.ts matches package.json: $API_VERSION"
   else
     fail "apps/api/src/version.ts matches package.json" "expected $ROOT_VERSION, got ${API_VERSION:-<missing>}"
@@ -247,7 +437,9 @@ if [ -f "$CHANGELOG_FILE" ]; then
     fail "CHANGELOG.md keeps an [Unreleased] section" "missing heading: ## [Unreleased]"
   fi
 
-  if grep -q -F "## [$ROOT_VERSION]" "$CHANGELOG_FILE"; then
+  if [ -z "$ROOT_VERSION" ]; then
+    fail "CHANGELOG.md contains release entry for current version" "root package.json version unreadable; cannot locate release heading"
+  elif grep -q -F "## [$ROOT_VERSION]" "$CHANGELOG_FILE"; then
     pass "CHANGELOG.md contains release entry for $ROOT_VERSION"
   else
     fail "CHANGELOG.md contains release entry for $ROOT_VERSION" "missing heading: ## [$ROOT_VERSION]"
@@ -257,26 +449,25 @@ else
 fi
 
 if [ -f "$WRANGLER_FILE" ]; then
-  PLACEHOLDER_MATCHES="$(awk '
-    /^[[:space:]]*\[\[?env\./ { remote = 1 }
-    remote && /^[[:space:]]*(database_id|id)[[:space:]]*=/ &&
-      /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/ { print NR ":" $0 }
-  ' "$WRANGLER_FILE" || true)"
-  if [ -z "$PLACEHOLDER_MATCHES" ]; then
-    pass "wrangler.toml Cloudflare binding placeholders removed"
-  else
-    fail "wrangler.toml Cloudflare binding placeholders removed" "$PLACEHOLDER_MATCHES"
-  fi
+  build_wrangler_report
 
-  LOCAL_PLACEHOLDERS="$(awk '
-    /^[[:space:]]*\[\[?env\./ { remote = 1 }
-    !remote && /^[[:space:]]*(database_id|id)[[:space:]]*=/ &&
-      /"(STAGING|PRODUCTION|LOCAL)_[A-Z_]+"/ { print NR ":" $0 }
-  ' "$WRANGLER_FILE" || true)"
-  if [ -n "$LOCAL_PLACEHOLDERS" ]; then
-    warn "wrangler.toml default bindings use Wrangler emulator IDs" \
-      "$LOCAL_PLACEHOLDERS
-       Use a named environment for remote deployment with configured D1 and KV bindings."
+  if [ -z "$WRANGLER_REPORT" ]; then
+    fail "wrangler.toml Cloudflare binding placeholders removed" "wrangler.toml could not be parsed (bun unavailable or parser error)"
+    fail "wrangler.toml default bindings placeholder classification" "wrangler.toml could not be parsed (bun unavailable or parser error)"
+  else
+    REMOTE_PLACEHOLDERS="$(wrangler_query "r.remote_placeholders" || true)"
+    DEFAULT_PLACEHOLDERS="$(wrangler_query "r.default_placeholders" || true)"
+    if [ -z "$REMOTE_PLACEHOLDERS" ]; then
+      pass "wrangler.toml Cloudflare binding placeholders removed"
+    else
+      fail "wrangler.toml Cloudflare binding placeholders removed" "$REMOTE_PLACEHOLDERS"
+    fi
+
+    if [ -n "$DEFAULT_PLACEHOLDERS" ]; then
+      warn "wrangler.toml default bindings use Wrangler emulator IDs" \
+        "$DEFAULT_PLACEHOLDERS
+         Use a named environment for remote deployment with configured D1 and KV bindings."
+    fi
   fi
 
   if grep -q -E "^\[env\.${PRODUCTION_ENV}\]" "$WRANGLER_FILE"; then
@@ -313,7 +504,7 @@ if [ -f "$API_PACKAGE_JSON" ]; then
     else
       expect_env="staging"
     fi
-    DEPLOY_SCRIPT="$(json_script "$API_PACKAGE_JSON" "$deploy_script_name")"
+    DEPLOY_SCRIPT="$(json_script "$API_PACKAGE_JSON" "$deploy_script_name" || true)"
     if [[ "$DEPLOY_SCRIPT" == *"cf deploy"* ]]; then
       if [[ "$DEPLOY_SCRIPT" == *"--mode ${expect_env}"* && "$DEPLOY_SCRIPT" != *"--mode ${expect_env}[A-Za-z0-9_-]"* ]]; then
         pass "apps/api ${deploy_script_name} targets env: ${expect_env}"

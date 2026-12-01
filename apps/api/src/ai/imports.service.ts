@@ -12,6 +12,7 @@ import { and, asc, eq, isNull, lte } from 'drizzle-orm'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 import { MAX_PER_PAGE } from '@/shared/utils/pagination'
+import { IDEMPOTENCY_KEY_MAX_LENGTH } from '@/shared/utils/idempotency-key'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
 import { aiImportsRepository, type AiImportBatch, type AiSuggestion } from './imports.repository'
 import {
@@ -53,8 +54,30 @@ export const MAX_SOURCE_FILE_BYTES = FILE_LIMIT
  * is refused (never truncated) past it: every suggestion turns into a sequential
  * command against live content, so an unbounded set is both a wall-clock and a
  * blast-radius risk on a Worker invocation.
+ *
+ * The number is derived from a MEASURED per-command cost, not from a round guess.
+ * `apps/api/src/tests/ai/r6y-apply-replay.test.ts` runs accepted rows through the real
+ * engine on real SQLite and counts every D1/KV round trip; the marginal cost of one more
+ * command in a pass is:
+ *
+ *   dry-run  ≈  4 subrequests /  4 D1 statements
+ *   apply    ≈ 11 subrequests / 14 D1 statements  (ledger read + slot reservation,
+ *              handler writes, the processed_commands + audit + outbox commit batch,
+ *              change-log, cache invalidation)
+ *
+ * Cloudflare allows 1,000 subrequests per invocation (the figure this repo already
+ * budgets against, see `cache/cache-warming.ts:13`), so the arithmetic ceiling is
+ * ~(1000 - ~12 fixed) / 11 ≈ 90 commands, and D1's own per-invocation statement ceiling
+ * (~950 statements) binds earlier at ~68. 60 keeps a working margin under BOTH for a
+ * pass whose cost varies per command (a create that invalidates more cache tags costs
+ * more round trips than the fixture's), and matches the 48/100/150 in-invocation budgets
+ * elsewhere in this repo. Above the cap the request is refused with the overflow named,
+ * never truncated: a silent subset that then stamps the set `applied` is worse than a
+ * refusal. Owner-facing trade-off: imports larger than 60 accepted suggestions must be
+ * split across batches — there is deliberately no chunked/queued apply here, because
+ * that would need durable per-row job state this lane may not add.
  */
-const MAX_APPLIED_SUGGESTIONS = 1_000
+export const MAX_APPLIED_SUGGESTIONS = 60
 const TEXT_CONTENT_TYPES = new Set([
   'text/plain',
   'text/csv',
@@ -184,7 +207,74 @@ function suggestionValue(suggestion: AiSuggestion): unknown {
 }
 
 /** An apply outcome tagged with the canonical hash of the command that produced it. */
-type ApplyOutcome = CommandResult & { commandHash?: string }
+type ApplyOutcome = CommandResult & { commandHash?: string; suggestionId?: string }
+
+/** Namespace for the server-derived apply key; see `deriveApplyIdempotencyKey`. */
+const APPLY_KEY_PREFIX = 'ai-import'
+
+/**
+ * The durable replay guard for one applied suggestion.
+ *
+ * `engine.ts:1203` only dedupes through `processed_commands` when the envelope names an
+ * idempotency key; keyless envelopes get `crypto.randomUUID()` and a replay is therefore
+ * a second live mutation. The key is derived from SET IDENTITY + SUGGESTION ROW ID:
+ *
+ *  - NOT from command content. `computeCommandsHash` already is the content identity,
+ *    and reusing it here would make two accepted rows that happen to project the same
+ *    `createEntry` (the `Same title` case) collide on one ledger slot, so the reviewer's
+ *    intentional duplicate create would be silently swallowed as "already applied".
+ *    A content key would also collide with the hash cursor below — the two mechanisms
+ *    have to stay independent or one masks a bug in the other.
+ *  - NOT from plan position. `planCommandsFromRows` sorts by `createdAt desc, id asc`,
+ *    so rejecting any row shifts every later row to a new index; an index-derived key
+ *    would then re-serve a DIFFERENT row's terminal success and silently skip a command
+ *    that never ran. Row identity is stable across re-projection and re-preview.
+ *  - Set identity keeps two sets that import the same source text independent.
+ *
+ * Tenant isolation does not need a scope in the key: the engine namespaces by
+ * `ctx.syncChannel`, which the AI-import context never sets, so these rows land in the
+ * unscoped `idem_<key>` namespace. That is safe because `suggestionSetId` is a UUID
+ * owned by one tenant, and a guessed collision still fails closed — `checkIdempotency`
+ * compares the stored actor and payload and answers `IDEMPOTENCY_CONFLICT` rather than
+ * replaying another principal's outcome.
+ */
+async function deriveApplyIdempotencyKey(suggestionSetId: string, suggestionId: string): Promise<string> {
+  const direct = `${APPLY_KEY_PREFIX}:${suggestionSetId}:${suggestionId}`
+  if (direct.length <= IDEMPOTENCY_KEY_MAX_LENGTH) return direct
+  // Ids are UUIDs (83 chars total), so this only fires for a legacy row with an
+  // oversized id. Digest instead of truncating: a truncated key collides across rows,
+  // and a collision here silently suppresses a mutation rather than duplicating one.
+  return `${APPLY_KEY_PREFIX}:${await sha256(`${suggestionSetId}:${suggestionId}`)}`
+}
+
+/**
+ * Rows whose LAST recorded attempt was a real execution failure. The engine
+ * terminalizes a failed execution into the same ledger slot, so re-deriving that key
+ * would answer every retry with the stored failure and wedge the set forever. Those
+ * rows run keyless (the pre-existing behaviour); every other row — including one the
+ * aborted pass never reached — is keyed.
+ *
+ * A ledger LOCK answer is deliberately NOT in this set. `CONCURRENT_REQUEST` (another
+ * holder owns the slot, e.g. the reservation left behind by a killed invocation) and
+ * `IDEMPOTENCY_CONFLICT` mean the row's outcome is unknown, not that it failed:
+ * dropping its key there would let the next pass mint a fresh random command id and
+ * write a second copy of whatever the killed pass had already committed. Keeping the
+ * key means the retry reads the slot again and either replays the committed outcome or,
+ * once `COMMAND_IDEMPOTENCY_STALE_LEASE_MS` elapses, takes the abandoned reservation
+ * over (`commands.repository.ts:takeOverStaleCommandSlot`).
+ */
+const REPLAY_LOCK_ERROR_CODES = new Set(['CONCURRENT_REQUEST', 'IDEMPOTENCY_CONFLICT'])
+
+function priorFailedSuggestionIds(stored: unknown[] | null | undefined): Set<string> {
+  const failed = new Set<string>()
+  for (const entry of (stored ?? []) as Partial<ApplyOutcome>[]) {
+    if (typeof entry?.suggestionId !== 'string') continue
+    const code = entry.error?.code ?? ''
+    if (entry.status === 'failed' && !REPLAY_LOCK_ERROR_CODES.has(code)) failed.add(entry.suggestionId)
+    else failed.delete(entry.suggestionId)
+  }
+  return failed
+}
 
 /**
  * Every `accepted` suggestion of a set, paged to convergence.
@@ -210,7 +300,7 @@ async function collectAcceptedSuggestions(
     })
     if (window.total > MAX_APPLIED_SUGGESTIONS) {
       throw new Error(
-        `AI import review supports at most ${MAX_APPLIED_SUGGESTIONS} accepted suggestions per set (${window.total} accepted, ${window.total - MAX_APPLIED_SUGGESTIONS} over the cap); narrow the selection before the dry-run`
+        `AI import review supports at most ${MAX_APPLIED_SUGGESTIONS} accepted suggestions per set (${window.total} accepted, ${window.total - MAX_APPLIED_SUGGESTIONS} over the cap); accept fewer suggestions or split the import across batches before the dry-run`
       )
     }
     let fresh = 0
@@ -229,6 +319,33 @@ async function collectAcceptedSuggestions(
   }
 }
 
+/** A projected command plus the accepted row it came from (the replay-key identity). */
+type PlanSlot = { command: CommandEnvelope; suggestionId: string }
+
+/**
+ * Project accepted rows into `{ command, suggestionId }` slots, in plan order.
+ *
+ * One `buildCommandPayloads` call per ordered row keeps the row->command mapping in the
+ * single place that defines it (`buildCommandPayloads` decides which rows project at all),
+ * so the id that rides alongside a command can never drift out of its command.
+ */
+function planSlotsFromRows(rows: AiSuggestion[], userId: string): PlanSlot[] {
+  const ordered = [...rows].sort(
+    (left, right) =>
+      right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id)
+  )
+  const slots: PlanSlot[] = []
+  for (const row of ordered) {
+    for (const command of buildCommandPayloads([row])) {
+      slots.push({
+        command: { ...command, actor: { userId, source: 'ai' as const }, dryRun: true },
+        suggestionId: row.id,
+      })
+    }
+  }
+  return slots
+}
+
 /**
  * Project accepted rows into the reviewed command plan. Both the dry-run hash and
  * the apply execution source come from THIS function, so the two are comparable;
@@ -241,15 +358,7 @@ async function collectAcceptedSuggestions(
  * order-sensitive) would report a stale dry-run for a review nobody touched.
  */
 function planCommandsFromRows(rows: AiSuggestion[], userId: string): CommandEnvelope[] {
-  const ordered = [...rows].sort(
-    (left, right) =>
-      right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id)
-  )
-  return buildCommandPayloads(ordered).map((command) => ({
-    ...command,
-    actor: { userId, source: 'ai' as const },
-    dryRun: true,
-  }))
+  return planSlotsFromRows(rows, userId).map((slot) => slot.command)
 }
 
 /**
@@ -820,7 +929,8 @@ export const aiImportService = {
     // trusting it let a row rejected or edited after the dry-run apply anyway (the
     // stored array was hashed against itself, so the staleness branch could not fire).
     const rows = await collectAcceptedSuggestions(db, suggestionSet.id, tenantId)
-    const plan = planCommandsFromRows(rows, userId)
+    const slots = planSlotsFromRows(rows, userId)
+    const plan = slots.map((slot) => slot.command)
     const planHash = await computeCommandsHash(plan)
     if (planHash !== suggestionSet.dryRunHash) {
       logger.warn('ai_import_apply_stale_dry_run', {
@@ -844,9 +954,21 @@ export const aiImportService = {
     }
 
     const planHashes = await Promise.all(plan.map((command) => computeCommandsHash([command])))
+    // Keys are derived for EVERY slot (the skipped ones cost nothing to name) so the
+    // mapping stays positional with the plan and one derivation site owns the format.
+    const applyKeys = await Promise.all(
+      slots.map((slot) => deriveApplyIdempotencyKey(suggestionSet.id, slot.suggestionId))
+    )
     const alreadyApplied = priorAppliedResults(suggestionSet.commandResultJson)
+    const reattempted = priorFailedSuggestionIds(suggestionSet.commandResultJson)
     const outcomes: (ApplyOutcome | undefined)[] = Array.from({ length: plan.length })
-    const pending: { index: number; command: CommandEnvelope; commandHash: string }[] = []
+    const pending: {
+      index: number
+      command: CommandEnvelope
+      commandHash: string
+      suggestionId: string
+      idempotencyKey: string
+    }[] = []
     plan.forEach((command, index) => {
       const commandHash = planHashes[index] as string
       // Carried forward verbatim (real command id and executedAt included) so the cursor
@@ -856,7 +978,15 @@ export const aiImportService = {
         outcomes[index] = prior
         return
       }
-      pending.push({ index, command, commandHash })
+      const slot = slots[index]
+      if (!slot) return
+      pending.push({
+        index,
+        command,
+        commandHash,
+        suggestionId: slot.suggestionId,
+        idempotencyKey: applyKeys[index] as string,
+      })
     })
 
     const context: CommandContext = {
@@ -870,14 +1000,26 @@ export const aiImportService = {
     // enforcement). Mint one for the reviewed plan; the hash check above guarantees
     // the plan is what the reviewer saw.
     const receipt = await createPreviewReceipt({ commands: plan, userId, tenantId, kv })
-    for (const { index, command, commandHash } of pending) {
+    for (const { index, command, commandHash, suggestionId, idempotencyKey } of pending) {
+      // `reattempted` rows run keyless on purpose — see `priorFailedSuggestionIds`.
+      // The key is invisible to `computeCommandsHash` (canonicalization keeps
+      // type/payload/actor/optimisticVersion only), so adding it here cannot desync
+      // the plan digest from the preview receipt it was minted against.
+      const key = reattempted.has(suggestionId) ? undefined : idempotencyKey
+      const base = { ...command, dryRun: false, idempotencyKey: key }
       const envelopeToRun =
         pending.length > 1
-          ? { ...command, dryRun: false, previewReceipt: undefined, transactionId: receipt.receiptId }
-          : { ...command, dryRun: false, previewReceipt: receipt.receiptId }
+          ? { ...base, previewReceipt: undefined, transactionId: receipt.receiptId }
+          : { ...base, previewReceipt: receipt.receiptId }
       const result = await executeCommand(context, envelopeToRun)
-      outcomes[index] = { ...result, commandHash }
-      if (result.status === 'failed') break
+      outcomes[index] = { ...result, commandHash, suggestionId }
+      // Stop the pass on a real failure (the reviewed plan is no longer trustworthy),
+      // but skip past a ledger LOCK: a slot another holder owns — typically the
+      // reservation a killed invocation left behind — says nothing about the rows after
+      // it, and breaking here would strand the whole remaining tail until the takeover
+      // lease expires. The skipped row keeps its key (`priorFailedSuggestionIds`) and
+      // lands on the next pass.
+      if (result.status === 'failed' && !REPLAY_LOCK_ERROR_CODES.has(result.error?.code ?? '')) break
     }
     const results = outcomes.filter((outcome): outcome is ApplyOutcome => outcome !== undefined)
     const failed = results.some((result) => result.status === 'failed')
@@ -896,9 +1038,20 @@ export const aiImportService = {
     }
     incrementMetric('ai_import_apply_total', { outcome: failed ? 'partial_failure' : 'applied' })
     await aiImportsRepository.updateSuggestionSet(db, suggestionSet.id, tenantId, {
-      // `commandResultJson` doubles as the apply cursor: each entry carries the
-      // canonical hash of the command it describes, so a retry after a partial
-      // failure skips what already landed instead of duplicating it.
+      // TWO GUARDS, DIFFERENT JOBS — do not delete either one as a duplicate.
+      //  - `commandResultJson` (this write) is the REPORTING cursor: entries carry the
+      //    canonical hash of the command they describe plus its `suggestionId`, so a
+      //    retry can echo the original `commandId`/`executedAt` instead of restating
+      //    them, keep `skippedCount` honest, and tell `priorFailedSuggestionIds` which
+      //    rows must run keyless. It is written AFTER the loop, so it only survives a
+      //    pass that returns: a wall-clock kill or a failing write here loses it.
+      //  - The per-row `idempotencyKey` above is the DURABLE replay guard. The ledger
+      //    row commits inside the same `db.batch()` as the mutation it describes
+      //    (`recordCommand`), so it survives exactly when the content does, and the
+      //    retry is answered from it instead of re-running the handler.
+      // If the cursor is ever removed, the replay guard must stay; if the key is ever
+      // removed, this path goes back to duplicating content on "let me click Apply
+      // again".
       status: failed ? 'ready' : 'applied',
       commandResultJson: results,
     })

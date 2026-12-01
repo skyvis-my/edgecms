@@ -908,14 +908,140 @@ describe('entriesService', () => {
         expect(result.error.message).toContain("Field 'related'")
       }
     })
+
+    // r6 item J: a REST PUT that moves a row off `scheduled` used to keep
+    // publishAt on the row and tell the scheduler nothing, so the armed Durable
+    // Object alarm still fired `draft -> published` (a valid transition) AHEAD of
+    // its own publishAt. The service owns the column half + the supersession
+    // verdict; the controller owns the DO cancel (see
+    // tests/entries/entry-schedule-teardown.test.ts).
+    describe('schedule supersession on status change', () => {
+      it('nulls publishAt/unpublishAt and reports scheduleSuperseded when leaving scheduled', async () => {
+        const existing = makeEntryRow({
+          id: 'e1',
+          status: 'scheduled',
+          publishAt: '2999-01-01T00:00:00.000Z',
+        })
+        mockEntriesRepo.findById.mockResolvedValue(existing)
+        mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+        mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+        mockEntriesRepo.update.mockResolvedValue(
+          makeEntryRow({ id: 'e1', status: 'draft', publishAt: null })
+        )
+
+        const result = await entriesService.update(db, 'e1', { status: 'draft' }, undefined, undefined, 't1')
+
+        expect(result.success).toBe(true)
+        if (result.success) expect(result.data.scheduleSuperseded).toBe(true)
+        const input = mockEntriesRepo.update.mock.calls[0]?.[2] as Record<string, unknown>
+        expect(input.status).toBe('draft')
+        expect(input.publishAt).toBeNull()
+        expect(input.unpublishAt).toBeNull()
+      })
+
+      it('nulls a queued unpublishAt when a published entry is reverted to draft', async () => {
+        const existing = makeEntryRow({
+          id: 'e1',
+          status: 'published',
+          unpublishAt: '2999-01-01T00:00:00.000Z',
+        })
+        mockEntriesRepo.findById.mockResolvedValue(existing)
+        mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+        mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+        mockEntriesRepo.update.mockResolvedValue(
+          makeEntryRow({ id: 'e1', status: 'draft', unpublishAt: null })
+        )
+
+        const result = await entriesService.update(db, 'e1', { status: 'draft' }, undefined, undefined, 't1')
+
+        expect(result.success).toBe(true)
+        if (result.success) expect(result.data.scheduleSuperseded).toBe(true)
+        expect(mockEntriesRepo.update.mock.calls[0]?.[2]).toMatchObject({
+          publishAt: null,
+          unpublishAt: null,
+        })
+      })
+
+      it('leaves the arm alone for a same-status data edit on a scheduled entry', async () => {
+        const existing = makeEntryRow({
+          id: 'e1',
+          status: 'scheduled',
+          publishAt: '2999-01-01T00:00:00.000Z',
+        })
+        mockEntriesRepo.findById.mockResolvedValue(existing)
+        mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+        mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+        mockEntriesRepo.update.mockResolvedValue(existing)
+
+        const result = await entriesService.update(
+          db,
+          'e1',
+          { data: { title: 'typo' } },
+          undefined,
+          undefined,
+          't1'
+        )
+
+        expect(result.success).toBe(true)
+        if (result.success) expect(result.data.scheduleSuperseded).toBeUndefined()
+        const input = mockEntriesRepo.update.mock.calls[0]?.[2] as Record<string, unknown>
+        expect(input.publishAt).toBeUndefined()
+        expect(input.unpublishAt).toBeUndefined()
+      })
+
+      it('does not cancel an arm that was never set (draft with no timestamps)', async () => {
+        const existing = makeEntryRow({ id: 'e1', status: 'draft' })
+        mockEntriesRepo.findById.mockResolvedValue(existing)
+        mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+        mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+        mockEntriesRepo.update.mockResolvedValue(
+          makeEntryRow({ id: 'e1', status: 'published' })
+        )
+
+        const result = await entriesService.update(
+          db,
+          'e1',
+          { status: 'published' },
+          undefined,
+          undefined,
+          't1'
+        )
+
+        expect(result.success).toBe(true)
+        if (result.success) expect(result.data.scheduleSuperseded).toBeUndefined()
+        const input = mockEntriesRepo.update.mock.calls[0]?.[2] as Record<string, unknown>
+        expect(input.publishAt).toBeUndefined()
+      })
+    })
   })
 
   describe('deleteById', () => {
     it('deletes an existing entry', async () => {
+      mockEntriesRepo.findById.mockResolvedValue(makeEntryRow({ id: 'e1' }))
       mockEntriesRepo.deleteById.mockResolvedValue(true)
 
       const result = await entriesService.deleteById(db, 'e1')
-      expect(result).toEqual({ success: true, data: { id: 'e1' } })
+      // r6 item J: `hadArmedSchedule` is the gate the REST/command callers use
+      // to decide whether a scheduler cancel is owed for the row they removed.
+      expect(result).toEqual({
+        success: true,
+        data: { id: 'e1', hadArmedSchedule: false },
+      })
+    })
+
+    it('reports hadArmedSchedule for a scheduled row and for stale timestamps', async () => {
+      mockEntriesRepo.deleteById.mockResolvedValue(true)
+      mockEntriesRepo.findById.mockResolvedValue(
+        makeEntryRow({ id: 'e1', status: 'scheduled', publishAt: '2999-01-01T00:00:00.000Z' })
+      )
+      const scheduled = await entriesService.deleteById(db, 'e1')
+      expect(scheduled.success && scheduled.data.hadArmedSchedule).toBe(true)
+
+      mockEntriesRepo.findById.mockResolvedValue(
+        makeEntryRow({ id: 'e1', status: 'published', unpublishAt: '2999-01-01T00:00:00.000Z' })
+      )
+      const queued = await entriesService.deleteById(db, 'e1')
+      expect(queued.success && queued.data.hadArmedSchedule).toBe(true)
     })
 
     it('returns NOT_FOUND when entry does not exist', async () => {

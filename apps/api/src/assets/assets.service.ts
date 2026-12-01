@@ -100,6 +100,45 @@ function assertAssetBatchWithinCap(uniqueIds: string[], operation: string) {
   }
 }
 
+/**
+ * Retire durable R2-delete intents whose asset rows survived a failed or
+ * partially applied hard delete, then re-raise the caller's own error.
+ *
+ * Best-effort by construction: the compensation must never replace the original
+ * failure (that is what tells the operator the commit did not happen), so every
+ * path here swallows and logs. Loud, because a pending intent for a live object
+ * is a latent data-loss trigger until the sweep's live-row guard retires it.
+ */
+async function compensateGcIntents(
+  db: Database,
+  tenantScope: string,
+  keys: string[],
+  reason: 'commit_failed' | 'partial_commit'
+): Promise<void> {
+  try {
+    const cancelled = await r2GcRepository.cancelKeys(db, tenantScope, keys)
+    logger.warn('r2_gc_intent_compensation', {
+      tenantId: tenantScope,
+      reason,
+      keys: keys.length,
+      cancelled,
+      // Bounded sample, consistent with the sweep-side guard log.
+      sampleKeys: keys.slice(0, 10),
+      note:
+        'hard delete intent retired because the asset rows are still live; the objects were left intact',
+    })
+    incrementMetric('asset_gc_intent_compensated_total', { reason })
+  } catch (err) {
+    logger.error('r2_gc_intent_compensation_failed', {
+      tenantId: tenantScope,
+      reason,
+      keys: keys.length,
+      error: err instanceof Error ? err.message : String(err),
+      note: 'the sweep-side live-asset guard is the only remaining protection for these keys',
+    })
+  }
+}
+
 /** Asset tag rows deleted per statement, matching the tag-read chunk convention. */
 const ASSET_TAG_DELETE_CHUNK_SIZE = 50
 
@@ -652,11 +691,40 @@ export const assetsService = {
       .enqueueKeys(db, tenantScope, enqueuedKeys)
       .catch(() => false)
 
-    const deletedIds = await assetsRepository.deleteByIds(
-      db,
-      existingAssets.map((asset) => asset.id),
-      tenantScope
-    )
+    // The intent above is durable but CONDITIONAL on this commit succeeding. If
+    // it throws, or commits fewer ids than the keys queued, the ledger keeps
+    // pending deletes for assets whose rows are still live — reachable content
+    // that the next sweep would otherwise destroy. Retire exactly those intents.
+    //
+    // HONEST LIMIT: this try/catch only covers the failure it can observe. A
+    // Worker invocation aborted *between* the two awaits (subrequest/CPU cap,
+    // request cancellation) runs no catch block at all, so the producer cannot
+    // compensate for it. That window is why sweepR2GcOutbox re-checks live
+    // asset rows before every r2.delete — the reclaim-side guard is the real
+    // protection and this is defence in depth. Do not remove the guard if this
+    // compensation is ever made unconditional.
+    let deletedIds: string[]
+    try {
+      deletedIds = await assetsRepository.deleteByIds(
+        db,
+        existingAssets.map((asset) => asset.id),
+        tenantScope
+      )
+    } catch (err) {
+      if (durable) {
+        await compensateGcIntents(db, tenantScope, enqueuedKeys, 'commit_failed')
+      }
+      throw err
+    }
+    if (durable && deletedIds.length !== enqueuedKeys.length) {
+      // Partial commit: rows for ids that did NOT come back are still live.
+      const survivingKeys = existingAssets
+        .filter((asset) => !deletedIds.includes(asset.id))
+        .flatMap((asset) => keysById.get(asset.id) ?? [])
+      if (survivingKeys.length > 0) {
+        await compensateGcIntents(db, tenantScope, survivingKeys, 'partial_commit')
+      }
+    }
     const keysToDelete = deletedIds.flatMap((id) => keysById.get(id) ?? [])
 
     const r2Failures: string[] = []

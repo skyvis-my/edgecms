@@ -6,6 +6,7 @@ import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
+import { POPULATE_MAX_RELATION_STATEMENTS, runWithPopulateBudget } from '@/relations/relations.resolver'
 import { computeDynamicTTL } from '@/scheduling/ttl.service'
 import type { ParsedFilter, ParsedSort } from '@/public/query-filter'
 
@@ -112,6 +113,14 @@ export type PublicCacheMeta = {
   cdnTTL: number
   debugHeaders: Record<string, string>
   noStore?: boolean
+  /**
+   * Set when the populate statement budget stopped a relation descent short
+   * (relations.resolver `runWithPopulateBudget`). The controller turns it into an
+   * `X-EdgeCMS-Populate-Truncated` response header. Absent on KV hits and on any
+   * request that fit the budget — never guess it from `noStore`, which is also set
+   * for merely relation-declaring collections.
+   */
+  populateTruncated?: boolean
 }
 
 type PublicError = {
@@ -136,9 +145,11 @@ async function finalizeSnapshot(
     cacheTag: string
     tracker: CacheMetadataTracker
     resolvesRelations: boolean
+    /** Populate budget was exhausted while generating this snapshot (R6-U). */
+    populateTruncated?: boolean
   }
 ): Promise<PublicSnapshotResult> {
-  const { db, kv, collection, locale, entryId, versionedKey, scopedBaseKey, cacheTag, tracker, resolvesRelations } = options
+  const { db, kv, collection, locale, entryId, versionedKey, scopedBaseKey, cacheTag, tracker, resolvesRelations, populateTruncated } = options
   const { hasRelationTargets, ...payload } = snapshot
   const localized =
     locale === (collection.defaultLocale ?? 'en') || collection.supportedLocales?.includes(locale)
@@ -150,7 +161,14 @@ async function finalizeSnapshot(
       success: true,
       data: {
         payload,
-        cache: { cacheTag, browserTTL: 0, cdnTTL: 0, debugHeaders: tracker.toHeaders(), noStore: true },
+        cache: {
+          cacheTag,
+          browserTTL: 0,
+          cdnTTL: 0,
+          debugHeaders: tracker.toHeaders(),
+          noStore: true,
+          ...(populateTruncated ? { populateTruncated: true } : {}),
+        },
       },
     }
   }
@@ -695,17 +713,27 @@ export const publicService = {
     }
 
     return dedupeSnapshotRequest(versionedKey, async () => {
-      const generatedSnapshot = await snapshotService.generateEntrySnapshot(
-        db,
-        collectionSlug,
-        idOrSlug,
-        locale,
-        tenantId,
-        {
-          populate: fieldNames,
-          depth: normalizedDepth,
-        },
-        collection
+      // R6-U: this path is no-store by construction (see finalizeSnapshot), so every
+      // anonymous hit pays the relation cost. Bound the D1 statements per request and
+      // degrade (shallower payload + `populateTruncated`) instead of failing. The
+      // budget lives on the async frame, so it covers both snapshotService's internal
+      // populateMany call and any deeper recursion without a global flag.
+      const { entries: generatedSnapshot, truncated } = await runWithPopulateBudget(
+        POPULATE_MAX_RELATION_STATEMENTS,
+        () =>
+          snapshotService.generateEntrySnapshot(
+            db,
+            collectionSlug,
+            idOrSlug,
+            locale,
+            tenantId,
+            {
+              populate: fieldNames,
+              depth: normalizedDepth,
+            },
+            collection
+          ),
+        { collectionSlug, locale }
       )
 
       if (!generatedSnapshot) {
@@ -730,6 +758,7 @@ export const publicService = {
         // Keying it on validation would move those responses from no-store to
         // cacheable, which is a caching-contract change this lane must not make.
         resolvesRelations: requestedPopulate.fieldNames.length > 0,
+        populateTruncated: truncated,
       })
     })
   },

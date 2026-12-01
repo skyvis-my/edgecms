@@ -336,7 +336,10 @@ describe('Main API app (Elysia integration)', () => {
     })
   })
 
-  it('returns effective superadmin role from /api/me when email is configured', async () => {
+  // r6-e-f-superadmin-email: /api/me used to answer `role: 'superadmin'` for an
+  // allowlisted address alone. The configured email still wins, but only with the
+  // mailbox proof attached.
+  it('returns effective superadmin role from /api/me when a verified email is configured', async () => {
     const app = await importApp()
     mockWorkerEnv.SUPER_ADMIN_EMAILS = 'test@example.com'
     buildMockAuth({
@@ -344,6 +347,7 @@ describe('Main API app (Elysia integration)', () => {
         id: 'user-123',
         name: 'Test User',
         email: 'test@example.com',
+        emailVerified: true,
         role: 'viewer',
       },
       session: {

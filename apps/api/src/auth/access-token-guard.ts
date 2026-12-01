@@ -13,6 +13,13 @@ export type FastPathActor = {
   actorId: string
   actorRole?: ActorRole
   actorEmail?: string
+  /**
+   * Carried next to `actorEmail`: the `ev` claim stamped at mint from the
+   * session's `user.emailVerified`. Strictly `claims.ev === 1`, so an older or
+   * hand-rolled token with no `ev` claim resolves to false (no evidence), never
+   * to "assumed verified".
+   */
+  emailVerified?: boolean
   isSuperAdminByToken?: boolean
   tenantId?: string
   tenantRole?: TenantActorRole
@@ -83,6 +90,7 @@ export async function resolveFastPathActor(input: {
       actorId: claims.sub,
       actorRole,
       actorEmail: claims.email,
+      emailVerified: claims.ev === 1,
       isSuperAdminByToken: claims.sa === 1,
       tenantId: claims.tid,
     }
@@ -112,6 +120,7 @@ export async function resolveFastPathActor(input: {
       actorId: claims.sub,
       actorRole,
       actorEmail: claims.email,
+      emailVerified: claims.ev === 1,
       isSuperAdminByToken: claims.sa === 1,
     },
   }

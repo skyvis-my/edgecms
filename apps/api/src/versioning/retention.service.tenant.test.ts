@@ -61,4 +61,25 @@ describe('retentionService tenant scoping', () => {
     expect(result.deleted).toBe(0)
     expect(db.delete).not.toHaveBeenCalled()
   })
+
+  it('issues bounded DELETE batches instead of one unbounded inArray', async () => {
+    // The age policy can mark an entry's whole history at once, and D1 binds one
+    // parameter per id, so the delete must be chunked (100 ids/statement, the same
+    // bound as findByIds and append-only-retention).
+    const aged = Array.from({ length: 250 }, (_, i) => ({
+      id: `w${i + 1}`,
+      entryId: 'e1',
+      version: i + 1,
+      createdBy: null,
+      createdAt: new Date(Date.now() - 200 * 24 * 60 * 60 * 1000).toISOString(),
+    }))
+    repo.findVersionMetadata!.mockResolvedValue(aged)
+    repo.findById!.mockResolvedValue({ id: 'e1', version: 250 })
+
+    const result = await retentionService.enforceRetention(db, 'e1', { maxAgeDays: 90 }, 't1')
+
+    // 250 rows, current v250 protected -> 249 prunable -> 3 statements of <=100.
+    expect(result.deleted).toBe(249)
+    expect(db.delete).toHaveBeenCalledTimes(3)
+  })
 })

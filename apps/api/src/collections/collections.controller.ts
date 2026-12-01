@@ -126,18 +126,23 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       bypassManagedLock: t.Optional(t.Boolean()),
     }),
-  }, async ({ db, params, body, set, tenantCtx }) => {
+  }, async ({ db, params, body, set, tenantCtx, kv, workerEnv }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
+    // `kv` is the tenant-resolved binding (same one the destroy route hands the
+    // service): an update must be able to bump the snapshot version counters, and
+    // the raw worker binding would target the wrong namespace for a tenant with
+    // its own KV.
     return toServiceResponse(
       set,
       await collectionsService.update(
         db,
         params.collectionId,
         body,
-        tenantCtx.tenant.id
+        tenantCtx.tenant.id,
+        { kv, env: workerEnv }
       )
     )
   })

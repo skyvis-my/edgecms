@@ -2,21 +2,12 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 import { SignIn } from '@/features/auth/sign-in'
 import { getBootstrapStatus } from '@/lib/bootstrap'
-
-export const redirectSearchSchema = z
-  .string()
-  .refine(
-    (v) =>
-      v.startsWith('/') &&
-      !v.startsWith('//') &&
-      !v.startsWith('/\\') &&
-      !/[\u0000-\u001f]/.test(v),
-    { message: 'redirect must be a same-origin relative path' }
-  )
+import { redirectSearchSchema } from '@/lib/redirect'
 
 const searchSchema = z.object({
   // `.catch(undefined)` keeps a hostile or malformed value from failing route
-  // matching; the relative-only rule above still decides whether it is used.
+  // matching; the shared same-origin rule in `@/lib/redirect` decides whether
+  // it is used (it also runs again in the form before navigation).
   redirect: redirectSearchSchema.optional().catch(undefined),
 })
 

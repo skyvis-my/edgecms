@@ -117,21 +117,32 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
 
     try {
       if (mode === 'create') {
-        await createMutation.mutateAsync({
+        const created = await createMutation.mutateAsync({
           ...data,
           ...localePayload,
         })
-        toast.success('Collection created successfully')
+        // A resolved mutation is not always a confirmed server write: when the
+        // request was queued (offline or server 5xx) the result carries
+        // pendingSync and the row is only local. Never claim success then.
+        if (created?.pendingSync) {
+          toast.info('Collection queued for sync — it is saved locally until the server accepts it')
+        } else {
+          toast.success('Collection created successfully')
+        }
       } else if (collection) {
         const { slug: _slug, ...updateInput } = data
-        await updateMutation.mutateAsync({
+        const updated = await updateMutation.mutateAsync({
           id: collection.id,
           input: {
             ...updateInput,
             ...localePayload,
           },
         })
-        toast.success('Collection updated successfully')
+        if (updated?.pendingSync) {
+          toast.info('Collection changes queued for sync — they are saved locally until the server accepts them')
+        } else {
+          toast.success('Collection updated successfully')
+        }
       }
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {

@@ -129,11 +129,19 @@ jobs:
     permissions:
       contents: read
     # Run the release readiness gate on PRs (and manual dispatches) so
-    # version/migration/deploy-config drift is caught BEFORE merge. The deploy
-    # workflows run `bun run check:release` in their own jobs, so this is
-    # scoped to pull_request/workflow_dispatch to avoid double-running when
-    # ci.yml is called from them.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' }}
+    # version/migration/deploy-config drift is caught BEFORE merge.
+    # A direct push to main must also run it here: deploy-staging.yml triggers on
+    # push to main but is narrowed by its `paths:` filter, so a push outside those
+    # paths previously reached main with no release gate executed anywhere.
+    # NOTE the workflow_call path is NOT excluded and cannot be by this condition:
+    # GitHub inherits the `github` context into reusable workflows, so when
+    # deploy-staging.yml calls ci.yml on a matching push to main, event_name/ref
+    # look identical to a direct push and `bun run check:release` runs twice that
+    # day (here, and in the deploy job). Accepted deliberately — the only cost is
+    # duplicated CI minutes, whereas excluding the called path needs an input
+    # discriminator whose failure mode is silently skipping the gate on main.
+    # Prefer over-running to over-trusting.
+    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

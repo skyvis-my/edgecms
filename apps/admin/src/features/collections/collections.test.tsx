@@ -117,6 +117,27 @@ describe('collections api hooks', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
   })
 
+  it('marks a queued create (server 5xx while online) as pendingSync, not a settled success (L10b-M1)', async () => {
+    const { collectionsKeys, useCreateCollection } = await import(
+      `./api/collections-api?bypass=${Date.now()}`
+    )
+    const { ApiClientError } = await import('@/lib/api-error')
+    edenPost.mockRejectedValueOnce(
+      new ApiClientError({ status: 503, message: 'Service Unavailable' })
+    )
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { result } = renderHook(() => useCreateCollection(), { wrapper })
+
+    const created = await result.current.mutateAsync({ name: 'Products', fields: [] })
+
+    expect(created.id).toContain('offline-')
+    expect(created.pendingSync).toBe(true)
+    expect(mockCommandQueueAdd).toHaveBeenCalled()
+    // The pending row must survive: invalidating here would refetch and erase it.
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: collectionsKeys.all })
+  })
+
   it('updates and deletes collection with expected invalidations', async () => {
     const { collectionsKeys, useUpdateCollection, useDeleteCollection } = await import(
       `./api/collections-api?bypass=${Date.now()}`

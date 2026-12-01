@@ -4,6 +4,8 @@ import {
   normalizeAllowedAssetMimeTypes,
 } from '@/assets/file-policy'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
+import type { Env } from '@/env'
 import type { ServiceResult } from '@/shared/types/result'
 import { rbacService } from '@/auth/rbac.service'
 import { buildBuiltInSeedRows } from '@/auth/builtin-roles'
@@ -20,6 +22,7 @@ import {
   tenantsRepository,
 } from './tenants.repository'
 import { invalidateCorsCache } from './cors-cache'
+import { collectTenantReclamationScope, reclaimDeletedTenant } from './tenant-reclamation'
 import { isLocaleCode } from '@/shared/schemas/locale'
 
 /** Input for creating a tenant. */
@@ -503,11 +506,20 @@ export const tenantsService = {
     return { success: true, data: updated }
   },
 
-  /** Delete a tenant by ID. */
+  /**
+   * Delete a tenant by ID.
+   *
+   * `ctx` carries the worker bindings the post-delete reclamation needs (see
+   * `tenant-reclamation.ts`), the same shape `collectionsService.deleteById`
+   * takes. It is optional so the bootstrap rollback path keeps a two-argument
+   * call; without it the delete still succeeds and the teardown is logged as
+   * skipped rather than attempted blindly.
+   */
   async deleteById(
     db: Database,
     id: string,
-    deprovision?: { accountId: string; apiToken: string }
+    deprovision?: { accountId: string; apiToken: string },
+    ctx?: { kv?: KVNamespace; env?: Partial<Env> }
   ): Promise<ServiceResult<{ id: string }>> {
     const existing = await tenantsRepository.findById(db, id)
     // ATM-03 (tenant leak): tear down provisioned Cloudflare resources
@@ -529,9 +541,25 @@ export const tenantsService = {
               deprovision.apiToken
             )
           } else {
-            logger.warn('tenant_delete_without_deprovision', {
+            // Not an edge case: no caller supplies credentials today
+            // (`tenants.controller.ts` DELETE route and the bootstrap rollback
+            // both call with two arguments), so this is the production path.
+            // Say what is being left running instead of hiding it in a name.
+            incrementMetric('tenant_delete_cloudflare_deprovision_skipped_total', {
+              reason: 'no_credentials',
+            })
+            logger.warn('tenant_delete_skipped_cloudflare_deprovision', {
               tenantId: id,
               slug: existing.slug,
+              reason: 'delete caller supplied no accountId/apiToken',
+              leftBehind: [
+                resources?.d1DatabaseId ? `d1:${resources.d1DatabaseId}` : '',
+                resources?.kvNamespaceId ? `kv:${resources.kvNamespaceId}` : '',
+                resources?.r2BucketName ? `r2:${resources.r2BucketName}` : '',
+              ]
+                .filter(Boolean)
+                .join(','),
+              detail: 'provisioned Cloudflare resources are STILL RUNNING and billing after the tenant row is deleted; tenantsService.deprovision() is the only teardown path and nothing calls it',
             })
           }
         }
@@ -553,6 +581,24 @@ export const tenantsService = {
         }
       }
     }
+
+    // Read the reclamation scope while the row still exists. Guarded internally;
+    // guarded again here because a failed read must never block the delete
+    // (same belt-and-braces wrapper `collectionsService.deleteById` uses).
+    let reclamationScope: Awaited<ReturnType<typeof collectTenantReclamationScope>> | null = null
+    if (existing) {
+      try {
+        reclamationScope = await collectTenantReclamationScope(db, existing)
+      } catch (err) {
+        logger.warn('tenant_delete_scope_collect_failed', {
+          tenantId: id,
+          step: 'all',
+          error: err instanceof Error ? err.message : String(err),
+          detail: 'no purge tags or counts: the deleted tenant leaves cache and R2 residue behind',
+        })
+      }
+    }
+
     const deleted = await tenantsRepository.deleteById(db, id)
     if (!deleted) {
       return {
@@ -562,6 +608,27 @@ export const tenantsService = {
     }
     if (existing?.slug) {
       invalidateCorsCache(existing.slug)
+    }
+    // The row is gone: everything after this point is best-effort and must not
+    // change the response. `reclaimDeletedTenant` guards every step internally;
+    // the wrapper is the second belt so a defect there cannot 500 a delete that
+    // already committed, and never retries it.
+    if (existing && reclamationScope) {
+      try {
+        await reclaimDeletedTenant({
+          db,
+          tenant: existing,
+          scope: reclamationScope,
+          kv: ctx?.kv,
+          env: ctx?.env,
+        })
+      } catch (err) {
+        logger.warn('tenant_delete_reclamation_failed', {
+          tenantId: id,
+          error: err instanceof Error ? err.message : String(err),
+          detail: 'the tenant row is deleted; its CDN copies, KV counters and R2 objects may still be live',
+        })
+      }
     }
     return { success: true, data: { id } }
   },

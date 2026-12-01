@@ -29,7 +29,42 @@ import { incrementMetric } from '@/observability/metrics'
 import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
 import { stripReservedWebhookHeaders } from './webhooks.service'
 
-const QUEUE_MAX_RETRIES = 5
+/**
+ * Delivery-side retry budget enforced by this consumer (the policy that decides
+ * when a webhook_deliveries row is exhausted and must be dead-lettered).
+ * Kept distinct from PLATFORM_QUEUE_MAX_RETRIES: both ride the same
+ * `msg.attempts` counter, but this one is code policy (also lowered per
+ * webhook by clampRetryMaxRetries) while the platform ceiling is deploy
+ * config. The drift test pins QUEUE_MAX_RETRIES <= PLATFORM_QUEUE_MAX_RETRIES.
+ */
+export const QUEUE_MAX_RETRIES = 5
+
+/**
+ * Platform retry ceiling: the `max_retries` value configured in EVERY
+ * [[queues.consumers]] block of apps/api/wrangler.toml.
+ *
+ * Cloudflare Queues semantics (developers.cloudflare.com/queues/):
+ * - `Message.attempts` is "the number of times the consumer has attempted to
+ *   process this message. Starts at 1."
+ * - `max_retries` counts RETRIES after the initial delivery, so the platform
+ *   makes at most max_retries + 1 deliveries. msg.retry() on the last one does
+ *   not re-queue — the message is routed to the configured dead_letter_queue.
+ * - The DLQs (edgecms-webhook-dlq*) have NO consumer attached, so a message
+ *   routed there is invisible to dead_deliveries, GET /dead-letter and
+ *   redrive — effectively lost.
+ *
+ * Pinned against wrangler.toml by
+ * src/tests/webhooks/queue-consumer-wrangler-drift.test.ts. If the wrangler
+ * value changes, this constant must change with it.
+ */
+export const PLATFORM_QUEUE_MAX_RETRIES = 5
+
+/**
+ * The attempts value of the FINAL delivery the platform will make before it
+ * routes a retried message to the dead_letter_queue: attempts start at 1 and
+ * max_retries counts deliveries AFTER the first.
+ */
+export const LAST_PLATFORM_DELIVERY_ATTEMPTS = PLATFORM_QUEUE_MAX_RETRIES + 1
 const MIN_WEBHOOK_TIMEOUT_SECONDS = 5
 const MAX_WEBHOOK_TIMEOUT_SECONDS = 120
 export const WEBHOOK_CONSUMER_CONCURRENCY = 5
@@ -56,6 +91,9 @@ async function runWithConcurrency<T>(
 }
 
 function clampRetryMaxRetries(value: number): number {
+  // Lowers the delivery-side budget only. It can never lower the platform
+  // ceiling: a per-webhook value above PLATFORM_QUEUE_MAX_RETRIES would
+  // promise redeliveries the queue will not make (pinned by the drift test).
   if (!Number.isFinite(value)) return QUEUE_MAX_RETRIES
   return Math.min(QUEUE_MAX_RETRIES, Math.max(1, Math.trunc(value)))
 }
@@ -163,13 +201,24 @@ type DeliveryClaim = 'claimed' | 'already-delivered' | 'in-flight'
 
 /**
  * H2/W2a: atomically take ownership of one (eventId, webhookId) delivery BEFORE
- * the outbound POST. The pre-POST write is what closes the duplicate window:
- * the terminal status used to be recorded only AFTER the request, so an
- * eviction between the POST and the write redelivered into a second live POST.
+ * the outbound POST. The pre-POST write shrinks the duplicate window: the
+ * terminal status used to be recorded only AFTER the request, so an eviction
+ * between the POST and the write redelivered straight into a second live POST.
  *
  * The claim rides the existing UNIQUE(event_id, webhook_id) index — insert if
  * absent (atomic), otherwise re-lease the row — and the attempt number lives in
  * `attempts`, so one row tracks one logical delivery across queue redeliveries.
+ *
+ * Honest bounds (this is NOT exactly-once): while a live in_flight row is
+ * younger than its lease (retryTimeout + IN_FLIGHT_LEASE_GRACE_MS, see
+ * isInFlightLive) redeliveries defer. Once the lease expires, the next
+ * redelivery RE-CLAIMS the row and fires the POST again (resolveExisting ->
+ * claim -> deliverWebhook). If the original request had actually reached the
+ * endpoint before its worker died, that re-POST is a duplicate. The
+ * expired-claim takeover is a deliberate liveness tradeoff: without it, a
+ * worker evicted between POST and result write would wedge the delivery
+ * forever, and a permanently stuck webhook is worse than a rare duplicate
+ * POST inside the window. Receivers dedupe on the stable x-request-id / event id.
  */
 async function claimDelivery(
   orm: ReturnType<typeof drizzle>,
@@ -262,10 +311,107 @@ async function recordValidationDrop(
   }
 }
 
+type RetryGateOptions = {
+  /** Delay for msg.retry() when the platform will honor one more delivery. */
+  delaySeconds: number
+  /**
+   * True when this consumer's own budget (QUEUE_MAX_RETRIES / the per-webhook
+   * maxRetries) is spent and the message must be finalized on THIS delivery,
+   * even though the platform would still redeliver.
+   */
+  terminal: boolean
+  /**
+   * Optional durable ledger write run BEFORE the dead-letter insert when the
+   * gate decides to finalize (e.g. flipping the claim row to 'failed').
+   * Throws propagate to the poison-message catch, same as before.
+   */
+  onTerminalLedger?: () => Promise<void>
+}
+
+/**
+ * THE single retry-budget gate: every msg.retry() call site in this consumer
+ * routes through here, so "will the platform actually redeliver this message?"
+ * is answered in exactly one place.
+ *
+ * Contract (Cloudflare semantics documented on PLATFORM_QUEUE_MAX_RETRIES):
+ * - attempts < LAST_PLATFORM_DELIVERY_ATTEMPTS: a retry is honored; the message
+ *   is re-queued with the requested delay unless opts.terminal says this
+ *   consumer's own budget is already spent, in which case we finalize now.
+ * - attempts >= LAST_PLATFORM_DELIVERY_ATTEMPTS (final delivery): msg.retry()
+ *   would NOT re-queue — the platform routes the message to the
+ *   dead_letter_queue, which has no consumer, so the payload would leave with
+ *   no operator-visible trace. The gate therefore persists the dead delivery
+ *   FIRST and acks ONLY after the row is stored (never ack before the durable
+ *   row exists). If that write fails on the final delivery there is no honest
+ *   retry left — the gate logs webhook_delivery_dead_letter_payload_lost and
+ *   calls neither ack() nor retry(), instead pretending a redelivery that the
+ *   platform will not perform.
+ */
+async function retryOrDeadLetter(
+  env: Env,
+  msg: Message<WebhookQueueMessage>,
+  message: WebhookQueueMessage,
+  error: string,
+  opts: RetryGateOptions
+): Promise<void> {
+  const attempts = Math.max(1, msg.attempts)
+  const willBeRedelivered = attempts < LAST_PLATFORM_DELIVERY_ATTEMPTS
+
+  if (!opts.terminal && willBeRedelivered) {
+    msg.retry({ delaySeconds: opts.delaySeconds })
+    return
+  }
+
+  if (opts.onTerminalLedger) await opts.onTerminalLedger()
+
+  const persisted = await recordDeadDelivery(env.DB, {
+    payload: message,
+    error: error.slice(0, 2000),
+    attempts,
+  })
+
+  if (persisted) {
+    msg.ack()
+    logger.error('webhook_delivery_dead_lettered', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload?.id,
+      attempts,
+    })
+    return
+  }
+
+  if (willBeRedelivered) {
+    // Dead-letter write failed, but the platform WILL redeliver: keep the
+    // payload alive instead of acking an unpersisted message, and try the
+    // durable write again on the next delivery.
+    logger.warn('webhook_delivery_dead_letter_persist_failed', {
+      webhookId: message.webhookId,
+      eventId: message.eventPayload?.id,
+      attempts,
+    })
+    msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
+    return
+  }
+
+  // Final platform delivery AND the durable write failed. retry() is a lie
+  // here (the message goes to the unconsumed DLQ) and ack() would certify a
+  // dead_deliveries row that does not exist. Neither is called; the loss is
+  // logged plainly so the operator knows what vanished.
+  logger.error('webhook_delivery_dead_letter_payload_lost', {
+    webhookId: message.webhookId,
+    eventId: message.eventPayload?.id,
+    attempts,
+    detail:
+      'dead_deliveries write failed on the final platform delivery; the queue message will not be redelivered and its payload is unrecoverable (no consumer is attached to the dead_letter_queue)',
+  })
+}
+
 /**
  * Terminal accounting for a delivery that will not be attempted again: mark the
  * row 'failed', persist to dead_deliveries, and only ack once the dead row is
- * safely stored, so exhaustion is never silently dropped.
+ * safely stored, so exhaustion is never silently dropped. The final-platform-
+ * delivery decision and the honest loss log when D1 cannot store the row live
+ * in retryOrDeadLetter — this is one of its call sites, not the gate itself.
  */
 async function finalizeFailedDelivery(
   orm: ReturnType<typeof drizzle>,
@@ -275,17 +421,12 @@ async function finalizeFailedDelivery(
   message: WebhookQueueMessage,
   error: string
 ): Promise<void> {
-  await recordDelivery(orm, { ...values, status: 'failed', nextRetryAt: null })
-  const persisted = await recordDeadDelivery(env.DB, {
-    payload: message,
-    error,
-    attempts: values.attempts,
+  await retryOrDeadLetter(env, msg, message, error, {
+    delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS,
+    terminal: true,
+    onTerminalLedger: () =>
+      recordDelivery(orm, { ...values, status: 'failed', nextRetryAt: null }),
   })
-  if (persisted) {
-    msg.ack()
-  } else {
-    msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
-  }
 }
 
 /**
@@ -525,8 +666,12 @@ export async function handleQueue(
       }
 
       // H2/W2a dedup: claim the (eventId, webhookId) delivery BEFORE the POST so
-      // that queue at-least-once redelivery — including a worker evicted between
-      // the request and the result write — can never fire a second live POST.
+      // queue at-least-once redelivery — including a worker evicted between the
+      // request and the result write — does not immediately fire a second live
+      // POST. Inside the lease, redeliveries defer; once the lease (timeout +
+      // grace) expires the row is re-claimed and re-POSTed. That is the
+      // accepted duplicate window described on claimDelivery — not a guarantee
+      // of exactly-once.
       const currentAttempt = Math.max(1, msg.attempts)
       const deliveryValues: DeliveryValues = {
         id: crypto.randomUUID(),
@@ -565,7 +710,18 @@ export async function handleQueue(
           eventType: message.eventPayload.event,
           attempt: currentAttempt,
         })
-        msg.retry({ delaySeconds: IN_FLIGHT_DEFER_DELAY_SECONDS })
+        // Defers spend the same msg.attempts budget as failed POSTs without
+        // ever making a request, so this branch must go through the shared
+        // retry-budget gate: on the final platform delivery a retry would
+        // silently route the message to the unconsumed DLQ, so the gate
+        // persists a dead_deliveries row and acks instead.
+        await retryOrDeadLetter(
+          env,
+          msg,
+          message,
+          `Delivery deferred on attempt ${currentAttempt}: another attempt held the in-flight claim for webhook ${message.webhookId} event ${message.eventPayload.id}; no outbound request was made before the retry budget ended`,
+          { delaySeconds: IN_FLIGHT_DEFER_DELAY_SECONDS, terminal: false }
+        )
         return
       }
 
@@ -599,8 +755,29 @@ export async function handleQueue(
             responseBody: result.body,
           })
 
-          // Retry the message using Cloudflare Queue's native retry mechanism
-          msg.retry({ delaySeconds })
+          // Retry the message through the shared budget gate. With today's
+          // constants maxRetries <= QUEUE_MAX_RETRIES < the final platform
+          // delivery, so this always msg.retry()s with the native queue
+          // mechanism; the gate keeps that honest if either ceiling changes
+          // (defensively finalizing with a 'failed' ledger flip otherwise).
+          await retryOrDeadLetter(
+            env,
+            msg,
+            message,
+            `Delivery failed on the last queue delivery: HTTP ${result.status} ${result.body}`,
+            {
+              delaySeconds,
+              terminal: false,
+              onTerminalLedger: () =>
+                recordDelivery(orm, {
+                  ...deliveryValues,
+                  status: 'failed',
+                  nextRetryAt: null,
+                  responseStatus: result.status,
+                  responseBody: result.body,
+                }),
+            }
+          )
         } else {
           // Max retries exhausted — mark as 'failed'
           // Dead-letter BEFORE acking so exhausted deliveries stay recoverable
@@ -634,35 +811,14 @@ export async function handleQueue(
       })
 
       const attempts = Math.max(1, msg.attempts)
-      if (attempts >= QUEUE_MAX_RETRIES) {
-        // Retry budget exhausted: persist to dead_deliveries, and ack only once
-        // the row is stored. Acking an unpersisted message would drop the only
-        // copy of the payload with no recoverable record during a D1 outage, so
-        // the write failure re-queues on the same gate finalizeFailedDelivery uses.
-        const persisted = await recordDeadDelivery(env.DB, {
-          payload: message,
-          error: errorMessage.slice(0, 2000),
-          attempts,
-        })
-        if (!persisted) {
-          logger.error('webhook_delivery_dead_letter_persist_failed', {
-            webhookId: message.webhookId,
-            eventId: message.eventPayload?.id,
-            attempts,
-          })
-          msg.retry({ delaySeconds: DEAD_LETTER_PERSIST_RETRY_DELAY_SECONDS })
-          return
-        }
-        msg.ack()
-        logger.error('webhook_delivery_dead_lettered', {
-          webhookId: message.webhookId,
-          eventId: message.eventPayload?.id,
-          attempts,
-        })
-      } else {
-        // Retry with exponential backoff — never an immediate re-delivery.
-        msg.retry({ delaySeconds: calculateBackoffDelay(attempts) })
-      }
+      // Shared budget gate: code-side exhaustion (attempts >= QUEUE_MAX_RETRIES)
+      // dead-letters on THIS delivery; below it a retry is issued only while the
+      // platform will actually redeliver. Persist-before-ack and the honest
+      // final-delivery loss log live in retryOrDeadLetter.
+      await retryOrDeadLetter(env, msg, message, errorMessage, {
+        delaySeconds: calculateBackoffDelay(attempts),
+        terminal: attempts >= QUEUE_MAX_RETRIES,
+      })
     }
   })
 }

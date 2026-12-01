@@ -58,6 +58,12 @@ export type CollectionDefinition = {
   supportedLocales: string[]
   createdAt: string
   updatedAt: string
+  /**
+   * Set when the write was only accepted into the local offline queue (or an
+   * optimistic row still waiting on the server). A result marked pendingSync
+   * is NOT a confirmed server write and must never be announced as one.
+   */
+  pendingSync?: boolean
 }
 
 export type CreateCollectionInput = {
@@ -90,6 +96,7 @@ function buildOptimisticCollection(input: CreateCollectionInput): CollectionDefi
     supportedLocales: input.supportedLocales ?? [input.defaultLocale ?? 'en'],
     createdAt: now,
     updatedAt: now,
+    pendingSync: true,
   }
 }
 
@@ -192,7 +199,10 @@ export function useCreateCollection() {
         restoreQuerySnapshot(queryClient, collectionsKeys.all, context.previousCollections)
       }
     },
-    onMutationSuccess: (queryClient) => {
+    onMutationSuccess: (queryClient, data) => {
+      // Queued (unconfirmed) writes must keep the pending row visible instead
+      // of refetching the server list, which would silently drop it.
+      if (data.pendingSync) return
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
     },
   })
@@ -220,6 +230,7 @@ export function useUpdateCollection() {
         ...input,
         id,
         updatedAt: new Date().toISOString(),
+        pendingSync: true,
       } as CollectionDefinition
     },
     onMutateOptimistic: async (queryClient, { id, input }) => {
@@ -234,13 +245,14 @@ export function useUpdateCollection() {
 
       mapListItems(queryClient, collectionsKeys.all, (collection: CollectionDefinition) =>
         collection.id === id
-          ? { ...collection, ...input, updatedAt: new Date().toISOString() }
+          ? { ...collection, ...input, updatedAt: new Date().toISOString(), pendingSync: true }
           : collection
       )
       patchDetail(queryClient, collectionsKeys.detail(id), (detail: CollectionDefinition) => ({
         ...detail,
         ...input,
         updatedAt: new Date().toISOString(),
+        pendingSync: true,
       }))
 
       return { previousCollections, previousDetail, id }
@@ -258,6 +270,7 @@ export function useUpdateCollection() {
       }
     },
     onMutationSuccess: (queryClient, data) => {
+      if (data.pendingSync) return
       queryClient.invalidateQueries({ queryKey: collectionsKeys.all })
       queryClient.invalidateQueries({ queryKey: collectionsKeys.detail(data.id) })
     },

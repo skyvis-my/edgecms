@@ -32,6 +32,8 @@ export type AccessTokenClaims = {
   /** Revision of the users GLOBAL role; revokes role/admin demotion. */
   grv?: number
   email?: string
+  /** 1 only when the minting session proved `user.emailVerified === true`. */
+  ev?: number
   sa?: number
   iss?: string
   aud?: string | string[]
@@ -49,6 +51,13 @@ export type CreateAccessTokenInput = {
   pv?: number
   grv?: number
   email?: string
+  /**
+   * Mint-side name for the `ev` claim. Set ONLY from a session-backed
+   * `user.emailVerified === true`; never from a request body or a role guess.
+   * Omitting it (or passing false) emits no `ev` claim, which downstream means
+   * "no verification evidence" and therefore no email-based super-admin grant.
+   */
+  emailVerified?: boolean
   sa?: boolean
 }
 
@@ -138,6 +147,10 @@ export async function createAccessToken(
   if (typeof input.pv === 'number') payload.pv = input.pv
   if (typeof input.grv === 'number') payload.grv = input.grv
   if (input.email) payload.email = input.email
+  // Deliberately sparse: an absent `ev` is NOT "unverified-by-default-true", it
+  // is "no evidence", which downstream resolves to not-super-admin. Never mint
+  // ev:1 from anything other than a verified session user.
+  if (input.emailVerified === true) payload.ev = 1
   if (input.sa) payload.sa = 1
 
   const headerPart = base64UrlEncodeJson({ alg: 'HS256', typ: 'JWT' })
@@ -184,6 +197,7 @@ export function parseAccessClaims(payload: JwtPayload | unknown): AccessTokenCla
   if (grv !== undefined) claims.grv = grv
   const email = asClaimString(record.email)
   if (email) claims.email = email
+  if (record.ev === 1 || record.ev === true) claims.ev = 1
   if (record.sa === 1 || record.sa === true) claims.sa = 1
   if (typeof record.iat === 'number') claims.iat = record.iat
   if (typeof record.exp === 'number') claims.exp = record.exp

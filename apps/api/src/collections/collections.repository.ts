@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
-import { collections } from '@/database/schema'
+import { collections, entries } from '@/database/schema'
 
 /** Row type inferred from the collections table. */
 export type CollectionRow = typeof collections.$inferSelect
@@ -107,6 +107,40 @@ export const collectionsRepository = {
     const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
     const rows = await db.update(collections).set(data).where(condition).returning()
     return rows[0]
+  },
+
+  /**
+   * Entry ids owned by a collection, capped at `limit`.
+   *
+   * Exists for the delete path only: `entries.collectionId` is declared
+   * `ON DELETE CASCADE` (drizzle/migrations/0001_stiff_ultimatum.sql:23) and D1
+   * enforces foreign keys, so the rows are physically gone the instant the
+   * collection row is deleted. Anything that has to describe those entries — the
+   * sync tombstones `collections.service.deleteById` writes — therefore has to
+   * read them first, exactly like the collection row itself.
+   *
+   * Deliberately NOT tenant-scoped, and that is not a tenancy hole: `collectionId`
+   * is the owner's primary key, so this can only return rows belonging to that one
+   * collection. The caller has already confined the collection itself to a tenant
+   * (the guarded `deleteById` below), which is what makes the delete legal. Adding
+   * `resolveTenantScope` here would only make the read throw on the no-tenant
+   * branch that `deleteById` already rejects one statement later.
+   *
+   * The `LIMIT` is the point, not an optimization: it keeps both the result set
+   * and the caller's follow-up write count bounded regardless of how large the
+   * collection grew. Callers ask for `cap + 1` and treat the extra row as "there
+   * were more" without paying for a second COUNT.
+   */
+  async findEntryIds(db: Database, collectionId: string, limit: number): Promise<string[]> {
+    if (limit <= 0) return []
+    const rows = await db
+      .select({ id: entries.id })
+      .from(entries)
+      .where(eq(entries.collectionId, collectionId))
+      .orderBy(entries.id)
+      .limit(limit)
+      .all()
+    return rows.map((row) => row.id)
   },
 
   /** Delete a collection by ID. Returns true if a row was deleted. */

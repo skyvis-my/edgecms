@@ -468,10 +468,35 @@ describe('API contract export & core bootstrapper', () => {
 
   describe('cache warming background execution', () => {
     it('skips warming if bindings are missing prepare/get/put', () => {
-      warmPublicCacheInBackground({
-        DB: {} as unknown as D1Database,
-        CACHE: {} as unknown as KVNamespace,
-      } as unknown as Env)
+      const waitUntil = vi.fn()
+      warmPublicCacheInBackground(
+        {
+          DB: {} as unknown as D1Database,
+          CACHE: {} as unknown as KVNamespace,
+        } as unknown as Env,
+        { waitUntil } as unknown as ExecutionContext
+      )
+
+      // The skip is proven by what does NOT happen: a missing prepare/get/put
+      // must abort before any background task is created, rather than scheduling
+      // a warming run that fails at query time.
+      expect(waitUntil).not.toHaveBeenCalled()
+    })
+
+    it('unusable bindings do not permanently disable later warming', () => {
+      const skipped = vi.fn()
+      warmPublicCacheInBackground(
+        { DB: {} as unknown as D1Database, CACHE: {} as unknown as KVNamespace } as unknown as Env,
+        { waitUntil: skipped } as unknown as ExecutionContext
+      )
+      // Same isolate, now with usable bindings: the rejected attempt must not have
+      // latched `hasWarmedCache`, or this isolate would never warm.
+      warmPublicCacheInBackground(
+        { DB: mockDb, CACHE: mockKv } as unknown as Env,
+        { waitUntil: skipped } as unknown as ExecutionContext
+      )
+
+      expect(skipped).toHaveBeenCalledTimes(1)
     })
 
     it('executes background warming once and invokes waitUntil', () => {

@@ -58,6 +58,12 @@ export type WebhookDefinition = {
   lastDeliveryAt?: string
   createdAt: string
   updatedAt: string
+  /**
+   * Set when the write was only accepted into the local offline queue (or an
+   * optimistic row still waiting on the server). A result marked pendingSync
+   * is NOT a confirmed server write and must never be announced as one.
+   */
+  pendingSync?: boolean
 }
 
 export type CreateWebhookInput = {
@@ -103,6 +109,7 @@ function buildOptimisticWebhook(input: CreateWebhookInput): WebhookDefinition {
     status: input.status ?? 'enabled',
     createdAt: now,
     updatedAt: now,
+    pendingSync: true,
   }
 }
 
@@ -178,7 +185,10 @@ export function useCreateWebhook() {
         restoreQuerySnapshot(queryClient, webhooksKeys.all, context.previousWebhooks)
       }
     },
-    onMutationSuccess: (queryClient) => {
+    onMutationSuccess: (queryClient, data) => {
+      // Queued (unconfirmed) writes must keep the pending row visible instead
+      // of refetching the server list, which would silently drop it.
+      if (data.pendingSync) return
       queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
     },
   })
@@ -202,6 +212,7 @@ export function useUpdateWebhook() {
         ...input,
         id,
         updatedAt: new Date().toISOString(),
+        pendingSync: true,
       } as WebhookDefinition
     },
     onMutateOptimistic: async (queryClient, { id, input }) => {
@@ -215,12 +226,15 @@ export function useUpdateWebhook() {
       )
 
       mapListItems(queryClient, webhooksKeys.all, (webhook: WebhookDefinition) =>
-        webhook.id === id ? { ...webhook, ...input, updatedAt: new Date().toISOString() } : webhook
+        webhook.id === id
+          ? { ...webhook, ...input, updatedAt: new Date().toISOString(), pendingSync: true }
+          : webhook
       )
       patchDetail(queryClient, webhooksKeys.detail(id), (detail: WebhookDefinition) => ({
         ...detail,
         ...input,
         updatedAt: new Date().toISOString(),
+        pendingSync: true,
       }))
 
       return { previousWebhooks, previousDetail, id }
@@ -234,6 +248,7 @@ export function useUpdateWebhook() {
       }
     },
     onMutationSuccess: (queryClient, data) => {
+      if (data.pendingSync) return
       queryClient.invalidateQueries({ queryKey: webhooksKeys.all })
       queryClient.invalidateQueries({ queryKey: webhooksKeys.detail(data.id) })
     },

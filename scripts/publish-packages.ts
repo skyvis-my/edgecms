@@ -115,10 +115,105 @@ function findTarball(dir: string): string {
 }
 
 /**
+ * npm lifecycle scripts that execute in a CONSUMER's environment when the
+ * published tarball is installed: registry installs run preinstall/install/
+ * postinstall, and `prepare` additionally runs when consumers install a local
+ * directory or git URL. A published manifest entry for any of these whose
+ * command references a file the tarball does not ship (e.g. `postinstall:
+ * node scripts/build.mjs` with `scripts/` excluded from `files`) makes every
+ * consumer install fail with MODULE_NOT_FOUND, so staging removes it.
+ * Pack-time scripts (prepack/postpack) never run on consumer machines and are
+ * intentionally left alone.
+ */
+const CONSUMER_LIFECYCLE_SCRIPTS = ['preinstall', 'install', 'postinstall', 'prepare'] as const
+
+const SCRIPT_FILE_EXT_RE = /\.(?:m?js|cjs|mts|cts|tsx|sh|py)$/i
+
+/**
+ * Extract package-relative file-path operands from a shell command
+ * (interpreters, flags, bare npm script names, URLs, absolute paths, and
+ * `..`-escaping paths are ignored because they cannot name a tarball entry).
+ */
+export function referencedScriptPaths(command: string): string[] {
+  const paths = new Set<string>()
+  for (const raw of command.split(/&&|\|\||[;|\s]+/)) {
+    const token = raw.replace(/^["'`]+|["'`]+$/g, '')
+    if (!token || token.startsWith('-') || token.includes('..') || token.includes('://')) continue
+    if (token.startsWith('/')) continue
+    if (!/^[A-Za-z0-9_@./-]+$/.test(token)) continue
+    const normalized = token.replace(/^\.\//, '')
+    if (normalized.includes('/') || SCRIPT_FILE_EXT_RE.test(normalized)) paths.add(normalized)
+  }
+  return [...paths]
+}
+
+export type MissingLifecycleTarget = {
+  script: string
+  command: string
+  missingPaths: string[]
+}
+
+/**
+ * Dangling consumer-lifecycle scripts in `scripts`, computed against the ACTUAL
+ * set of package-root-relative paths shipped in a tarball (`packedFiles`).
+ * Returns one entry per lifecycle script that references at least one path
+ * absent from the artifact — i.e. a script that would fail on `npm install`.
+ */
+export function findMissingLifecycleTargets(
+  scripts: Record<string, unknown> | undefined,
+  packedFiles: ReadonlySet<string>
+): MissingLifecycleTarget[] {
+  if (!scripts) return []
+  const dangling: MissingLifecycleTarget[] = []
+  for (const name of CONSUMER_LIFECYCLE_SCRIPTS) {
+    const command = scripts[name]
+    if (typeof command !== 'string' || command.trim() === '') continue
+    const missingPaths = referencedScriptPaths(command).filter((p) => !packedFiles.has(p))
+    if (missingPaths.length > 0) dangling.push({ script: name, command, missingPaths })
+  }
+  return dangling
+}
+
+function listPackedFiles(packageDir: string, prefix = ''): string[] {
+  const files: string[] = []
+  for (const entry of readdirSync(packageDir, { withFileTypes: true })) {
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name
+    if (entry.isDirectory()) files.push(...listPackedFiles(join(packageDir, entry.name), rel))
+    else if (entry.isFile()) files.push(rel)
+  }
+  return files
+}
+
+function readTarballManifest(tarball: string): { manifest: Record<string, any>; files: Set<string> } {
+  const listing = spawnSync('tar', ['-tzf', tarball], { encoding: 'utf8' })
+  if (listing.status !== 0) {
+    throw new Error(`tar -tzf failed for ${tarball}:\n${listing.stderr}`)
+  }
+  const files = new Set(
+    listing.stdout
+      .split('\n')
+      .map((line) => line.replace(/^\//, '').replace(/^package\//, ''))
+      .filter((line) => line !== '' && !line.endsWith('/'))
+  )
+  const manifestOut = spawnSync('tar', ['-xzOf', tarball, 'package/package.json'], {
+    encoding: 'utf8',
+  })
+  if (manifestOut.status !== 0) {
+    throw new Error(`Failed to read package/package.json from ${tarball}:\n${manifestOut.stderr}`)
+  }
+  return { manifest: JSON.parse(manifestOut.stdout), files }
+}
+
+/**
  * Stage a publishable tarball in a temp directory WITHOUT mutating any tracked
  * file: pack the real package (lifecycle scripts run in the real workspace),
- * extract, strip `private` from the extracted manifest only, then re-pack with
- * --ignore-scripts. The tracked package.json is never written.
+ * extract, fix the manifest in the extracted copy only, then re-pack with
+ * --ignore-scripts. The manifest fix strips `private` and removes every
+ * consumer-lifecycle script whose referenced target is absent from the actual
+ * tarball contents (a build-time-only `postinstall` pointing at a non-shipped
+ * `scripts/` dir would otherwise make `npm install <tarball>` fail for every
+ * consumer). The published artifact is re-verified from its real contents
+ * before being returned; the tracked package.json is never written.
  */
 export function stagePublishTarball(
   repoRoot: string,
@@ -146,6 +241,21 @@ export function stagePublishTarball(
   const stagedManifestPath = join(stageDir, 'package', 'package.json')
   const stagedManifest = JSON.parse(readFileSync(stagedManifestPath, 'utf8'))
   delete stagedManifest.private
+
+  // Strip lifecycle scripts that npm runs in the consumer's environment but
+  // whose target is absent from the artifact (computed from the extracted
+  // tarball contents, not a hard-coded script-name list). Scripts whose
+  // targets DO ship (e.g. a runtime hook under `files`) are preserved.
+  const stagedFiles = new Set(listPackedFiles(join(stageDir, 'package')))
+  const dangling = findMissingLifecycleTargets(stagedManifest.scripts, stagedFiles)
+  for (const entry of dangling) {
+    console.warn(
+      `⚠ ${pkg.name}: removing published lifecycle script "${entry.script}" ` +
+        `(${JSON.stringify(entry.command)}); target(s) absent from tarball: ` +
+        `${entry.missingPaths.join(', ')}`
+    )
+    delete stagedManifest.scripts[entry.script]
+  }
   writeFileSync(stagedManifestPath, JSON.stringify(stagedManifest, null, 2) + '\n', 'utf8')
 
   const repacked = runNpm(
@@ -155,7 +265,23 @@ export function stagePublishTarball(
   if (repacked.status !== 0) {
     throw new Error(`npm pack (staged) failed for ${pkg.name}:\n${repacked.stderr || repacked.stdout}`)
   }
-  return findTarball(finalDir)
+
+  const finalTarball = findTarball(finalDir)
+  // Final self-check against the REAL published artifact: an install-time
+  // lifecycle script whose target is not in the tarball fails every consumer
+  // `npm install`, so never return such an artifact.
+  const { manifest: finalManifest, files: finalFiles } = readTarballManifest(finalTarball)
+  const residual = findMissingLifecycleTargets(finalManifest.scripts, finalFiles)
+  if (residual.length > 0) {
+    throw new Error(
+      `Staged artifact for ${pkg.name} still has consumer lifecycle scripts with missing targets: ` +
+        residual.map((r) => `${r.script}=${JSON.stringify(r.command)} -> ${r.missingPaths.join(', ')}`).join('; ')
+    )
+  }
+  if (finalManifest.private !== undefined) {
+    throw new Error(`Staged artifact for ${pkg.name} still declares "private"`)
+  }
+  return finalTarball
 }
 
 export type PublishResult = {

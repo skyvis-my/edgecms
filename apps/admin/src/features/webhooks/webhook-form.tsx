@@ -140,11 +140,22 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
       }
 
       if (mode === 'create') {
-        await createMutation.mutateAsync(input)
-        toast.success('Webhook created successfully')
+        const created = await createMutation.mutateAsync(input)
+        // A resolved mutation is not always a confirmed server write: when the
+        // request was queued (offline or server 5xx) the result carries
+        // pendingSync and the row is only local. Never claim success then.
+        if (created?.pendingSync) {
+          toast.info('Webhook queued for sync — it is saved locally until the server accepts it')
+        } else {
+          toast.success('Webhook created successfully')
+        }
       } else if (webhook) {
-        await updateMutation.mutateAsync({ id: webhook.id, input })
-        toast.success('Webhook updated successfully')
+        const updated = await updateMutation.mutateAsync({ id: webhook.id, input })
+        if (updated?.pendingSync) {
+          toast.info('Webhook changes queued for sync — they are saved locally until the server accepts them')
+        } else {
+          toast.success('Webhook updated successfully')
+        }
       }
       if (navigator.onLine) {
         void triggerSync().catch((syncError) => {

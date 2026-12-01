@@ -933,7 +933,9 @@ export const entriesService = {
     optimisticVersion?: number,
     tenantId?: string,
     effects?: PublishingEffectsOptions
-  ): Promise<ServiceResult<EntryRow>> {
+  ): Promise<
+    ServiceResult<EntryRow & { scheduleSuperseded?: true; schedulerSyncRequired?: true }>
+  > {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
       return {
@@ -988,6 +990,18 @@ export const entriesService = {
     // Enforce the publish lifecycle state machine on direct REST updates,
     // matching the command path (commands/handlers/publishing-handlers).
     // Same-status updates are data edits, not transitions, and are allowed.
+    //
+    // PARITY IS NOT COMPLETE HERE, AND THAT IS THE POINT: accepting the
+    // transition is only half of what the command path does. `handlePublishNow`
+    // / `handleUnpublishNow` also NULL the timestamps and de-arm the Durable
+    // Object, because the row keeping `publishAt` is not the only state a
+    // schedule owns. A PUT `status:'draft'` on a scheduled entry would otherwise
+    // pass validation, keep `publishAt`, and let the already-armed alarm fire
+    // `draft -> published` (valid per lifecycle.service.ts) AHEAD of its own
+    // publishAt. So the arm is taken down too: this layer decides and clears the
+    // columns (it is the only place that sees both `existing` and `input`) and
+    // reports `scheduleSuperseded` so the caller, which owns the scheduler DO
+    // binding, can cancel it.
     if (input.status && input.status !== existing.status) {
       const transition = validateTransition(existing.status, input.status)
       if (!transition.valid) {
@@ -996,6 +1010,22 @@ export const entriesService = {
           error: { code: 'INVALID_TRANSITION', message: transition.error },
         }
       }
+    }
+
+    // A row is "armed" the same way the publishing handlers define it
+    // (commands/handlers/publishing-handlers.ts:19-28): status 'scheduled' got
+    // there via schedulePublish, and any non-null publishAt/unpublishAt is a
+    // timestamp the DO was handed. Moving to any status other than 'scheduled'
+    // supersedes both transitions.
+    const scheduleSuperseded =
+      input.status !== undefined &&
+      input.status !== 'scheduled' &&
+      (existing.status === 'scheduled' ||
+        typeof existing.publishAt === 'string' ||
+        typeof existing.unpublishAt === 'string')
+    if (scheduleSuperseded) {
+      input.publishAt = null
+      input.unpublishAt = null
     }
 
     // Check slug uniqueness if changing slug
@@ -1144,7 +1174,12 @@ export const entriesService = {
           after: updated,
           tenantId,
         })
-        return { success: true, data: updated }
+        return {
+          success: true,
+          data: scheduleSuperseded
+            ? { ...updated, scheduleSuperseded: true as const }
+            : updated,
+        }
       } catch (err) {
         const errorText = collectErrorText(err)
         // A rejected batch is not guaranteed to be atomic on D1: the snapshot insert
@@ -1316,16 +1351,34 @@ export const entriesService = {
       tenantId,
     })
 
-    return { success: true, data: updated }
+    return {
+      success: true,
+      data: scheduleSuperseded
+        ? { ...updated, scheduleSuperseded: true as const }
+        : updated,
+    }
   },
 
-  /** Delete an entry by ID. */
+  /**
+   * Delete an entry by ID.
+   *
+   * `hadArmedSchedule` tells the caller whether the row carried a scheduler arm
+   * (status 'scheduled' or a non-null publishAt/unpublishAt) at the moment it was
+   * removed. The DO handle lives on the request/command context, not on `db`, so
+   * this layer can only report the need — entries.controller.ts (REST) and
+   * commands/handlers/entry-handlers.ts (command plane) are the two callers that
+   * can actually cancel, and without this flag they would have to re-read a row
+   * that no longer exists or cancel unconditionally and litter schedule_intents
+   * with 'cancelled' rows for entries that were never scheduled.
+   */
   async deleteById(
     db: Database,
     id: string,
     tenantId?: string,
     effects?: PublishingEffectsOptions
-  ): Promise<ServiceResult<{ id: string }>> {
+  ): Promise<
+    ServiceResult<{ id: string; hadArmedSchedule?: boolean; schedulerSyncRequired?: true }>
+  > {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
       return {
@@ -1333,6 +1386,10 @@ export const entriesService = {
         error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
       }
     }
+    const hadArmedSchedule =
+      existing.status === 'scheduled' ||
+      typeof existing.publishAt === 'string' ||
+      typeof existing.unpublishAt === 'string'
     const deleted = await entriesRepository.deleteById(db, id, tenantId)
     if (!deleted) {
       return {
@@ -1350,7 +1407,7 @@ export const entriesService = {
       after: null,
       tenantId,
     })
-    return { success: true, data: { id } }
+    return { success: true, data: { id, hadArmedSchedule } }
   },
 
   /** Duplicate an entry by ID. Creates a copy with draft status and new slug. */

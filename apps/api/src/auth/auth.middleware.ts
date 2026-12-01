@@ -76,6 +76,12 @@ export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
                 id: fast.actorId,
                 name: email || fast.actorId,
                 email,
+                // Forwarded from the mint-stamped `ev` claim. Without this key the
+                // synthesized user looked verified-unknown to every downstream
+                // SUPER_ADMIN_EMAILS check, which (correctly) grants nothing — but
+                // it also made a genuinely verified owner indistinguishable from
+                // an attacker here. Strict boolean, never defaulted to true.
+                emailVerified: fast.emailVerified === true,
                 role,
               },
               session: {

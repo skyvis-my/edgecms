@@ -1,5 +1,5 @@
 import { env } from 'cloudflare:workers'
-import { Elysia, t } from 'elysia'
+import { Elysia, ValidationError, t } from 'elysia'
 import { GraphQLError, execute, parse, specifiedRules, validate, visit } from 'graphql'
 import { validateRequestJwt } from '@/auth/jwt'
 import { resolveActorSessionDetails } from '@/auth/rbac'
@@ -10,6 +10,22 @@ import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { validateD1Guards } from './d1-guard'
 import { renderGraphiQLHtml } from './graphiql-playground'
 import { buildDynamicGraphQLSchema, noIntrospectionRule } from './graphql-schema.builder'
+
+/**
+ * Hard payload ceilings enforced by Elysia schema validation so oversized
+ * input is rejected before `parse()`/`JSON.parse()` in the handlers can see
+ * it. Elysia's `maxLength` counts UTF-16 code units, so a query of
+ * GRAPHQL_MAX_QUERY_BYTES units can be at most 4 bytes per unit ≈ 128 KiB of
+ * UTF-8 — trivial for the graphql-js tokenizer, while the longest legitimate
+ * query shipped in this repo is ~240 chars (the GraphiQL default query) and
+ * the largest test fixture is ~370 chars. 32 KiB is >80x headroom for real
+ * callers yet keeps anonymous `parse()` cost strictly bounded.
+ */
+export const GRAPHQL_MAX_QUERY_BYTES = 32 * 1024
+/** Bounds GET `variables` (raw JSON string) and POST `variables` (serialized). */
+export const GRAPHQL_MAX_VARIABLES_BYTES = 16 * 1024
+/** Operation names are developer-written identifiers; 256 is generous. */
+export const GRAPHQL_MAX_OPERATION_NAME_BYTES = 256
 
 /**
  * True when the request carries a verified session cookie or a valid bearer
@@ -112,13 +128,62 @@ async function executeGraphQLQuery(options: {
 export const graphqlController = new Elysia({ prefix: '/api/graphql' })
   .use(withTenantBindings)
   /**
+   * MUST be registered before the route definitions below: in Elysia
+   * 2.0.0-beta.30 an instance-level `onError` declared after the routes never
+   * fires for them, and the unhandled default ValidationError response echoes
+   * the rejected payload back to the caller (`found: { ... }`). This handler
+   * turns validation failures into a GraphQL-shaped 400 without leaking the
+   * payload, and sanitizes any other error reaching the lifecycle.
+   */
+  .onError(({ error, request, set }) => {
+    if (error instanceof ValidationError) {
+      set.status = 400
+      // Length only: the rejected string is attacker-controlled, potentially
+      // megabytes, and may contain newlines that break single-line JSON logs.
+      const declaredLength = Number(request.headers.get('content-length'))
+      logger.warn('graphql_request_rejected', {
+        reason: 'payload_validation',
+        urlLength: request.url.length,
+        contentLength: Number.isFinite(declaredLength) ? declaredLength : undefined,
+      })
+      return {
+        errors: [
+          {
+            message:
+              'Invalid GraphQL request: query, variables, or operationName is missing, malformed, or exceeds the maximum allowed size.',
+          },
+        ],
+      }
+    }
+    const errorStatus =
+      typeof error === 'object' && error !== null && 'status' in error
+        ? (error as { status: unknown }).status
+        : undefined
+    const status = typeof errorStatus === 'number' ? errorStatus : 500
+    set.status = status
+    logger.error('graphql_request_failed', {
+      stage: 'lifecycle',
+      status,
+      name: error instanceof Error ? error.name : 'unknown',
+      message:
+        (error instanceof Error ? error.message : String(error)).slice(0, 256),
+    })
+    return {
+      errors: [
+        { message: status >= 500 ? 'Internal server error.' : 'Invalid GraphQL request.' },
+      ],
+    }
+  })
+  /**
    * GET /api/graphql — GraphiQL interactive playground or query execution.
+   * `query` stays optional so the playground render path is unaffected by the
+   * size bounds; the bounds only reject oversize values before parse() runs.
    */
   .get('/', {
     query: t.Object({
-      query: t.Optional(t.String()),
-      variables: t.Optional(t.String()),
-      operationName: t.Optional(t.String()),
+      query: t.Optional(t.String({ maxLength: GRAPHQL_MAX_QUERY_BYTES })),
+      variables: t.Optional(t.String({ maxLength: GRAPHQL_MAX_VARIABLES_BYTES })),
+      operationName: t.Optional(t.String({ maxLength: GRAPHQL_MAX_OPERATION_NAME_BYTES })),
     }),
   }, async ({ request, query, set, db, tenantCtx }) => {
     const acceptHeader = request.headers.get('accept') || ''
@@ -196,12 +261,14 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
 
   /**
    * POST /api/graphql — Execute GraphQL queries with D1 guard enforcement.
+   * Schema-level size bounds reject oversized payloads in validation, before
+   * `parse()` tokenizes them (see GRAPHQL_MAX_* constants).
    */
   .post('/', {
     body: t.Object({
-      query: t.String(),
+      query: t.String({ maxLength: GRAPHQL_MAX_QUERY_BYTES }),
       variables: t.Optional(t.Record(t.String(), t.Unknown(), { properties: {} })),
-      operationName: t.Optional(t.String()),
+      operationName: t.Optional(t.String({ maxLength: GRAPHQL_MAX_OPERATION_NAME_BYTES })),
     }),
   }, async ({ request, body, set, db, tenantCtx }) => {
     const tenantId = tenantCtx?.tenant.id || 'global'
@@ -210,6 +277,23 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       set.status = 400
       return {
         errors: [{ message: 'Missing or invalid "query" field in request body.' }],
+      }
+    }
+
+    // `variables` arrives as a parsed record, so no string maxLength applies;
+    // bound its serialized size before it reaches the guard/execution path.
+    // Only the length is logged — never the values.
+    if (body.variables) {
+      const serializedVariables = JSON.stringify(body.variables)
+      if (serializedVariables.length > GRAPHQL_MAX_VARIABLES_BYTES) {
+        set.status = 400
+        logger.warn('graphql_request_rejected', {
+          reason: 'variables_too_large',
+          length: serializedVariables.length,
+        })
+        return {
+          errors: [{ message: 'Variables payload exceeds the maximum allowed size.' }],
+        }
       }
     }
 

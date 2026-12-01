@@ -1,6 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
@@ -84,7 +89,7 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
 
           const isSuperAdmin =
             hasSuperAdminRole((user as { role?: unknown }).role) ||
-            isSuperAdminEmail(user.email, superAdminEmails)
+            isSuperAdminEmail(superAdminEmailSubject(user), superAdminEmails)
           if (!isSuperAdmin) {
             const membership = await tenantsRepository.findTenantUser(db, tenant.id, user.id)
             if (!membership) {

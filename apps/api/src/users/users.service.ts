@@ -1,3 +1,4 @@
+import { isSuperAdminEmail } from '@/auth/super-admin'
 import type { Database } from '@/database/db'
 import { usersRepository } from './users.repository'
 
@@ -107,7 +108,10 @@ export const usersService = {
       seen.add(row.id)
 
       const { firstName, lastName } = splitName(row.name)
-      const isSuperAdmin = options.superAdminEmails.includes(row.email.toLowerCase())
+      // Was a raw `superAdminEmails.includes(row.email.toLowerCase())`, i.e. a
+      // second implementation of the grant that skipped the verification check
+      // entirely. Route through the shared predicate so the rule lives once.
+      const isSuperAdmin = isSuperAdminEmail(row, options.superAdminEmails)
       const username = row.email.includes('@') ? (row.email.split('@')[0] ?? row.email) : row.email
 
       users.push({

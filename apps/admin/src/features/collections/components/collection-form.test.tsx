@@ -17,6 +17,7 @@ const updateMutateAsync = vi.fn()
 const writeText = vi.fn().mockResolvedValue(undefined)
 const toastSuccess = vi.fn()
 const toastError = vi.fn()
+const toastInfo = vi.fn()
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => navigate,
@@ -26,6 +27,7 @@ vi.mock('sonner', () => ({
   toast: {
     success: (...args: unknown[]) => toastSuccess(...args),
     error: (...args: unknown[]) => toastError(...args),
+    info: (...args: unknown[]) => toastInfo(...args),
   },
 }))
 
@@ -122,6 +124,7 @@ beforeEach(() => {
   writeText.mockClear()
   toastSuccess.mockClear()
   toastError.mockClear()
+  toastInfo.mockClear()
 })
 
 afterEach(() => {
@@ -215,6 +218,71 @@ describe('CollectionForm developer export', () => {
         },
       ],
     })
+  })
+})
+
+describe('CollectionForm queued-write honesty (L10b-M1)', () => {
+  it('does not claim success when the create was only queued (pendingSync result)', async () => {
+    const user = userEvent.setup()
+    createMutateAsync.mockResolvedValueOnce({
+      id: 'offline-collection-1',
+      name: 'Landing Pages',
+      pendingSync: true,
+    })
+
+    const view = render(<CollectionForm mode='create' />)
+    await user.type(view.getByLabelText('Collection Name'), 'Landing Pages')
+    await user.click(view.getByRole('button', { name: 'Create Collection' }))
+
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
+    expect(toastSuccess).not.toHaveBeenCalledWith('Collection created successfully')
+    expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining('queued'))
+  })
+
+  it('does not claim success when the update was only queued (pendingSync result)', async () => {
+    const user = userEvent.setup()
+    updateMutateAsync.mockResolvedValueOnce({
+      id: 'collection-1',
+      name: 'Blog Posts 2',
+      pendingSync: true,
+    })
+
+    const view = render(
+      <CollectionForm
+        mode='edit'
+        collection={{
+          id: 'collection-1',
+          name: 'Blog Posts',
+          slug: 'blog-posts',
+          singleton: false,
+          fields: [],
+          defaultLocale: 'en',
+          supportedLocales: ['en'],
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }}
+      />
+    )
+    await user.clear(view.getByLabelText('Collection Name'))
+    await user.type(view.getByLabelText('Collection Name'), 'Blog Posts 2')
+    await user.click(view.getByRole('button', { name: 'Update Collection' }))
+
+    await waitFor(() => expect(updateMutateAsync).toHaveBeenCalledTimes(1))
+    expect(toastSuccess).not.toHaveBeenCalledWith('Collection updated successfully')
+    expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining('queued'))
+  })
+
+  it('still reports success for a confirmed (non-queued) create', async () => {
+    const user = userEvent.setup()
+    createMutateAsync.mockResolvedValueOnce({ id: 'real-1', name: 'Landing Pages' })
+
+    const view = render(<CollectionForm mode='create' />)
+    await user.type(view.getByLabelText('Collection Name'), 'Landing Pages')
+    await user.click(view.getByRole('button', { name: 'Create Collection' }))
+
+    await waitFor(() => expect(createMutateAsync).toHaveBeenCalledTimes(1))
+    expect(toastSuccess).toHaveBeenCalledWith('Collection created successfully')
+    expect(toastInfo).not.toHaveBeenCalled()
   })
 })
 

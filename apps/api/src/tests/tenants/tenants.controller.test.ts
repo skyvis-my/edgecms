@@ -26,7 +26,12 @@ const mockEnv = {
   SUPER_ADMIN_DEV_MODE: 'true' as string | undefined,
 }
 
-let mockUser: { id: string; email: string; role?: string } = { id: 'u1', email: 'admin@example.com' }
+let mockUser: {
+  id: string
+  email: string
+  role?: string
+  emailVerified?: boolean
+} = { id: 'u1', email: 'admin@example.com' }
 
 const mockService = {
   findAll: vi.fn(),
@@ -364,17 +369,41 @@ describe('tenantsController (repo-backed)', () => {
       expect(response.status).toBe(200)
     })
 
-    it('allows super-admin user when email is in SUPER_ADMIN_EMAILS', async () => {
+    // r6-e-f-superadmin-email: these fixtures previously omitted emailVerified,
+    // which meant each one asserted the escalation (allowlisted address, no proof
+    // of mailbox control => global tenant CRUD). The assertions stand; the evidence
+    // the rule requires is now supplied explicitly.
+    it('allows super-admin user when verified email is in SUPER_ADMIN_EMAILS', async () => {
       mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com,superuser@example.com'
-      mockUser = { id: 'u1', email: 'admin@example.com' }
+      mockUser = { id: 'u1', email: 'admin@example.com', emailVerified: true }
 
       const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
       expect(response.status).toBe(200)
     })
 
+    it('refuses an allowlisted email that is not verified', async () => {
+      mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com'
+      mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+      mockEnv.ENVIRONMENT = 'production'
+      mockUser = { id: 'u1', email: 'admin@example.com', emailVerified: false }
+
+      const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
+      expect(response.status).toBe(403)
+    })
+
+    it('refuses an allowlisted email whose verification flag is absent (fail closed)', async () => {
+      mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com'
+      mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+      mockEnv.ENVIRONMENT = 'production'
+      mockUser = { id: 'u1', email: 'admin@example.com' }
+
+      const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
+      expect(response.status).toBe(403)
+    })
+
     it('allows super-admin user with different case', async () => {
       mockEnv.SUPER_ADMIN_EMAILS = 'ADMIN@EXAMPLE.COM'
-      mockUser = { id: 'u1', email: 'admin@example.com' }
+      mockUser = { id: 'u1', email: 'admin@example.com', emailVerified: true }
 
       const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
       expect(response.status).toBe(200)
@@ -397,7 +426,7 @@ describe('tenantsController (repo-backed)', () => {
 
     it('handles multiple super-admin emails with whitespace', async () => {
       mockEnv.SUPER_ADMIN_EMAILS = ' admin@example.com , superuser@example.com , owner@example.com '
-      mockUser = { id: 'u3', email: 'owner@example.com' }
+      mockUser = { id: 'u3', email: 'owner@example.com', emailVerified: true }
 
       const response = await app.handle(new Request('http://localhost/api/admin/tenants'))
       expect(response.status).toBe(200)

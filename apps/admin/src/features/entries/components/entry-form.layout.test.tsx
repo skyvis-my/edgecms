@@ -85,6 +85,8 @@ vi.mock('@/components/ui/select', () => ({
 
 const { EntryForm } = await import(`./entry-form?bypass=${Date.now()}`)
 
+const { ApiClientError } = await import('@/lib/api-error')
+
 function createWrapper() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -93,6 +95,40 @@ function createWrapper() {
   return function Wrapper({ children }: { children: ReactNode }) {
     return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
   }
+}
+
+function createTrackedWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+
+  return {
+    queryClient,
+    Wrapper: ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    ),
+  }
+}
+
+const conflictTestEntry = {
+  id: 'entry-1',
+  collectionId: 'collection-1',
+  slug: 'entry-1',
+  status: 'draft' as const,
+  version: 2,
+  data: { title: 'Initial title' },
+  createdAt: '2026-01-10T00:00:00.000Z',
+  updatedAt: '2026-01-11T00:00:00.000Z',
+}
+
+const conflictTestCollection = {
+  id: 'collection-1',
+  name: 'Articles',
+  slug: 'articles',
+  singleton: false,
+  defaultLocale: 'en',
+  supportedLocales: ['en'],
+  fields: [{ name: 'title', type: 'text' as const, required: true, localizable: false }],
 }
 
 describe('EntryForm layout', () => {
@@ -446,6 +482,51 @@ describe('EntryForm layout', () => {
             optimisticVersion: 3,
           })
         )
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops the autosave loop and invalidates the entry after a 409 conflict (L10b-M4)', async () => {
+    vi.useFakeTimers()
+    try {
+      const { queryClient, Wrapper } = createTrackedWrapper()
+      const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+      mockUpdateEntryMutateAsync.mockRejectedValue(
+        new ApiClientError({ status: 409, message: 'version conflict' })
+      )
+
+      const view = render(
+        <EntryForm mode='edit' entry={conflictTestEntry} collection={conflictTestCollection} />,
+        { wrapper: Wrapper }
+      )
+
+      fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft' } })
+      vi.advanceTimersByTime(30_000)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // One conflicting autosave attempt so far, and the conflict must be
+      // surfaced as a recoverable choice, not just a toast.
+      expect(mockUpdateEntryMutateAsync).toHaveBeenCalledTimes(1)
+      expect(view.getByText(/Autosave paused because the server has a newer version/)).toBeTruthy()
+
+      // Keep the form dirty and let two more autosave windows pass.
+      fireEvent.change(view.getByTestId('field-title'), { target: { value: 'Dirty draft 2' } })
+      vi.advanceTimersByTime(60_000)
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // The stale version must not keep hammering the server every 30s.
+      expect(mockUpdateEntryMutateAsync).toHaveBeenCalledTimes(1)
+      // Server state must be reconciled so the next save uses a fresh version.
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        queryKey: ['entries', 'detail', 'entry-1'],
       })
     } finally {
       vi.useRealTimers()

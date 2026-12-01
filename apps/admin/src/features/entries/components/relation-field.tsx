@@ -71,6 +71,10 @@ export function RelationField({
 
   // Handle selecting an entry
   const handleSelect = async (targetEntryId: string) => {
+    // Snapshot the pre-edit state so any server failure can be rolled back.
+    const prevIds = localEntryIds
+    const prevValue = value
+
     // For one-to-one, replace the current selection
     if (relationType === 'one-to-one') {
       const newIds = [targetEntryId]
@@ -79,16 +83,18 @@ export function RelationField({
 
       // If editing existing entry, update the relation
       if (entryId) {
-        // Unlink existing relations first
-        for (const relation of existingRelations) {
-          await unlinkMutation.mutateAsync({
-            sourceEntryId: entryId,
-            targetEntryId: relation.targetEntryId,
-            fieldName: field.name,
-          })
-        }
-        // Link new relation
         try {
+          // Unlink existing relations first. This loop used to sit OUTSIDE the
+          // try: a failing unlink threw out of handleSelect, the new link never
+          // ran, and the UI kept showing the never-applied replacement.
+          for (const relation of existingRelations) {
+            await unlinkMutation.mutateAsync({
+              sourceEntryId: entryId,
+              targetEntryId: relation.targetEntryId,
+              fieldName: field.name,
+            })
+          }
+          // Link new relation
           await linkMutation.mutateAsync({
             sourceEntryId: entryId,
             targetEntryId,
@@ -100,8 +106,15 @@ export function RelationField({
           })
           toast.success('Relation updated')
         } catch (error) {
-          logger.error('Failed to link relation:', error)
-          toast.error('Failed to update relation')
+          logger.error('Failed to replace relation:', error)
+          // Roll back the optimistic selection to the pre-edit value; the
+          // per-mutation invalidations reconcile the displayed rows with the
+          // server, which may hold a partial state after a mid-loop failure.
+          setLocalEntryIds(prevIds)
+          onChange(prevValue)
+          toast.error(
+            'Relation change was not saved. Some links may have changed on the server; the list shows the saved state.'
+          )
         }
       }
     } else {
@@ -130,7 +143,9 @@ export function RelationField({
           toast.success('Relation added')
         } catch (error) {
           logger.error('Failed to link relation:', error)
-          toast.error('Failed to add relation')
+          setLocalEntryIds(prevIds)
+          onChange(prevValue)
+          toast.error('Relation was not added. Showing the saved relations.')
         }
       }
     }
@@ -138,6 +153,9 @@ export function RelationField({
 
   // Handle unlinking an entry
   const handleUnlink = async (targetEntryId: string) => {
+    const prevIds = localEntryIds
+    const prevValue = value
+
     const newIds = localEntryIds.filter((id) => id !== targetEntryId)
     setLocalEntryIds(newIds)
     onChange(relationType === 'one-to-one' ? '' : newIds)
@@ -153,7 +171,10 @@ export function RelationField({
         toast.success('Relation removed')
       } catch (error) {
         logger.error('Failed to unlink relation:', error)
-        toast.error('Failed to remove relation')
+        // The unlink never applied server-side: restore the optimistic removal.
+        setLocalEntryIds(prevIds)
+        onChange(prevValue)
+        toast.error('Relation was not removed. Showing the saved relations.')
       }
     }
   }
@@ -162,36 +183,67 @@ export function RelationField({
   const handleReorder = async (entryIds: string[]) => {
     if (!entryId) return
 
+    const prevIds = localEntryIds
+    const prevValue = value
+
     setLocalEntryIds(entryIds)
     onChange(entryIds)
 
-    // Update sortOrder for each relation
-    try {
-      // Unlink all existing relations
-      for (const relation of existingRelations) {
+    // Run each write with its own error capture so a mid-loop failure can be
+    // reported per-relation instead of leaving the UI claiming an order that
+    // the server never received.
+    const failures: string[] = []
+
+    // Unlink all existing relations
+    for (const relation of existingRelations) {
+      try {
         await unlinkMutation.mutateAsync({
           sourceEntryId: entryId,
           targetEntryId: relation.targetEntryId,
           fieldName: field.name,
         })
+      } catch (error) {
+        logger.error('Failed to unlink relation for reorder:', error)
+        failures.push(`unlink ${relation.targetEntryId}`)
       }
+    }
 
+    // Only relink when every unlink landed; relinking over unremoved rows
+    // would duplicate relations.
+    if (failures.length === 0) {
       // Re-link with new sort order
       for (let i = 0; i < entryIds.length; i++) {
-        await linkMutation.mutateAsync({
-          sourceEntryId: entryId,
-          targetEntryId: entryIds[i],
-          sourceCollectionId,
-          targetCollectionId,
-          relationType,
-          fieldName: field.name,
-          sortOrder: i,
-        })
+        try {
+          await linkMutation.mutateAsync({
+            sourceEntryId: entryId,
+            targetEntryId: entryIds[i],
+            sourceCollectionId,
+            targetCollectionId,
+            relationType,
+            fieldName: field.name,
+            sortOrder: i,
+          })
+        } catch (error) {
+          logger.error('Failed to link relation for reorder:', error)
+          failures.push(`link ${entryIds[i]}`)
+        }
       }
+    }
+
+    if (failures.length > 0) {
+      // Partial failure: roll the form value back to the pre-reorder list and
+      // tell the user exactly which steps failed. The invalidations issued by
+      // the successful sub-mutations reconcile the displayed rows with the
+      // server's actual (possibly reduced) relation set.
+      setLocalEntryIds(prevIds)
+      onChange(prevValue)
+      toast.error(
+        `Relation reorder was not saved (${failures.length} step(s) failed: ${failures.join(
+          ', '
+        )}). The list shows the saved state.`
+      )
+    } else {
       toast.success('Order updated')
-    } catch (error) {
-      logger.error('Failed to reorder relations:', error)
-      toast.error('Failed to update order')
     }
   }
 

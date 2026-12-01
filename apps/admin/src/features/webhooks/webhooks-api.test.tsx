@@ -125,6 +125,42 @@ describe('webhooks api hooks', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: webhooksKeys.detail('w1') })
   })
 
+  it('marks a queued create (server 5xx while online) as pendingSync, not a settled success (L10b-M1)', async () => {
+    const { webhooksKeys, useCreateWebhook } = await import('./api')
+    const { ApiClientError } = await import('@/lib/api-error')
+    edenPost.mockRejectedValueOnce(
+      new ApiClientError({ status: 503, message: 'Service Unavailable' })
+    )
+    const { wrapper, queryClient } = createWrapper()
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+    const { result } = renderHook(() => useCreateWebhook(), { wrapper })
+
+    const created = await result.current.mutateAsync({
+      url: 'https://example.com/hook',
+      events: ['entry.created'],
+    })
+
+    expect(created.id).toContain('offline-')
+    expect(created.pendingSync).toBe(true)
+    expect(mockCommandQueueAdd).toHaveBeenCalled()
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: webhooksKeys.all })
+  })
+
+  it('marks a queued update as pendingSync so callers can label it honestly (L10b-M1)', async () => {
+    const { useUpdateWebhook } = await import('./api')
+    const { ApiClientError } = await import('@/lib/api-error')
+    edenPut.mockRejectedValueOnce(
+      new ApiClientError({ status: 500, message: 'Internal Server Error' })
+    )
+    const { wrapper } = createWrapper()
+    const { result } = renderHook(() => useUpdateWebhook(), { wrapper })
+
+    const updated = await result.current.mutateAsync({ id: 'w1', input: { status: 'disabled' } })
+
+    expect(updated.pendingSync).toBe(true)
+    expect(mockCommandQueueAdd).toHaveBeenCalled()
+  })
+
   it('queues update mutation offline for sync replay', async () => {
     const { useUpdateWebhook } = await import('./api')
     const { wrapper } = createWrapper()

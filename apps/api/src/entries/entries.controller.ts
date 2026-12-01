@@ -1,5 +1,7 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
+import type { Env } from '@/env'
+import { cancelArmedSchedule } from '@/commands/handlers/scheduling-handlers'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { entriesService } from './entries.service'
 import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
@@ -227,6 +229,21 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       tenantCtx.tenant.id,
       { env: workerEnv, kv, deferredSource: ctx, userId: user?.id }
     )
+    // The service cleared the moot timestamps on the row (it is the only layer
+    // that sees before and after together); the arm itself lives in the
+    // scheduler DO, which only this boundary can reach. Without this the alarm
+    // fires later and publishes content the author already un-scheduled.
+    if (result.success && result.data.scheduleSuperseded) {
+      const schedulerSyncRequired = await cancelArmedSchedule(
+        db,
+        workerEnv as Env | undefined,
+        tenantCtx.tenant.id,
+        params.entryId
+      )
+      if (schedulerSyncRequired) {
+        result.data.schedulerSyncRequired = true
+      }
+    }
     return toServiceResponse(set, result, {
       errorStatusMap: { VERSION_CONFLICT: 409, DUPLICATE_SLUG: 409 },
     })
@@ -246,5 +263,22 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       kv,
       deferredSource: ctx,
     })
+    // A deleted row does not stop the DO alarm. Left armed, the transition
+    // retries `publishNow` against a dead entry until TRANSITION_MAX_RETRIES,
+    // burning a command execution, a processed_commands ledger row and an error
+    // log per retry. Best-effort by policy (the delete is already committed):
+    // the failure is logged, the intents stay open for the sweeper, and
+    // `schedulerSyncRequired` is returned so it is never read as "nothing armed".
+    if (result.success && result.data.hadArmedSchedule) {
+      const schedulerSyncRequired = await cancelArmedSchedule(
+        db,
+        workerEnv as Env | undefined,
+        tenantCtx.tenant.id,
+        params.entryId
+      )
+      if (schedulerSyncRequired) {
+        result.data.schedulerSyncRequired = true
+      }
+    }
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })

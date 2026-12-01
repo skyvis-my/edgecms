@@ -1,7 +1,12 @@
 import { Elysia, t } from 'elysia'
 import { assetsService } from '@/assets/assets.service'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { isLocaleCode } from '@/shared/schemas/locale'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
@@ -111,8 +116,14 @@ function rejectInvalidLocale(set: { status?: number | string; headers: CacheHead
 
 function setPublicCacheHeaders(
   headers: CacheHeaders,
-  { cacheTag, browserTTL, cdnTTL, debugHeaders, noStore }: PublicCacheMeta
+  { cacheTag, browserTTL, cdnTTL, debugHeaders, noStore, populateTruncated }: PublicCacheMeta
 ) {
+  // R6-U: the populate statement budget stopped a relation descent short on this
+  // generation. Surface it (before any early return) so a client can tell a
+  // truncated payload from a complete one; never derived from request input.
+  if (populateTruncated) {
+    headers['X-EdgeCMS-Populate-Truncated'] = 'depth'
+  }
   if (noStore || headers['X-402-Settled'] === 'true') {
     setPublicMissCache(headers)
     return
@@ -428,12 +439,11 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     const userRole = (user as { role?: unknown } | undefined)?.role
     const sessionRole = (session as { role?: unknown } | undefined)?.role
-    const userEmail = (user as { email?: unknown } | undefined)?.email
     const isSuperAdmin =
       hasSuperAdminRole(userRole) ||
       hasSuperAdminRole(sessionRole) ||
       isSuperAdminEmail(
-        typeof userEmail === 'string' ? userEmail : undefined,
+        superAdminEmailSubject(user),
         parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS)
       )
     const isEditorOrAdmin =

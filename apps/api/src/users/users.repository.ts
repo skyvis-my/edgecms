@@ -6,6 +6,8 @@ export type AdminUserListingRow = {
   id: string
   name: string
   email: string
+  /** Required by the SUPER_ADMIN_EMAILS grant; the column defaults to false. */
+  emailVerified: boolean
   createdAt: Date | string | number | null
   updatedAt: Date | string | number | null
   globalRole: string | null
@@ -24,6 +26,7 @@ export const usersRepository = {
       id: user.id,
       name: user.name,
       email: user.email,
+      emailVerified: user.emailVerified,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       globalRole: user.role,

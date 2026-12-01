@@ -19,6 +19,7 @@ import { hasSuperAdminRole } from '@/auth/super-admin'
 import { rbacService } from '@/auth/rbac.service'
 import { usersRepository } from '@/users/users.repository'
 import {
+  isUniqueConstraintViolation,
   outboxInsertValues,
   outboxRepository,
   type OutboxEntry,
@@ -26,7 +27,7 @@ import {
 import { relayOutbox } from '@/webhooks/outbox-relay'
 import { scheduleDeferredWork } from './deferred-work'
 import { buildMessagesForEvent, type WebhookQueueMessage } from '@/webhooks/queue-producer'
-import { commandsRepository } from './commands.repository'
+import { commandsRepository, COMMAND_IDEMPOTENCY_STALE_LEASE_MS } from './commands.repository'
 import { computeDiff } from './diff.service'
 import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
 import {
@@ -65,12 +66,21 @@ export type CommandContext = {
   actorRole?: string
   /**
    * R2-D3: true when the request boundary resolved the principal as a
-   * super admin via the configured SUPER_ADMIN_EMAILS allowlist — the same
-   * signal auth/api-security.plugin.ts grants on (isSuperAdminEmail +
-   * parseSuperAdminEmails from auth/super-admin.ts). Set only by boundaries
-   * that have the actor email; the engine honors it so boundary and
-   * executor-side RBAC never disagree for email-configured super admins
-   * whose persisted DB role is 'viewer'/null.
+   * super admin via the configured SUPER_ADMIN_EMAILS allowlist.
+   *
+   * DIVERGENCE (documented by R6-E-W; behavior unchanged): this is NOT the
+   * same signal the HTTP boundary grants on since R6-F.
+   * auth/api-security.plugin.ts resolves the email grant through the object
+   * form of isSuperAdminEmail, which requires `emailVerified === true`
+   * (auth/super-admin.ts). The engine call sites' producer
+   * (commands/commands.controller.ts) still passes the DEPRECATED tombstone
+   * string overload of isSuperAdminEmail, which by construction always
+   * returns false. Net effect: an email-allowlist super admin whose
+   * persisted DB role is 'viewer'/null passes the HTTP gate but is not
+   * promoted executor-side via this flag -- boundary and engine no longer
+   * agree, and the engine side is the narrower (fail-closed) one. Whether to
+   * migrate the controller to the object form is a separate authorization
+   * decision, not a documentation fix.
    */
   actorSuperAdminByEmail?: boolean
   /**
@@ -272,10 +282,15 @@ function buildExecutorPrincipal(
   role: string | undefined,
   superAdminByEmail = false
 ): AuthorizationPrincipal {
-  // R2-D3: the email-allowlist grant is the same signal the HTTP boundary
-  // (auth/api-security.plugin.ts) evaluates; here it is resolved at the
-  // boundary via isSuperAdminEmail/parseSuperAdminEmails and threaded
-  // through ctx.actorSuperAdminByEmail so both layers agree.
+  // R2-D3: the email-allowlist grant was built to mirror the HTTP boundary
+  // (auth/api-security.plugin.ts), resolved there and threaded through
+  // ctx.actorSuperAdminByEmail so both layers agree. DIVERGENCE since R6-F:
+  // the boundary now grants via the object form of isSuperAdminEmail, which
+  // requires emailVerified === true, while the producer of this flag
+  // (commands/commands.controller.ts) still calls the deprecated tombstone
+  // string overload that always returns false. Treat ctx.actorSuperAdminByEmail
+  // as "a boundary asserted the email grant WITH verification evidence", which
+  // no in-tree caller currently satisfies -- see the CommandContext field doc.
   if (superAdminByEmail || (role && hasSuperAdminRole(role))) {
     return { actorId, isSuperAdmin: true }
   }
@@ -304,8 +319,13 @@ function buildExecutorPrincipal(
  *
  * Decision order for gated sources:
  * 1. ctx.actorRole resolved at the request boundary (e.g. MCP controller).
- * 2. ctx.actorSuperAdminByEmail: the same SUPER_ADMIN_EMAILS signal the
- *    HTTP boundary grants on (auth/api-security.plugin.ts).
+ * 2. ctx.actorSuperAdminByEmail: the SUPER_ADMIN_EMAILS signal from the
+ *    boundary. NOT identical to what auth/api-security.plugin.ts grants on
+ *    since R6-F: the boundary requires emailVerified === true (object-form
+ *    isSuperAdminEmail) while commands.controller.ts:147 still passes the
+ *    deprecated always-false tombstone overload, so this signal is currently
+ *    never set true on the HTTP commands path. See the CommandContext field
+ *    doc; the behavior difference is an open authorization decision.
  * 3. Persisted user role (mirrors auth/rbac resolveFallbackRole: persisted
  *    role, then first-user bootstrap admin).
  *
@@ -749,6 +769,172 @@ async function checkIdempotency(
   return null
 }
 
+/**
+ * True for `checkIdempotency`'s CONCURRENT_REQUEST answer whose `executedAt`
+ * (the still-pending row's own stamp) is older than the takeover lease.
+ *
+ * Used at BOTH pre-reserve sites and in `reserveIdempotencySlot`'s catch. The
+ * pre-check sites must not short-circuit on such a result: a wedged key has to
+ * fall through to the reservation, whose conflict path attempts the takeover.
+ * Fresh `pending` rows never qualify, so live concurrent requests keep getting
+ * CONCURRENT_REQUEST exactly as R6-D designed. An unparseable stamp never
+ * qualifies either -- degrade toward D's guarantee, not toward a takeover.
+ */
+function isStaleConcurrentResult(result: CommandResult): boolean {
+  const stamp = result.executedAt
+  return (
+    result.error?.code === 'CONCURRENT_REQUEST' &&
+    typeof stamp === 'string' &&
+    commandsRepository.isCommandSlotStale(stamp)
+  )
+}
+
+/**
+ * Reserve the `processed_commands` slot for one idempotency-keyed execution,
+ * before any handler runs. Shared by `executeSingleCommand` and
+ * `handleTransaction`.
+ *
+ * Mechanism, stated precisely: mutual exclusion is enforced by the PRIMARY-KEY
+ * constraint on `processed_commands.id`, because `reserveCommandSlot` is a plain
+ * INSERT. For two concurrent writers of the same (tenantScope, idempotencyKey)
+ * exactly one INSERT commits; the other throws a SQLite constraint error
+ * (SQLITE_CONSTRAINT / "UNIQUE constraint failed: processed_commands.id") and
+ * takes the `catch` below. The reservation is deliberately NOT
+ * `ON CONFLICT DO UPDATE`: an upsert makes the conflicting write succeed, so
+ * both racers would hold `slotReserved` and both would mutate. Before R6-E-D
+ * reservation and finalization shared that upsert path, which made the collision
+ * handling described here unreachable.
+ *
+ * Outcomes:
+ * - `{ reserved: true }` -- this caller holds the slot and may execute. Either
+ *   its INSERT committed, or it won a `takeOverStaleCommandSlot` CAS against a
+ *   `pending` row older than COMMAND_IDEMPOTENCY_STALE_LEASE_MS (R6-E-W: without
+ *   that takeover, R6-D's real mutual exclusion turns a crashed invocation's
+ *   orphan row into a permanently wedged key). Only `pending` rows are eligible,
+ *   the takeover is one statement so simultaneous claimers yield one winner, and
+ *   the takeover of a live slot is bounded by the lease arithmetic documented at
+ *   the constant (5 minutes >= any possible Worker invocation).
+ * - `{ result }` -- this caller must NOT execute. Either the slot's row is
+ *   readable and `checkIdempotency` produced its stored outcome / IDEMPOTENCY_
+ *   CONFLICT / CONCURRENT_REQUEST, the caller LOST a takeover race (it then
+ *   re-reads and returns the current holder's outcome or CONCURRENT_REQUEST),
+ *   or the slot was lost to a row this request could not read yet (D1
+ *   replication lag or a failing lookup). The last case is fail-closed with
+ *   CONCURRENT_REQUEST: executing would be the exact duplicate this ledger
+ *   exists to prevent, and the caller's retry observes the winner's terminal row.
+ * - `{ reserved: false }` -- the INSERT failed for a NON-constraint reason
+ *   (ledger table absent, D1 unavailable). Callers keep checkIdempotency's
+ *   documented availability trade-off (its own catch logs
+ *   `idempotency_lookup_failed_executing_anyway`: a deployment without a usable
+ *   ledger still executes) and proceed without a held slot; nothing
+ *   deduplicates that execution, so it is logged and metered rather than silent.
+ */
+async function reserveIdempotencySlot(params: {
+  db: Database
+  commandId: string
+  envelope: CommandEnvelope
+  tenantScope: string | null
+  idempotencyKey: string
+  defaultFailureCode: string
+}): Promise<{ reserved: boolean } | { result: CommandResult }> {
+  const { db, commandId, envelope, tenantScope, idempotencyKey, defaultFailureCode } = params
+
+  try {
+    await commandsRepository.reserveCommandSlot({
+      db,
+      commandId,
+      envelope,
+      tenantScope,
+      executedAt: new Date().toISOString(),
+    })
+    return { reserved: true }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
+    // Lost the race: the winner's row is normally readable here, and this returns
+    // its stored outcome (or CONCURRENT_REQUEST while it is still 'pending').
+    const concurrent = await checkIdempotency(
+      db,
+      commandId,
+      envelope,
+      defaultFailureCode,
+      tenantScope,
+      idempotencyKey
+    )
+    if (concurrent) {
+      // R6-E-W: stale-slot takeover. The row is 'pending', the retry is
+      // type/payload/actor-compatible (else checkIdempotency had answered
+      // IDEMPOTENCY_CONFLICT), and its executedAt is older than the lease, so no
+      // live invocation can still own it. Attempt the single-statement CAS; only
+      // its winner executes, and the takeover is logged + metered (a silent
+      // takeover is not acceptable). Fresh `pending` rows keep R6-D's answer
+      // untouched: CONCURRENT_REQUEST.
+      if (isStaleConcurrentResult(concurrent)) {
+        const won = await commandsRepository.takeOverStaleCommandSlot({
+          db,
+          commandId,
+          tenantScope,
+          staleExecutedAt: concurrent.executedAt as string,
+        })
+        if (won) {
+          logger.warn('command_stale_slot_taken_over', {
+            commandId,
+            commandType: envelope.type,
+            tenantScope,
+            staleExecutedAt: concurrent.executedAt,
+            staleAgeMs: Date.now() - Date.parse(concurrent.executedAt as string),
+            takeoverLeaseMs: COMMAND_IDEMPOTENCY_STALE_LEASE_MS,
+          })
+          incrementMetric('command_stale_slot_takeover_total', { type: envelope.type })
+          return { reserved: true }
+        }
+        // Lost the takeover race: never execute. Re-read and hand back the
+        // CURRENT holder's outcome (its fresh reservation -> CONCURRENT_REQUEST,
+        // or a terminal outcome it already committed -> the stored result).
+        const holderOutcome = await checkIdempotency(
+          db,
+          commandId,
+          envelope,
+          defaultFailureCode,
+          tenantScope,
+          idempotencyKey
+        )
+        return { result: holderOutcome ?? concurrent }
+      }
+      return { result: concurrent }
+    }
+
+    if (isUniqueConstraintViolation(error)) {
+      logger.error('command_slot_held_by_other_request', {
+        commandId,
+        commandType: envelope.type,
+        error: message,
+      })
+      incrementMetric('command_concurrent_requests_total', { type: envelope.type })
+      return {
+        result: {
+          commandId,
+          type: envelope.type,
+          status: 'failed',
+          error: {
+            code: 'CONCURRENT_REQUEST',
+            message: `Command with idempotency key '${idempotencyKey}' is currently processing`,
+          },
+          executedAt: new Date().toISOString(),
+        },
+      }
+    }
+
+    logger.error('command_slot_reserve_failed_executing_anyway', {
+      commandId,
+      commandType: envelope.type,
+      error: message,
+    })
+    incrementMetric('command_slot_reserve_failed_total', { type: envelope.type })
+    return { reserved: false }
+  }
+}
+
 async function verifyReceiptSafely(
   envelope: CommandEnvelope,
   commandsToVerify: CommandEnvelope[],
@@ -1120,8 +1306,11 @@ async function executeSingleCommand(
   // ATM-02: pre-reserve the idempotency slot with 'pending' status BEFORE
   // running handlers, so concurrent identical requests see the reservation
   // (CONCURRENT_REQUEST) instead of both passing the check and duplicating
-  // mutations. D1 enforces this via the primary-key constraint on
-  // processed_commands.id; collisions fall back to re-reading the winner.
+  // mutations. See `reserveIdempotencySlot` for the mechanism (primary-key
+  // constraint on processed_commands.id, plain INSERT, never an upsert).
+  // R6-E-W: a CONCURRENT_REQUEST backed by a row PAST the takeover lease does
+  // NOT short-circuit here -- falling through to the reservation is what routes
+  // a wedged key through `takeOverStaleCommandSlot` on the conflict path.
   let slotReserved = false
   if (idempotencyKey) {
     const cached = await checkIdempotency(
@@ -1132,31 +1321,18 @@ async function executeSingleCommand(
       tenantScope,
       idempotencyKey
     )
-    if (cached) return finalize(cached)
+    if (cached && !isStaleConcurrentResult(cached)) return finalize(cached)
 
-    // Pre-reserve idempotency slot with 'pending' status
-    try {
-      await commandsRepository.insertProcessedCommand({
-        db: ctx.db,
-        commandId,
-        envelope,
-        status: 'pending',
-        tenantScope,
-        result: null,
-        executedAt: new Date().toISOString(),
-      })
-      slotReserved = true
-    } catch {
-      const concurrent = await checkIdempotency(
-        ctx.db,
-        commandId,
-        envelope,
-        'COMMAND_FAILED',
-        tenantScope,
-        idempotencyKey
-      )
-      if (concurrent) return finalize(concurrent)
-    }
+    const slot = await reserveIdempotencySlot({
+      db: ctx.db,
+      commandId,
+      envelope,
+      tenantScope,
+      idempotencyKey,
+      defaultFailureCode: 'COMMAND_FAILED',
+    })
+    if ('result' in slot) return finalize(slot.result)
+    slotReserved = slot.reserved
   }
 
   const handler = handlers[envelope.type]
@@ -1446,10 +1622,18 @@ async function handleTransaction(
     return result
   }
 
-  // Idempotency pre-reserve for transactions (mirrors executeSingleCommand:562):
-  // reserve the transactionId as 'pending' before running sub-commands so
-  // concurrent identical transactions see CONCURRENT_REQUEST instead of
-  // double-executing. PK constraint arbitrates the race.
+  // Idempotency pre-reserve for transactions (same protocol as
+  // executeSingleCommand): reserve the transactionId as 'pending' before running
+  // sub-commands so a concurrent identical transaction cannot also reach the saga
+  // loop. `reserveIdempotencySlot` performs the reservation as a plain INSERT, so
+  // the race is arbitrated by the primary-key constraint on
+  // processed_commands.id -- one writer's INSERT commits, the other's throws and
+  // gets the winner's row back (CONCURRENT_REQUEST while it is still 'pending').
+  // It is not an upsert; an upsert used to be what ran here, so every racer
+  // believed it held the slot and both reached the saga loop.
+  // R6-E-W: a stale-lease CONCURRENT_REQUEST falls through to the reservation
+  // instead of returning here, so a crashed saga's orphan row can be taken over
+  // (single-statement CAS, one winner) rather than wedging the key forever.
   if (idempotencyKey) {
     const cached = await checkIdempotency(
       ctx.db,
@@ -1459,28 +1643,17 @@ async function handleTransaction(
       tenantScope,
       idempotencyKey
     )
-    if (cached) return finalize(cached)
-    try {
-      await commandsRepository.insertProcessedCommand({
-        db: ctx.db,
-        commandId: transactionId,
-        envelope,
-        status: 'pending',
-        tenantScope,
-        result: null,
-        executedAt: new Date().toISOString(),
-      })
-    } catch {
-      const concurrent = await checkIdempotency(
-        ctx.db,
-        transactionId,
-        envelope,
-        'TRANSACTION_FAILED',
-        tenantScope,
-        idempotencyKey
-      )
-      if (concurrent) return finalize(concurrent)
-    }
+    if (cached && !isStaleConcurrentResult(cached)) return finalize(cached)
+
+    const slot = await reserveIdempotencySlot({
+      db: ctx.db,
+      commandId: transactionId,
+      envelope,
+      tenantScope,
+      idempotencyKey,
+      defaultFailureCode: 'TRANSACTION_FAILED',
+    })
+    if ('result' in slot) return finalize(slot.result)
   }
 
   // R2-D2: every early return after the 'pending' reservation above must

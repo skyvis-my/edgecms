@@ -135,7 +135,14 @@ const columns: ColumnDef<WebhookDefinition>[] = [
     accessorKey: 'url',
     header: ({ column }) => <DataTableColumnHeader column={column} title='URL' />,
     cell: ({ row }) => (
-      <div className='max-w-xs truncate ps-3 font-medium'>{row.getValue('url')}</div>
+      <div className='flex min-w-0 max-w-xs items-center gap-2 ps-3 font-medium'>
+        <span className='truncate'>{row.getValue('url')}</span>
+        {row.original.pendingSync && (
+          <Badge variant='secondary' className='shrink-0 text-xs'>
+            Pending sync
+          </Badge>
+        )}
+      </div>
     ),
     meta: {
       className: cn(

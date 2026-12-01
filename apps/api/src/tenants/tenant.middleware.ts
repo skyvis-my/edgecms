@@ -121,7 +121,10 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     const fast = cachedFast.actor
     if (
       fast.isSuperAdminByToken ||
-      isSuperAdminEmail(fast.actorEmail, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+      isSuperAdminEmail(
+        { email: fast.actorEmail, emailVerified: fast.emailVerified },
+        parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+      )
     ) {
       return {
         tenant: {
@@ -188,7 +191,13 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
       hasSuperAdminRole(sessionUserRole) || hasSuperAdminRole(sessionPayloadRole)
     if (
       isSuperAdminByRole ||
-      isSuperAdminEmail(session.user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+      isSuperAdminEmail(
+        {
+          email: session.user.email,
+          emailVerified: (session.user as { emailVerified?: unknown }).emailVerified,
+        },
+        parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+      )
     ) {
       return {
         tenant: {

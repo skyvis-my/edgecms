@@ -337,7 +337,9 @@ describe('Tenant Middleware', () => {
       mockEnv.SUPER_ADMIN_EMAILS = 'admin@example.com, super@example.com'
       mockFindBySlug.mockResolvedValue(mockTenant)
       mockGetSession.mockResolvedValue({
-        user: { id: 'super-1', email: 'super@example.com' },
+        // emailVerified is load-bearing since r6-e-f-superadmin-email: the
+        // allowlist grant no longer fires on an address alone.
+        user: { id: 'super-1', email: 'super@example.com', emailVerified: true },
         session: { id: 'session-super' },
       })
       mockFindTenantUser.mockResolvedValue(undefined)

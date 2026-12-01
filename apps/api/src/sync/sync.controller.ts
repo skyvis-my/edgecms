@@ -1,6 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { executeCommand } from '@/commands/engine'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
@@ -78,9 +83,11 @@ function isGlobalSyncAdmin(
   if (user.role === 'admin') return true
   if (hasSuperAdminRole(user.role)) return true
   if (hasSuperAdminRole((session as { role?: unknown } | undefined)?.role)) return true
-  return (
-    typeof user.email === 'string' &&
-    isSuperAdminEmail(user.email, parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
+  // `user.emailVerified` is now part of the decision; the old `typeof email ===
+  // 'string'` guard is inside the predicate.
+  return isSuperAdminEmail(
+    superAdminEmailSubject(user),
+    parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS)
   )
 }
 

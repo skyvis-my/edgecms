@@ -1,10 +1,11 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 import { edenGet } from '@/lib/eden-client'
+import { ApiClientError } from '@/lib/api-error'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -30,6 +31,7 @@ import { EntrySchedulingPanel } from './entry-scheduling-panel'
 import { EntryPreviewPanel } from './entry-preview-panel'
 import type { Entry, EntryStatus } from '../api/entries-api'
 import {
+  entriesKeys,
   useCancelSchedule,
   useCreateEntry,
   usePublishEntry,
@@ -129,6 +131,21 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const [scheduledPublishAt, setScheduledPublishAt] = useState('')
   const [scheduledUnpublishAt, setScheduledUnpublishAt] = useState('')
   const [showScheduleControls, setShowScheduleControls] = useState(false)
+
+  // L10b-M4: after a 409 version conflict the autosave loop must stop hammering
+  // with a stale optimisticVersion. Pause it and reconcile against the server
+  // (invalidate the entry queries) until the user resolves the conflict.
+  const queryClient = useQueryClient()
+  const [versionConflict, setVersionConflict] = useState(false)
+
+  const pauseAutosaveOnConflict = useCallback(
+    (entryId: string) => {
+      setVersionConflict(true)
+      void queryClient.invalidateQueries({ queryKey: entriesKeys.detail(entryId) })
+      void queryClient.invalidateQueries({ queryKey: entriesKeys.lists() })
+    },
+    [queryClient]
+  )
 
   // Track latest known version to avoid 409 conflicts between background autosave and manual save
   const currentVersionRef = useRef(entry?.version ?? 1)
@@ -453,7 +470,14 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       }
     } catch (error) {
       logger.error('Form submission error:', error)
-      toast.error(`Failed to ${mode === 'create' ? 'create' : 'update'} entry`)
+      if (error instanceof ApiClientError && error.status === 409) {
+        // use-execute-command already toasted the conflict; the missing piece
+        // is reconciliation: stop the stale-version loop and refetch the entry.
+        if (entry) pauseAutosaveOnConflict(entry.id)
+        else setVersionConflict(true)
+      } else {
+        toast.error(`Failed to ${mode === 'create' ? 'create' : 'update'} entry`)
+      }
     }
   }
 
@@ -461,6 +485,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     isDirty: formState.isDirty,
     isSubmitting,
     isAutosaving,
+    versionConflict,
     entry,
     form,
   })
@@ -469,6 +494,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       isDirty: formState.isDirty,
       isSubmitting,
       isAutosaving,
+      versionConflict,
       entry,
       form,
     }
@@ -482,10 +508,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         isDirty,
         isSubmitting: submitting,
         isAutosaving: saving,
+        versionConflict: conflictPaused,
         entry: curEntry,
         form: curForm,
       } = autosaveStateRef.current
-      if (isDirty && !submitting && !saving && curEntry) {
+      if (isDirty && !submitting && !saving && !conflictPaused && curEntry) {
         const values = curForm.getValues()
         try {
           setIsAutosaving(true)
@@ -504,6 +531,11 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
           curForm.reset(values)
         } catch (err) {
           logger.warn('Draft background autosave failed:', err)
+          if (err instanceof ApiClientError && err.status === 409) {
+            // Stop the loop and reconcile instead of re-firing the same stale
+            // version every 30 seconds.
+            pauseAutosaveOnConflict(curEntry.id)
+          }
         } finally {
           setIsAutosaving(false)
         }
@@ -511,7 +543,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     }, 30_000)
 
     return () => clearInterval(interval)
-  }, [mode, entry?.id, updateMutation])
+  }, [mode, entry?.id, updateMutation, pauseAutosaveOnConflict])
 
   const handlePublishNow = async () => {
     if (!entry) return
@@ -703,6 +735,50 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         <p className='rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900'>
           {autosaveConflictWarning}
         </p>
+      )}
+      {versionConflict && (
+        <div
+          role='alert'
+          className='rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm'
+        >
+          <p>
+            Autosave paused because the server has a newer version of this entry. Your unsaved
+            edits are kept.
+          </p>
+          <div className='mt-2 flex flex-wrap gap-2'>
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                if (entry) {
+                  // Reload the (refetched) server draft; local edits are dropped
+                  // deliberately as the user's explicit choice.
+                  form.reset({
+                    slug: entry.slug,
+                    status: entry.status,
+                    data: entry.data as Record<string, unknown>,
+                  })
+                }
+                setVersionConflict(false)
+              }}
+            >
+              Reload server version
+            </Button>
+            <Button
+              type='button'
+              size='sm'
+              onClick={() => {
+                // Explicit overwrite decision: resume with the version ratcheted
+                // from the refetched server entry.
+                setVersionConflict(false)
+                void handleSubmit(onSubmit)()
+              }}
+            >
+              Save my changes over it
+            </Button>
+          </div>
+        </div>
       )}
 
       <div className={showLivePreview ? 'grid grid-cols-1 xl:grid-cols-2 gap-6 items-start' : 'space-y-4'}>

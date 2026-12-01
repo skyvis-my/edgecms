@@ -12,6 +12,14 @@ export type ActorSessionDetails = {
   actorId?: string
   actorRole?: ActorRole
   actorEmail?: string
+  /**
+   * Positive proof the actor controls the mailbox behind `actorEmail`, read from
+   * the session's user record (`user.emailVerified`, D1 default false). This is
+   * the ONLY evidence the SUPER_ADMIN_EMAILS grant accepts — see
+   * auth/super-admin.ts. It travels next to `actorEmail` on purpose so no
+   * consumer can carry the address without the verification verdict.
+   */
+  actorEmailVerified?: boolean
   actorUserRoleRaw?: string
   actorSessionRoleRaw?: string
 }
@@ -42,6 +50,15 @@ function asTenantActorRole(role: unknown): TenantActorRole | undefined {
 
 export function canMutateTenantRole(role: TenantActorRole | undefined): boolean {
   return role === 'owner' || role === 'admin' || role === 'editor'
+}
+
+/**
+ * Strict `=== true` only. A missing or malformed field means "not proven", which
+ * must fail closed: an undefined-as-verified default would re-open the exact
+ * escalation this exists to close.
+ */
+function readEmailVerified(user: unknown): boolean {
+  return (user as { emailVerified?: unknown } | undefined)?.emailVerified === true
 }
 
 function asActorRole(role: unknown): ActorRole | undefined {
@@ -140,6 +157,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
       actorId: session.user.id,
       actorRole,
       actorEmail: session.user.email,
+      actorEmailVerified: readEmailVerified(session.user),
       actorUserRoleRaw,
       actorSessionRoleRaw,
     }

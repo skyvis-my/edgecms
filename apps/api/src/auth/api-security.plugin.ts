@@ -347,6 +347,11 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       let actorSessionRoleRaw: string | undefined
       let actorUserRoleRaw: string | undefined
       let actorEmail: string | undefined = fastActor?.actorEmail
+      // Kept adjacent to actorEmail: the allowlist grant is worthless without it,
+      // so neither value is ever carried alone. Fast path reads the minted `ev`
+      // claim, session path reads `user.emailVerified`; both are fail-closed
+      // (absent evidence === not verified) inside isSuperAdminEmail.
+      let actorEmailVerified: boolean | undefined = fastActor?.emailVerified
       if (!fastActor && shouldResolveActorSession(pathname, method)) {
         try {
           const actor = await resolveActorSessionDetails(ctx.request)
@@ -355,6 +360,7 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           actorSessionRoleRaw = actor.actorSessionRoleRaw
           actorUserRoleRaw = actor.actorUserRoleRaw
           actorEmail = actor.actorEmail
+          actorEmailVerified = actor.actorEmailVerified
         } catch (err) {
           logger.warn('actor_session_resolution_failed', {
             error: err instanceof Error ? err.message : String(err),
@@ -445,7 +451,12 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
             fastActor?.isSuperAdminByToken === true ||
             hasSuperAdminRole(actorSessionRoleRaw) ||
             hasSuperAdminRole(actorUserRoleRaw),
-          isSuperAdminByEmail: isSuperAdminEmail(actorEmail, superAdminEmails),
+          // SUPER_ADMIN_EMAILS grants manage:all with no tenant scope, so it is
+          // accepted only for an address the account has proven it controls.
+          isSuperAdminByEmail: isSuperAdminEmail(
+            { email: actorEmail, emailVerified: actorEmailVerified },
+            superAdminEmails
+          ),
         }
 
         let authorization = authorizeApiRequest({ pathname, method, principal })

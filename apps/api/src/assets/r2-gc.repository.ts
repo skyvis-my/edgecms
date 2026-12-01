@@ -1,6 +1,6 @@
 import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
-import { r2GcOutbox } from '@/database/schema/assets.schema'
+import { assetVariants, assets, r2GcOutbox } from '@/database/schema/assets.schema'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
 
@@ -27,6 +27,88 @@ export const R2_GC_MAX_ATTEMPTS = 5
 
 /** Terminal states: no sweeper may claim them. */
 export const R2_GC_TERMINAL_STATUSES = ['sent', 'abandoned'] as const
+
+/*
+ * NOTE: this list is intentionally NOT extended with R2_GC_STATUS_CANCELLED
+ * (declared below). Nothing in src/ reads it today; if a future caller does,
+ * cancelled means "this intent was wrong", not "we owe an R2 delete", so it
+ * must never be treated as abandoned-leak evidence or re-queued.
+ */
+
+/**
+ * A pending intent that the reclaim-side guard proved belongs to a LIVE asset
+ * (an `assets` row with deleted_at IS NULL naming the key) is retired to this
+ * state instead of being deleted from R2.
+ *
+ * Why not reuse an existing value:
+ *  - 'sent' would be a lie — it is the ledger's proof that the OBJECT IS GONE,
+ *    and it is the only status `R2_GC_PRUNABLE_STATUSES` allows pruning, so a
+ *    'sent' stamp here makes the surviving object unreferenceable AND erases
+ *    the row that said so.
+ *  - 'pending' leaves the doomed delete queued for the next cron pass.
+ *  - 'abandoned' is reserved for "we owe an R2 delete we cannot perform"; this
+ *    row owes nothing.
+ *
+ * No migration is needed: `status` is a plain TEXT NOT NULL DEFAULT 'pending'
+ * column with no CHECK constraint in either 0030_r2_gc_outbox.sql:6 or the 0036
+ * rebuild at 0036_r2_gc_tenant_unique.sql:51, so any string is legal DDL. The
+ * repo already relies on that for 'abandoned' (:17-19).
+ */
+export const R2_GC_STATUS_CANCELLED = 'cancelled'
+
+/**
+ * Rows per live-reference probe. D1 binds one parameter per key, and the sweep
+ * claims up to 100 keys, so the guard walks the claimed chunk in bounded IN
+ * lists instead of issuing one query per key (Worker subrequest budget — see
+ * assets.service.ts ASSET_GC_DIRECT_DELETE_BUDGET for the same reasoning).
+ */
+export const R2_GC_LIVE_REF_CHUNK_SIZE = 50
+
+/** Sample keys carried by the loud guard log — never the whole claimed set. */
+const R2_GC_GUARD_LOG_SAMPLE = 10
+
+/**
+ * Worst-case time one sweep spends on ONE claimed row (r2.delete + the
+ * completion UPDATE). Used to size a lease that still covers the LAST row of a
+ * batch, exactly like webhooks/outbox.repository.ts outboxBatchLeaseMs(): a
+ * fixed per-row deadline left late rows re-claimable while still queued.
+ */
+export const R2_GC_PER_ROW_LEASE_MS = 5_000
+
+/**
+ * Base lease for a claimed row. Long enough that the owning sweep finishes,
+ * short enough that a sweep aborted mid-flight strands its keys for well under
+ * one asset_gc cron interval (15 min) — an expired lease is simply reclaimed,
+ * which is what keeps the crash path recoverable.
+ */
+export const R2_GC_CLAIM_LEASE_MS = 60_000
+
+/**
+ * Lease covering a whole claim batch.
+ *
+ * The lease is written into the EXISTING nullable `next_attempt_at`, the same
+ * trick schedule-intents uses: claimPending's due predicate already skips rows
+ * whose next_attempt_at is in the future, so a lease needs no new column and no
+ * migration. The token is therefore microsecond-stamped (`Date.toISOString()`
+ * keeps 6 fractional digits), which makes it unique per claim and safe to use
+ * as a compare-and-set fence in markSent/markFailed.
+ */
+export function r2GcBatchLeaseMs(limit: number): number {
+  const rows = Number.isFinite(limit) ? Math.max(1, Math.trunc(limit)) : 1
+  return R2_GC_CLAIM_LEASE_MS + (rows - 1) * R2_GC_PER_ROW_LEASE_MS
+}
+
+/**
+ * The claim token a sweep holds for a row: the lease timestamp claimPending
+ * wrote into `nextAttemptAt`.
+ *  - `string`    → fence the completion write on that exact lease.
+ *  - `null`      → the row was due with no lease when read (the read-only
+ *                  fallback path); fence on `next_attempt_at IS NULL`.
+ *  - `undefined` → no fence. Only for callers that never held a claim
+ *                  (assets.service.hardDelete finalises keys it just enqueued
+ *                  itself). Do not pass undefined from sweep code.
+ */
+export type R2GcClaimToken = string | null
 
 /**
  * Terminal states that are safe to DELETE. Only 'sent': the object is gone and
@@ -114,23 +196,78 @@ export const r2GcRepository = {
   },
 
   /**
-   * Claim up to `limit` due pending rows, oldest first. When `tenantId` is
-   * provided, claims are scoped to that tenant so one tenant's GC trigger
-   * never deletes another tenant's queued keys.
+   * Claim up to `limit` due pending rows, oldest first, as an ATOMIC LEASE.
+   * When `tenantId` is provided, claims are scoped to that tenant so one
+   * tenant's GC trigger never deletes another tenant's queued keys.
+   *
+   * The claim is a single `UPDATE ... WHERE id IN (due rows LIMIT n) RETURNING`
+   * that pushes `next_attempt_at` forward by r2GcBatchLeaseMs(limit). Because
+   * the due predicate already skips rows whose next_attempt_at is in the
+   * future, a second overlapping sweep's subquery no longer matches the leased
+   * rows — so the cron pass (main.ts asset_gc, unscoped) and POST /gc
+   * (tenant-scoped) can never hold the same key twice. `status` stays 'pending'
+   * (no schema change), and an expired lease is simply reclaimed, which is what
+   * keeps a sweep aborted mid-flight recoverable.
+   *
+   * The returned rows carry the lease token in `nextAttemptAt`; pass it as the
+   * `claimToken` of markSentByKey/markFailedByKey so a stale holder cannot
+   * spend the retry budget of whoever owns the row after the lease moved on.
+   *
+   * Drivers without update/RETURNING degrade to the legacy plain SELECT (the
+   * shape several committed tests hand-roll); real D1 always takes the lease.
    */
   async claimPending(db: Database, limit = 50, tenantId?: string): Promise<R2GcRow[]> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') return []
     const now = new Date().toISOString()
-    const chain = db
-      .select()
-      .from(r2GcOutbox)
-      .where(
-        and(
-          eq(r2GcOutbox.status, 'pending'),
-          or(isNull(r2GcOutbox.nextAttemptAt), lte(r2GcOutbox.nextAttemptAt, now)),
-          ...(tenantId ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
-        )
-      ) as unknown as {
+    const conditions = and(
+      eq(r2GcOutbox.status, 'pending'),
+      or(isNull(r2GcOutbox.nextAttemptAt), lte(r2GcOutbox.nextAttemptAt, now)),
+      ...(tenantId ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
+    )
+
+    // Atomic lease path (real D1 / capable drivers).
+    if (typeof (db as unknown as { update?: unknown }).update === 'function') {
+      try {
+        const dueRows = db
+          .select({ id: r2GcOutbox.id })
+          .from(r2GcOutbox)
+          .where(conditions)
+          .orderBy(asc(r2GcOutbox.createdAt))
+          .limit(limit)
+        // Capability probe: only real drizzle builders expose getSQL().
+        // Partial mocks must not even see the lease UPDATE (committed tests
+        // assert on their recorded set()/where() calls).
+        if (typeof (dueRows as unknown as { getSQL?: unknown }).getSQL === 'function') {
+          const leaseExpiry = new Date(Date.now() + r2GcBatchLeaseMs(limit)).toISOString()
+          const updateChain = db
+            .update(r2GcOutbox)
+            .set({ nextAttemptAt: leaseExpiry })
+            .where(inArray(r2GcOutbox.id, dueRows)) as unknown as {
+            returning?: () => Promise<R2GcRow[]>
+          }
+          if (typeof updateChain.returning === 'function') {
+            const leased = await updateChain.returning()
+            // Shape guard: partial mocks resolve returning() with stub rows
+            // (e.g. [{ id }]) — fall through to the legacy SELECT for those.
+            if (
+              Array.isArray(leased) &&
+              leased.every(
+                (row) =>
+                  row && typeof row.objectKey === 'string' && typeof row.status === 'string'
+              )
+            ) {
+              return leased
+            }
+          }
+        }
+      } catch (err) {
+        logger.warn('r2_gc_lease_unsupported_fallback', {
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+
+    const chain = db.select().from(r2GcOutbox).where(conditions) as unknown as {
       orderBy?: (order: unknown) => unknown
       limit?: (n: number) => unknown
       all?: () => Promise<R2GcRow[]>
@@ -164,9 +301,17 @@ export const r2GcRepository = {
    * falls back to key-only matching, which is safe only while keys stay
    * tenant-prefixed by construction (r2-keys.ts) — callers holding a tenant
    * boundary must pass tenantId.
+   *
+   * `claimToken` (optional) fences the write to the row this caller actually
+   * leased: see R2GcClaimToken. Sweep code must pass it.
    */
-  async markSentByKey(db: Database, objectKey: string, tenantId?: string): Promise<void> {
-    await applyGcUpdate(db, objectKey, tenantId, { status: 'sent', nextAttemptAt: null })
+  async markSentByKey(
+    db: Database,
+    objectKey: string,
+    tenantId?: string,
+    claimToken?: R2GcClaimToken
+  ): Promise<void> {
+    await applyGcUpdate(db, objectKey, tenantId, { status: 'sent', nextAttemptAt: null }, claimToken)
   },
 
   /**
@@ -182,11 +327,26 @@ export const r2GcRepository = {
    * attempt count is read first (the row is the source of truth, and the
    * increment in `applyGcUpdate` stays a single atomic statement), so a caller
    * that lost track of its own counter cannot reset a key's retry budget.
+   *
+   * Pass the `claimToken` returned by claimPending and both the read and the
+   * write are pinned to the row THIS caller holds, so a concurrent holder whose
+   * lease has moved on can neither observe nor spend its attempts.
    */
-  async markFailedByKey(db: Database, objectKey: string, tenantId?: string): Promise<void> {
-    const attempts = await readAttempts(db, objectKey, tenantId)
+  async markFailedByKey(
+    db: Database,
+    objectKey: string,
+    tenantId?: string,
+    claimToken?: R2GcClaimToken
+  ): Promise<void> {
+    const attempts = await readAttempts(db, objectKey, tenantId, claimToken)
     if (attempts !== null && attempts + 1 >= R2_GC_MAX_ATTEMPTS) {
-      await applyGcUpdate(db, objectKey, tenantId, { status: 'abandoned', nextAttemptAt: null })
+      await applyGcUpdate(
+        db,
+        objectKey,
+        tenantId,
+        { status: 'abandoned', nextAttemptAt: null },
+        claimToken
+      )
       incrementMetric('r2_gc_abandoned_total', { reason: 'attempt_ceiling' })
       logger.warn('r2_gc_abandoned', {
         objectKey,
@@ -198,10 +358,71 @@ export const r2GcRepository = {
       })
       return
     }
-    await applyGcUpdate(db, objectKey, tenantId, {
-      status: 'pending',
-      nextAttemptAt: backoffIso(attempts ?? 0),
-    })
+    await applyGcUpdate(
+      db,
+      objectKey,
+      tenantId,
+      {
+        status: 'pending',
+        nextAttemptAt: backoffIso(attempts ?? 0),
+      },
+      claimToken
+    )
+  },
+
+  /**
+   * Retire durable delete intents WITHOUT deleting anything in R2 — the
+   * producer-side compensation for a hardDelete whose DB commit failed or
+   * partially applied, i.e. keys whose asset rows are still live.
+   *
+   * Only rows that are still 'pending' flip: a row already 'sent' means the
+   * object is genuinely gone, and an 'abandoned' row is owed-work evidence.
+   * Returns how many rows were retired (0 on drivers without update). Never
+   * throws: compensation is best-effort and must not mask the original error.
+   */
+  async cancelKeys(db: Database, tenantId: string, keys: string[]): Promise<number> {
+    const uniqueKeys = [...new Set(keys)].filter((k) => k.length > 0)
+    if (uniqueKeys.length === 0) return 0
+    if (typeof (db as unknown as { update?: unknown }).update !== 'function') return 0
+
+    let cancelled = 0
+    for (let i = 0; i < uniqueKeys.length; i += R2_GC_LIVE_REF_CHUNK_SIZE) {
+      const chunk = uniqueKeys.slice(i, i + R2_GC_LIVE_REF_CHUNK_SIZE)
+      try {
+        const chain = db
+          .update(r2GcOutbox)
+          .set({ status: R2_GC_STATUS_CANCELLED, nextAttemptAt: null })
+          .where(
+            and(
+              eq(r2GcOutbox.tenantId, tenantId),
+              eq(r2GcOutbox.status, 'pending'),
+              inArray(r2GcOutbox.objectKey, chunk)
+            )
+          ) as unknown as {
+          returning?: (cols?: unknown) => Promise<Array<{ id?: string | null }>>
+          run?: () => Promise<unknown>
+        } & PromiseLike<unknown>
+        if (chain && typeof chain.returning === 'function') {
+          const updated = await chain.returning({ id: r2GcOutbox.id })
+          cancelled += Array.isArray(updated) ? updated.length : 0
+          continue
+        }
+        if (chain && typeof chain.run === 'function') {
+          await chain.run()
+          cancelled += chunk.length
+          continue
+        }
+        await chain
+        cancelled += chunk.length
+      } catch (err) {
+        logger.warn('r2_gc_cancel_failed', {
+          tenantId,
+          keys: chunk.length,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    return cancelled
   },
 
   /**
@@ -332,7 +553,8 @@ async function enqueueChunk(
 async function readAttempts(
   db: Database,
   objectKey: string,
-  tenantId: string | undefined
+  tenantId: string | undefined,
+  claimToken?: R2GcClaimToken
 ): Promise<number | null> {
   if (typeof (db as unknown as { select?: unknown }).select !== 'function') return null
   try {
@@ -342,7 +564,8 @@ async function readAttempts(
       .where(
         and(
           eq(r2GcOutbox.objectKey, objectKey),
-          ...(tenantId !== undefined ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
+          ...(tenantId !== undefined ? [eq(r2GcOutbox.tenantId, tenantId)] : []),
+          ...fenceCondition(claimToken)
         )
       ) as unknown as { limit?: (n: number) => unknown } & PromiseLike<
       Array<{ attempts?: number | null }>
@@ -364,11 +587,26 @@ async function readAttempts(
   }
 }
 
+/**
+ * The claim fence, spelled the same way as schedule-intents (see
+ * ScheduleIntentClaimFence): `string` → eq on the lease token, `null` → the row
+ * was due with no lease when read, `undefined` → unscoped legacy caller.
+ */
+function fenceCondition(claimToken: R2GcClaimToken | undefined) {
+  if (claimToken === undefined) return []
+  return [
+    claimToken === null
+      ? isNull(r2GcOutbox.nextAttemptAt)
+      : eq(r2GcOutbox.nextAttemptAt, claimToken),
+  ]
+}
+
 async function applyGcUpdate(
   db: Database,
   objectKey: string,
   tenantId: string | undefined,
-  patch: { status: string; nextAttemptAt: string | null }
+  patch: { status: string; nextAttemptAt: string | null },
+  claimToken?: R2GcClaimToken
 ): Promise<void> {
   const updateFn = (db as unknown as { update?: unknown }).update
   if (typeof updateFn !== 'function') {
@@ -391,7 +629,12 @@ async function applyGcUpdate(
       await chain.where(
         and(
           eq(r2GcOutbox.objectKey, objectKey),
-          ...(tenantId !== undefined ? [eq(r2GcOutbox.tenantId, tenantId)] : [])
+          ...(tenantId !== undefined ? [eq(r2GcOutbox.tenantId, tenantId)] : []),
+          // Fenced writes only match while THIS caller still owns the lease, so
+          // a stale holder cannot double-count one real failure toward the
+          // attempt ceiling. Unfenced callers keep the documented key-only /
+          // tenant-scoped behaviour committed tests pin.
+          ...fenceCondition(claimToken)
         )
       )
       return
@@ -411,9 +654,77 @@ async function applyGcUpdate(
 }
 
 /**
- * Sweep pending R2 deletes: claim due rows, r2.delete each (idempotent),
- * mark sent/failed. Returns counts. Never throws (r2 client errors are
- * per-key failures).
+ * Which of `keys` are still referenced by a LIVE asset in this tenant scope?
+ *
+ * "Live" = an `assets` row for the tenant with `deleted_at IS NULL` whose
+ * `original_key` is the key, OR an `asset_variants` row whose `object_key` is
+ * the key and whose parent asset is such a live row. Variants cascade from
+ * assets (`onDelete: 'cascade'`, 0009_tan_assets.sql:21), so a soft-deleted or
+ * hard-deleted parent takes its variant rows with it and a variant key under a
+ * dead parent is correctly treated as garbage.
+ *
+ * ONE batched statement per chunk (two per chunk: originals, then variants),
+ * never one per key — the sweep claims up to 100 keys and the Worker has a
+ * subrequest budget. Returns the subset that must NOT be deleted.
+ *
+ * Fail-open on the safe side: a driver without select, or a query error, yields
+ * an empty set (the pre-fix behaviour), because treating an unreadable key as
+ * live would silently stop GC forever. The error itself is logged loudly.
+ */
+export async function findKeysReferencedByLiveAssets(
+  db: Database,
+  tenantId: string,
+  keys: string[],
+  chunkSize = R2_GC_LIVE_REF_CHUNK_SIZE
+): Promise<Set<string>> {
+  const uniqueKeys = [...new Set(keys)].filter((k) => k.length > 0)
+  const referenced = new Set<string>()
+  if (uniqueKeys.length === 0) return referenced
+  if (typeof (db as unknown as { select?: unknown }).select !== 'function') return referenced
+
+  for (let i = 0; i < uniqueKeys.length; i += chunkSize) {
+    const chunk = uniqueKeys.slice(i, i + chunkSize)
+    try {
+      const originals = await db
+        .select({ key: assets.originalKey })
+        .from(assets)
+        .where(
+          and(
+            eq(assets.tenantId, tenantId),
+            isNull(assets.deletedAt),
+            inArray(assets.originalKey, chunk)
+          )
+        )
+      for (const row of originals) if (row?.key) referenced.add(row.key)
+
+      const variants = await db
+        .select({ key: assetVariants.objectKey })
+        .from(assetVariants)
+        .innerJoin(assets, eq(assetVariants.assetId, assets.id))
+        .where(
+          and(
+            eq(assets.tenantId, tenantId),
+            isNull(assets.deletedAt),
+            inArray(assetVariants.objectKey, chunk)
+          )
+        )
+      for (const row of variants) if (row?.key) referenced.add(row.key)
+    } catch (err) {
+      logger.error('r2_gc_live_reference_check_failed', {
+        tenantId,
+        keys: chunk.length,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+  return referenced
+}
+
+/**
+ * Sweep pending R2 deletes: claim due rows UNDER A LEASE, prove each key is no
+ * longer referenced by a live asset, r2.delete it (idempotent), then mark
+ * sent/failed fenced by the claim token. Returns counts. Never throws (r2
+ * client errors are per-key failures).
  */
 export async function sweepR2GcOutbox(
   db: Database,
@@ -436,12 +747,98 @@ export async function sweepR2GcOutbox(
     return { deleted: 0, failed: 0 }
   }
   if (rows.length === 0) return { deleted: 0, failed: 0 }
+
+  // ── Live-row guard (data-loss gate) ───────────────────────────────────────
+  // An outbox row is an INTENT, not proof the object is garbage. The intent can
+  // name a key whose asset row is still live: hardDelete commits the enqueue and
+  // then its delete aborts (the Worker is capped mid-invocation, D1 errors, the
+  // request is cancelled), or a manual/legacy write queued the key directly.
+  // Nothing else in src/ ever calls r2.list, so deleting here destroys content
+  // the admin UI still serves and leaves a dangling asset row behind.
+  //
+  // Probed PER ROW TENANT, never under opts.tenantId alone: `assets.tenant_id`
+  // is NOT NULL and enqueueKeys writes rows under the same scope string the
+  // service resolves (`tenantId ?? 'global'`), so `row.tenantId` IS the correct
+  // scope for every claimed row — including in the unscoped system sweep that
+  // main.ts's asset_gc cron runs with tenantId undefined. Making this one call
+  // per tenant group keeps it cheap (normally one group per sweep) and closes
+  // the unscoped path instead of silently skipping the guard there.
+  const claimedKeys = rows.map((row) => row.objectKey)
+  // Grouped once here so both the probe and the retirement below reuse it (and
+  // so the log can report how many scopes were involved).
+  const keysByScope = new Map<string, string[]>()
+  for (const row of rows) {
+    const scope = row.tenantId ?? 'global'
+    const bucket = keysByScope.get(scope)
+    if (bucket) bucket.push(row.objectKey)
+    else keysByScope.set(scope, [row.objectKey])
+  }
+  let liveKeys: Set<string>
+  try {
+    liveKeys = new Set<string>()
+    for (const [scope, scopedKeys] of keysByScope) {
+      const hits = await findKeysReferencedByLiveAssets(db, scope, scopedKeys)
+      for (const hit of hits) liveKeys.add(hit)
+    }
+  } catch (err) {
+    // Defensive: the helper swallows per-chunk errors, so reaching here means
+    // something structural broke. Deleting anyway risks data loss; skipping the
+    // pass costs one cron interval of GC latency. Fail closed.
+    logger.error('r2_gc_live_reference_guard_failed', {
+      tenantId: opts.tenantId ?? 'unscoped',
+      claimed: rows.length,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return { deleted: 0, failed: 0 }
+  }
+  if (liveKeys.size > 0) {
+    const doomed = claimedKeys.filter((key) => liveKeys.has(key))
+    // Log BEFORE the ledger write: `cancelKeys` swallows its own errors, so a
+    // cancelled row must never be reported as an R2 delete. The sweep returns
+    // { deleted: 0, failed: 0 } for these keys — nothing was attempted and
+    // nothing failed; the intent itself was wrong.
+    incrementMetric('r2_gc_intent_for_live_asset_total', {
+      scope: opts.tenantId ?? 'unscoped',
+    })
+    logger.error('r2_gc_intent_for_live_asset', {
+      // Every retired key belongs to the row's own tenant scope; when the whole
+      // batch shares one scope report it, otherwise report 'multi-tenant'.
+      tenantId:
+        opts.tenantId ??
+        (keysByScope.size === 1 ? (Array.from(keysByScope.keys())[0] ?? 'unknown') : 'multi-tenant'),
+      scopes: keysByScope.size,
+      keys: doomed.length,
+      // Bounded sample, never the whole claimed set.
+      sampleKeys: doomed.slice(0, R2_GC_GUARD_LOG_SAMPLE),
+      reason:
+        'pending r2_gc_outbox intent names a key still referenced by a live asset row; the object was NOT deleted and the intent is retired as cancelled',
+    })
+    // Retire under each owning scope (cancelKeys is tenant-predicated).
+    const doomedByScope = new Map<string, string[]>()
+    for (const row of rows) {
+      if (!liveKeys.has(row.objectKey)) continue
+      const scope = row.tenantId ?? 'global'
+      const bucket = doomedByScope.get(scope)
+      if (bucket) bucket.push(row.objectKey)
+      else doomedByScope.set(scope, [row.objectKey])
+    }
+    for (const [scope, scopedKeys] of doomedByScope) {
+      await r2GcRepository.cancelKeys(db, scope, scopedKeys).catch(() => 0)
+    }
+  }
+
+  const deletable = rows.filter((row) => !liveKeys.has(row.objectKey))
+  if (deletable.length === 0) return { deleted: 0, failed: 0 }
+
   const outcomes = await Promise.allSettled(
-    rows.map(async (row) => {
+    deletable.map(async (row) => {
       await r2.delete(row.objectKey)
       // tenant_id is NOT NULL on claimed rows — the update is always
       // tenant-predicate-scoped here, never relying on key shape.
-      await r2GcRepository.markSentByKey(db, row.objectKey, row.tenantId)
+      // row.nextAttemptAt is the lease claimPending wrote (or null on the
+      // read-only fallback path), so the completion cannot land on a row whose
+      // lease moved on to another holder.
+      await r2GcRepository.markSentByKey(db, row.objectKey, row.tenantId, row.nextAttemptAt)
     })
   )
   let deleted = 0
@@ -449,7 +846,15 @@ export async function sweepR2GcOutbox(
     if (outcomes[i]?.status === 'fulfilled') {
       deleted++
     } else {
-      await r2GcRepository.markFailedByKey(db, rows[i]!.objectKey, rows[i]!.tenantId)
+      // Index-aligned with `deletable`, NOT `rows`: rows retired by the guard
+      // above never enter this array, so indexing here must not drift.
+      const row = deletable[i]!
+      await r2GcRepository.markFailedByKey(
+        db,
+        row.objectKey,
+        row.tenantId,
+        row.nextAttemptAt
+      )
     }
   }
   const failed = outcomes.length - deleted

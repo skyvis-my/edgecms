@@ -1,6 +1,11 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
@@ -260,12 +265,10 @@ async function requireAssetDestructiveRole(ctx: {
   const role = typeof user.role === 'string' ? user.role : ''
   if (ASSET_DESTRUCTIVE_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) return
 
-  const email = typeof user.email === 'string' ? user.email : null
   const workerEnv = ctx.workerEnv
   if (
     workerEnv &&
-    email &&
-    isSuperAdminEmail(email, parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
+    isSuperAdminEmail(superAdminEmailSubject(user), parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS))
   ) {
     return
   }

@@ -64,7 +64,7 @@ describe('sweeper metadata forwarding', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     vi.spyOn(scheduleIntentsRepository, 'claimPending').mockResolvedValue([INTENT] as never)
-    vi.spyOn(scheduleIntentsRepository, 'markDone').mockResolvedValue(undefined)
+    vi.spyOn(scheduleIntentsRepository, 'markDone').mockResolvedValue(true)
     mockEntries.findById.mockResolvedValue({
       id: 'e1',
       collectionId: 'col-1',

@@ -31,6 +31,84 @@ env:
   STAGING_URL: ${{ vars.STAGING_URL }}
 
 jobs:
+  # Single source of truth for "may this workflow deploy at all".
+  #
+  # This job has NO job-level `if:`, so it always runs and its decision is
+  # auditable. Every substantive job below is gated on its output instead of
+  # each re-testing `vars.STAGING_URL` on its own, which is what used to let a
+  # whole run go green while skipping the recovery point, migrations, the
+  # deploy and both smoke checks.
+  #
+  # Policy:
+  #   1. STAGING_URL set -> deploy_enabled=true; the deploy path runs as before.
+  #   2. STAGING_URL unset/empty/misspelled (an unset `vars.*` always expands to
+  #      the empty string) AND STAGING_DEPLOY_DISABLED is not exactly 'true'
+  #      -> HARD FAIL for every trigger, including a push to main. A push to
+  #      main is an intent to deploy, so "nothing was deployed" must never be
+  #      readable as success.
+  #   3. STAGING_URL unset/empty AND STAGING_DEPLOY_DISABLED == 'true' -> the
+  #      explicit operator opt-out: loud `::warning::`, deploy jobs skipped, and
+  #      `release-gate-when-disabled` still runs the readiness gate so a green
+  #      run without a deploy is still a gated run.
+  #
+  # GitHub has no "neutral" run conclusion, so option 3 cannot be anything but
+  # green; it therefore requires a deliberate second variable, never a typo.
+  preflight:
+    name: Staging Preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      deploy_enabled: ${{ steps.decide.outputs.deploy_enabled }}
+    env:
+      STAGING_URL_VALUE: ${{ vars.STAGING_URL }}
+      STAGING_DEPLOY_DISABLED_VALUE: ${{ vars.STAGING_DEPLOY_DISABLED }}
+      EVENT_NAME: ${{ github.event_name }}
+    steps:
+      - name: Resolve whether staging is deployable
+        id: decide
+        run: |
+          if [ -n "$STAGING_URL_VALUE" ]; then
+            case "$STAGING_URL_VALUE" in
+              http://* | https://*) : ;;
+              *)
+                echo "::warning::STAGING_URL is set but does not start with http:// or https://. The post-deploy smoke checks fetch \$STAGING_URL/api/health and will likely fail."
+                ;;
+            esac
+            echo "deploy_enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Staging deploy is enabled (trigger: $EVENT_NAME)."
+            exit 0
+          fi
+
+          if [ "$STAGING_DEPLOY_DISABLED_VALUE" = "true" ]; then
+            echo "deploy_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Staging deployment is DELIBERATELY disabled: STAGING_URL is empty and STAGING_DEPLOY_DISABLED=true. This run captured NO D1 recovery point, applied NO migrations, deployed NOTHING and ran NO smoke checks. Clear STAGING_DEPLOY_DISABLED to make this a hard failure."
+            exit 0
+          fi
+
+          echo "::error::STAGING_URL is not configured (trigger: $EVENT_NAME), so this workflow cannot capture a D1 recovery point, apply migrations, deploy staging or run the smoke checks - and silently skipping all of them is not allowed. Set the STAGING_URL repository variable to the deployed staging origin, or set STAGING_DEPLOY_DISABLED=true if staging is intentionally not provisioned for this repository."
+          exit 1
+
+  # Only runs on the opt-out path (case 3 above), where the deploy job that
+  # normally gates this workflow is skipped. Keeps "green" meaning "checked".
+  release-gate-when-disabled:
+    name: Release Readiness (Staging Deploy Disabled)
+    runs-on: ubuntu-latest
+    needs: preflight
+    if: ${{ needs.preflight.outputs.deploy_enabled == 'false' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.2"
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check release readiness
+        run: bun run check:release
+
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
@@ -38,8 +116,8 @@ jobs:
   backup:
     name: D1 Recovery Point (Staging)
     runs-on: ubuntu-latest
-    needs: ci
-    if: ${{ vars.STAGING_URL != '' }}
+    needs: [ci, preflight]
+    if: ${{ needs.preflight.outputs.deploy_enabled == 'true' }}
     timeout-minutes: 20
     # The migration job requires a validated Time Travel bookmark.
     environment:
@@ -76,8 +154,11 @@ jobs:
   deploy:
     name: Deploy to Staging
     runs-on: ubuntu-latest
-    needs: [ci, backup]
-    if: ${{ vars.STAGING_URL != '' }}
+    needs: [ci, preflight, backup]
+    # Gated on the same preflight output as `backup`, so this job can never be
+    # skipped for a reason `backup` was not, and vice versa. Still depends on
+    # `backup` so the D1 Time Travel bookmark is captured before any migration.
+    if: ${{ needs.preflight.outputs.deploy_enabled == 'true' }}
     timeout-minutes: 30
     environment:
       name: staging
@@ -148,6 +229,11 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Deploy Worker and admin assets
+        id: worker_deploy
+        # No `if:` and no `continue-on-error` here or on any step below: the
+        # health check and the Playwright smoke are unconditional steps of the
+        # same job, and `assert-smoke-ran` fails the job if any of them ever
+        # becomes skippable.
         working-directory: apps/api
         run: bun run deploy:staging
         env:
@@ -155,6 +241,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Smoke health endpoint
+        id: smoke_health
         run: |
           node <<'NODE'
           const url = `${process.env.DEPLOY_URL}/api/health`
@@ -168,8 +255,39 @@ jobs:
           NODE
 
       - name: Install Playwright browsers
+        id: install_playwright
         working-directory: apps/admin
         run: bunx playwright install --with-deps chromium
 
       - name: Smoke deployed admin
+        id: smoke_admin
         run: bun run smoke:e2e:staging
+
+      # Closes the "deploy succeeded, smokes quietly skipped" hole. Because the
+      # four steps above are plain steps, a job success already implies they ran;
+      # this makes that an explicit invariant instead of a convention that a
+      # future `if:` or `continue-on-error` edit could quietly break.
+      - name: Assert deploy and smoke steps actually ran
+        id: assert_smoke_ran
+        if: always()
+        env:
+          WORKER_DEPLOY_OUTCOME: ${{ steps.worker_deploy.outcome }}
+          SMOKE_HEALTH_OUTCOME: ${{ steps.smoke_health.outcome }}
+          INSTALL_PLAYWRIGHT_OUTCOME: ${{ steps.install_playwright.outcome }}
+          SMOKE_ADMIN_OUTCOME: ${{ steps.smoke_admin.outcome }}
+        run: |
+          status=0
+          require_success() {
+            if [ "$2" != "success" ]; then
+              echo "::error::Required step '$1' did not complete successfully (outcome: ${2:-none}). Staging is only accepted as deployed when the Worker deploy, the health smoke and the Playwright smoke all run."
+              status=1
+            fi
+          }
+          require_success 'Deploy Worker and admin assets' "$WORKER_DEPLOY_OUTCOME"
+          require_success 'Smoke health endpoint' "$SMOKE_HEALTH_OUTCOME"
+          require_success 'Install Playwright browsers' "$INSTALL_PLAYWRIGHT_OUTCOME"
+          require_success 'Smoke deployed admin' "$SMOKE_ADMIN_OUTCOME"
+          if [ "$status" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified: migrations, Worker deploy, health smoke and Playwright smoke all ran for this staging release."

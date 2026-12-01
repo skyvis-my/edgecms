@@ -530,7 +530,16 @@ describe('aiImportService', () => {
       const expectedCommandHash = await computeCommandsHash([dry.commands[0]!])
       expect(mockAiImportsRepo.updateSuggestionSet).toHaveBeenCalledWith(mockDb, 's1', 'tenant-1', {
         status: 'ready',
-        commandResultJson: [{ commandId: 'cmd-err', status: 'failed', commandHash: expectedCommandHash }],
+        // R6-Y: the cursor entry also names the ROW, so the retry can tell a real
+        // failure (re-run keyless) from a ledger lock answer (keep the key).
+        commandResultJson: [
+          {
+            commandId: 'cmd-err',
+            status: 'failed',
+            commandHash: expectedCommandHash,
+            suggestionId: 'suggestion-1',
+          },
+        ],
       })
     })
   })

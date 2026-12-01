@@ -534,4 +534,349 @@ describe('check-release-readiness.sh', () => {
       }))
     }
   })
+
+  // G-1: a missing bun runtime used to yield empty version strings that
+  // compared equal, printing four vacuous [PASS] lines. The gate must fail
+  // closed instead of manufacturing release confidence.
+  it('fails closed with no vacuous version passes when bun is missing from PATH', async () => {
+    const fixtureRoot = await createFixture()
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      env: { PATH: '/usr/bin:/bin' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] bun runtime available')
+    expect(stdout).toContain('[FAIL] package.json version readable')
+    expect(stdout).toContain('[FAIL] apps/admin/package.json version matches root package.json')
+    // No [PASS] line may report an empty version.
+    expect(stdout).not.toMatch(/^\[PASS\] .*version.*: *$/m)
+    // And no DO check may vacuously pass when nothing could be parsed.
+    expect(stdout).not.toContain('Durable Object migrations (no DO bindings)')
+  })
+
+  // G-2: a trailing comment on [[env.X.durable_objects.bindings]] used to
+  // break the section matcher, so the check reported "(no DO bindings)" even
+  // though an uncovered DO class existed.
+  it('fails when a commented DO bindings header hides uncovered classes', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.staging.durable_objects.bindings]] # scheduler partition',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.staging.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["SomethingElse"]',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.production.durable_objects.bindings]] # scheduler partition',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.production.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml env.staging Durable Object migrations')
+    expect(stdout).toContain('missing [[env.staging.migrations]] coverage for classes: PublishScheduler')
+    expect(stdout).not.toContain('[PASS] wrangler.toml env.staging Durable Object migrations (no DO bindings)')
+    expect(stdout).toContain('[PASS] wrangler.toml env.production Durable Object migrations cover: PublishScheduler')
+  })
+
+  it('fails loudly when a present DO bindings header parses zero classes', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.staging.durable_objects.bindings]] # scheduler partition',
+        'name = "PUBLISH_SCHEDULER"',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml env.staging Durable Object migrations')
+    expect(stdout).toContain('parse failure')
+    expect(stdout).toContain('no class_name entries were parsed')
+  })
+
+  // G-3: the placeholder scanner used to latch "remote" on the first env
+  // header and never reset, so a default-binding placeholder after any env
+  // block was misclassified (hard FAIL instead of WARN) depending on file
+  // ordering.
+  it('classifies default placeholders by section, not by file order', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[[d1_databases]]',
+        'binding = "DB"',
+        'database_id = "LOCAL_DATABASE_ID"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(0)
+    expect(stdout).toContain('[PASS] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).toContain('[WARN] wrangler.toml default bindings use Wrangler emulator IDs')
+  })
+
+  it('still fails on env placeholders that appear after default bindings', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[[d1_databases]]',
+        'binding = "DB"',
+        'database_id = "real-local-db-id"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "STAGING_DATABASE_ID"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).toContain('STAGING_DATABASE_ID')
+  })
+
+  // G-4: the workflow gate used to compare grep line numbers, which proved
+  // string position, not the job graph.
+  it('fails when check:release lives in a job the deploy job does not need', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'jobs:',
+        '  lint:',
+        '    steps:',
+        '      - run: bun install --frozen-lockfile',
+        '      - run: bun run check:release',
+        '  build:',
+        '    steps:',
+        '      - run: bun run build',
+        '  deploy:',
+        '    needs: [build]',
+        '    steps:',
+        '      - run: cd apps/api && bun run deploy:production',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+    expect(stdout).toContain('transitively needs')
+    expect(stdout).toContain('check:release must run before bun run deploy:production')
+  })
+
+  it('fails when the gated ancestor step is continue-on-error', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'jobs:',
+        '  gate:',
+        '    steps:',
+        '      - run: bun run check:release',
+        '        continue-on-error: true',
+        '  deploy:',
+        '    needs: [gate]',
+        '    steps:',
+        '      - run: cd apps/api && bun run deploy:production',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+    expect(stdout).toContain('transitively needs')
+  })
+
+  it('fails when the deploy step itself is continue-on-error even with an in-job gate', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'jobs:',
+        '  deploy:',
+        '    steps:',
+        '      - run: bun run check:release',
+        '      - run: cd apps/api && bun run deploy:production',
+        '        continue-on-error: true',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+    expect(stdout).toContain('sets continue-on-error, so a failed deploy would not fail the workflow')
+  })
+
+  it('fails when check:release only appears in a YAML comment or echo, not in a step', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'jobs:',
+        '  deploy:',
+        '    steps:',
+        '      # - run: bun run check:release',
+        '      - run: echo bun run check:release',
+        '      - run: cd apps/api && bun run deploy:production',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+    expect(stdout).toContain('check:release must run before bun run deploy:production')
+  })
+
+  it('accepts graph-based gating even when the gate job is declared after the deploy job', async () => {
+    const fixtureRoot = await createFixture({
+      productionWorkflow: [
+        'jobs:',
+        '  deploy:',
+        '    needs: [gate]',
+        '    steps:',
+        '      - run: cd apps/api && bun run deploy:production',
+        '  gate:',
+        '    steps:',
+        '      - run: bun run check:release',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+
+    const stdout = await new Response(proc.stdout).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(0)
+    expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+  })
 })

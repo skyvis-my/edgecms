@@ -5,6 +5,7 @@ const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
 const mockExecuteCommand = vi.fn()
 let mockUserEmail: string | undefined
+let mockUserEmailVerified = false
 
 vi.mock('cloudflare:workers', () => ({
   env: {
@@ -19,7 +20,13 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
       derive() {
-        return { user: { id: 'auth-user-1', email: mockUserEmail } }
+        return {
+          user: {
+            id: 'auth-user-1',
+            email: mockUserEmail,
+            emailVerified: mockUserEmailVerified,
+          },
+        }
       },
     },
   }),
@@ -46,6 +53,7 @@ describe('commandsController server-owned actor', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockUserEmail = undefined
+    mockUserEmailVerified = false
     mockExecuteCommand.mockResolvedValue({
       status: 'success',
       type: 'updateEntry',
@@ -112,22 +120,32 @@ describe('commandsController server-owned actor', () => {
     expect(response.status).toBe(403)
   })
 
-  // R2-D3: the engine must see the same email super-admin signal the HTTP
-  // boundary used (auth/api-security.plugin.ts), so the controller threads
-  // isSuperAdminEmail(user.email, SUPER_ADMIN_EMAILS) into the context.
-  it('threads the boundary super-admin email signal into the engine context', async () => {
+  // R2-D3 / CORRECTED by r6-e-f-superadmin-email. The old comment claimed this
+  // threading was safe because it reused "the same helpers" as the HTTP boundary.
+  // It was not: it threaded a grant derived from a bare email, so the engine gate
+  // inherited the escalation. The boundary rule now requires verification
+  // evidence, and commands.controller.ts still calls the legacy string form —
+  // which is inert — so the engine sees false for an allowlisted UNVERIFIED
+  // address. Follow-up for the commands lane: pass the actor's emailVerified
+  // through superAdminEmailSubject()/the object form so a genuinely verified
+  // owner gets true here again.
+  it('does not thread an allowlisted-but-unverified email into the engine context', async () => {
     mockUserEmail = 'root@example.com'
-    const response = await post(baseBody)
-    expect(response.status).toBe(200)
-    const [engineCtx] = mockExecuteCommand.mock.calls[0]!
-    expect(engineCtx.actorSuperAdminByEmail).toBe(true)
-  })
-
-  it('marks non-configured emails as not super-admin for the engine context', async () => {
-    mockUserEmail = 'someone@example.com'
+    mockUserEmailVerified = false
     const response = await post(baseBody)
     expect(response.status).toBe(200)
     const [engineCtx] = mockExecuteCommand.mock.calls[0]!
     expect(engineCtx.actorSuperAdminByEmail).toBe(false)
   })
+
+  it('keeps non-configured emails out of the engine super-admin signal', async () => {
+    mockUserEmail = 'someone@example.com'
+    mockUserEmailVerified = true
+    const response = await post(baseBody)
+    expect(response.status).toBe(200)
+    const [engineCtx] = mockExecuteCommand.mock.calls[0]!
+    expect(engineCtx.actorSuperAdminByEmail).toBe(false)
+  })
+
+
 })

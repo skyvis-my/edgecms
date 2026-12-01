@@ -352,6 +352,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
               pv,
               grv,
               email: actor.actorEmail,
+              // Stamp the verification verdict at mint, from the session-backed
+              // truth. Downstream fast-path readers get this instead of re-guessing:
+              // a token whose `ev` is absent grants no email-based super-admin.
+              emailVerified: actor.actorEmailVerified,
               sa:
                 hasSuperAdminRole(actor.actorSessionRoleRaw) ||
                 hasSuperAdminRole(actor.actorUserRoleRaw),
@@ -427,7 +431,13 @@ export const createApp = (options: CreateAppOptions = {}) => {
           const rawRole = (user as { role?: unknown }).role
           const role =
             hasSuperAdminRole(rawRole) ||
-            isSuperAdminEmail(user.email, parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS))
+            isSuperAdminEmail(
+              {
+                email: user.email,
+                emailVerified: (user as { emailVerified?: unknown }).emailVerified,
+              },
+              parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+            )
               ? 'superadmin'
               : typeof rawRole === 'string'
                 ? rawRole
@@ -476,7 +486,10 @@ export const createApp = (options: CreateAppOptions = {}) => {
               hasSuperAdminRole(actorSessionRoleRaw) ||
               hasSuperAdminRole(actorUserRoleRaw),
             isSuperAdminByEmail: isSuperAdminEmail(
-              user.email,
+              {
+                email: user.email,
+                emailVerified: (user as { emailVerified?: unknown }).emailVerified,
+              },
               parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
             ),
           }

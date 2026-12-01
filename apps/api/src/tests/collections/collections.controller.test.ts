@@ -177,7 +177,10 @@ describe('collectionsController', () => {
       expect.anything(),
       'missing',
       expect.objectContaining({ name: 'Updated' }),
-      't1'
+      't1',
+      // The update route must hand the cache layer to the service, or a rename
+      // leaves the pre-update snapshot reachable until TTL.
+      expect.objectContaining({ kv: expect.anything(), env: expect.anything() })
     )
   })
 

@@ -319,18 +319,7 @@ describe('Invalidation Service Tenant Isolation', () => {
   })
 })
 
-describe('Sync Tenant Isolation', () => {
-  it('sync is inherently tenant-scoped via DB-per-tenant', () => {
-    // Sync controller uses resolveTenantBindings() to get tenant-scoped DB
-    // Each tenant has its own D1 database, so change_log is already isolated
-    // The sync /pull and /push endpoints query the tenant's DB via the resolved binding
-
-    // This test documents the verification:
-    // 1. Sync controller resolves tenant context via hasTenantContext()
-    // 2. Sync controller calls resolveTenantBindings() to get tenant's DB
-    // 3. change_log queries run against tenant's isolated D1 database
-    // 4. No code changes needed — sync is already tenant-scoped
-
-    expect(true).toBe(true) // Verification documented
-  })
-})
+// Sync isolation is NOT DB-per-tenant: all tenants share the central D1
+// (`tenant.middleware.ts` returns `mode: 'shared'` on every path; `'isolated'`
+// exists only in the type). It comes from tenant-predicated queries plus the
+// global-admin scope gate — asserted in ./sync-tenant-isolation.scope.test.ts.

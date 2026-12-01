@@ -7,6 +7,14 @@ import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repos
 type VersionMetadata = Pick<EntryVersionRow, 'id' | 'version' | 'createdAt'>
 
 /**
+ * Ids per DELETE statement. D1 binds one parameter per id, and the age policy can
+ * mark an entry's whole history at once, so deletes are chunked. 100 matches
+ * `entriesRepository.findByIds` and `append-only-retention.service.ts`.
+ */
+export const RETENTION_DELETE_BATCH_SIZE = 100
+const DELETE_BATCH_SIZE = RETENTION_DELETE_BATCH_SIZE
+
+/**
  * Rows retention must never delete.
  *
  * Fails CLOSED. The old guard was `allVersions.find(v => v.version === entry.version)`
@@ -167,11 +175,18 @@ export const retentionService = {
       ...excessVersions.map((v) => v.id),
     ])
 
-    // Delete marked versions in a single batch
+    // Delete marked versions in bounded chunks. D1 binds one parameter per id and
+    // the time-based policy can mark thousands of rows for a single busy entry,
+    // so a single unbounded `inArray` was a statement-size hazard; the bound
+    // matches APPEND_ONLY_DELETE_BATCH_SIZE / entriesRepository.findByIds (100).
     let deleted = 0
     if (versionsToDelete.size > 0) {
       const idsToDelete = Array.from(versionsToDelete)
-      await db.delete(entryVersions).where(inArray(entryVersions.id, idsToDelete))
+      for (let i = 0; i < idsToDelete.length; i += DELETE_BATCH_SIZE) {
+        await db
+          .delete(entryVersions)
+          .where(inArray(entryVersions.id, idsToDelete.slice(i, i + DELETE_BATCH_SIZE)))
+      }
       deleted = idsToDelete.length
     }
 

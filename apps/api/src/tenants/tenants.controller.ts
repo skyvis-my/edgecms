@@ -1,7 +1,13 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminAllowlistConfigured,
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import type { createDb } from '@/database/db'
 import { isDevEnvironment, type Env } from '@/env'
 import { bumpAuthRevision } from '@/auth/auth-revision'
@@ -44,6 +50,12 @@ async function resolveTenantOr404(
  * Checks either the authenticated user's superadmin role or email configured
  * in SUPER_ADMIN_EMAILS. If neither is present, access is denied.
  *
+ * The email branch is NOT satisfied by the address alone: since
+ * r6-e-f-superadmin-email it also requires `user.emailVerified === true`, so a
+ * registration that never proved mailbox control cannot claim an allowlisted
+ * owner's address and take over every tenant. `hasSuperAdminRole` (the other
+ * branch) is unaffected by that requirement.
+ *
  * SUPER_ADMIN_EMAILS being empty is a *misconfiguration* signal, not an
  * open door: SUPER_ADMIN_DEV_MODE only relaxes it inside a recognised
  * development environment (see `isDevEnvironment`). A deployed worker that
@@ -77,7 +89,9 @@ const superAdminRoute = {
     }
 
     // Fail closed unless dev mode is explicitly enabled inside a dev environment.
-    if (superAdminEmails.length === 0) {
+    // "Nothing configured" is a distinct answer from "you are not the admin": the
+    // operator has to be told to set SUPER_ADMIN_EMAILS, so keep the branch.
+    if (!hasSuperAdminAllowlistConfigured(superAdminEmails)) {
       if (allowDevMode) {
         return
       }
@@ -91,7 +105,9 @@ const superAdminRoute = {
       }
     }
 
-    if (!isSuperAdminEmail(user.email, superAdminEmails)) {
+    // Allowlisted AND verified: an unverified address no longer unlocks the
+    // global tenant mounts (r6-e-f-superadmin-email).
+    if (!isSuperAdminEmail(superAdminEmailSubject(user), superAdminEmails)) {
       set.status = 403
       return {
         success: false as const,
@@ -185,16 +201,24 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
 
   /**
    * DELETE /:tenantSlug — Delete a tenant by ID or slug.
+   *
+   * `kv`/`workerEnv` are handed to the service so the committed delete can purge
+   * the tenant's CDN tags and bump its KV cache versions. The reclamation is
+   * best-effort: it never changes this response (`tenant-reclamation.ts`), so the
+   * contract stays 200 + `{ id }` on success and 404 when the row is missing.
    */
   .delete('/:tenantSlug', {
     ...superAdminRoute,
     params: t.Object({
       tenantSlug: t.String({ minLength: 1 }),
     }),
-  }, async ({ db, params, set }) => {
+  }, async ({ db, kv, workerEnv, params, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
-    const result = await tenantsService.deleteById(db, resolved.tenantId)
+    const result = await tenantsService.deleteById(db, resolved.tenantId, undefined, {
+      kv,
+      env: workerEnv,
+    })
     return toServiceResponse(set, result)
   })
 

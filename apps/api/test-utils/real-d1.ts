@@ -59,7 +59,23 @@ export interface CreateRealD1Options {
   migrationsDir?: string
   /** Apply migrations on create (default true). Set false for an empty DB. */
   migrate?: boolean
-  /** SQLite URL (default 'file::memory:'). Use a temp file URL for persistence. */
+  /**
+   * SQLite URL (default 'file::memory:').
+   *
+   * DO NOT "simplify" this default. Verified empirically on bun 1.4.4 +
+   * @libsql/client 0.17.4 (macOS arm64):
+   *  - `file::memory:` is a PRIVATE, PER-CONNECTION store, not a process-wide
+   *    shared one. Six simultaneous `createRealD1()` instances each saw only
+   *    their own rows; sequential create/insert/close/re-create cycles never
+   *    resurrected a previous instance's data; a row written through instance A
+   *    was not visible through B ("no such table"). So the default needs no
+   *    unique-name scheme — instances are already isolated by construction.
+   *  - The knob that DOES control sharing is the URL path: two instances given
+   *    the SAME explicit `file:/abs/path.sqlite` share rows (by design — this is
+   *    the documented way to get a persistent store across instances). Passing a
+   *    distinct path per instance restores isolation.
+   *  - `bun:sqlite` with `:memory:` is likewise private per connection.
+   */
   url?: string
   /** Force a backend (default: libsql when available, else bun:sqlite). */
   backend?: 'libsql' | 'bun:sqlite'
@@ -216,6 +232,17 @@ function createLibsqlBackend(
 function createBunSqliteBackend(url: string): SqlBackend {
   const path = url === 'file::memory:' ? ':memory:' : url.replace(/^file:/, '')
   const db = new BunSqlite(path)
+  // PLATFORM SEMANTICS, verified on bun 1.4.4 (macOS arm64): a fresh
+  // `new Database(...)` reports `PRAGMA foreign_keys = 0`, whereas the libsql
+  // backend used by default reports 1. Real Cloudflare D1 enforces foreign keys
+  // (see the note at the top of drizzle/migrations/0032_dedupe_unique_indexes.sql
+  // and `freshDb()` in src/database/migrations-reentrancy.test.ts, which sets the
+  // same pragma by hand). Without this line, `createBackend()`'s silent
+  // libsql-when-available / bun:sqlite-otherwise choice would decide whether
+  // ON DELETE CASCADE fires and whether an FK-violating INSERT throws -- so the
+  // very same test file would pass or fail depending on how @libsql/client
+  // happens to resolve in the current install. Keep the two backends aligned.
+  db.exec('PRAGMA foreign_keys = ON;')
 
   function runStmt(sql: string, args: unknown[]): BackendResult {
     const stmt = db.query(sql)

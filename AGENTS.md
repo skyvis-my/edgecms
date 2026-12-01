@@ -93,7 +93,7 @@ Commands must be run from `apps/api` or via filter:
 
 *   **Linting:** `oxlint` is used for fast linting (`bun run lint`).
 *   **Testing:**
-    *   Unit/Integration: `bun test` (Vitest-compatible).
+    *   Unit/Integration: `bun test --isolate` (Vitest-compatible). Pass `--isolate` explicitly: `bunfig.toml`'s `[test] isolate = true` is silently ignored by bun 1.4.4, so a bare `bun test` shares one module registry across files and `mock.module` leaks between test files.
     *   E2E: Playwright (`apps/admin/e2e`).
 *   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
 *   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.

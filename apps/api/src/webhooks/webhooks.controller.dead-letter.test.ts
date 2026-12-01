@@ -13,7 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import { Elysia } from 'elysia'
 import { createRealD1, type RealD1Harness } from '../../test-utils/real-d1'
 
-type SessionUser = { id: string; email: string; name: string; role?: string }
+type SessionUser = {
+  id: string
+  email: string
+  name: string
+  role?: string
+  emailVerified?: boolean
+}
 let mockUser: SessionUser | null = null
 let harness: RealD1Harness
 
@@ -233,7 +239,15 @@ describe('POST /api/tenants/:slug/api/admin/webhooks/dead-letter/redrive (tenant
     mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
     await seedDead('acme-1', 'tenant-acme', 1)
     await seedDead('other-1', 'tenant-other', 2)
-    mockUser = { id: 'u-root', email: 'root@example.com', name: 'Root', role: 'viewer' }
+    // r6-e-f-superadmin-email: the allowlisted address now needs the mailbox
+    // proof before it carries super-admin onto a tenant mount.
+    mockUser = {
+      id: 'u-root',
+      email: 'root@example.com',
+      emailVerified: true,
+      name: 'Root',
+      role: 'viewer',
+    }
 
     const res = await postRedrive(
       tenantApp(),

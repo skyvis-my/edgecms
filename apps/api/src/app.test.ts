@@ -4,7 +4,7 @@ const mockCountAll = vi.fn(async () => 3)
 const mockHasAnyUser = vi.fn(async () => true)
 
 let mockSession: {
-  user: { id: string; name: string; email: string; role?: string }
+  user: { id: string; name: string; email: string; role?: string; emailVerified?: boolean }
   session: { id: string }
 } | null = null
 
@@ -48,9 +48,15 @@ const { createApp } = await import('./app')
 
 const AUTH_HEADERS = { Cookie: 'better-auth.session_token=test-session' }
 
-function setSession(role?: string) {
+function setSession(role?: string, emailVerified = true) {
   mockSession = {
-    user: { id: 'u1', name: 'Test User', email: 'user@example.com', role },
+    user: {
+      id: 'u1',
+      name: 'Test User',
+      email: 'user@example.com',
+      emailVerified,
+      role,
+    },
     session: { id: 'sess1' },
   }
 }
@@ -95,9 +101,23 @@ describe('GET /api/admin/metrics', () => {
     expect(text).toContain('http_requests_total{')
   })
 
-  it('serves Prometheus text for configured super-admin email', async () => {
+  // r6-e-f-superadmin-email: the allowlist grants manage:all globally, so the
+  // address has to be proven. setSession() now carries emailVerified; the extra
+  // case pins that dropping the proof drops the grant.
+  it('refuses Prometheus text for an unverified configured super-admin email', async () => {
     ;(mockWorkerEnv as Record<string, unknown>).SUPER_ADMIN_EMAILS = 'user@example.com'
-    setSession('viewer')
+    setSession('viewer', false)
+    const app = createApp()
+    const res = await app.handle(
+      new Request('http://localhost/api/admin/metrics', { headers: AUTH_HEADERS })
+    )
+    ;(mockWorkerEnv as Record<string, unknown>).SUPER_ADMIN_EMAILS = undefined
+    expect(res.status).toBe(403)
+  })
+
+  it('serves Prometheus text for verified configured super-admin email', async () => {
+    ;(mockWorkerEnv as Record<string, unknown>).SUPER_ADMIN_EMAILS = 'user@example.com'
+    setSession('viewer', true)
     const app = createApp()
     const res = await app.handle(
       new Request('http://localhost/api/admin/metrics', { headers: AUTH_HEADERS })

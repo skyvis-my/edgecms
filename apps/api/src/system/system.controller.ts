@@ -1,6 +1,11 @@
 import { Elysia } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import type { Env } from '@/env'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
@@ -16,10 +21,15 @@ export const systemController = new Elysia({ prefix: '/api/admin/system' })
   .post('/sweep-schedules', { auth: true }, async ({ db, workerEnv, set, user, tenantCtx }) => {
     const env = workerEnv as unknown as Env
     const authUser = user as { role?: unknown; email?: unknown } | undefined
+    // No `typeof email === 'string'` pre-check any more: the predicate rejects a
+    // non-string address itself, and the subject helper keeps the verification
+    // verdict attached to the address instead of letting one travel alone.
     const isSuperAdmin =
       hasSuperAdminRole(authUser?.role) ||
-      (typeof authUser?.email === 'string' &&
-        isSuperAdminEmail(authUser.email, parseSuperAdminEmails(env.SUPER_ADMIN_EMAILS)))
+      isSuperAdminEmail(
+        superAdminEmailSubject(authUser),
+        parseSuperAdminEmails(env.SUPER_ADMIN_EMAILS)
+      )
     const isAdmin = authUser?.role === 'admin'
 
     // Role gate: only admins may trigger the sweep. Without it, any

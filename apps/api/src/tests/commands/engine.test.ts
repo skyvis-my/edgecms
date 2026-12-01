@@ -1036,9 +1036,12 @@ describe('executeCommand', () => {
         auditEntries: [],
       })
 
-      // Simulate insert collision on processedCommands
-      const insertProcessedSpy = vi
-        .spyOn(commandsRepository, 'insertProcessedCommand')
+      // R6-E-D: the collision that this test is about happens at the RESERVATION,
+      // which is now a plain INSERT (commands.repository.reserveCommandSlot) rather
+      // than the shared upsert path. Spying the terminalization would no longer
+      // intercept the race: reservation is where the PK conflict surfaces.
+      const reserveSpy = vi
+        .spyOn(commandsRepository, 'reserveCommandSlot')
         .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
 
       const result = await executeCommand(ctx, {
@@ -1052,9 +1055,11 @@ describe('executeCommand', () => {
       expect(result.status).toBe('success')
       expect(result.commandId).toBe('idem_concurrent-key')
       expect(result.data).toEqual({ id: 'e1', title: 'Concurrent' })
+      // The loser never reaches the handler: the slot was held by the winner.
+      expect(mockCreateEntry).not.toHaveBeenCalled()
 
       findByIdSpy.mockRestore()
-      insertProcessedSpy.mockRestore()
+      reserveSpy.mockRestore()
     })
 
     it('returns IDEMPOTENCY_CONFLICT when concurrent collision occurs with different payload', async () => {
@@ -1081,8 +1086,10 @@ describe('executeCommand', () => {
         auditEntries: [],
       })
 
-      const insertProcessedSpy = vi
-        .spyOn(commandsRepository, 'insertProcessedCommand')
+      // R6-E-D: same seam move as the test above -- the collision is raised by the
+      // reservation (plain INSERT), not by the terminalization write.
+      const reserveSpy = vi
+        .spyOn(commandsRepository, 'reserveCommandSlot')
         .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
 
       const result = await executeCommand(ctx, {
@@ -1095,9 +1102,10 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('failed')
       expect(result.error?.code).toBe('IDEMPOTENCY_CONFLICT')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
 
       findByIdSpy.mockRestore()
-      insertProcessedSpy.mockRestore()
+      reserveSpy.mockRestore()
     })
 
     it('returns cached dry_run outcome when idempotency key is reused for dry run', async () => {

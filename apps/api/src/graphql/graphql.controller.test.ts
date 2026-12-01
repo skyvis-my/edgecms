@@ -31,7 +31,12 @@ vi.mock('cloudflare:workers', () => ({
   },
 }))
 
-const { graphqlController } = await import('./graphql.controller')
+const {
+  graphqlController,
+  GRAPHQL_MAX_QUERY_BYTES,
+  GRAPHQL_MAX_VARIABLES_BYTES,
+  GRAPHQL_MAX_OPERATION_NAME_BYTES,
+} = await import('./graphql.controller')
 const { clearGraphQLSchemaCache } = await import('./graphql-schema.builder')
 const { createAccessToken } = await import('@/auth/jwt')
 
@@ -168,5 +173,191 @@ describe('GraphiQL + introspection auth gating (regression)', () => {
       expect.anything(),
       expect.objectContaining({ perPage: 5 })
     )
+  })
+})
+// ---------------------------------------------------------------------------
+// Lane R6-O: request-payload bounds. These tests pin that an anonymous caller
+// cannot hand graphql-js `parse()` / `JSON.parse()` an unbounded string: the
+// bound is enforced by Elysia schema validation before the handler runs, and
+// a rejection is a GraphQL-shaped 400 that never echoes the rejected payload.
+// Fail-first: against the pre-change controller (no maxLength, no exported
+// limits) the oversized cases execute as 200 instead of 400, so these tests
+// fail.
+// ---------------------------------------------------------------------------
+describe('GraphQL payload bounds (lane R6-O regression)', () => {
+  const app = new Elysia().use(graphqlController)
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    clearGraphQLSchemaCache()
+    mockResolveActorSessionDetails.mockResolvedValue({})
+  })
+
+  /**
+   * A syntactically valid GraphQL query whose total length is exactly
+   * `targetLength`: a comment line padded with 'x' plus the executable tail.
+   * The 'LEAKCANARY' marker lets tests assert the rejected body is not echoed.
+   */
+  function makeSizedQuery(targetLength: number): string {
+    const tail = '{ _version }'
+    const header = '# LEAKCANARY'
+    const pad = Math.max(0, targetLength - header.length - 1 - tail.length)
+    return `${header}${'x'.repeat(pad)}\n${tail}`
+  }
+
+  async function postGraphQL(body: unknown): Promise<Response> {
+    return app.handle(
+      new Request('http://localhost/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    )
+  }
+
+  async function expectGraphQLErrorShape(response: Response): Promise<string> {
+    const text = await response.text()
+    const json = JSON.parse(text) as { errors?: { message: string }[] }
+    expect(Array.isArray(json.errors)).toBe(true)
+    expect(typeof json.errors?.[0]?.message).toBe('string')
+    return text
+  }
+
+  it('rejects a POST query 1 byte over GRAPHQL_MAX_QUERY_BYTES before parse() (fail-first: was 200)', async () => {
+    const response = await postGraphQL({ query: makeSizedQuery(GRAPHQL_MAX_QUERY_BYTES + 1) })
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    // Rejection body is a short fixed message, never the attacker payload.
+    expect(text.length).toBeLessThan(4096)
+    expect(text).not.toContain('x'.repeat(64))
+    expect(text).not.toContain('LEAKCANARY')
+  })
+
+  it('rejects a 1 MiB POST query at the boundary instead of parsing it (fail-first: was 200)', async () => {
+    const response = await postGraphQL({ query: makeSizedQuery(1024 * 1024) })
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text.length).toBeLessThan(4096)
+    expect(text).not.toContain('x'.repeat(64))
+  })
+
+  it('accepts a POST query at exactly the limit (boundary is inclusive, real callers unaffected)', async () => {
+    const query = makeSizedQuery(GRAPHQL_MAX_QUERY_BYTES)
+    expect(query.length).toBe(GRAPHQL_MAX_QUERY_BYTES)
+    const response = await postGraphQL({ query })
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as { data?: { _version?: string } }
+    expect(typeof json.data?._version).toBe('string')
+  })
+
+  it('rejects an oversized POST variables payload (fail-first: was 200)', async () => {
+    const response = await postGraphQL({
+      query: '{ _version }',
+      variables: { blob: 'y'.repeat(GRAPHQL_MAX_VARIABLES_BYTES + 64) },
+    })
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text).not.toContain('y'.repeat(64))
+  })
+
+  it('rejects an oversized GET variables string before JSON.parse (fail-first: was 200)', async () => {
+    const variables = JSON.stringify({ k: 'z'.repeat(GRAPHQL_MAX_VARIABLES_BYTES) })
+    const url = `http://localhost/api/graphql?query=%7B%20_version%20%7D&variables=${encodeURIComponent(variables)}`
+    const response = await app.handle(
+      new Request(url, { headers: { accept: 'application/json' } })
+    )
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text).not.toContain('z'.repeat(64))
+  })
+
+  it('rejects an oversized POST operationName (fail-first: was 200)', async () => {
+    const operationName = 'n'.repeat(GRAPHQL_MAX_OPERATION_NAME_BYTES + 1)
+    const response = await postGraphQL({
+      query: `query ${operationName} { _version }`,
+      operationName,
+    })
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text).not.toContain('n'.repeat(64))
+  })
+
+  it('rejects an oversized GET query parameter with GraphQL-shaped 400, not a leaked 422/500', async () => {
+    const url = `http://localhost/api/graphql?query=${encodeURIComponent(makeSizedQuery(GRAPHQL_MAX_QUERY_BYTES + 1))}`
+    const response = await app.handle(
+      new Request(url, { headers: { accept: 'application/json' } })
+    )
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text.length).toBeLessThan(4096)
+    expect(text).not.toContain('x'.repeat(64))
+  })
+
+  it('rejects a body that fails validation (missing query) without echoing payload (pre-change leaked it)', async () => {
+    const response = await postGraphQL({ nope: 'q'.repeat(4096) })
+    expect(response.status).toBe(400)
+    const text = await expectGraphQLErrorShape(response)
+    expect(text).not.toContain('q'.repeat(64))
+  })
+
+  it('still renders the GraphiQL playground for authenticated GET with no query param', async () => {
+    mockResolveActorSessionDetails.mockResolvedValue({ actorId: 'user-1', actorRole: 'admin' })
+    const response = await app.handle(
+      new Request('http://localhost/api/graphql', { headers: { accept: 'text/html' } })
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+    expect(await response.text()).toContain('id="graphiql"')
+  })
+
+  it('still renders the playground for authenticated GET with a bounded query param (query stays optional)', async () => {
+    mockResolveActorSessionDetails.mockResolvedValue({ actorId: 'user-1', actorRole: 'admin' })
+    const response = await app.handle(
+      new Request('http://localhost/api/graphql?query=%7B%20_version%20%7D', {
+        headers: { accept: 'text/html' },
+      })
+    )
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+    expect(await response.text()).toContain('id="graphiql"')
+  })
+
+  it('rejects over-depth queries before any schema build or D1 read (guard runs first)', async () => {
+    // If the guard let the query through, schema build would hit the
+    // collections repository; entry resolvers would hit the entries repo.
+    mockCollectionsRepository.findAll.mockResolvedValue([
+      {
+        id: 'col-posts',
+        name: 'Posts',
+        slug: 'posts',
+        singleton: false,
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        supportedLocales: ['en'],
+        defaultLocale: 'en',
+      },
+    ])
+    mockEntriesRepository.findVisibleByCollection.mockResolvedValue({ rows: [], total: 0 })
+
+    const deepQuery = 'query TooDeep { posts { author { profile { bio } } } }'
+    const response = await postGraphQL({ query: deepQuery })
+    expect(response.status).toBe(400)
+    const json = (await response.json()) as { errors?: { message?: string }[] }
+    expect(json.errors?.[0]?.message).toContain('depth')
+    // No schema build (repository read) and no resolver execution: guards run
+    // before buildDynamicGraphQLSchema/execute in executeGraphQLQuery.
+    expect(mockCollectionsRepository.findAll).not.toHaveBeenCalled()
+    expect(mockEntriesRepository.findAll).not.toHaveBeenCalled()
+    expect(mockEntriesRepository.findVisibleByCollection).not.toHaveBeenCalled()
+  })
+
+  it('rejects over-complexity queries before any schema build or D1 read', async () => {
+    mockCollectionsRepository.findAll.mockResolvedValue([])
+    const fields = Array.from({ length: 60 }, (_, i) => `f${i}`).join(' ')
+    const response = await postGraphQL({ query: `{ posts { ${fields} } }` })
+    expect(response.status).toBe(400)
+    const json = (await response.json()) as { errors?: { message?: string }[] }
+    expect(json.errors?.[0]?.message).toContain('complexity')
+    expect(mockCollectionsRepository.findAll).not.toHaveBeenCalled()
+    expect(mockEntriesRepository.findVisibleByCollection).not.toHaveBeenCalled()
   })
 })

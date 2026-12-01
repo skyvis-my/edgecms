@@ -12,6 +12,7 @@ import { logger } from '@/observability/logger'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { CommandHandler } from '../engine'
+import { cancelDurableSchedule } from './scheduling-handlers'
 import { entryStatuses, isCommandLifecycleStatus, isEntryStatus } from '@/shared/schemas/entry'
 import { retentionService } from '@/versioning/retention.service'
 import { snapshotTenantId } from '@/versioning/versioning.service'
@@ -162,7 +163,8 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
 /**
  * Handle deleteEntry command.
  *
- * Delegates to the entries service to soft/hard delete.
+ * Delegates to the entries service to soft/hard delete, then tears down any
+ * scheduler arm the row carried.
  */
 export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
@@ -173,13 +175,30 @@ export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
     return { success: false, error: result.error }
   }
 
+  // Deleting the row does not cancel the Durable Object alarm. Without this the
+  // DO keeps firing the transition against a dead entry and retries until
+  // TRANSITION_MAX_RETRIES, spending a command execution, a processed_commands
+  // ledger row and an error log per attempt. Gated on `hadArmedSchedule` so an
+  // ordinary draft delete costs no DO round-trips and writes no intent rows.
+  //
+  // Cancel failure does NOT abort the delete (it is already committed) and is not
+  // swallowed: cancelDurableSchedule logs it, leaves the intents open for the
+  // sweeper to replay, and returns true so the response says
+  // `schedulerSyncRequired` — "could not confirm" must never read as "nothing armed".
+  const schedulerSyncRequired = result.data.hadArmedSchedule
+    ? await cancelDurableSchedule(ctx, entryId)
+    : false
+
   if (ctx.cachedEntry && (ctx.cachedEntry as EntryRow).id === entryId) {
     ctx.cachedEntry = null
   }
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
+    data: {
+      ...(result.data as unknown as Record<string, unknown>),
+      ...(schedulerSyncRequired ? { schedulerSyncRequired: true as const } : {}),
+    },
     auditEntries: [
       {
         entityType: 'entry',

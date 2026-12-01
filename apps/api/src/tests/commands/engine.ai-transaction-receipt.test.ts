@@ -90,6 +90,22 @@ mock.module('@/commands/commands.repository', () => ({
     async findById(_db: unknown, commandId: string) {
       return slots.get(commandId) ?? null
     },
+    // R6-E-D: reservation is a plain INSERT, so a slot that already exists
+    // conflicts instead of being rewritten. The engine's collision handling depends
+    // on this throw; without it the double would model the pre-fix upsert.
+    async reserveCommandSlot(params: { commandId: string; envelope: CommandEnvelope }) {
+      if (slots.has(params.commandId)) {
+        throw new Error('UNIQUE constraint failed: processed_commands.id')
+      }
+      slots.set(params.commandId, {
+        id: params.commandId,
+        commandType: params.envelope.type,
+        payload: params.envelope.payload,
+        status: 'pending',
+        result: null,
+        executedAt: new Date().toISOString(),
+      })
+    },
     async insertProcessedCommand(params: {
       commandId: string
       envelope: CommandEnvelope

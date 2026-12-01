@@ -10,7 +10,11 @@ import { Elysia } from 'elysia'
  * `editor` is the wrong ceiling for it. The fixture below replaces the real
  * `betterAuthPlugin` macro with an explicit principal injected through headers,
  * mirroring the shape auth.middleware.ts:60-115 derives
- * (`{ user: { id, name, email, role }, session }`).
+ * (`{ user: { id, name, email, emailVerified, role }, session }`).
+ *
+ * `emailVerified` defaults to FALSE here (absent header = no proof), matching the
+ * fail-closed rule in auth/super-admin.ts: an allowlisted email only grants
+ * super-admin when the account has proven mailbox control.
  */
 
 const authFixture = new Elysia({ name: 'better-auth' }).macro({
@@ -23,6 +27,7 @@ const authFixture = new Elysia({ name: 'better-auth' }).macro({
           id: `user-${role}`,
           name: `${role}@example.com`,
           email: request.headers.get('x-test-email') ?? `${role}@example.com`,
+          emailVerified: request.headers.get('x-test-email-verified') === 'true',
           role,
         },
         session: { id: `session-${role}`, userId: `user-${role}`, role },
@@ -91,10 +96,11 @@ async function buildApp() {
   }
 }
 
-function patchRequest(role: string | null, email?: string) {
+function patchRequest(role: string | null, email?: string, emailVerified = false) {
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (role !== null) headers['x-test-role'] = role
   if (email) headers['x-test-email'] = email
+  headers['x-test-email-verified'] = emailVerified ? 'true' : 'false'
   return new Request('http://localhost/api/admin/plugins/audit-trace', {
     method: 'PATCH',
     headers,
@@ -190,10 +196,26 @@ describe('plugin toggle privilege level', () => {
     const { app, reloadConfiguredPlugins, pluginRegistry } = await buildApp()
     await reloadConfiguredPlugins(apiEnv.EDGE_PLUGINS_JSON, pluginRegistry, { kv })
 
-    const response = await app.handle(patchRequest('editor', 'owner@example.com'))
+    const response = await app.handle(patchRequest('editor', 'owner@example.com', true))
 
     expect(response.status).toBe(200)
     expect(puts).toContainEqual(['plugin:audit-trace:enabled', 'false'])
+  })
+
+  // r6-e-f-superadmin-email: the allowlist alone is not ownership. An account
+  // that registered the configured address without verifying it must not be able
+  // to flip worker-wide plugin code.
+  it('denies an allowlisted email whose mailbox is not verified', async () => {
+    const { kv, puts } = createKv()
+    apiEnv.CACHE = kv
+    apiEnv.SUPER_ADMIN_EMAILS = 'Owner@Example.com'
+    const { app, reloadConfiguredPlugins, pluginRegistry } = await buildApp()
+    await reloadConfiguredPlugins(apiEnv.EDGE_PLUGINS_JSON, pluginRegistry, { kv })
+
+    const response = await app.handle(patchRequest('editor', 'owner@example.com', false))
+
+    expect(response.status).toBe(403)
+    expect(puts).toEqual([])
   })
 
   it('denies a non-owner email when SUPER_ADMIN_EMAILS is configured', async () => {

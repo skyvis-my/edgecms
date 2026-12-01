@@ -41,44 +41,10 @@ async function fillAndSubmit(email = 'user@example.com', password = 'Password1')
   return user
 }
 
-describe('getSafeRedirectPath', () => {
-  let getSafeRedirectPath: (r?: string) => string
-  beforeEach(async () => {
-    ;({ getSafeRedirectPath } = await loadForm())
-  })
-  it('allows same-origin relative paths', () => {
-    expect(getSafeRedirectPath('/')).toBe('/')
-    expect(getSafeRedirectPath('/entries')).toBe('/entries')
-    expect(getSafeRedirectPath('/entries?tab=history#top')).toBe('/entries?tab=history#top')
-  })
-
-  it('defaults to / when missing', () => {
-    expect(getSafeRedirectPath(undefined)).toBe('/')
-    expect(getSafeRedirectPath('')).toBe('/')
-  })
-
-  it('rejects absolute, protocol-relative, backslash and scheme-bearing URLs', () => {
-    for (const evil of [
-      'https://evil.com',
-      'http://evil.com/path',
-      '//evil.com',
-      '/\\evil.com',
-      'javascript:alert(1)',
-      'data:text/html;base64,PHNjcmlwdD4=',
-      'ftp://evil.com',
-      'evil.com/path',
-    ]) {
-      expect(getSafeRedirectPath(evil)).toBe('/')
-    }
-  })
-
-  it('rejects control characters and whitespace', () => {
-    expect(getSafeRedirectPath('/a\nb')).toBe('/')
-    expect(getSafeRedirectPath('/a\tb')).toBe('/')
-    expect(getSafeRedirectPath('/a b')).toBe('/')
-    expect(getSafeRedirectPath('/\u0000evil')).toBe('/')
-  })
-})
+// `getSafeRedirectPath` itself is pinned table-driven in
+// `src/lib/redirect.test.ts` (single home of the rule). The form-level tests
+// below prove this component actually routes `redirectTo` and OAuth
+// callbackURLs through it.
 
 describe('UserAuthForm', () => {
   beforeEach(() => {

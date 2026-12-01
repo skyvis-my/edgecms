@@ -13,7 +13,8 @@ import { Elysia } from 'elysia'
 const mockDb = {}
 const mockKv = {} as KVNamespace
 const mockSweepSchedules = vi.fn()
-let mockAuthUser: { id: string; role?: string; email?: string } | undefined
+let mockAuthUser:
+  { id: string; role?: string; email?: string; emailVerified?: boolean } | undefined
 let mockTenantContext: { tenant: { id: string } } | undefined
 const mockWorkerEnv: Record<string, unknown> = {
   PUBLISH_SCHEDULER: {},
@@ -120,8 +121,15 @@ describe('systemController sweep-schedules authorization', () => {
     })
   })
 
-  it('allows configured super-admin email to sweep all tenants', async () => {
-    mockAuthUser = { id: 'u1', role: 'viewer', email: 'boss@example.com' }
+  // r6-e-f-superadmin-email: sweeping every tenant is a cross-tenant operation,
+  // so the configured email must also be a verified one.
+  it('allows verified configured super-admin email to sweep all tenants', async () => {
+    mockAuthUser = {
+      id: 'u1',
+      role: 'viewer',
+      email: 'boss@example.com',
+      emailVerified: true,
+    }
 
     const response = await sweepRequest()
 

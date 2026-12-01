@@ -9,7 +9,13 @@ const mockEnv = {
   DB: {} as D1Database,
   SUPER_ADMIN_EMAILS: undefined as string | undefined,
 }
-let mockUser: { id: string; email: string; name: string; role?: string } = {
+let mockUser: {
+  id: string
+  email: string
+  name: string
+  role?: string
+  emailVerified?: boolean
+} = {
   id: 'user-1',
   email: 'member@example.com',
   name: 'Member',
@@ -126,7 +132,14 @@ describe('usersController tenant scoping', () => {
 
   it('lets super-admin emails scope any tenant without membership', async () => {
     mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
-    mockUser = { id: 'root-1', email: 'root@example.com', name: 'Root' }
+    // emailVerified added by r6-e-f-superadmin-email: the allowlist grant now
+    // requires the mailbox proof before it can scope an arbitrary tenant.
+    mockUser = {
+      id: 'root-1',
+      email: 'root@example.com',
+      emailVerified: true,
+      name: 'Root',
+    }
     mockFindTenantUser.mockResolvedValue(undefined)
     const usersController = await loadUsersController()
     const app = new Elysia().use(usersController)

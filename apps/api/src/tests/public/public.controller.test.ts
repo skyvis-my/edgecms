@@ -5,6 +5,11 @@ import {
   normalizeAllowedAssetMimeTypes,
 } from '@/assets/file-policy'
 import { applyPublicAssetFormatAliases } from '@/public/public-assets-path-normalizer'
+// Resolved at module-evaluation time, which precedes the non-hoisted `vi.mock`
+// call below, so this binds the REAL constant. The public controller imports
+// relations.resolver, which needs this named export; omitting it from the
+// factory makes the whole file fail to load with a SyntaxError, not a red test.
+import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 
 const mockDb = {} as D1Database
 const mockKv = {} as KVNamespace
@@ -90,7 +95,7 @@ vi.mock('@/assets/assets.service', () => ({
 vi.mock('@/cache/kv.service', () => ({ kvService }))
 vi.mock('@/cache/snapshot.service', () => ({ snapshotService }))
 vi.mock('@/collections/collections.repository', () => ({ collectionsRepository }))
-vi.mock('@/entries/entries.repository', () => ({ entriesRepository }))
+vi.mock('@/entries/entries.repository', () => ({ entriesRepository, ENTRY_BATCH_MAX_IDS }))
 vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 

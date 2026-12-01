@@ -39,7 +39,14 @@ export const collectionsColumns: ColumnDef<CollectionDefinition>[] = [
     accessorKey: 'name',
     header: ({ column }) => <DataTableColumnHeader column={column} title='Name' />,
     cell: ({ row }) => (
-      <LongText className='max-w-36 ps-3 font-medium'>{row.getValue('name')}</LongText>
+      <div className='flex min-w-0 items-center gap-2'>
+        <LongText className='max-w-36 ps-3 font-medium'>{row.getValue('name')}</LongText>
+        {row.original.pendingSync && (
+          <Badge variant='secondary' className='shrink-0 text-xs'>
+            Pending sync
+          </Badge>
+        )}
+      </div>
     ),
     meta: {
       className: cn(

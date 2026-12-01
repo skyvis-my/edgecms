@@ -329,6 +329,38 @@ async function listPendingCommandsInScope(scope: string) {
     .sort((a, b) => (a.id ?? 0) - (b.id ?? 0))
 }
 
+/**
+ * Compare-and-set claim: move a still-`pending` row to `syncing` in one
+ * IndexedDB read-modify-write and report how many rows this caller actually
+ * wrote — `1` means this caller owns the row, `0` means another tab (or another
+ * in-flight cycle) got there first and its dispatch must not be duplicated or
+ * its status overwritten.
+ *
+ * This is the storage-level layer of the cross-tab fix. It is what guarantees
+ * "no row is dispatched twice" even if two tabs somehow reach the loop together
+ * (a tab that started before the lock existed, a browser without Web Locks, or a
+ * future caller that bypasses `sync-scheduler`); `navigator.locks` in
+ * `sync-scheduler.ts` is what guarantees only one tab is *trying*.
+ *
+ * The non-conditional `update()` fallback exists only for queue handles that do
+ * not implement Dexie's object-`where().modify()`. The real `db.commandQueue`
+ * does (`++id, status, createdAt` are both indexed as of the current version),
+ * so in production the compare-and-set path is the only one taken.
+ */
+async function claimPendingQueueItem(id: number): Promise<number> {
+  const table = db.commandQueue as unknown as {
+    where(keys: { id: number; status: string }): {
+      modify?: (changes: { status: string }) => Promise<number>
+    }
+  }
+  const claim = table.where({ id, status: 'pending' })
+  if (typeof claim.modify !== 'function') {
+    await db.commandQueue.update(id, { status: 'syncing' })
+    return 1
+  }
+  return claim.modify({ status: 'syncing' })
+}
+
 export async function pushPendingCommands(): Promise<PushSummary> {
   const summary: PushSummary = { synced: 0, conflicted: 0, failed: 0 }
 
@@ -357,22 +389,28 @@ export async function pushPendingCommands(): Promise<PushSummary> {
     // Validate payload structure before using it
     const envelope = item.envelope as Record<string, unknown>
     const rawPayload = envelope.payload
-    if (
-      !isRecord(rawPayload) ||
-      typeof rawPayload.method !== 'string' ||
-      typeof rawPayload.path !== 'string'
-    ) {
-      await db.commandQueue.update(item.id, {
-        status: 'conflicted',
-        error: 'Malformed httpMutation payload: missing or invalid method/path',
-      })
-      summary.conflicted += 1
-      continue
-    }
-    const payload = rawPayload as { method: string; path: string; body?: unknown }
 
     try {
-      await db.commandQueue.update(item.id, { status: 'syncing' })
+      // Claim before dispatch. 0 rows written means another tab already owns
+      // this row: leave it untouched, count nothing, and report no outcome —
+      // "someone else has it" is neither "it synced" nor "it conflicted". The
+      // claim also precedes the malformed-payload write below for that reason.
+      const claimed = await claimPendingQueueItem(item.id)
+      if (claimed === 0) continue
+
+      if (
+        !isRecord(rawPayload) ||
+        typeof rawPayload.method !== 'string' ||
+        typeof rawPayload.path !== 'string'
+      ) {
+        await db.commandQueue.update(item.id, {
+          status: 'conflicted',
+          error: 'Malformed httpMutation payload: missing or invalid method/path',
+        })
+        summary.conflicted += 1
+        continue
+      }
+      const payload = rawPayload as { method: string; path: string; body?: unknown }
 
       if (payload.method === 'POST') {
         await edenPost(payload.path, payload.body)
@@ -421,18 +459,27 @@ export async function pushPendingCommands(): Promise<PushSummary> {
     return summary
   }
 
-  // Mark regular items as syncing
+  // Claim each row before it is batched. A row another tab already moved off
+  // `pending` is dropped from *this* cycle's work list entirely — pushing it
+  // anyway would send a second copy of the same command, and reverting it in the
+  // failure path below would clobber the owner's `syncing` write.
+  const claimedRegularItems: typeof regularItems = []
   await db.transaction('rw', db.commandQueue, async () => {
     for (const item of regularItems) {
-      if (item.id !== undefined) {
-        await db.commandQueue.update(item.id, { status: 'syncing' })
+      if (item.id === undefined) continue
+      if ((await claimPendingQueueItem(item.id)) > 0) {
+        claimedRegularItems.push(item)
       }
     }
   })
 
+  if (claimedRegularItems.length === 0) {
+    return summary
+  }
+
   // Compact consecutive updateEntry commands for the same entry into a single payload.
   // Compaction is tenant-scoped to avoid cross-tenant replay on the wrong endpoint.
-  const queueBatches = buildQueueBatches(regularItems)
+  const queueBatches = buildQueueBatches(claimedRegularItems)
   const processedItemIds = new Set<number>()
 
   try {
@@ -519,8 +566,10 @@ export async function pushPendingCommands(): Promise<PushSummary> {
     }
   } catch (error) {
     // Network/server failure: only revert commands that were not processed yet.
+    // Iterating the claimed subset is deliberate — a row this caller lost the
+    // race for belongs to another tab and must not be sent back to `pending`.
     await db.transaction('rw', db.commandQueue, async () => {
-      for (const item of regularItems) {
+      for (const item of claimedRegularItems) {
         if (item.id !== undefined && !processedItemIds.has(item.id)) {
           await db.commandQueue.update(item.id, { status: 'pending' })
         }

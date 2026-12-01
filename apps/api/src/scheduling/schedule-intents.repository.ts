@@ -25,6 +25,26 @@ export const SCHEDULE_INTENT_RETRY_DELAY_MS = 5 * 60 * 1000
  */
 export const SCHEDULE_INTENT_CLAIM_LEASE_MS = 5 * 60 * 1000
 
+/**
+ * Completion fence derived from the claim lease.
+ *
+ * claimPending() leases a row by writing a future `nextAttemptAt`
+ * (= now + SCHEDULE_INTENT_CLAIM_LEASE_MS) and returns the leased rows, so
+ * `row.nextAttemptAt` on the claim result IS the claim token. A completion
+ * write (markDone/markFailed) must carry that token back: the UPDATE then
+ * matches only while the claimer still owns the row. If the row was
+ * cancelled/rescheduled/re-leased in the meantime the token no longer
+ * matches, the UPDATE hits zero rows, and the newer user state survives.
+ *
+ * - `string`  → fence on `next_attempt_at = token` (atomic lease path).
+ * - `null`    → fence on `next_attempt_at IS NULL` (rows that were due with
+ *   no lease time when read, incl. claimPending's read-only fallback path).
+ * - `undefined` → NO fence. Reserved for callers that never held a claim —
+ *   the command handlers (scheduling-handlers.ts) intentionally supersede
+ *   any in-flight sweeper row. Do not pass undefined from sweep code.
+ */
+export type ScheduleIntentClaimFence = string | null
+
 function backoffIso(): string {
   return new Date(Date.now() + SCHEDULE_INTENT_RETRY_DELAY_MS).toISOString()
 }
@@ -128,17 +148,47 @@ export const scheduleIntentsRepository = {
     }
   },
 
-  /** Mark an intent reconciled. */
-  async markDone(db: Database, entryId: string, transitionType: ScheduleTransitionType): Promise<void> {
-    await applyIntentUpdate(db, entryId, transitionType, { status: 'done', nextAttemptAt: null })
+  /**
+   * Mark an intent reconciled.
+   * Pass `claimFence` (the `nextAttemptAt` value claimPending() returned for
+   * this row) to make the write conditional on still holding the lease:
+   * returns false and changes NOTHING if a cancel/reschedule/re-claim landed
+   * meanwhile — the newer state survives. Omit it only from command-path
+   * callers that never claimed the row (legacy unconditional write).
+   */
+  async markDone(
+    db: Database,
+    entryId: string,
+    transitionType: ScheduleTransitionType,
+    claimFence?: ScheduleIntentClaimFence
+  ): Promise<boolean> {
+    return applyIntentUpdate(
+      db,
+      entryId,
+      transitionType,
+      { status: 'done', nextAttemptAt: null },
+      claimFence
+    )
   },
 
-  /** Leave an intent open with a backoff after a failed DO call. */
-  async markFailed(db: Database, entryId: string, transitionType: ScheduleTransitionType): Promise<void> {
-    await applyIntentUpdate(db, entryId, transitionType, {
-      status: undefined,
-      nextAttemptAt: backoffIso(),
-    })
+  /**
+   * Leave an intent open with a backoff after a failed DO call. Fenced like
+   * markDone: a stale failure write must not clobber a row another actor
+   * has since re-leased or superseded (returns false, row untouched).
+   */
+  async markFailed(
+    db: Database,
+    entryId: string,
+    transitionType: ScheduleTransitionType,
+    claimFence?: ScheduleIntentClaimFence
+  ): Promise<boolean> {
+    return applyIntentUpdate(
+      db,
+      entryId,
+      transitionType,
+      { status: undefined, nextAttemptAt: backoffIso() },
+      claimFence
+    )
   },
 
   /**
@@ -150,6 +200,9 @@ export const scheduleIntentsRepository = {
    * When tenantScope is provided, only that tenant's intents are claimed —
    * tenant users must never be able to act on other tenants' intents.
    * Drivers without update/RETURNING degrade to the legacy plain SELECT.
+   * The returned rows carry the lease token in `nextAttemptAt` — pass it as
+   * the `claimFence` of markDone/markFailed so completion writes cannot
+   * clobber state that changed while the intent was in flight.
    */
   async claimPending(db: Database, requestedLimit = 20, tenantScope?: string): Promise<ScheduleIntentRow[]> {
     if (!hasSelect(db)) return []
@@ -239,9 +292,10 @@ async function applyIntentUpdate(
   db: Database,
   entryId: string,
   transitionType: ScheduleTransitionType,
-  patch: { status?: string; nextAttemptAt: string | null }
-): Promise<void> {
-  if (!hasUpdate(db)) return
+  patch: { status?: string; nextAttemptAt: string | null },
+  claimFence?: ScheduleIntentClaimFence
+): Promise<boolean> {
+  if (!hasUpdate(db)) return false
   try {
     const setValues: Record<string, unknown> = {
       attempts: sql`${scheduleIntents.attempts} + 1`,
@@ -257,26 +311,131 @@ async function applyIntentUpdate(
       where?: (cond: unknown) => Promise<unknown> | unknown
       run?: () => Promise<unknown>
     } & PromiseLike<unknown>
+    // The claim fence: the lease token claimPending() wrote into
+    // next_attempt_at. Only the row the caller actually claimed matches.
+    const fenceCondition =
+      claimFence === undefined
+        ? undefined
+        : claimFence === null
+          ? isNull(scheduleIntents.nextAttemptAt)
+          : eq(scheduleIntents.nextAttemptAt, claimFence)
     const condition = and(
       eq(scheduleIntents.entryId, entryId),
-      eq(scheduleIntents.transitionType, transitionType)
+      eq(scheduleIntents.transitionType, transitionType),
+      ...(fenceCondition ? [fenceCondition] : [])
     )
     if (chain && typeof chain.where === 'function') {
-      await chain.where(condition)
-      return
+      const whereChain = chain.where(condition) as unknown as {
+        returning?: (cols: { id: typeof scheduleIntents.id }) => Promise<Array<{ id: string }>>
+        run?: () => Promise<unknown>
+      } & PromiseLike<unknown>
+      // Match-count observability: RETURNING tells us whether the fence held.
+      if (typeof whereChain.returning === 'function') {
+        const updated = await whereChain.returning({ id: scheduleIntents.id })
+        if (Array.isArray(updated) && updated.length > 0) return true
+        if (claimFence !== undefined) {
+          await logFencedOut(db, entryId, transitionType, claimFence)
+        }
+        return false
+      }
+      if (typeof (whereChain as { run?: unknown }).run === 'function') {
+        await (whereChain as { run: () => Promise<unknown> }).run()
+        return true
+      }
+      await whereChain
+      return true
     }
     if (chain && typeof (chain as { run?: unknown }).run === 'function') {
       await (chain as { run: () => Promise<unknown> }).run()
-      return
+      return true
     }
     await chain
+    return true
   } catch (err) {
     logger.error('schedule_intent_update_failed', {
       entryId,
       transitionType,
       error: err instanceof Error ? err.message : String(err),
     })
+    return false
   }
+}
+
+/**
+ * A fenced completion matched zero rows. "My update found nothing" is NOT
+ * "there was nothing to do": read the row back and classify, so an expected
+ * supersession never looks like a failure and a real lost-race never hides.
+ *
+ * - cancelled/done/missing  → the user's newer decision owns the row.
+ *   EXPECTED outcome: the fence did its job. Logged at info level.
+ * - still open with a different lease token → another sweep holds (or has
+ *   reclaimed) the claim. ALARMING-adjacent: logged at warn, but benign —
+ *   the new owner completes it, or the lease expires and it is re-swept.
+ * - lookup failure is NOT evidence of absence (commands.repository.ts
+ *   precedent): logged separately, never classified as missing.
+ */
+async function logFencedOut(
+  db: Database,
+  entryId: string,
+  transitionType: ScheduleTransitionType,
+  claimFence: ScheduleIntentClaimFence
+): Promise<void> {
+  let current: { status: string; nextAttemptAt: string | null } | null = null
+  let lookupFailed = false
+  try {
+    if (hasSelect(db)) {
+      const chain = (
+        db
+          .select({
+            status: scheduleIntents.status,
+            nextAttemptAt: scheduleIntents.nextAttemptAt,
+          })
+          .from(scheduleIntents)
+          .where(
+            and(
+              eq(scheduleIntents.entryId, entryId),
+              eq(scheduleIntents.transitionType, transitionType)
+            )
+          ) as unknown as { limit?: (n: number) => unknown } & PromiseLike<
+          Array<{ status: string; nextAttemptAt: string | null }>
+        >
+      )
+      const rows =
+        typeof chain.limit === 'function'
+          ? await (chain.limit(1) as PromiseLike<
+              Array<{ status: string; nextAttemptAt: string | null }>
+            >)
+          : await chain
+      current = Array.isArray(rows) && rows.length > 0 ? rows[0]! : null
+    }
+  } catch (err) {
+    lookupFailed = true
+    logger.warn('schedule_intent_fence_lookup_failed', {
+      entryId,
+      transitionType,
+      error: err instanceof Error ? err.message : String(err),
+    })
+  }
+  if (lookupFailed) return
+
+  const expected =
+    current === null || current.status === 'cancelled' || current.status === 'done'
+  logger[expected ? 'info' : 'warn']('schedule_intent_completion_fenced_out', {
+    entryId,
+    transitionType,
+    claimFence,
+    currentStatus: current?.status ?? 'missing',
+    currentNextAttemptAt: current?.nextAttemptAt ?? null,
+    expected,
+    reason:
+      current === null
+        ? 'row_missing'
+        : current.status === 'done'
+          ? 'already_completed_by_other_writer'
+          : current.status === 'cancelled'
+            ? 'cancelled_or_rescheduled_after_claim'
+            : 'claim_superseded_open_row',
+  })
 }
 
 export type ScheduleSweepResult = {
@@ -294,7 +453,8 @@ export type ScheduleSweepResult = {
  * - pending/publish → re-notify only if the entry is still scheduled with
  *   the same publishAt; otherwise done (stale).
  * - pending/unpublish → re-notify only if unpublishAt still matches.
- * - missing entry → done (stale).
+ * - missing entry → DO cancel (tenant partition), then done (stale); a lost
+ *   cancel keeps the row open so the next sweep re-issues it.
  * DO failures keep the intent open with a backoff. Never throws.
  */
 export async function sweepScheduleIntents(
@@ -325,13 +485,59 @@ export async function sweepScheduleIntents(
       if (intent.status === 'cancelled') {
         await cancelScheduleDO(env, intent.entryId, 'publish', { tenantScope: intent.tenantScope })
         await cancelScheduleDO(env, intent.entryId, 'unpublish', { tenantScope: intent.tenantScope })
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+        await scheduleIntentsRepository.markDone(db, intent.entryId, transition, intent.nextAttemptAt)
         result.cancelled++
         continue
       }
       const entry = await entriesRepository.findById(db, intent.entryId, intent.tenantScope)
       if (!entry) {
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+        // Missing entry ≠ missing work. The entry row is gone, but the
+        // transition can still be armed inside the tenant's DO partition
+        // (a deleted entry's scheduled publish would otherwise keep firing
+        // and retrying against the dead entry). De-arm the DO FIRST; only
+        // settle the intent once the cancel is confirmed. A failed cancel
+        // leaves the row open with a backoff so the next periodic sweep
+        // re-issues it — "could not confirm teardown" never reads as done.
+        try {
+          await cancelScheduleDO(env, intent.entryId, transition, {
+            tenantScope: intent.tenantScope,
+          })
+        } catch (err) {
+          logger.warn('schedule_sweep_missing_entry_teardown_failed', {
+            entryId: intent.entryId,
+            transitionType: transition,
+            tenantScope: intent.tenantScope,
+            error: err instanceof Error ? err.message : String(err),
+            retryable: true,
+          })
+          await scheduleIntentsRepository.markFailed(
+            db,
+            intent.entryId,
+            transition,
+            intent.nextAttemptAt
+          )
+          result.failed++
+          continue
+        }
+        const settled = await scheduleIntentsRepository.markDone(
+          db,
+          intent.entryId,
+          transition,
+          intent.nextAttemptAt
+        )
+        if (!settled) {
+          // The cancel landed but the fenced completion did not (the row was
+          // re-claimed/superseded mid-flight). Do not report it settled; the
+          // new owner sees the same missing entry and re-runs the (idempotent)
+          // cancel, so the states still converge.
+          logger.warn('schedule_sweep_missing_entry_settle_fenced_out', {
+            entryId: intent.entryId,
+            transitionType: transition,
+            tenantScope: intent.tenantScope,
+          })
+          result.failed++
+          continue
+        }
         result.stale++
         continue
       }
@@ -343,7 +549,7 @@ export async function sweepScheduleIntents(
           : entry.unpublishAt
       if (liveTimestamp !== intent.scheduledAt) {
         // Rescheduled, cancelled, or fired elsewhere — intent superseded.
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+        await scheduleIntentsRepository.markDone(db, intent.entryId, transition, intent.nextAttemptAt)
         result.stale++
         continue
       }
@@ -377,7 +583,7 @@ export async function sweepScheduleIntents(
         }
       }
       await notifySchedule(env, intent.entryId, transition, intent.scheduledAt as string, metadata)
-      await scheduleIntentsRepository.markDone(db, intent.entryId, transition)
+      await scheduleIntentsRepository.markDone(db, intent.entryId, transition, intent.nextAttemptAt)
       result.notified++
     } catch (err) {
       logger.error('schedule_sweep_intent_failed', {
@@ -386,7 +592,7 @@ export async function sweepScheduleIntents(
         error: err instanceof Error ? err.message : String(err),
         retryable: true,
       })
-      await scheduleIntentsRepository.markFailed(db, intent.entryId, transition)
+      await scheduleIntentsRepository.markFailed(db, intent.entryId, transition, intent.nextAttemptAt)
       result.failed++
     }
   }
