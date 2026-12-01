@@ -228,11 +228,21 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     }
     const role = await rolePromise
     if (!role) {
+      // The slug is deliberately NOT echoed. It is caller-supplied text, it adds
+      // nothing the requester does not already know (they just typed it into a URL),
+      // and reflecting it makes every probe a distinct message string, which defeats
+      // message-based error grouping in logs and metrics.
+      //
+      // The 403-vs-404 STATUS distinction, by contrast, is intentional and must not
+      // be "hardened" away: unknown/invalid slugs 404 in the block above, a
+      // suspended tenant 403s with 'Tenant is not available', and an active tenant the
+      // caller cannot see 403s here. Collapsing these would break the invite flow,
+      // which relies on telling "does not exist" from "exists, you lack access".
       throw status(403, {
         success: false,
         error: {
           code: 'FORBIDDEN',
-          message: `User is not a member of tenant '${tenantSlug}'`,
+          message: 'User is not a member of this tenant',
         },
       })
     }

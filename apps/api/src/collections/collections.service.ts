@@ -271,7 +271,8 @@ async function invalidateAfterCollectionUpdate(
   db: Database,
   ctx: CollectionCacheContext | undefined,
   collectionId: string,
-  slugs: string[]
+  slugs: string[],
+  tenantScope?: string | null
 ): Promise<void> {
   // Deduplicated, order-preserving: `[oldSlug, newSlug]` collapses to one entry
   // when the slug did not change, so a plain rename costs one small purge.
@@ -294,12 +295,25 @@ async function invalidateAfterCollectionUpdate(
   }
 
   try {
-    const { invalidatedKeys } = await invalidateByTags(db, ctx.kv, mirrorTags)
-    logger.info('collection_cache_invalidated', {
-      collectionId,
-      slugChanged,
-      invalidatedKeys: invalidatedKeys.length,
-    })
+    const result = await invalidateByTags(db, ctx.kv, mirrorTags, { tenantScope })
+    const failedKeys = result.failedKeys ?? []
+    if (failedKeys.length > 0 || result.truncated) {
+      incrementMetric('collection_cache_invalidate_skipped_total', { reason: 'purge_incomplete' })
+      logger.error('collection_cache_invalidate_incomplete', {
+        collectionId,
+        slugChanged,
+        invalidatedKeys: result.invalidatedKeys.length,
+        failedKeys: failedKeys.length,
+        truncated: result.truncated === true,
+        detail: 'the rename purge was known-partial: some snapshots still serve the old collection row until TTL',
+      })
+    } else {
+      logger.info('collection_cache_invalidated', {
+        collectionId,
+        slugChanged,
+        invalidatedKeys: result.invalidatedKeys.length,
+      })
+    }
   } catch (err) {
     incrementMetric('collection_cache_invalidate_skipped_total', { reason: 'kv_invalidate_failed' })
     logger.error('collection_cache_invalidate_failed', {
@@ -793,7 +807,7 @@ export const collectionsService = {
     // `input` straight into the repository write, so an off-contract caller that
     // does pass a slug gets its old URL's edge copy purged anyway.
     try {
-      await invalidateAfterCollectionUpdate(db, ctx, id, [existing.slug, updated.slug])
+      await invalidateAfterCollectionUpdate(db, ctx, id, [existing.slug, updated.slug], tenantId)
     } catch (err) {
       // Final belt: an uncaught throw here would fail an already-committed update.
       logger.error('collection_cache_invalidate_failed', {

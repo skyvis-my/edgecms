@@ -5,12 +5,14 @@
   "private": true,
   "type": "module",
   "bin": {
-    "create-edgecms-app": "./src/index.ts"
+    "create-edgecms-app": "./src/index.mjs"
   },
   "files": [
+    "LICENSE",
     "README.md",
     "scripts/prepare-pack.ts",
     "src/index.ts",
+    "src/index.mjs",
     "dist/templates/starter"
   ],
   "scripts": {

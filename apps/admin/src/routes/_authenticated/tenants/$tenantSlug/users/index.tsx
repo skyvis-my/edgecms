@@ -28,8 +28,8 @@ const usersSearchSchema = z.object({
 })
 
 export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/users/')({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   validateSearch: usersSearchSchema,
   component: TenantUsersPage,

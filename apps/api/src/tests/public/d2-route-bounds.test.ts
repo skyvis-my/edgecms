@@ -44,7 +44,14 @@ const publicService = {
 }
 vi.mock('@/public/public.service', () => ({ publicService }))
 
-const previewToken = { generatePreviewToken: vi.fn(), verifyPreviewToken: vi.fn() }
+const previewToken = {
+  generatePreviewToken: vi.fn(),
+  verifyPreviewToken: vi.fn(),
+  // Pass-through projection. This file pins route BOUNDS, not the echoed shape
+  // (public.controller.security.test.ts owns that); a `vi.fn()` here would be
+  // blanked by clearAllMocks() and turn the valid path into an empty body.
+  toPreviewTokenClaims: (payload: Record<string, unknown>) => ({ ...payload }),
+}
 vi.mock('@/public/preview-token', () => previewToken)
 
 const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)

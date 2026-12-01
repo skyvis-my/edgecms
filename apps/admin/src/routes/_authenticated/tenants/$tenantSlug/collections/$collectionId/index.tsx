@@ -5,8 +5,8 @@ import { requireActiveTenantSlug } from '@/lib/tenant-route'
 export const Route = createFileRoute(
   '/_authenticated/tenants/$tenantSlug/collections/$collectionId/'
 )({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   component: CollectionEdit,
 })

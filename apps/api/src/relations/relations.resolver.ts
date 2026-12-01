@@ -3,7 +3,12 @@ import type { Database } from '@/database/db'
 import { type EntryRow, entriesRepository, ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
-import { type RelationRow, relationsRepository } from './relations.repository'
+import {
+  type RelationRow,
+  type RelationRowCapObserver,
+  type RelationRowCapSignal,
+  relationsRepository,
+} from './relations.repository'
 
 /**
  * The two repository caps, read through `relationsRepository.limits` (see the comment there).
@@ -63,6 +68,41 @@ export const POPULATE_MAX_RELATION_STATEMENTS = 250
 export const POPULATE_MAX_RELATION_ROWS =
   POPULATE_MAX_RELATION_STATEMENTS * RELATION_ROWS_MAX_PER_SOURCE
 
+/**
+ * Statement ceiling for the ADMIN/authenticated populate paths
+ * (`entries.service.findByIdWithLocaleAndPopulate` / `findAllWithLocaleAndPopulate`).
+ *
+ * Deliberately ABOVE the public number, not equal to it. Rationale, all measured:
+ * - the public ceiling of 250 exists because the anonymous read is uncached and is the
+ *   billing bleed. An admin read is authenticated, session-scoped and already bounded by
+ *   the `perPage <= 100` / `depth <= 3` clamps at the route and in `parsePopulateQuery`.
+ * - the DENSEST shape the repository's own caps can produce for an admin request is the
+ *   100-sources-x-depth-3 graph in `r6-populate-statement-budget.test.ts`, measured there at
+ *   EXACTLY 600 statements. Copying 250 would truncate a legitimate admin bulk view
+ *   (100 entries x 100 relations is 200 statements before the target fetches even start),
+ *   which is a UX regression, not a safety win.
+ * - 800 = that measured 600 ceiling plus ~33% headroom, so the budget NEVER fires on a
+ *   request the current caps can complete. What it does is bound the count once any cap is
+ *   raised (this number is the only thing standing between a 500-row batch fetch and an
+ *   unbounded request) and, together with `truncated`, make the shortfall REPORTABLE —
+ *   which is what was actually missing (see `reportDroppedSources`: the resolver only
+ *   reports inside a budget).
+ *
+ * Worst-case statement count for one admin request after this wrap:
+ *   min(800, 600) = 600 today (repository caps bind first), 800 once a cap is raised.
+ */
+export const ADMIN_POPULATE_MAX_RELATION_STATEMENTS = 800
+
+/**
+ * Row ceiling for the admin paths, same reasoning: must sit above the densest legitimate
+ * admin payload rather than below it. 100 sources x 100 relation rows + 100 x 100 target
+ * rows = 20,000 for a depth-1 page, and the depth-2 continuation adds another ~10,000
+ * (measured 20,200 rows on real D1 for the public list shape in
+ * `tests/public/r7-populate-truncated-body.test.ts`). 40,000 keeps every one of those
+ * whole while still bounding the materialization.
+ */
+export const ADMIN_POPULATE_MAX_RELATION_ROWS = 40_000
+
 /** Mutable per-request counter shared by every recursion level of one populate. */
 export type PopulateBudget = {
   used: number
@@ -72,8 +112,8 @@ export type PopulateBudget = {
   /** Highest populate depth actually executed under this budget. */
   depthReached: number
   /**
-   * ANY channel degraded this payload: statement ceiling, dropped sources or row ceiling.
-   * This is what the public response body flag reports.
+   * ANY channel degraded this payload: statement ceiling, dropped sources, the global row
+   * ceiling or a per-source relation-row cap. This is what the response body flag reports.
    */
   truncated: boolean
   /** Narrower: the statement ceiling itself refused a reserved batch. */
@@ -82,6 +122,14 @@ export type PopulateBudget = {
   rowsExhausted: boolean
   /** Sources past `RELATION_SOURCE_MAX_IDS` that received zero relation reads. */
   sourcesDropped: number
+  /**
+   * Sources that WERE read and hit `RELATION_ROWS_MAX_PER_SOURCE`, so at least one relation
+   * row per flagged source was dropped. Reported by the repository through `onRowCap`
+   * because nothing above the flattened return value can tell 100 from 100,000.
+   */
+  sourcesAtRowCap: number
+  /** Narrower: at least one source hit the per-source relation-row cap. */
+  rowsTruncated: boolean
 }
 
 const budgetStorage = new AsyncLocalStorage<PopulateBudget>()
@@ -98,9 +146,13 @@ export function getActivePopulateBudget(): Readonly<PopulateBudget> | undefined 
 /**
  * Run `fn` with a fresh statement budget bound to the async frame, so every nested
  * `populateMany` recursion — and both repository seams below — shares ONE counter.
- * Outside a budget scope the repositories stay unbounded (admin/authenticated callers
- * that predate this ticket keep their exact behaviour); pass an explicit `max` to opt
- * any caller in. The returned object reports whether the payload was truncated so the
+ * Outside a budget scope the repositories stay unbounded and NOTHING IS REPORTED:
+ * `consumeStatements` returns true with no ancestor and `reportDroppedSources` only marks
+ * a budget that exists, so an unwrapped caller silently gets a capped payload. Every
+ * populate entry point is therefore wrapped — the three public read paths
+ * (`public.service.ts`) with `POPULATE_MAX_RELATION_STATEMENTS` and the two admin ones
+ * (`entries.service.ts`) with the wider `ADMIN_POPULATE_MAX_RELATION_STATEMENTS`.
+ * The returned object reports whether the payload was truncated so the
  * service/controller can surface it — there is deliberately no global/singleton flag.
  *
  * `context.maxRows` overrides the row ceiling for one request (defaults to
@@ -118,6 +170,14 @@ export async function runWithPopulateBudget<T>(
   rowsUsed: number
   maxRows: number
   sourcesDropped: number
+  /** Narrower: the statement ceiling refused a reservation. */
+  statementsExhausted: boolean
+  /** Narrower: the global row ceiling stopped the descent. */
+  rowsExhausted: boolean
+  /** Sources read in full, but with relation rows dropped by the per-source cap. */
+  sourcesAtRowCap: number
+  /** Narrower: the per-source relation-row cap dropped at least one row. */
+  rowsTruncated: boolean
 }> {
   const budget: PopulateBudget = {
     used: 0,
@@ -129,6 +189,8 @@ export async function runWithPopulateBudget<T>(
     statementsExhausted: false,
     rowsExhausted: false,
     sourcesDropped: 0,
+    sourcesAtRowCap: 0,
+    rowsTruncated: false,
   }
   const entries = await budgetStorage.run(budget, fn)
   if (budget.statementsExhausted) {
@@ -152,6 +214,10 @@ export async function runWithPopulateBudget<T>(
     rowsUsed: budget.rowsUsed,
     maxRows: budget.maxRows,
     sourcesDropped: budget.sourcesDropped,
+    statementsExhausted: budget.statementsExhausted,
+    rowsExhausted: budget.rowsExhausted,
+    sourcesAtRowCap: budget.sourcesAtRowCap,
+    rowsTruncated: budget.rowsTruncated,
   }
 }
 
@@ -213,6 +279,40 @@ function reportDroppedSources(
     maxSources: RELATION_SOURCE_MAX_IDS,
     dropped,
     depth,
+  })
+}
+
+/**
+ * Report sources the repository capped at `RELATION_ROWS_MAX_PER_SOURCE` after reading them.
+ *
+ * The repository detects this (select `cap + 1`, drop the sentinel) and hands it back through
+ * `onRowCap`, because the flattened row list it returns cannot carry it: 100 rows for a source
+ * with 100 links and 100 rows for a source with 150 are the same value. Metered and logged
+ * under its OWN name for the same reason `sourcesDropped` is — a statement-budget alert must
+ * not be blamed for a per-source row cap, and vice versa. All channels still roll up into the
+ * single `truncated` signal the response carries.
+ *
+ * Also works with no budget on the frame (a caller that forgot to wrap still gets a log and a
+ * metric), but with no budget there is nothing to mark, so such a caller cannot REPORT the
+ * shortfall in its response — which is exactly why every populate entry point is wrapped.
+ */
+function reportRowCapTruncation(
+  budget: PopulateBudget | undefined,
+  signal: RelationRowCapSignal,
+  depth: number
+): void {
+  if (signal.sourcesAtRowCap <= 0) return
+  if (budget) {
+    budget.sourcesAtRowCap += signal.sourcesAtRowCap
+    budget.rowsTruncated = true
+    budget.truncated = true
+  }
+  incrementMetric('populate_row_cap_truncated_total', {})
+  logger.warn('populate_row_cap_truncated', {
+    sourcesAtRowCap: signal.sourcesAtRowCap,
+    maxRowsPerSource: signal.maxRowsPerSource,
+    depth,
+    insideBudget: Boolean(budget),
   })
 }
 
@@ -369,11 +469,16 @@ export const relationsResolver = {
       // already produces when a relation query returns nothing — never a partial object.
       return entriesList as PopulatedEntry[]
     }
+    // `onRowCap` is the only channel by which the per-source row cap can reach this
+    // budget: `allRelations` is already flattened and post-drop at this point.
+    const onRowCap: RelationRowCapObserver = (signal) =>
+      reportRowCapTruncation(budget, signal, depth)
     const allRelations = await relationsRepository.findBySourceEntries(
       db,
       entryIds,
       fieldNames.length > 0 ? fieldNames : undefined,
-      tenantId
+      tenantId,
+      onRowCap
     )
     chargeRows(budget, allRelations.length, depth)
 

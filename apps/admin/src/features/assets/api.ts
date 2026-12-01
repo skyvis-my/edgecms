@@ -90,7 +90,13 @@ export function useSemanticAssetSearch(input: SearchAssetsInput, enabled = true)
   }, [normalizedQuery])
   return useQuery({
     queryKey: assetsKeys.search(debouncedQuery, input.folder ?? '', input.mimeTypePrefix ?? ''),
-    queryFn: async () => edenPost<Asset[]>('/admin/assets/search', input),
+    // The key is derived from `debouncedQuery`, so the body must be too. Posting
+    // the live `input` let anything typed inside the 300ms window fire a request
+    // for the newest text whose response was then cached under the OLD key — and
+    // `staleTime: 15_000` served that mismatched payload straight from cache with
+    // no network request to correct it.
+    queryFn: async () =>
+      edenPost<Asset[]>('/admin/assets/search', { ...input, query: debouncedQuery }),
     enabled: enabled && debouncedQuery.length > 2,
     staleTime: 15_000,
   })

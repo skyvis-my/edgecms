@@ -12,8 +12,10 @@ import { buildMessagesForEvent } from '@/webhooks/queue-producer'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createDb } from '@/database/db'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { sweepScheduleIntents } from '@/scheduling/schedule-intents.repository'
 import { relayOutbox } from '@/webhooks/outbox-relay'
+import { isRetentionPruneError } from '@/webhooks/outbox.repository'
 import { DEAD_DELIVERIES_QUEUE_NAME } from '@/webhooks/dead-letter.repository'
 import { assetsService } from '@/assets/assets.service'
 import { aiImportService } from '@/ai/imports.service'
@@ -88,6 +90,9 @@ export default worker
  *
  * Two degradations are handled explicitly:
  *  - a pass that reports no `pruned` field stops the loop and reports `inconclusive`;
+ *  - a pass whose prune REJECTED with the tagged retention-prune error (round-8 Defect 2)
+ *    breaks as `inconclusive`, logs `cron_retention_prune_inconclusive`, and throws so the
+ *    sweep lands on cron_sweep_failed — a thrown prune must never read as converged;
  *  - the backlog COUNT only runs on the non-converged path, and any failure there is swallowed into
  *    `backlog: null` — observability must never turn a successful prune into a failed sweep.
  * Only the first pass relays; later passes pass limit 0 so draining cannot multiply queue.send
@@ -105,18 +110,25 @@ async function drainRetentionPrune(
   let deliveries = 0
   let converged = false
   let inconclusive = false
+  let pruneError: string | null = null
 
   while (passes < budget.maxPasses) {
-    const result = await relayOutbox(
-      db,
-      env.WEBHOOK_QUEUE,
-      (event) => buildMessagesForEvent(db, event),
-      {
+    let result: Awaited<ReturnType<typeof relayOutbox>>
+    try {
+      result = await relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), {
         limit: passes === 0 ? budget.relayLimit : 0,
         staleOnlyMs: 60_000,
         prune: { olderThanDays: budget.olderThanDays, limit: budget.pruneLimit, deliveries: true },
-      }
-    )
+      })
+    } catch (err) {
+      // Round-8 Defect 2: the prunes now REJECT (tagged) instead of returning 0 on a
+      // D1 outage. Record the inconclusive outcome and fail the sweep — converging on
+      // fake zeros here is what made retention claim success during an outage.
+      if (!isRetentionPruneError(err)) throw err
+      inconclusive = true
+      pruneError = err instanceof Error ? err.message : String(err)
+      break
+    }
     passes += 1
     const pruned = result?.pruned
     if (!pruned) {
@@ -170,6 +182,14 @@ async function drainRetentionPrune(
     logger.warn('cron_retention_prune_incomplete', { ...summary, cronBudget: budget })
   }
 
+  if (pruneError) {
+    summary.pruneError = pruneError
+    logger.warn('cron_retention_prune_inconclusive', { ...summary, cronBudget: budget })
+    // Fail the sweep instead of resolving: a resolving summary would hit runSweep's
+    // cron_sweep_ok path and report retention success for a prune that errored out.
+    throw new Error(`retention_prune_inconclusive: ${pruneError}`)
+  }
+
   return summary
 }
 
@@ -205,15 +225,56 @@ async function handleScheduled(
     schedule_intents: () => sweepScheduleIntents(db, env, { limit: 50 }),
     webhook_outbox: () =>
       relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), { limit: 50, staleOnlyMs: 60_000 }),
-    asset_gc: () =>
-      assetsService.gcSoftDeleted(db, env.MEDIA, { limit: 50 }, env, (promise) => ctx.waitUntil(promise)),
+    // Round-8 Defect 2 / lane pi2 Defect 1: `asset_gc` must not resolve "ok" when the
+    // r2_gc_outbox queue could not be READ. sweepR2GcOutbox contains its own claim
+    // failure (an unhandled throw here is a user-visible 500 on POST /gc and aborts the
+    // owed deletes), but it now reports `inconclusive`, and gcSoftDeleted carries it.
+    // The consequence of missing it is silent: the owed R2 objects stay billed with
+    // nothing but the next cron pass able to reclaim them, so the pass surfaces as its
+    // own error event and then throws, exactly like ai_import_purge's inconclusive arm.
+    asset_gc: async () => {
+      const result = await assetsService.gcSoftDeleted(
+        db,
+        env.MEDIA,
+        { limit: 50 },
+        env,
+        (promise) => ctx.waitUntil(promise)
+      )
+      const r2Gc = (result as { r2Gc?: { deleted?: number; failed?: number; inconclusive?: boolean; reason?: string } } | undefined)?.r2Gc
+      if (r2Gc?.inconclusive === true) {
+        incrementMetric('cron_asset_gc_inconclusive_total', { cron })
+        logger.error('cron_asset_gc_inconclusive', {
+          cron,
+          sweep: 'asset_gc',
+          r2Gc,
+          deletedIds: (result as { deletedIds?: string[] } | undefined)?.deletedIds?.length ?? 0,
+          r2Failures: (result as { r2Failures?: string[] } | undefined)?.r2Failures?.length ?? 0,
+          reason: r2Gc.reason ?? 'r2_gc_outbox sweep reported inconclusive',
+          note: 'owed R2 deletes are still queued; this pass reclaimed nothing',
+        })
+        // Throw so runSweep lands on cron_sweep_failed instead of logging
+        // `cron_sweep_ok` for a pass that never read the queue.
+        throw new Error(
+          `asset_gc_inconclusive: ${r2Gc.reason ?? 'r2_gc_outbox queue unreadable'}`
+        )
+      }
+      return result
+    },
     // Registered with waitUntil like asset_gc's tracked work, but nothing here is detached
     // from the awaited sweep: the purge stamps a row only after its R2 delete lands, so the
     // delete outcome must stay inside the observed path (see r3b-import-source-expiry.test.ts).
-    ai_import_purge: () => {
+    // Round-8 Defect 1: the sweep must not resolve "ok" when the expired set is unreadable
+    // (inconclusive) or when rows exhausted their purge attempt budget (wedged) — those now
+    // surface as cron_sweep_failed, next to the service's ai_import_purge_wedged warn event.
+    ai_import_purge: async () => {
       const sweep = aiImportService.purgeExpiredSources(db, env, { limit: 50 })
       ctx.waitUntil(sweep)
-      return sweep
+      const result = await sweep
+      if (result.inconclusive) throw new Error('ai_import_purge_inconclusive: expired set unreadable')
+      if (result.wedged !== 0) {
+        throw new Error(`ai_import_purge_wedged: ${result.wedged} row(s) exhausted the purge attempt budget`)
+      }
+      return result
     },
     cache_tags: () => sweepCacheTags(db),
     retention_prune_light: () =>

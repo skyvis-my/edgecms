@@ -39,7 +39,7 @@ describe('sweepsForCron', () => {
   })
 
   it('dispatches the daily retention cron to the webhook/outbox prune only', () => {
-    expect(sweepsForCron('0 3 * * *')).toEqual({ sweeps: ['retention_prune'], known: true })
+    expect(sweepsForCron('7 3 * * *')).toEqual({ sweeps: ['retention_prune'], known: true })
   })
 
   it('falls back to ALL sweeps for an unknown cron and flags it', () => {
@@ -51,6 +51,56 @@ describe('sweepsForCron', () => {
   it('covers every sweep exactly once across the plan', () => {
     const planned = Object.values(CRON_SWEEPS).flat()
     expect([...planned].sort()).toEqual([...SWEEP_NAMES].sort())
+  })
+})
+
+// R9-M4 regression: the step crons */5, */15 and */30 all fire at the top of 03:00 UTC.
+// The daily retention prune runs a 20s drain loop (RETENTION_PRUNE_BUDGET.deadlineMs), so
+// sharing a minute inside that window with the step sweeps — Worker invocations competing
+// for D1 connections — is exactly when it is most likely to hit its deadline and report an
+// inconclusive drain. The schedule was moved to 03:07. This invariant is computed from the
+// CRON_SWEEPS keys themselves: no punctual schedule (fixed minute AND fixed hour) may share
+// a firing minute inside 03:00–03:14 with any other schedule. Step-vs-step overlap at the
+// window edges is the pre-existing, deliberate cadence design and stays tolerated. The test
+// therefore passes for any future non-coincident minute and fails the moment a punctual
+// schedule is moved back onto a minute another schedule already fires (e.g. 0 3 * * *).
+describe('03:00–03:14 coincidence window', () => {
+  const WINDOW_START = 0
+  const WINDOW_END = 14
+  const WINDOW_HOUR = 3
+
+  // Deterministic expansion for the simple field grammar CRON_SWEEPS actually uses:
+  // `*`, a step field (star, slash, N), or a plain number. Any other shape fails
+  // loudly rather than being silently skipped (a vacuous pass is worse than no invariant).
+  function fieldMatches(field: string, value: number): boolean {
+    expect(field).toMatch(/^(\*(\/\d+)?|\d+)$/)
+    if (field === '*') return true
+    const step = /^\*\/(\d+)$/.exec(field)
+    if (step) return value % Number(step[1]) === 0
+    return value === Number(field)
+  }
+
+  it('no punctual schedule shares a firing minute with another schedule in the window', () => {
+    const fired = new Map<number, string[]>()
+    const punctual = new Set<string>()
+    for (const cron of Object.keys(CRON_SWEEPS)) {
+      const fields = cron.trim().split(/\s+/)
+      expect(fields.length).toBe(5)
+      const [minuteField = '*', hourField = '*'] = fields
+      if (!fieldMatches(hourField, WINDOW_HOUR)) continue
+      if (/^\d+$/.test(minuteField) && /^\d+$/.test(hourField)) punctual.add(cron)
+      for (let minute = WINDOW_START; minute <= WINDOW_END; minute++) {
+        if (!fieldMatches(minuteField, minute)) continue
+        fired.set(minute, [...(fired.get(minute) ?? []), cron])
+      }
+    }
+    const collisions = [...fired.entries()]
+      .filter(([minute, crons]) => crons.some((c) => punctual.has(c)) && crons.length > 1)
+      .map(
+        ([minute, crons]) =>
+          `03:${String(minute).padStart(2, '0')} claimed by ${crons.join(' + ')} (punctual schedule coincides)`
+      )
+    expect(collisions).toEqual([])
   })
 })
 

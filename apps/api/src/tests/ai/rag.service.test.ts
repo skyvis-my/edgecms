@@ -74,9 +74,14 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
   describe('getEmbedding', () => {
     it('produces deterministic 768-dimensional normalized embeddings for fallback', async () => {
       const vector = await getEmbedding(undefined, 'EdgeCMS Cloudflare Workers')
-      expect(vector).toHaveLength(768)
+      // r10u F3: `getEmbedding` now returns `number[] | null`, and `null` is
+      // reserved for "credentials configured but the model did not answer". An
+      // UNCONFIGURED env must still yield the deterministic stand-in — this is the
+      // documented dev/test mode, so it is pinned explicitly rather than assumed.
+      expect(vector).not.toBeNull()
+      expect(vector!).toHaveLength(768)
       // Magnitude check
-      const magnitude = Math.sqrt(vector.reduce((sum, v) => sum + v * v, 0))
+      const magnitude = Math.sqrt(vector!.reduce((sum, v) => sum + v * v, 0))
       expect(magnitude).toBeGreaterThan(0.99)
       expect(magnitude).toBeLessThan(1.01)
 

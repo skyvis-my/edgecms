@@ -1,7 +1,7 @@
 import '../../../test-utils/setup'
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { renderHook, waitFor } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 
 const edenGet = vi.fn()
@@ -85,11 +85,59 @@ describe('assets api hooks', () => {
 
     await waitFor(() => expect(enabledSearch.result.current.isSuccess).toBe(true))
 
+    // The request body must carry the SAME normalized value the cache key was
+    // built from. It used to post the live `input` object (`query: '  hero  '`)
+    // while keying the result under the debounced/trimmed `'hero'`, so anything
+    // typed inside the 300ms window was cached under a key that does not describe
+    // it — and with staleTime 15s the user then read those mismatched results from
+    // cache with no network request at all.
     expect(edenPost).toHaveBeenCalledWith('/admin/assets/search', {
-      query: '  hero  ',
+      query: 'hero',
       folder: 'banners',
       mimeTypePrefix: 'image/',
     })
+    expect(
+      queryClient.getQueryData(assetsKeys.search('hero', 'banners', 'image/'))
+    ).toEqual([{ id: 'asset-1', filename: 'hero.png', mimeType: 'image/png' }])
+  })
+
+  it('never caches a response under a key that describes a different query', async () => {
+    const { assetsKeys, useSemanticAssetSearch } = await import('./api')
+    const { wrapper, queryClient } = createWrapper()
+    // Echo the request back as the payload, so a cache entry can be checked against
+    // the query it was actually fetched for instead of against a call index.
+    edenPost.mockImplementation(async (_path: string, body: { query: string }) => [
+      { id: `hit-for-${body.query}`, filename: `${body.query}.png`, mimeType: 'image/png' },
+    ])
+
+    const search = renderHook(
+      ({ q }: { q: string }) => useSemanticAssetSearch({ query: q, folder: 'icons' }),
+      { wrapper, initialProps: { q: 'logo' } }
+    )
+    await waitFor(() => expect(edenPost).toHaveBeenCalledTimes(1))
+    expect((edenPost.mock.calls[0]![1] as { query: string }).query).toBe('logo')
+    await waitFor(() =>
+      expect(queryClient.getQueryData(assetsKeys.search('logo', 'icons', ''))).toEqual([
+        { id: 'hit-for-logo', filename: 'logo.png', mimeType: 'image/png' },
+      ])
+    )
+
+    // Keep typing: 'logo' -> 'logos'. The 300ms debounce has not elapsed, so the
+    // observer is still keyed under 'logo'. A fetch that starts inside this window
+    // (an explicit refetch, a retry, a focus/reconnect refetch) used to post the
+    // live value, so the 'logos' payload was written into the 'logo' cache entry —
+    // and with staleTime 15_000 the user then read those mismatched results straight
+    // from cache with no network request to correct them.
+    search.rerender({ q: 'logos' })
+    await act(async () => {
+      await search.result.current.refetch()
+    })
+
+    expect(edenPost).toHaveBeenCalledTimes(2)
+    expect((edenPost.mock.calls[1]![1] as { query: string }).query).toBe('logo')
+    expect(queryClient.getQueryData(assetsKeys.search('logo', 'icons', ''))).toEqual([
+      { id: 'hit-for-logo', filename: 'logo.png', mimeType: 'image/png' },
+    ])
   })
 
   it('invalidates asset list after upload and delete mutations', async () => {

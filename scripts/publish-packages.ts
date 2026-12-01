@@ -29,6 +29,10 @@ export type PackQualification = {
   fileCount: number
   unpackedSize: number
   dryRunPassed: boolean
+  /** Number of concrete entry-point targets (exports/main/module/types/browser/bin) verified against the packed file list. */
+  entryPointsChecked: number
+  /** Pattern-style exports (e.g. "./*": "./dist/*.js") recorded as prefix-checked, not literal-file-checked. */
+  entryPointPatterns: string[]
 }
 
 export type TagVersionCheck = {
@@ -116,12 +120,247 @@ export function checkTagVersion(repoRoot: string, tag: string): TagVersionCheck 
   return { ok: mismatches.length === 0, tag, expectedVersion, checked, mismatches }
 }
 
-export function qualifyPackage(repoRoot: string, pkg: PackageInfo): PackQualification {
+type NpmRunner = (args: string[], cwd: string) => { status: number | null; stdout: string; stderr: string }
+
+const npmPackRunner: NpmRunner = (args, cwd) => {
+  const res = spawnSync('npm', args, { cwd, encoding: 'utf8' })
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' }
+}
+
+/**
+ * Normalize a path from an npm pack file listing (dry-run JSON `files[].path`,
+ * or a `tar -tzf` line) into a package-root-relative tarball entry name. The
+ * dry-run JSON already emits package-relative paths (measured on npm 11.12.1);
+ * real `tar` listings carry a `package/` prefix, so both are accepted.
+ */
+function normalizePackedPath(raw: string): string {
+  let p = raw.trim().replace(/\\/g, '/')
+  if (p.startsWith('/')) p = p.slice(1)
+  if (p.startsWith('package/')) p = p.slice('package/'.length)
+  return p
+}
+
+/**
+ * Extract the packed file set from an `npm pack --json` entry, FAILING CLOSED
+ * whenever the listing is missing, empty, or unparseable. An empty file list
+ * must never be treated as "nothing to check": `pack.files?.length ?? 0` silently
+ * yielding 0 is the vacuous-pass pattern this gate exists to eliminate.
+ */
+export function extractPackedFilePaths(pack: unknown, pkgName: string): Set<string> {
+  const raw = (pack as { files?: unknown } | null | undefined)?.files
+  const emptyListError = () =>
+    new Error(
+      `npm pack --json returned no usable file list for ${pkgName} ` +
+        '(missing, empty, or entries without a path). Refusing to qualify a package ' +
+        'whose packed contents cannot be enumerated — a guard over an empty file list passes vacuously.'
+    )
+  if (!Array.isArray(raw) || raw.length === 0) throw emptyListError()
+  const files = new Set<string>()
+  for (const entry of raw) {
+    const p = typeof entry === 'string' ? entry : (entry as { path?: unknown } | null)?.path
+    if (typeof p !== 'string' || p.trim() === '') continue
+    const norm = normalizePackedPath(p)
+    // Directory entries (trailing slash) and normalization residue are not files.
+    if (norm !== '' && !norm.endsWith('/')) files.add(norm)
+  }
+  if (files.size === 0) throw emptyListError()
+  if (!files.has('package.json')) {
+    throw new Error(
+      `npm pack file list for ${pkgName} does not contain package.json — the listing is ` +
+        'incomplete, so entry-point verification would be meaningless. Refusing to qualify.'
+    )
+  }
+  return files
+}
+
+export type DeclaredEntryPoint = {
+  /** Manifest location that declared the target, e.g. `exports["./react"]["import"]`, `main`, `bin["x"]`. */
+  key: string
+  /** Raw declared value (may start with `./`, may contain `*`). */
+  target: string
+  pattern: boolean
+}
+
+function normalizeEntryTarget(target: string): string {
+  return target.startsWith('./') ? target.slice(2) : target
+}
+
+function entryTargetIsAssertable(target: string): boolean {
+  if (target === '') return false
+  // URLs (node:`imports` style or http) and absolute paths can never be tarball entries.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(target)) return false
+  if (target.startsWith('/')) return false
+  return true
+}
+
+/**
+ * Static directory prefix of a pattern target — for `./*` -> `./dist/*.js` that
+ * is `dist/`. A pattern cannot be asserted as a literal file, so the strongest
+ * defensible check is "at least one packed file lives under this prefix"
+ * (catches a wholly-excluded/never-built `dist/`). Patterns without any static
+ * directory segment cannot be asserted at all and are SKIPPED, documented in
+ * `entryPointPatterns`, rather than pretended over.
+ */
+function patternStaticPrefix(target: string): string {
+  const before = normalizeEntryTarget(target.slice(0, target.indexOf('*')))
+  const cut = before.lastIndexOf('/')
+  return cut === -1 ? '' : before.slice(0, cut + 1)
+}
+
+const PLAIN_ENTRY_FIELDS = ['main', 'module', 'types', 'typings'] as const
+
+/**
+ * Flat entry-point targets outside `exports`: main/module/types/typings,
+ * browser (string form, or relative-path values in the object form — `false`
+ * is a deliberate exclusion and bare names are module remaps, neither is a
+ * file), and bin (string or map).
+ */
+function plainEntryTargets(manifest: Record<string, any>): { key: string; target: string }[] {
+  const targets: { key: string; target: string }[] = []
+  for (const field of PLAIN_ENTRY_FIELDS) {
+    const value = manifest[field]
+    if (typeof value === 'string' && value !== '') targets.push({ key: field, target: value })
+  }
+  const browser = manifest.browser
+  if (typeof browser === 'string' && browser !== '') {
+    targets.push({ key: 'browser', target: browser })
+  } else if (browser && typeof browser === 'object' && !Array.isArray(browser)) {
+    for (const [name, value] of Object.entries(browser)) {
+      if (typeof value === 'string' && value.startsWith('.')) {
+        targets.push({ key: `browser["${name}"]`, target: value })
+      }
+    }
+  }
+  const bin = manifest.bin
+  if (typeof bin === 'string' && bin !== '') {
+    targets.push({ key: 'bin', target: bin })
+  } else if (bin && typeof bin === 'object' && !Array.isArray(bin)) {
+    for (const [name, value] of Object.entries(bin)) {
+      if (typeof value === 'string' && value !== '') targets.push({ key: `bin["${name}"]`, target: value })
+    }
+  }
+  return targets
+}
+
+function collectExportLeaves(node: unknown, key: string, out: DeclaredEntryPoint[]): void {
+  if (typeof node === 'string') {
+    out.push({ key, target: node, pattern: node.includes('*') })
+    return
+  }
+  if (Array.isArray(node)) {
+    node.forEach((item, i) => collectExportLeaves(item, `${key}[${i}]`, out))
+    return
+  }
+  if (node && typeof node === 'object') {
+    for (const [child, value] of Object.entries(node)) {
+      collectExportLeaves(value, `${key}["${child}"]`, out)
+    }
+  }
+}
+
+/** Every entry-point target the manifest advertises to consumers, exports included. */
+export function collectDeclaredEntryPoints(manifest: Record<string, any>): DeclaredEntryPoint[] {
+  const out: DeclaredEntryPoint[] = plainEntryTargets(manifest).map((t) => ({
+    key: t.key,
+    target: t.target,
+    pattern: t.target.includes('*'),
+  }))
+  if (manifest.exports !== undefined && manifest.exports !== null) {
+    collectExportLeaves(manifest.exports, 'exports', out)
+  }
+  return out
+}
+
+export type MissingEntryPoint = {
+  key: string
+  target: string
+  reason: string
+}
+
+/**
+ * Structural check of one `exports` node against the packed file set:
+ * - string: literal target must be in the set; `*` pattern targets are
+ *   asserted via their static prefix (or skipped when unassertable, see
+ *   patternStaticPrefix).
+ * - array: Node resolves array exports with FIRST-EXISTING fallback semantics,
+ *   so the node is satisfied when ANY variant resolves; it is reported missing
+ *   only when every variant is absent.
+ * - object: conditional/subpath map — every key (import/require/types/default,
+ *   nested conditions, subpaths) is an independent resolution path, so ALL
+ *   children must resolve.
+ * `false` values (intentional "do not resolve here") are not strings and pass.
+ */
+function checkExportNode(
+  node: unknown,
+  key: string,
+  packed: ReadonlySet<string>
+): MissingEntryPoint[] {
+  if (typeof node === 'string') {
+    if (!entryTargetIsAssertable(node)) return []
+    if (node.includes('*')) {
+      const prefix = patternStaticPrefix(node)
+      if (prefix === '') {
+        // No static directory: nothing can be asserted; recorded as a pattern,
+        // not silently treated as verified.
+        return []
+      }
+      for (const file of packed) {
+        if (file.startsWith(prefix)) return []
+      }
+      return [
+        {
+          key,
+          target: node,
+          reason: `pattern export ships no file under "${prefix}" (directory excluded from the tarball or never built)`,
+        },
+      ]
+    }
+    const rel = normalizeEntryTarget(node)
+    return packed.has(rel)
+      ? []
+      : [{ key, target: node, reason: 'declared entry point is not present in the packed tarball file list' }]
+  }
+  if (Array.isArray(node)) {
+    if (node.length === 0) return []
+    const variantMisses = node.map((item, i) => checkExportNode(item, `${key}[${i}]`, packed))
+    if (variantMisses.some((misses) => misses.length === 0)) return []
+    return variantMisses.flat()
+  }
+  if (node && typeof node === 'object') {
+    return Object.entries(node).flatMap(([child, value]) =>
+      checkExportNode(value, `${key}["${child}"]`, packed)
+    )
+  }
+  return []
+}
+
+/**
+ * All advertised entry points that are NOT resolvable inside the packed file
+ * set. An empty `packed` set (never reached from qualifyPackage, which fails
+ * closed first, but callers may pass one) makes every concrete target missing:
+ * the check degrades to FAIL, never to a vacuous pass.
+ */
+export function findMissingEntryPoints(
+  manifest: Record<string, any>,
+  packed: ReadonlySet<string>
+): MissingEntryPoint[] {
+  const missing: MissingEntryPoint[] = []
+  for (const t of plainEntryTargets(manifest)) {
+    missing.push(...checkExportNode(t.target, t.key, packed))
+  }
+  if (manifest.exports !== undefined && manifest.exports !== null) {
+    missing.push(...checkExportNode(manifest.exports, 'exports', packed))
+  }
+  return missing
+}
+
+export function qualifyPackage(
+  repoRoot: string,
+  pkg: PackageInfo,
+  runNpm: NpmRunner = npmPackRunner
+): PackQualification {
   const pkgDir = join(repoRoot, pkg.dir)
-  const result = spawnSync('npm', ['pack', '--dry-run', '--json'], {
-    cwd: pkgDir,
-    encoding: 'utf8',
-  })
+  const result = runNpm(['pack', '--dry-run', '--json'], pkgDir)
   if (result.status !== 0) {
     throw new Error(`npm pack --dry-run failed for ${pkg.name}:\n${result.stderr || result.stdout}`)
   }
@@ -130,17 +369,32 @@ export function qualifyPackage(repoRoot: string, pkg: PackageInfo): PackQualific
     throw new Error(`Invalid npm pack output for ${pkg.name}:\n${result.stdout}`)
   }
   const [pack] = JSON.parse(result.stdout.slice(jsonIndex))
+  // Fail closed on an absent/empty/unparseable listing BEFORE any entry check, so
+  // the aggregate counts below can never describe a package we did not inspect.
+  const packedFiles = extractPackedFilePaths(pack, pkg.name)
+  const manifest = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
+  const missing = findMissingEntryPoints(manifest, packedFiles)
+  if (missing.length > 0) {
+    throw new Error(
+      `Entry-point verification failed for ${pkg.name}: package.json advertises targets that are ` +
+        `NOT inside the packed tarball, so a consumer import/resolve would fail. Missing: ` +
+        missing.map((m) => `${m.key} -> ${m.target} (${m.reason})`).join('; ')
+    )
+  }
+  const declared = collectDeclaredEntryPoints(manifest)
   return {
     name: pack.name ?? pkg.name,
     version: pack.version ?? '0.0.0',
     filename: pack.filename ?? `${pkg.name}.tgz`,
-    fileCount: pack.files?.length ?? 0,
+    fileCount: packedFiles.size,
     unpackedSize: pack.unpackedSize ?? 0,
     dryRunPassed: true,
+    entryPointsChecked: declared.length,
+    entryPointPatterns: declared
+      .filter((d) => d.pattern)
+      .map((d) => `${d.key}: ${d.target}`),
   }
 }
-
-type NpmRunner = (args: string[], cwd: string) => { status: number | null; stdout: string; stderr: string }
 
 function findTarball(dir: string): string {
   const tgz = readdirSync(dir).find((f) => f.endsWith('.tgz'))
@@ -315,6 +569,18 @@ export function stagePublishTarball(
   if (finalManifest.private !== undefined) {
     throw new Error(`Staged artifact for ${pkg.name} still declares "private"`)
   }
+  // The staged tarball is the artifact that actually gets uploaded, so the
+  // advertised entry points are re-verified against ITS real contents, not just
+  // against the source-directory dry run. An empty listing is impossible here
+  // (readTarballManifest already failed to extract package/package.json), but
+  // findMissingEntryPoints would still report every concrete target as missing.
+  const missingEntries = findMissingEntryPoints(finalManifest, finalFiles)
+  if (missingEntries.length > 0) {
+    throw new Error(
+      `Staged artifact for ${pkg.name} is missing declared entry points: ` +
+        missingEntries.map((m) => `${m.key} -> ${m.target} (${m.reason})`).join('; ')
+    )
+  }
   return finalTarball
 }
 
@@ -337,7 +603,12 @@ export async function runPublishPackages(
     const qual = qualifyPackage(repoRoot, pkg)
     qualifications.push(qual)
     console.log(
-      `✓ Qualified ${qual.name}@${qual.version} (${qual.fileCount} files, ${qual.unpackedSize} bytes)`
+      `✓ Qualified ${qual.name}@${qual.version} (${qual.fileCount} files, ${qual.unpackedSize} bytes, ` +
+        `${qual.entryPointsChecked} entry points verified inside the pack` +
+        (qual.entryPointPatterns.length > 0
+          ? `, pattern exports prefix-checked only: ${qual.entryPointPatterns.join(', ')}`
+          : '') +
+        ')'
     )
   }
 

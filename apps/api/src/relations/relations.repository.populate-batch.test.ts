@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'bun:test'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import type { Database } from '@/database/db'
-const { relationsRepository } = await import(`./relations.repository?bypass=${Date.now()}`)
+const { relationsRepository, RELATION_ROWS_MAX_PER_SOURCE } = await import(
+  `./relations.repository?bypass=${Date.now()}`
+)
 
 /**
  * sqlite-proxy driver returning relations per source. Column order matches
@@ -49,13 +51,60 @@ describe('relationsRepository.findBySourceEntries populate truncation', () => {
     for (const source of sources) {
       expect(bySource.get(source)).toBe(source === 'e0' ? 100 : 2)
     }
-    // Bounded: one query per source, each capped at 100 rows.
+    // No source may ever smuggle more than the documented per-source cap into a payload,
+    // however the fake driver answers.
+    expect(Math.max(...bySource.values())).toBeLessThanOrEqual(RELATION_ROWS_MAX_PER_SOURCE)
+    // Bounded: one query per source, each capped at RELATION_ROWS_MAX_PER_SOURCE rows.
     expect(captured.length).toBe(100)
     for (const query of captured) {
       expect(query.sql).toMatch(/limit/i)
-      expect(query.params).toContain(100)
+      // R8-λ2: the read asks for cap+1 so an overflowing source is DETECTED, not silently
+      // cut. Asserting the sentinel (not the bare cap) is what makes a regression to a
+      // silent `limit 100` impossible to hide.
+      expect(query.params).toContain(RELATION_ROWS_MAX_PER_SOURCE + 1)
       expect(query.params).toContain('t1')
+      // R8-λ2: truncation must be deterministic, so the window is ordered by
+      // (sortOrder, id) rather than left to SQLite rowid order.
+      expect(query.sql).toMatch(/order by\s+"relations"\."sortOrder",\s*"relations"\."id"/i)
     }
+  })
+
+  it('drops the cap+1 sentinel and reports the source that overflowed', async () => {
+    const { db, captured } = makeDb(() => RELATION_ROWS_MAX_PER_SOURCE + 1)
+    const signals: Array<{ sourcesAtRowCap: number; maxRowsPerSource: number }> = []
+
+    const rows = await relationsRepository.findBySourceEntries(
+      db,
+      ['overflow-a', 'overflow-b'],
+      undefined,
+      't1',
+      (signal: { sourcesAtRowCap: number; maxRowsPerSource: number }) => signals.push(signal)
+    )
+
+    // The sentinel row proves overflow happened; it must never reach the caller.
+    expect(rows.length).toBe(RELATION_ROWS_MAX_PER_SOURCE * 2)
+    expect(captured.length).toBe(2)
+    expect(signals).toEqual([
+      { sourcesAtRowCap: 2, maxRowsPerSource: RELATION_ROWS_MAX_PER_SOURCE },
+    ])
+  })
+
+  it('reports nothing when a source lands exactly on the cap (no false positive)', async () => {
+    const { db } = makeDb(() => RELATION_ROWS_MAX_PER_SOURCE)
+    const signals: Array<{ sourcesAtRowCap: number }> = []
+
+    const rows = await relationsRepository.findBySourceEntries(
+      db,
+      ['exact'],
+      undefined,
+      't1',
+      (signal: { sourcesAtRowCap: number; maxRowsPerSource: number }) => {
+        signals.push(signal)
+      }
+    )
+
+    expect(rows.length).toBe(RELATION_ROWS_MAX_PER_SOURCE)
+    expect(signals).toEqual([])
   })
 
   it('keeps per-source sortOrder and applies field filters', async () => {

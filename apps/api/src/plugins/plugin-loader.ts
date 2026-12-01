@@ -1,5 +1,5 @@
 import { Elysia } from 'elysia'
-import type { CommandEnvelope } from '@edgecms/schemas/commands'
+import { commandType as commandTypeSchema, type CommandEnvelope } from '@edgecms/schemas/commands'
 import {
   type HookName,
   type PluginRegistry,
@@ -22,6 +22,8 @@ import {
   type PluginManifest,
 } from '@edgecms/plugin-sdk'
 import { API_VERSION } from '@/version'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import {
   VALID_PLUGIN_CAPABILITIES,
   validatePluginCapabilities,
@@ -85,26 +87,88 @@ function cloneForSandbox<T>(value: T): T {
   }
 }
 
-function sanitizeToolCommands(raw: unknown): Array<{
+/**
+ * Plugin tool output crosses a trust boundary, so the command type is validated
+ * against the schema that *defines* `CommandEnvelope['type']`
+ * (packages/schemas/src/commands.ts `commandType`) instead of a copied literal list.
+ * `commandType` is a callable TypeBox schema: it returns the checked value on success
+ * and an `{ issues }` object on failure, so a bare string literal membership test is
+ * enough and the allowlist cannot drift from what the engine declares -- adding a
+ * handler to the union automatically widens this gate, and forgetting one narrows it.
+ *
+ * Semantics kept from the previous implementation:
+ * - malformed entries are dropped individually, so a partially invalid array stays
+ *   partially accepted (it was never all-or-nothing before, and is not now);
+ * - the surviving list is still capped at 20 commands.
+ * What changed: a well-formed command whose type is not declared by the registry used
+ * to be forwarded after an unchecked `as CommandEnvelope['type']` cast. It is now
+ * dropped and counted.
+ */
+function isRegisteredCommandType(value: unknown): value is CommandEnvelope['type'] {
+  return typeof value === 'string' && typeof commandTypeSchema(value) === 'string'
+}
+
+const PLUGIN_TOOL_COMMAND_CAP = 20
+
+function sanitizeToolCommands(raw: unknown, toolName: string): Array<{
   type: CommandEnvelope['type']
   payload: Record<string, unknown>
 }> {
-  if (!Array.isArray(raw)) return []
   const sanitized: Array<{
     type: CommandEnvelope['type']
     payload: Record<string, unknown>
   }> = []
+  if (!Array.isArray(raw)) return sanitized
+
+  let invalidShape = 0
+  let unregisteredTypes = 0
+  const rejectedTypes = new Set<string>()
+
   for (const command of raw) {
-    if (!command || typeof command !== 'object') continue
+    if (!command || typeof command !== 'object') {
+      invalidShape += 1
+      incrementMetric('plugin_tool_commands_rejected_total', { reason: 'invalid_shape' })
+      continue
+    }
     const typed = command as { type?: unknown; payload?: unknown }
-    if (typeof typed.type !== 'string' || typed.type.length === 0) continue
-    if (!typed.payload || typeof typed.payload !== 'object' || Array.isArray(typed.payload)) continue
+    if (typeof typed.type !== 'string' || typed.type.length === 0) {
+      invalidShape += 1
+      incrementMetric('plugin_tool_commands_rejected_total', { reason: 'invalid_shape' })
+      continue
+    }
+    if (!typed.payload || typeof typed.payload !== 'object' || Array.isArray(typed.payload)) {
+      invalidShape += 1
+      incrementMetric('plugin_tool_commands_rejected_total', { reason: 'invalid_shape' })
+      continue
+    }
+    if (!isRegisteredCommandType(typed.type)) {
+      unregisteredTypes += 1
+      rejectedTypes.add(typed.type)
+      incrementMetric('plugin_tool_commands_rejected_total', { reason: 'unregistered_type' })
+      continue
+    }
     sanitized.push({
-      type: typed.type as CommandEnvelope['type'],
+      type: typed.type,
       payload: typed.payload as Record<string, unknown>,
     })
   }
-  return sanitized.slice(0, 20)
+
+  if (sanitized.length > PLUGIN_TOOL_COMMAND_CAP) {
+    for (let i = PLUGIN_TOOL_COMMAND_CAP; i < sanitized.length; i += 1) {
+      incrementMetric('plugin_tool_commands_rejected_total', { reason: 'over_cap' })
+    }
+  }
+  if (invalidShape > 0 || unregisteredTypes > 0) {
+    logger.warn('plugin_tool_commands_rejected', {
+      toolName,
+      invalidShape,
+      unregisteredTypes,
+      rejectedTypes: [...rejectedTypes],
+      forwarded: Math.min(sanitized.length, PLUGIN_TOOL_COMMAND_CAP),
+    })
+  }
+
+  return sanitized.slice(0, PLUGIN_TOOL_COMMAND_CAP)
 }
 
 function getRoutePaths(routeApp: AnyElysia): string[] {
@@ -492,7 +556,7 @@ export class PluginRuntime {
           toCommands: (args) => {
             const safeArgs = deepFreeze(cloneForSandbox(args))
             const rawCommands = aiTool.toCommands(safeArgs)
-            return sanitizeToolCommands(rawCommands)
+            return sanitizeToolCommands(rawCommands, aiTool.name)
           },
         })
         loadedToolNames.add(aiTool.name)
@@ -657,7 +721,7 @@ export class PluginRuntime {
           toCommands: (args) => {
             const safeArgs = deepFreeze(cloneForSandbox(args))
             const rawCommands = aiTool.toCommands(safeArgs)
-            return sanitizeToolCommands(rawCommands)
+            return sanitizeToolCommands(rawCommands, aiTool.name)
           },
         })
         loadedToolNames.add(aiTool.name)

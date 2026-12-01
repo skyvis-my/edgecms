@@ -27,8 +27,8 @@ export function buildMediaManagerPathNavigation(path: string) {
 }
 
 export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/media/')({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   validateSearch: mediaSearchSchema,
   component: MediaPage,

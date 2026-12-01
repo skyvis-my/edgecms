@@ -137,7 +137,7 @@ describe('collectionsService.update cache invalidation', () => {
     expect(result.success).toBe(true)
     // KV leg: the mirror tag every snapshot is indexed under (collection ID, not slug).
     expect(bump).toHaveBeenCalledTimes(1)
-    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'])
+    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'], { tenantScope: 't1' })
     // CDN leg: both the mirror tag and the slug form the response Cache-Tag carried.
     expect(purge).toHaveBeenCalledTimes(1)
     expect(purgeTags()).toContain('collection:c1')
@@ -172,7 +172,7 @@ describe('collectionsService.update cache invalidation', () => {
     expect(purgeTags()).toContain('collection:c1')
     // A single mirror-tag bump already covers every pre-rename slug/locale key.
     expect(bump).toHaveBeenCalledTimes(1)
-    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'])
+    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'], { tenantScope: 't1' })
   })
 
   it('purges only one slug tag when the slug is unchanged (no duplicate work)', async () => {
@@ -200,7 +200,7 @@ describe('collectionsService.update cache invalidation', () => {
     )
 
     expect(bump).toHaveBeenCalledTimes(1)
-    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'])
+    expect(bump).toHaveBeenCalledWith(db, kv, ['collection:c1'], { tenantScope: 't1' })
     expect(purge).toHaveBeenCalledTimes(1)
   })
 

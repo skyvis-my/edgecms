@@ -1,6 +1,41 @@
 export const PLUGIN_SDK_VERSION = '0.1.0' as const
 
-export type PluginCommandType = string
+/**
+ * The exact set of command types the EdgeCMS command engine accepts from a plugin's
+ * `aiTools[].toCommands()` output. The server gates every generated command against
+ * this union (packages/schemas `commands.ts` `commandType`, validated in the core API's
+ * plugins `plugin-loader.ts` `sanitizeToolCommands`) and additionally caps
+ * forwarded commands at 20 per tool run: a command whose type is outside this union,
+ * or an over-cap overflow, is DROPPED with only a server-side log line. Before this
+ * narrowing the type was `string`, so such a plugin compiled cleanly against the
+ * published SDK and then silently applied zero commands.
+ *
+ * This union is a deliberate duplicate of the schemas package literal list:
+ * `@edgecms/schemas` is not publishable, so real plugin consumers cannot import it.
+ * packages/plugin-sdk/src/__tests__/command-type-sync.test.ts fails the build if the
+ * two lists ever diverge -- do not edit one without the other.
+ *
+ * BREAKING for existing authors: code that annotated a command with an unlisted string
+ * (e.g. `type: 'createPost'`) used to compile and now errors at authoring time, which
+ * is the point -- it never worked at runtime.
+ */
+export type PluginCommandType =
+  | 'createEntry'
+  | 'updateEntry'
+  | 'deleteEntry'
+  | 'bulkUpdate'
+  | 'updateSingleton'
+  | 'linkRelation'
+  | 'unlinkRelation'
+  | 'publishNow'
+  | 'unpublishNow'
+  | 'schedulePublish'
+  | 'scheduleUnpublish'
+  | 'cancelSchedule'
+  | 'transaction'
+
+/** Upper bound on commands a single AI-tool run may forward; overflow is dropped server-side. */
+export const PLUGIN_TOOL_COMMAND_CAP = 20 as const
 
 export type PluginHookContext = {
   requestId: string

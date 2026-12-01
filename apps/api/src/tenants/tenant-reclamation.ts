@@ -280,9 +280,27 @@ export async function reclaimDeletedTenant(params: {
     })
   } else {
     try {
-      const result = await invalidateByTags(db, kv, scope.mirrorTags)
-      kvInvalidated = true
+      const result = await invalidateByTags(db, kv, scope.mirrorTags, {
+        tenantScope: tenant.id,
+      })
       invalidatedKeys = result.invalidatedKeys.length
+      // Certification follows the attempt: a truncated purge-index read or a failed
+      // counter bump means this tenant's snapshots are still reachable, so the
+      // reclamation must not report itself as having invalidated the cache.
+      const purgeFailures = result.failedKeys ?? []
+      if (purgeFailures.length > 0 || result.truncated) {
+        incrementMetric('tenant_delete_kv_invalidate_incomplete_total', {})
+        logger.error('tenant_delete_kv_invalidate_incomplete', {
+          tenantId: tenant.id,
+          tags: scope.mirrorTags.length,
+          invalidatedKeys,
+          failedKeys: purgeFailures.length,
+          truncated: result.truncated === true,
+          detail: 'tenant is deleted but some snapshots stay reachable at their old version counter',
+        })
+      } else {
+        kvInvalidated = true
+      }
     } catch (err) {
       incrementMetric('tenant_delete_kv_invalidate_failed_total', {})
       logger.warn('tenant_delete_kv_invalidate_failed', {

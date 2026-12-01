@@ -19,7 +19,7 @@ import {
   type PublicContentPayload,
 } from './public.service'
 import { buildAssetCacheTags } from './asset-cache-tags'
-import { generatePreviewToken, verifyPreviewToken } from './preview-token'
+import { generatePreviewToken, toPreviewTokenClaims, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
 
 type CacheHeaders = Record<string, string | number | string[] | undefined>
@@ -527,14 +527,23 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .post('/preview-token/verify', {
     body: t.Object({
       token: t.String({ minLength: 1, maxLength: PUBLIC_TOKEN_MAX_LENGTH }),
-      tenantSlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
     }),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv } = ctx
+    // Hardening, not a vulnerability fix: anonymous verification here is
+    // deliberate (pinned by public.controller.security.test.ts and
+    // public.controller.test.ts) and no production consumer reads the removed
+    // fields. Two things change, both on the response/assertion side only:
+    //  1. the tenant expectation comes ONLY from the server-side tenant mount
+    //     (`tenantCtx` from the path, or the path `params.tenantSlug`). A
+    //     caller-supplied `body.tenantSlug` used to be the fallback, which is
+    //     self-fulfilling: whoever is trying to pass a tenant-binding check is
+    //     the one supplying the expected tenant, and Elysia strips the unknown
+    //     key from the body anyway.
+    //  2. the echoed payload is projected to `PreviewTokenClaims`, so an
+    //     anonymous verifier no longer sees `previewUrl` / `iat`.
     const expectedTenantSlug =
-      tenantCtx?.tenant.slug ||
-      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      body?.tenantSlug
+      tenantCtx?.tenant.slug || (params as Record<string, string | undefined> | undefined)?.tenantSlug
 
     const secret =
       workerEnv?.PREVIEW_SECRET ||
@@ -557,5 +566,5 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { valid: false, error: result.error }
     }
 
-    return { valid: true, payload: result.payload }
+    return { valid: true, payload: toPreviewTokenClaims(result.payload) }
   })

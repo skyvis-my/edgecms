@@ -139,7 +139,7 @@ describe('worker.scheduled', () => {
 
   it('passes bounded retention pruning on the daily trigger', async () => {
     const scheduled = await getScheduled()
-    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     expect(sweepCalls.map((call) => call.sweep)).toEqual(['webhook_outbox'])
     expect(sweepCalls[0]?.opts).toMatchObject({
       staleOnlyMs: 60_000,
@@ -175,7 +175,7 @@ describe('worker.scheduled', () => {
       { pruned: { outbox: 0, deadDeliveries: 0 } },
     ]
     const scheduled = await getScheduled()
-    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     // One call per pass, and no extra pass after the zero-row pass.
     expect(sweepCalls).toHaveLength(4)
     expect(sweepCalls.map((call) => call.sweep)).toEqual([
@@ -196,14 +196,14 @@ describe('worker.scheduled', () => {
       { pruned: { outbox: 0, deadDeliveries: 0, deliveries: 0 } },
     ]
     const scheduled = await getScheduled()
-    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0])
   })
 
   it('stops after one pass when the prune result is unmeasurable, and never throws', async () => {
     relayScript = [{}]
     const scheduled = await getScheduled()
-    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     expect(sweepCalls).toHaveLength(1)
   })
 
@@ -214,7 +214,7 @@ describe('worker.scheduled', () => {
       pruned: { outbox: 1000, deadDeliveries: 1000 },
     }))
     const scheduled = await getScheduled()
-    await scheduled({ cron: '0 3 * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     expect(sweepCalls.length).toBeGreaterThan(1)
     expect(sweepCalls.length).toBeLessThanOrEqual(20)
     expect(sweepCalls.every((call) => call.sweep === 'webhook_outbox')).toBe(true)

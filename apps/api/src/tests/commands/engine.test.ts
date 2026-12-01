@@ -347,7 +347,66 @@ describe('executeCommand', () => {
       })
 
       expect(mockExtractTags).toHaveBeenCalled()
-      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1'])
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, ['collection:c1'], {
+        tenantScope: ctx.tenantScope,
+      })
+    })
+
+    it('confines the purge to the command tenant so a scoped command cannot evict another tenant', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+      ctx.tenantScope = 'tenant-7'
+
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['collection:c1'])
+      mockInvalidateByTags.mockResolvedValue({ invalidatedKeys: ['key1'], failedKeys: [] })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      // Literal, not ctx.tenantScope: this is the pin that a tenant id actually
+      // reaches the purge read instead of the whole table being drained for it.
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(
+        ctx.db,
+        mockKV,
+        ['collection:c1'],
+        { tenantScope: 'tenant-7' }
+      )
+    })
+
+    it('withholds the purge certification when the helper reports a truncated read', async () => {
+      const mockKV = {} as KVNamespace
+      ctx.kv = mockKV
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1' },
+        auditEntries: [],
+      })
+      mockExtractTags.mockReturnValue(['collection:c1'])
+      mockInvalidateByTags.mockResolvedValue({
+        invalidatedKeys: ['key1'],
+        failedKeys: ['__purge_index_truncated__'],
+        truncated: true,
+      })
+
+      await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: {} },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      // A capped read must not certify: cacheTags stay out of invalidatedCacheTags,
+      // so commands.controller emits no Cache-Tag-Purge assertion.
+      expect(ctx.invalidatedCacheTags ?? []).not.toContain('collection:c1')
     })
 
     it('does not trigger cache invalidation without KV', async () => {
@@ -393,10 +452,12 @@ describe('executeCommand', () => {
         expect.objectContaining({ entryId: 'e1' }),
         undefined
       )
-      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, [
-        'collection:c1',
-        'entry:e1',
-      ])
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(
+        ctx.db,
+        mockKV,
+        ['collection:c1', 'entry:e1'],
+        { tenantScope: ctx.tenantScope }
+      )
     })
 
     it('passes bulkUpdate entryIds payload through to tag extractor', async () => {
@@ -450,10 +511,12 @@ describe('executeCommand', () => {
         expect.objectContaining({ entryId: 'e1' }),
         'tenant-1'
       )
-      expect(mockInvalidateByTags).toHaveBeenCalledWith(ctx.db, mockKV, [
-        'collection:c1',
-        'entry:e1',
-      ])
+      expect(mockInvalidateByTags).toHaveBeenCalledWith(
+        ctx.db,
+        mockKV,
+        ['collection:c1', 'entry:e1'],
+        { tenantScope: ctx.tenantScope }
+      )
     })
   })
 

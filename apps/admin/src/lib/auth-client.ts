@@ -79,6 +79,10 @@ export async function getSessionIfNeeded() {
 }
 
 export async function refreshSessionAfterLogin() {
+  // A login in this tab establishes a new identity: never let a previous
+  // user's (or a pre-login in-flight) access token survive into the new
+  // session's requests. The authenticated route prefetch mints fresh tokens.
+  clearAccessTokens()
   return getSessionWithLocalCache(getSessionWithEffectiveRole, { forceRefresh: true })
 }
 

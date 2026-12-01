@@ -15,6 +15,26 @@ const VERSION_CACHE_TTL_SECONDS = 10
 export const MAX_KV_KEY_BYTES = 512
 
 /**
+ * Cloudflare KV's documented bounds for `expirationTtl` ("the minimum value is
+ * 60"; expiration targets under 60s into the future are not supported by either
+ * expiration method). `putSnapshot` clamps to these because a sub-60 value is a
+ * rejected write, not a short cache — see the note on `boundedTTL`.
+ */
+export const KV_MIN_EXPIRATION_TTL_SECONDS = 60
+export const KV_MAX_EXPIRATION_TTL_SECONDS = 3600
+
+/**
+ * Floor for the in-isolate L1 mirror of a snapshot.
+ *
+ * Deliberately mirrors `computeBoundedTTL`'s `hardMinTTL = 5`
+ * (scheduling/ttl.service.ts) rather than KV's 60s platform minimum: the L1 is
+ * ours to expire whenever we like, so a caller that asked for a short TTL (an
+ * imminent publish/unpublish) must not be pinned to 60s *inside the isolate* on
+ * top of the KV floor it cannot avoid.
+ */
+const MEMORY_SNAPSHOT_TTL_MIN_SECONDS = 5
+
+/**
  * Decide whether a key can be sent to the KV API at all. Snapshot keys embed
  * caller-visible strings (collection slug, idOrSlug, locale), so the limit is
  * reachable through ordinary published content rather than only through abuse.
@@ -99,7 +119,7 @@ type CasAwareKvBinding = {
     | null
   >
 }
-type VersionRecord = { version: number; cas?: KvCasToken }
+type VersionRecord = { version: number; cas?: KvCasToken; degraded?: boolean }
 
 function versionCacheKey(collectionSlug: string, locale: string, tenantScope?: string): string {
   return tenantScope
@@ -202,6 +222,47 @@ async function readVersionRecord(kv: KVNamespace, key: string): Promise<VersionR
   return { version: toVersionNumber(await binding.get(key)) }
 }
 
+/**
+ * Read-path wrapper around {@link readVersionRecord}: a KV *exception* is a
+ * degraded read, never a failed request for content that D1 can still serve.
+ *
+ * The fallback is this isolate's high-water (`observedVersion`), NOT the default
+ * `1`. Returning 1 on failure would make the version go **backwards** for the
+ * duration of the outage: readers would re-request `v1:…` snapshot keys that a
+ * peer isolate already invalidated, re-cache the stale payload, and undo the
+ * purge — the exact resurrection this counter exists to prevent. Falling back to
+ * the highest version ever observed here can only be too *fresh* (a needless D1
+ * regeneration, self-healing on the next read), never too stale.
+ *
+ * Deliberately does NOT populate the 10s L1 with the fallback: an outage must
+ * not become a 10s window where every request is blind to a bump that lands
+ * mid-flight. The next request re-probes KV.
+ *
+ * Only the READ path degrades here. `incrementVersion` still calls the raw
+ * `readVersionRecord` (see its loop) because a bump whose baseline could not be
+ * read must fail loudly rather than guess — invalidateByTags turns that into
+ * `failedKeys`, which withholds the purge certification.
+ */
+async function readCurrentVersionRecord(
+  kv: KVNamespace,
+  key: string,
+  cacheKey: string,
+  known: number
+): Promise<VersionRecord> {
+  try {
+    return await readVersionRecord(kv, key)
+  } catch (err) {
+    incrementMetric('cache_version_read_failed_total', { fallback: 'isolate_high_water' })
+    logger.warn('kv_version_read_failed', {
+      key,
+      error: errorMessage(err),
+      fallback_version: known,
+      detail: 'KV version counter unreadable; serving this isolate high-water so the version cannot regress',
+    })
+    return { version: known, degraded: true }
+  }
+}
+
 function writeFrozenMemorySnapshot(
   key: string,
   value: unknown,
@@ -209,6 +270,23 @@ function writeFrozenMemorySnapshot(
   sizeBytes: number
 ): void {
   memorySnapshotCache.setFrozen(key, value, ttlSeconds, sizeBytes)
+}
+
+/**
+ * L1 lifetime for a snapshot write.
+ *
+ * `getMemoryTTL(namespace)` is a CEILING, not the answer: the caller's dynamic
+ * TTL (computeDynamicTTL → computeBoundedTTL) can legitimately ask for far less
+ * than 60s when a publish/unpublish transition is imminent, and holding that
+ * payload in-process for the full namespace TTL is exactly the staleness the
+ * scheduling layer tried to avoid. The KV write still cannot go below
+ * {@link KV_MIN_EXPIRATION_TTL_SECONDS} — that is a platform limit, not a policy
+ * choice — but the L1 has no such excuse, so it expires with the caller.
+ */
+function memoryTtlForSnapshot(namespace: CacheNamespace, requestedTTL: number): number {
+  const ceiling = getMemoryTTL(namespace)
+  if (!Number.isFinite(requestedTTL)) return ceiling
+  return Math.min(ceiling, Math.max(MEMORY_SNAPSHOT_TTL_MIN_SECONDS, Math.floor(requestedTTL)))
 }
 
 function readMemorySnapshot(key: string): unknown | null {
@@ -262,6 +340,11 @@ export const kvService = {
    * never be handed back to a reader (which would re-request an already
    * invalidated `v{n}:` key and re-cache it).
    *
+   * KV FAILURE CONTRACT: an exception from the version read resolves to this
+   * isolate's high-water (`observedVersion`, never a regression to 1) and emits
+   * `cache_version_read_failed_total` + a `kv_version_read_failed` warn. A KV
+   * outage therefore costs a cache miss, never a 500.
+   *
    * @param kv - KV namespace binding
    * @param collectionSlug - Collection slug
    * @param locale - Locale code
@@ -283,8 +366,21 @@ export const kvService = {
       writeVersionL1(cacheKey, cached)
       return known
     }
-    const record = await readVersionRecord(kv, versionKey(collectionSlug, locale, tenantScope))
+    const record = await readCurrentVersionRecord(
+      kv,
+      versionKey(collectionSlug, locale, tenantScope),
+      cacheKey,
+      known
+    )
     const version = Math.max(record.version, known)
+    if (record.degraded) {
+      // Do NOT cache a value that was never read. Writing the L1 here would turn a
+      // transient read error into a guaranteed 10s window in which a bump by a peer
+      // isolate is invisible even after KV recovers (re-serving `v{known}` keys that
+      // are already invalidated), and it would mute the degradation signal for every
+      // request in that window. Re-probe instead; the cost is one failed KV read.
+      return version
+    }
     rememberObservedVersion(cacheKey, version)
     writeVersionL1(cacheKey, version)
     return version
@@ -404,9 +500,18 @@ export const kvService = {
   /**
    * Retrieve a snapshot from KV and parse it as JSON.
    *
+   * KV FAILURE CONTRACT: an exception from `kv.get` is reported as a MISS
+   * (`null`) with `cache_misses_total{layer="kv",reason="read_failed"}` plus a
+   * `kv_snapshot_read_failed` warn. This is the read-side of the rule the write
+   * path already states about itself below `isKeyWithinLimit` and above
+   * `putSnapshot`'s TTL clamp: an unreachable KV must degrade to "not cached",
+   * never to a failed request for content D1 can still generate. Without it every
+   * public content route (public.service.ts getCurrentVersion/getSnapshot →
+   * public.controller.ts → app.ts onError) answers 500 during a KV outage.
+   *
    * @param kv - KV namespace binding
    * @param key - Versioned or unversioned key
-   * @returns Parsed JSON data, or null if not found
+   * @returns Parsed JSON data, or null if not found (or unreadable)
    */
   async getSnapshot(
     kv: KVNamespace,
@@ -423,7 +528,18 @@ export const kvService = {
     }
     incrementMetric('cache_misses_total', { layer: 'memory' })
 
-    const value = await kv.get(key)
+    let value: string | null
+    try {
+      value = await kv.get(key)
+    } catch (err) {
+      incrementMetric('cache_misses_total', { layer: 'kv', reason: 'read_failed' })
+      logger.warn('kv_snapshot_read_failed', {
+        key,
+        error: errorMessage(err),
+        detail: 'KV read failed; treated as a miss so the caller regenerates from D1',
+      })
+      return null
+    }
     if (!value) {
       incrementMetric('cache_misses_total', { layer: 'kv' })
       return null
@@ -470,12 +586,26 @@ export const kvService = {
     // key the API will reject; that must degrade to "not cached", never to a failed
     // request for content that was already generated.
     if (!isKeyWithinLimit(key, 'put')) return
-    // Clamp TTL between min (60s) and max (3600s) for safety
-    const boundedTTL = Math.max(60, Math.min(ttl, 3600))
+    // Clamp to the bounds KV ACCEPTS. The 60s floor is not this project's
+    // anti-thrash policy — `expirationTtl` has a documented Cloudflare minimum of
+    // 60 and sub-60 targets are simply rejected — so a caller's short dynamic TTL
+    // (computeBoundedTTL's hardMinTTL = 5 carve-out for an imminent transition)
+    // can never survive into KV no matter what this layer does. What the layer CAN
+    // do is stop the in-isolate L1 from adding its own 60s pin on top: see
+    // memoryTtlForSnapshot.
+    const boundedTTL = Math.max(
+      KV_MIN_EXPIRATION_TTL_SECONDS,
+      Math.min(ttl, KV_MAX_EXPIRATION_TTL_SECONDS)
+    )
     // Stringify once: the same payload serves KV and LRU size accounting.
     const serialized = JSON.stringify(data)
     await kv.put(key, serialized, { expirationTtl: boundedTTL })
-    writeFrozenMemorySnapshot(key, data, getMemoryTTL(namespace), serialized.length * 2)
+    writeFrozenMemorySnapshot(
+      key,
+      data,
+      memoryTtlForSnapshot(namespace, ttl),
+      serialized.length * 2
+    )
   },
 
   /**

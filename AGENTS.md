@@ -18,7 +18,7 @@ The project is split into two primary workspaces:
 *   **Routing:** TanStack Router
 *   **State/Data:** TanStack Query, Zustand
 *   **Charts:** Recharts
-*   **API Client:** `@elysiajs/eden` (Type-safe client for Elysia)
+*   **API Client:** `@elysia/eden` (note: `@elysia/eden`, not `@elysiajs/eden`). Wrapped by `apps/admin/src/lib/eden-client.ts`. **Not currently end-to-end type-safe:** `apps/admin/src/types/edgecms-api-contract.d.ts` declares `export type App = Elysia`, a bare instance with no route schema, so route names, request bodies and response shapes are not inferred from the server. Response typing comes from local envelope types in `eden-client.ts`. Do not claim Eden-level route type safety in generated code or reviews.
 
 ### 2. API (`apps/api`)
 *   **Runtime:** Cloudflare Workers
@@ -49,7 +49,7 @@ The project uses `bun` for all lifecycle scripts.
 
 Commands must be run from `apps/api` or via filter:
 
-*   **Generate Migrations:** `bun run --filter edgecms-api db:generate`
+*   **Generate Migrations:** `bun run --filter edgecms-api db:generate` — **currently blocked (owner-gated):** the script runs `node drizzle/check-migration-journal.mjs` first, which exits 1 with `SNAPSHOT RECONCILIATION OUTSTANDING` (snapshots stop at prefix 0025 while 0026-0038 are applied). Do not "fix" this by editing the journal or hand-writing numbered `.sql` files as a workaround; for an genuine emergency see the EMERGENCY HOTFIX PATH documented in `apps/api/drizzle/check-migration-journal.mjs` and `docs/deployment-runbook.md` → *Database Rollback*.
 *   **Migrate (Local):** `bun run --filter edgecms-api db:migrate:local`
 *   **Studio (Local):** `bun run --filter edgecms-api db:studio:local`
 
@@ -62,7 +62,7 @@ Commands must be run from `apps/api` or via filter:
 │   │   ├── src/
 │   │   │   ├── components/ # Shared UI components (shadcn)
 │   │   │   ├── features/   # Feature-based modules (auth, dashboard, etc.)
-│   │   │   ├── lib/        # Core utilities (api-client, auth-client)
+│   │   │   ├── lib/        # Core utilities (eden-client, api-error, access-token, auth-client)
 │   │   │   └── routes/     # TanStack Router definitions
 │   │   └── vite.config.ts  # Vite configuration (proxy to API)
 │   │
@@ -96,8 +96,8 @@ Commands must be run from `apps/api` or via filter:
     *   Unit/Integration: `bun test --isolate` (Vitest-compatible). Pass `--isolate` explicitly: `bunfig.toml`'s `[test] isolate = true` is silently ignored by bun 1.4.4, so a bare `bun test` shares one module registry across files and `mock.module` leaks between test files.
     *   E2E: Playwright (`apps/admin/e2e`).
 *   **Type Safety:** Strict TypeScript is enforced. `bun run typecheck` runs `tsc`.
-*   **Code Quality:** Use `bun run check:all` before pushing. It runs merge-marker checks, typechecks, tests, and linter.
-*   **Imports:** Admin app forbids direct `axios` usage; use the typed API client (`@/lib/api-client`).
+*   **Code Quality:** Use `bun run check:all` before pushing. It runs, in order: merge-marker check, typechecks (api + admin), `check:no-axios`, tests (api/admin/scripts and every publishable package), `check:package`, docs checks, then lint. Two heavier gates are **not** in `check:all`: `bun run check:coverage` (line/function floors via `scripts/coverage-gate.ts`) and `bun run check:release` (`scripts/check-release-readiness.sh`), the latter being the one that validates deploy config — including the resolved `cf` build artifact, whose cron set silently shipped empty once before. `bun run check:all:full` adds coverage plus the PRD smoke test. Use `bun test --isolate` always; `bunfig.toml`'s isolate setting is ignored by bun 1.4.4.
+*   **Imports:** Admin app forbids direct `axios` usage **and forbids the identifier `@/lib/api-client`**. Enforced by `bun run check:no-axios` (which delegates to `apps/admin`'s `check:no-axios` grep) and that step now runs as part of `check:all`, so a violation fails the gate. Before 2026-12-01 this script existed but was wired into nothing, so the rule was unenforced. The real module is `@/lib/eden-client`; there is no `api-client.ts`. Never generate an import of `@/lib/api-client` from this document.
 *   **Best Practices:** See `docs/best-practices.md` for project-wide patterns and `docs/elysia-typescript-backend-api-best-practices.md` for ElysiaJS + TypeScript backend API standards.
 
 ## Agentic Workflow

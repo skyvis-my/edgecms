@@ -396,7 +396,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
         .get('/api', ({ request }: { request: Request }) => buildHealthResponseForRequest(request))
         .get('/api/health', ({ request }: { request: Request }) => buildHealthResponseForRequest(request))
         .get('/api/health/live', () => ({ status: 'ok' as const }))
-        .get('/api/bootstrap/status', async ({ request }: { request: Request }) => {
+        .get('/api/bootstrap/status', async ({ request, set }: { request: Request; set: { status?: number | string } }) => {
           const typedEnv = env as Env
           // userCount is only exposed to authenticated callers; anonymous
           // callers still learn whether onboarding is required (boolean only).
@@ -410,11 +410,20 @@ export const createApp = (options: CreateAppOptions = {}) => {
             // Same anonymous rule as /api/health: never pay a full-table
             // aggregate for a caller who is only told a boolean.
             return { needsOnboarding: !(await usersRepository.hasAnyUser(db)), userCount: undefined as number | undefined }
-          } catch {
-            return {
-              needsOnboarding: true,
-              ...(authenticated ? { userCount: 0 } : {}),
-            }
+          } catch (err) {
+            // A failed probe is NOT evidence of an empty instance. This used to
+            // return 200 {needsOnboarding:true}, which made a D1 outage
+            // indistinguishable from a fresh install: every visitor of a healthy
+            // instance was routed to onboarding, and the admin could not tell
+            // "confirmed empty" from "could not look" because the status said the
+            // lookup succeeded. Report unavailability instead of guessing.
+            logger.error('bootstrap_status_probe_failed', {
+              error: err instanceof Error ? err.message : String(err),
+              authenticated,
+              note: 'onboarding state unknown; no needsOnboarding claim is made',
+            })
+            set.status = 503
+            return { error: 'bootstrap_status_unavailable' }
           }
         })
         .post('/api/bootstrap/provision-tenant', { auth: true }, async ({ user, set }) => {

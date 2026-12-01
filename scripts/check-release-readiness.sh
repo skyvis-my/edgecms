@@ -2,6 +2,7 @@
 set -uo pipefail
 
 REPO_ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 FAILURES=0
 
 pass() {
@@ -389,6 +390,90 @@ check_deploy_workflow_gate() {
   fi
 }
 
+# ---------------------------------------------------------------------------
+# G-SECRET: offline secret-leak scan over git-TRACKED files (lane Q-2).
+#
+# Why: nothing in this repo scanned for committed credentials before, so a
+# release candidate carrying a real API token or private key passed every
+# gate. This step runs scripts/secret-scan.ts (no network, git + bun only)
+# over `git ls-files -z` of $REPO_ROOT, with node_modules/dist/coverage/
+# .cloudflare additionally excluded. Detection shapes and the placeholder
+# allowlist are documented in scripts/secret-scan.ts; crucially there are
+# NO path exemptions - a *_SECRET holding a random 16+ char literal fails
+# even inside apps/api/src/tests/.
+#
+# Fail-closed contract (same asymmetry rule as the cf-artifact gate):
+#   - no bun => FAIL (files cannot be read),
+#   - missing scanner helper => FAIL,
+#   - scanner exited without a SUMMARY verdict => FAIL,
+#   - verdict/exit-status disagreement => FAIL,
+#   - git unavailable/errored or the repo tracks zero files => FAIL (helper
+#     exits 2 with a reason). The only case that does NOT hard-fail is
+#     <root> simply not being a git repository (CI archive checkouts and the
+#     gate's own fixtures): the helper then scans the working tree under the
+#     same exclusions and this step prints an explicit [WARN] about that
+#     degraded mode - never a silent pass.
+# On findings the offending `file:line  rule  masked-excerpt` lines are
+# listed under the FAIL; excerpts are masked to first/last 4 chars so the CI
+# log itself never leaks the credential.
+# ---------------------------------------------------------------------------
+check_secret_scan() {
+  local label="secret scan: no committed credentials in git-tracked files"
+
+  if [ "$RUNTIME_OK" -eq 0 ]; then
+    fail "$label" "bun runtime unavailable: tracked files cannot be read, so a committed credential would pass this gate unseen (fail closed)"
+    return
+  fi
+  if [ ! -f "$SCRIPT_DIR/secret-scan.ts" ]; then
+    fail "$label" "scanner helper $SCRIPT_DIR/secret-scan.ts is missing: nothing was scanned (fail closed)"
+    return
+  fi
+
+  local report report_status
+  report="$(bun "$SCRIPT_DIR/secret-scan.ts" "$REPO_ROOT" 2>&1)"
+  report_status=$?
+
+  local scan_verdict="" scan_detail="" scan_mode="" scan_note="" hits="" line
+  while IFS= read -r line; do
+    case "$line" in
+      'MODE|'*) scan_mode="${line#MODE|}" ;;
+      'NOTE|'*) scan_note="${line#NOTE|}" ;;
+      'HIT|'*) hits="${hits}${line}
+" ;;
+      'SUMMARY|pass|'*) scan_verdict="pass"; scan_detail="${line#SUMMARY|pass|}" ;;
+      'SUMMARY|fail|'*) scan_verdict="fail"; scan_detail="${line#SUMMARY|fail|}" ;;
+    esac
+  done <<< "$report"
+
+  if [ -z "$scan_verdict" ]; then
+    fail "$label" "the secret scanner produced no verdict (exit $report_status): $(printf '%s' "$report" | tail -n 2 | tr '\n' ' ') - nothing was proven clean, so this step fails closed"
+    return
+  fi
+  if [ "$scan_verdict" = "pass" ] && [ "$report_status" -ne 0 ]; then
+    fail "$label" "scanner reported a clean scan but exited $report_status; the run is untrustworthy (fail closed)"
+    return
+  fi
+  if [ "$scan_verdict" = "fail" ] && [ "$report_status" -eq 0 ]; then
+    fail "$label" "scanner reported findings but exited 0; the scanner itself is broken (fail closed)"
+    return
+  fi
+
+  if [ "$scan_mode" = "working-tree-fallback" ] && [ -n "$scan_note" ]; then
+    warn "$label: git-tracked enumeration unavailable" "$scan_note"
+  fi
+
+  if [ "$scan_verdict" = "pass" ]; then
+    pass "$label — $scan_detail"
+    return
+  fi
+
+  local hit_detail=""
+  if [ -n "$hits" ]; then
+    hit_detail="$(printf '%s' "$hits" | sed -e 's/^HIT|//' -e 's/|/  /' -e 's/|/  /' | sed -e 's/^/         /')"
+  fi
+  fail "$label — $scan_detail" "$hit_detail"
+}
+
 check_public_read_perf_script() {
   local script_name="$1"
   local expected_mode="$2"
@@ -413,6 +498,274 @@ check_public_read_perf_script() {
   else
     fail "$label" "expected $script_name to run scripts/public-read-performance.ts --mode ${expected_mode}, got $script"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# G-CF-ARTIFACT: gate the RESOLVED Cloudflare Build Output artifact.
+#
+# Why this exists: `cf deploy --mode <env>` resolves apps/api/cloudflare.config.ts
+# and writes .cloudflare/output/v0/workers/default/worker.config.json. That
+# artifact's `triggers` array REPLACES wrangler.toml's trigger set; it is not
+# merged. When cloudflare.config.ts declared only triggers.queue(...), every
+# `cf deploy` shipped a Worker with NO cron triggers while wrangler.toml still
+# listed four, so handleScheduled could never run and the outbox relay, schedule
+# reconciliation, R2 GC, cache-tag prune and both retention passes went silently
+# dead. A textual TOML-vs-TS diff cannot see this; only the resolved artifact can.
+#
+# Contract:
+#   - Expects are read from wrangler.toml (intent) and asserted against the
+#     artifact (reality). src/runtime/cron-sweeps.test.ts already pins
+#     wrangler.toml crons == CRON_SWEEPS keys, so the chain is code == toml == artifact.
+#   - FAILS CLOSED: no bun, no cf deploy command, a failed dry-run, a missing
+#     artifact, or unparsable JSON are all [FAIL]. It never silently passes.
+#   - SKIP_CF_DRY_RUN=1 skips *generating* the artifact (for CI that already
+#     built it) but still asserts on whatever is on disk, and FAILS if absent.
+# ---------------------------------------------------------------------------
+CF_OUTPUT_DIR="$REPO_ROOT/apps/api/.cloudflare/output/v0"
+
+# Emit one "<STATUS>|<label>|<detail>" line per assertion on stdout.
+cf_artifact_verdict_script() {
+  cat <<'CFEOF'
+const [wranglerFile, outputDir, envName] = process.argv.slice(1);
+const emit = (status, label, detail) => console.log([status, label, detail ?? ""].join("|"));
+const P = (l, d) => emit("PASS", l, d);
+const F = (l, d) => emit("FAIL", l, d);
+const W = (l, d) => emit("WARN", l, d);
+const L = `cf deploy --mode ${envName} resolved artifact`;
+
+let toml;
+try {
+  toml = await Bun.file(wranglerFile).text();
+} catch (e) {
+  F(`${L}: wrangler.toml readable`, `cannot read ${wranglerFile}: ${e.message}`);
+  process.exit(0);
+}
+
+// Section-scoped scan of the [env.X], [env.X.triggers] and
+// [[env.X.d1_databases]] tables only, so the default block never leaks in.
+let expName = "", expAccount = "", expDbId = "", cronsRaw = "";
+let section = "";
+for (const line of toml.split("\n")) {
+  const h = line.match(/^\s*(\[\[[^\]]*\]\]|\[[^\]]*\])(?:\s+#.*)?$/);
+  if (h) { section = h[1].replace(/\s+/g, ""); continue; }
+  const isEnv = section === `[env.${envName}]`;
+  const isTrig = section === `[env.${envName}.triggers]`;
+  const isD1 = section === `[[env.${envName}.d1_databases]]`;
+  if (!isEnv && !isTrig && !isD1) continue;
+  if (isEnv) {
+    const n = line.match(/^\s*name\s*=\s*"([^"]*)"/);
+    if (n) expName = n[1];
+    const a = line.match(/^\s*account_id\s*=\s*"([^"]*)"/);
+    if (a) expAccount = a[1];
+  }
+  if (isD1) {
+    const d = line.match(/^\s*database_id\s*=\s*"([^"]*)"/);
+    if (d) expDbId = d[1];
+  }
+  if (isTrig) {
+    const c = line.match(/^\s*crons\s*=\s*\[(.*)\]/);
+    if (c) cronsRaw = c[1];
+  }
+}
+const expCrons = [...cronsRaw.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+
+// wrangler.toml side must itself be sane, or the comparison below is vacuous.
+if (expName === "") F(`${L}: wrangler.toml defines env.${envName} name`, "no name key found in the env block; nothing to compare the artifact against");
+if (expCrons.length === 0) F(`${L}: wrangler.toml declares env.${envName} crons`, "no crons found in [env." + envName + ".triggers]; the expected cron set is empty and the gate cannot prove anything");
+
+const workerPath = `${outputDir}/workers/default/worker.config.json`;
+const rootPath = `${outputDir}/config.json`;
+const wf = Bun.file(workerPath);
+if (!(await wf.exists())) {
+  F(`${L}: worker.config.json exists`, `missing ${workerPath} - the cf dry-run did not produce a resolvable artifact; deployment config is UNVERIFIED`);
+  process.exit(0);
+}
+let wc;
+try {
+  wc = JSON.parse(await wf.text());
+} catch (e) {
+  F(`${L}: worker.config.json parses`, `unparsable JSON in ${workerPath}: ${e.message}`);
+  process.exit(0);
+}
+P(`${L}: worker.config.json exists and parses`, workerPath);
+
+// 1. Worker name: proves --mode actually selected this environment's branch.
+const gotName = typeof wc.name === "string" ? wc.name : "";
+if (expName !== "" && gotName === expName) P(`${L}: worker name`, gotName);
+else F(`${L}: worker name`, `expected ${expName || "<unreadable>"}, got ${gotName || "<missing>"} - --mode ${envName} resolved the wrong cloudflare.config.ts branch`);
+
+// 2. THE P0 ASSERTION: cron triggers must survive into the shipped artifact.
+const triggers = Array.isArray(wc.triggers) ? wc.triggers : [];
+const gotCrons = triggers.filter((t) => t && t.type === "scheduled").map((t) => t.schedule);
+const missing = expCrons.filter((c) => !gotCrons.includes(c));
+const extra = gotCrons.filter((c) => !expCrons.includes(c));
+if (expCrons.length > 0 && missing.length === 0 && extra.length === 0) {
+  P(`${L}: cron triggers`, gotCrons.join(", "));
+} else if (missing.length > 0) {
+  F(`${L}: cron triggers`, `MISSING from the deployable artifact: ${missing.join(", ")} (artifact has [${gotCrons.join(", ") || "none"}]). handleScheduled will not fire, so the outbox relay, schedule reconciliation, asset GC, cache-tag prune and retention pruning all stay dead. Add triggers.scheduled({ schedule }) to cloudflare.config.ts env ${envName}.`);
+} else {
+  W(`${L}: cron triggers`, `undeclared schedule(s) in artifact: ${extra.join(", ")}. sweepsForCron() treats an unknown cron as "run every sweep", so each extra one multiplies background work.`);
+}
+
+// 3. Queue consumer must still be there (it was the only trigger before).
+const queueTrigger = triggers.find((t) => t && t.type === "queue");
+if (queueTrigger && typeof queueTrigger.name === "string" && queueTrigger.name !== "") {
+  P(`${L}: queue consumer trigger`, queueTrigger.name);
+} else {
+  F(`${L}: queue consumer trigger`, "no triggers[] entry of type queue in the artifact; webhook delivery on queue traffic would stop");
+}
+
+// 4. Every binding the worker code dereferences unconditionally.
+const envBindings = wc.env && typeof wc.env === "object" ? wc.env : {};
+const required = ["DB", "CACHE", "MEDIA", "ASSET_VECTORS", "WEBHOOK_QUEUE", "PUBLISH_SCHEDULER", "ASSETS"];
+const missingBindings = required.filter((b) => !(b in envBindings));
+if (missingBindings.length === 0) P(`${L}: required bindings present`, required.join(", "));
+else F(`${L}: required bindings present`, `missing ${missingBindings.join(", ")} in the artifact env block (has ${Object.keys(envBindings).join(", ") || "none"})`);
+
+// 5. D1 target must be the environment's real database, not a placeholder or
+//    another environment's. This is what catches the bogus/--mode-absent case.
+const gotDbId = envBindings.DB && typeof envBindings.DB.id === "string" ? envBindings.DB.id : "";
+if (expDbId === "") {
+  F(`${L}: D1 database id`, "no database_id found for [env." + envName + "] in wrangler.toml; cannot verify the artifact targets the right database");
+} else if (/LOCAL|^$/.test(expDbId)) {
+  F(`${L}: D1 database id`, `wrangler.toml env.${envName} database_id is the placeholder ${expDbId || "<empty>"}`);
+} else if (gotDbId === expDbId) {
+  P(`${L}: D1 database id`, gotDbId);
+} else {
+  F(`${L}: D1 database id`, `artifact binds ${gotDbId || "<missing>"}, wrangler.toml env.${envName} declares ${expDbId} - the deploy would write to the wrong database`);
+}
+
+// 6. Account must match, from the sibling config.json.
+const cfFile = Bun.file(rootPath);
+let acct = "";
+let buildMode;
+let cfParseError = null;
+if (!(await cfFile.exists())) {
+  cfParseError = `missing ${rootPath}`;
+} else {
+  try {
+    const rootCfg = JSON.parse(await cfFile.text());
+    acct = typeof rootCfg.accountId === "string" ? rootCfg.accountId : "";
+    buildMode = rootCfg.buildContext?.mode;
+  } catch (e) {
+    cfParseError = `unparsable JSON in ${rootPath}: ${e.message}`;
+  }
+}
+if (expAccount === "") {
+  F(`${L}: build account id`, `no account_id found for [env.${envName}] in wrangler.toml; cannot verify`);
+} else if (cfParseError) {
+  F(`${L}: build account id`, cfParseError);
+} else if (acct !== expAccount) {
+  F(`${L}: build account id`, `artifact account ${acct || "<missing>"}, wrangler.toml env.${envName} declares ${expAccount} - the deploy targets the wrong account`);
+} else {
+  P(`${L}: build account id`, `${acct} (buildContext.mode=${String(buildMode)})`);
+}
+
+// 6b. Artifact ATTRIBUTION. `cf deploy --dry-run` writes one shared path
+// (workers/default) regardless of --mode, and this gate loops staging then
+// production. With SKIP_CF_DRY_RUN=1 nothing regenerates it, so the second
+// environment validates the first one's file and the failures surface as
+// "wrong worker name"/"wrong database id" instead of the truth. Asserted here,
+// not only under the account-match branch above, because a cross-environment
+// artifact shares the account while differing in everything else.
+if (!cfParseError) {
+  if (buildMode !== envName) {
+    F(`${L}: buildContext.mode`, `expected ${envName}, got ${String(buildMode)} - the artifact on disk was generated for a different environment; re-run this gate without SKIP_CF_DRY_RUN=1 so each environment's own dry-run is validated`);
+  } else {
+    P(`${L}: buildContext.mode`, buildMode);
+  }
+}
+
+// 7. Durable Object namespace: without a lifecycle declaration the class is
+//    never provisioned on a fresh environment. Reported, not asserted, because
+//    existing environments were provisioned by wrangler migrations.
+//    Shape-tolerant on purpose: cf nests these under exports.lifecycle.durableObject
+//    (array of {className} or a keyed map), while a hand-written wrangler block uses
+//    flat exports.<name>. Reading only the flat shape made the PASS branch
+//    unreachable against real cf output, i.e. a correctly declared DO still warned.
+const exportEntries = wc.exports ?? {};
+const lifecycleDo = exportEntries.lifecycle?.durableObject;
+const declaredDoNames = new Set([
+  ...Object.keys(exportEntries).filter((k) => k !== "lifecycle"),
+  ...(Array.isArray(lifecycleDo)
+    ? lifecycleDo.map((d) => (d && typeof d === "object" ? String(d.className ?? d.name ?? "") : String(d)))
+    : lifecycleDo && typeof lifecycleDo === "object"
+      ? Object.keys(lifecycleDo)
+      : []),
+]);
+if (!declaredDoNames.has("PublishScheduler")) {
+  W(`${L}: Durable Object migrations`, "no PublishScheduler lifecycle declaration in the artifact exports (checked flat exports.* and exports.lifecycle.durableObject). Fine for an already-provisioned namespace; a brand-new env needs exports.durableObject({ state: \"created\", storage: \"sqlite\" }).");
+} else {
+  P(`${L}: Durable Object migrations`, "PublishScheduler declared in artifact exports");
+}
+CFEOF
+}
+
+run_cf_deploy_dry_run() {
+  local env_name="$1"
+  local out_file="$2"
+  ( cd "$REPO_ROOT/apps/api" && bunx cf deploy --mode "$env_name" --dry-run ) >"$out_file" 2>&1
+}
+
+check_cf_resolved_artifact() {
+  local env_name="$1"
+  local deploy_script
+  deploy_script="$(json_script "$API_PACKAGE_JSON" "deploy:${env_name}" || true)"
+
+  # The artifact gate only governs cf deploys. If the script goes back to
+  # `wrangler deploy --env <env>`, wrangler.toml is authoritative for triggers
+  # and cron-sweeps.test.ts covers it.
+  if [[ "$deploy_script" != *"cf deploy"* ]]; then
+    if [[ "$deploy_script" == *"wrangler deploy"* ]]; then
+      pass "cf resolved-artifact gate skipped for env ${env_name} (deploy uses wrangler.toml)"
+    else
+      fail "cf resolved-artifact gate for env ${env_name}" "cannot tell which tool deploys env ${env_name}: deploy:${env_name} is '${deploy_script:-<missing>}'"
+    fi
+    return
+  fi
+
+  if [ "$RUNTIME_OK" -eq 0 ]; then
+    fail "cf deploy --mode ${env_name} resolved artifact" "bun unavailable; the resolved artifact cannot be parsed"
+    return
+  fi
+
+  if [ "${SKIP_CF_DRY_RUN:-0}" = "1" ]; then
+    if [ ! -f "$CF_OUTPUT_DIR/workers/default/worker.config.json" ]; then
+      fail "cf deploy --mode ${env_name} resolved artifact" "SKIP_CF_DRY_RUN=1 but $CF_OUTPUT_DIR/workers/default/worker.config.json is absent: deploy config is NOT VERIFIED, and this gate fails closed rather than passing an unproven artifact"
+      return
+    fi
+  else
+    local dry_log build_status
+    dry_log="$(mktemp)"
+    run_cf_deploy_dry_run "$env_name" "$dry_log"
+    build_status=$?
+    if [ "$build_status" -ne 0 ]; then
+      fail "cf deploy --mode ${env_name} --dry-run succeeds" "exit $build_status; last lines:
+         $(tail -n 6 "$dry_log" | sed 's/^/         /' | tr '\n' ' ')"
+      rm -f "$dry_log"
+      return
+    fi
+    rm -f "$dry_log"
+    pass "cf deploy --mode ${env_name} --dry-run succeeds"
+  fi
+
+  local report report_status
+  report="$(bun -e "$(cf_artifact_verdict_script)" "$WRANGLER_FILE" "$CF_OUTPUT_DIR" "$env_name" 2>&1)"
+  report_status=$?
+
+  if [ "$report_status" -ne 0 ] || [ -z "$report" ]; then
+    fail "cf deploy --mode ${env_name} resolved artifact" "the artifact verifier itself did not run (exit $report_status): $(printf '%s' "$report" | tail -n 3 | tr '\n' ' ') - deployment config is UNVERIFIED"
+    return
+  fi
+
+  while IFS='|' read -r v_status v_label v_detail; do
+    [ -z "$v_status" ] && continue
+    case "$v_status" in
+      PASS) pass "$v_label" ;;
+      WARN) warn "$v_label" "$v_detail" ;;
+      *) fail "$v_label" "$v_detail" ;;
+    esac
+  done <<< "$report"
 }
 
 ROOT_PACKAGE_JSON="$REPO_ROOT/package.json"
@@ -557,13 +910,29 @@ fi
 
 if [ -f "$API_PACKAGE_JSON" ]; then
   # Tool-aware environment selection, proven against the pinned CLIs
-  # (cf 1.0.0-beta.14 delegates to wrangler ^4.148):
-  #   - `cf deploy --mode <env>` is the ONLY supported way to pick a wrangler
-  #     [env.X] block through the cf CLI; `cf deploy --env <env>` is rejected
-  #     (exit 1), and a bogus --mode value SILENTLY falls back to top-level
-  #     bindings (a staging deploy would hit production resources).
-  #   - bare `wrangler deploy` uses `--env <env>`.
-  # So the required flag depends on which tool the script invokes.
+  # (cf 1.0.0-beta.14).
+  #
+  # CORRECTION (round-8): an earlier revision of this comment claimed
+  # `cf deploy --mode <env>` "delegates to wrangler and selects a wrangler
+  # [env.X] block, so crons survive and drift is only a textual risk". That is
+  # FALSE and was falsified empirically. `cf -m, --mode` is documented as
+  # "Mode used to evaluate PROJECT CONFIGURATION" — it feeds `ctx.mode` in
+  # apps/api/cloudflare.config.ts. cf resolves that file and writes a Build
+  # Output artifact whose `triggers` array REPLACES wrangler.toml's trigger set;
+  # it does not merge it. With only `triggers.queue(...)` declared, a
+  # `cf deploy --mode production --dry-run` produced a worker.config.json with
+  # zero cron triggers, so handleScheduled could never fire.
+  #
+  # Consequences for this script:
+  #   - wrangler.toml `[env.X.triggers]` is inert for a cf deploy. Textual
+  #     TOML-vs-TS comparison cannot detect its loss, so the assertion lives in
+  #     check_cf_resolved_artifact() below and runs against the RESOLVED
+  #     artifact.
+  #   - `cf deploy --env <env>` is still rejected (exit 1), and a bogus or
+  #     missing --mode still silently resolves the DEFAULT branch of
+  #     cloudflare.config.ts, so the --mode spelling check below stays required.
+  #   - bare `wrangler deploy` still uses `--env <env>`, and wrangler.toml must
+  #     stay correct because migrations/rollback/deployments-list in CI use it.
   for deploy_script_name in deploy:staging deploy:production; do
     if [ "$deploy_script_name" = "deploy:production" ]; then
       expect_env="$PRODUCTION_ENV"
@@ -596,6 +965,22 @@ fi
 
 check_deploy_workflow_gate ".github/workflows/deploy-staging.yml" "deploy:staging"
 check_deploy_workflow_gate ".github/workflows/deploy-production.yml" "deploy:production"
+
+# Secret-leak scan of the git-tracked tree. Additive step (lane Q-2): it never
+# reorders or relaxes any assertion above, and fails closed when it cannot run.
+check_secret_scan
+
+# Must run AFTER the wrangler.toml and deploy-script checks: it shells out to
+# `cf deploy --mode <env> --dry-run`, which rebuilds dist/worker.js and
+# regenerates apps/api/.cloudflare/output/v0 (gitignored), then asserts the
+# RESOLVED config rather than the text of either source file.
+if [ "$RUNTIME_OK" -eq 1 ] && [ -f "$API_PACKAGE_JSON" ] && [ -f "$WRANGLER_FILE" ]; then
+  for cf_env_name in staging "$PRODUCTION_ENV"; do
+    check_cf_resolved_artifact "$cf_env_name"
+  done
+else
+  fail "cf deploy --mode resolved-artifact gate" "prerequisites unavailable (bun runtime and/or apps/api/package.json and/or apps/api/wrangler.toml): the deployable cron trigger set is UNVERIFIED"
+fi
 
 echo
 if [ "$FAILURES" -eq 0 ]; then

@@ -2,6 +2,7 @@ import { desc, eq, inArray } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
 
 type VersionMetadata = Pick<EntryVersionRow, 'id' | 'version' | 'createdAt'>
@@ -94,6 +95,78 @@ export interface RetentionResult {
   deleted: number
   kept: number
   reason: string
+  /**
+   * Lane μ2 Defect 1: true when retention could NOT determine the work it should have
+   * done — an entry read, version-metadata read or DELETE failed, or the tenant scope was
+   * missing. `deleted: 0, kept: 0` alone is ambiguous between "nothing was prunable" and
+   * "the store was unreachable", and the old code made the outage WORSE by attaching a
+   * specific benign diagnosis ('Entry not found' / 'No versions to clean up') that never
+   * happened. Optional so every existing caller (which reads only `deleted`/`kept`, or logs
+   * `reason`) keeps compiling and degrades safely; adopt `isRetentionInconclusive` at the
+   * call sites that surface retention outcomes.
+   */
+  inconclusive?: boolean
+}
+
+/**
+ * Structural tag for an inconclusive retention outcome, mirroring the convention the
+ * previous lane established in `webhooks/outbox.repository.ts` (`retentionPruneError` /
+ * `isRetentionPruneError`). That helper is deliberately NOT reused here: it tags a thrown
+ * Error for a prune loop whose caller catches it, whereas `enforceRetention` returns a
+ * result object on every path by contract, and its callers hand the promise to
+ * `scheduleDeferredWork`, which swallows rejections into a generic warn. Same shape of
+ * signal (structural, survives module reloads, never instanceof) applied to the return value.
+ */
+export function isRetentionInconclusive(result: unknown): boolean {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { inconclusive?: unknown }).inconclusive === true
+  )
+}
+
+/** Prefix carried by every inconclusive reason, so log greps stay unambiguous. */
+export const RETENTION_INCONCLUSIVE_REASON = 'Retention inconclusive'
+
+/**
+ * `entriesRepository.findById` fails CLOSED on a falsy tenant scope by throwing
+ * ('Tenant scope is required: pass an explicit tenantId (or "global")',
+ * entries.repository.ts resolveTenantScope). That throw is a programming error in the
+ * caller, not an absent row and not an outage — collapsing it into 'Entry not found' both
+ * hides the bug and reports a diagnosis that never happened. Matched on the message because
+ * the repository exports no error class and this lane must not edit it.
+ */
+const TENANT_SCOPE_ERROR_MARKER = 'Tenant scope is required'
+
+function failureDetail(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+/**
+ * Build the honest "could not tell" result: distinct from every benign zero-work case,
+ * counted, and logged with the coordinates needed to act on it. Never includes row content.
+ */
+function inconclusiveResult(
+  stage: 'entry_lookup' | 'version_metadata' | 'delete',
+  entryId: string,
+  tenantId: string | undefined,
+  err: unknown
+): RetentionResult {
+  const detail = failureDetail(err)
+  incrementMetric('version_retention_inconclusive_total', { stage })
+  logger.warn('retention_inconclusive', {
+    stage,
+    entryId,
+    tenantScope: tenantId ?? null,
+    error: detail.slice(0, 256),
+    reason: 'retention could not evaluate policies; versions were neither kept nor deleted',
+  })
+  return {
+    deleted: 0,
+    kept: 0,
+    inconclusive: true,
+    reason: `${RETENTION_INCONCLUSIVE_REASON}: ${stage} failed (${detail}); no versions were pruned and none were confirmed retained.`,
+  }
 }
 
 /**
@@ -128,12 +201,30 @@ export const retentionService = {
   ): Promise<RetentionResult> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
-    // Get current entry to determine latest version
+    // Get current entry to determine latest version. A throw is NOT evidence of absence:
+    // either the tenant scope was missing (a caller bug — resolveTenantScope throws) or the
+    // read failed (outage / permission). Only a falsy-but-successful read means 'not found'.
     let entry: { version: number } | undefined
     try {
       entry = await entriesRepository.findById(db, entryId, tenantId)
-    } catch {
-      return { deleted: 0, kept: 0, reason: 'Entry not found' }
+    } catch (err) {
+      if (failureDetail(err).includes(TENANT_SCOPE_ERROR_MARKER)) {
+        incrementMetric('version_retention_inconclusive_total', { stage: 'tenant_scope' })
+        logger.error('retention_missing_tenant_scope', {
+          entryId,
+          error: failureDetail(err).slice(0, 256),
+          reason: 'caller omitted tenantId; findById fails closed, so entry presence is unknown',
+        })
+        return {
+          deleted: 0,
+          kept: 0,
+          inconclusive: true,
+          reason: `${RETENTION_INCONCLUSIVE_REASON}: tenant scope was not supplied to enforceRetention (${failureDetail(
+            err
+          )}); the entry was never looked up and no versions were pruned.`,
+        }
+      }
+      return inconclusiveResult('entry_lookup', entryId, tenantId, err)
     }
     if (!entry) {
       return { deleted: 0, kept: 0, reason: 'Entry not found' }
@@ -143,8 +234,8 @@ export const retentionService = {
     let allVersions: VersionMetadata[]
     try {
       allVersions = await loadVersionMetadataForRetention(db, entryId)
-    } catch {
-      return { deleted: 0, kept: 0, reason: 'No versions to clean up' }
+    } catch (err) {
+      return inconclusiveResult('version_metadata', entryId, tenantId, err)
     }
     if (allVersions.length === 0) {
       return { deleted: 0, kept: 0, reason: 'No versions to clean up' }
@@ -182,10 +273,34 @@ export const retentionService = {
     let deleted = 0
     if (versionsToDelete.size > 0) {
       const idsToDelete = Array.from(versionsToDelete)
-      for (let i = 0; i < idsToDelete.length; i += DELETE_BATCH_SIZE) {
-        await db
-          .delete(entryVersions)
-          .where(inArray(entryVersions.id, idsToDelete.slice(i, i + DELETE_BATCH_SIZE)))
+      try {
+        for (let i = 0; i < idsToDelete.length; i += DELETE_BATCH_SIZE) {
+          await db
+            .delete(entryVersions)
+            .where(inArray(entryVersions.id, idsToDelete.slice(i, i + DELETE_BATCH_SIZE)))
+        }
+      } catch (err) {
+        // A mid-chunk failure leaves an unknown subset removed. Reporting `deleted: 0`
+        // would understate removal and reporting the full count would overstate it, so the
+        // count is withheld (0) and the result is tagged inconclusive instead of rejected:
+        // every caller hands this promise to scheduleDeferredWork, which turns a rejection
+        // into one generic 'deferred_work_failed' warn with no retention shape at all.
+        incrementMetric('version_retention_inconclusive_total', { stage: 'delete' })
+        logger.error('retention_delete_failed', {
+          entryId,
+          tenantScope: tenantId ?? null,
+          attempted: idsToDelete.length,
+          error: failureDetail(err).slice(0, 256),
+          reason: 'DELETE batch threw; some or none of the marked versions may have been removed',
+        })
+        return {
+          deleted: 0,
+          kept: allVersions.length,
+          inconclusive: true,
+          reason: `${RETENTION_INCONCLUSIVE_REASON}: delete failed after marking ${idsToDelete.length} versions (${failureDetail(
+            err
+          )}); rows removed is unknown.`,
+        }
       }
       deleted = idsToDelete.length
     }

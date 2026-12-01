@@ -192,6 +192,77 @@ describe('POST /api/public/preview-token/verify', () => {
   })
 })
 
+/**
+ * Hardening (not a vulnerability fix): the anonymous verify endpoint is INTENTIONAL
+ * public design — the case above pins it, and there are no production consumers of
+ * the extra fields. Two rough edges are closed here:
+ *  1. the response echoed the WHOLE signed payload, including token metadata
+ *     (`previewUrl`, `iat`) a preview renderer never needs;
+ *  2. `body.tenantSlug` was used as the "is this token bound to the right tenant?"
+ *     expectation whenever no path scope resolved — but a caller who is asserting
+ *     a tenant is exactly the caller the check exists to constrain, so the value
+ *     was self-fulfilling. Only the server-side tenant mount is authoritative.
+ */
+describe('POST /api/public/preview-token/verify response surface', () => {
+  it('prunes the echoed payload to the claims a preview consumer needs', async () => {
+    state.auth = null
+    state.tenantCtx = undefined
+    const minted = await generatePreviewToken({
+      tenantSlug: 'acme',
+      entrySlug: 'draft-post',
+      entryId: 'e1',
+      collectionSlug: 'posts',
+      previewUrl: 'https://admin.example.com/preview/draft-post?signature=leak-me',
+      secret: 'test-preview-secret',
+    })
+
+    const res = await post('/api/public/preview-token/verify', { token: minted.token })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { valid: boolean; payload: Record<string, unknown> }
+    expect(body.valid).toBe(true)
+    expect(body.payload.tenantSlug).toBe('acme')
+    expect(body.payload.entrySlug).toBe('draft-post')
+    expect(body.payload.entryId).toBe('e1')
+    expect(body.payload.collectionSlug).toBe('posts')
+    expect(typeof body.payload.exp).toBe('number')
+    // Token metadata stays server-side: an anonymous verifier gets no minted URL
+    // and no issue timestamp.
+    expect('previewUrl' in body.payload).toBe(false)
+    expect('iat' in body.payload).toBe(false)
+  })
+
+  it('never treats a caller-supplied tenantSlug as the tenant expectation', async () => {
+    state.auth = null
+    state.tenantCtx = undefined
+    const minted = await generatePreviewToken({ tenantSlug: 'acme', secret: 'test-preview-secret' })
+
+    // The claim cannot rewrite what the response reports: the token's OWN binding
+    // comes back, not the asserted one.
+    const res = await post('/api/public/preview-token/verify', {
+      token: minted.token,
+      tenantSlug: 'victim-tenant',
+    })
+    expect(res.status).toBe(200)
+    const body = (await res.json()) as { payload: { tenantSlug: string } }
+    expect(body.payload.tenantSlug).toBe('acme')
+  })
+
+  it('still rejects a foreign token when the tenant comes from the path', async () => {
+    state.auth = null
+    state.tenantCtx = { tenant: { id: 't1', slug: 'acme' } }
+    const minted = await generatePreviewToken({
+      tenantSlug: 'other-tenant',
+      secret: 'test-preview-secret',
+    })
+
+    const res = await post('/api/public/preview-token/verify', {
+      token: minted.token,
+      tenantSlug: 'other-tenant',
+    })
+    expect(res.status).toBe(401)
+  })
+})
+
 describe('GET /api/public/:collectionSlug cache path', () => {
   it('issues no collection D1 read on a KV hit', async () => {
     kvService.getSnapshot.mockResolvedValue({ entries: [] })

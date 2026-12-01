@@ -12,6 +12,10 @@ const removeTenantHistoryItemMock = mock(
 )
 let mockPathname = '/collections'
 let mockHistoryEntries: Array<{ path: string; label: string; timestamp: string }> = []
+// Query-state overrides for the list hooks. Defaults preserve the original
+// fixed mock shapes exactly; error/pending tests replace them per-case.
+let mockTenantsResult: Record<string, unknown> | null = null
+let mockWorkspacesResult: Record<string, unknown> | null = null
 
 mock.module('@tanstack/react-router', () => ({
   useLocation: () => ({ pathname: mockPathname }),
@@ -41,12 +45,14 @@ mock.module('@/components/ui/sidebar', () => ({
 mock.module('../api', () => ({
   getCurrentTenantSlug: () => 'acme',
   setCurrentTenantSlug: mock(() => {}),
-  useTenants: (enabled: boolean) => ({
-    data: enabled ? [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }] : undefined,
-  }),
-  useTenantWorkspaces: (userId: unknown) => ({
-    data: userId === 'editor-1' ? [{ id: '2', name: 'Editorial', slug: 'editorial' }] : undefined,
-  }),
+  useTenants: (enabled: boolean) =>
+    mockTenantsResult ?? {
+      data: enabled ? [{ id: '1', name: 'acme', slug: 'acme', status: 'active' }] : undefined,
+    },
+  useTenantWorkspaces: (userId: unknown) =>
+    mockWorkspacesResult ?? {
+      data: userId === 'editor-1' ? [{ id: '2', name: 'Editorial', slug: 'editorial' }] : undefined,
+    },
   // Preserve exports that other test files may need
   tenantsKeys: { all: ['tenants'], detail: (slug: string) => ['tenants', slug], current: ['tenant-current'] },
   TENANT_USER_ROLES: ['owner', 'admin', 'member'],
@@ -93,6 +99,8 @@ describe('TenantSwitcher copy', () => {
   beforeEach(() => {
     mockPathname = '/collections'
     mockHistoryEntries = []
+    mockTenantsResult = null
+    mockWorkspacesResult = null
     recordTenantHistoryMock.mockReset()
     removeTenantHistoryItemMock.mockReset()
     recordTenantHistoryMock.mockImplementation(() => [])
@@ -166,5 +174,66 @@ describe('TenantSwitcher copy', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Clear history item Collections' }))
 
     expect(removeTenantHistoryItemMock).toHaveBeenCalled()
+  })
+
+  // Item 2 (lane tau): a failed workspace list (401/5xx/offline) used to render
+  // exactly like an account with zero memberships because the component only
+  // read `data ?? []`. Error state, empty state and pending state must be
+  // distinguishable in the UI.
+  it('renders an error affordance when the workspace list fails, not the empty list', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+    mockWorkspacesResult = {
+      data: undefined,
+      error: new Error('Request failed with status 403'),
+      isPending: false,
+    }
+
+    render(<TenantSwitcher user={{ id: 'editor-1', role: 'editor' }} />, {
+      wrapper: createWrapper(),
+    })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn.t load tenants/i)
+    expect(screen.queryByText('No tenants yet')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading tenants...')).not.toBeInTheDocument()
+  })
+
+  it('renders an explicit empty state (without the error affordance) when memberships are empty', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+    mockWorkspacesResult = { data: [], error: null, isPending: false }
+
+    render(<TenantSwitcher user={{ id: 'editor-1', role: 'editor' }} />, {
+      wrapper: createWrapper(),
+    })
+
+    expect(screen.getByText('No tenants yet')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText('Loading tenants...')).not.toBeInTheDocument()
+  })
+
+  it('does not flash the empty state while the workspace query is still pending', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+    mockWorkspacesResult = { data: undefined, error: null, isPending: true }
+
+    render(<TenantSwitcher user={{ id: 'editor-1', role: 'editor' }} />, {
+      wrapper: createWrapper(),
+    })
+
+    expect(screen.getByText('Loading tenants...')).toBeInTheDocument()
+    expect(screen.queryByText('No tenants yet')).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('surfaces the error affordance for the super-admin tenant list too', () => {
+    resolveTenantSlugFromLocationMock.mockReturnValue(null)
+    mockTenantsResult = {
+      data: undefined,
+      error: new Error('Request failed with status 500'),
+      isPending: false,
+    }
+
+    render(<TenantSwitcher user={superAdmin} />, { wrapper: createWrapper() })
+
+    expect(screen.getByRole('alert')).toHaveTextContent(/couldn.t load tenants/i)
+    expect(screen.queryByText('No tenants yet')).not.toBeInTheDocument()
   })
 })

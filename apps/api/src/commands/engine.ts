@@ -112,6 +112,14 @@ export type CommandContext = {
   }
   invalidatedCacheTags?: string[]
   /**
+   * R9-rho: tags whose cache invalidation could NOT be confirmed (the KV purge
+   * threw, reported per-key failures, or was never attempted for lack of a KV
+   * binding). The controller maps this to the `X-Cache-Purge-Failed[-Tags]`
+   * response headers so a successful mutation can never present as a clean
+   * purge certification when the purge did not happen.
+   */
+  cachePurgeFailedTags?: string[]
+  /**
    * QRY-05: handlers attach the already-loaded entry row here so later
    * stages (cache-tag extraction, webhooks, follow-up commands reusing the
    * same context) can reuse it instead of re-fetching the same row.
@@ -1100,6 +1108,33 @@ function deriveWebhookEvent(
   }
 }
 
+/**
+ * R9-rho: record that the KV cache invalidation for `tags` could NOT be
+ * confirmed (throw, per-key failures, or never attempted). Accumulates across
+ * transaction subs (Set-deduped) so a later successful sub cannot erase the
+ * failure signal, and emits the operator-facing log + metric in the idiom the
+ * rollback path already uses (`rollback_cache_invalidation_failed` /
+ * `_skipped` with a reason).
+ */
+function recordCachePurgeFailure(
+  ctx: CommandContext,
+  commandType: string,
+  tags: string[],
+  reason: 'missing_kv_binding' | 'kv_invalidate_partial' | 'kv_invalidate_threw',
+  attribution: Record<string, unknown>,
+  level: 'warn' | 'error'
+): void {
+  const merged = new Set([...(ctx.cachePurgeFailedTags ?? []), ...tags])
+  ctx.cachePurgeFailedTags = [...merged]
+  incrementMetric('command_cache_purge_unconfirmed_total', { reason, command: commandType })
+  const event = reason === 'missing_kv_binding' ? 'cache_invalidation_skipped' : 'cache_invalidation_failed'
+  if (level === 'warn') {
+    logger.warn(event, { reason, tagCount: tags.length, ...attribution })
+  } else {
+    logger.error(event, { reason, tagCount: tags.length, ...attribution })
+  }
+}
+
 async function handlePostExecution(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -1149,20 +1184,84 @@ async function handlePostExecution(
   }
 
   if (cacheTags.length > 0) {
-    ctx.invalidatedCacheTags = cacheTags
-    if (ctx.kv) {
+    // R9-rho: the certification must follow the attempt, never precede it. This
+    // block used to assign `ctx.invalidatedCacheTags = cacheTags` BEFORE calling
+    // invalidateByTags and never retract it on failure, so commands.controller.ts
+    // emitted Cache-Tag-Purge / X-Cache-Tag-Purge / CF-Cache-Purge headers
+    // asserting a purge that threw, half-failed, or was never attempted. The
+    // mutation itself is already committed: failures never change the command
+    // result (no 5xx pretending the write failed), they remove the certification
+    // and add the explicit failure marker instead.
+    const purgeAttribution: Record<string, unknown> = {
+      commandType: envelope.type,
+      commandId,
+      tenantScope: ctx.tenantScope ?? tenantScope ?? null,
+      requestId: ctx.requestMeta?.requestId ?? null,
+    }
+    if (!ctx.kv) {
+      // Not attempted: with no KV binding nothing was invalidated.
+      recordCachePurgeFailure(
+        ctx,
+        envelope.type,
+        cacheTags,
+        'missing_kv_binding',
+        {
+          ...purgeAttribution,
+          detail: 'no KV binding: snapshots stay reachable until TTL; edge stays stale until CDN purge/TTL',
+        },
+        'warn'
+      )
+    } else {
       try {
-        const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
-        if (invalidatedKeys.length > 0) {
-          logger.info('cache_invalidation_completed', {
-            invalidatedKeys: invalidatedKeys.length,
-            tags: cacheTags.join(', '),
-          })
+        // Scoped to the command's tenant id (`commands.controller.ts` sets it from
+        // `tenantCtx.tenant.id`, the same kind `cache_tags.tenant_id` holds). Without
+        // it one tenant's publish purges another tenant's hot snapshots. The local
+        // `tenantScope` fallback is deliberately NOT used here: it can carry
+        // `ctx.syncChannel`, whose values are channel names, not tenant ids, and a
+        // wrong-kind predicate would silently narrow the purge instead of widening it.
+        const { invalidatedKeys, failedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags, {
+          tenantScope: ctx.tenantScope,
+        })
+        const failures = failedKeys ?? []
+        if (failures.length > 0) {
+          // Per-tuple KV bumps failed INSIDE the helper (it swallows them to keep
+          // invalidating the rest). A tag resolves to many snapshot keys and the
+          // helper reports failures per key, so failures cannot be attributed to
+          // individual tags without an extra query — withhold certification for
+          // the whole attempted set rather than certify a partial purge.
+          recordCachePurgeFailure(
+            ctx,
+            envelope.type,
+            cacheTags,
+            'kv_invalidate_partial',
+            {
+              ...purgeAttribution,
+              failedKeys: failures.length,
+              detail: 'one or more snapshot version counters did not move; stale snapshots remain reachable',
+            },
+            'error'
+          )
+        } else {
+          ctx.invalidatedCacheTags = cacheTags
+          if (invalidatedKeys.length > 0) {
+            logger.info('cache_invalidation_completed', {
+              invalidatedKeys: invalidatedKeys.length,
+              tags: cacheTags.join(', '),
+            })
+          }
         }
       } catch (err) {
-        logger.error('cache_invalidation_failed', {
-          error: err instanceof Error ? err.message : String(err),
-        })
+        recordCachePurgeFailure(
+          ctx,
+          envelope.type,
+          cacheTags,
+          'kv_invalidate_threw',
+          {
+            ...purgeAttribution,
+            error: err instanceof Error ? err.message : String(err),
+          },
+          'error'
+        )
       }
     }
     // Deferred side effect: detached from the response via `waitUntil` when

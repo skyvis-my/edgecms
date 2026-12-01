@@ -61,7 +61,16 @@ describe('relationsResolver', () => {
       expect(result.data.author).toBeDefined()
       expect(result.data.author).toEqual(targetEntry)
       // Tenant scope must flow into both relation and entry batch reads.
-      expect(mockRelRepo.findBySourceEntries).toHaveBeenCalledWith(db, ['e1'], undefined, 't1')
+      // R8-λ2: the 5th argument is the per-source row-cap observer — without it a source
+      // truncated at RELATION_ROWS_MAX_PER_SOURCE would be invisible to the budget, which
+      // is exactly the silent-truncation class this lane closes.
+      expect(mockRelRepo.findBySourceEntries).toHaveBeenCalledWith(
+        db,
+        ['e1'],
+        undefined,
+        't1',
+        expect.any(Function)
+      )
       expect(mockEntriesRepo.findByIds).toHaveBeenCalledWith(db, ['e2'], 't1')
     })
 

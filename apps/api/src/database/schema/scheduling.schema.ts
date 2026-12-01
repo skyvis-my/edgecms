@@ -1,5 +1,4 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
-import { entries } from './entries.schema'
 
 /**
  * Schedule intents table — durable intent log for publish/unpublish
@@ -23,14 +22,23 @@ export const scheduleIntents = sqliteTable(
   'schedule_intents',
   {
     id: text('id').primaryKey(),
-    // Logical reference to entries.id. Deliberately NOT cascade: the intent
-    // log must outlive entry deletion so the sweeper can re-issue lost DO
-    // cancels (cascade would risk phantom publishes). DB-level FK enforcement
-    // is intentionally not migrated yet — entry hard-delete does not clean up
-    // intents, so a restrict/no-action FK would block deletes. See receipt.
-    entryId: text('entry_id')
-      .notNull()
-      .references(() => entries.id, { onDelete: 'no action' }),
+    // LOGICAL reference to entries.id only — there is NO foreign key in the
+    // deployed schema. `0031_schedule_intents.sql:4` creates the column as plain
+    // `"entry_id" TEXT NOT NULL` with no REFERENCES clause, and D1 runs with
+    // `foreign_keys = ON`, so the constraint genuinely does not exist: an insert
+    // of a dangling entry_id is accepted by the database. (This declaration
+    // previously claimed `onDelete: 'no action'`; nothing in src/** relied on it.)
+    // The FK was left out deliberately, not by omission: this table is the intent
+    // log described above, which must survive entry hard-delete so the sweeper can
+    // still re-issue a lost DO cancel. A RESTRICT/NO ACTION FK would make
+    // entries.repository.deleteById throw once an open intent exists; a CASCADE one
+    // would silently delete the intent and hand the sweeper nothing to reconcile.
+    // Enforcement is therefore application-level only —
+    // schedule-intents.repository.ts filters by tenant scope and tolerates stale
+    // rows (status 'done') rather than relying on the DB. Do not re-add
+    // `.references()` here without landing a migration that adds the REFERENCES
+    // clause; migration-drift.test.ts fails in both directions.
+    entryId: text('entry_id').notNull(),
     /** 'publish' or 'unpublish'. */
     transitionType: text('transition_type').notNull(),
     /** ISO 8601 timestamp the DO should fire at (null for cancel intents). */

@@ -65,15 +65,40 @@ describe('GET /api/bootstrap/status', () => {
     expect(mockCountAll).not.toHaveBeenCalled()
   })
 
-  it('fails safe to onboarding required on repository error', async () => {
+  it('reports unavailability, not onboarding, on repository error', async () => {
     mockHasAnyUser.mockRejectedValue(new Error('db failed'))
     const app = await importApp()
 
     const response = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-    expect(response.status).toBe(200)
 
-    const body = (await response.json()) as { needsOnboarding: boolean; userCount?: number }
-    expect(body).toEqual({ needsOnboarding: true })
+    // This test previously pinned `200 {needsOnboarding:true}` and called it
+    // "fails safe". It was not safe: a D1 outage asserted, with a success status,
+    // that the instance was empty. Every visitor of a HEALTHY instance during a
+    // blip was sent to onboarding, and no client could distinguish the outage
+    // from a real first run because 200 means "the lookup succeeded".
+    // Strictly stronger than the old assertion: it pins the status, the absence
+    // of any onboarding claim, and that userCount is still withheld.
+    expect(response.status).toBe(503)
+
+    const body = (await response.json()) as Record<string, unknown>
+    expect(body.needsOnboarding).toBeUndefined()
+    expect(body.userCount).toBeUndefined()
+    expect(body.error).toBe('bootstrap_status_unavailable')
+  })
+
+  it('withholds the aggregate and the claim alike when an authenticated probe errors', async () => {
+    mockCountAll.mockRejectedValue(new Error('db failed'))
+    const app = await importApp()
+
+    const response = await app.handle(
+      new Request('http://localhost/api/bootstrap/status', {
+        headers: { authorization: 'Bearer not-a-real-session' },
+      })
+    )
+
+    expect(response.status).toBe(503)
+    const body = (await response.json()) as Record<string, unknown>
+    expect(body.needsOnboarding).toBeUndefined()
     expect(body.userCount).toBeUndefined()
   })
 })

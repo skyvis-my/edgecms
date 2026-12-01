@@ -48,7 +48,21 @@ function isCanonicalFrontendPath(pathname: string): boolean {
   )
 }
 
-export function requireActiveTenantSlug(locationHref: string): string {
+/**
+ * Resolves the active tenant for a route transition and, for REAL navigations
+ * only, commits the URL slug as the active scope.
+ *
+ * `options.preload` marks TanStack intent/viewport preloads (hover probes).
+ * A preload must not commit the slug: switching the active tenant dispatches
+ * the tenant-switch event, which drops the cached access token and clears the
+ * query cache — a hover would silently repoint the scope of the page the user
+ * is still working on. Membership is deliberately NOT asserted here: the
+ * server is the authorization authority, and a wrong slug simply 403s.
+ */
+export function requireActiveTenantSlug(
+  locationHref: string,
+  options: { preload?: boolean } = {}
+): string {
   const baseOrigin = globalThis.location?.origin ?? 'http://localhost'
   const url = new URL(locationHref, baseOrigin)
   const currentPathWithSearch = `${url.pathname}${url.search}${url.hash}`
@@ -57,7 +71,7 @@ export function requireActiveTenantSlug(locationHref: string): string {
   const locationTenantSlug = resolveTenantSlugFromLocation(locationHref)
 
   if (locationTenantSlug) {
-    if (locationTenantSlug !== currentTenantSlug) {
+    if (!options.preload && locationTenantSlug !== currentTenantSlug) {
       setCurrentTenantSlug(locationTenantSlug)
     }
     return locationTenantSlug

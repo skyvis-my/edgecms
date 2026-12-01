@@ -59,6 +59,227 @@ afterEach(async () => {
   await Promise.all(shimDirs.splice(0).map((dir) => rm(dir, { force: true, recursive: true })))
 })
 
+/**
+ * The bindings the resolved-artifact verifier requires (script lines 533-538),
+ * mirrored here so a fixture artifact that is missing one is a deliberate test
+ * case rather than an accident of the shim.
+ */
+const REQUIRED_ARTIFACT_BINDINGS = [
+  'DB',
+  'CACHE',
+  'MEDIA',
+  'ASSET_VECTORS',
+  'WEBHOOK_QUEUE',
+  'PUBLISH_SCHEDULER',
+  'ASSETS',
+] as const
+
+// The driver below must generate exactly this set, otherwise a binding added to
+// the verifier's `required` list would be reported as MISSING by every fixture and
+// the negative tests would stop proving anything. Checked at helper-build time.
+const GENERATED_BINDINGS = REQUIRED_ARTIFACT_BINDINGS
+
+type CfArtifactOverrides = {
+  /** Drop these binding keys from the artifact env block. */
+  omitBindings?: string[]
+  /** Emit no `type: "scheduled"` triggers at all (the round-7 P0 shape). */
+  dropCrons?: boolean
+  /** Replace the wrangler-declared cron set with this exact list. */
+  crons?: string[]
+  /** Override any top-level worker.config.json key (null deletes it). */
+  worker?: Record<string, unknown | null>
+  /** Override config.json keys; `mode: null` deletes buildContext.mode. */
+  account?: string
+  mode?: string | null
+  /** Do not create the artifact directories at all. */
+  skipArtifact?: boolean
+}
+
+/**
+ * Installs a `cf` CLI stand-in so `check_cf_resolved_artifact()`'s real
+ * toolchain call (`bunx cf deploy --mode <env> --dry-run`, script lines 593-598)
+ * is unit-testable without network or a dependency install.
+ *
+ * Resolution mechanism, measured on bun 1.4.4: the dry-run runs with
+ * `cwd = <fixture>/apps/api`, and `bunx` prefers the NEAREST ancestor
+ * `node_modules/.bin/<tool>` over anything inherited from PATH — it wins even
+ * when the shim directory is PATH-first (verified: a repo-root
+ * `node_modules/.bin/cf` beat a PATH-prepended shim). So the only deterministic
+ * placement is the fixture's own `apps/api/node_modules/.bin/cf`, which also
+ * keeps the harness independent of how the outer environment happens to resolve
+ * `cf`. The driver is additionally exposed via PATH for callers that invoke it
+ * directly. It is deliberately self-contained (never re-execs a "real" cf): bun
+ * rewrites PATH per spawn to inject node_modules/.bin dirs, so a passthrough
+ * guard could not distinguish itself from the real binary and would recurse.
+ *
+ * It writes the artifact PER INVOCATION, because the gate loops staging then
+ * production against the SAME path
+ * (`apps/api/.cloudflare/output/v0/workers/default/worker.config.json`); one
+ * static file can never satisfy both environments.
+ *
+ * @param fixtureRoot directory containing `apps/api/wrangler.toml`
+ * @param overrides   how the generated artifact should deviate from wrangler.toml
+ */
+async function createCfDeployShim(fixtureRoot: string, overrides: CfArtifactOverrides = {}) {
+  const binDir = await mkdtemp(path.join(tmpdir(), 'edgecms-cf-shim-'))
+  shimDirs.push(binDir)
+  const driverPath = path.join(binDir, 'cf-driver.mjs')
+  await writeFile(driverPath, buildCfArtifactDriver(fixtureRoot, overrides))
+  const wrapper = ['#!/bin/sh', `exec '${process.execPath}' '${driverPath}' "$@"`, ''].join('\n')
+
+  // Authoritative location: nearest node_modules/.bin to the dry-run's cwd.
+  const localBin = path.join(fixtureRoot, 'apps/api/node_modules/.bin')
+  await mkdir(localBin, { recursive: true })
+  const localCf = path.join(localBin, 'cf')
+  await writeFile(localCf, wrapper)
+  await chmod(localCf, 0o755)
+
+  // PATH fallback, so the shim also wins if the invocation cwd changes.
+  const shimCf = path.join(binDir, 'cf')
+  await writeFile(shimCf, wrapper)
+  await chmod(shimCf, 0o755)
+
+  return binDir
+}
+
+/**
+ * Source for the shim's driver. Reads the fixture's OWN apps/api/wrangler.toml
+ * and derives every expectation from it, so the cron/binding/database-id/name
+ * equality assertions in cf_artifact_verdict_script() are genuinely exercised
+ * instead of being hardcoded into the fake.
+ */
+function buildCfArtifactDriver(fixtureRoot: string, overrides: CfArtifactOverrides) {
+  return `
+const fs = require('node:fs');
+const path = require('node:path');
+
+const FIXTURE_ROOT = ${JSON.stringify(fixtureRoot)};
+const OVERRIDES = ${JSON.stringify(overrides)};
+
+const argv = process.argv.slice(2);
+if (argv[0] !== 'deploy') {
+  console.error('cf-shim: unsupported invocation: ' + JSON.stringify(argv));
+  process.exit(2);
+}
+const modeIdx = argv.findIndex((a) => a === '--mode' || a === '-m');
+const mode = modeIdx >= 0 ? argv[modeIdx + 1] : '';
+if (!mode) {
+  // A bogus/absent --mode is exactly what the gate must catch, but the shim has
+  // no way to know which environment to synthesise: fail loudly, never guess.
+  console.error('cf-shim: no --mode passed (argv=' + JSON.stringify(argv) + ')');
+  process.exit(3);
+}
+
+const toml = fs.readFileSync(path.join(FIXTURE_ROOT, 'apps/api/wrangler.toml'), 'utf8');
+
+// Section-scoped scan, mirroring the gate's own scanner so both agree on which
+// keys belong to [env.X], [env.X.triggers] and [[env.X.d1_databases]].
+let name = '';
+let accountId = '';
+let dbId = '';
+let kvId = '';
+let cronsRaw = '';
+let section = '';
+for (const line of toml.split('\\n')) {
+  const header = line.match(/^\\s*(\\[\\[[^\\]]*\\]\\]|\\[[^\\]]*\\])(?:\\s+#.*)?$/);
+  if (header) {
+    section = header[1].replace(/\\s+/g, '');
+    continue;
+  }
+  const isEnv = section === '[env.' + mode + ']';
+  const isTrig = section === '[env.' + mode + '.triggers]';
+  const isD1 = section === '[[env.' + mode + '.d1_databases]]';
+  const isKv = section === '[[env.' + mode + '.kv_namespaces]]';
+  if (!isEnv && !isTrig && !isD1 && !isKv) continue;
+  if (isEnv) {
+    const n = line.match(/^\\s*name\\s*=\\s*"([^"]*)"/);
+    if (n) name = n[1];
+    const a = line.match(/^\\s*account_id\\s*=\\s*"([^"]*)"/);
+    if (a) accountId = a[1];
+  }
+  if (isD1) {
+    const d = line.match(/^\\s*database_id\\s*=\\s*"([^"]*)"/);
+    if (d) dbId = d[1];
+  }
+  if (isKv) {
+    const k = line.match(/^\\s*id\\s*=\\s*"([^"]*)"/);
+    if (k) kvId = k[1];
+  }
+  if (isTrig) {
+    const c = line.match(/^\\s*crons\\s*=\\s*\\[(.*)\\]/);
+    if (c) cronsRaw = c[1];
+  }
+}
+const declaredCrons = [...cronsRaw.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+const artifactCrons = OVERRIDES.dropCrons
+  ? []
+  : Array.isArray(OVERRIDES.crons)
+    ? OVERRIDES.crons
+    : declaredCrons;
+
+const queueName = 'edgecms-webhook-queue-' + mode;
+const envBlock = {
+  DB: { type: 'd1', name: 'edgecms-db-' + mode, id: dbId },
+  CACHE: { type: 'kv', id: kvId },
+  MEDIA: { type: 'r2', name: 'edgecms-media-' + mode },
+  ASSET_VECTORS: { type: 'vectorize', name: 'edgecms-assets-vectors-' + mode },
+  WEBHOOK_QUEUE: { type: 'queue', name: queueName },
+  PUBLISH_SCHEDULER: {
+    type: 'durable-object',
+    worker: name,
+    exportName: 'PublishScheduler',
+  },
+  ASSETS: { type: 'assets' },
+};
+const REQUIRED_BINDINGS = ${JSON.stringify([...GENERATED_BINDINGS])};
+for (const required of REQUIRED_BINDINGS) {
+  if (!(required in envBlock)) {
+    console.error('cf-shim: fixture driver does not generate required binding ' + required);
+    process.exit(4);
+  }
+}
+for (const dropped of OVERRIDES.omitBindings ?? []) delete envBlock[dropped];
+
+const workerConfig = {
+  name,
+  compatibilityDate: '2026-01-01',
+  triggers: [
+    { type: 'queue', name: queueName, maxBatchSize: 10, maxBatchTimeout: 5, maxRetries: 5 },
+    ...artifactCrons.map((schedule) => ({ type: 'scheduled', schedule })),
+  ],
+  env: envBlock,
+  // The verifier looks for PublishScheduler as a direct key of exports (script
+  // line 585), but the cf CLI nests lifecycle entries one level deeper
+  // (exports.lifecycle.PublishScheduler), which is why the real repo prints
+  // [WARN] here. Nesting it keeps the fake honest: it can only ever match what
+  // the real tool emits, never invent a PASS the toolchain would not give.
+  exports: { lifecycle: { durableObject: { PublishScheduler: { state: 'created', storage: 'sqlite' } } } },
+};
+const rootConfig = {
+  accountId,
+  buildContext: { isPreview: false, ...(OVERRIDES.mode === null ? {} : { mode: OVERRIDES.mode ?? mode }) },
+};
+if (typeof OVERRIDES.account === 'string') rootConfig.accountId = OVERRIDES.account;
+
+for (const [key, value] of Object.entries(OVERRIDES.worker ?? {})) {
+  if (value === null) delete workerConfig[key];
+  else workerConfig[key] = value;
+}
+
+if (!OVERRIDES.skipArtifact) {
+  const outDir = path.join(FIXTURE_ROOT, 'apps/api/.cloudflare/output/v0');
+  fs.mkdirSync(path.join(outDir, 'workers/default'), { recursive: true });
+  fs.writeFileSync(
+    path.join(outDir, 'workers/default/worker.config.json'),
+    JSON.stringify(workerConfig, null, 2) + '\\n'
+  );
+  fs.writeFileSync(path.join(outDir, 'config.json'), JSON.stringify(rootConfig, null, 2) + '\\n');
+}
+console.log('cf-shim deploy --mode ' + mode + ' (dry-run): wrote resolved artifact');
+process.exit(0);
+`.trim()
+}
+
 async function createFixture(options?: {
   wranglerToml?: string
   stagingWorkflow?: string
@@ -71,9 +292,18 @@ async function createFixture(options?: {
   rootScripts?: Record<string, string>
   apiScripts?: Record<string, string>
   packageVersions?: Record<string, string>
+  /**
+   * When set, the fixture's deploy scripts use `cf deploy --mode <env>` and a
+   * PATH shim stands in for the cf CLI (see createCfDeployShim). The second
+   * field controls how the resolved artifact deviates from wrangler.toml.
+   */
+  cfDeploy?: { scripts?: Record<string, string>; artifact?: CfArtifactOverrides }
 }) {
   const root = await mkdtemp(path.join(tmpdir(), 'edgecms-release-check-'))
   const version = '0.1.0'
+  // cfDeploy.scripts overrides apiScripts: the artifact gate only governs deploys
+  // whose script text contains "cf deploy", so these fixtures must say so.
+  const apiScripts = options?.cfDeploy?.scripts ?? options?.apiScripts
 
   await writeFixtureFile(
     root,
@@ -103,7 +333,7 @@ async function createFixture(options?: {
       {
         name: 'edgecms-api',
         version: options?.apiPackageVersion ?? version,
-        scripts: options?.apiScripts ?? {
+        scripts: apiScripts ?? {
           'deploy:production': 'wrangler deploy --env production',
           'deploy:staging': 'wrangler deploy --env staging',
         },
@@ -155,6 +385,7 @@ async function createFixture(options?: {
         '',
         '[env.staging]',
         'name = "edgecms-api-staging"',
+        'account_id = "staging-account-id"',
         '[[env.staging.d1_databases]]',
         'database_id = "real-staging-db-id"',
         'migrations_dir = "drizzle/migrations"',
@@ -166,9 +397,12 @@ async function createFixture(options?: {
         '[[env.staging.migrations]]',
         'tag = "v1"',
         'new_sqlite_classes = ["PublishScheduler"]',
+        '[env.staging.triggers]',
+        'crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]',
         '',
         '[env.production]',
         'name = "edgecms-api-production"',
+        'account_id = "production-account-id"',
         '[[env.production.d1_databases]]',
         'database_id = "real-production-db-id"',
         'migrations_dir = "drizzle/migrations"',
@@ -180,6 +414,8 @@ async function createFixture(options?: {
         '[[env.production.migrations]]',
         'tag = "v1"',
         'new_sqlite_classes = ["PublishScheduler"]',
+        '[env.production.triggers]',
+        'crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]',
         '',
       ].join('\n')
   )
@@ -208,14 +444,23 @@ async function createFixture(options?: {
       ].join('\n')
   )
 
-  return root
+  // cf deploys are governed by check_cf_resolved_artifact(), which shells out to
+  // the real `cf` CLI. Point it at a shim so the gate's artifact assertions run
+  // deterministically (no network, no node_modules) against an artifact derived
+  // from THIS fixture's wrangler.toml.
+  let cfShimPath: string | undefined
+  if (options?.cfDeploy) {
+    cfShimPath = await createCfDeployShim(root, options.cfDeploy.artifact ?? {})
+  }
+
+  return { root, cfShimPath }
 }
 
 const createdRoots: string[] = []
 
 describe('check-release-readiness.sh', () => {
   it('passes when versions align and wrangler placeholders are gone', async () => {
-    const fixtureRoot = await createFixture()
+    const { root: fixtureRoot } = await createFixture()
     createdRoots.push(fixtureRoot)
 
     const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
@@ -243,78 +488,99 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('passes when production deploy script targets --mode production (cf CLI)', async () => {
-    const fixtureRoot = await createFixture({
-      apiScripts: {
-        'deploy:production': 'bun run build:worker && cf deploy --mode production',
-        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: {
+        scripts: {
+          'deploy:production': 'bun run build:worker && cf deploy --mode production',
+          'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+        },
       },
     })
     createdRoots.push(fixtureRoot)
 
-    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
-      cwd: process.cwd(),
-      stdout: 'pipe',
-      stderr: 'pipe',
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
     })
-
-    const stdout = await new Response(proc.stdout).text()
-    const exitCode = await proc.exited
 
     expect(exitCode).toBe(0)
     expect(stdout).toContain('[PASS] apps/api deploy:production targets env: production')
     expect(stdout).toContain('[PASS] apps/api deploy:staging targets env: staging')
     expect(stdout).toContain('[PASS] packages/client/package.json version: 0.1.0')
     expect(stdout).toContain('[PASS] packages/runtime/package.json version: 0.1.0')
+    // The resolved-artifact gate must have actually RUN for both environments,
+    // not been skipped: each assertion below is one of its verdict lines.
+    for (const envName of ['staging', 'production']) {
+      const label = `cf deploy --mode ${envName} resolved artifact`
+      expect(stdout).toContain(`[PASS] cf deploy --mode ${envName} --dry-run succeeds`)
+      expect(stdout).toContain(`[PASS] ${label}: worker.config.json exists and parses`)
+      expect(stdout).toContain(`[PASS] ${label}: worker name`)
+      expect(stdout).toContain(`[PASS] ${label}: cron triggers`)
+      expect(stdout).toContain(`[PASS] ${label}: queue consumer trigger`)
+      expect(stdout).toContain(`[PASS] ${label}: required bindings present`)
+      expect(stdout).toContain(`[PASS] ${label}: D1 database id`)
+      expect(stdout).toContain(`[PASS] ${label}: build account id`)
+      expect(stdout).not.toContain(`[FAIL] ${label}`)
+    }
+    // Per-env isolation: the artifact written for staging must not be reused for
+    // production (the gate loops both against the SAME output path).
+    expect(stdout).toContain(`cf deploy --mode staging resolved artifact: worker name`)
+    expect(stdout).toContain(`cf deploy --mode production resolved artifact: worker name`)
+    expect(stdout).not.toContain('[FAIL] cf deploy')
   })
 
   it('fails when cf deploy is pointed at an env via --env (cf CLI rejects it)', async () => {
-    const fixtureRoot = await createFixture({
-      apiScripts: {
-        'deploy:production': 'bun run build:worker && cf deploy --env production',
-        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: {
+        scripts: {
+          'deploy:production': 'bun run build:worker && cf deploy --env production',
+          'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+        },
       },
     })
     createdRoots.push(fixtureRoot)
 
-    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
-      cwd: process.cwd(),
-      stdout: 'pipe',
-      stderr: 'pipe',
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
     })
-
-    const stdout = await new Response(proc.stdout).text()
-    const exitCode = await proc.exited
 
     expect(exitCode).toBe(1)
     expect(stdout).toContain('[FAIL] apps/api deploy:production targets env: production')
     expect(stdout).toContain('--mode production')
+    // Cause isolation: this failure must come from the --env/--mode spelling
+    // check, NOT from the unrelated cf dry-run being unable to run. Without the
+    // shim wired, the test would pass for the wrong reason.
+    expect(stdout).not.toContain('[FAIL] cf deploy --mode production --dry-run succeeds')
+    expect(stdout).not.toContain('[FAIL] cf deploy --mode staging --dry-run succeeds')
+    expect(stdout).toContain('[PASS] cf deploy --mode staging --dry-run succeeds')
   })
 
   it('fails when the deploy tool is neither cf nor wrangler', async () => {
-    const fixtureRoot = await createFixture({
-      apiScripts: {
-        'deploy:production': 'bun run build:worker && worker-deploy publish',
-        'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: {
+        scripts: {
+          'deploy:production': 'bun run build:worker && worker-deploy publish',
+          'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+        },
       },
     })
     createdRoots.push(fixtureRoot)
 
-    const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
-      cwd: process.cwd(),
-      stdout: 'pipe',
-      stderr: 'pipe',
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
     })
-
-    const stdout = await new Response(proc.stdout).text()
-    const exitCode = await proc.exited
 
     expect(exitCode).toBe(1)
     expect(stdout).toContain('[FAIL] apps/api deploy:production targets env: production')
     expect(stdout).toContain('expected')
+    // And the unknown-tool case must be reported by the artifact gate itself as
+    // "cannot tell which tool deploys", not as a dry-run that could not run.
+    expect(stdout).toContain('cannot tell which tool deploys env production')
+    expect(stdout).not.toContain('[FAIL] cf deploy --mode production --dry-run succeeds')
+    expect(stdout).toContain('[PASS] cf deploy --mode staging --dry-run succeeds')
   })
 
   it('fails when a publishable package version drifts from root', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       packageVersions: { 'packages/runtime': '0.0.9' },
     })
     createdRoots.push(fixtureRoot)
@@ -335,7 +601,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when wrangler.toml still contains placeholder resource IDs', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -362,7 +628,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when production deploy script targets a different wrangler environment', async () => {
-    const fixtureRoot = await createFixture()
+    const { root: fixtureRoot } = await createFixture()
     await writeFixtureFile(
       fixtureRoot,
       'apps/api/package.json',
@@ -393,7 +659,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when env D1 migrations_dir is missing', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -429,7 +695,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when deployment workflow skips the release gate before deploy', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'steps:',
         '  - run: bun install --frozen-lockfile',
@@ -454,7 +720,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when public read perf proof commands are not wired', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       rootScripts: {
         'perf:public-read:remote': 'bun scripts/public-read-performance.ts --mode remote',
       },
@@ -476,7 +742,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when a DO binding has no env migrations coverage', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -519,7 +785,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('allows emulator-only IDs outside remote environment blocks', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '[[d1_databases]]',
@@ -585,7 +851,7 @@ describe('check-release-readiness.sh', () => {
   // compared equal, printing four vacuous [PASS] lines. The gate must fail
   // closed instead of manufacturing release confidence.
   it('fails closed with no vacuous version passes when bun is missing from PATH', async () => {
-    const fixtureRoot = await createFixture()
+    const { root: fixtureRoot } = await createFixture()
     createdRoots.push(fixtureRoot)
 
     const proc = Bun.spawn(['bash', 'scripts/check-release-readiness.sh', fixtureRoot], {
@@ -613,7 +879,7 @@ describe('check-release-readiness.sh', () => {
   // break the section matcher, so the check reported "(no DO bindings)" even
   // though an uncovered DO class existed.
   it('fails when a commented DO bindings header hides uncovered classes', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -660,7 +926,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails loudly when a present DO bindings header parses zero classes', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -700,7 +966,7 @@ describe('check-release-readiness.sh', () => {
   // block was misclassified (hard FAIL instead of WARN) depending on file
   // ordering.
   it('classifies default placeholders by section, not by file order', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -737,7 +1003,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('still fails on env placeholders that appear after default bindings', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -776,7 +1042,7 @@ describe('check-release-readiness.sh', () => {
   // G-4: the workflow gate used to compare grep line numbers, which proved
   // string position, not the job graph.
   it('fails when check:release lives in a job the deploy job does not need', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'jobs:',
         '  lint:',
@@ -811,7 +1077,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when the gated ancestor step is continue-on-error', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'jobs:',
         '  gate:',
@@ -842,7 +1108,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when the deploy step itself is continue-on-error even with an in-job gate', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'jobs:',
         '  deploy:',
@@ -870,7 +1136,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('fails when check:release only appears in a YAML comment or echo, not in a step', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'jobs:',
         '  deploy:',
@@ -898,7 +1164,7 @@ describe('check-release-readiness.sh', () => {
   })
 
   it('accepts graph-based gating even when the gate job is declared after the deploy job', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       productionWorkflow: [
         'jobs:',
         '  deploy:',
@@ -933,7 +1199,7 @@ describe('check-release-readiness.sh', () => {
 // check. A non-zero evaluator status must be a NO-GO.
 describe('check-release-readiness.sh fail-closed report evaluation', () => {
   it('fails closed when the wrangler report cannot be evaluated', async () => {
-    const fixtureRoot = await createFixture()
+    const { root: fixtureRoot } = await createFixture()
     createdRoots.push(fixtureRoot)
     // Corrupt ONLY the report builder's stdout, so WRANGLER_REPORT is non-empty
     // but unparseable: the -z guard on line 454 lets it through and every
@@ -963,7 +1229,7 @@ describe('check-release-readiness.sh fail-closed report evaluation', () => {
   // has no Durable Objects. When the default section does bind a DO class, an
   // env section that parses none is a coverage hole.
   it('fails when an env DO bindings table is misspelled while the default section binds classes', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -1016,7 +1282,7 @@ describe('check-release-readiness.sh fail-closed report evaluation', () => {
   })
 
   it('keeps passing for an environment with no DO bindings when nothing binds DOs at all', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       wranglerToml: [
         'name = "edgecms-api"',
         '',
@@ -1050,7 +1316,7 @@ describe('check-release-readiness.sh fail-closed report evaluation', () => {
   // API returns nothing" a passing performance measurement, so the wiring check
   // must reject it.
   it('fails when the remote public read perf proof is wired with --allow-empty', async () => {
-    const fixtureRoot = await createFixture({
+    const { root: fixtureRoot } = await createFixture({
       rootScripts: {
         'perf:public-read:local': 'bun scripts/public-read-performance.ts --mode local --expected-kind list --allow-empty',
         'perf:public-read:remote':
@@ -1065,6 +1331,236 @@ describe('check-release-readiness.sh fail-closed report evaluation', () => {
     expect(stdout).toContain('[FAIL] package.json wires deployed public read perf proof')
     expect(stdout).toContain('--allow-empty')
     expect(stdout).toContain('[PASS] package.json wires local public read perf proof')
+  })
+})
+
+// The reason check_cf_resolved_artifact() exists: a production `cf deploy`
+// silently shipped ZERO cron triggers because cloudflare.config.ts declared only
+// the queue trigger, while wrangler.toml still listed four crons. No textual
+// TOML-vs-TS comparison can see that; only the resolved artifact can. These tests
+// pin that the gate actually catches it in both directions, and that its
+// SKIP_CF_DRY_RUN escape hatch fails closed instead of passing an unproven
+// artifact. Without them the gate itself is untested.
+describe('check-release-readiness.sh cf resolved-artifact gate', () => {
+  const CF_SCRIPTS = {
+    'deploy:production': 'bun run build:worker && cf deploy --mode production',
+    'deploy:staging': 'bun run build:worker && cf deploy --mode staging',
+  }
+
+  async function runCfGate(artifact: CfArtifactOverrides, env?: Record<string, string>) {
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: { scripts: CF_SCRIPTS, artifact },
+    })
+    createdRoots.push(fixtureRoot)
+    return runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}`, ...env },
+    })
+  }
+
+  // THE P0 REGRESSION PROOF: wrangler.toml declares crons, the deployable
+  // artifact contains no scheduled triggers at all. This is exactly the shape
+  // that shipped to production once. It must be a NO-GO naming the lost crons.
+  it('fails when the resolved artifact ships no cron triggers that wrangler.toml declares', async () => {
+    const { exitCode, stdout } = await runCfGate({ dropCrons: true })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    for (const envName of ['staging', 'production']) {
+      expect(stdout).toContain(`[FAIL] cf deploy --mode ${envName} resolved artifact: cron triggers`)
+    }
+    // The message must enumerate the schedules that would go silent, not just
+    // report a generic mismatch, because the operator has to know what died.
+    expect(stdout).toContain('MISSING from the deployable artifact: */5 * * * *')
+    expect(stdout).toContain('handleScheduled will not fire')
+    // Proof this is the artifact check firing, not the dry-run failing to run:
+    // the toolchain call itself succeeded and every other verdict passed.
+    expect(stdout).toContain('[PASS] cf deploy --mode production --dry-run succeeds')
+    expect(stdout).toContain('[PASS] cf deploy --mode staging --dry-run succeeds')
+    expect(stdout).toContain('[PASS] cf deploy --mode production resolved artifact: worker name')
+    expect(stdout).toContain('[PASS] cf deploy --mode production resolved artifact: D1 database id')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: cron triggers')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode staging resolved artifact: cron triggers')
+  })
+
+  /**
+   * PATH that keeps bun (the gate needs it for every structural read) but drops
+   * the cf shim, so SKIP_CF_DRY_RUN runs cannot regenerate anything.
+   */
+  function pathWithoutShim() {
+    return `${path.dirname(process.execPath)}:/usr/bin:/bin`
+  }
+
+  // Mirror direction. Note the verifier's documented severity here (script lines
+  // 521-523): an undeclared schedule is a WARN, not a FAIL, because sweepsForCron
+  // treats an unknown cron as "run every sweep" — extra work, not dead work. So
+  // this case asserts the drift is SURFACED for the environment whose artifact is
+  // on disk, and is never silently accepted as a PASS.
+  it('surfaces artifact crons that wrangler.toml does not declare and never passes them silently', async () => {
+    // The gate loops staging then production against ONE shared output path, so
+    // the file on disk when production is judged is production's own artifact.
+    // Assertions are therefore scoped to production; staging's verdicts describe a
+    // stale file and are covered by their own test below.
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: {
+        scripts: CF_SCRIPTS,
+        artifact: { crons: ['*/5 * * * *', '*/15 * * * *', '*/30 * * * *', '0 3 * * *', '0 0 * * 6'] },
+      },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const { stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
+    })
+
+    expect(stdout).toContain('[WARN] cf deploy --mode production resolved artifact: cron triggers')
+    expect(stdout).toContain('undeclared schedule(s) in artifact: 0 0 * * 6')
+    expect(stdout).toContain('sweepsForCron() treats an unknown cron')
+    // Never silently accepted, and never escalated to a hard failure either.
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: cron triggers')
+    expect(stdout).not.toContain('[FAIL] cf deploy --mode production resolved artifact: cron triggers')
+    // Every other production verdict genuinely passed, so the WARN is the only
+    // thing this scenario reports about the production artifact.
+    for (const label of [
+      'worker.config.json exists and parses',
+      'worker name',
+      'queue consumer trigger',
+      'required bindings present',
+      'D1 database id',
+      'build account id',
+    ]) {
+      expect(stdout).toContain(`[PASS] cf deploy --mode production resolved artifact: ${label}`)
+    }
+  })
+
+  // A wrong environment branch is as dangerous as missing crons: it deploys
+  // against another tenant's/stage's database.
+  it('fails when the artifact resolves the wrong environment branch', async () => {
+    const { exitCode, stdout } = await runCfGate({ worker: { name: 'edgecms-api-staging' } })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    // For production the on-disk artifact names staging's worker.
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: worker name')
+    expect(stdout).toContain('expected edgecms-api-production, got edgecms-api-staging')
+    expect(stdout).toContain('resolved the wrong cloudflare.config.ts branch')
+    // Staging's own assertion cannot be used as evidence here: by the time the
+    // gate reaches it the artifact on disk was regenerated for production, so
+    // this scenario only proves the production-side detection.
+    expect(stdout).toContain('[PASS] cf deploy --mode production --dry-run succeeds')
+  })
+
+  it('fails when a required binding is absent from the artifact env block', async () => {
+    // Two representative bindings, one at each end of the verifier's `required`
+    // list (script lines 533-538): DB is the D1 handle every query dereferences,
+    // ASSETS is the static-binding entry. Each run costs a full gate pass, so the
+    // loop stays at two; adding a third required binding in the script still fails
+    // these because the shim generates exactly this list.
+    for (const dropped of ['DB', 'ASSETS'] as const) {
+      const { exitCode, stdout } = await runCfGate({ omitBindings: [dropped] })
+
+      expect(exitCode).toBe(1)
+      expect(stdout).toContain(
+        `[FAIL] cf deploy --mode production resolved artifact: required bindings present`
+      )
+      expect(stdout).toContain(`missing ${dropped}`)
+      // Only the dropped binding is reported — no collateral masking.
+      expect(stdout).not.toContain('missing DB, CACHE')
+      // And the P0 assertion is unaffected by a binding hole, so the two checks
+      // cannot mask each other.
+      expect(stdout).toContain('[PASS] cf deploy --mode production resolved artifact: cron triggers')
+    }
+  }, 20_000)
+
+  // d. SKIP_CF_DRY_RUN=1 skips GENERATING the artifact (for CI that already built
+  // it) but must never turn "nothing to verify" into a pass (script lines 621-626).
+  it('fails closed under SKIP_CF_DRY_RUN=1 when no artifact exists on disk', async () => {
+    const { root: fixtureRoot } = await createFixture({
+      cfDeploy: { scripts: CF_SCRIPTS, artifact: { skipArtifact: true } },
+    })
+    createdRoots.push(fixtureRoot)
+
+    // No shim on PATH either: the flag must not need the toolchain, and nothing
+    // may generate an artifact behind the gate's back.
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, SKIP_CF_DRY_RUN: '1' },
+    })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    for (const envName of ['staging', 'production']) {
+      expect(stdout).toContain(`[FAIL] cf deploy --mode ${envName} resolved artifact`)
+      expect(stdout).toContain('SKIP_CF_DRY_RUN=1 but')
+      expect(stdout).toContain('deploy config is NOT VERIFIED')
+    }
+    // Fail-closed means the skip must not be reported as success, and the
+    // toolchain must not have been invoked at all.
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production --dry-run succeeds')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode staging --dry-run succeeds')
+    expect(stdout).not.toContain('cf resolved-artifact gate skipped')
+  })
+
+  // And with the flag set but an artifact PRESENT, the gate must still assert on
+  // it rather than wave it through: skipping generation is not skipping checking.
+  it('still asserts on a prebuilt artifact under SKIP_CF_DRY_RUN=1', async () => {
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: { scripts: CF_SCRIPTS },
+    })
+    createdRoots.push(fixtureRoot)
+
+    // First pass generates the artifact via the shim and must be fully green.
+    const generated = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
+    })
+    expect(generated.exitCode).toBe(0)
+    expect(generated.stdout).toContain('[PASS] cf deploy --mode production --dry-run succeeds')
+
+    // Second pass, flag set and the cf shim removed from PATH (bun itself stays):
+    // nothing can regenerate the artifact, so every verdict must come from reading
+    // the file left on disk — which belongs to production, written last.
+    const { stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: pathWithoutShim(), SKIP_CF_DRY_RUN: '1' },
+    })
+
+    for (const label of [
+      'worker.config.json exists and parses',
+      'worker name',
+      'cron triggers',
+      'queue consumer trigger',
+      'required bindings present',
+      'D1 database id',
+      'build account id',
+    ]) {
+      expect(stdout).toContain(`[PASS] cf deploy --mode production resolved artifact: ${label}`)
+    }
+    expect(stdout).not.toContain('[FAIL] cf deploy --mode production resolved artifact')
+    // The dry-run was skipped, yet the artifact was still verified.
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production --dry-run succeeds')
+    expect(stdout).not.toContain('SKIP_CF_DRY_RUN=1 but')
+  })
+
+  // With the flag set and an artifact PRESENT, staging must not be handed
+  // production's file as if it were its own proof.
+  it('does not assume a prebuilt artifact is valid for every environment', async () => {
+    const { root: fixtureRoot, cfShimPath } = await createFixture({
+      cfDeploy: { scripts: CF_SCRIPTS },
+    })
+    createdRoots.push(fixtureRoot)
+
+    await runGate(fixtureRoot, { env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` } })
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { ...process.env, PATH: pathWithoutShim(), SKIP_CF_DRY_RUN: '1' },
+    })
+
+    // The gate loops staging then production against ONE shared output path, so
+    // the file on disk belongs to whichever mode wrote it last. Staging must be
+    // judged against wrangler.toml's staging expectations and fail, rather than
+    // inheriting production's verdict as a pass.
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] cf deploy --mode staging resolved artifact: worker name')
+    expect(stdout).toContain('[FAIL] cf deploy --mode staging resolved artifact: D1 database id')
+    expect(stdout).toContain('[PASS] cf deploy --mode production resolved artifact: worker name')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode staging resolved artifact: worker name')
+    expect(stdout).not.toContain('SKIP_CF_DRY_RUN=1 but')
   })
 })
 

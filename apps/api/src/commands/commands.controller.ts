@@ -33,6 +33,9 @@ export function getCommandExecutionCtx(elysiaCtx: unknown): WaitUntilContext | u
   return { waitUntil: (promise) => fn.call(elysiaCtx, promise) }
 }
 
+/** Upper bound on the failed-tag ids echoed in the X-Cache-Purge-Failed-Tags header. */
+export const CACHE_PURGE_FAILED_HEADER_TAG_LIMIT = 50
+
 const COMMAND_ERROR_STATUS_MAP: Record<string, number> = {
   VERSION_CONFLICT: 409,
   NOT_FOUND: 404,
@@ -204,12 +207,33 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
   
     // Map result status to HTTP status code
     if (result.status === 'success') {
-      // Set CDN Cache-Tag purge headers if cache invalidation was triggered
+      // R9-rho purge headers, honest by construction:
+      // - The engine sets `invalidatedCacheTags` only when the KV invalidation
+      //   was attempted and completed with zero failed keys, so the certifying
+      //   headers below now describe a purge that actually happened.
+      // - Tags it could not confirm land in `cachePurgeFailedTags` and are
+      //   announced through X-Cache-Purge-Failed[-Tags] instead: "purge failed"
+      //   must never look like "purge done" (or like "nothing to purge").
+      // - The status code stays 2xx either way: the mutation committed, and a
+      //   500 here would falsely suggest the write itself failed.
       if (ctx.invalidatedCacheTags && ctx.invalidatedCacheTags.length > 0) {
         const purgeHeaderValue = ctx.invalidatedCacheTags.join(',')
         set.headers['Cache-Tag-Purge'] = purgeHeaderValue
         set.headers['X-Cache-Tag-Purge'] = purgeHeaderValue
         set.headers['CF-Cache-Purge'] = purgeHeaderValue
+      }
+      const failedPurgeTags = ctx.cachePurgeFailedTags ?? []
+      if (failedPurgeTags.length > 0) {
+        set.headers['X-Cache-Purge-Failed'] = String(failedPurgeTags.length)
+        // Cap the id list (the exact count travels in X-Cache-Purge-Failed) so a
+        // wide bulkUpdate tag set cannot blow the response header budget.
+        set.headers['X-Cache-Purge-Failed-Tags'] = failedPurgeTags
+          .slice(0, CACHE_PURGE_FAILED_HEADER_TAG_LIMIT)
+          .join(',')
+        logger.warn('command_cache_purge_unconfirmed', {
+          failedCount: failedPurgeTags.length,
+          commandType: result.type,
+        })
       }
   
       // Special case: createEntry returns 201 Created

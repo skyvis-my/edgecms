@@ -7,6 +7,9 @@ import path from 'node:path'
 import {
   PUBLISHABLE_PACKAGES,
   checkTagVersion,
+  collectDeclaredEntryPoints,
+  extractPackedFilePaths,
+  findMissingEntryPoints,
   findMissingLifecycleTargets,
   parseCheckTagArg,
   parsePublishOptions,
@@ -452,4 +455,390 @@ describe('stagePublishTarball final self-check', () => {
     expect(findMissingLifecycleTargets(manifest.scripts, files)).toEqual([])
     expect(existsSync(tarball)).toBe(true)
   })
+
+  // The uploaded artifact itself must contain what the manifest advertises: a
+  // repack that loses the declared entry point is rejected even though the
+  // lifecycle scripts and `private` checks pass.
+  it('throws when the final artifact does not ship a declared entry point', () => {
+    const source = packageTree(
+      'source-entrypoints',
+      {
+        name: 'self-check-e',
+        version: '1.0.0',
+        private: true,
+        files: ['dist'],
+        exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } },
+        scripts: {},
+      },
+      { 'dist/index.js': '', 'dist/index.d.ts': '' }
+    )
+    // Final repack ships package.json only: consumer `import` would fail.
+    const final = packageTree(
+      'final-entrypoints',
+      {
+        name: 'self-check-e',
+        version: '1.0.0',
+        files: ['dist'],
+        exports: { '.': { types: './dist/index.d.ts', default: './dist/index.js' } },
+        scripts: {},
+      },
+      {}
+    )
+
+    expect(() =>
+      stagePublishTarball('/unused', { name: 'self-check-e', dir: 'pkg' }, workDir(), selfCheckRunner(source, final))
+    ).toThrow(/missing declared entry points/)
+  })
+})
+
+describe('collectDeclaredEntryPoints', () => {
+  it('collects conditional, nested, array, pattern and top-level manifest targets', () => {
+    const entries = collectDeclaredEntryPoints({
+      main: './dist/index.cjs',
+      module: 'dist/index.mjs',
+      types: './dist/index.d.ts',
+      browser: { './legacy': './dist/legacy.js', './modern': false, lodash: 'underscore' },
+      bin: { 'edgecms-cli': './dist/cli.js' },
+      exports: {
+        '.': {
+          types: './dist/index.d.ts',
+          import: { default: './dist/esm/index.js' },
+          require: './dist/index.cjs',
+        },
+        './react': './dist/react.js',
+        './features/*': './dist/features/*.js',
+        './excluded': false,
+        './fallbacks': ['./dist/a.mjs', { node: './dist/b.js' }],
+      },
+    })
+    const byKey = new Map(entries.map((e) => [e.key, e]))
+
+    expect(byKey.get('main')?.target).toBe('./dist/index.cjs')
+    expect(byKey.get('module')?.target).toBe('dist/index.mjs')
+    expect(byKey.get('types')?.target).toBe('./dist/index.d.ts')
+    // browser object form: only relative-path VALUES are file targets; `false`
+    // is an intentional exclusion and bare names are module remaps.
+    expect(byKey.get('browser["./legacy"]')?.target).toBe('./dist/legacy.js')
+    expect(byKey.has('browser["./modern"]')).toBe(false)
+    expect(byKey.has('browser["lodash"]')).toBe(false)
+    expect(byKey.get('bin["edgecms-cli"]')?.target).toBe('./dist/cli.js')
+    // Conditional exports, including nested condition maps.
+    expect(byKey.get('exports["."]["types"]')?.target).toBe('./dist/index.d.ts')
+    expect(byKey.get('exports["."]["import"]["default"]')?.target).toBe('./dist/esm/index.js')
+    expect(byKey.get('exports["./react"]')?.target).toBe('./dist/react.js')
+    expect(byKey.has('exports["./excluded"]')).toBe(false)
+    // Array exports flatten to every variant with indexed keys.
+    expect(byKey.get('exports["./fallbacks"][0]')?.target).toBe('./dist/a.mjs')
+    expect(byKey.get('exports["./fallbacks"][1]["node"]')?.target).toBe('./dist/b.js')
+    // Pattern keys are collected and flagged so they can never be counted as
+    // literal-file verifications.
+    expect(byKey.get('exports["./features/*"]')).toEqual({
+      key: 'exports["./features/*"]',
+      target: './dist/features/*.js',
+      pattern: true,
+    })
+    expect(entries.filter((e) => e.pattern).map((e) => e.key)).toEqual(['exports["./features/*"]'])
+  })
+})
+
+describe('findMissingEntryPoints', () => {
+  const packed = new Set([
+    'package.json',
+    'dist/index.js',
+    'dist/index.cjs',
+    'dist/index.d.ts',
+    'dist/legacy.js',
+    'dist/cli.js',
+    'dist/features/alpha.js',
+  ])
+
+  it('reports each missing conditional-exports target, naming the manifest location', () => {
+    const missing = findMissingEntryPoints(
+      {
+        types: './dist/index.d.ts',
+        exports: {
+          '.': { types: './dist/index.d.ts', import: './dist/index.js', require: './dist/missing.cjs' },
+          './react': './dist/react.js',
+        },
+      },
+      packed
+    )
+    expect(missing.map((m) => `${m.key}->${m.target}`).sort()).toEqual([
+      'exports["."]["require"]->./dist/missing.cjs',
+      'exports["./react"]->./dist/react.js',
+    ])
+    expect(missing.every((m) => m.reason.includes('packed tarball'))).toBe(true)
+  })
+
+  it('honors array first-existing fallback semantics', () => {
+    // Node resolves array exports by trying variants in order: shipping ONLY
+    // the second variant still resolves for every consumer -> not missing.
+    expect(
+      findMissingEntryPoints({ exports: { '.': ['./dist/gone.js', './dist/index.js'] } }, packed)
+    ).toEqual([])
+    // No variant ships -> every variant is reported.
+    const dead = findMissingEntryPoints(
+      { exports: { '.': ['./dist/gone.js', { node: './dist/also-gone.js' }] } },
+      packed
+    )
+    expect(dead.map((m) => m.target)).toEqual(['./dist/gone.js', './dist/also-gone.js'])
+  })
+
+  it('asserts pattern exports via their static prefix and skips unassertable ones', () => {
+    // Prefix `dist/features/` HAS a packed file -> pattern satisfied.
+    expect(findMissingEntryPoints({ exports: { './features/*': './dist/features/*.js' } }, packed)).toEqual([])
+    // Prefix `dist/plugins/` has none -> reported (catches a wholly-excluded
+    // directory) without pretending to verify a literal file.
+    const dead = findMissingEntryPoints({ exports: { './plugins/*': './dist/plugins/*.js' } }, packed)
+    expect(dead).toHaveLength(1)
+    expect(dead[0].reason).toMatch(/no file under "dist\/plugins\/"/)
+    // A pattern with no static directory cannot be asserted at all: skipped
+    // from the pass/fail set and recorded by qualifyPackage as a pattern.
+    expect(findMissingEntryPoints({ exports: { './*': './*.js' } }, packed)).toEqual([])
+  })
+
+  it('checks main/module/types/browser/bin against the packed set', () => {
+    const missing = findMissingEntryPoints(
+      {
+        main: './dist/nope.cjs',
+        module: 'dist/nope.mjs',
+        types: './dist/index.d.ts',
+        browser: { './x': './dist/absent.js', './off': false, dep: 'other-pkg' },
+        bin: { 'edgecms-cli': './dist/cli.js', 'gone-cli': './dist/absent-cli.js' },
+      },
+      packed
+    )
+    expect(missing.map((m) => m.key).sort()).toEqual([
+      'bin["gone-cli"]',
+      'browser["./x"]',
+      'main',
+      'module',
+    ])
+  })
+
+  it('fails closed on an empty packed set: every concrete target is missing', () => {
+    const manifest = {
+      types: './dist/index.d.ts',
+      bin: './dist/cli.js',
+      exports: { '.': { import: './dist/index.js', default: './dist/index.js' } },
+    }
+    const missing = findMissingEntryPoints(manifest, new Set())
+    expect(missing.length).toBeGreaterThan(0)
+    expect(new Set(missing.map((m) => m.key))).toEqual(
+      new Set(['types', 'bin', 'exports["."]["import"]', 'exports["."]["default"]'])
+    )
+    // Patterns also fail closed when nothing is shipped.
+    expect(findMissingEntryPoints({ exports: { './*': './dist/*.js' } }, new Set())).toHaveLength(1)
+  })
+})
+
+describe('extractPackedFilePaths', () => {
+  it('accepts real npm pack --json entries and strips package/ or / prefixes', () => {
+    const files = extractPackedFilePaths(
+      { files: [{ path: 'package.json', size: 10 }, { path: 'package/dist/index.js' }, { path: '/dist/x.js' }] },
+      'demo'
+    )
+    expect([...files].sort()).toEqual(['dist/index.js', 'dist/x.js', 'package.json'])
+  })
+
+  it('fails closed on missing, empty, pathless or package.json-less listings', () => {
+    expect(() => extractPackedFilePaths({}, 'demo')).toThrow(/no usable file list for demo/)
+    expect(() => extractPackedFilePaths({ files: [] }, 'demo')).toThrow(/no usable file list for demo/)
+    expect(() => extractPackedFilePaths({ files: [{ size: 1 }, { path: '   ' }] }, 'demo')).toThrow(
+      /no usable file list for demo/
+    )
+    expect(() => extractPackedFilePaths({ files: [{ path: 'dist/index.js' }] }, 'demo')).toThrow(
+      /does not contain package.json/
+    )
+  })
+})
+
+describe('qualifyPackage entry-point verification (fail-closed, injected pack output)', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  function manifestRepo(manifest: Record<string, unknown>): string {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'edgecms-qualify-'))
+    dirs.push(repoRoot)
+    const pkgDir = path.join(repoRoot, 'pkg')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify(manifest, null, 2))
+    return repoRoot
+  }
+
+  // Emulates npm pack --json stdout with a CONTROLLABLE file list so the
+  // empty/unavailable-listing branch (which a real pack cannot produce) is
+  // exercised mechanically.
+  function fakeRunner(paths: unknown) {
+    return () => ({
+      status: 0,
+      stdout: JSON.stringify([
+        {
+          name: 'gate-fixture',
+          version: '1.0.0',
+          filename: 'gate-fixture-1.0.0.tgz',
+          unpackedSize: 128,
+          files: paths,
+        },
+      ]),
+      stderr: '',
+    })
+  }
+
+  const manifest = {
+    name: 'gate-fixture',
+    version: '1.0.0',
+    exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js', default: './dist/index.js' } },
+  }
+  const pkg = { name: 'gate-fixture', dir: 'pkg' }
+
+  it('refuses to qualify when the pack output lists no files (missing key, empty array, pathless entries)', () => {
+    const root = manifestRepo(manifest)
+    expect(() => qualifyPackage(root, pkg, fakeRunner(undefined))).toThrow(/no usable file list for gate-fixture/)
+    expect(() => qualifyPackage(root, pkg, fakeRunner([]))).toThrow(/no usable file list for gate-fixture/)
+    expect(() => qualifyPackage(root, pkg, fakeRunner([{ size: 2 }]))).toThrow(/no usable file list for gate-fixture/)
+    // The old implementation recorded `fileCount: 0` here and returned
+    // dryRunPassed: true — the vacuous pass this closes.
+  })
+
+  it('fails when exports name a file absent from the pack, naming the package and each target', () => {
+    const root = manifestRepo(manifest)
+    expect(() =>
+      qualifyPackage(
+        root,
+        pkg,
+        fakeRunner([{ path: 'package.json' }, { path: 'dist/other.js' }])
+      )
+    ).toThrow(
+      /Entry-point verification failed for gate-fixture[\s\S]*exports\["\."\]\["types"\][\s\S]*dist\/index\.d\.ts[\s\S]*exports\["\."\]\["import"\][\s\S]*dist\/index\.js[\s\S]*exports\["\."\]\["default"\][\s\S]*dist\/index\.js/
+    )
+  })
+
+  it('passes when every declared target ships, reporting the verification in the qualification', () => {
+    const root = manifestRepo(manifest)
+    const qual = qualifyPackage(
+      root,
+      pkg,
+      fakeRunner([
+        { path: 'package.json' },
+        { path: 'dist/index.js' },
+        { path: 'dist/index.d.ts' },
+      ])
+    )
+    expect(qual.dryRunPassed).toBe(true)
+    expect(qual.fileCount).toBe(3)
+    expect(qual.entryPointsChecked).toBe(3)
+    expect(qual.entryPointPatterns).toEqual([])
+  })
+})
+
+describe('qualifyPackage entry-point verification (real npm)', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  function fixtureRepo(manifest: Record<string, unknown>, files: Record<string, string>) {
+    const repoRoot = mkdtempSync(path.join(tmpdir(), 'edgecms-qualify-real-'))
+    dirs.push(repoRoot)
+    const pkgDir = path.join(repoRoot, 'pkg')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ version: '1.0.0', ...manifest }, null, 2))
+    for (const [rel, content] of Object.entries(files)) {
+      const target = path.join(pkgDir, rel)
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, content)
+    }
+    return repoRoot
+  }
+
+  // The injected defect this gate exists for (the round-7 ecbd50a/cd57ea2
+  // class): exports advertise dist files that the pack (files: ["dist"] plus
+  // a never-built/renamed output) does not actually contain.
+  it('fails a real npm pack when exports advertise an unbuilt dist file', () => {
+    const exportsManifest = {
+      name: 'gate-exports',
+      type: 'module',
+      files: ['dist'],
+      exports: { '.': { types: './dist/index.d.ts', import: './dist/index.js', default: './dist/index.js' } },
+    }
+    const broken = fixtureRepo(exportsManifest, { 'dist/other.js': '' })
+    let message = ''
+    try {
+      qualifyPackage(broken, { name: 'gate-exports', dir: 'pkg' })
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err)
+    }
+    expect(message).toMatch(/Entry-point verification failed for gate-exports/)
+    expect(message).toMatch(/exports\["\."\]\["types"\] -> \.\/dist\/index\.d\.ts/)
+    expect(message).toMatch(/exports\["\."\]\["import"\] -> \.\/dist\/index\.js/)
+    expect(message).toMatch(/exports\["\."\]\["default"\] -> \.\/dist\/index\.js/)
+    // The defect is INJECTED: the same tree with the advertised files present
+    // must pass, proving the assertion fires on the missing files, not on the
+    // fixture shape.
+    mkdirSync(path.join(broken, 'pkg', 'dist'), { recursive: true })
+    writeFileSync(path.join(broken, 'pkg', 'dist', 'index.js'), 'export {}')
+    writeFileSync(path.join(broken, 'pkg', 'dist', 'index.d.ts'), 'export {}')
+    const qual = qualifyPackage(broken, { name: 'gate-exports', dir: 'pkg' })
+    expect(qual.dryRunPassed).toBe(true)
+    expect(qual.entryPointsChecked).toBe(3)
+    expect(qual.fileCount).toBeGreaterThanOrEqual(4)
+  }, 120_000)
+
+  it('checks bin targets against the real pack (create-edgecms-app shape)', () => {
+    // Measured npm 11.12.1 behavior: an existing bin target is force-included
+    // by npm-packlist even when `files` excludes it, but a NEVER-BUILT bin file
+    // is silently dropped from the pack with exit code 0 — a consumer `npx`
+    // run then fails. The gate catches exactly that second shape.
+    const binManifest = {
+      name: 'gate-bin',
+      type: 'module',
+      files: ['dist'],
+      bin: { 'gate-cli': './src/cli.js' },
+    }
+    const broken = fixtureRepo(binManifest, { 'dist/run.js': '' })
+    expect(() => qualifyPackage(broken, { name: 'gate-bin', dir: 'pkg' })).toThrow(
+      /Entry-point verification failed for gate-bin[\s\S]*bin\["gate-cli"\] -> \.\/src\/cli\.js/
+    )
+    mkdirSync(path.join(broken, 'pkg', 'src'), { recursive: true })
+    writeFileSync(path.join(broken, 'pkg', 'src', 'cli.js'), '#!/usr/bin/env node\n')
+    const qual = qualifyPackage(broken, { name: 'gate-bin', dir: 'pkg' })
+    expect(qual.dryRunPassed).toBe(true)
+  }, 120_000)
+
+  it('pattern exports are prefix-checked with real npm and recorded as patterns', () => {
+    const patternManifest = {
+      name: 'gate-pattern',
+      type: 'module',
+      files: ['dist'],
+      exports: { '.': './dist/index.js', './*': './dist/*.js' },
+    }
+    const healthy = fixtureRepo(patternManifest, { 'dist/index.js': '' })
+    const qual = qualifyPackage(healthy, { name: 'gate-pattern', dir: 'pkg' })
+    expect(qual.entryPointPatterns).toEqual(['exports["./*"]: ./dist/*.js'])
+
+    // Sabotage the same pattern shape: nothing ships under dist/ -> the
+    // prefix assertion fails closed instead of skipping the pattern.
+    const empty = fixtureRepo({ ...patternManifest, exports: { './*': './dist/*.js' } }, {})
+    expect(() => qualifyPackage(empty, { name: 'gate-pattern', dir: 'pkg' })).toThrow(
+      /Entry-point verification failed for gate-pattern[\s\S]*no file under "dist\/"/
+    )
+  }, 120_000)
+
+  it('array exports pass with a resolvable later variant and fail when none ship (real npm)', () => {
+    const arrayManifest = {
+      name: 'gate-array',
+      type: 'module',
+      files: ['dist'],
+      exports: { '.': ['./dist/esm.js', './dist/legacy.js'] },
+    }
+    const secondShips = fixtureRepo(arrayManifest, { 'dist/legacy.js': '' })
+    expect(qualifyPackage(secondShips, { name: 'gate-array', dir: 'pkg' }).dryRunPassed).toBe(true)
+    const noneShips = fixtureRepo(arrayManifest, { 'dist/other.js': '' })
+    expect(() => qualifyPackage(noneShips, { name: 'gate-array', dir: 'pkg' })).toThrow(
+      /Entry-point verification failed for gate-array[\s\S]*dist\/esm\.js[\s\S]*dist\/legacy\.js/
+    )
+  }, 120_000)
 })

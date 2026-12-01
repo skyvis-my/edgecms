@@ -24,8 +24,8 @@ const entriesSearchSchema = z.object({
 export const Route = createFileRoute(
   '/_authenticated/tenants/$tenantSlug/collections/$collectionId/entries/'
 )({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   validateSearch: entriesSearchSchema,
   component: Entries,

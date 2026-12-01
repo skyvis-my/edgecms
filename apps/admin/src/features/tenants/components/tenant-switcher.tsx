@@ -40,9 +40,21 @@ export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown
   const location = useLocation()
   const navigate = useNavigate()
   const canManageTenants = hasSuperAdminRole(user?.role)
-  const { data: allTenants } = useTenants(canManageTenants)
-  const { data: assignedTenants } = useTenantWorkspaces(canManageTenants ? null : user?.id)
+  const {
+    data: allTenants,
+    error: allTenantsError,
+    isPending: allTenantsPending,
+  } = useTenants(canManageTenants)
+  const {
+    data: assignedTenants,
+    error: assignedTenantsError,
+    isPending: assignedTenantsPending,
+  } = useTenantWorkspaces(canManageTenants ? null : user?.id)
   const tenants = (canManageTenants ? allTenants : assignedTenants) ?? []
+  // Only the ACTIVE source carries real state: the disabled query is pending
+  // by definition and must not be read as an outage or an empty list.
+  const listError = canManageTenants ? allTenantsError : assignedTenantsError
+  const listPending = canManageTenants ? allTenantsPending : assignedTenantsPending
   const [history, setHistory] = useState<TenantHistoryItem[]>([])
 
   const activeSlugFromUrl =
@@ -182,6 +194,27 @@ export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown
             </DropdownMenuItem>
 
             {tenants.length > 0 && <DropdownMenuSeparator />}
+
+            {/*
+              Failure != empty != pending: a 401/5xx in the workspace list used
+              to render identically to an account with no memberships
+              (`data ?? []`), and a pending query flashed the empty list.
+            */}
+            {listError && (
+              <div role='alert' className='px-2 py-1.5 text-xs text-red-600'>
+                Couldn&apos;t load tenants. Please try again.
+              </div>
+            )}
+            {!listError && listPending && (
+              <div className='px-2 py-1.5 text-xs text-muted-foreground'>
+                Loading tenants...
+              </div>
+            )}
+            {!listError && !listPending && tenants.length === 0 && (
+              <div className='px-2 py-1.5 text-xs text-muted-foreground'>
+                No tenants yet
+              </div>
+            )}
 
             {/* Tenant List */}
             {tenants.map((tenant) => (

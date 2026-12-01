@@ -3,8 +3,8 @@ import { Settings } from '@/features/settings'
 import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/settings')({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   component: Settings,
 })

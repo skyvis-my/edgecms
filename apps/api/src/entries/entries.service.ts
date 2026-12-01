@@ -4,7 +4,12 @@ import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
-import { relationsResolver } from '@/relations/relations.resolver'
+import {
+  ADMIN_POPULATE_MAX_RELATION_ROWS,
+  ADMIN_POPULATE_MAX_RELATION_STATEMENTS,
+  relationsResolver,
+  runWithPopulateBudget,
+} from '@/relations/relations.resolver'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
@@ -458,18 +463,92 @@ export function validateEntryFieldData(
 
 function parsePopulateQuery(populate?: string, depth?: string): {
   fieldNames: string[] | null
+  /** `*` was requested: resolve EVERY relation field instead of a name list. */
+  resolveAll: boolean
   maxDepth: number
 } {
   if (!populate) {
-    return { fieldNames: null, maxDepth: 1 }
+    return { fieldNames: null, resolveAll: false, maxDepth: 1 }
   }
-  const fieldNames = populate
+  const requested = populate
     .split(',')
     .map((field) => field.trim())
     .filter((field) => field.length > 0)
+
+  // R8-λ2: `'*'` is a WILDCARD, not a field name. Until here it was kept as a literal and
+  // handed to `relations.repository.findBySourceEntries`, which turned it into
+  // `field_name IN ('*')` — a predicate that matches no row — so `?populate=*` silently
+  // returned entries with their stored ids on the admin surface while working on the public
+  // one. The translation existed in exactly one place (`cache/snapshot.service.ts:428`,
+  // `['*'] -> []`), and the public LIST path only worked by accident because it passes `[]`.
+  // Normalizing here (the parser) means admin and public agree on one definition.
+  const resolveAll = requested.includes('*')
+  const fieldNames = requested.filter((field) => field !== '*')
+
   const parsedDepth = depth ? Number(depth) : 1
   const maxDepth = Math.min(Math.max(Number.isFinite(parsedDepth) ? parsedDepth : 1, 1), 3)
-  return { fieldNames, maxDepth }
+  // `*` SUBSUMES any co-listed name on purpose: the resolver issues ONE relation query per
+  // source either way, so keeping `tags` alongside `*` would duplicate no work but could
+  // contradict the wildcard if a later change re-narrows the predicate. `populate=tags,*`
+  // therefore behaves exactly like `populate=*`.
+  return {
+    fieldNames: resolveAll ? [] : fieldNames,
+    resolveAll,
+    maxDepth,
+  }
+}
+
+/**
+ * Truncation report attached to the two admin populate results.
+ *
+ * Keys are ABSENT (not `false`) when the request fit every cap, so a complete admin payload
+ * keeps the exact body shape it had before R8-λ2. `populateTruncated` is the umbrella signal
+ * the public surface already uses; the detail object says WHICH cap fired, because "I hit a
+ * row cap", "I ran out of statements" and "there was nothing to link" must not be the same
+ * answer.
+ */
+export type PopulateTruncationReport = {
+  populateTruncated?: true
+  populateTruncation?: {
+    reason: 'statements' | 'sources' | 'rows' | 'row_cap' | 'multiple'
+    statementsExhausted: boolean
+    sourcesDropped: number
+    sourcesAtRowCap: number
+    rowsExhausted: boolean
+    statementsUsed: number
+    maxStatements: number
+  }
+}
+
+function summarizePopulateTruncation(outcome: {
+  truncated: boolean
+  statementsExhausted?: boolean
+  sourcesDropped: number
+  sourcesAtRowCap: number
+  rowsExhausted?: boolean
+  statementsUsed: number
+  maxStatements: number
+}): PopulateTruncationReport {
+  if (!outcome.truncated) return {}
+  const fired = [
+    outcome.statementsExhausted === true ? 'statements' : null,
+    outcome.sourcesDropped > 0 ? 'sources' : null,
+    outcome.rowsExhausted === true ? 'rows' : null,
+    outcome.sourcesAtRowCap > 0 ? 'row_cap' : null,
+  ].filter((r): r is 'statements' | 'sources' | 'rows' | 'row_cap' => r !== null)
+  const only = fired.length === 1 ? fired[0] : undefined
+  return {
+    populateTruncated: true,
+    populateTruncation: {
+      reason: only ?? 'multiple',
+      statementsExhausted: outcome.statementsExhausted === true,
+      sourcesDropped: outcome.sourcesDropped,
+      sourcesAtRowCap: outcome.sourcesAtRowCap,
+      rowsExhausted: outcome.rowsExhausted === true,
+      statementsUsed: outcome.statementsUsed,
+      maxStatements: outcome.maxStatements,
+    },
+  }
 }
 
 /**
@@ -629,19 +708,28 @@ export const entriesService = {
     id: string,
     options: { locale?: string; populate?: string; depth?: string } = {},
     tenantId?: string
-  ): Promise<ServiceResult<EntryRow>> {
+  ): Promise<ServiceResult<EntryRow> & PopulateTruncationReport> {
     const baseResult = await entriesService.findByIdWithLocale(db, id, options.locale, tenantId)
     if (!baseResult.success) {
       return baseResult
     }
-    const { fieldNames, maxDepth } = parsePopulateQuery(options.populate, options.depth)
-    if (!fieldNames || fieldNames.length === 0) {
+    const { fieldNames, resolveAll, maxDepth } = parsePopulateQuery(options.populate, options.depth)
+    if (!fieldNames || (fieldNames.length === 0 && !resolveAll)) {
       return baseResult
     }
-    const populatedEntry = await relationsResolver.populate(
-      db, baseResult.data, fieldNames, 1, maxDepth, new Set(), tenantId
+    // R8-λ2: this call used to run with NO budget ancestor, so `consumeStatements` returned
+    // true unconditionally and the resolver's truncation reports had nowhere to land — a
+    // capped payload looked exactly like a complete one. Same wrap as the public routes,
+    // with the wider ADMIN_* ceilings (see relations.resolver for the sizing).
+    const outcome = await runWithPopulateBudget(
+      ADMIN_POPULATE_MAX_RELATION_STATEMENTS,
+      () =>
+        relationsResolver.populate(
+          db, baseResult.data, fieldNames, 1, maxDepth, new Set(), tenantId
+        ),
+      { locale: options.locale, maxRows: ADMIN_POPULATE_MAX_RELATION_ROWS }
     )
-    return { success: true, data: populatedEntry }
+    return { success: true, data: outcome.entries, ...summarizePopulateTruncation(outcome) }
   },
 
   /**
@@ -721,31 +809,41 @@ export const entriesService = {
     db: Database,
     filters: EntryFilters & { locale?: string; populate?: string; depth?: string } = {},
     tenantId?: string
-  ): Promise<ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }>> {
+  ): Promise<
+    ServiceResult<{ entries: EntryRow[]; total: number; page: number; perPage: number }> &
+      PopulateTruncationReport
+  > {
     const { populate, depth, ...localeFilters } = filters
     const baseResult = await entriesService.findAllWithLocale(db, localeFilters, tenantId)
     if (!baseResult.success) {
       return baseResult
     }
-    const { fieldNames, maxDepth } = parsePopulateQuery(populate, depth)
-    if (!fieldNames || fieldNames.length === 0) {
+    const { fieldNames, resolveAll, maxDepth } = parsePopulateQuery(populate, depth)
+    if (!fieldNames || (fieldNames.length === 0 && !resolveAll)) {
       return baseResult
     }
-    const populatedEntries = await relationsResolver.populateMany(
-      db,
-      baseResult.data.entries,
-      fieldNames,
-      1,
-      maxDepth,
-      new Set(),
-      tenantId
+    // See the note on findByIdWithLocaleAndPopulate: identical gap, identical wrap.
+    const outcome = await runWithPopulateBudget(
+      ADMIN_POPULATE_MAX_RELATION_STATEMENTS,
+      () =>
+        relationsResolver.populateMany(
+          db,
+          baseResult.data.entries,
+          fieldNames,
+          1,
+          maxDepth,
+          new Set(),
+          tenantId
+        ),
+      { locale: filters.locale, maxRows: ADMIN_POPULATE_MAX_RELATION_ROWS }
     )
     return {
       success: true,
       data: {
         ...baseResult.data,
-        entries: populatedEntries,
+        entries: outcome.entries,
       },
+      ...summarizePopulateTruncation(outcome),
     }
   },
 

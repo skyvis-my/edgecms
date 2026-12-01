@@ -20,6 +20,8 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { entries } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { flattenLocaleFields } from '@/shared/locale'
 import { API_VERSION } from '@/version'
 
@@ -125,6 +127,42 @@ const CollectionMetaType = new GraphQLObjectType({
 const schemaCache = new Map<string, { schema: GraphQLSchema; cachedAt: number }>()
 const SCHEMA_CACHE_TTL_MS = 60_000
 
+/**
+ * Lane μ2 Defect 2b: the row ceiling `collectionsRepository.findAll` applies
+ * (`.limit(100)`, collections.repository.ts). Exported so tests and callers can state the
+ * capacity decision instead of re-hardcoding it. This is NOT raised here — raising it is a
+ * capacity decision, not a bug fix; what was wrong is that hitting it was invisible.
+ */
+export const GRAPHQL_COLLECTION_SCAN_LIMIT = 100
+
+/**
+ * True only for a Drizzle handle built over `d1.withSession(bookmark)`, i.e. one carrying
+ * request-scoped read-your-writes state (`createDb`, database/db.ts:23-29, fed by the
+ * x-d1-session / x-session-bookmark headers in with-tenant-bindings.ts:87-98).
+ *
+ * Detection is structural, not by a marker field, because this lane must not edit
+ * `database/db.ts`. Verified against the installed drizzle: the D1 session driver stores the
+ * binding it drives as `session.client` (also reachable as `$client`), and `createDb` hands it
+ * the object returned by `withSession()`. Cloudflare's `withSession()` returns a NEW
+ * D1Database — a different object from the raw binding — so only a session-bound handle's
+ * client exposes `withSession`. The raw binding never does.
+ *
+ * Anything unrecognisable is treated as UNSAFE (never cached): losing 60s of schema reuse is
+ * cheap, handing one request's session to another is not.
+ */
+export function isSessionBoundDb(db: unknown): boolean {
+  const holder = db as {
+    session?: { client?: unknown }
+    $client?: unknown
+  } | null
+  const client = (holder?.session?.client ?? holder?.$client) as
+    | { withSession?: unknown }
+    | null
+    | undefined
+  if (!client || typeof client !== 'object') return true
+  return typeof client.withSession === 'function'
+}
+
 export function clearGraphQLSchemaCache(tenantId?: string): void {
   if (tenantId) {
     schemaCache.delete(tenantId)
@@ -152,17 +190,55 @@ export function noIntrospectionRule(context: ValidationContext): ASTVisitor {
 
 /**
  * Dynamically builds a GraphQL schema from collection definitions in D1.
+ *
+ * Caching rule (lane μ2 Defect 2a): an executable schema closes over the `db` handle it was
+ * built with — every entry resolver calls `entriesRepository.findVisibleByCollection(db, …)`.
+ * Because that handle may be session-bound, a cached schema would serve one request's
+ * read-your-writes session to other requests on the same isolate for up to SCHEMA_CACHE_TTL_MS.
+ * A session-bound build is therefore executed but NEVER stored; only session-free handles
+ * (the plain binding path) populate the cache.
  */
 export async function buildDynamicGraphQLSchema(
   db: Database,
   tenantId = 'global'
 ): Promise<GraphQLSchema> {
+  const sessionBound = isSessionBoundDb(db)
+
   const cached = schemaCache.get(tenantId)
   if (cached && Date.now() - cached.cachedAt < SCHEMA_CACHE_TTL_MS) {
-    return cached.schema
+    // Belt and braces: never hand a previous request's schema to a session-bound caller, even
+    // if a future builder change ever stores one. The caller gets its own build instead.
+    if (!sessionBound) {
+      return cached.schema
+    }
+    schemaCache.delete(tenantId)
+    incrementMetric('graphql_schema_cache_bypassed_total', { reason: 'session_bound_db' })
   }
 
   const collections = await collectionsRepository.findAll(db, tenantId)
+
+  // Lane μ2 Defect 2b: findAll caps at GRAPHQL_COLLECTION_SCAN_LIMIT rows and returns them
+  // without signalling that it stopped, so a tenant's 101st collection silently gets no
+  // GraphQL field — and used to have that truncated shape cached for 60s. A full page is the
+  // ambiguous case ("exactly N" vs "N of many"). The repository exposes no limit+offset form
+  // and this lane must not edit it, so a same-shape re-read cannot distinguish the two; it is
+  // therefore NOT done here (it would cost a query per request for every capped tenant and
+  // still be inconclusive). Instead the boundary is reported as *possible* truncation, which is
+  // honest and observable, and the exact count becomes a follow-up on the repository. Capacity
+  // itself is left unchanged: raising it is a sizing call, not a bug fix.
+  if (collections.length >= GRAPHQL_COLLECTION_SCAN_LIMIT) {
+    incrementMetric('graphql_schema_collections_truncated_total', {})
+    logger.warn('graphql_schema_collections_truncated', {
+      tenantScope: tenantId,
+      returned: collections.length,
+      limit: GRAPHQL_COLLECTION_SCAN_LIMIT,
+      // Ambiguity stated rather than resolved by assumption: exactly `limit` rows may mean the
+      // tenant has precisely that many, but nothing downstream can tell, and the schema built
+      // from it omits any collection past the cap.
+      possibleTruncation: true,
+      reason: 'collection list filled the repository scan limit; later collections, if any, have no GraphQL field',
+    })
+  }
 
   const queryFields: Record<string, GraphQLFieldConfig<unknown, unknown>> = {
     _version: {
@@ -346,6 +422,12 @@ export async function buildDynamicGraphQLSchema(
     }),
   })
 
-  schemaCache.set(tenantId, { schema, cachedAt: Date.now() })
+  // Do not cache a schema whose resolvers hold a request-scoped session handle (Defect 2a),
+  // and do not let a truncated collection list be replayed from cache as if it were complete.
+  if (sessionBound) {
+    incrementMetric('graphql_schema_cache_skipped_total', { reason: 'session_bound_db' })
+  } else {
+    schemaCache.set(tenantId, { schema, cachedAt: Date.now() })
+  }
   return schema
 }

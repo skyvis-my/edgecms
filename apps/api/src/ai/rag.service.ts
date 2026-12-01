@@ -83,8 +83,21 @@ function cosineSimilarity(a: number[], b: number[]): number {
 
 /**
  * Computes embedding for text using Cloudflare Workers AI or deterministic fallback.
+ *
+ * The return value carries its provenance: `number[]` is a vector the caller may
+ * index, `null` means "credentials are configured but the model did not answer"
+ * (non-ok response, transport failure, or a body with no usable vector). The
+ * deterministic stand-in is returned ONLY when no credentials are configured,
+ * which is the documented dev/test mode.
+ *
+ * That distinction is load-bearing. `createDeterministicEmbedding` is a
+ * character-hash bag, but it is `EMBEDDING_DIMENSION`-shaped and normalized, so a
+ * silent swap into the real index is indistinguishable from a model vector at
+ * query time: one AI 429 during a publish used to overwrite a good vector and
+ * report success, after which `searchRag` returned arbitrary neighbours with
+ * confident 4-decimal scores. Callers that write to Vectorize must not.
  */
-export async function getEmbedding(env: Env | undefined, text: string): Promise<number[]> {
+export async function getEmbedding(env: Env | undefined, text: string): Promise<number[] | null> {
   if (env?.CF_API_TOKEN && env?.CLOUDFLARE_ACCOUNT_ID) {
     try {
       const response = await fetch(
@@ -98,15 +111,25 @@ export async function getEmbedding(env: Env | undefined, text: string): Promise<
           body: JSON.stringify({ text: [text.slice(0, 2048)] }),
         }
       )
-      if (response.ok) {
-        const payload = (await response.json()) as { result?: { data?: number[][] } }
-        const vec = payload?.result?.data?.[0]
-        if (Array.isArray(vec) && vec.length > 0) {
-          return vec
-        }
+      if (!response.ok) {
+        logger.warn('rag_embedding_request_failed', {
+          status: response.status,
+          model: EMBEDDING_MODEL,
+        })
+        return null
       }
-    } catch {
-      // Fall through to deterministic fallback
+      const payload = (await response.json()) as { result?: { data?: number[][] } }
+      const vec = payload?.result?.data?.[0]
+      if (Array.isArray(vec) && vec.length > 0) {
+        return vec
+      }
+      logger.warn('rag_embedding_response_unusable', { model: EMBEDDING_MODEL })
+      return null
+    } catch (err) {
+      logger.warn('rag_embedding_request_threw', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
     }
   }
 
@@ -257,6 +280,13 @@ export const ragService = {
       if (!fullText) return false
 
       const vector = await getEmbedding(env, fullText)
+      if (!vector) {
+        // Configured AI that did not answer. Writing the deterministic stand-in
+        // here would overwrite a good vector with a character hash and still
+        // report success, so the write is skipped and the caller sees `false`.
+        logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
+        return false
+      }
       const vectorId = `content:${tenantId ?? 'global'}:${entryId}`
 
       // If Vectorize binding is available, upsert vector with metadata
@@ -306,6 +336,18 @@ export const ragService = {
     if (!cleanQuery) return []
 
     const queryVector = await getEmbedding(env, cleanQuery)
+    // A failed embedding is never queried against the index: the index holds model
+    // vectors, so a deterministic stand-in would score as noise and the confident
+    // 4-decimal results would be meaningless. It IS the correct comparison basis
+    // for the database ranking below (which scores against
+    // `createDeterministicEmbedding`), so the request still answers — from the
+    // authoritative source — instead of degrading silently.
+    const rankingVector = queryVector ?? createDeterministicEmbedding(cleanQuery)
+    if (!queryVector) {
+      logger.warn('rag_query_embedding_unavailable_falling_back', {
+        tenantScope: tenantId ?? 'global',
+      })
+    }
 
     // 1. If Vectorize binding is available, perform vector similarity search
     const vectorize = env?.ASSET_VECTORS as unknown as {
@@ -315,7 +357,7 @@ export const ragService = {
       ) => Promise<{ matches?: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> }>
     } | undefined
 
-    if (vectorize && typeof vectorize.query === 'function') {
+    if (queryVector && vectorize && typeof vectorize.query === 'function') {
       try {
         // Tenant isolation at the index layer: metadata.tenantId is written by
         // indexPublishedEntry ('global' when unscoped). Filter server-side so
@@ -429,7 +471,7 @@ export const ragService = {
         const entryColSlug = slugMap.get(entry.collectionId) || entry.collectionId || ''
 
         const entryVector = createDeterministicEmbedding(fullText)
-        const score = cosineSimilarity(queryVector, entryVector)
+        const score = cosineSimilarity(rankingVector, entryVector)
 
         scored.push({
           entryId: entry.id,

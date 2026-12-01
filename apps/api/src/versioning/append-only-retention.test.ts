@@ -368,7 +368,7 @@ describe('protected rows are never selected', () => {
     expect(rows.length).toBe(2)
   })
 
-  it('fails closed when the tenant holds fewer rows than keepLatest', async () => {
+  it('prunes nothing and stays non-inconclusive when the tenant holds fewer rows than keepLatest', async () => {
     await seedChangeLog([{ id: 'only', days: 400, tenant: TENANT_A }])
     const result = head(await pruneAppendOnlyTables(db, {
       tenantId: TENANT_A,
@@ -376,7 +376,14 @@ describe('protected rows are never selected', () => {
       config: { change_log: { maxAgeDays: 90, keepLatest: 5000 } },
     }))
     expect(result.deleted).toBe(0)
-    expect(result.reason).toContain('fail closed')
+    // The old reason text lumped this benign case together with a boundary READ FAILURE
+    // ("...rows for this tenant, or the boundary could not be read — pruning nothing (fail
+    // closed)"), so `toContain('fail closed')` was really asserting on the outage wording.
+    // Stronger now: this case is named precisely AND carries no inconclusive flag, which is
+    // exactly what distinguishes it from an outage (pinned in
+    // append-only-retention.boundary.test.ts against a genuinely failing read).
+    expect(result.reason).toContain('Fewer than keepLatest=5000')
+    expect(result.boundaryUnresolved).toBeUndefined()
     expect((await db.select({ id: changeLog.id }).from(changeLog)).length).toBe(1)
   })
 })

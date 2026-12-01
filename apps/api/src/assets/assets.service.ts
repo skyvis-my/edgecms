@@ -8,7 +8,12 @@ import { incrementMetric } from '@/observability/metrics'
 import { assets } from '@/database/schema/assets.schema'
 import { cacheTags } from '@/database/schema/cache.schema'
 import { buildAssetCacheTags } from '@/public/asset-cache-tags'
-import { r2GcRepository, sweepR2GcOutbox } from './r2-gc.repository'
+import {
+  R2_GC_INCONCLUSIVE_REASON,
+  isR2GcSweepInconclusive,
+  r2GcRepository,
+  sweepR2GcOutbox,
+} from './r2-gc.repository'
 import { type AssetWithVariants, assetsRepository } from './assets.repository'
 import {
   DEFAULT_ASSET_ALLOWED_MIME_TYPES,
@@ -46,7 +51,65 @@ export interface SemanticAssetSearchInput {
   mimeTypePrefix?: string
 }
 
+/**
+ * Result of one GC pass over soft-deleted assets.
+ *
+ * `r2Gc` is carried ONLY when the outbox sweep could not answer whether it owed
+ * an R2 delete (lane pi2 Defect 1). Presence-only keeps every committed
+ * `toEqual({ deletedIds, r2Failures })` assertion green, keeps the POST /gc
+ * response body unchanged on every healthy path, and still gives the `asset_gc`
+ * cron a structural signal to alert on.
+ */
+export interface GcSoftDeletedResult {
+  deletedIds: string[]
+  r2Failures: string[]
+  r2Gc?: {
+    deleted: number
+    failed: number
+    inconclusive: true
+    reason?: string
+  }
+}
+
 type DeferAssetVectorWork = (promise: Promise<unknown>) => void
+
+/**
+ * Colon separator and namespace discriminator of the ONE Vectorize index both
+ * writers share: `vector-search.ts` mints `${tenantScope}:${assetId}` and
+ * `ai/rag.service.ts` mints `content:${tenantScope}:${entryId}`.
+ */
+const ASSET_VECTOR_ID_SEPARATOR = ':'
+const ASSET_VECTOR_CONTENT_PREFIX = 'content:'
+/** Bounded sample in the reject log — never a dump of the whole result page. */
+const ASSET_VECTOR_LOG_SAMPLE = 3
+/** Both id namespaces are `crypto.randomUUID()`-derived, so no segment is ever empty. */
+const MAX_VECTOR_ID_LOG_LENGTH = 96
+
+/**
+ * Strictly resolve an asset vector id to its asset id.
+ *
+ * The previous caller did `match.id.split(':').pop()` with no guard: on a
+ * `content:` id that yielded an ENTRY id, which `assetsRepository.findByIds` cannot
+ * resolve — so the top-K slot vanished unresolvably and semantic ranking degraded in
+ * proportion to how much the tenant publishes, in silence. Lane upsilon now discards
+ * `content:` ids inside `searchAssetVectorIds`, but a caller-side guard still earns
+ * its keep: the upstream filter is a prefix match on a shared index, and "guessed the
+ * id" and "could not parse the id" must not converge on some future id shape.
+ *
+ * Returns null (never a guess) unless the id is exactly two non-empty colon-separated
+ * segments and is not content-namespaced. `noUncheckedIndexedAccess` on ES2021 lib:
+ * the indexed read is narrowed explicitly.
+ */
+function parseAssetVectorId(id: unknown): string | null {
+  if (typeof id !== 'string' || id.length === 0) return null
+  if (id.startsWith(ASSET_VECTOR_CONTENT_PREFIX)) return null
+  const segments = id.split(ASSET_VECTOR_ID_SEPARATOR)
+  if (segments.length !== 2) return null
+  const tenantScope = segments[0]
+  const assetId = segments[1]
+  if (!tenantScope || !assetId) return null
+  return assetId
+}
 
 async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
   const failures: unknown[] = []
@@ -962,7 +1025,7 @@ export const assetsService = {
     input: { olderThanDays?: number; limit?: number; tenantId?: string } = {},
     workerEnv?: Env,
     defer?: DeferAssetVectorWork
-  ): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
+  ): Promise<GcSoftDeletedResult> {
     const olderThanDays = Math.min(365, Math.max(1, Math.floor(input.olderThanDays ?? 30) || 30))
     const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 50) || 50))
     const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000).toISOString()
@@ -972,10 +1035,14 @@ export const assetsService = {
       limit,
       tenantId: input.tenantId,
     })
-    if (stale.length === 0) {
-      return { deletedIds: [], r2Failures: [] }
-    }
-
+    // NOTE: there is deliberately no `stale.length === 0` early return here. The
+    // outbox drain below is the ONLY replay path for owed R2 deletes, and a tenant
+    // whose soft-deleted rows were already hard-deleted (or aged out of the cutoff)
+    // has zero stale rows while still holding `pending` r2_gc_outbox rows — the
+    // `enqueueKeys` failures recorded by hardDelete and the media-replace backlog.
+    // Returning early meant those objects stayed billed with no reclaim path at all,
+    // and every cron pass logged a clean sweep. With no stale rows the grouping and
+    // delete loops below simply no-op, so the sweep still runs.
     // Group by tenant so each hardDelete stays tenant-scoped (no cross-tenant deletes).
     const idsByTenant = new Map<string, string[]>()
     for (const row of stale) {
@@ -994,15 +1061,42 @@ export const assetsService = {
     }
     // Drain any backlog of pending R2 deletes (crash-replayed or previously
     // failed keys). Tenant-scoped when invoked for a specific tenant so one
-    // tenant's GC never claims another tenant's queued keys. Result shape is
-    // unchanged; swept counts are logged.
+    // tenant's GC never claims another tenant's queued keys. `deleted`/`failed`
+    // counts are logged; the one thing that IS surfaced is an inconclusive sweep,
+    // because then "0 deleted" means "the queue could not be read", not "nothing
+    // was owed" (lane pi2 Defect 1) — and the asset_gc cron must not report ok.
     const swept = await sweepR2GcOutbox(db, r2, { limit: 50, tenantId: input.tenantId })
+    const sweepInconclusive = isR2GcSweepInconclusive(swept)
     if (swept.deleted > 0 || swept.failed > 0) {
       logger.warn('asset_gc_sweep_summary', {
         tenantId: input.tenantId ?? 'all',
         sweptDeleted: swept.deleted,
         sweptFailed: swept.failed,
       })
+    }
+    if (sweepInconclusive) {
+      // Loud and separately named: the owed deletes are still sitting in
+      // r2_gc_outbox and the next cron pass is the only thing that will retry them.
+      incrementMetric('asset_gc_sweep_inconclusive_total', {
+        scope: input.tenantId ?? 'all',
+      })
+      logger.error('asset_gc_sweep_inconclusive', {
+        tenantId: input.tenantId ?? 'all',
+        reason: swept.reason ?? R2_GC_INCONCLUSIVE_REASON,
+        deletedIds: deletedIds.length,
+        r2Failures: r2Failures.length,
+        note: 'the r2_gc_outbox queue could not be read; owed R2 deletes remain queued',
+      })
+      return {
+        deletedIds,
+        r2Failures,
+        r2Gc: {
+          deleted: swept.deleted,
+          failed: swept.failed,
+          inconclusive: true,
+          reason: swept.reason,
+        },
+      }
     }
     return { deletedIds, r2Failures }
   },
@@ -1020,33 +1114,88 @@ export const assetsService = {
     }
 
     const limit = Math.min(Math.max(input.limit ?? 20, 1), 50)
+    // The count actually requested of the index. Kept as a local because the
+    // short-count disclosure below is meaningless without it.
+    const requestedTopK = Math.max(limit * 2, 20)
     const vectorMatches =
       workerEnv && query.length > 1
-        ? await searchAssetVectorIds(
-            workerEnv,
-            { query, topK: Math.max(limit * 2, 20) },
-            tenantScope
-          ).catch((error) => {
-            logger.warn('vector_search_fallback_to_lexical', {
-              tenantId: tenantScope,
-              error: error instanceof Error ? error.message : String(error),
-            })
-            return []
-          })
+        ? await searchAssetVectorIds(workerEnv, { query, topK: requestedTopK }, tenantScope).catch(
+            (error) => {
+              logger.warn('vector_search_fallback_to_lexical', {
+                tenantId: tenantScope,
+                error: error instanceof Error ? error.message : String(error),
+              })
+              return []
+            }
+          )
         : []
 
-    const matchedIds = vectorMatches.map((match) => match.id.split(':').pop() ?? '').filter(Boolean)
-    const scoreByAssetId = new Map(
-      vectorMatches
-        .map((match) => {
-          const assetId = match.id.split(':').pop() ?? ''
-          return assetId ? [assetId, match.score] : null
-        })
-        .filter((entry): entry is [string, number | undefined] => Boolean(entry))
-    )
+    // Strict parse + per-outcome accounting (lane upsilon's deferred caller half).
+    const matchedIds: string[] = []
+    const scoreByAssetId = new Map<string, number | undefined>()
+    let unparsable = 0
+    const unparsableSample: string[] = []
+    for (const match of vectorMatches) {
+      const assetId = parseAssetVectorId(match.id)
+      if (assetId === null) {
+        unparsable += 1
+        if (unparsableSample.length < ASSET_VECTOR_LOG_SAMPLE) {
+          unparsableSample.push(String(match.id).slice(0, MAX_VECTOR_ID_LOG_LENGTH))
+        }
+        continue
+      }
+      if (!scoreByAssetId.has(assetId)) matchedIds.push(assetId)
+      scoreByAssetId.set(assetId, match.score)
+    }
+    if (unparsable > 0) {
+      // Loud: an id shape this service cannot interpret is a namespace/format
+      // disagreement between the two writers of the shared index, not a miss.
+      incrementMetric('asset_vector_id_unparsable_total', { reason: 'unparsable' })
+      logger.error('asset_vector_unparsable_id', {
+        tenantId: tenantScope,
+        rejected: unparsable,
+        returned: vectorMatches.length,
+        topK: requestedTopK,
+        sampleIds: unparsableSample,
+        reason: 'vector id is not `<tenantScope>:<assetId>`; the slot was dropped rather than guessed',
+      })
+    }
+    // top-K is not over-fetched, and `searchAssetVectorIds` discards cross-type
+    // matches before returning, so a short page here is the caller-visible half of
+    // that discard. Recorded on every shortfall (a metric, not a per-request warn:
+    // a small index legitimately answers with fewer than topK) and joined in the log
+    // with upsilon's `asset_vector_cross_type_matches_discarded` event.
+    if (vectorMatches.length < requestedTopK) {
+      incrementMetric('asset_vector_candidate_shortfall_total', { reason: 'below_topk' })
+      logger.debug('asset_vector_candidate_shortfall', {
+        tenantId: tenantScope,
+        requestedTopK,
+        returned: vectorMatches.length,
+        unparsable,
+        limit,
+        note: 'semantic candidates delivered below the requested topK (small index, cross-type discard, or both)',
+      })
+    }
 
     const vectorAssets =
       matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds, tenantScope) : []
+
+    if (vectorAssets.length < matchedIds.length) {
+      // The residual version of the same loss: the index vouched for these ids as
+      // assets, the asset table has no row for them (deleted-but-unreaped vector, or
+      // a namespace the prefix filter missed). They consumed top-K slots and vanish.
+      const resolved = new Set(vectorAssets.map((row) => row.id))
+      const unresolvedSample = matchedIds.filter((id) => !resolved.has(id)).slice(0, ASSET_VECTOR_LOG_SAMPLE)
+      incrementMetric('asset_vector_candidate_shortfall_total', { reason: 'unresolved_id' })
+      logger.warn('asset_vector_unresolved_id', {
+        tenantId: tenantScope,
+        requested: matchedIds.length,
+        resolved: vectorAssets.length,
+        topK: requestedTopK,
+        sampleIds: unresolvedSample,
+        reason: 'vector matches with no resolvable asset row consumed top-K slots and dropped out of semantic ranking',
+      })
+    }
 
     const folderPrefix = input.folder ? `${input.folder}/` : undefined
     // Vector matches carry no folder/mime metadata, so folder/mimeTypePrefix
@@ -1177,7 +1326,9 @@ export const assetsService = {
  * Omit `input.tenantId` for a global sweep across all tenants (cron use);
  * pass it to scope the sweep (and the R2 outbox drain) to one tenant.
  * Delegates to `assetsService.gcSoftDeleted`; never throws for per-key R2
- * failures (reported in `r2Failures`).
+ * failures (reported in `r2Failures`). When the r2_gc_outbox queue could not be
+ * read at all, the result carries `r2Gc.inconclusive` — a caller that reports
+ * success without checking it is reporting an unreadable queue as a clean sweep.
  */
 export async function gcSoftDeletedAssets(
   db: Database,
@@ -1185,6 +1336,6 @@ export async function gcSoftDeletedAssets(
   input: { olderThanDays?: number; limit?: number; tenantId?: string } = {},
   workerEnv?: Env,
   defer?: DeferAssetVectorWork
-): Promise<{ deletedIds: string[]; r2Failures: string[] }> {
+): Promise<GcSoftDeletedResult> {
   return assetsService.gcSoftDeleted(db, r2, input, workerEnv, defer)
 }

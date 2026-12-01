@@ -35,8 +35,8 @@ function WebhookNew() {
 }
 
 export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/webhooks/new')({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   component: WebhookNew,
 })

@@ -1,5 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { ragService } from '@/ai/rag.service'
 import { entries, entryVersions } from '@/database/schema'
 import type { Database } from '@/database/db'
 import {
@@ -7,15 +8,114 @@ import {
   validateEntryFieldData,
   validateLocalizedFields,
 } from '@/entries/entries.service'
+import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import type { EntryRow } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '../deferred-work'
-import type { CommandHandler } from '../engine'
+import type { CommandContext, CommandHandler } from '../engine'
 import { cancelDurableSchedule } from './scheduling-handlers'
 import { entryStatuses, isCommandLifecycleStatus, isEntryStatus } from '@/shared/schemas/entry'
 import { retentionService } from '@/versioning/retention.service'
 import { snapshotTenantId } from '@/versioning/versioning.service'
+
+/**
+ * r10u-F2: ceiling on the embedding fan-out one bulk command may schedule.
+ *
+ * Every reindex is a Cloudflare AI subrequest plus a Vectorize upsert, so the
+ * cost is real; the repo's batch convention (`ENTRY_BATCH_MAX_IDS`,
+ * entries/entries.repository.ts:17 — the same constant `handleBulkUpdate`'s own
+ * >100-id rejection mirrors) is used as the fence instead of inventing a second
+ * number. `handleBulkUpdate` already refuses more than 100 ids, so this cannot
+ * drop work the documented input cap allows; it exists so a future widening of
+ * that input cap cannot turn one command into an unbounded embedding storm.
+ */
+export const RAG_BULK_REINDEX_MAX = ENTRY_BATCH_MAX_IDS
+
+/**
+ * The status the row actually carries AFTER a committed write.
+ *
+ * Prefer the row the driver returned; fall back to the requested status (the
+ * write set it) and then to the pre-read row, because a data-only update cannot
+ * change status and some D1 doubles return a `returning()` payload that omits
+ * columns. Guessing "not published" would silently keep serving the pre-edit
+ * vector, which is the defect being fixed.
+ */
+function committedEntryStatus(
+  after: Record<string, unknown> | null | undefined,
+  before: Record<string, unknown> | null | undefined,
+  requestedStatus?: string
+): string | undefined {
+  if (typeof after?.status === 'string') return after.status
+  if (typeof requestedStatus === 'string') return requestedStatus
+  return typeof before?.status === 'string' ? before.status : undefined
+}
+
+/**
+ * r10u-F2: a data edit on a row that is (still) published must refresh
+ * `content:<tenant>:<entry>`.
+ *
+ * The lifecycle guard below only rejects *transitions* touching
+ * published/scheduled, so a payload that omits `status` — or repeats it — writes
+ * straight through. Without this call the vector keeps the pre-edit title and
+ * 300-char snippet, and because the row is still `published`,
+ * `retainStillPublished` (rag.service.ts) cannot filter it out: `searchRag` keeps
+ * surfacing text the author already removed. The REST path already reindexes
+ * (publishing-effects.ts:276-281); this makes the command plane agree.
+ *
+ * Deliberately NOT `runPublishingEffects`: that also writes sync change-logs,
+ * purges cache tags and emits webhooks, which the engine owns for this path.
+ */
+function scheduleRagReindexIfPublished(
+  ctx: CommandContext,
+  entryId: string,
+  after: Record<string, unknown> | null | undefined,
+  before: Record<string, unknown> | null | undefined,
+  requestedStatus?: string
+): void {
+  if (committedEntryStatus(after, before, requestedStatus) !== 'published') return
+  scheduleDeferredWork(
+    ctx,
+    ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope),
+    'rag_reindex_after_update'
+  )
+}
+
+/**
+ * Batched form of `scheduleRagReindexIfPublished`: one deferred job for the whole
+ * command, de-duplicated (a repeated id in `entryIds` would otherwise embed the
+ * same row twice) and capped at `RAG_BULK_REINDEX_MAX`.
+ *
+ * Legs run sequentially, not concurrently — N parallel AI subrequests out of a
+ * single `waitUntil` is the shape the Workers budget cannot absorb — and each leg
+ * swallows its own rejection so one dead entry cannot abandon the rows behind it.
+ */
+function scheduleBulkRagReindex(ctx: CommandContext, publishedEntryIds: Iterable<string>): void {
+  const unique = [...new Set(publishedEntryIds)]
+  if (unique.length === 0) return
+  const targets = unique.slice(0, RAG_BULK_REINDEX_MAX)
+  if (targets.length < unique.length) {
+    logger.warn('bulk_rag_reindex_capped', {
+      requested: unique.length,
+      scheduled: targets.length,
+      skipped: unique.length - targets.length,
+      limit: RAG_BULK_REINDEX_MAX,
+    })
+  }
+  scheduleDeferredWork(
+    ctx,
+    targets.reduce(
+      (chain, entryId) =>
+        chain.then(() =>
+          ragService
+            .indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope)
+            .catch(() => false)
+        ),
+      Promise.resolve() as Promise<unknown>
+    ),
+    'rag_reindex_after_bulk_update'
+  )
+}
 
 function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
   const command =
@@ -143,6 +243,13 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     retentionService.enforceRetention(ctx.db, entryId, {}, ctx.tenantScope ?? 'global'),
     'version_retention'
   )
+  scheduleRagReindexIfPublished(
+    ctx,
+    entryId,
+    result.data as unknown as Record<string, unknown> | null,
+    before,
+    status
+  )
 
   return {
     success: true,
@@ -174,6 +281,25 @@ export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   if (!result.success) {
     return { success: false, error: result.error }
   }
+
+  // r10u-F1: the vector outlives the row unless this call tears it down.
+  // `deleteById` only runs its publishing effects — including the RAG teardown at
+  // publishing-effects.ts:283-285 — when the caller passes `effects`, which the
+  // command plane deliberately does not (the engine owns change-logs, cache
+  // invalidation and webhooks here). Entries are HARD-deleted
+  // (entries.repository.ts), so the orphan `content:<tenant>:<entry>` carried the
+  // deleted document's title + 300-char snippet in a shared production index with
+  // no reclaim path. Same call shape as `handleUnpublishNow`, and unconditional for
+  // the same reason: `deleteByIds` is idempotent for missing ids, so gating on the
+  // pre-delete status would only risk keeping the orphan.
+  //
+  // `ctx.tenantScope` must be passed explicitly: the row is gone, so the
+  // best-effort resolution inside `removeEntryVectors` can no longer find it.
+  scheduleDeferredWork(
+    ctx,
+    ragService.removeEntryVectors(ctx.db, ctx.env, entryId, ctx.tenantScope),
+    'rag_vector_teardown'
+  )
 
   // Deleting the row does not cancel the Durable Object alarm. Without this the
   // DO keeps firing the transition against a dead entry and retries until
@@ -255,6 +381,10 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
     changes?: Record<string, unknown>
   }> = []
   const errors: Array<{ entryId: string; error: { code: string; message: string } }> = []
+  // r10u-F2: rows that are still published after this command. Their vectors carry
+  // the pre-edit title/snippet until reindexed, and `retainStillPublished` cannot
+  // filter them (the row IS published), so the stale text keeps ranking.
+  const publishedEntryIds: string[] = []
 
   // QRY-02: pre-fetch all entries in a single findByIds query when the
   // service supports it, so lifecycle validation happens in memory instead
@@ -470,6 +600,15 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               retentionService.enforceRetention(ctx.db, row.id, {}, ctx.tenantScope ?? 'global'),
               'version_retention'
             )
+            if (
+              committedEntryStatus(
+                updated as unknown as Record<string, unknown>,
+                row as unknown as Record<string, unknown>,
+                updates.status
+              ) === 'published'
+            ) {
+              publishedEntryIds.push(row.id)
+            }
             continue
           }
           // CAS miss: the row moved (or vanished) after the prefetch. Never keep
@@ -515,6 +654,15 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               retentionService.enforceRetention(ctx.db, row.id, {}, ctx.tenantScope ?? 'global'),
               'version_retention'
             )
+            if (
+              committedEntryStatus(
+                result.data as unknown as Record<string, unknown>,
+                row as unknown as Record<string, unknown>,
+                updates.status
+              ) === 'published'
+            ) {
+              publishedEntryIds.push(row.id)
+            }
           } else {
             errors.push({ entryId: row.id, error: result.error })
           }
@@ -551,6 +699,15 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
           retentionService.enforceRetention(ctx.db, entryId, {}, ctx.tenantScope ?? 'global'),
           'version_retention'
         )
+        if (
+          committedEntryStatus(
+            result.data as unknown as Record<string, unknown>,
+            prefetched?.get(entryId) as unknown as Record<string, unknown> | undefined,
+            updates.status
+          ) === 'published'
+        ) {
+          publishedEntryIds.push(entryId)
+        }
       } else {
         errors.push({ entryId, error: result.error })
       }
@@ -566,6 +723,8 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
       },
     }
   }
+
+  scheduleBulkRagReindex(ctx, publishedEntryIds)
 
   return {
     success: true,
@@ -627,6 +786,15 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
       retentionService.enforceRetention(ctx.db, existingEntry.id),
       'version_retention'
     )
+    // r10u-F2: singletons are the most-read published rows there are, and this
+    // handler never sends `status`, so the vector was refreshed exactly as often as
+    // the old data was overwritten: never.
+    scheduleRagReindexIfPublished(
+      ctx,
+      existingEntry.id,
+      result.data as unknown as Record<string, unknown> | null,
+      before
+    )
 
     return {
       success: true,
@@ -673,6 +841,12 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
           ctx,
           retentionService.enforceRetention(ctx.db, winner.id),
           'version_retention'
+        )
+        scheduleRagReindexIfPublished(
+          ctx,
+          winner.id,
+          updateResult.data as unknown as Record<string, unknown> | null,
+          winner as unknown as Record<string, unknown>
         )
         return {
           success: true,

@@ -7,6 +7,7 @@ import { AppErrorBoundary } from '@/components/app-error-boundary'
 import { GeneralError } from '@/features/errors/general-error'
 import { ApiClientError } from '@/lib/api-error'
 import { signOut } from '@/lib/auth-client'
+import { isAccessTokenClassError } from '@/lib/eden-client'
 import { handleServerError } from '@/lib/handle-server-error'
 import { logger } from '@/lib/logger'
 import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
@@ -50,8 +51,12 @@ const queryClient = new QueryClient({
     },
   },
   queryCache: new QueryCache({
-    onError: (error) => {
-      if (isApiStatusError(error, 401)) {
+    onError: (error, query) => {
+      if (isApiStatusError(error, 401) && !isAccessTokenClassError(error)) {
+        // Session-level unauthorized only: token-class 401s (JWT_INVALID /
+        // JWT_REQUIRED / TOKEN_STALE) are already retried cookie-or-fresh by
+        // eden-client, and a still-failing bearer is not proof the cookie
+        // session died. Hard-signing out on those discards in-flight work.
         // Dedupe: concurrent 401s from one expired session must produce a
         // single toast + signOut + redirect, not one per failing query.
         handleSessionExpiry()
@@ -65,7 +70,14 @@ const queryClient = new QueryClient({
       }
       if (isApiStatusError(error, 403)) {
         toast.error('You do not have permission to access this resource.')
-        router.navigate({ to: '/403' })
+        // Only a query rendered in the tree may hijack navigation. Background
+        // fetches (intent/viewport preloads, refetch-on-focus, post-mutation
+        // invalidation) have zero observers: their 403 is scoped feedback, not
+        // a route-level denial, and navigating would yank the user out of
+        // in-progress work. Server membership stays the authority.
+        if (query.observers.length > 0) {
+          router.navigate({ to: '/403' })
+        }
       }
     },
   }),

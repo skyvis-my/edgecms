@@ -96,6 +96,22 @@ function invalidArgs(message: string): { content: Array<{ type: 'text'; text: st
   return { content: [{ type: 'text', text: message }], isError: true }
 }
 
+/**
+ * The ONE resolved preview-receipt scope for MCP calls. Mint, verify and
+ * mark-consumed must all derive the KV key from this same expression, or the
+ * consumed flag lands on a key nobody reads and cross-isolate replay
+ * protection silently degrades to the in-process memoryReceiptStore
+ * (isolate-local; gone on the next invocation).
+ *
+ * Scope contract (mcp-server.security.test.ts:137): the value comes ONLY from
+ * ctx.tenantScope — never from caller-supplied args. `?? 'global'` is the same
+ * default the mint/verify sites already used; the key format is unchanged, so
+ * existing receipts need no migration.
+ */
+function mcpReceiptScope(ctx: CommandContext): string {
+  return ctx.tenantScope ?? 'global'
+}
+
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'edgecms_list_collections',
@@ -372,7 +388,7 @@ export async function handleMcpToolCall(
         const receipt = await createPreviewReceipt({
           commands: [envelope],
           userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope ?? 'global',
+          tenantId: mcpReceiptScope(ctx),
           kv: ctx.kv,
         })
 
@@ -415,7 +431,7 @@ export async function handleMcpToolCall(
         const verification = await verifyPreviewReceipt({
           receiptId: previewReceiptId,
           userId: ctx.actor.userId,
-          tenantId: ctx.tenantScope ?? 'global',
+          tenantId: mcpReceiptScope(ctx),
           kv: ctx.kv,
           commandsToVerify: args.command ? [args.command as CommandEnvelope] : undefined,
         })
@@ -537,7 +553,10 @@ export async function handleMcpToolCall(
           results.push(...subResults)
         }
 
-        await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, ctx.tenantScope)
+        // Same resolved scope as mint/verify above: an unscoped MCP caller must
+        // not write the consumed flag to the unprefixed key while verify reads
+        // the 'global'-prefixed one.
+        await markPreviewReceiptConsumed(previewReceiptId, ctx.kv, mcpReceiptScope(ctx))
 
         const finalData =
           results.length === 1

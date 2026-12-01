@@ -63,6 +63,43 @@ const QUEUE_INFLIGHT_KEY = 'pending_transitions_inflight'
 type InflightBatch = { claimedAt: string; transitions: PendingTransition[] }
 
 /**
+ * Hard ceiling on how far ahead a DO alarm may be armed.
+ *
+ * Cloudflare rejects `storage.setAlarm()` for a time more than ~one year in the
+ * future, and until this constant existed `scheduleNextAlarm` passed
+ * `Math.min(due)` straight through, so a single "publish this in 2100"
+ * transition made the ARM THROW (nothing on the schedule path bounds the date:
+ * `isValidScheduleAt` only checks that the string parses and
+ * `schedulePublishPayload` declares `publishAt: timestamp` =
+ * `String({ minLength: 1 })`, i.e. no format and no cap). The throw was not a
+ * delay, it was state corruption:
+ * - `addPendingTransition` persists the queue BEFORE arming, so a rejected arm
+ *   left a stored transition with no alarm at all.
+ * - inside `alarm()` the arm sits between the inflight write and the recovery
+ *   arm, so a rejected arm stranded the claimed batch in QUEUE_INFLIGHT_KEY
+ *   with no alarm, and the inflight merge only runs from `alarm()`.
+ *
+ * 364 days keeps a full day of margin under the platform limit, and rows are
+ * NEVER dropped for being beyond it: the desired due time is clamped to
+ * `now + MAX_ALARM_HORIZON_MS` and the resulting "hop" alarm re-enters
+ * `alarm()`, finds the row not-yet-due, and re-arms, so the row converges to an
+ * exact-time alarm the moment it comes inside the horizon.
+ *
+ * Why not reject at `/add` instead: `notifySchedule` consumes the response body
+ * WITHOUT checking the status and both the command handler and the sweeper then
+ * `markDone` the intent, so a 4xx there converts a delayed publish into a
+ * silently lost one. The rejection therefore lives nowhere in the DO; a
+ * user-facing "too far ahead" error would have to be added at the command
+ * boundary together with a status check in `notifySchedule` (follow-up).
+ */
+export const MAX_ALARM_HORIZON_MS = 364 * 24 * 60 * 60 * 1000
+
+/** Clamp a desired alarm time to what the platform will actually accept. */
+function clampAlarmTimeToHorizon(dueMs: number, nowMs: number): number {
+  return Math.min(dueMs, nowMs + MAX_ALARM_HORIZON_MS)
+}
+
+/**
  * Upper bound on how long an inflight batch may wait for its recovery alarm.
  * While claimed transitions are in flight, an alarm is guaranteed to re-fire
  * within this window (unless an earlier one is already armed), so recovery of
@@ -344,6 +381,7 @@ export class PublishScheduler {
     // Invalid (NaN) due times are skipped with an explicit log — one poisoned
     // transition must never silence the alarm for the whole partition.
     let earliest = Number.POSITIVE_INFINITY
+    let earliestTransition: PendingTransition | undefined
     const invalidRows: PendingTransition[] = []
     for (const transition of queue) {
       const due = effectiveDueTime(transition)
@@ -360,7 +398,10 @@ export class PublishScheduler {
         })
         continue
       }
-      earliest = Math.min(earliest, due)
+      if (due < earliest) {
+        earliest = due
+        earliestTransition = transition
+      }
     }
     if (!Number.isFinite(earliest)) {
       logger.error('scheduler_alarm_no_valid_transitions', {
@@ -383,9 +424,41 @@ export class PublishScheduler {
       return null
     }
 
-    // Set alarm for the scheduled time
-    await this.state.storage.setAlarm(earliest)
-    return earliest
+    // Arm for the scheduled time, clamped to the horizon the platform accepts
+    // (see MAX_ALARM_HORIZON_MS). A beyond-horizon row is kept in the queue and
+    // reached by a hop alarm, so this call can no longer throw the row away.
+    const armedAt = clampAlarmTimeToHorizon(earliest, Date.now())
+    if (armedAt !== earliest) {
+      logger.warn('scheduler_alarm_horizon_clamped', {
+        entryId: earliestTransition?.entryId,
+        transitionType: earliestTransition?.transitionType,
+        scheduledAt: earliestTransition?.scheduledAt,
+        tenantScope: earliestTransition?.tenantScope,
+        desiredDue: earliest,
+        armedAt,
+        hopDelayMs: MAX_ALARM_HORIZON_MS,
+        queueSize: queue.length,
+      })
+    }
+    await this.state.storage.setAlarm(armedAt)
+    return armedAt
+  }
+
+  /**
+   * Best-effort "wake me shortly" arm used when the real arm could not be
+   * computed or persisted. It is deliberately NOT inside blockConcurrencyWhile
+   * (callers already hold that gate) and never throws: if even this arm fails,
+   * the caller's original error is what surfaces.
+   */
+  private async armHopAlarm(reason: string): Promise<void> {
+    try {
+      await this.state.storage.setAlarm(Date.now() + INFLIGHT_RECOVERY_ALARM_DELAY_MS)
+    } catch (err) {
+      logger.error('scheduler_hop_arm_failed', {
+        reason,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
   }
 
   /**
@@ -438,8 +511,24 @@ export class PublishScheduler {
       // Save the updated queue
       await this.saveQueue(sortedQueue)
 
-      // Re-schedule alarm for the earliest pending transition
-      await this.scheduleNextAlarm(sortedQueue)
+      // Re-schedule alarm for the earliest pending transition. The row is
+      // already durable at this point, so an arm that throws (platform/storage
+      // rejection — the horizon case is now clamped, so this is a genuine
+      // storage failure) must not leave the tenant with a stored transition and
+      // no alarm: fall back to a near-term hop and still surface the error.
+      try {
+        await this.scheduleNextAlarm(sortedQueue)
+      } catch (err) {
+        logger.error('scheduler_add_arm_failed', {
+          entryId,
+          transitionType,
+          scheduledAt,
+          tenantScope: metadata?.tenantScope,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        await this.armHopAlarm('add_arm_failed')
+        throw err
+      }
     })
   }
 
@@ -604,119 +693,149 @@ export class PublishScheduler {
       const deferred = dueTransitions.slice(MAX_TRANSITIONS_PER_ALARM)
       const claimedQueue = this.sortQueue([...remainingTransitions, ...deferred])
 
-      // Q1: write the inflight record BEFORE removing the batch from the
-      // queue. An abort between the two writes leaves the rows in both
-      // records (harmless: the merge dedups); the reverse order could leave
-      // them in neither, which is the loss this fix exists to close.
-      if (claimed.length > 0) {
-        const inflightBatch: InflightBatch = {
-          claimedAt: now.toISOString(),
-          transitions: claimed,
+      // Q1/R8: everything from the inflight claim to the final re-arm can throw
+      // (a sharded saveQueue rejection, a storage-level setAlarm failure — the
+      // alarm horizon case is now clamped, but the platform can still refuse an
+      // arm). The alarm that woke this invocation is already consumed, so a throw
+      // anywhere in here would leave the claimed batch in QUEUE_INFLIGHT_KEY with
+      // NO armed alarm, and the inflight merge that rescues it only runs inside
+      // alarm(): permanent silent loss. The finally keeps the recovery promise
+      // unconditional — and it stays a no-op on the clean path, so a healthy run
+      // keeps its exact next-due arm.
+      let claimSettled = false
+      let inflightRecordCleared = false
+      try {
+        // Q1: write the inflight record BEFORE removing the batch from the
+        // queue. An abort between the two writes leaves the rows in both
+        // records (harmless: the merge dedups); the reverse order could leave
+        // them in neither, which is the loss this fix exists to close.
+        if (claimed.length > 0) {
+          const inflightBatch: InflightBatch = {
+            claimedAt: now.toISOString(),
+            transitions: claimed,
+          }
+          await this.state.storage.put(QUEUE_INFLIGHT_KEY, inflightBatch)
         }
-        await this.state.storage.put(QUEUE_INFLIGHT_KEY, inflightBatch)
-      }
-      await this.saveQueue(claimedQueue)
-      const armedAt = await this.scheduleNextAlarm(claimedQueue)
-      if (claimed.length > 0) {
-        // Guarantee a re-fire while an inflight batch exists: with the queue
-        // empty (armedAt === null) the claim above deleted the alarm, so an
-        // abort here strands the batch unless recovery is armed; with a far
-        // future row next, the stale batch would wait on it. The final
-        // scheduleNextAlarm() below retargets/cancels this on clean completion.
-        const recoveryDue = now.getTime() + INFLIGHT_RECOVERY_ALARM_DELAY_MS
-        if (armedAt === null || armedAt > recoveryDue) {
-          await this.state.storage.setAlarm(recoveryDue)
+        await this.saveQueue(claimedQueue)
+        const armedAt = await this.scheduleNextAlarm(claimedQueue)
+        if (claimed.length > 0) {
+          // Guarantee a re-fire while an inflight batch exists: with the queue
+          // empty (armedAt === null) the claim above deleted the alarm, so an
+          // abort here strands the batch unless recovery is armed; with a far
+          // future row next, the stale batch would wait on it. The final
+          // scheduleNextAlarm() below retargets/cancels this on clean completion.
+          const recoveryDue = now.getTime() + INFLIGHT_RECOVERY_ALARM_DELAY_MS
+          if (armedAt === null || armedAt > recoveryDue) {
+            await this.state.storage.setAlarm(recoveryDue)
+          }
         }
-      }
 
-      if (deferred.length > 0) {
-        logger.info('scheduler_alarm_batch_bound', {
-          handled: claimed.length,
-          deferred: deferred.length,
-          bound: MAX_TRANSITIONS_PER_ALARM,
-        })
-      }
-
-      // Process each claimed transition. Failed transitions are RE-QUEUED with
-      // exponential backoff — a transient error must never permanently lose
-      // a scheduled publish.
-      const requeuedTransitions: PendingTransition[] = []
-      // Claimed rows the wall-clock budget cut off before they were attempted
-      // (L9a-M5). They go back to the queue VERBATIM — no retryCount bump, no
-      // nextRetryAt — so their attempt identity, and therefore the engine
-      // idempotency key, is exactly what it was before the break.
-      const budgetDeferredTransitions: PendingTransition[] = []
-      const batchStartedAt = Date.now()
-      for (let index = 0; index < claimed.length; index++) {
-        const transition = claimed[index] as PendingTransition
-        // index > 0 keeps the guarantee that a budgeted invocation still makes
-        // progress: if the budget could trip on the first row, the alarm would
-        // re-arm for the same past-due rows and spin without executing anything.
-        if (index > 0 && Date.now() - batchStartedAt >= ALARM_EXECUTION_BUDGET_MS) {
-          budgetDeferredTransitions.push(...claimed.slice(index))
-          logger.info('scheduler_alarm_execution_budget', {
-            executed: index,
-            deferredByBudget: claimed.length - index,
-            budgetMs: ALARM_EXECUTION_BUDGET_MS,
-            elapsedMs: Date.now() - batchStartedAt,
+        if (deferred.length > 0) {
+          logger.info('scheduler_alarm_batch_bound', {
+            handled: claimed.length,
+            deferred: deferred.length,
+            bound: MAX_TRANSITIONS_PER_ALARM,
           })
-          break
         }
-        try {
-          await this.executeTransition(transition)
-        } catch (err) {
-          const retryCount = (transition.retryCount ?? 0) + 1
-          logger.error('scheduler_transition_failed', {
-            transitionType: transition.transitionType,
-            entryId: transition.entryId,
-            error: err instanceof Error ? err.message : String(err),
-            retryCount,
-          })
-          if (retryCount >= TRANSITION_MAX_RETRIES) {
-            // Bounded retries exhausted (persistent failure): drop with an
-            // explicit error log rather than looping the alarm forever.
-            logger.error('scheduler_transition_exhausted', {
+
+        // Process each claimed transition. Failed transitions are RE-QUEUED with
+        // exponential backoff — a transient error must never permanently lose
+        // a scheduled publish.
+        const requeuedTransitions: PendingTransition[] = []
+        // Claimed rows the wall-clock budget cut off before they were attempted
+        // (L9a-M5). They go back to the queue VERBATIM — no retryCount bump, no
+        // nextRetryAt — so their attempt identity, and therefore the engine
+        // idempotency key, is exactly what it was before the break.
+        const budgetDeferredTransitions: PendingTransition[] = []
+        const batchStartedAt = Date.now()
+        for (let index = 0; index < claimed.length; index++) {
+          const transition = claimed[index] as PendingTransition
+          // index > 0 keeps the guarantee that a budgeted invocation still makes
+          // progress: if the budget could trip on the first row, the alarm would
+          // re-arm for the same past-due rows and spin without executing anything.
+          if (index > 0 && Date.now() - batchStartedAt >= ALARM_EXECUTION_BUDGET_MS) {
+            budgetDeferredTransitions.push(...claimed.slice(index))
+            logger.info('scheduler_alarm_execution_budget', {
+              executed: index,
+              deferredByBudget: claimed.length - index,
+              budgetMs: ALARM_EXECUTION_BUDGET_MS,
+              elapsedMs: Date.now() - batchStartedAt,
+            })
+            break
+          }
+          try {
+            await this.executeTransition(transition)
+          } catch (err) {
+            const retryCount = (transition.retryCount ?? 0) + 1
+            logger.error('scheduler_transition_failed', {
               transitionType: transition.transitionType,
               entryId: transition.entryId,
-              scheduledAt: transition.scheduledAt,
+              error: err instanceof Error ? err.message : String(err),
               retryCount,
-              // Q3: an exhausted publish must be attributable to a tenant.
-              tenantScope: transition.tenantScope,
-              collectionSlug: transition.collectionSlug,
             })
-            continue
+            if (retryCount >= TRANSITION_MAX_RETRIES) {
+              // Bounded retries exhausted (persistent failure): drop with an
+              // explicit error log rather than looping the alarm forever.
+              logger.error('scheduler_transition_exhausted', {
+                transitionType: transition.transitionType,
+                entryId: transition.entryId,
+                scheduledAt: transition.scheduledAt,
+                retryCount,
+                // Q3: an exhausted publish must be attributable to a tenant.
+                tenantScope: transition.tenantScope,
+                collectionSlug: transition.collectionSlug,
+              })
+              continue
+            }
+            const delayMs = transitionBackoffMs(retryCount)
+            requeuedTransitions.push({
+              ...transition,
+              retryCount,
+              nextRetryAt: new Date(now.getTime() + delayMs).toISOString(),
+            })
           }
-          const delayMs = transitionBackoffMs(retryCount)
-          requeuedTransitions.push({
-            ...transition,
-            retryCount,
-            nextRetryAt: new Date(now.getTime() + delayMs).toISOString(),
+        }
+
+        // Save the still-pending queue plus re-queued failed transitions plus
+        // anything the budget stopped short of. Every claimed transition is now
+        // accounted for: executed, terminal-aborted (the schedule row no longer
+        // authorizes it — see the ScheduleAuthority contract), re-queued with
+        // backoff, returned to the queue by the budget, or dropped above with an
+        // explicit log.
+        const nextQueue = this.sortQueue([
+          ...claimedQueue,
+          ...requeuedTransitions,
+          ...budgetDeferredTransitions,
+        ])
+        await this.saveQueue(nextQueue)
+
+        // Q1: delete the inflight record BEFORE the final re-arm. If an abort
+        // lands between the two, the alarm still points at the claim-time
+        // recovery slot; the next invocation finds an empty-or-re-armed state.
+        if (claimed.length > 0) {
+          await this.state.storage.delete(QUEUE_INFLIGHT_KEY)
+          inflightRecordCleared = true
+        }
+
+        // Chain alarm for the next pending transition (or the retry backoff).
+        await this.scheduleNextAlarm(nextQueue)
+        claimSettled = true
+      } finally {
+        if (claimed.length > 0 && !claimSettled) {
+          logger.error('scheduler_alarm_arm_recovery_after_failure', {
+            claimed: claimed.length,
+            // Rows the abort left unaccounted for: still in the inflight record
+            // until the clean-path delete runs.
+            inflightTransitions: inflightRecordCleared ? 0 : claimed.length,
+            entryIds: claimed.map((t) => t.entryId).slice(0, 5),
+            tenantScope: claimed[0]?.tenantScope,
+            recoveryDelayMs: INFLIGHT_RECOVERY_ALARM_DELAY_MS,
           })
+          // Best-effort: guarantees a re-fire so the next alarm() merges the
+          // claim back and retries it. Never masks the original failure.
+          await this.armHopAlarm('alarm_claim_not_settled')
         }
       }
-
-      // Save the still-pending queue plus re-queued failed transitions plus
-      // anything the budget stopped short of. Every claimed transition is now
-      // accounted for: executed, terminal-aborted (the schedule row no longer
-      // authorizes it — see the ScheduleAuthority contract), re-queued with
-      // backoff, returned to the queue by the budget, or dropped above with an
-      // explicit log.
-      const nextQueue = this.sortQueue([
-        ...claimedQueue,
-        ...requeuedTransitions,
-        ...budgetDeferredTransitions,
-      ])
-      await this.saveQueue(nextQueue)
-
-      // Q1: delete the inflight record BEFORE the final re-arm. If an abort
-      // lands between the two, the alarm still points at the claim-time
-      // recovery slot; the next invocation finds an empty-or-re-armed state.
-      if (claimed.length > 0) {
-        await this.state.storage.delete(QUEUE_INFLIGHT_KEY)
-      }
-
-      // Chain alarm for the next pending transition (or the retry backoff).
-      await this.scheduleNextAlarm(nextQueue)
     })
   }
 

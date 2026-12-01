@@ -1,5 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Env } from '@/env'
+
+/**
+ * r10u F4 — one Vectorize index, two id namespaces.
+ *
+ * `indexAssetVector` mints `${tenantId}:${assetId}` while `ragService.indexPublishedEntry`
+ * mints `content:${tenantId}:${entryId}`, and BOTH stamp `tenantId` metadata. A
+ * tenant-scoped Vectorize filter therefore cannot separate them: an asset query
+ * returns content vectors and vice versa. `searchRag` has always discarded
+ * non-`content:` ids (rag.service.ts); the asset side did not, so every content hit
+ * consumed a top-K slot and then died silently in
+ * `assets.service.ts` (`match.id.split(':').pop()` yields an ENTRY id that
+ * `assetsRepository.findByIds` cannot resolve). The more a tenant publishes, the
+ * worse semantic asset search got — with no log to distinguish "the index was empty"
+ * from "the index returned only the other namespace".
+ */
+vi.mock('@/observability/logger', () => ({
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  redactSensitiveText: (text: string) => text,
+}))
+
+import { logger } from '@/observability/logger'
 import {
   indexAssetVector,
   removeAssetVectors,
@@ -37,7 +58,7 @@ describe('vector-search', () => {
       expect(upsertMock).not.toHaveBeenCalled()
     })
 
-    it('returns early when embedding fetch fails', async () => {
+    it('signals failure when the embedding endpoint answers non-ok', async () => {
       const upsertMock = vi.fn()
       const env = {
         ASSET_VECTORS: { upsert: upsertMock },
@@ -50,7 +71,14 @@ describe('vector-search', () => {
         status: 500,
       } as unknown as Response) as unknown) as typeof fetch
 
-      await indexAssetVector(env, { id: 'a1', filename: 'images/photo.png', mimeType: 'image/png' })
+      // r10u: this used to `return` quietly, so `assets.service.ts`'s
+      // `.catch(() => logger.warn('asset_vector_index_failed'))` never fired and
+      // an upload during a CF AI outage stayed permanently invisible to semantic
+      // search with no log anywhere. The rejection is the only signal the caller
+      // has; the "not configured" case above still resolves silently.
+      await expect(
+        indexAssetVector(env, { id: 'a1', filename: 'images/photo.png', mimeType: 'image/png' })
+      ).rejects.toThrow(/embedding/i)
       expect(upsertMock).not.toHaveBeenCalled()
     })
 
@@ -124,7 +152,7 @@ describe('vector-search', () => {
       })
     })
 
-    it('does not upsert if payload yields no numeric embeddings', async () => {
+    it('does not upsert, and reports, when the payload yields no numeric embeddings', async () => {
       const upsertMock = vi.fn()
       const env = {
         ASSET_VECTORS: { upsert: upsertMock },
@@ -132,12 +160,16 @@ describe('vector-search', () => {
         CLOUDFLARE_ACCOUNT_ID: 'cf-account',
       } as unknown as Env
 
+      // A 200 whose body carries no usable vector is the same failure class as a
+      // non-ok response: the asset is not in the index and nothing was written.
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({ invalid: 'no numbers' }),
       } as unknown as Response) as unknown) as typeof fetch
 
-      await indexAssetVector(env, { id: 'a3', filename: 'test.pdf', mimeType: 'application/pdf' })
+      await expect(
+        indexAssetVector(env, { id: 'a3', filename: 'test.pdf', mimeType: 'application/pdf' })
+      ).rejects.toThrow(/embedding/i)
       expect(upsertMock).not.toHaveBeenCalled()
 
       // Array with non-numbers
@@ -146,7 +178,9 @@ describe('vector-search', () => {
         json: async () => ({ result: { data: ['not-numbers'] } }),
       } as unknown as Response) as unknown) as typeof fetch
 
-      await indexAssetVector(env, { id: 'a4', filename: 'test.pdf', mimeType: 'application/pdf' })
+      await expect(
+        indexAssetVector(env, { id: 'a4', filename: 'test.pdf', mimeType: 'application/pdf' })
+      ).rejects.toThrow(/embedding/i)
       expect(upsertMock).not.toHaveBeenCalled()
 
       // Nested array with non-numbers
@@ -155,7 +189,27 @@ describe('vector-search', () => {
         json: async () => ({ result: { data: [['not-numbers-in-matrix']] } }),
       } as unknown as Response) as unknown) as typeof fetch
 
-      await indexAssetVector(env, { id: 'a5', filename: 'test.pdf', mimeType: 'application/pdf' })
+      await expect(
+        indexAssetVector(env, { id: 'a5', filename: 'test.pdf', mimeType: 'application/pdf' })
+      ).rejects.toThrow(/embedding/i)
+      expect(upsertMock).not.toHaveBeenCalled()
+    })
+
+    it('rejects when the embedding fetch itself throws', async () => {
+      const upsertMock = vi.fn()
+      const env = {
+        ASSET_VECTORS: { upsert: upsertMock },
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+      } as unknown as Env
+
+      globalThis.fetch = vi
+        .fn()
+        .mockRejectedValue(new Error('Connection timed out')) as unknown as typeof fetch
+
+      await expect(
+        indexAssetVector(env, { id: 'a6', filename: 'photo.png', mimeType: 'image/png' })
+      ).rejects.toThrow(/embedding/i)
       expect(upsertMock).not.toHaveBeenCalled()
     })
   })
@@ -335,6 +389,129 @@ describe('vector-search', () => {
 
       const matches = await searchAssetVectorIds(env, { query: 'query', topK: 5 })
       expect(matches).toEqual([{ id: 'global:valid-1', score: 0.99 }])
+    })
+
+    it('discards content-namespace matches so they cannot consume asset top-K slots', async () => {
+      const queryMock = vi.fn().mockResolvedValue({
+        matches: [
+          { id: 'content:tenant-1:entry-5', score: 0.98 },
+          { id: 'tenant-1:a1', score: 0.9 },
+          { id: 'content:tenant-1:entry-6', score: 0.88 },
+          { id: 'tenant-1:a2', score: 0.7 },
+        ],
+      })
+      const env = {
+        ASSET_VECTORS: { query: queryMock },
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+      } as unknown as Env
+
+      globalThis.fetch = (vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+      } as unknown as Response) as unknown) as typeof fetch
+
+      const matches = await searchAssetVectorIds(
+        env,
+        { query: 'logo', topK: 4 },
+        'tenant-1'
+      )
+
+      expect(matches).toEqual([
+        { id: 'tenant-1:a1', score: 0.9 },
+        { id: 'tenant-1:a2', score: 0.7 },
+      ])
+      expect(logger.warn).toHaveBeenCalledWith(
+        'asset_vector_cross_type_matches_discarded',
+        expect.objectContaining({ discarded: 2, returned: 2, tenantId: 'tenant-1', topK: 4 })
+      )
+    })
+
+    it('names the cross-type discard even when the whole window was content vectors', async () => {
+      const queryMock = vi.fn().mockResolvedValue({
+        matches: [
+          { id: 'content:global:entry-1', score: 0.99 },
+          { id: 'content:global:entry-2', score: 0.95 },
+        ],
+      })
+      const env = {
+        ASSET_VECTORS: { query: queryMock },
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+      } as unknown as Env
+
+      globalThis.fetch = (vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+      } as unknown as Response) as unknown) as typeof fetch
+
+      const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 2 })
+
+      // "The index returned nothing" and "the index returned only the other
+      // namespace" must not look the same to the caller or to an operator.
+      expect(matches).toEqual([])
+      expect(logger.warn).toHaveBeenCalledWith(
+        'asset_vector_cross_type_matches_discarded',
+        expect.objectContaining({ discarded: 2, returned: 0, tenantId: 'global', topK: 2 })
+      )
+    })
+
+    it('stays silent when every match is an asset id', async () => {
+      const queryMock = vi.fn().mockResolvedValue({
+        matches: [
+          { id: 'tenant-1:a1', score: 0.9 },
+          { id: 'tenant-1:a2', score: 0.8 },
+        ],
+      })
+      const env = {
+        ASSET_VECTORS: { query: queryMock },
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+      } as unknown as Env
+
+      globalThis.fetch = (vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+      } as unknown as Response) as unknown) as typeof fetch
+
+      const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 2 }, 'tenant-1')
+
+      expect(matches).toHaveLength(2)
+      expect(logger.warn).not.toHaveBeenCalled()
+    })
+
+    it('reports an embedding failure that degrades search to lexical', async () => {
+      const queryMock = vi.fn()
+      const env = {
+        ASSET_VECTORS: { query: queryMock },
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+      } as unknown as Env
+
+      globalThis.fetch = vi
+        .fn()
+        .mockRejectedValue(new Error('AI unavailable')) as unknown as typeof fetch
+
+      const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 5 }, 'tenant-1')
+
+      // Search must keep its documented [] contract (the caller falls back to
+      // lexical), but the reason must be visible.
+      expect(matches).toEqual([])
+      expect(queryMock).not.toHaveBeenCalled()
+      expect(logger.warn).toHaveBeenCalledWith(
+        'asset_vector_search_embedding_unavailable',
+        expect.objectContaining({ tenantId: 'tenant-1' })
+      )
+    })
+
+    it('does not report an embedding failure when AI is simply not configured', async () => {
+      const queryMock = vi.fn()
+      const env = { ASSET_VECTORS: { query: queryMock } } as unknown as Env
+
+      const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 5 }, 'tenant-1')
+
+      expect(matches).toEqual([])
+      expect(logger.warn).not.toHaveBeenCalled()
     })
   })
 })

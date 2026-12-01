@@ -237,10 +237,14 @@ cd apps/api
 bun run deploy:staging
 ```
 
-This runs `cf deploy --mode staging`, which:
-1. Bundles the Worker from `src/main.ts`
-2. Uploads static assets from `apps/admin/dist/`
-3. Deploys to the `edgecms-api-staging` Worker
+This runs `bun run --filter edgecms-admin build`, then `bun run build:worker`, then
+`cf deploy --mode staging`, which:
+1. Rebuilds the admin SPA into `apps/admin/dist/` (the Worker serves it, so a deploy that
+   skipped this step would ship whatever `dist/` happened to hold — `dist/` is gitignored and
+   routinely hours behind `HEAD`, and a manual/hotfix deploy does not run the CI build job)
+2. Bundles the Worker from `src/main.ts`
+3. Uploads static assets from `apps/admin/dist/`
+4. Deploys to the `edgecms-api-staging` Worker
 
 ### Production
 
@@ -260,16 +264,57 @@ bun run deploy
 
 ### Full Deployment Checklist
 
-1. Ensure local gates pass: `bun run check:all`
+1. Ensure local gates pass: `bun run check:all` **and** `bun run check:release`.
+   `check:all` does not include `check:release`, and `check:release` is the only gate that
+   resolves the actual deploy artifact (`bunx cf deploy --mode <env> --dry-run`) and asserts the
+   cron triggers, D1 database id and account id survived into it. A `cf deploy` once shipped a
+   Worker with zero cron triggers while `wrangler.toml` still advertised four — every recovery
+   sweep was dead and no other gate noticed.
 2. Build deploy artifacts: `bun run build`
-3. Apply database migrations: `cd apps/api && bunx wrangler d1 migrations apply DB --remote --env <env>`
-4. Deploy the Worker: `cd apps/api && bun run deploy:<env>`
-5. Verify the health endpoint: `node -e "fetch('https://<worker-url>/api/health').then(r=>r.json()).then(console.log)"`
-6. Run the deploy smoke: `BASE_URL=https://<worker-url> bun run smoke:e2e:remote`
+3. Capture the D1 restore point *before* migrating: `cd apps/api && bunx wrangler d1 time-travel info DB --env <env> --json` (see [Pre-Deploy: Capture the D1 Restore Point](#pre-deploy-capture-the-d1-restore-point))
+4. Apply database migrations: `cd apps/api && bunx wrangler d1 migrations apply DB --remote --env <env>`
+5. Deploy the Worker: `cd apps/api && bun run deploy:<env>`
+6. Verify the health endpoint: `node -e "fetch('https://<worker-url>/api/health').then(r=>r.json()).then(console.log)"`
+7. Run the deploy smoke: `BASE_URL=https://<worker-url> bun run smoke:e2e:remote`
 
 ## Rollback Procedures
 
 Cloudflare Workers supports instant rollback to the previous deployment version.
+
+**Two things are true before you touch anything, and they shape every step below:**
+
+1. **`wrangler d1 migrations apply` is forward-only.** There is no "un-apply". A
+   database rollback is always *a new migration that reverses the last one*, never
+   a rewind of the ledger. `d1_migrations` records applied filenames and never
+   forgets them.
+2. **Rolling the Worker back does not roll D1 back.** The old code keeps writing to
+   the new schema. See
+   [Rolled-Back Worker vs. New Schema](#rolled-back-worker-vs-new-schema-the-0033-class)
+   for the concrete data-integrity consequence — this is the part that bites hours
+   later, not the migration itself.
+
+### Pre-Deploy: Capture the D1 Restore Point
+
+D1 Time Travel is the **primary** database recovery path for a bad migration, and it
+only works if you know which point to rewind to. Time Travel retains a continuous
+history (30 days on Workers Paid), but a restore to a pre-migration timestamp
+destroys **every write after it**. So capture the boundary *before* applying the
+migration — after the fact you are guessing between "restore point re-includes the
+bad schema" and "restore point silently drops real user writes".
+
+Run this from `apps/api` immediately before `d1 migrations apply`:
+
+```bash
+# Record the pre-migration bookmark + timestamp; this is the rollback anchor
+bunx wrangler d1 time-travel info DB --env <env> --json | tee "../<env>-pre-migration-bookmark.json"
+```
+
+`--env <env>` is `staging` or `production` — those are the only two environment
+sections in `apps/api/wrangler.toml`, and wrangler hard-fails on any other value.
+The `DB` binding is what both deploy workflows use, and
+`.github/workflows/deploy-production.yml` (job `backup`, which `migrate` depends on)
+already runs exactly this command and uploads the result as the
+`production-d1-bookmark` artifact. Manual deploys must do it themselves.
 
 ### Quick Rollback
 
@@ -293,19 +338,165 @@ wrangler deployments list --env <env>
 wrangler rollback <version-id> --env <env>
 ```
 
-### Database Rollback Considerations
+### Database Rollback
 
-Worker rollback does **not** revert D1 database changes. If a deployment included a migration that must be undone:
+Worker rollback does **not** revert D1. If a deployment included a migration that
+must be undone, work the options in this order — they are ordered by blast radius,
+and option 1 is the only one that is also a *restore* rather than new damage.
 
-1. Roll back the Worker first to stop the new code from running.
-2. Write and apply a reverse migration manually:
-   ```bash
-   cd apps/api
-   # Edit the schema to revert changes, then generate a new migration
-   bun run db:generate
-   bun run db:migrate:remote --env <env>
-   ```
-3. Alternatively, use D1 Time Travel to restore the database to a point before the migration (see the [Operations Guide](./operations-guide.md) for details).
+#### 1. Restore with D1 Time Travel (primary)
+
+Requires the bookmark captured in
+[Pre-Deploy: Capture the D1 Restore Point](#pre-deploy-capture-the-d1-restore-point).
+
+```bash
+cd apps/api
+
+# Confirm the target point looks right before you commit to it
+bunx wrangler d1 time-travel info DB --env <env> --timestamp "<captured-timestamp>" --json
+
+# Restore. This replaces the whole database state at that instant.
+bunx wrangler d1 time-travel restore DB --env <env> --timestamp "<captured-timestamp>"
+```
+
+Consequences you must accept before running the restore:
+
+- Every write after the timestamp is gone. During an incident that includes real
+  operator and user content, not just the bad migration.
+- The restored database is a **new** D1 instance with a fresh `d1_migrations`
+  ledger. Re-deploying forward re-applies every migration file it no longer lists,
+  so verify with `bunx wrangler d1 migrations list DB --env <env> --remote` before
+  the next deploy, and note `0033_*` in
+  [Rolled-Back Worker vs. New Schema](#rolled-back-worker-vs-new-schema-the-0033-class).
+- Cache in the `CACHE` KV namespace is now ahead of the data. Purge it (see the
+  [Operations Guide](./operations-guide.md), "When to Invalidate Cache").
+
+#### 2. Ship a reverse change as a hotfix migration (supported path)
+
+When you cannot afford the Time Travel data loss, the supported way to produce a
+reverse change is the **EMERGENCY HOTFIX PATH** documented in the header of
+`apps/api/drizzle/check-migration-journal.mjs`: hand-write the SQL, hand-number it,
+and register it in the journal. Do **not** reach for `bun run db:generate` here.
+
+> **`db:generate` is currently blocked (owner-gated item OG-I).**
+> `apps/api/package.json` defines `db:generate` as
+> `node drizzle/check-migration-journal.mjs && drizzle-kit generate`, and that
+> guard exits non-zero today: snapshots stop at `0025` while the journal runs to
+> `0038`, so `drizzle-kit generate` would diff against a stale snapshot and re-emit
+> already-applied DDL. Reconciling the snapshot chain needs the live production or
+> staging D1 schema, so it is an owner action, not something to do mid-incident.
+> The hotfix path below deliberately does not need it.
+
+```bash
+cd apps/api
+
+# 1. Pick a numeric prefix strictly higher than every existing file.
+ls drizzle/migrations/*.sql | tail -1
+
+# 2. Hand-write drizzle/migrations/00NN_<name>.sql containing the reverse DDL.
+#    SQLite has no conditional DDL: keep any `ALTER TABLE ... ADD COLUMN` as the
+#    single statement in its own file, or a mid-file abort makes it permanently
+#    non-re-runnable (`duplicate column name`) and blocks every later migration.
+
+# 3. Append the matching journal entry to drizzle/migrations/meta/_journal.json:
+#      { idx: entries.length, version: "6", when: <epoch-ms>, tag: "00NN_<name>", breakpoints: true }
+#    Tag order must equal filename sort order.
+bun ../../scripts/rebase-migration-journal.ts --dry-run   # content-idempotent
+
+# 4. Prove parity before you push; check:tests gates this too.
+bun test --isolate ../../scripts/migration-journal-parity.test.ts
+
+# 5. Preview what the target env considers pending, then apply.
+bunx wrangler d1 migrations list DB --env <env> --remote
+bun run db:migrate:remote --env <env>
+```
+
+Two gates will act on a reverse migration and both are intended:
+
+- The deploy workflows classify pending files with `scripts/classify-migrations.ts`
+  (run from the repo root):
+  `bun scripts/classify-migrations.ts --pending pending-migrations.json
+  --migrations-dir apps/api/drizzle/migrations --out migration-classification.json`.
+  `DROP COLUMN` / `DROP TABLE` / `ALTER … RENAME` / unguarded `UPDATE` / `DELETE`
+  classify as **destructive** → exit `1` → the release halts. Overriding is
+  `allow_destructive_migrations=true` plus the environment reviewer approval, i.e.
+  a two-person action.
+- `bunx wrangler d1 migrations apply` applies **every** pending file in filename
+  order, not just yours. If the target environment is behind for an unrelated
+  reason, this ships that too. Read the `migrations list` output above before
+  saying yes.
+
+#### Rolled-Back Worker vs. New Schema (the 0033 class)
+
+A schema-adding migration plus a Worker rollback produces silent, deferred damage.
+`drizzle/migrations/0033_tenant_columns_backfill.sql` adds nullable `tenant_id` to
+`entries`, `entry_versions`, and `cache_tags` and backfills them in 66 bounded
+`UPDATE … WHERE "tenant_id" IS NULL AND rowid IN (SELECT rowid … LIMIT 500)`
+statements, ending with a convergence `UPDATE … SET "tenant_id" = 'global' WHERE
+"tenant_id" IS NULL`. After a clean apply, **no row in those tables has a NULL
+`tenant_id`**.
+
+Now roll the Worker back to pre-0033 code. The old writer does not know the column
+exists, so it inserts `tenant_id = NULL`. Roll forward again and **the ledger
+remembers `0033_tenant_columns_backfill.sql` as applied and will not re-run it** —
+those NULL rows stay NULL indefinitely. `wrangler d1 migrations apply` cannot heal
+them; only re-running the statements outside the migration ledger can.
+
+What a NULL `tenant_id` actually costs (verified against `apps/api/src`):
+
+- **Not** a tenant-isolation bypass for entries. Reads are scoped by the join on
+  the owning collection's `collections.tenantId` column, not the denormalized
+  `tenant_id` — see `resolveTenantScope` and the `eq(collections.tenantId, …)`
+  predicates in `src/entries/entries.repository.ts` — and `collections.tenantId` is
+  declared `notNull()` in `src/database/schema/collections.schema.ts`. A
+  rolled-back worker's rows stay visible to their own tenant.
+- **Yes**, a mis-scoped write: `snapshotTenantId()` in
+  `src/versioning/versioning.service.ts` falls back to `'global'` when the row's
+  denormalized `tenantId` is NULL and no request scope is supplied, so the row is
+  filed under `global` instead of its real tenant.
+- **Yes**, a broken invariant the suite asserts: `src/database/migrations.test.ts`
+  checks that no `entry_versions.tenant_id` is NULL or disagrees with its parent
+  entry. Divergent rows will fail that check on the next forward migration.
+- **Active since round 10, and still rollback-tolerant**: `purgeTenantPredicate` in
+  `src/cache/snapshot.service.ts` is the one non-test predicate that filters on
+  `cache_tags.tenant_id`, and `invalidateByTags` now receives a tenant scope from
+  `src/commands/engine.ts`, `src/entries/publishing-effects.ts`,
+  `src/collections/collections.service.ts`, `src/versioning/versioning.service.ts` and
+  `src/tenants/tenant-reclamation.ts`. It is deliberately
+  `OR(eq(cache_tags.tenant_id, <scope>), IS NULL)`, never a strict equality: a strict
+  predicate would DROP the NULL rows this very section is about, turning a cross-tenant
+  over-purge into a same-tenant UNDER-purge (stale published content after an unpublish).
+  A rolled-back worker's NULL-attributed rows therefore stay reachable by every purge, so
+  this predicate neither worsens nor repairs the 0033 hazard. `scripts/rollback-doc-executability.test.ts`
+  pins this shape; if the predicate is changed to strict equality, that test and this
+  bullet must both be revisited.
+
+Safe recovery is to **deliberately re-run the idempotent statements from 0033**, not
+to re-apply the migration. Every statement in that file is `WHERE "tenant_id" IS
+NULL` guarded and the indexes are `CREATE INDEX IF NOT EXISTS`, and the `ADD COLUMN`
+statements live in their own files (`0033_01`/`0033_02`/`0033_03`), so re-running
+this one file cannot hit `duplicate column name`. Re-run it top-to-bottom so the
+join-derived batches execute **before** the `'global'` convergence, otherwise rolled
+back rows get stamped `global` instead of their true tenant:
+
+```bash
+cd apps/api
+
+# How much damage there is, per table
+bunx wrangler d1 execute DB --env <env> --remote --json \
+  --command "SELECT 'entries' AS t, COUNT(*) AS n FROM entries WHERE tenant_id IS NULL
+             UNION ALL SELECT 'entry_versions', COUNT(*) FROM entry_versions WHERE tenant_id IS NULL
+             UNION ALL SELECT 'cache_tags', COUNT(*) FROM cache_tags WHERE tenant_id IS NULL"
+
+# Re-heal the NULL rows, outside the migration ledger (idempotent; does not
+# touch d1_migrations). Prefer the individual guarded UPDATEs over the whole
+# file if you only need one table.
+bunx wrangler d1 execute DB --env <env> --remote --file=drizzle/migrations/0033_tenant_columns_backfill.sql
+```
+
+Re-running 0033 also does not re-mark it as applied, so the ledger stays honest for
+future deploys. Generalise the rule: **for any rolled-back Worker, enumerate the
+columns its code no longer writes and check whether anything backfilled them once.**
 
 ### Rollback Verification
 

@@ -5,8 +5,8 @@ import { PluginsPanel } from '@/features/plugins/plugins-panel'
 import { requireActiveTenantSlug } from '@/lib/tenant-route'
 
 export const Route = createFileRoute('/_authenticated/tenants/$tenantSlug/plugins/')({
-  beforeLoad: ({ location }) => {
-    requireActiveTenantSlug(location.href)
+  beforeLoad: ({ location, preload }) => {
+    requireActiveTenantSlug(location.href, { preload })
   },
   component: PluginsPage,
 })

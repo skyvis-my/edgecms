@@ -72,6 +72,58 @@ describe('requireActiveTenantSlug', () => {
   })
 })
 
+/**
+ * Item 3 (lane tau): a `preload: 'intent'` hover runs the same beforeLoad as a
+ * real navigation. Committing the hovered slug as the ACTIVE tenant would
+ * switch the request scope of the page the user is still working on (eden
+ * client clears tokens + query cache on every switch), so the URL slug may
+ * only be persisted for non-preload (user-committed) transitions. Membership
+ * itself is never asserted here — the server stays the authorization
+ * authority; this only stops a hover from mutating client scope state.
+ */
+describe('requireActiveTenantSlug preload gating', () => {
+  it('resolves the URL slug without committing it during a preload', () => {
+    localStorage.setItem('edgecms:active-tenant', 'acme')
+
+    const slug = requireActiveTenantSlug('http://localhost:5173/tenants/umbrella/collections', {
+      preload: true,
+    })
+
+    expect(slug).toBe('umbrella')
+    expect(localStorage.getItem('edgecms:active-tenant')).toBe('acme')
+  })
+
+  it('dispatches no tenant-switch event during a preload', () => {
+    localStorage.removeItem('edgecms:active-tenant')
+    let events = 0
+    const listener = () => {
+      events += 1
+    }
+    window.addEventListener('edgecms:tenant-switch', listener)
+    try {
+      requireActiveTenantSlug('http://localhost:5173/tenants/umbrella/collections', {
+        preload: true,
+      })
+    } finally {
+      window.removeEventListener('edgecms:tenant-switch', listener)
+    }
+
+    expect(events).toBe(0)
+    expect(localStorage.getItem('edgecms:active-tenant')).toBeNull()
+  })
+
+  it('still commits the slug on a real (non-preload) navigation', () => {
+    localStorage.removeItem('edgecms:active-tenant')
+
+    const slug = requireActiveTenantSlug('http://localhost:5173/tenants/acme/collections', {
+      preload: false,
+    })
+
+    expect(slug).toBe('acme')
+    expect(localStorage.getItem('edgecms:active-tenant')).toBe('acme')
+  })
+})
+
 describe('buildTenantRedirectUrl', () => {
   it('prefixes tenant slug to URL path', () => {
     expect(buildTenantRedirectUrl('/collections', 'acme')).toBe('/tenants/acme/collections')

@@ -118,7 +118,9 @@ describe('REST publishing side effects', () => {
     const result = await entriesService.update(db, 'e1', { status: 'published' }, 'u1', undefined, 't1', effects)
     expect(result.success).toBe(true)
 
-    expect(invalidate).toHaveBeenCalledWith(db, kv, ['collection:c1', 'entry:e1'])
+    expect(invalidate).toHaveBeenCalledWith(db, kv, ['collection:c1', 'entry:e1'], {
+      tenantScope: 't1',
+    })
     expect(emit).toHaveBeenCalledWith(
       'entry.published',
       expect.objectContaining({
@@ -169,7 +171,9 @@ describe('REST publishing side effects', () => {
         entries: [expect.objectContaining({ action: 'create', entityId: 'e1' })],
       })
     )
-    expect(invalidate).toHaveBeenCalledWith(db, kv, ['collection:c1', 'entry:e1'])
+    expect(invalidate).toHaveBeenCalledWith(db, kv, ['collection:c1', 'entry:e1'], {
+      tenantScope: 't1',
+    })
   })
 
   it('REST unpublish emits entry.unpublished and removes vectors', async () => {

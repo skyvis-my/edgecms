@@ -145,6 +145,13 @@ describe('relationsRepository', () => {
   })
 
   describe('findBySourceEntry', () => {
+    // R8-λ2 / Defect 4: these two tests previously called the reader with NO tenantId and
+    // expected rows back, i.e. they asserted the fail-OPEN predicate (a `where` clause that
+    // silently omits the tenant when tenantId is falsy). The behaviour they pinned is now a
+    // defect, so the calls pass an explicit scope and each test additionally pins the
+    // refusal. Intent ("the read returns the rows / filters by field") is preserved; the
+    // assertion set is strictly larger. See r8-tenant-scope-fail-closed.test.ts for the
+    // full 7-method × falsy-scope matrix and the real-SQL cross-tenant isolation proof.
     it('returns relations for a source entry', async () => {
       const relations = [
         makeRelationRow({ sourceEntryId: 'e1', fieldName: 'tags' }),
@@ -154,9 +161,14 @@ describe('relationsRepository', () => {
 
       const result = await relationsRepository.findBySourceEntry(
         mockDb as unknown as Database,
-        'e1'
+        'e1',
+        undefined,
+        't1'
       )
       expect(result).toEqual(relations)
+      await expect(
+        relationsRepository.findBySourceEntry(mockDb as unknown as Database, 'e1')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('filters by fieldName when provided', async () => {
@@ -166,9 +178,14 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.findBySourceEntry(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        't1'
       )
       expect(result).toEqual(relations)
+      expect(mentionsTenant(mockDb.whereArgs[0])).toBe(true)
+      await expect(
+        relationsRepository.findBySourceEntry(mockDb as unknown as Database, 'e1', 'tags')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('scopes to the tenant when tenantId is given', async () => {
@@ -186,15 +203,22 @@ describe('relationsRepository', () => {
   })
 
   describe('findByTargetEntry', () => {
+    // R8-λ2 / Defect 4: same fail-open → fail-closed conversion as findBySourceEntry.
+    // NOTE: this method has no production caller as of R8-λ2 (dead-code path kept for the
+    // upcoming usage-graph feature), so this is a latent-class fix, not a live leak.
     it('returns relations pointing to a target entry', async () => {
       const relations = [makeRelationRow({ targetEntryId: 'e2' })]
       const mockDb = createChainableDb({ selectResults: [relations] })
 
       const result = await relationsRepository.findByTargetEntry(
         mockDb as unknown as Database,
-        'e2'
+        'e2',
+        't1'
       )
       expect(result).toEqual(relations)
+      await expect(
+        relationsRepository.findByTargetEntry(mockDb as unknown as Database, 'e2')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('scopes to the tenant when tenantId is given', async () => {
@@ -222,6 +246,8 @@ describe('relationsRepository', () => {
   })
 
   describe('findBySourceEntryAndField', () => {
+    // R8-λ2 / Defect 4: same fail-open → fail-closed conversion. Also no production caller
+    // (latent class, not a live leak).
     it('returns relations for specific source and field', async () => {
       const relations = [makeRelationRow({ sourceEntryId: 'e1', fieldName: 'category' })]
       const mockDb = createChainableDb({ selectResults: [relations] })
@@ -229,9 +255,13 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.findBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'category'
+        'category',
+        't1'
       )
       expect(result).toEqual(relations)
+      await expect(
+        relationsRepository.findBySourceEntryAndField(mockDb as unknown as Database, 'e1', 'category')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('scopes to the tenant when tenantId is given', async () => {
@@ -249,15 +279,23 @@ describe('relationsRepository', () => {
   })
 
   describe('countBySourceEntryAndField', () => {
+    // R8-λ2 / Defect 4: an unscoped COUNT is the one read whose fail-open mode is not just
+    // a leak but a cardinality-gate bypass (one-to-one link limits validated against another
+    // tenant's rows). Previously pinned fail-open; now scoped + refusal pinned.
     it('returns the count of relations', async () => {
       const mockDb = createChainableDb({ selectResults: [[{ count: 3 }]] })
 
       const result = await relationsRepository.countBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        't1'
       )
       expect(result).toBe(3)
+      expect(mentionsTenant(mockDb.whereArgs[0])).toBe(true)
+      await expect(
+        relationsRepository.countBySourceEntryAndField(mockDb as unknown as Database, 'e1', 'tags')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('returns 0 when no relations exist', async () => {
@@ -266,9 +304,13 @@ describe('relationsRepository', () => {
       const result = await relationsRepository.countBySourceEntryAndField(
         mockDb as unknown as Database,
         'e1',
-        'tags'
+        'tags',
+        't1'
       )
       expect(result).toBe(0)
+      await expect(
+        relationsRepository.countBySourceEntryAndField(mockDb as unknown as Database, 'e1', 'tags')
+      ).rejects.toThrow(/Tenant scope is required/)
     })
 
     it('scopes the count to the tenant when tenantId is given', async () => {

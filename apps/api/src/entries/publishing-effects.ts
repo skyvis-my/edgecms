@@ -196,11 +196,26 @@ export async function runPublishingEffects(input: PublishingEffectsInput): Promi
     const cacheTags = [`collection:${collectionId}`, `entry:${entryId}`]
     if (effects.kv) {
       try {
-        const { invalidatedKeys } = await invalidateByTags(db, effects.kv, cacheTags)
-        if (invalidatedKeys.length > 0) {
+        const result = await invalidateByTags(db, effects.kv, cacheTags, {
+          tenantScope: tenantId,
+        })
+        const failedKeys = result.failedKeys ?? []
+        if (result.invalidatedKeys.length > 0) {
           logger.info('rest_cache_invalidation_completed', {
-            invalidatedKeys: invalidatedKeys.length,
+            invalidatedKeys: result.invalidatedKeys.length,
             tags: cacheTags.join(', '),
+          })
+        }
+        // A capped purge-index read or a failed KV bump means stale snapshots are
+        // still served. Logging only the successes made an incomplete purge
+        // indistinguishable from a complete one.
+        if (failedKeys.length > 0 || result.truncated) {
+          logger.error('rest_cache_invalidation_incomplete', {
+            entryId,
+            tags: cacheTags.join(', '),
+            failedKeys: failedKeys.length,
+            truncated: result.truncated === true,
+            detail: 'stale snapshots remain reachable until TTL; CDN purge below is unaffected',
           })
         }
       } catch (err) {

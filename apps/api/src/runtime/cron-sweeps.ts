@@ -8,7 +8,11 @@
  * - every 15 min: soft-deleted asset GC + expired AI import source purge (both are
  *   storage reclamation over the same R2 bucket, and the cadence matches an upload burst)
  * - every 30 min: stale cache-tag sweep + light retention prune
- * - daily 03:00: retention prune, drained to convergence inside an explicit budget
+ * - daily 03:07: retention prune, drained to convergence inside an explicit budget.
+ *   Deliberately offset from the minute-0 marks: the 5/15/30-minute step crons all fire
+ *   at 03:00, and concurrent invocations competing for D1 connections make the 20s drain
+ *   budget of the heaviest sweep (retention_prune) the one most likely to be cut off
+ *   mid-drain. cron-sweeps.test.ts pins the no-coincidence invariant.
  *
  * An unrecognized cron falls back to ALL sweeps so a misconfigured or legacy
  * single-cron trigger still recovers everything (logged by the caller).
@@ -37,7 +41,7 @@ export const CRON_SWEEPS: Readonly<Record<string, readonly SweepName[]>> = {
   '*/5 * * * *': ['schedule_intents', 'webhook_outbox'],
   '*/15 * * * *': ['asset_gc', 'ai_import_purge'],
   '*/30 * * * *': ['cache_tags', 'retention_prune_light'],
-  '0 3 * * *': ['retention_prune'],
+  '7 3 * * *': ['retention_prune'],
 }
 
 /**

@@ -15,17 +15,42 @@ const FALLBACK_TTL_MS = 9 * 60_000
 
 type CachedToken = { token: string; expiresAtMs: number }
 
+/**
+ * Fencing epochs make cache invalidation authoritative over in-flight mints.
+ * `clearAccessTokens()` advances the global epoch (sign-out) or a key's epoch
+ * (tenant switch); a mint started under an older epoch resolves but its token
+ * is dropped instead of written, so a pre-sign-out mint can never resurrect a
+ * previous identity's bearer token in the same tab.
+ */
+type InflightEntry = {
+  promise: Promise<string | null>
+  epoch: number
+  globalEpoch: number
+}
+
 const tokenCache = new Map<string, CachedToken>()
-const inflight = new Map<string, Promise<string | null>>()
+const inflight = new Map<string, InflightEntry>()
+const keyEpochs = new Map<string, number>()
+let globalEpoch = 0
 
 function keyFor(tenantSlug: string | null): string {
   return tenantSlug ?? ''
+}
+
+function epochFor(key: string): number {
+  return keyEpochs.get(key) ?? 0
+}
+
+function isCurrentGeneration(key: string, entry: InflightEntry): boolean {
+  return entry.globalEpoch === globalEpoch && entry.epoch === epochFor(key)
 }
 
 /** Test-only reset for the module-level cache. */
 export function __resetAccessTokenCacheForTests(): void {
   tokenCache.clear()
   inflight.clear()
+  keyEpochs.clear()
+  globalEpoch = 0
 }
 
 function parseExpiresAtMs(payload: unknown): number | undefined {
@@ -91,18 +116,29 @@ export function ensureAccessToken(
     if (cached && isFresh(cached)) return Promise.resolve(cached.token)
   }
   const pending = inflight.get(key)
-  if (pending) return pending
-  const run = mintAccessToken(tenantSlug).then((entry) => {
-    inflight.delete(key)
-    if (!entry) {
+  // Only dedupe onto a mint that a clear has not fenced off; a stale pending
+  // must never answer a post-clear caller, so fall through to a fresh mint.
+  if (pending && isCurrentGeneration(key, pending)) return pending.promise
+  const entry: InflightEntry = {
+    promise: Promise.resolve(null),
+    epoch: epochFor(key),
+    globalEpoch,
+  }
+  entry.promise = mintAccessToken(tenantSlug).then((minted) => {
+    // Only touch shared state while this run still owns the slot and the
+    // generation it started in. A clearAccessTokens() in between fences it.
+    const fenced = !isCurrentGeneration(key, entry)
+    if (!fenced && inflight.get(key) === entry) inflight.delete(key)
+    if (fenced) return null
+    if (!minted) {
       if (options?.force) tokenCache.delete(key)
       return null
     }
-    tokenCache.set(key, entry)
-    return entry.token
+    tokenCache.set(key, minted)
+    return minted.token
   })
-  inflight.set(key, run)
-  return run
+  inflight.set(key, entry)
+  return entry.promise
 }
 
 /**
@@ -112,7 +148,8 @@ export function ensureAccessToken(
 export function refreshAccessTokenIfExpiring(tenantSlug: string | null): void {
   const key = keyFor(tenantSlug)
   const entry = tokenCache.get(key)
-  if (!entry || isFresh(entry) || inflight.has(key)) return
+  const pending = inflight.get(key)
+  if (!entry || isFresh(entry) || (pending && isCurrentGeneration(key, pending))) return
   if (typeof fetch === 'undefined') return
   void ensureAccessToken(tenantSlug, { force: true }).catch(() => {})
 }
@@ -121,7 +158,15 @@ export function refreshAccessTokenIfExpiring(tenantSlug: string | null): void {
 export function clearAccessTokens(tenantSlug?: string | null): void {
   if (tenantSlug === undefined) {
     tokenCache.clear()
+    // Invalidate every in-flight mint so a late resolution cannot re-populate
+    // the cache after sign-out (identity bleed in a shared tab).
+    inflight.clear()
+    keyEpochs.clear()
+    globalEpoch += 1
     return
   }
-  tokenCache.delete(keyFor(tenantSlug))
+  const key = keyFor(tenantSlug)
+  tokenCache.delete(key)
+  keyEpochs.set(key, epochFor(key) + 1)
+  inflight.delete(key)
 }

@@ -126,8 +126,36 @@ function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
   return typeof value === 'object' && value !== null && 'success' in value
 }
 
-function isTokenStalePayload(payload: unknown): boolean {
-  return isApiEnvelope(payload) && !payload.success && payload.error.code === 'TOKEN_STALE'
+/**
+ * 401 codes that mean "the bearer token is the problem", not "the session is
+ * gone". TOKEN_STALE: server revision mismatch (demotion) — mint fresh and
+ * retry with it. JWT_INVALID / JWT_REQUIRED: the header itself failed
+ * validation (expired by clock skew or the client's fallback TTL, malformed,
+ * wrong issuer/audience) — the bearer is evaluated before the cookie, so a
+ * stale header must not mask a valid cookie session. All of these are retried
+ * at most once per request; only the post-retry outcome surfaces upward.
+ */
+const ACCESS_TOKEN_401_CODES = new Set(['TOKEN_STALE', 'JWT_INVALID', 'JWT_REQUIRED'])
+
+function envelopeErrorCode(payload: unknown, status: number): string | null {
+  if (status !== 401) return null
+  if (!isApiEnvelope(payload) || payload.success) return null
+  return payload.error.code
+}
+
+/**
+ * True when a surfaced error is a token-lifecycle 401. Session-expiry flows
+ * (main.tsx QueryCache onError) must reserve sign-out + redirect for genuine
+ * session-level unauthorized codes, not for an expired bearer header the
+ * retry path already tried to heal.
+ */
+export function isAccessTokenClassError(error: unknown): boolean {
+  return (
+    error instanceof ApiClientError &&
+    error.status === 401 &&
+    typeof error.code === 'string' &&
+    ACCESS_TOKEN_401_CODES.has(error.code)
+  )
 }
 
 async function readPayload(response: Response): Promise<unknown> {
@@ -156,20 +184,35 @@ async function fetchWithAccessToken(
   const response = await fetch(url, { ...fetchOptions, headers: { ...headers } })
   const payload = await readPayload(response)
 
-  if (response.status === 401 && isTokenStalePayload(payload)) {
-    clearAccessTokens(tenantSlug)
+  const code = envelopeErrorCode(payload, response.status)
+  // TOKEN_STALE can only be produced against a presented bearer; the JWT_*
+  // codes only make the header the suspect when we actually sent one. Never
+  // retry a session-level code (e.g. UNAUTHORIZED): that is the caller's
+  // problem to route to session expiry, and a blind retry doubles load.
+  const retryable =
+    code === 'TOKEN_STALE' || (code !== null && ACCESS_TOKEN_401_CODES.has(code) && Boolean(token))
+  if (!retryable) {
+    return { response, payload }
+  }
+
+  // One bounded retry per request. Any 401 from this response surfaces
+  // upward unchanged — no second retry, no retry loop.
+  clearAccessTokens(tenantSlug)
+  const retryHeaders = { ...headers }
+  if (code === 'TOKEN_STALE') {
     const freshToken = await ensureAccessToken(tenantSlug, { force: true }).catch(() => null)
-    const retryHeaders = { ...headers }
     if (freshToken) {
       retryHeaders['Authorization'] = `Bearer ${freshToken}`
     } else {
       delete retryHeaders['Authorization']
     }
-    const retry = await fetch(url, { ...fetchOptions, headers: retryHeaders })
-    return { response: retry, payload: await readPayload(retry) }
+  } else {
+    // JWT-class: the bearer failed validation while the cookie session may be
+    // perfectly good. Retry cookie-only instead of escalating to sign-out.
+    delete retryHeaders['Authorization']
   }
-
-  return { response, payload }
+  const retry = await fetch(url, { ...fetchOptions, headers: retryHeaders })
+  return { response: retry, payload: await readPayload(retry) }
 }
 
 async function request<T>(

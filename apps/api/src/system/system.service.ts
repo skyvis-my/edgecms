@@ -4,7 +4,12 @@ import { collections, entries } from '@/database/schema'
 import type { Env } from '@/env'
 import { assetsRepository, type AssetUsageSummary } from '@/assets/assets.repository'
 import { sweepScheduleIntents, type ScheduleSweepResult } from '@/scheduling/schedule-intents.repository'
-import { webhooksRepository, type WebhookStatusSummary } from '@/webhooks/webhooks.repository'
+import {
+  webhooksRepository,
+  WEBHOOK_SCOPE_ALL_TENANTS,
+  type WebhookStatusSummary,
+  type WebhookTenantScope,
+} from '@/webhooks/webhooks.repository'
 
 export type { WebhookStatusSummary }
 
@@ -82,10 +87,22 @@ export const systemService = {
     webhooks: WebhookStatusSummary
     assets: AssetUsageSummary
   }> {
+    // `tenantId` here is the value produced by `resolveAdminTenantScope`
+    // (system.controller.ts): a tenant id, the literal 'global' partition, or
+    // `undefined` ONLY for a proven super-admin on the un-prefixed mount. The
+    // webhook aggregates no longer accept `undefined` as "sum everything", so
+    // that one branch is translated into the explicit selector here — the
+    // privilege decision stays in the resolver, this is a vocabulary mapping.
+    // A non-undefined but falsy value (e.g. '') has no proven super-admin
+    // backing, so it widens to nothing: it fails closed to the 'global'
+    // partition, which is also what the repositories do internally.
+    const webhookScope: WebhookTenantScope =
+      tenantId === undefined ? WEBHOOK_SCOPE_ALL_TENANTS : tenantId || 'global'
+
     const summarizeWebhooks =
       typeof (webhooksRepository as { summarizeByTenant?: unknown }).summarizeByTenant === 'function'
-        ? webhooksRepository.summarizeByTenant(db, tenantId)
-        : webhooksRepository.countByTenant(db, tenantId).then((total) => ({
+        ? webhooksRepository.summarizeByTenant(db, webhookScope)
+        : webhooksRepository.countByTenant(db, webhookScope).then((total) => ({
             total,
             enabled: 0,
             failed: 0,

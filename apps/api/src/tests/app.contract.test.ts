@@ -133,13 +133,19 @@ describe('API contract export & core bootstrapper', () => {
       expect(data.status).toBe('ok')
     })
 
-    it('serves /api/bootstrap/status fallback', async () => {
+    it('reports /api/bootstrap/status unavailable when the probe cannot run', async () => {
+      // This contract suite boots with a stub env, so the user lookup throws.
+      // The test used to assert the 200 "fallback" that invented
+      // needsOnboarding:true from that failure — i.e. it pinned the moment the API
+      // lied. Under the real contract, an unrunnable probe must NOT be
+      // represented as a successful lookup: 503 with no onboarding claim.
       const res = await app.handle(new Request('http://localhost/api/bootstrap/status'))
-      expect(res.status).toBe(200)
-      const data = (await res.json()) as { needsOnboarding: boolean; userCount?: number }
-      expect(typeof data.needsOnboarding).toBe('boolean')
+      expect(res.status).toBe(503)
+      const data = (await res.json()) as Record<string, unknown>
+      expect(data.needsOnboarding).toBeUndefined()
       // userCount is auth-gated; anonymous callers must not receive it.
       expect(data.userCount).toBeUndefined()
+      expect(data.error).toBe('bootstrap_status_unavailable')
     })
 
     it('generates signed CSRF token via GET /api/csrf', async () => {

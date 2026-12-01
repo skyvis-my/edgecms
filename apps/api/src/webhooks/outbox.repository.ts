@@ -18,6 +18,27 @@ import { recordDeadDelivery } from './dead-letter.repository'
  * following the ttl.service / commands.repository patterns.
  */
 
+/**
+ * Round-8 Defect 2: the retention prunes must not report an outage as "nothing to
+ * prune". A prune whose DELETE threw rejects with an Error carrying
+ * `pruneInconclusive = true`; drain/callers distinguish that from a genuine 0.
+ * (Structural tag, not instanceof, so it survives module reloads in tests.)
+ */
+export function isRetentionPruneError(err: unknown): boolean {
+  return (
+    err instanceof Error && (err as Error & { pruneInconclusive?: unknown }).pruneInconclusive === true
+  )
+}
+
+export function retentionPruneError(table: string, cause: unknown): Error {
+  const message = cause instanceof Error ? cause.message : String(cause)
+  const failure = new Error(`${table} prune inconclusive: ${message}`) as Error & {
+    pruneInconclusive: true
+  }
+  failure.pruneInconclusive = true
+  return failure
+}
+
 export type OutboxEntry = {
   eventId: string
   eventType: string
@@ -470,7 +491,10 @@ export const outboxRepository = {
       logger.warn('webhook_outbox_prune_failed', {
         error: err instanceof Error ? err.message : String(err),
       })
-      return 0
+      // Was `return 0` — indistinguishable from "nothing left to prune", which let the
+      // retention cron log cron_sweep_ok through a D1 outage. The cron path is the only
+      // production caller; it now records an inconclusive outcome instead.
+      throw retentionPruneError('webhook_outbox', err)
     }
   },
 }

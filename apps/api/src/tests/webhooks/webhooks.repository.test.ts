@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { webhooksRepository } = await import(
+const { webhooksRepository, WEBHOOK_SCOPE_ALL_TENANTS } = await import(
   `../../webhooks/webhooks.repository?bypass=${Date.now()}`
 )
 
@@ -84,15 +84,22 @@ describe('webhooksRepository', () => {
     )
   })
 
-  it('countByTenant counts scoped and unscoped webhooks', async () => {
+  it('countByTenant counts scoped and instance-wide webhooks', async () => {
     const scoped = createDbMock({ selectResults: [[{ value: 3 }]], returningResults: [] })
     expect(await webhooksRepository.countByTenant(scoped as unknown as Database, 't1')).toBe(3)
 
+    // The instance-wide figure now requires the explicit selector; see
+    // src/tests/webhooks/webhook-aggregate-scope.test.ts for the fail-closed
+    // half of that contract, which this chain mock cannot express (it has no
+    // `where` step to distinguish a scoped read from an unscoped one).
     const unscopedSelect = vi.fn().mockImplementation(() => ({
       from: vi.fn().mockReturnValue(Promise.resolve([{ value: 9 }])),
     }))
     expect(
-      await webhooksRepository.countByTenant({ select: unscopedSelect } as unknown as Database)
+      await webhooksRepository.countByTenant(
+        { select: unscopedSelect } as unknown as Database,
+        WEBHOOK_SCOPE_ALL_TENANTS
+      )
     ).toBe(9)
   })
 })

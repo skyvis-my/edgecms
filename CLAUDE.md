@@ -18,23 +18,25 @@ bun run dev:api          # API only (wrangler dev with local D1)
 bun run build            # Build all workspaces
 bun run build:admin      # Vite build → apps/admin/dist/
 
-# Lint & Format (Oxlint)
-bun run lint             # oxlint check .
-bun run lint:fix         # oxlint check --write .
-bun run format           # oxlint format --write .
+# Lint & Format (Oxlint — there is no separate formatter)
+bun run lint             # oxlint .
+bun run lint:fix         # oxlint --fix .   (identical to `bun run format`)
+bun run format           # oxlint --fix .
 bun run typecheck        # TypeScript check all workspaces
 
 # Database (run from apps/api/)
 cd apps/api
-bun run db:generate      # Generate Drizzle migration from schema changes
+bun run db:generate      # BLOCKED (owner-gated): check-migration-journal.mjs exits 1 with
+                         # SNAPSHOT RECONCILIATION OUTSTANDING. Do not hand-write numbered
+                         # .sql files or edit the journal to get around it — see AGENTS.md.
 bun run db:migrate:local # Apply migrations to local D1
-bun run db:migrate:remote # Apply migrations to remote D1
+bun run db:migrate:remote # Apply migrations to remote D1 (add `--env staging|production`)
 bun run db:studio        # Drizzle Studio GUI
 
 # Deploy (run from apps/api/)
-bun run deploy           # Default environment
-bun run deploy:staging
-bun run deploy:production
+bun run deploy           # Builds the admin SPA, then the Worker, then cf deploy
+bun run deploy:staging   # same, with cf deploy --mode staging
+bun run deploy:production# same, with cf deploy --mode production
 ```
 
 ## Architecture

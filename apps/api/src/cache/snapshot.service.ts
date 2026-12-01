@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, like, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNull, like, or, sql, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
@@ -19,6 +19,148 @@ import { publicEntryStatuses } from '@/shared/schemas/entry'
  * stops working.
  */
 export const CACHE_TAG_STORE_MAX_TAGS = 64
+
+/**
+ * Hard ceiling on the distinct snapshot keys ONE tag-based purge read may return.
+ *
+ * This is the read side of `CACHE_TAG_STORE_MAX_TAGS`, and the row volume is
+ * anonymous-attacker-mintable: a list snapshot key embeds `filterHash`, and
+ * `enforceSearchAllowlist` (public/query-filter.ts) returns filters untouched when
+ * a collection has no `searchFields` — so `filter[data.x][eq]=<any value>` mints a
+ * fresh base key that reaches KV and lands a `cache_tags` row per tag. Every later
+ * `unpublishNow` for that collection then fans KV writes out over the whole
+ * accumulated set.
+ *
+ * Why 500:
+ * - It is >2x `INVALIDATION_FANOUT_WARN_AFTER` (200 tuples, cache/invalidation
+ *   service), so an operator sees the *oversized* warning before ever seeing a
+ *   *truncated* purge. Detection has to come before intervention.
+ * - A legitimately large collection fits: 5 locales x 20 pages x 2 page sizes is
+ *   already 200 distinct list keys, and cap-by-accident would silently
+ *   UNDER-purge (stale published content) — strictly worse than over-purging.
+ * - 500 rows x <=512B keys is ~256 KB, negligible in a 128 MB isolate; the real
+ *   cost being bounded is the 500 KV writes the fan-out can now at worst attempt,
+ *   issued in chunks of `INVALIDATION_FANOUT_CONCURRENCY`.
+ *
+ * Overflow is DETECTED, never assumed: each read selects `room + 1` rows and
+ * reports `truncated` when the sentinel row comes back.
+ */
+export const CACHE_TAG_PURGE_INDEX_MAX_KEYS = 500
+
+/** Tags resolved per statement (D1/SQLite variable limit), matching the historic chunk size. */
+export const CACHE_TAG_PURGE_TAG_CHUNK_SIZE = 50
+
+export interface CacheTagPurgeReadOptions {
+  /**
+   * Tenant scope (`tenantId`) to confine the read to. Optional and deliberately
+   * NOT defaulted: no caller in this lane's scope provably has one, and a wrong
+   * default here silently widens or narrows a purge.
+   */
+  tenantScope?: string | null
+  /** Lower the cap for a specific call (clamped to [1, CACHE_TAG_PURGE_INDEX_MAX_KEYS]). */
+  maxKeys?: number
+}
+
+export interface CacheTagPurgeReadResult {
+  /** Distinct snapshot base keys, at most the effective cap. */
+  keys: string[]
+  /**
+   * True when the read stopped on the cap (or left tags unprocessed) and MORE
+   * matching rows may exist. A purge over a truncated read MUST NOT certify
+   * success: the keys beyond the cap were never seen, so their version counters
+   * were never bumped.
+   */
+  truncated: boolean
+  /** Rows the read was capped at, for log/metric attribution. */
+  limit: number
+  /** Matching rows inspected (deduped into `keys`). */
+  scanned: number
+}
+
+/**
+ * Tenant predicate for a purge-index read.
+ *
+ * INCLUSIVE of unattributed rows on purpose. `cache_tags.tenant_id` is nullable
+ * and only partially populated (pre-fix rows plus the 0033 backfill's unmatched
+ * tail are NULL/'global' — see `storeCacheTags`), so a strict
+ * `tenant_id = <scope>` predicate would DROP rows a purge used to reach and
+ * silently turn a cross-tenant over-purge into a same-tenant UNDER-purge: stale
+ * published content after an unpublish. This shape only excludes rows POSITIVELY
+ * attributed to a different tenant, which is the actual defect (one tenant's
+ * command evicting another tenant's hot snapshots), and it can never narrow a
+ * purge that previously worked.
+ */
+function purgeTenantPredicate(scope: string | null | undefined): SQL | undefined {
+  const normalized = normalizeCacheTagTenantScope(scope)
+  if (normalized === null) return undefined
+  return or(eq(cacheTags.tenantId, normalized), isNull(cacheTags.tenantId))
+}
+
+/**
+ * The single bounded implementation behind every tag -> snapshot-key read.
+ *
+ * Index status (read-only finding, schema is owner-gated): `cache_tags` carries
+ * the UNIQUE index `cache_tags_tag_snapshot_idx (tag, snapshotKey)` (migrations
+ * 0025 -> 0032) and `cache_tags_tenant_idx (tenant_id)` (0033), so the read is
+ * INDEXED on `tag`, not merely unbounded. Two caveats: (a) with a tenant
+ * predicate the tag index no longer covers the projection — `tenant_id` is not in
+ * it, so each candidate costs a row fetch; (b) there is no composite
+ * `(tenant_id, tag)` index, so an `IN (…)` chunk rides the tag prefix and filters
+ * tenant afterwards. Both are bounded by the cap.
+ */
+async function readPurgeIndex(
+  db: Database,
+  tags: string[],
+  options?: CacheTagPurgeReadOptions
+): Promise<CacheTagPurgeReadResult> {
+  const limit = clampPositive(
+    options?.maxKeys,
+    CACHE_TAG_PURGE_INDEX_MAX_KEYS,
+    CACHE_TAG_PURGE_INDEX_MAX_KEYS
+  )
+  if (tags.length === 0) return { keys: [], truncated: false, limit, scanned: 0 }
+
+  const tenantPredicate = purgeTenantPredicate(options?.tenantScope)
+  const uniqueKeys = new Set<string>()
+  let scanned = 0
+  let truncated = false
+
+  for (let i = 0; i < tags.length; i += CACHE_TAG_PURGE_TAG_CHUNK_SIZE) {
+    const room = limit - uniqueKeys.size
+    if (room <= 0) {
+      // Tags still queued could resolve keys we have not seen.
+      truncated = true
+      break
+    }
+    const chunk = tags.slice(i, i + CACHE_TAG_PURGE_TAG_CHUNK_SIZE)
+    const tagPredicate = inArray(cacheTags.tag, chunk)
+    const rows = await db
+      .select({ snapshotKey: cacheTags.snapshotKey })
+      .from(cacheTags)
+      .where(tenantPredicate ? and(tagPredicate, tenantPredicate) : tagPredicate)
+      // limit + 1: the sentinel row is the PROOF of overflow, dropped after reading.
+      .limit(room + 1)
+    scanned += rows.length
+    if (rows.length > room) truncated = true
+    const kept = rows.length > room ? rows.slice(0, room) : rows
+    for (const row of kept) uniqueKeys.add(row.snapshotKey)
+  }
+
+  if (truncated) {
+    incrementMetric('cache_tags_purge_read_truncated_total', {})
+    logger.warn('cache_tags_purge_read_truncated', {
+      tags: tags.length,
+      kept: uniqueKeys.size,
+      scanned,
+      limit,
+      tenantScope: options?.tenantScope ?? null,
+      detail:
+        'purge index read hit its cap; snapshot keys beyond it were NOT invalidated and a purge over these tags cannot certify',
+    })
+  }
+
+  return { keys: Array.from(uniqueKeys), truncated, limit, scanned }
+}
 
 /**
  * List snapshot structure returned by generateListSnapshot.
@@ -566,36 +708,55 @@ export const snapshotService = {
    * This is used for cache invalidation: when content changes, we query
    * for all snapshots that have the relevant tag, and invalidate them from KV.
    *
+   * BOUNDED (DEFECT 2): at most `CACHE_TAG_PURGE_INDEX_MAX_KEYS` distinct keys,
+   * optionally confined to a tenant scope. Truncation is loud (warn + counter) but
+   * NOT visible in this signature — callers that must act on it (invalidateByTags)
+   * use `getSnapshotKeysForPurge`, which returns `{ keys, truncated }`.
+   *
    * @param db - Database instance
    * @param tag - Cache tag to query (e.g., 'collection:articles', 'entry:abc123')
-   * @returns Array of unique snapshot keys
+   * @param options.tenantScope - Optional tenant id to confine the read to
+   * @returns Array of unique snapshot keys, capped
    */
-  async getSnapshotKeysByTag(db: Database, tag: string): Promise<string[]> {
-    const rows = await db
-      .select({ snapshotKey: cacheTags.snapshotKey })
-      .from(cacheTags)
-      .where(eq(cacheTags.tag, tag))
-
-    const uniqueKeys = new Set(rows.map((row) => row.snapshotKey))
-    return Array.from(uniqueKeys)
+  async getSnapshotKeysByTag(
+    db: Database,
+    tag: string,
+    options?: CacheTagPurgeReadOptions
+  ): Promise<string[]> {
+    const result = await readPurgeIndex(db, [tag], options)
+    return result.keys
   },
 
   /**
-   * Get all snapshot keys associated with any of the provided cache tags in a single query.
-   * Tags are chunked (50/query) to respect D1/SQLite variable limits.
+   * Get all snapshot keys associated with any of the provided cache tags.
+   * Tags are chunked (CACHE_TAG_PURGE_TAG_CHUNK_SIZE/query) to respect D1/SQLite
+   * variable limits, and the ACCUMULATED distinct key set is capped — the cap is
+   * on the total fan-out, not per statement, because the fan-out is the cost an
+   * attacker controls. See `getSnapshotKeysByTag` for the truncation contract.
    */
-  async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
-    if (tags.length === 0) return []
-    const uniqueKeys = new Set<string>()
-    for (let i = 0; i < tags.length; i += 50) {
-      const chunk = tags.slice(i, i + 50)
-      const rows = await db
-        .select({ snapshotKey: cacheTags.snapshotKey })
-        .from(cacheTags)
-        .where(inArray(cacheTags.tag, chunk))
-      for (const row of rows) uniqueKeys.add(row.snapshotKey)
-    }
-    return Array.from(uniqueKeys)
+  async getSnapshotKeysByTags(
+    db: Database,
+    tags: string[],
+    options?: CacheTagPurgeReadOptions
+  ): Promise<string[]> {
+    const result = await readPurgeIndex(db, tags, options)
+    return result.keys
+  },
+
+  /**
+   * Bounded, tenant-confined purge-index read that REPORTS overflow.
+   *
+   * This is what an invalidation sweep must use: a purge that stopped on the cap
+   * left unseen keys at their old version counter, and reporting it as complete is
+   * the same "could not do the work" disguised as "there was nothing to do" that
+   * `failedKeys` exists to prevent.
+   */
+  async getSnapshotKeysForPurge(
+    db: Database,
+    tags: string[],
+    options?: CacheTagPurgeReadOptions
+  ): Promise<CacheTagPurgeReadResult> {
+    return readPurgeIndex(db, tags, options)
   },
 }
 

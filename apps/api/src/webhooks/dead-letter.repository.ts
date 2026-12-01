@@ -17,6 +17,7 @@ import {
   isOutboxDeadLetterPayload,
   outboxRepository,
   parseOutboxDeadLetterIntent,
+  retentionPruneError,
 } from './outbox.repository'
 import { assertQueueMessageFits } from './queue-payload-budget'
 import type { WebhookQueueMessage } from './queue-producer'
@@ -262,6 +263,8 @@ export async function pruneFailedDeadDeliveries(
     logger.warn('dead_delivery_prune_failed', {
       error: err instanceof Error ? err.message : String(err),
     })
-    return 0
+    // Round-8 Defect 2: a failed prune must not look like a converged one
+    // (was `return 0`). Same tagged-error contract as outboxRepository.pruneSent.
+    throw retentionPruneError('dead_deliveries', err)
   }
 }

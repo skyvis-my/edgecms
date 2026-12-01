@@ -43,6 +43,28 @@ Configure an uptime monitor (Cloudflare Health Checks, UptimeRobot, Pingdom, etc
 | Timeout | 10 seconds |
 | Alert on | 2+ consecutive failures |
 
+### Alertable Background Events
+
+Every event below means a scheduled sweep or a cache purge **could not do its work and said so**.
+They are deliberately distinct from the healthy paths, because the failure mode these guard against is
+a pass that reports success while leaving work owed — stale content served, or R2 objects billed and
+retained after deletion. Grep the event name in `apps/api/src` to find the emitter.
+
+| Event | Level | Meaning | Action |
+|---|---|---|---|
+| `cron_asset_gc_inconclusive` | error | The `asset_gc` cron ran but could not read `r2_gc_outbox`; owed R2 deletes are still queued | Alert. Check D1 health; the next pass is the only retry |
+| `asset_gc_sweep_inconclusive` | error | Same unreadable outbox, reached through `POST /gc` instead of cron | Alert; `r2Gc.inconclusive` is in the response body |
+| `r2_gc_claim_failed` | error | A `claimPending` read failed (raised from warn in round 10) | Any dashboard keyed on it as a warning needs re-pointing |
+| `cache_tags_purge_read_truncated` | warn | The purge-index read hit `CACHE_TAG_PURGE_INDEX_MAX_KEYS`; snapshots past the cap were never enumerated | Alert on rate. Sustained growth means the tag index needs pruning |
+| `cache_invalidation_purge_truncated` | error | A specific invalidation is known-partial, so it must not be certified | Correlate with the event above |
+| `rest_cache_invalidation_incomplete` | error | A publish/create purge left failed or unenumerated keys | Stale content serves until TTL; check KV health |
+| `collection_cache_invalidate_incomplete` | error | A collection rename left part of the purge undone | Old URL may still serve from edge and KV |
+| `rollback_cache_invalidation_incomplete` | error | After a rollback, some version counters did not move | The pre-rollback payload is still served until TTL |
+| `tenant_delete_kv_invalidate_incomplete` | error | A deleted tenant's snapshots are still reachable | Re-run teardown once KV is healthy; the tenant row is already gone |
+| `asset_vector_unparsable_id` | error | Vectorize returned an id the asset table cannot parse: the two writers of the shared index disagree on id shape | Treat as a release gate, not noise |
+| `asset_vector_unresolved_id` | warn | The index vouched for asset ids the table cannot resolve | Semantic search is returning stale orphans |
+| `bootstrap_status_probe_failed` | error | `/api/bootstrap/status` could not answer; it returns 503 and makes no onboarding claim | Check D1 — a 503 here is not "first run" |
+
 ### Health Check Failures
 
 If the health endpoint returns a non-200 status or times out:
@@ -103,19 +125,46 @@ wrangler tail --env <env> --search "/api/tenants"
 
 Cloudflare D1 includes built-in Time Travel, which retains a continuous history of changes for up to 30 days (Workers Paid plan).
 
+Time Travel is the **primary** database recovery path for a bad migration. The
+canonical procedure, including the pre-deploy capture step and the incident
+ordering, lives in the
+[Deployment Runbook — Database Rollback](./deployment-runbook.md#database-rollback);
+this section is the reference for the commands.
+
 #### Restoring to a Point in Time
 
-```bash
-# Get the current recovery bookmark
-wrangler d1 time-travel info edgecms-db-<env> --env <env>
+Address the database by its `DB` binding, not by a literal database name: the
+binding is what resolves through `[env.<env>.d1_databases]` in
+`apps/api/wrangler.toml` (`edgecms-db-staging` / `edgecms-db-production`), and it is
+what both deploy workflows use. Run from `apps/api`:
 
-# Restore the database to a specific timestamp
-wrangler d1 time-travel restore edgecms-db-<env> \
-  --timestamp "2026-02-26T10:00:00Z" \
+```bash
+# Capture the recovery bookmark/timestamp BEFORE a migration is applied.
+# `time-travel info` has no --bookmark flag; --timestamp is optional (current point).
+bunx wrangler d1 time-travel info DB --env <env> --json
+
+# Inspect a specific point before committing to it
+bunx wrangler d1 time-travel info DB --env <env> --timestamp "<captured-timestamp>" --json
+
+# Restore the database to that point
+bunx wrangler d1 time-travel restore DB \
+  --timestamp "<captured-timestamp>" \
   --env <env>
 ```
 
+`--env` accepts only `staging` or `production`; any other value makes wrangler fail
+with `No environment found in configuration with name "<value>"`.
+
 **Warning:** Time Travel restore replaces the entire database state. All changes after the target timestamp will be lost. Always verify the target timestamp before restoring.
+
+**Two consequences a restore does not undo:**
+
+1. The restored database gets a fresh `d1_migrations` ledger, so
+   `wrangler d1 migrations apply` will re-run every file the restored point does not
+   list. Check with `bunx wrangler d1 migrations list DB --env <env> --remote` before
+   the next deploy. `wrangler` migrations are forward-only — there is no un-apply.
+2. The `CACHE` KV namespace is not part of the D1 snapshot and is now ahead of the
+   data — purge it (see [When to Invalidate Cache](#when-to-invalidate-cache)).
 
 ### Manual Export
 
@@ -193,6 +242,35 @@ the blocker — the snapshot gap is. Ship urgent schema changes as a hand-writte
 `drizzle/migrations/00NN_<name>.sql` plus a journal entry appended by
 `rebase-migration-journal.ts`; the deploy workflows apply by filename and never
 read the journal.
+
+The journal entry must carry `breakpoints: true` and keep tag order equal to
+filename sort order, otherwise `scripts/migration-journal-parity.test.ts` (run by
+`bun run check:tests`) fails. The full procedure, including the SQLite
+conditional-DDL trap, is the **EMERGENCY HOTFIX PATH** at the top of
+`apps/api/drizzle/check-migration-journal.mjs`.
+
+### Migration Rollback Semantics
+
+`wrangler d1 migrations apply` is **forward-only**: it applies unapplied files in
+filename order and records them in `d1_migrations` by filename. There is no
+un-apply. "Rolling back" a schema change therefore means shipping a *new*
+higher-numbered migration via the hotfix path above — and that file will be run
+alongside every other pending file, so check
+`bunx wrangler d1 migrations list DB --env <env> --remote` first.
+
+Two operational consequences worth knowing here:
+
+- A reverse migration containing `DROP COLUMN` / `DROP TABLE` / `ALTER … RENAME` /
+  an unguarded `UPDATE` or `DELETE` is classified **destructive** by the gate above
+  and halts the release; overriding takes
+  `allow_destructive_migrations=true` plus environment approval.
+- Once a file is in `d1_migrations` it never runs again, so a one-shot data
+  migration such as `0033_tenant_columns_backfill.sql` cannot re-heal rows written
+  by a rolled-back Worker. Recover by deliberately re-running its idempotent
+  `WHERE "tenant_id" IS NULL` statements with
+  `bunx wrangler d1 execute DB --env <env> --remote --file=…`, not by re-applying
+  the migration. See
+  [Deployment Runbook — Rolled-Back Worker vs. New Schema](./deployment-runbook.md#rolled-back-worker-vs-new-schema-the-0033-class).
 
 ## Rate Limit Tuning
 

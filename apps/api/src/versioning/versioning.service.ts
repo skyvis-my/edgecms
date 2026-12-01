@@ -117,7 +117,8 @@ async function invalidateAfterRollback(
   ctx: RollbackCacheContext | undefined,
   entry: Pick<EntryRow, 'collectionId'>,
   entryId: string,
-  deferredSource?: unknown
+  deferredSource?: unknown,
+  tenantScope?: string | null
 ): Promise<void> {
   if (!ctx?.kv) {
     incrementMetric('rollback_cache_invalidation_skipped_total', { reason: 'missing_kv_binding' })
@@ -131,7 +132,21 @@ async function invalidateAfterRollback(
 
   const cacheTags = [`collection:${entry.collectionId}`, `entry:${entryId}`]
   try {
-    await invalidateByTags(db, ctx.kv, cacheTags)
+    const result = await invalidateByTags(db, ctx.kv, cacheTags, { tenantScope })
+    const failedKeys = result.failedKeys ?? []
+    if (failedKeys.length > 0 || result.truncated) {
+      // The rollback is committed, so this must not throw — but silence here would
+      // report a rolled-back entry as delivered when stale snapshots still serve it.
+      incrementMetric('rollback_cache_invalidation_skipped_total', { reason: 'purge_incomplete' })
+      logger.error('rollback_cache_invalidation_incomplete', {
+        entryId,
+        collectionId: entry.collectionId,
+        invalidatedKeys: result.invalidatedKeys.length,
+        failedKeys: failedKeys.length,
+        truncated: result.truncated === true,
+        detail: 'version counters did not all move: the pre-rollback payload is still served until TTL',
+      })
+    }
   } catch (err) {
     incrementMetric('rollback_cache_invalidation_skipped_total', { reason: 'kv_invalidate_failed' })
     logger.error('rollback_cache_invalidation_failed', {
@@ -472,7 +487,8 @@ export const versioningService = {
             cacheCtx,
             batchUpdated,
             entryId,
-            cacheCtx?.deferredSource
+            cacheCtx?.deferredSource,
+            tenantId
           )
           scheduleDeferredWork(
             undefined,
@@ -556,7 +572,7 @@ export const versioningService = {
       logger.error('rollback_changelog_write_failed', { error: err instanceof Error ? err.message : String(err) })
     }
 
-    await invalidateAfterRollback(db, cacheCtx, updated, entryId, cacheCtx?.deferredSource)
+    await invalidateAfterRollback(db, cacheCtx, updated, entryId, cacheCtx?.deferredSource, tenantId)
 
     scheduleDeferredWork(
       undefined,

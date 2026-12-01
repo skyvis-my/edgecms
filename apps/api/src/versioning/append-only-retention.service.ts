@@ -166,6 +166,12 @@ export interface AppendOnlyRetentionResult {
   /** Ids deliberately held back by a protection rule. */
   protectedIds: string[]
   reason: string
+  /**
+   * Lane μ2: true when the keep-N boundary read FAILED (outage / permission), as opposed to
+   * the tenant legitimately holding fewer rows than `keepLatest`. Both prune nothing, but only
+   * this one means the next run may find work. Optional so existing consumers are unaffected.
+   */
+  boundaryUnresolved?: boolean
 }
 
 export interface AppendOnlyRetentionOptions {
@@ -239,11 +245,19 @@ function chunk(items: string[], size: number): string[][] {
  * holds fewer rows than `keepLatest`, or the read failed) — callers then prune
  * NOTHING. Same posture as `resolveProtectedIds` in retention.service.ts: an
  * unidentifiable protected row must never widen the prunable set.
+ *
+ * Lane μ2: the two null causes used to be collapsed in the returned value, so a D1
+ * outage was indistinguishable from "this tenant simply has few rows" — the same
+ * asymmetry defect as `enforceRetention`. The reason text admitted both; that is
+ * honest but not machine-separable. Callers now also get `boundaryUnresolved`,
+ * true only when the READ failed, and `version_retention_inconclusive_total`
+ * counts it per table.
  */
 async function readBoundary(
   build: () => Promise<unknown>,
   key: string,
-  keepLatest: number
+  keepLatest: number,
+  onUnresolved?: () => void
 ): Promise<string | number | null> {
   try {
     const rows = (await build()) as Array<Record<string, unknown>> | undefined
@@ -251,6 +265,7 @@ async function readBoundary(
     const value = rows[0]?.[key]
     return typeof value === 'string' || typeof value === 'number' ? value : null
   } catch (error) {
+    onUnresolved?.()
     logger.warn('append_only_retention_boundary_unresolved', {
       key,
       keepLatest,
@@ -378,6 +393,7 @@ async function pruneChangeLog(
   if (!cutoff) return { ...result, reason: 'Age policy disabled (maxAgeDays=0) — nothing pruned.' }
 
   const tenantScope = eq(changeLog.tenantScope, options.tenantId)
+  let boundaryReadFailed = false
   const boundary = await readBoundary(
     () =>
       db
@@ -388,12 +404,16 @@ async function pruneChangeLog(
         .limit(1)
         .offset(policy.keepLatest - 1),
     'sequence',
-    policy.keepLatest
+    policy.keepLatest,
+    () => (boundaryReadFailed = true)
   )
   if (boundary === null) {
     return {
       ...result,
-      reason: `Fewer than keepLatest=${policy.keepLatest} rows for this tenant, or the boundary could not be read — pruning nothing (fail closed; the sync tip is protected).`,
+      boundaryUnresolved: boundaryReadFailed || undefined,
+      reason: boundaryReadFailed
+        ? `Boundary read FAILED for change_log (keepLatest=${policy.keepLatest}) — pruning nothing (fail closed; the sync tip is protected). The tenant row count is unknown, so this is NOT an empty-tenant result.`
+        : `Fewer than keepLatest=${policy.keepLatest} rows for this tenant — nothing to prune (the sync tip is protected).`,
     }
   }
   result.boundary = boundary
@@ -483,6 +503,7 @@ async function pruneAuditLog(
   const result = blankResult('audit_log', options, policy, cutoff)
   if (!cutoff) return { ...result, reason: 'Age policy disabled (maxAgeDays=0) — nothing pruned.' }
 
+  let boundaryReadFailed = false
   const boundary = await readBoundary(
     () =>
       db
@@ -494,12 +515,16 @@ async function pruneAuditLog(
         .limit(1)
         .offset(policy.keepLatest - 1),
     'timestamp',
-    policy.keepLatest
+    policy.keepLatest,
+    () => (boundaryReadFailed = true)
   )
   if (boundary === null) {
     return {
       ...result,
-      reason: `Fewer than keepLatest=${policy.keepLatest} attributable audit rows for this tenant, or the boundary could not be read — pruning nothing (fail closed).`,
+      reason: boundaryReadFailed
+        ? `Boundary read FAILED for audit_log (keepLatest=${policy.keepLatest}) — pruning nothing (fail closed). The attributable row count is unknown, so this is NOT an empty-tenant result.`
+        : `Fewer than keepLatest=${policy.keepLatest} attributable audit rows for this tenant — nothing to prune.`,
+      boundaryUnresolved: boundaryReadFailed || undefined,
     }
   }
   result.boundary = boundary
@@ -586,6 +611,7 @@ async function pruneProcessedCommands(
   const terminal = ne(processedCommands.status, 'pending')
   const tenantScope = eq(processedCommands.tenantScope, options.tenantId)
 
+  let boundaryReadFailed = false
   const boundary = await readBoundary(
     () =>
       db
@@ -596,12 +622,16 @@ async function pruneProcessedCommands(
         .limit(1)
         .offset(policy.keepLatest - 1),
     'executedAt',
-    policy.keepLatest
+    policy.keepLatest,
+    () => (boundaryReadFailed = true)
   )
   if (boundary === null) {
     return {
       ...result,
-      reason: `Fewer than keepLatest=${policy.keepLatest} terminal ledger rows for this tenant, or the boundary could not be read — pruning nothing (fail closed).`,
+      reason: boundaryReadFailed
+        ? `Boundary read FAILED for processed_commands (keepLatest=${policy.keepLatest}) — pruning nothing (fail closed). The terminal row count is unknown, so this is NOT an empty-tenant result.`
+        : `Fewer than keepLatest=${policy.keepLatest} terminal ledger rows for this tenant — nothing to prune.`,
+      boundaryUnresolved: boundaryReadFailed || undefined,
     }
   }
   result.boundary = boundary
@@ -683,6 +713,7 @@ async function pruneSchemaSnapshots(
   if (!cutoff) return { ...result, reason: 'Age policy disabled (maxAgeDays=0) — nothing pruned.' }
 
   const tenantScope = eq(schemaSnapshots.tenantId, options.tenantId)
+  let boundaryReadFailed = false
   const boundary = await readBoundary(
     () =>
       db
@@ -693,12 +724,16 @@ async function pruneSchemaSnapshots(
         .limit(1)
         .offset(policy.keepLatest - 1),
     'schemaVersion',
-    policy.keepLatest
+    policy.keepLatest,
+    () => (boundaryReadFailed = true)
   )
   if (boundary === null) {
     return {
       ...result,
-      reason: `Fewer than keepLatest=${policy.keepLatest} snapshots for this tenant, or the boundary could not be read — pruning nothing (fail closed; findLatestSnapshot must keep resolving).`,
+      reason: boundaryReadFailed
+        ? `Boundary read FAILED for schema_snapshots (keepLatest=${policy.keepLatest}) — pruning nothing (fail closed). The snapshot count is unknown, so this is NOT an empty-tenant result.`
+        : `Fewer than keepLatest=${policy.keepLatest} snapshots for this tenant — nothing to prune (findLatestSnapshot must keep resolving).`,
+      boundaryUnresolved: boundaryReadFailed || undefined,
     }
   }
   result.boundary = boundary

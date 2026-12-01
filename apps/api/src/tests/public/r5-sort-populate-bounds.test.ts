@@ -72,7 +72,13 @@ const publicService = {
 }
 vi.mock('@/public/public.service', () => ({ publicService }))
 
-const previewToken = { generatePreviewToken: vi.fn(), verifyPreviewToken: vi.fn() }
+const previewToken = {
+  generatePreviewToken: vi.fn(),
+  verifyPreviewToken: vi.fn(),
+  // Pass-through projection (see d2-route-bounds.test.ts): this file pins route
+  // bounds, and a bare vi.fn() would be blanked by clearAllMocks().
+  toPreviewTokenClaims: (payload: Record<string, unknown>) => ({ ...payload }),
+}
 vi.mock('@/public/preview-token', () => previewToken)
 
 const { publicController, PUBLIC_SORT_MAX_LENGTH, PUBLIC_POPULATE_MAX_LENGTH } = await import(

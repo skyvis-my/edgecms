@@ -22,6 +22,41 @@ export const INVALIDATION_FANOUT_CONCURRENCY = 10
 export const INVALIDATION_FANOUT_WARN_AFTER = 200
 
 /**
+ * Folded into `failedKeys` when the `cache_tags` read stopped on its cap.
+ *
+ * A truncated read means keys exist that this sweep NEVER SAW, so their version
+ * counters cannot have been bumped. Reporting `invalidatedKeys` alone would let a
+ * partial purge certify itself — indistinguishable from a complete one — which is
+ * the exact failure mode `failedKeys` was introduced for. Consumers that only
+ * check `failedKeys.length > 0` (commands/engine.ts withholds the Cache-Tag-Purge
+ * certification on it) therefore behave correctly with no change of their own.
+ * Exported so a consumer can tell a truncated fan-out apart from a failed bump.
+ */
+export const PURGE_INDEX_TRUNCATED_MARKER = '__purge_index_truncated__'
+
+export interface InvalidateByTagsOptions {
+  /**
+   * Tenant scope (`tenantId`) to confine the purge-index read to.
+   *
+   * Intentionally optional with NO default. Unattributed (`tenant_id IS NULL`)
+   * rows always stay in scope, so supplying this can only EXCLUDE rows positively
+   * owned by another tenant; omitting it reproduces today's cross-scope read.
+   * `commands/engine.ts` is the caller that has the scope on hand
+   * (`ctx.tenantScope ?? tenantScope`) and is the follow-up for this seam.
+   */
+  tenantScope?: string | null
+}
+
+export interface InvalidateByTagsResult {
+  /** Snapshot base keys whose version counter moved. */
+  invalidatedKeys: string[]
+  /** Keys whose bump failed, plus {@link PURGE_INDEX_TRUNCATED_MARKER} on truncation. */
+  failedKeys: string[]
+  /** True when the purge-index read was capped, i.e. the fan-out is known-partial. */
+  truncated: boolean
+}
+
+/**
  * Cache Invalidation Service — Tag-based invalidation for content snapshots.
  *
  * This service coordinates cache invalidation triggered by command execution.
@@ -92,39 +127,88 @@ function parseSnapshotKey(snapshotKey: string): {
 }
 
 /**
+ * Resolve the purge index for a set of tags, bounded and optionally scoped.
+ *
+ * Prefers `getSnapshotKeysForPurge` (reports overflow). The two older entry points
+ * stay as fallbacks because `snapshotService` is routinely stubbed with a PARTIAL
+ * object in tests (`invalidation.service.fanout.test.ts:9`, `tests/cache/
+ * invalidation.service.test.ts:23`), and those seams cannot express truncation —
+ * they yield `truncated: false` by construction, which is why the capability check
+ * is ordered rather than assumed.
+ *
+ * `getSnapshotKeysByTag` is called with 2 args when there is no scope, matching the
+ * pinned call-shape assertion in `tests/cache/invalidation.service.test.ts:67`.
+ */
+async function resolvePurgeKeys(
+  db: Database,
+  tags: string[],
+  tenantScope: string | null | undefined
+): Promise<{ keys: string[]; truncated: boolean }> {
+  if (typeof snapshotService.getSnapshotKeysForPurge === 'function') {
+    const result = await snapshotService.getSnapshotKeysForPurge(db, tags, { tenantScope })
+    return { keys: result.keys, truncated: result.truncated }
+  }
+  if (typeof snapshotService.getSnapshotKeysByTags === 'function') {
+    return { keys: await snapshotService.getSnapshotKeysByTags(db, tags, { tenantScope }), truncated: false }
+  }
+  const lists = await Promise.all(
+    tags.map((tag) =>
+      tenantScope === undefined || tenantScope === null
+        ? snapshotService.getSnapshotKeysByTag(db, tag)
+        : snapshotService.getSnapshotKeysByTag(db, tag, { tenantScope })
+    )
+  )
+  return { keys: lists.flat(), truncated: false }
+}
+
+/**
  * Invalidate all snapshots associated with the given cache tags.
  *
  * For each tag:
- * 1. Query cache_tags table for all associated snapshot keys
+ * 1. Query cache_tags table for all associated snapshot keys (bounded + scoped read)
  * 2. Parse keys to extract collection+locale pairs
  * 3. Increment version counter for each unique collection+locale
  * 4. Return list of invalidated keys for logging/debugging
  *
- * Note: Invalidation failures are non-blocking. If KV write fails, the error
- * is logged but does not prevent command execution from succeeding.
+ * Note: Invalidation failures are non-blocking. If a KV write fails, the error
+ * is logged and the command execution continues — but the un-bumped snapshot keys
+ * are reported through `failedKeys` so callers can distinguish "nothing was
+ * invalidated because nothing is indexed under these tags" from "invalidation
+ * failed" and MUST NOT certify a purge while `failedKeys` is non-empty.
+ *
+ * TRUNCATION CONTRACT (DEFECT 2): when the purge-index read stops on
+ * `CACHE_TAG_PURGE_INDEX_MAX_KEYS`, `truncated` is true and
+ * {@link PURGE_INDEX_TRUNCATED_MARKER} is appended to `failedKeys`. A capped read
+ * is a KNOWN-PARTIAL purge: the keys past the cap were never enumerated, so they
+ * keep serving until KV TTL plus CDN `stale-if-error`. Callers must treat
+ * `failedKeys.length > 0` as "do not certify", exactly as they already do.
+ *
+ * A read that THROWS is deliberately not caught here. It propagates to the caller,
+ * which turns it into an explicit un-certification (`kv_invalidate_threw` in
+ * commands/engine.ts) — swallowing it would make "could not read the purge index"
+ * look like "nothing to purge".
  *
  * @param db - Database instance (for querying cache_tags)
  * @param kv - KV namespace binding (for incrementing version counters)
  * @param tags - Array of cache tags (e.g., 'collection:articles', 'entry:abc123')
- * @returns Object with list of invalidated snapshot keys
+ * @param options.tenantScope - Optional tenant id confining the purge-index read
+ * @returns Invalidated (successfully bumped) snapshot keys, the keys whose version
+ *          increment failed (plus the truncation marker), and the truncation flag
  */
 export async function invalidateByTags(
   db: Database,
   kv: KVNamespace,
-  tags: string[]
-): Promise<{ invalidatedKeys: string[] }> {
+  tags: string[],
+  options?: InvalidateByTagsOptions
+): Promise<InvalidateByTagsResult> {
   if (tags.length === 0) {
-    return { invalidatedKeys: [] }
+    return { invalidatedKeys: [], failedKeys: [], truncated: false }
   }
 
-  // Step 1: Collect all unique snapshot keys affected by these tags in a single batch query
-  const affectedKeysList =
-    typeof snapshotService.getSnapshotKeysByTags === 'function'
-      ? await snapshotService.getSnapshotKeysByTags(db, tags)
-      : (
-          await Promise.all(tags.map((tag) => snapshotService.getSnapshotKeysByTag(db, tag)))
-        ).flat()
-  const affectedKeys = new Set<string>(affectedKeysList)
+  // Step 1: Collect the unique snapshot keys affected by these tags, bounded and
+  // optionally tenant-scoped. Overflow is detected (limit + 1), never assumed.
+  const purgeRead = await resolvePurgeKeys(db, tags, options?.tenantScope)
+  const affectedKeys = new Set<string>(purgeRead.keys)
 
   // Group keys in one pass so each completed bump only visits its own keys.
   const tuples = new Map<
@@ -155,6 +239,7 @@ export async function invalidateByTags(
   }
 
   const invalidatedKeys: string[] = []
+  const failedKeys: string[] = []
   // Bounded chunks rather than one Promise.all: no tuple may be skipped (a
   // skipped bump leaves stale published content reachable at an old version
   // key), but a wide tag index must not open thousands of concurrent KV writes
@@ -171,13 +256,33 @@ export async function invalidateByTags(
             tuple,
             error: err instanceof Error ? err.message : String(err),
           })
+          // Report, do not certify: these keys are still reachable at their old
+          // version. The caller must treat the containing tags as unconfirmed.
+          failedKeys.push(...keys)
           // Continue with remaining invalidations even if one fails
         }
       })
     )
   }
 
-  return { invalidatedKeys }
+  if (purgeRead.truncated) {
+    // Keys past the cap were never enumerated: this fan-out is known-partial, so
+    // it must not read as a complete purge to any `failedKeys.length > 0` consumer.
+    failedKeys.push(PURGE_INDEX_TRUNCATED_MARKER)
+    incrementMetric('cache_invalidation_purge_truncated_total', {})
+    logger.error('cache_invalidation_purge_truncated', {
+      tags: tags.length,
+      keys: affectedKeys.size,
+      tuples: tupleList.length,
+      bumped: invalidatedKeys.length,
+      failed: failedKeys.length - 1,
+      tenantScope: options?.tenantScope ?? null,
+      detail:
+        'purge index read was capped; snapshots beyond the cap still serve the old version and the purge cannot be certified',
+    })
+  }
+
+  return { invalidatedKeys, failedKeys, truncated: purgeRead.truncated }
 }
 
 /**
@@ -303,6 +408,23 @@ export async function extractCacheTagsFromCommand(
 /** `cache_tags` rows removed per DELETE statement (matches the tag read chunk). */
 export const CACHE_TAG_TEARDOWN_CHUNK_SIZE = 50
 
+/**
+ * Purge-index read for a destroy teardown: bounded, and reports whether the cap
+ * stopped it. Falls back to the unreporting seam when `snapshotService` is stubbed
+ * without `getSnapshotKeysForPurge` (same ordering rationale as
+ * {@link resolvePurgeKeys}).
+ */
+async function resolveTeardownKeys(
+  db: Database,
+  tags: string[]
+): Promise<{ keys: string[]; truncated: boolean }> {
+  if (typeof snapshotService.getSnapshotKeysForPurge === 'function') {
+    const result = await snapshotService.getSnapshotKeysForPurge(db, tags)
+    return { keys: result.keys, truncated: result.truncated }
+  }
+  return { keys: await snapshotService.getSnapshotKeysByTags(db, tags), truncated: false }
+}
+
 function deletedRowCount(result: unknown): number {
   const candidate = result as { meta?: { changes?: unknown }; changes?: unknown } | null | undefined
   if (typeof candidate?.meta?.changes === 'number') return candidate.meta.changes
@@ -319,6 +441,13 @@ export interface CollectionCacheDestroyResult {
   cdnPurge: string
   /** Set when part of the teardown could not run. */
   reason?: string
+  /**
+   * True when either purge-index read stopped on `CACHE_TAG_PURGE_INDEX_MAX_KEYS`:
+   * some snapshots of the destroyed collection kept their old version counter and
+   * some mirror rows survived. Those rows are still swept by age; the counters are
+   * the residue that matters.
+   */
+  purgeIndexTruncated?: boolean
 }
 
 /**
@@ -354,6 +483,7 @@ export async function destroyCollectionCache(params: {
   let invalidatedKeys: string[] = []
   let tagRowsRemoved = 0
   let reason: string | undefined
+  let purgeIndexTruncated = false
 
   if (!kv) {
     incrementMetric('collection_cache_destroy_skipped_total', { reason: 'missing_kv_binding' })
@@ -368,6 +498,11 @@ export async function destroyCollectionCache(params: {
     try {
       const result = await invalidateByTags(db, kv, mirrorTags)
       invalidatedKeys = result.invalidatedKeys
+      // A capped read is a known-partial purge. `failedKeys` already carries the
+      // marker for certification purposes; record it on the result too so a
+      // destroy caller can tell "nothing indexed" from "index too wide to drain".
+      purgeIndexTruncated = result.truncated
+      if (result.truncated && !reason) reason = 'purge_index_truncated'
     } catch (err) {
       reason = 'kv_invalidate_failed'
       incrementMetric('collection_cache_destroy_skipped_total', { reason })
@@ -382,7 +517,12 @@ export async function destroyCollectionCache(params: {
   // Purge-index teardown runs even without KV: the rows are D1 state and would
   // otherwise keep pointing at a collection that no longer exists.
   try {
-    const snapshotKeys = await snapshotService.getSnapshotKeysByTags(db, mirrorTags)
+    const teardown = await resolveTeardownKeys(db, mirrorTags)
+    const snapshotKeys = teardown.keys
+    if (teardown.truncated) {
+      purgeIndexTruncated = true
+      if (!reason) reason = 'purge_index_truncated'
+    }
     for (let i = 0; i < snapshotKeys.length; i += CACHE_TAG_TEARDOWN_CHUNK_SIZE) {
       const chunk = snapshotKeys.slice(i, i + CACHE_TAG_TEARDOWN_CHUNK_SIZE)
       const result = await db.delete(cacheTags).where(inArray(cacheTags.snapshotKey, chunk))
@@ -432,6 +572,7 @@ export async function destroyCollectionCache(params: {
       invalidatedKeys: invalidatedKeys.length,
       tagRowsRemoved,
       cdnPurge,
+      purgeIndexTruncated,
     })
   }
 
@@ -440,5 +581,6 @@ export async function destroyCollectionCache(params: {
     tagRowsRemoved,
     cdnPurge,
     ...(reason ? { reason } : {}),
+    ...(purgeIndexTruncated ? { purgeIndexTruncated } : {}),
   }
 }

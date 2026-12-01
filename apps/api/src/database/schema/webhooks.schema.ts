@@ -1,5 +1,4 @@
 import { index, integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core'
-import { processedCommands } from './commands.schema'
 
 /**
  * Webhooks table — stores webhook endpoint registrations.
@@ -111,11 +110,22 @@ export const webhookOutbox = sqliteTable(
     /** Tenant scope: 'global' or tenant ID. */
     tenantScope: text('tenant_scope').notNull().default('global'),
     /** Command that produced the event (nullable for non-command events).
-     * set null (not cascade): purging processed_commands must never destroy
-     * unsent outbox events — the durable intent log outlives its command. */
-    commandId: text('command_id').references(() => processedCommands.id, {
-      onDelete: 'set null',
-    }),
+     *
+     * LOGICAL relationship to processed_commands.id only — there is NO foreign
+     * key in the deployed schema. `0027_webhook_outbox.sql:9` creates the column
+     * as plain `` `command_id` text, `` with no REFERENCES clause, and D1 runs
+     * with `foreign_keys = ON`, so the constraint genuinely does not exist: an
+     * insert of a dangling command_id is accepted, and nothing nulls or blocks
+     * these rows when the parent command is pruned. (This declaration previously
+     * claimed `onDelete: 'set null'`; no code in src/** relied on it — see
+     * append-only-retention.service.ts, which deletes processed_commands without
+     * touching webhook_outbox.) The intended semantics stay "set null": the
+     * durable intent log must outlive its command, so pruning must never cascade-
+     * delete unsent outbox rows. That lifetime is enforced by policy alone
+     * (outbox.repository.ts prunes only sent/failed rows by age), not by the DB.
+     * Do not re-add `.references()` here without landing a migration that adds
+     * the REFERENCES clause — migration-drift.test.ts fails both ways. */
+    commandId: text('command_id'),
     /** Outbox status: pending, sent, or failed. */
     status: text('status').notNull().default('pending'),
     /** Number of relay attempts made so far. */

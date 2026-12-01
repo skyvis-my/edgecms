@@ -18,6 +18,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { refreshSessionAfterLogin, signUp } from '@/lib/auth-client'
 import { resolveApiBasePath } from '@/lib/eden-client'
+import { setCurrentTenantSlug } from '@/lib/tenant-storage'
 import { cn } from '@/lib/utils'
 
 const formSchema = z
@@ -100,7 +101,12 @@ export function SignUpForm({ className, onboarding = false, ...props }: SignUpFo
         ) {
           const tenantData = (payload as { data?: { slug?: string } }).data
           if (tenantData?.slug) {
-            localStorage.setItem('edgecms:active-tenant', tenantData.slug)
+            // Through the setter, not a raw localStorage write: it validates
+            // the slug and dispatches edgecms:tenant-switch, which eden-client
+            // listens for to refresh its cached scope and drop the previous
+            // (pre-login) scope's tokens/query cache. refreshSessionAfterLogin
+            // then clears access tokens for the new identity on top.
+            setCurrentTenantSlug(tenantData.slug)
           }
         }
       } catch {

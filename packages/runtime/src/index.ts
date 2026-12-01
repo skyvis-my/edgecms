@@ -2,7 +2,17 @@
  * @edgecms/runtime — Public entry point
  *
  * Re-exports the EdgeCMS application factory, bootstrap helper, and public types.
- * The `App` type carries the full Elysia route schema needed for Eden Treaty clients.
+ *
+ * KNOWN LIMITATION — `App` does NOT carry a usable Elysia route schema for Eden
+ * Treaty clients across this package boundary. `App` is `ReturnType<typeof createApp>`,
+ * and the composed app's route tree is not preserved by that indirection once it
+ * crosses into shipped declarations: `treaty<App>` resolves every path through an index
+ * signature, so calls compile and run, but route names, request bodies, and response
+ * shapes are NOT type-checked. Do not describe this package as delivering typed Eden
+ * endpoints. See README.md → "Eden Treaty client (admin)" for the full note, and
+ * src/__tests__/packed-consumer.test.ts (route-name probes are deliberately absent
+ * because App carries no route keys) for the proof. Typing the contract needs a
+ * declared route-surface type on the API side; tracked separately.
  *
  * Usage in a Cloudflare Worker consumer:
  *

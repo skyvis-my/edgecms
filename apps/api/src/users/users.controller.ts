@@ -80,11 +80,15 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
           const tenant = await tenantsRepository.findBySlug(db, requestedTenant)
           if (!tenant) {
             set.status = 404
-            return createErrorEnvelope('NOT_FOUND', `Tenant '${requestedTenant}' not found`)
+            // The slug is caller-supplied text and is deliberately not reflected:
+            // it tells the requester nothing they did not already type, and it makes
+            // every probe a distinct message string, which defeats message-based
+            // error grouping in logs. Matches `tenant.middleware.ts`.
+            return createErrorEnvelope('NOT_FOUND', 'Tenant not found')
           }
           if (tenant.status !== 'active') {
             set.status = 403
-            return createErrorEnvelope('FORBIDDEN', `Tenant '${requestedTenant}' is not active`)
+            return createErrorEnvelope('FORBIDDEN', 'Tenant is not available')
           }
 
           const isSuperAdmin =
@@ -96,7 +100,7 @@ export const usersController = new Elysia({ prefix: '/api/admin/users' })
               set.status = 403
               return createErrorEnvelope(
                 'FORBIDDEN',
-                `User is not a member of tenant '${requestedTenant}'`
+                'User is not a member of the requested tenant'
               )
             }
           }

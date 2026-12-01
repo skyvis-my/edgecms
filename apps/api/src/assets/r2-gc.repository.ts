@@ -3,6 +3,10 @@ import type { Database } from '@/database/db'
 import { assetVariants, assets, r2GcOutbox } from '@/database/schema/assets.schema'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
+// Tagged retention-prune contract, shared with the webhook prunes. Nothing under
+// src/webhooks/ imports src/assets/, so this edge adds no cycle; both helpers are
+// only used at call time, exactly as dead-letter.repository.ts does it.
+import { isRetentionPruneError, retentionPruneError } from '@/webhooks/outbox.repository'
 
 /** Row type inferred from the r2_gc_outbox table. */
 export type R2GcRow = typeof r2GcOutbox.$inferSelect
@@ -460,8 +464,11 @@ export const r2GcRepository = {
    * Pending rows are never touched regardless of age either. Selection is
    * capped so one sweep cannot issue an unbounded DELETE, and ids are what gets
    * deleted (a re-read between select and delete only risks re-queuing a fresh
-   * row, never dropping one). Returns the number of rows removed; degrades to 0
-   * on partial drivers.
+   * row, never dropping one). Returns the number of rows removed; degrades to 0 on
+   * partial drivers (the `delete`/`select` guards), but a prune that ATTEMPTS the
+   * DELETE and fails REJECTS with the tagged retention-prune error — an outage is
+   * never reported as "nothing to reclaim". `sweepR2GcOutbox` contains that error
+   * at its own boundary; a future drain loop must treat it as inconclusive.
    */
   async pruneTerminalRows(
     db: Database,
@@ -513,7 +520,11 @@ export const r2GcRepository = {
         tenantId: opts.tenantId ?? 'all',
         error: err instanceof Error ? err.message : String(err),
       })
-      return 0
+      // Round-8 Defect 2 (third site): was `return 0`, i.e. a D1 outage read as
+      // "the ledger has no history to reclaim". Same tagged-error contract as
+      // outboxRepository.pruneSent / pruneFailedDeadDeliveries / pruneDeliveries.
+      // A genuinely empty eligible set still returns the number 0 above.
+      throw retentionPruneError('r2_gc_outbox', err)
     }
   },
 }
@@ -878,30 +889,123 @@ export async function findKeysReferencedByLiveAssets(
 }
 
 /**
+ * Sweep outcome. `{ deleted, failed }` is the committed contract every consumer
+ * reads (`assets.service.ts` logs the two counts, and the suite pins
+ * `toEqual({ deleted, failed })` on the healthy paths), so those two numbers stay
+ * required and no other return site gains a field.
+ *
+ * `inconclusive`/`reason` are OPTIONAL and present ONLY when the pass could not
+ * determine what it owed. Presence-only (never `inconclusive: false`) is
+ * deliberate: it keeps every committed `toEqual({ deleted: 0, failed: 0 })`
+ * green while still making an outage structurally different from an idle queue.
+ */
+export interface R2GcSweepResult {
+  deleted: number
+  failed: number
+  /**
+   * Lane pi2 Defect 1: true when the sweep could NOT establish whether it owed an
+   * R2 delete — a `claimPending` rejection means pending rows may still be queued
+   * and NOTHING was attempted. `{ deleted: 0, failed: 0 }` alone is ambiguous
+   * between "the outbox is idle" and "D1 was unreachable", and the old code
+   * returned the idle shape for both, so `asset_gc` logged a successful sweep
+   * while R2 objects stayed billed and owed a delete.
+   */
+  inconclusive?: true
+  reason?: string
+}
+
+/** Prefix carried by every inconclusive reason, so log greps stay unambiguous. */
+export const R2_GC_INCONCLUSIVE_REASON = 'R2 GC sweep inconclusive'
+
+/**
+ * Structural tag reader, mirroring `isRetentionInconclusive` in
+ * `versioning/retention.service.ts` and `isRetentionPruneError` in
+ * `webhooks/outbox.repository.ts`: survives module reloads, never `instanceof`.
+ */
+export function isR2GcSweepInconclusive(result: unknown): boolean {
+  return (
+    typeof result === 'object' &&
+    result !== null &&
+    (result as { inconclusive?: unknown }).inconclusive === true
+  )
+}
+
+/**
  * Sweep pending R2 deletes: claim due rows UNDER A LEASE, prove each key is no
  * longer referenced by a live asset, r2.delete it (idempotent), then mark
  * sent/failed fenced by the claim token. Returns counts. Never throws (r2
- * client errors are per-key failures).
+ * client errors are per-key failures). A pass that could not even read the queue
+ * resolves with `inconclusive: true` instead of the idle-queue shape — see
+ * `R2GcSweepResult`.
  */
 export async function sweepR2GcOutbox(
   db: Database,
   r2: Pick<R2Bucket, 'delete'>,
   opts: { limit?: number; tenantId?: string } = {}
-): Promise<{ deleted: number; failed: number }> {
+): Promise<R2GcSweepResult> {
   const limit = Math.min(100, Math.max(1, Math.floor(opts.limit ?? 50) || 50))
   // Housekeeping runs BEFORE the claim so an idle tenant still drains its
   // ledger (a tenant that deletes nothing would otherwise keep terminal rows
   // forever), and so rows this sweep is about to mark 'sent' are inside the
-  // retention window and survive it. The returned shape is deliberately
-  // unchanged: `assets.service.ts:611` and the committed suite both pin
-  // `{ deleted, failed }`, and prune counts are logged, not surfaced.
-  await r2GcRepository.pruneTerminalRows(db, { tenantId: opts.tenantId })
+  // retention window and survive it. The `{ deleted, failed }` pair is
+  // deliberately unchanged: `assets.service.ts` and the committed suite both pin
+  // it, and prune counts are logged, not surfaced. The only addition anywhere in
+  // this function is the OPTIONAL inconclusive tag on the one path that cannot
+  // answer "did we owe a delete?" — see `R2GcSweepResult`.
+  //
+  // Round-8 Defect 2 containment: `pruneTerminalRows` now REJECTS with the tagged
+  // retention-prune error instead of faking a 0, but this sweep is the asset-GC
+  // request path (`assets.service.ts:999` ← `gcSoftDeleted` ← POST /gc,
+  // `assets.controller.ts:575`, and the asset_gc cron), where an unhandled throw
+  // would (a) turn background housekeeping into a user-visible 500 and (b) abort
+  // the OWED R2 deletes this function exists to perform — strictly worse than the
+  // row it failed to reclaim. So the tagged failure is logged and the sweep
+  // continues; nothing about the caller-visible result changes. A non-tagged
+  // error still propagates (it would be a programming error, not an outage),
+  // mirroring `drainRetentionPrune`'s catch discipline in main.ts.
+  try {
+    await r2GcRepository.pruneTerminalRows(db, { tenantId: opts.tenantId })
+  } catch (err) {
+    if (!isRetentionPruneError(err)) throw err
+    logger.warn('r2_gc_prune_inconclusive', {
+      tenantId: opts.tenantId ?? 'all',
+      error: err instanceof Error ? err.message : String(err),
+      note: 'terminal rows were not reclaimed this pass; the owed-delete sweep continues',
+    })
+  }
   let rows: R2GcRow[]
   try {
     rows = await r2GcRepository.claimPending(db, limit, opts.tenantId)
   } catch (err) {
-    logger.warn('r2_gc_claim_failed', { error: err instanceof Error ? err.message : String(err) })
-    return { deleted: 0, failed: 0 }
+    // Lane pi2 Defect 1: this catch used to `return { deleted: 0, failed: 0 }`, the
+    // byte-identical shape of `rows.length === 0` two lines below. A D1 outage and an
+    // idle outbox were indistinguishable, so `asset_gc` logged `cron_sweep_ok` while
+    // R2 objects stayed queued-and-owed (and billed): nothing in src/ ever calls
+    // r2.list, so only this sweep can reclaim them.
+    //
+    // Still CONTAINED, not propagated, for the reason documented above: this is the
+    // asset-GC request path (gcSoftDeleted <- POST /gc) as well as the cron, and a
+    // throw would turn a queue read into a user-visible 500 AND abort the owed
+    // deletes. What changes is that the result is now HONEST — the caller and the
+    // scheduled dispatch can tell "could not tell" from "nothing to do".
+    const detail = err instanceof Error ? err.message : String(err)
+    // Bounded: the reason travels into gcSoftDeleted's result (and through it the
+    // POST /gc response body), and a driver error can embed the whole statement.
+    const bounded = detail.slice(0, 200)
+    incrementMetric('r2_gc_sweep_inconclusive_total', { stage: 'claim' })
+    logger.error('r2_gc_claim_failed', {
+      tenantId: opts.tenantId ?? 'unscoped',
+      limit,
+      error: bounded,
+      reason:
+        'claimPending threw; pending R2 deletes may still be owed and nothing was attempted this pass (inconclusive, not an idle outbox)',
+    })
+    return {
+      deleted: 0,
+      failed: 0,
+      inconclusive: true,
+      reason: `${R2_GC_INCONCLUSIVE_REASON}: claimPending failed (${bounded}); owed R2 deletes were neither performed nor confirmed absent.`,
+    }
   }
   if (rows.length === 0) return { deleted: 0, failed: 0 }
 

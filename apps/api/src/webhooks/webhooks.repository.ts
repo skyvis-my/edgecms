@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 import { logger } from '@/observability/logger'
 import { clampCount } from '@/shared/utils/pagination'
-import { isUniqueConstraintViolation } from './outbox.repository'
+import { isUniqueConstraintViolation, retentionPruneError } from './outbox.repository'
 
 /** Row type inferred from the webhooks table. */
 export type WebhookRow = typeof webhooks.$inferSelect
@@ -28,6 +28,42 @@ export type WebhookStatusSummary = {
 
 function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
+}
+
+/**
+ * Reserved selector meaning "sum across every tenant on this instance".
+ *
+ * Tenant scoping in this table is always a tenant ID (`tenantCtx.tenant.id`, a
+ * UUID, or the literal 'global' partition), never a slug, so this sentinel cannot
+ * collide with a real scope value.
+ */
+export const WEBHOOK_SCOPE_ALL_TENANTS = 'all-tenants' as const
+
+/**
+ * The scope an aggregate read must be handed: the 'global' partition, ONE tenant
+ * id, or the deliberate instance-wide sweep.
+ *
+ * This is a required argument, not `tenantId?: string`. The dual-mount model
+ * (`src/routes/core-routes.ts` mounts controllers globally and under
+ * `/api/tenants/:tenantSlug`) makes an omitted scope a routine accident rather
+ * than a deliberate choice, and the old optional parameter read both the same
+ * way. Callers must now say which aggregate they mean; `undefined` is a type
+ * error and, defensively, still fails closed (see `resolveAggregateScope`).
+ */
+export type WebhookTenantScope = 'global' | typeof WEBHOOK_SCOPE_ALL_TENANTS | (string & {})
+
+/**
+ * Turn a stated scope into a predicate plan. Anything falsy or non-string falls
+ * back to the 'global' PARTITION, never to the cross-tenant sum: only the exact
+ * sentinel widens the read.
+ */
+function resolveAggregateScope(scope: WebhookTenantScope): {
+  allTenants: boolean
+  tenantId: string
+} {
+  const value = typeof scope === 'string' ? scope.trim() : ''
+  if (value === WEBHOOK_SCOPE_ALL_TENANTS) return { allTenants: true, tenantId: 'global' }
+  return { allTenants: false, tenantId: value || 'global' }
 }
 
 /**
@@ -130,16 +166,22 @@ export const webhooksRepository = {
       .all()
   },
 
-  /** Count webhooks, optionally scoped to a tenant (dashboard composite). */
-  async countByTenant(db: Database, tenantId?: string): Promise<number> {
+  /**
+   * Count webhooks for one stated scope (dashboard composite).
+   *
+   * Pass `WEBHOOK_SCOPE_ALL_TENANTS` for the instance-wide sum; passing a tenant
+   * id counts that tenant only; passing nothing counts the 'global' partition.
+   */
+  async countByTenant(db: Database, scope: WebhookTenantScope): Promise<number> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') return 0
+    const { allTenants, tenantId } = resolveAggregateScope(scope)
     const base = db.select({ value: count() }).from(webhooks) as unknown as {
       where?: (cond: unknown) => unknown
       all?: () => Promise<Array<{ value: number }>>
     } & PromiseLike<Array<{ value: number }>>
     let rows: Array<{ value: number }>
-    if (tenantId && typeof base.where === 'function') {
-      const scoped = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as {
+    if (!allTenants && typeof base.where === 'function') {
+      const scoped = base.where(eq(webhooks.tenantId, tenantId)) as unknown as {
         all?: () => Promise<Array<{ value: number }>>
       } & PromiseLike<Array<{ value: number }>>
       rows = typeof scoped.all === 'function' ? await scoped.all() : await scoped
@@ -171,13 +213,15 @@ export const webhooksRepository = {
   },
 
   /**
-   * Summarize webhook counts and latest delivery status breakdown, optionally
-   * scoped to a tenant (dashboard composite).
+   * Summarize webhook counts and latest delivery status breakdown for ONE stated
+   * scope (dashboard composite). Same contract as `countByTenant`: the
+   * instance-wide breakdown requires `WEBHOOK_SCOPE_ALL_TENANTS`.
    */
-  async summarizeByTenant(db: Database, tenantId?: string): Promise<WebhookStatusSummary> {
+  async summarizeByTenant(db: Database, scope: WebhookTenantScope): Promise<WebhookStatusSummary> {
     if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
       return { total: 0, enabled: 0, failed: 0, pending: 0, delivered: 0 }
     }
+    const { allTenants, tenantId } = resolveAggregateScope(scope)
     const lastStatusExpr = sql<string | null>`(SELECT ${webhookDeliveries.status} FROM ${webhookDeliveries} WHERE ${webhookDeliveries.webhookId} = ${webhooks.id} ORDER BY ${webhookDeliveries.createdAt} DESC LIMIT 1)`
     const base = db
       .select({
@@ -193,8 +237,8 @@ export const webhooksRepository = {
     } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
 
     let rows: Array<Partial<WebhookStatusSummary> & { value?: number }>
-    if (tenantId && typeof base.where === 'function') {
-      const scoped = base.where(eq(webhooks.tenantId, resolveTenantScope(tenantId))) as unknown as {
+    if (!allTenants && typeof base.where === 'function') {
+      const scoped = base.where(eq(webhooks.tenantId, tenantId)) as unknown as {
         all?: () => Promise<Array<Partial<WebhookStatusSummary> & { value?: number }>>
       } & PromiseLike<Array<Partial<WebhookStatusSummary> & { value?: number }>>
       rows = typeof scoped.all === 'function' ? await scoped.all() : await scoped
@@ -317,7 +361,19 @@ export const webhooksRepository = {
    * cross-tenant system prune (the retention sweep's job), never a default a
    * tenant-facing caller may rely on.
    *
-   * Best-effort: returns 0 on drivers that cannot serve the query.
+   * It deliberately does NOT use the `WebhookTenantScope` selector the aggregate
+   * reads above require: its only production callers are the cron retention
+   * sweeps in `src/main.ts` (`drainRetentionPrune`, `retention_prune_light`),
+   * which reach it through `relayOutbox(db, …, { prune })`, no tenant-facing
+   * route passes `prune`, and the widened scope is both documented here and
+   * logged on every sweep (`tenantId: opts.tenantId ?? 'all'`). A read that can
+   * be widened by *forgetting* an argument is the defect; a delete that is
+   * widened only by an opted-in system caller and says so in the log is not.
+   *
+   * Best-effort for SHAPE only: returns 0 on drivers that cannot serve the
+   * query (the `delete` guard below), but a prune that ATTEMPTS the DELETE and
+   * fails rejects with the tagged retention-prune error — an outage is never
+   * reported as "nothing to prune". See `isRetentionPruneError`.
    */
   async pruneDeliveries(
     db: Database,
@@ -374,7 +430,13 @@ export const webhooksRepository = {
         tenantId: opts.tenantId ?? 'all',
         error: err instanceof Error ? err.message : String(err),
       })
-      return 0
+      // Round-8 Defect 2 (third site): was `return 0`, which made a D1 outage
+      // indistinguishable from "nothing left to prune". `drainRetentionPrune`
+      // treats an all-zero pass as converged, so a deliveries-only failure used
+      // to log cron_sweep_ok while every row survived. Same tagged-error
+      // contract as outboxRepository.pruneSent / pruneFailedDeadDeliveries; a
+      // genuine zero-row result still returns the number 0 above.
+      throw retentionPruneError('webhook_deliveries', err)
     }
   },
 
