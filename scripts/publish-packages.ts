@@ -43,12 +43,37 @@ export function parsePublishOptions(
   args: string[],
   env: Record<string, string | undefined> = process.env
 ): PublishOptions {
-  const isPublish = args.includes('--publish') || env.NPM_PUBLISH === '1'
-  const isDryRun = args.includes('--dry-run') || !isPublish
-  const tag =
-    args.find((a) => a.startsWith('--tag='))?.slice(6) ??
-    args[args.indexOf('--tag') + 1] ??
-    'latest'
+  // G5: an explicit --dry-run is authoritative. It must beat BOTH --publish and
+  // the NPM_PUBLISH=1 environment opt-in, so a stray variable inherited by a CI
+  // shell can never turn the safest mode into a real publish. The environment
+  // only upgrades a run that was not told otherwise.
+  const wantsDryRun = args.includes('--dry-run')
+  const isPublish = !wantsDryRun && (args.includes('--publish') || env.NPM_PUBLISH === '1')
+  const isDryRun = wantsDryRun || !isPublish
+
+  // G10: `args[args.indexOf('--tag') + 1]` resolved to args[0] whenever --tag was
+  // absent, so `--publish` alone produced the dist-tag "--publish" (and
+  // `--dry-run` produced "--dry-run"). Read the value only when the flag is
+  // actually present, default to `latest`, and refuse a --tag that lost its value
+  // instead of publishing under an arbitrary tag.
+  const inlineTag = args.find((a) => a.startsWith('--tag='))?.slice(6)
+  const tagIndex = args.indexOf('--tag')
+  let tag: string
+  if (inlineTag !== undefined) {
+    if (inlineTag === '') throw new Error('--tag requires a non-empty dist-tag value')
+    tag = inlineTag
+  } else if (tagIndex !== -1) {
+    const next = args[tagIndex + 1]
+    if (next === undefined || next.startsWith('--')) {
+      throw new Error(
+        `--tag requires a dist-tag value (got ${next === undefined ? 'nothing' : JSON.stringify(next)})`
+      )
+    }
+    tag = next
+  } else {
+    tag = 'latest'
+  }
+
   const access = (args.find((a) => a.startsWith('--access='))?.slice(9) ?? 'public') as
     | 'public'
     | 'restricted'
@@ -60,7 +85,16 @@ export function parseCheckTagArg(args: string[]): string | undefined {
   const inline = args.find((a) => a.startsWith('--check-tag='))?.slice('--check-tag='.length)
   if (inline !== undefined) return inline
   const idx = args.indexOf('--check-tag')
-  return idx === -1 ? undefined : args[idx + 1]
+  if (idx === -1) return undefined
+  // A --check-tag that lost its value used to read as "no tag gate requested" and
+  // fall through to the publish path, skipping the release-tag verification.
+  const next = args[idx + 1]
+  if (next === undefined || next.startsWith('--')) {
+    throw new Error(
+      `--check-tag requires a release tag value (got ${next === undefined ? 'nothing' : JSON.stringify(next)})`
+    )
+  }
+  return next
 }
 
 /**
@@ -406,7 +440,17 @@ export async function runPublishPackages(
 
 if (import.meta.main) {
   const args = process.argv.slice(2)
-  const checkTag = parseCheckTagArg(args)
+  let checkTag: string | undefined
+  let options: PublishOptions
+  try {
+    checkTag = parseCheckTagArg(args)
+    options = parsePublishOptions(args)
+  } catch (err) {
+    // Malformed release-argument parsing must stop the release, never fall
+    // through to a publish with a defaulted tag or a skipped tag gate.
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
   if (checkTag !== undefined) {
     const report = checkTagVersion(process.cwd(), checkTag)
     for (const entry of report.checked) {
@@ -422,7 +466,11 @@ if (import.meta.main) {
     console.log(`✓ Tag ${report.tag} matches all manifest versions (${report.expectedVersion})`)
     process.exit(0)
   }
-  const options = parsePublishOptions(args)
+  if (options.dryRun && args.includes('--dry-run') && process.env.NPM_PUBLISH === '1') {
+    console.warn(
+      'NPM_PUBLISH=1 is set but --dry-run was requested explicitly: staying in dry-run, nothing will be published.'
+    )
+  }
   runPublishPackages(options)
     .then((res) => {
       console.log(JSON.stringify(res, null, 2))

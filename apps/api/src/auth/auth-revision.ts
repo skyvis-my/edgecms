@@ -22,8 +22,16 @@
  * |-----------------|------------------|-----|
  * | value present   | compare          | normal path |
  * | key absent      | PASS (open)      | nothing to compare against; failing closed would lock every principal out once the 7-day key TTL expires |
- * | read threw      | FAIL closed      | an outage must not silently disable revocation; it degrades to session/D1 auth on refresh, not to a lockout |
+ * | read threw      | FAIL closed      | an outage must not silently disable revocation; see the availability note below |
  * | binding absent  | PASS (open)      | local/dev/test run without CACHE; TTL bounds staleness |
+ *
+ * Availability cost of failing closed, and who absorbs it: `stale` becomes a 401
+ * at api-security.plugin.ts:326, and the only minter is `GET /api/auth/access-token`,
+ * which is itself `{ auth: true }` and resolves the actor from the SESSION
+ * (app.ts:307). So a cookie client degrades to session/D1 auth on refresh, but a
+ * bearer-only caller has no refresh path and stays 401 until KV recovers. That is
+ * the accepted trade (revocation must not silently switch off), not an oversight —
+ * changing it needs an owner decision, not a patch here.
  *
  * Writes (bumps) stay best-effort but are LOUD: a failed bump widens the
  * staleness window, so it is counted (`auth_revision_bump_failed_total`)

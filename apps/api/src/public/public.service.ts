@@ -115,13 +115,30 @@ export type PublicCacheMeta = {
   noStore?: boolean
   /**
    * Set when the populate statement budget stopped a relation descent short
-   * (relations.resolver `runWithPopulateBudget`). The controller turns it into an
-   * `X-EdgeCMS-Populate-Truncated` response header. Absent on KV hits and on any
-   * request that fit the budget — never guess it from `noStore`, which is also set
-   * for merely relation-declaring collections.
+   * (relations.resolver `runWithPopulateBudget`). The controller turns it into BOTH the
+   * `X-EdgeCMS-Populate-Truncated` response header and `populateTruncated: true` in the
+   * response BODY, because a typed client (`treaty<App>`) destructures `data` and never
+   * reads a custom header. Absent on KV hits and on any request that fit the budget —
+   * never guess it from `noStore`, which is also set for merely relation-declaring
+   * collections.
    */
   populateTruncated?: boolean
 }
+
+/**
+ * Body of every public content GET (`/api/public/:collectionSlug`,
+ * `/api/public/:collectionSlug/:entryIdOrSlug`, `/api/public/singleton/:collectionSlug`).
+ *
+ * The content fields are author-defined, so the shape stays open, but `populateTruncated`
+ * is DECLARED: it is the only truncation channel an Eden treaty consumer can see. The
+ * controller adds the key only on a degraded generation, so a complete payload keeps its
+ * documented shape, and the key is never part of the bytes written to KV (it is composed
+ * at the response seam, after any cache write).
+ */
+export type PublicContentPayload = {
+  /** Populate budget was exhausted: some relation fields are unresolved. */
+  populateTruncated?: boolean
+} & Record<string, unknown>
 
 type PublicError = {
   status: number
@@ -130,7 +147,7 @@ type PublicError = {
 
 type PublicResult<T> = { success: true; data: T } | { success: false; error: PublicError }
 
-type PublicSnapshotResult = PublicResult<{ payload: unknown; cache: PublicCacheMeta }>
+type PublicSnapshotResult = PublicResult<{ payload: PublicContentPayload; cache: PublicCacheMeta }>
 
 async function finalizeSnapshot(
   snapshot: EntrySnapshot | ListSnapshot,
@@ -151,16 +168,22 @@ async function finalizeSnapshot(
 ): Promise<PublicSnapshotResult> {
   const { db, kv, collection, locale, entryId, versionedKey, scopedBaseKey, cacheTag, tracker, resolvesRelations, populateTruncated } = options
   const { hasRelationTargets, ...payload } = snapshot
+  // Widening to the declared body type: the content fields are author-defined, and the
+  // truncation flag is composed by the controller (never persisted in the KV bytes).
+  const body = payload as unknown as PublicContentPayload
   const localized =
     locale === (collection.defaultLocale ?? 'en') || collection.supportedLocales?.includes(locale)
   const hasRelationFields = resolvesRelations && collection.fields?.some(({ type }) => type === 'relation')
   // Related content can independently change publication state in a different
   // collection. Keep its visibility tied to a fresh read of the target rows.
-  if (!localized || hasRelationTargets || hasRelationFields) {
+  if (!localized || hasRelationTargets || hasRelationFields || populateTruncated) {
+    // `populateTruncated` joins the list deliberately: a degraded snapshot must never be
+    // persisted, because the KV-hit path reports no truncation at all (it cannot re-derive
+    // one), so a cached shortfall would keep serving as if complete for the whole TTL.
     return {
       success: true,
       data: {
-        payload,
+        payload: body,
         cache: {
           cacheTag,
           browserTTL: 0,
@@ -203,7 +226,7 @@ async function finalizeSnapshot(
   return {
     success: true,
     data: {
-      payload,
+      payload: body,
       cache: {
         cacheTag: mergeCacheTags(cacheTag, tags),
         browserTTL,
@@ -271,7 +294,9 @@ function buildCachedPublicResult(
   return {
     success: true,
     data: {
-      payload: stripEmbeddedTtls(stored),
+      // A stored snapshot is always a COMPLETE generation: `finalizeSnapshot` refuses to
+      // cache a truncated one, so the hit path never carries the flag.
+      payload: stripEmbeddedTtls(stored) as unknown as PublicContentPayload,
       cache: {
         cacheTag: mergeCacheTags(cacheTag, readEmbeddedCacheTags(stored)),
         browserTTL,
@@ -629,14 +654,23 @@ export const publicService = {
       const extraConditions = buildDrizzleConditions(gated.filters)
       const orderByClause = buildSortClause(gated.sort)
 
-      const generatedSnapshot = await snapshotService.generateListSnapshot(
-        db,
-        collectionSlug,
-        locale,
-        tenantId,
-        { page, perPage },
-        { extraConditions, orderByClause },
-        collection
+      // R7-A: the list route used to generate OUTSIDE any budget, so `consumeStatements`
+      // saw no ancestor and returned true unconditionally — a 100-entry page over a dense
+      // graph issues ~200 statements (measured) with nothing to stop it growing and no way
+      // to report a shortfall. Same bound as the entry route.
+      const { entries: generatedSnapshot, truncated } = await runWithPopulateBudget(
+        POPULATE_MAX_RELATION_STATEMENTS,
+        () =>
+          snapshotService.generateListSnapshot(
+            db,
+            collectionSlug,
+            locale,
+            tenantId,
+            { page, perPage },
+            { extraConditions, orderByClause },
+            collection
+          ),
+        { collectionSlug, locale }
       )
 
       if (!generatedSnapshot) {
@@ -653,6 +687,7 @@ export const publicService = {
         cacheTag,
         tracker,
         resolvesRelations: true,
+        populateTruncated: truncated,
       })
     })
   },
@@ -805,14 +840,23 @@ export const publicService = {
         }
       }
 
-      const generatedSnapshot = await snapshotService.generateEntrySnapshot(
-        db,
-        collectionSlug,
-        entry.id,
-        locale,
-        tenantId,
-        undefined,
-        collection
+      // R7-A: no `queryPattern` means the historical depth-2 wildcard populate, i.e. the
+      // densest shape on this surface (measured ~202 statements / ~20,200 rows over a
+      // 1 -> 100 -> 10,000 graph). It used to run with no budget ancestor at all, so it
+      // could neither stop nor report.
+      const { entries: generatedSnapshot, truncated } = await runWithPopulateBudget(
+        POPULATE_MAX_RELATION_STATEMENTS,
+        () =>
+          snapshotService.generateEntrySnapshot(
+            db,
+            collectionSlug,
+            entry.id,
+            locale,
+            tenantId,
+            undefined,
+            collection
+          ),
+        { collectionSlug, locale }
       )
       if (!generatedSnapshot) {
         return { success: false, error: { status: 404, message: 'Failed to generate snapshot' } }
@@ -829,6 +873,7 @@ export const publicService = {
         cacheTag,
         tracker,
         resolvesRelations: true,
+        populateTruncated: truncated,
       })
     })
   },

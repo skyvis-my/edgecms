@@ -31,8 +31,10 @@ export const R2_GC_TERMINAL_STATUSES = ['sent', 'abandoned'] as const
 /*
  * NOTE: this list is intentionally NOT extended with R2_GC_STATUS_CANCELLED
  * (declared below). Nothing in src/ reads it today; if a future caller does,
- * cancelled means "this intent was wrong", not "we owe an R2 delete", so it
- * must never be treated as abandoned-leak evidence or re-queued.
+ * cancelled means "this intent was wrong as far as we could see", not "we owe an
+ * R2 delete", so it must never be treated as abandoned-leak evidence or
+ * auto-requeued by a sweeper. A NEW producer intent may resume it — see
+ * `enqueueChunk`, which flips exactly this state back to 'pending'.
  */
 
 /**
@@ -53,6 +55,14 @@ export const R2_GC_TERMINAL_STATUSES = ['sent', 'abandoned'] as const
  * column with no CHECK constraint in either 0030_r2_gc_outbox.sql:6 or the 0036
  * rebuild at 0036_r2_gc_tenant_unique.sql:51, so any string is legal DDL. The
  * repo already relies on that for 'abandoned' (:17-19).
+ *
+ * NOT a tombstone: 'cancelled' is the ONLY non-pending state a later
+ * `enqueueKeys` of the same (tenant, key) resumes back to 'pending'
+ * (`enqueueChunk`'s `setWhere` fence). It has to be — retirement is also the
+ * outcome of a compensation for a *partially applied* hard delete, so the same
+ * key can legitimately be queued again later, and an INSERT that merely ignored
+ * the collision would leak the object in R2 forever behind a row that reads as
+ * "handled".
  */
 export const R2_GC_STATUS_CANCELLED = 'cancelled'
 
@@ -63,6 +73,16 @@ export const R2_GC_STATUS_CANCELLED = 'cancelled'
  * assets.service.ts ASSET_GC_DIRECT_DELETE_BUDGET for the same reasoning).
  */
 export const R2_GC_LIVE_REF_CHUNK_SIZE = 50
+
+/**
+ * Row cap for the probe ONLY on the fallback chain walk (a driver whose select
+ * chain cannot be awaited straight to a row array — see
+ * `findKeysReferencedByLiveAssets`). It is >= the largest chunk the guard ever
+ * asks about, so an honest answer from a real driver can never hit it; a page
+ * that comes back FULL is reported as unverifiable rather than as "no live rows",
+ * because a truncated read cannot prove absence any more than a failed one can.
+ */
+export const R2_GC_LIVE_REF_PROBE_PAGE = R2_GC_LIVE_REF_CHUNK_SIZE
 
 /** Sample keys carried by the loud guard log — never the whole claimed set. */
 const R2_GC_GUARD_LOG_SAMPLE = 10
@@ -377,6 +397,9 @@ export const r2GcRepository = {
    *
    * Only rows that are still 'pending' flip: a row already 'sent' means the
    * object is genuinely gone, and an 'abandoned' row is owed-work evidence.
+   * 'cancelled' is resumable, not final: a later `enqueueKeys` of the same
+   * (tenant, key) puts it back to 'pending' (see `enqueueChunk`), so retiring an
+   * intent here never strands a future delete of the same object key.
    * Returns how many rows were retired (0 on drivers without update). Never
    * throws: compensation is best-effort and must not mask the original error.
    */
@@ -496,8 +519,27 @@ export const r2GcRepository = {
 }
 
 /**
- * Persist one enqueue chunk. True means every key in the chunk is now durable
- * (a UNIQUE collision is the same key already being queued, so it is benign).
+ * Persist one enqueue chunk. True means every key in the chunk is now durable:
+ * either queued by this INSERT, already queued as 'pending' (the same intent, so
+ * the UNIQUE collision is benign), or — for a row a previous pass retired as
+ * 'cancelled' — RESUMED back to 'pending' by the conflict UPDATE below.
+ *
+ * Why not plain `onConflictDoNothing`: 'cancelled' is written by both
+ * `cancelKeys` producers (assets.service compensation) and the sweep's live-row
+ * guard, and `claimPending` only ever selects 'pending'. A later legitimate
+ * hardDelete of the same object key therefore collided with the retired row and
+ * was dropped silently: the ledger kept a row that reads as "handled" while the
+ * object stayed in R2 forever, and nothing in src/ ever lists the bucket. Keys
+ * past ASSET_GC_DIRECT_DELETE_BUDGET (assets.service.ts:738) have no other path.
+ *
+ * The fence is `status = 'cancelled'`, and that is what makes resetting
+ * `attempts`/`next_attempt_at` safe: a row under an active lease is, by
+ * construction, still 'pending' (claimPending leases through `next_attempt_at`
+ * without touching `status`), so this statement can neither disturb an in-flight
+ * holder's lease nor hand a fresh retry budget to a row someone else is working
+ * on. 'sent' (object already gone, prunable) and 'abandoned' (the durable
+ * owed-work record) stay terminal — reviving either would rewrite history the
+ * ledger is keeping on purpose.
  */
 async function enqueueChunk(
   db: Database,
@@ -515,15 +557,30 @@ async function enqueueChunk(
     const insert = db.insert(r2GcOutbox) as unknown as {
       values?: (rows: unknown) => unknown
       onConflictDoNothing?: (args: unknown) => Promise<unknown>
+      onConflictDoUpdate?: (args: unknown) => Promise<unknown>
     } & PromiseLike<unknown>
     if (typeof insert?.values !== 'function') return false
     const pending = insert.values(rows) as unknown as {
       onConflictDoNothing?: (args: unknown) => Promise<unknown>
+      onConflictDoUpdate?: (args: unknown) => Promise<unknown>
     } & PromiseLike<unknown>
+    // Composite target mirrors UNIQUE(tenant_id, object_key) (0036). The
+    // old object_key-only target both relied on a globally-unique column
+    // and silently swallowed a second tenant's row on collision.
+    if (pending && typeof pending.onConflictDoUpdate === 'function') {
+      // `setWhere` (not `targetWhere`): this is the DO UPDATE ... WHERE half, so
+      // the conflict target keeps matching the plain unique index.
+      await pending.onConflictDoUpdate({
+        target: [r2GcOutbox.tenantId, r2GcOutbox.objectKey],
+        set: { status: 'pending', attempts: 0, nextAttemptAt: null },
+        setWhere: eq(r2GcOutbox.status, R2_GC_STATUS_CANCELLED),
+      })
+      return true
+    }
     if (pending && typeof pending.onConflictDoNothing === 'function') {
-      // Composite target mirrors UNIQUE(tenant_id, object_key) (0036). The
-      // old object_key-only target both relied on a globally-unique column
-      // and silently swallowed a second tenant's row on collision.
+      // Degraded driver that cannot express the resume: keep the committed
+      // idempotent-enqueue behaviour. Real D1/drizzle always takes the branch
+      // above, so this only ever runs on stub chains.
       await pending.onConflictDoNothing({
         target: [r2GcOutbox.tenantId, r2GcOutbox.objectKey],
       })
@@ -654,6 +711,57 @@ async function applyGcUpdate(
 }
 
 /**
+ * Await a probe chain into its row array, or report that it never answered.
+ *
+ * Drizzle's select chain is a thenable whose resolution IS the rows, so the
+ * normal (real D1) path is a single `await`. The rest mirrors the chain walker
+ * `claimPending` already commits to for partial drivers (`all` / `orderBy` /
+ * `limit`), so hand-rolled stubs stay readable. Anything that does not resolve
+ * to an array — and a capped page that comes back full — THROWS: the caller
+ * turns that into "unverifiable", which is deliberately not the same answer as
+ * "verified, nothing live".
+ */
+async function resolveProbeRows(chain: unknown, order: unknown, page: number): Promise<string[]> {
+  let value: unknown = chain
+  let capped = false
+  if (!Array.isArray(value)) {
+    const node = (await value) as {
+      all?: () => PromiseLike<unknown> | unknown
+      orderBy?: (o: unknown) => unknown
+      limit?: (n: number) => unknown
+    }
+    if (Array.isArray(node)) value = node
+    else if (typeof node?.all === 'function') value = await node.all()
+    else if (typeof node?.orderBy === 'function') {
+      const ordered = node.orderBy(order) as {
+        all?: () => PromiseLike<unknown> | unknown
+        limit?: (n: number) => unknown
+      } & PromiseLike<unknown>
+      if (typeof ordered?.all === 'function') value = await ordered.all()
+      else if (typeof ordered?.limit === 'function') {
+        const limited = ordered.limit(page) as {
+          all?: () => PromiseLike<unknown> | unknown
+        } & PromiseLike<unknown>
+        capped = true
+        value = typeof limited?.all === 'function' ? await limited.all() : await limited
+      }
+    }
+  }
+  if (!Array.isArray(value)) {
+    throw new Error('live-reference probe did not resolve to a row array')
+  }
+  if (capped && value.length >= page) {
+    throw new Error('live-reference probe page came back full (truncation cannot be ruled out)')
+  }
+  const keys: string[] = []
+  for (const row of value) {
+    const key = (row as { key?: unknown } | null)?.key
+    if (typeof key === 'string' && key.length > 0) keys.push(key)
+  }
+  return keys
+}
+
+/**
  * Which of `keys` are still referenced by a LIVE asset in this tenant scope?
  *
  * "Live" = an `assets` row for the tenant with `deleted_at IS NULL` whose
@@ -663,13 +771,31 @@ async function applyGcUpdate(
  * hard-deleted parent takes its variant rows with it and a variant key under a
  * dead parent is correctly treated as garbage.
  *
- * ONE batched statement per chunk (two per chunk: originals, then variants),
- * never one per key — the sweep claims up to 100 keys and the Worker has a
- * subrequest budget. Returns the subset that must NOT be deleted.
+ * ONE batched statement per chunk (two per chunk: originals, then variants —
+ * the variant read embeds its live-parent subquery instead of JOINing, so it is
+ * still one statement), never one per key — the sweep claims up to 100 keys and
+ * the Worker has a subrequest budget. Resolves with the subset that must NOT be
+ * deleted.
  *
- * Fail-open on the safe side: a driver without select, or a query error, yields
- * an empty set (the pre-fix behaviour), because treating an unreadable key as
- * live would silently stop GC forever. The error itself is logged loudly.
+ * FAILS CLOSED: it REJECTS when a chunk cannot be verified (driver without
+ * `select`, a read error, or a chain that never answers), because the only
+ * consumer of the empty-set answer is `sweepR2GcOutbox`, which turns
+ * "not in this set" into `r2.delete(key)`. The earlier fail-open wording here
+ * claimed a live verdict would "silently stop GC forever" — that claim is false
+ * twice over. An outbox row is not consumed by being read: `claimPending` leaves
+ * `status = 'pending'` and parks the row with a lease in `next_attempt_at`, and
+ * an expired lease is simply reclaimed, so an unverifiable pass costs at most
+ * `r2GcBatchLeaseMs(limit)` of GC latency (60s + 5s per claimed row, i.e. well
+ * under one 15-minute asset_gc interval) and NOT the objects. And the alternative
+ * was worse than "GC stops": a transient D1 read error made live keys look
+ * unreferenced and deleted them permanently.
+ *
+ * The caller must NOT translate this rejection into a `cancelKeys` retirement:
+ * "confirmed live" retires, "unknown" stays pending and is retried. Retiring an
+ * unverified key would convert a transient outage into a permanent leak, since a
+ * 'cancelled' row used to swallow every later legitimate intent for that key.
+ * `sweepR2GcOutbox`'s outer `r2_gc_live_reference_guard_failed` handler
+ * implements exactly that.
  */
 export async function findKeysReferencedByLiveAssets(
   db: Database,
@@ -680,41 +806,72 @@ export async function findKeysReferencedByLiveAssets(
   const uniqueKeys = [...new Set(keys)].filter((k) => k.length > 0)
   const referenced = new Set<string>()
   if (uniqueKeys.length === 0) return referenced
-  if (typeof (db as unknown as { select?: unknown }).select !== 'function') return referenced
+  if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
+    // Loud + fatal: an unreadable driver is not evidence of garbage.
+    logger.error('r2_gc_live_reference_check_unsupported', {
+      tenantId,
+      keys: uniqueKeys.length,
+      reason: 'driver without select cannot answer the live-reference probe; refusing to treat every key as unreferenced',
+    })
+    throw new Error('r2_gc live-reference probe unsupported: driver without select')
+  }
 
+  const page = Math.max(chunkSize, R2_GC_LIVE_REF_PROBE_PAGE)
   for (let i = 0; i < uniqueKeys.length; i += chunkSize) {
     const chunk = uniqueKeys.slice(i, i + chunkSize)
     try {
-      const originals = await db
-        .select({ key: assets.originalKey })
-        .from(assets)
-        .where(
-          and(
-            eq(assets.tenantId, tenantId),
-            isNull(assets.deletedAt),
-            inArray(assets.originalKey, chunk)
-          )
-        )
-      for (const row of originals) if (row?.key) referenced.add(row.key)
+      const originals = await resolveProbeRows(
+        db
+          .select({ key: assets.originalKey })
+          .from(assets)
+          .where(
+            and(
+              eq(assets.tenantId, tenantId),
+              isNull(assets.deletedAt),
+              inArray(assets.originalKey, chunk)
+            )
+          ),
+        asc(assets.originalKey),
+        page
+      )
+      for (const key of originals) referenced.add(key)
 
-      const variants = await db
-        .select({ key: assetVariants.objectKey })
-        .from(assetVariants)
-        .innerJoin(assets, eq(assetVariants.assetId, assets.id))
-        .where(
-          and(
-            eq(assets.tenantId, tenantId),
-            isNull(assets.deletedAt),
-            inArray(assetVariants.objectKey, chunk)
-          )
-        )
-      for (const row of variants) if (row?.key) referenced.add(row.key)
+      // Live-parent variants, spelled with the same `IN (subquery)` idiom
+      // `claimPending` uses for its lease rather than an explicit JOIN: it is one
+      // statement with the same semantics (`assets.id` is the PK, so a JOIN
+      // could only duplicate rows), and it keeps the read expressible on the
+      // partial chains `claimPending` already walks — a driver that cannot build
+      // a JOIN must not become a driver that cannot answer the guard.
+      const liveAssetIds = db
+        .select({ id: assets.id })
+        .from(assets)
+        .where(and(eq(assets.tenantId, tenantId), isNull(assets.deletedAt)))
+      const variants = await resolveProbeRows(
+        db
+          .select({ key: assetVariants.objectKey })
+          .from(assetVariants)
+          .where(
+            and(
+              inArray(assetVariants.assetId, liveAssetIds),
+              inArray(assetVariants.objectKey, chunk)
+            )
+          ),
+        asc(assetVariants.objectKey),
+        page
+      )
+      for (const key of variants) referenced.add(key)
     } catch (err) {
+      // Logged, then RE-THROWN. Swallowing here used to make the batch look
+      // garbage-collectable; the sweep's fail-closed guard is the only correct
+      // handler for this error.
       logger.error('r2_gc_live_reference_check_failed', {
         tenantId,
         keys: chunk.length,
+        chunkIndex: Math.floor(i / chunkSize),
         error: err instanceof Error ? err.message : String(err),
+        note: 'unverifiable chunk; the sweep must skip this pass instead of deleting',
       })
+      throw err
     }
   }
   return referenced
@@ -781,9 +938,15 @@ export async function sweepR2GcOutbox(
       for (const hit of hits) liveKeys.add(hit)
     }
   } catch (err) {
-    // Defensive: the helper swallows per-chunk errors, so reaching here means
-    // something structural broke. Deleting anyway risks data loss; skipping the
-    // pass costs one cron interval of GC latency. Fail closed.
+    // The helper REJECTS on any chunk it could not verify, so this is the normal
+    // path for a D1 read outage (not just a structural break). Deleting anyway
+    // risks data loss; skipping the pass costs at most the claim lease
+    // (r2GcBatchLeaseMs: 60s + 5s/row, under one asset_gc cron interval) because
+    // claimed rows stay 'pending' with their lease. Fail closed.
+    //
+    // Deliberately BEFORE the retirement block: unverifiable keys must not be
+    // cancelled. Only a probe that ANSWERED "live" may retire an intent, or a
+    // transient outage would become a permanent leak via the cancelled tombstone.
     logger.error('r2_gc_live_reference_guard_failed', {
       tenantId: opts.tenantId ?? 'unscoped',
       claimed: rows.length,

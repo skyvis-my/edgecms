@@ -548,9 +548,19 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const handlePublishNow = async () => {
     if (!entry) return
     try {
-      const published = await publishMutation.mutateAsync(entry.id)
-      if (!published) return
-      toast.success('Entry published successfully')
+      const result = await publishMutation.mutateAsync(entry.id)
+      if (!result?.entry) return
+      // `schedulerSyncRequired` is "could not confirm the DO cancel", never
+      // "nothing was armed": the transition the entry was already scheduled for
+      // may still fire. Saying "published successfully" there hides an unwanted
+      // publish behind a green toast.
+      if (result.schedulerSyncRequired) {
+        toast.warning(
+          'Published, but schedule cancellation is unconfirmed — the entry may still publish on its old schedule.'
+        )
+      } else {
+        toast.success('Entry published successfully')
+      }
     } catch {
       toast.error('Failed to publish entry')
     }
@@ -559,9 +569,15 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const handleUnpublishNow = async () => {
     if (!entry) return
     try {
-      const unpublished = await unpublishMutation.mutateAsync(entry.id)
-      if (!unpublished) return
-      toast.success('Entry unpublished (moved to draft)')
+      const result = await unpublishMutation.mutateAsync(entry.id)
+      if (!result?.entry) return
+      if (result.schedulerSyncRequired) {
+        toast.warning(
+          'Unpublished, but schedule cancellation is unconfirmed — the entry may still publish.'
+        )
+      } else {
+        toast.success('Entry unpublished (moved to draft)')
+      }
     } catch {
       toast.error('Failed to unpublish entry')
     }

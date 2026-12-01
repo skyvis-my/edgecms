@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, asc, eq, gte, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { clampCount } from '@/shared/utils/pagination'
 import { scheduleIntents } from '@/database/schema/scheduling.schema'
@@ -6,6 +6,7 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { cancelSchedule as cancelScheduleDO, notifySchedule } from './scheduler.service'
 
 /** Row type inferred from the schedule_intents table. */
@@ -24,6 +25,19 @@ export const SCHEDULE_INTENT_RETRY_DELAY_MS = 5 * 60 * 1000
  * twice; a crashed sweep's lease expires and the intent is reclaimed.
  */
 export const SCHEDULE_INTENT_CLAIM_LEASE_MS = 5 * 60 * 1000
+
+/**
+ * Attempts bound for open intents (R7 defect 3). markFailed increments
+ * `attempts` with no cap, and claimPending orders by asc(createdAt) with a
+ * bounded limit — so permanently-failing rows (e.g. an intent whose every DO
+ * call throws) eventually occupy every sweeper slot and starve newer
+ * intents. claimPending therefore refuses rows at/above this bound;
+ * sweepScheduleIntents logs + meters them (schedule_intent_exhausted /
+ * schedule_intents_exhausted_total) so they are visible, not silently
+ * skipped. 10 mirrors TRANSITION_MAX_RETRIES on the DO side; at the 5-minute
+ * retry delay this spans ~50 minutes of real DO retries.
+ */
+export const SCHEDULE_INTENT_MAX_ATTEMPTS = 10
 
 /**
  * Completion fence derived from the claim lease.
@@ -86,13 +100,20 @@ export const scheduleIntentsRepository = {
     try {
       if (!hasUpdate(db) && !hasInsert(db)) return
       const now = new Date().toISOString()
+      // R7 defect 4: tenant_scope records the DO partition the ARM lives in.
+      // A write with NO explicit scope (scopeless cancel / relay sweep) must
+      // PRESERVE the stored partition — COALESCE semantics on the UPDATE and
+      // on-conflict paths — instead of migrating the row to 'global', which
+      // hides a live tenant DO arm from both this cancel and the sweeper.
+      // An undefined scope on the INSERT path still defaults to 'global'.
+      const hasScopedInput = input.tenantScope !== undefined
       const scope = input.tenantScope ?? 'global'
       if (hasUpdate(db)) {
         const updated = await db
           .update(scheduleIntents)
           .set({
             scheduledAt: input.scheduledAt,
-            tenantScope: scope,
+            ...(hasScopedInput ? { tenantScope: scope } : {}),
             status: input.status,
             nextAttemptAt: null,
             updatedAt: now,
@@ -127,7 +148,7 @@ export const scheduleIntentsRepository = {
           target: [scheduleIntents.entryId, scheduleIntents.transitionType],
           set: {
             scheduledAt: input.scheduledAt,
-            tenantScope: scope,
+            ...(hasScopedInput ? { tenantScope: scope } : {}),
             status: input.status,
             nextAttemptAt: null,
             updatedAt: now,
@@ -203,6 +224,9 @@ export const scheduleIntentsRepository = {
    * The returned rows carry the lease token in `nextAttemptAt` — pass it as
    * the `claimFence` of markDone/markFailed so completion writes cannot
    * clobber state that changed while the intent was in flight.
+   * Rows whose attempts reached SCHEDULE_INTENT_MAX_ATTEMPTS are NOT claimed
+   * (starvation fence, R7 defect 3) — see findExhaustedOpen for the visible
+   * counterpart of that bound.
    */
   async claimPending(db: Database, requestedLimit = 20, tenantScope?: string): Promise<ScheduleIntentRow[]> {
     if (!hasSelect(db)) return []
@@ -213,6 +237,7 @@ export const scheduleIntentsRepository = {
     const conditions = [
       inArray(scheduleIntents.status, ['pending', 'cancelled']),
       or(isNull(scheduleIntents.nextAttemptAt), lte(scheduleIntents.nextAttemptAt, now)),
+      lt(scheduleIntents.attempts, SCHEDULE_INTENT_MAX_ATTEMPTS),
       ...(tenantScope !== undefined ? [eq(scheduleIntents.tenantScope, tenantScope)] : []),
     ]
 
@@ -285,6 +310,107 @@ export const scheduleIntentsRepository = {
     }
     if (typeof chain.all === 'function') return (await chain.all()).slice(0, limit)
     return ((await chain) as ScheduleIntentRow[]).slice(0, limit)
+  },
+
+  /**
+   * Open intents whose attempts reached SCHEDULE_INTENT_MAX_ATTEMPTS — the
+   * rows claimPending now refuses (R7 defect 3). Read-only; the sweep reports
+   * them so exhaustion is observable instead of silent. Best-effort like the
+   * rest of the module: [] on drivers without select and on any error.
+   */
+  async findExhaustedOpen(
+    db: Database,
+    requestedLimit = 20,
+    tenantScope?: string
+  ): Promise<ScheduleIntentRow[]> {
+    if (!hasSelect(db)) return []
+    const limit = clampCount(requestedLimit, 20, 100)
+    try {
+      const chain = db
+        .select()
+        .from(scheduleIntents)
+        .where(
+          and(
+            inArray(scheduleIntents.status, ['pending', 'cancelled']),
+            gte(scheduleIntents.attempts, SCHEDULE_INTENT_MAX_ATTEMPTS),
+            ...(tenantScope !== undefined ? [eq(scheduleIntents.tenantScope, tenantScope)] : [])
+          )
+        ) as unknown as {
+        orderBy?: (order: unknown) => unknown
+        limit?: (n: number) => unknown
+        all?: () => Promise<ScheduleIntentRow[]>
+      } & PromiseLike<ScheduleIntentRow[]>
+      if (!chain) return []
+      let rows: ScheduleIntentRow[] = []
+      if (typeof chain.orderBy === 'function') {
+        const ordered = chain.orderBy(asc(scheduleIntents.createdAt)) as unknown as {
+          limit?: (n: number) => unknown
+          all?: () => Promise<ScheduleIntentRow[]>
+        } & PromiseLike<ScheduleIntentRow[]>
+        if (typeof ordered.limit === 'function') {
+          const limited = ordered.limit(limit) as unknown as {
+            all?: () => Promise<ScheduleIntentRow[]>
+          } & PromiseLike<ScheduleIntentRow[]>
+          rows = typeof limited.all === 'function' ? await limited.all() : ((await limited) as ScheduleIntentRow[])
+        } else if (typeof ordered.all === 'function') {
+          rows = (await ordered.all()).slice(0, limit)
+        } else {
+          rows = ((await ordered) as ScheduleIntentRow[]).slice(0, limit)
+        }
+      } else if (typeof chain.all === 'function') {
+        rows = (await chain.all()).slice(0, limit)
+      } else {
+        rows = ((await chain) as ScheduleIntentRow[]).slice(0, limit)
+      }
+      // Mock-driver guard: partial fakes ignore WHERE, so re-apply the
+      // bound client-side before anything is reported.
+      return rows.filter(
+        (row) =>
+          row &&
+          (row.status === 'pending' || row.status === 'cancelled') &&
+          typeof row.attempts === 'number' &&
+          row.attempts >= SCHEDULE_INTENT_MAX_ATTEMPTS
+      )
+    } catch (err) {
+      logger.warn('schedule_intent_exhausted_scan_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return []
+    }
+  },
+
+  /**
+   * All intent rows for one entry (both transition types, any status).
+   * Used by the durable-cancel path to resolve the DO partition each arm
+   * lives in (R7 defect 4) instead of assuming the caller's scope.
+   * Best-effort: [] on drivers without select and on any error.
+   */
+  async listIntentsForEntry(
+    db: Database,
+    entryId: string
+  ): Promise<Array<Pick<ScheduleIntentRow, 'transitionType' | 'tenantScope' | 'status'>>> {
+    if (!hasSelect(db)) return []
+    try {
+      const chain = db
+        .select({
+          transitionType: scheduleIntents.transitionType,
+          tenantScope: scheduleIntents.tenantScope,
+          status: scheduleIntents.status,
+        })
+        .from(scheduleIntents)
+        .where(eq(scheduleIntents.entryId, entryId)) as unknown as {
+        all?: () => Promise<Array<Pick<ScheduleIntentRow, 'transitionType' | 'tenantScope' | 'status'>>>
+      } & PromiseLike<Array<Pick<ScheduleIntentRow, 'transitionType' | 'tenantScope' | 'status'>>>
+      if (!chain) return []
+      if (typeof chain.all === 'function') return await chain.all()
+      return (await chain) as Array<Pick<ScheduleIntentRow, 'transitionType' | 'tenantScope' | 'status'>>
+    } catch (err) {
+      logger.warn('schedule_intent_list_failed', {
+        entryId,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return []
+    }
   },
 }
 
@@ -438,6 +564,34 @@ async function logFencedOut(
   })
 }
 
+/**
+ * Surface intents past SCHEDULE_INTENT_MAX_ATTEMPTS (see claimPending).
+ * logger.error (not warn): these rows are dead-lettered — the DO transition
+ * they guard may still be armed and nothing will reconcile them automatically.
+ * Never throws, never affects the sweep result.
+ */
+async function reportExhaustedIntents(db: Database, tenantScope?: string): Promise<void> {
+  try {
+    const exhausted = await scheduleIntentsRepository.findExhaustedOpen(db, 20, tenantScope)
+    for (const row of exhausted) {
+      logger.error('schedule_intent_exhausted', {
+        entryId: row.entryId,
+        transitionType: row.transitionType,
+        tenantScope: row.tenantScope,
+        scheduledAt: row.scheduledAt,
+        status: row.status,
+        attempts: row.attempts,
+      })
+      incrementMetric('schedule_intents_exhausted_total', {
+        transition_type: String(row.transitionType),
+      })
+    }
+  } catch {
+    // Reporting must not take the sweep down; the claim itself already failed
+    // closed (the rows stay unclaimed).
+  }
+}
+
 export type ScheduleSweepResult = {
   claimed: number
   notified: number
@@ -478,6 +632,10 @@ export async function sweepScheduleIntents(
     return result
   }
   result.claimed = intents.length
+
+  // Exhausted rows are skipped by claimPending; report them (log + meter) so
+  // a permanently-failing intent is an alarm, not an invisible backlog.
+  await reportExhaustedIntents(db, opts.tenantScope)
 
   for (const intent of intents) {
     const transition = intent.transitionType as ScheduleTransitionType

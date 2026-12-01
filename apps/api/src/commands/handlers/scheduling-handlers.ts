@@ -61,6 +61,51 @@ export async function cancelDurableSchedule(
 }
 
 /**
+ * Which DO partition holds each transition's arm for this entry (R7 defect 4).
+ *
+ * `tenant_scope` on the intent row records the partition the arm was NOTIFIED
+ * into (the schedule handlers write it from ctx.tenantScope). A cancel must
+ * de-arm THAT partition: using the caller's scope instead sends /remove to a
+ * DO that never held the arm (a scopeless REST/system cancel always hits
+ * 'global'), while the tenant DO keeps firing and — because the row was just
+ * rewritten to 'global' and marked done — the sweeper never reconciles it.
+ * Resolution order per transition: stored row scope → caller scope → 'global'.
+ * Best-effort: a missing method (mocked module), driver without select, or any
+ * throw degrades to caller scope — i.e. the pre-fix behavior, never worse.
+ */
+type ArmedScopes = { publish: string; unpublish: string }
+
+async function resolveArmedScopes(
+  db: Database,
+  entryId: string,
+  callerScope: string | undefined
+): Promise<ArmedScopes> {
+  const fallback = callerScope ?? 'global'
+  const scopes: ArmedScopes = { publish: fallback, unpublish: fallback }
+  const list = (
+    scheduleIntentsRepository as unknown as {
+      listIntentsForEntry?: (
+        db: Database,
+        entryId: string
+      ) => Promise<Array<{ transitionType: string; tenantScope: string }>>
+    }
+  ).listIntentsForEntry
+  if (typeof list !== 'function') return scopes
+  try {
+    for (const row of await list.call(scheduleIntentsRepository, db, entryId)) {
+      if (row.transitionType !== 'publish' && row.transitionType !== 'unpublish') continue
+      if (typeof row.tenantScope === 'string' && row.tenantScope.trim().length > 0) {
+        scopes[row.transitionType] = row.tenantScope
+      }
+    }
+  } catch {
+    // listIntentsForEntry already degrades internally; this guards a broken
+    // partial mock. Fall back to the caller scope.
+  }
+  return scopes
+}
+
+/**
  * `cancelDurableSchedule` without a CommandContext.
  *
  * The REST entry boundary (entries.controller.ts) owns the same three inputs —
@@ -83,26 +128,29 @@ export async function cancelArmedSchedule(
   tenantScope: string | undefined,
   entryId: string
 ): Promise<boolean> {
+  // Read the armed partitions BEFORE writing (the cancel upserts below may
+  // create rows; the read is what tells us where the DO arms actually are).
+  const armed = await resolveArmedScopes(db, entryId, tenantScope)
   await scheduleIntentsRepository.upsertIntent(db, {
     entryId,
     transitionType: 'publish',
     scheduledAt: null,
-    tenantScope,
+    tenantScope: armed.publish,
     status: 'cancelled',
   })
   await scheduleIntentsRepository.upsertIntent(db, {
     entryId,
     transitionType: 'unpublish',
     scheduledAt: null,
-    tenantScope,
+    tenantScope: armed.unpublish,
     status: 'cancelled',
   })
 
   let schedulerSyncRequired = false
   try {
     if (env) {
-      await cancelScheduleDO(env as unknown as Env, entryId, 'publish', { tenantScope: tenantScope ?? 'global' })
-      await cancelScheduleDO(env as unknown as Env, entryId, 'unpublish', { tenantScope: tenantScope ?? 'global' })
+      await cancelScheduleDO(env as unknown as Env, entryId, 'publish', { tenantScope: armed.publish })
+      await cancelScheduleDO(env as unknown as Env, entryId, 'unpublish', { tenantScope: armed.unpublish })
       // Only done when the DO confirms: without env there is nothing to
       // confirm against, so the intents stay open for the sweeper.
       await scheduleIntentsRepository.markDone(db, entryId, 'publish')

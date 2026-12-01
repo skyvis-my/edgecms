@@ -4,7 +4,11 @@ import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
-import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+  superAdminEmailSubject,
+} from '@/auth/super-admin'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
@@ -138,14 +142,20 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
     }
     const idempotencyKey = resolvedKey.key
   
-    // R2-D3: mirror the boundary super-admin email grant
-    // (auth/api-security.plugin.ts) so the engine-side gate agrees with the
-    // HTTP gate for email-configured super admins whose persisted DB role is
-    // viewer/null. Same helpers, same env allowlist — no second source of
-    // truth.
-    const userEmail = (user as { email?: unknown } | undefined)?.email
+    // R2-D3 / R7-F2: resolve the email-allowlist grant with the SAME subject the
+    // HTTP boundary uses (auth/api-security.plugin.ts:456, and the assets/users/
+    // tenants/plugins/system/sync/webhooks/public controllers) —
+    // `superAdminEmailSubject(user)`, which reads `email` and `emailVerified` off
+    // one object so the address can never travel without its verification verdict.
+    // Until R7 this call site passed the DEPRECATED string tombstone, which is
+    // hard-wired to `false`, so an owner who exists only in SUPER_ADMIN_EMAILS
+    // (persisted role viewer/null) passed api-security's `manage:all` and was then
+    // denied by `authorizeCommandExecution` — the boundary and the engine did not
+    // agree. This widens nothing the boundary had not already granted: it forwards
+    // the same verified-allowlist decision, and an UNVERIFIED allowlisted address
+    // still resolves to `false` inside the predicate (auth/super-admin.ts:83).
     const actorSuperAdminByEmail = isSuperAdminEmail(
-      typeof userEmail === 'string' ? userEmail : null,
+      superAdminEmailSubject(user),
       parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS)
     )
 

@@ -100,6 +100,20 @@ export interface CommandQueueItem {
   syncedAt?: string
   error?: string
   serverState?: Record<string, unknown> // For conflict resolution
+  /**
+   * ISO timestamp written by the engine when the row moves pending -> syncing
+   * (E1). The reclaim sweeper uses it to distinguish "another tab is live on
+   * this row" from "a dead tab left this row behind". Deliberately NOT in any
+   * Dexie schema index list: unindexed properties need no version bump, and the
+   * sweeper finds candidates through the existing `[tenantSlug+status]` index.
+   * Absent means "claimed by a build predating this field" — age unknowable.
+   */
+  claimedAt?: string
+  /**
+   * Consecutive `CONCURRENT_REQUEST` re-queues (E5 retry budget). Unindexed,
+   * same as `claimedAt`; cleared on any terminal marking.
+   */
+  concurrentRetries?: number
 }
 
 /**

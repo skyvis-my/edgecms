@@ -326,6 +326,37 @@ export function useDuplicateEntry() {
 }
 
 /**
+ * Result of a publish/unpublish command, split into the row the cache needs and
+ * the degradation flag the UI needs.
+ *
+ * `schedulerSyncRequired` means the API could NOT confirm the Durable Object
+ * cancel, i.e. the entry may still fire the transition it was armed for. The
+ * server is explicit that this must never read as "nothing was armed"
+ * (apps/api/src/commands/handlers/publishing-handlers.ts:94,178 and
+ * apps/api/src/entries/entries.controller.ts:243-244,279-280), so the caller
+ * must not be handed a bare success.
+ *
+ * It arrives as an untyped key: the command envelope types its payload as
+ * `Record<string, unknown>` (packages/schemas/src/commands.ts:216), so nothing in
+ * the generated client names it. Read it defensively and never default it to true.
+ */
+export type EntryTransitionResult = {
+  entry: Entry | undefined
+  schedulerSyncRequired: boolean
+}
+
+function readEntryTransitionResult(data: unknown): EntryTransitionResult {
+  if (typeof data !== 'object' || data === null) {
+    return { entry: undefined, schedulerSyncRequired: false }
+  }
+  const { schedulerSyncRequired, ...entry } = data as Record<string, unknown>
+  return {
+    entry: entry as Entry,
+    schedulerSyncRequired: schedulerSyncRequired === true,
+  }
+}
+
+/**
  * Hook to publish an entry now via the command system
  */
 export function usePublishEntry() {
@@ -336,9 +367,9 @@ export function usePublishEntry() {
     mutationFn: async (id: string) => {
       const command = buildPublishNowCommand(id)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry | undefined
+      return readEntryTransitionResult(result.data)
     },
-    onSuccess: (entry, id) => invalidateSavedEntry(queryClient, id, entry),
+    onSuccess: (data, id) => invalidateSavedEntry(queryClient, id, data.entry),
   })
 }
 
@@ -353,9 +384,9 @@ export function useUnpublishEntry() {
     mutationFn: async (id: string) => {
       const command = buildUnpublishNowCommand(id)
       const result = await executeCommand.mutateAsync(command)
-      return result.data as Entry | undefined
+      return readEntryTransitionResult(result.data)
     },
-    onSuccess: (entry, id) => invalidateSavedEntry(queryClient, id, entry),
+    onSuccess: (data, id) => invalidateSavedEntry(queryClient, id, data.entry),
   })
 }
 

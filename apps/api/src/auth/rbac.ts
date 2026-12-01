@@ -96,9 +96,17 @@ const actorSessionCache = new WeakMap<Request, Promise<ActorSessionDetails>>()
  *   revision checks apply after `AUTH_REVISION_CHECK_AFTER_SECONDS` (60s,
  *   auth/auth-revision.ts) and the token self-expires at 600s
  *   (auth/jwt.ts:`ACCESS_TOKEN_DEFAULT_TTL_SECONDS`). A global-role bump
- *   (`bumpGlobalAuthRevision`) cuts that to <=60s; nothing in the API wires a
- *   bump to sign-out yet, so a plain logout stays bounded by the 600s TTL for
- *   already-minted bearer tokens (session cookies die immediately).
+ *   (`bumpGlobalAuthRevision`) cuts that to <=60s — but the bump has no caller
+ *   and cannot yet have one: no in-app route writes `user.role` (users.controller
+ *   is listing-only, the better-auth admin plugin is not installed, and the only
+ *   `.set({ role })` in the repo is the tenant-member role, fenced by `rv`).
+ *   Out-of-band D1/seed role changes are therefore bounded by the full 600s TTL,
+ *   not 60s. `bumpGlobalAuthRevision` has its mint side (app.ts:324, the single
+ *   minter) and check side (access-token-guard.ts:83,113) fully wired, so wiring
+ *   a bump to sign-out would immediately activate the fence; that is a
+ *   session-semantics decision (a user-scoped bump over-revokes the user's other
+ *   devices) and is held for the owner. A plain logout also stays bounded by the
+ *   600s TTL for already-minted bearer tokens (session cookies die immediately).
  *
  * Callers that need the authoritative global role inside the 300s window must
  * read `usersRepository.findRoleById`, not this function.

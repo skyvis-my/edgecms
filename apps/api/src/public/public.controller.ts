@@ -12,7 +12,12 @@ import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { clampPage, clampPerPage, parsePositiveInt } from '@/shared/utils/pagination'
-import { publicService, type ImageTransformOptions, type PublicCacheMeta } from './public.service'
+import {
+  publicService,
+  type ImageTransformOptions,
+  type PublicCacheMeta,
+  type PublicContentPayload,
+} from './public.service'
 import { buildAssetCacheTags } from './asset-cache-tags'
 import { generatePreviewToken, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
@@ -121,6 +126,8 @@ function setPublicCacheHeaders(
   // R6-U: the populate statement budget stopped a relation descent short on this
   // generation. Surface it (before any early return) so a client can tell a
   // truncated payload from a complete one; never derived from request input.
+  // R7-A: the header is NOT the whole signal — a typed client reads the body. See
+  // `withPopulateTruncation`.
   if (populateTruncated) {
     headers['X-EdgeCMS-Populate-Truncated'] = 'depth'
   }
@@ -147,6 +154,26 @@ function setPublicCacheHeaders(
       headers[key] = value
     }
   }
+}
+
+/**
+ * Compose the public content response body.
+ *
+ * The truncation flag MUST live in the body: an Eden `treaty<App>` consumer destructures
+ * `{ data, error }` and never inspects a custom header on a 200, so a header-only signal
+ * leaves a degraded payload indistinguishable from a complete one — which is precisely
+ * what the populate budget exists to prevent. `PublicContentPayload` declares the key, so
+ * it lands in the inferred response type for every public content GET.
+ *
+ * Composed here rather than in the service so the flag is never part of the bytes written
+ * to KV (a cache hit cannot re-derive truncation), and added ONLY when true, so a complete
+ * payload keeps its existing shape.
+ */
+function withPopulateTruncation(
+  payload: PublicContentPayload,
+  { populateTruncated }: PublicCacheMeta
+): PublicContentPayload {
+  return populateTruncated ? { ...payload, populateTruncated: true } : payload
 }
 
 export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
@@ -328,7 +355,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
       if (singletonFallback.success) {
         setPublicCacheHeaders(set.headers, singletonFallback.data.cache)
-        return singletonFallback.data.payload
+        return withPopulateTruncation(singletonFallback.data.payload, singletonFallback.data.cache)
       }
     }
 
@@ -340,7 +367,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     setPublicCacheHeaders(set.headers, result.data.cache)
 
-    return result.data.payload
+    return withPopulateTruncation(result.data.payload, result.data.cache)
   })
   .get('/:collectionSlug/:entryIdOrSlug', {
     params: t.Object({
@@ -385,7 +412,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     setPublicCacheHeaders(set.headers, result.data.cache)
 
-    return result.data.payload
+    return withPopulateTruncation(result.data.payload, result.data.cache)
   })
   .get('/singleton/:collectionSlug', {
     params: t.Object({
@@ -422,7 +449,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
 
     setPublicCacheHeaders(set.headers, result.data.cache)
 
-    return result.data.payload
+    return withPopulateTruncation(result.data.payload, result.data.cache)
   })
   .post('/preview-token', {
     auth: true,

@@ -139,6 +139,133 @@ async function compensateGcIntents(
   }
 }
 
+/**
+ * Durable rollback of orphaned R2 keys after a failed upload — mirrors the
+ * three-phase shape of `hardDelete` in this same file, including its ordering
+ * rationale: the outbox row is the only durable copy of an object key (nothing
+ * in src/ ever calls r2.list), so the intent must be written before anything
+ * that destroys a reference to the key.
+ *
+ * Phase order (the order IS the invariant):
+ *   1. `enqueueKeys` FIRST, before every destructive step: an invocation that
+ *      dies right after this await still leaves the keys named in the ledger.
+ *      `afterIntent` (the variant path passes the half-created asset-row
+ *      removal) runs immediately after the intent, so the row the sweep's
+ *      live-reference guard could use to retire these intents is gone before
+ *      the inline-delete loop stretches the window.
+ *   2. The inline `r2.delete` calls are an optimization, never the guarantee:
+ *      success finalises the row 'sent'; a rejection is counted into
+ *      `r2Failures` and left 'pending' (via markFailedByKey) for
+ *      sweepR2GcOutbox to retry with backoff. Key count is bounded by
+ *      1 + MAX_ASSET_VARIANTS, well inside ASSET_GC_DIRECT_DELETE_BUDGET, so
+ *      there is no deferred remainder to log here.
+ *   3. Failures are logged BY KEY (bounded sample, the `sampleKeys` idiom in
+ *      compensateGcIntents) and counted in metrics — never a count-only warn
+ *      whose orphan set cannot be reconstructed.
+ *
+ * There is deliberately NO compensateGcIntents call here: compensateGcIntents
+ * CANCELS intents to protect live rows, but this path removes the asset row
+ * because the upload genuinely failed — the intent must outlive the row, and
+ * there is no live row left to defend.
+ *
+ * HONEST LIMIT (same blind spot as the one documented in hardDelete): a Worker
+ * invocation aborted BETWEEN the awaits runs no catch block at all, so this
+ * compensation is best-effort. What contains that window is the phase order
+ * above — the intent lands before anything destructive — NOT this code. And if
+ * enqueueKeys itself fails (`durable === false`), these keys exist only in the
+ * log lines below: anything whose inline delete then also fails is a permanent
+ * leak, which is exactly why that branch is loud (event + metric).
+ */
+async function rollbackUploadedKeys(
+  db: Database,
+  r2: R2Bucket,
+  tenantScope: string,
+  keys: string[],
+  opts: {
+    event: string
+    phase: 'upload_original' | 'upload_variants'
+    assetId: string
+    context?: Record<string, unknown>
+    error: unknown
+    /** Destructive DB step run immediately after the durable intent lands. */
+    afterIntent?: () => Promise<unknown>
+  }
+): Promise<void> {
+  const durable = await r2GcRepository.enqueueKeys(db, tenantScope, keys).catch(() => false)
+  if (durable) incrementMetric('asset_gc_rollback_enqueued_total', { phase: opts.phase })
+
+  // Row removal stays best-effort by design — the caller-facing error must
+  // remain the upload failure, not the cleanup — but it is no longer silent:
+  // the outcome rides along in the rollback event.
+  let rowRetired: boolean | undefined
+  if (opts.afterIntent) {
+    rowRetired = true
+    try {
+      await opts.afterIntent()
+    } catch {
+      rowRetired = false
+    }
+  }
+
+  const r2Failures: string[] = []
+  const outcomes = await settleInChunks(keys, ASSET_GC_CHUNK_SIZE, async (key) => {
+    try {
+      await r2.delete(key)
+      if (durable) await r2GcRepository.markSentByKey(db, key, tenantScope)
+    } catch (err) {
+      // Same finalisation idiom as hardDelete: the row keeps a retry budget
+      // instead of silently swallowing the rejection the old allSettled ate.
+      if (durable) await r2GcRepository.markFailedByKey(db, key, tenantScope)
+      throw err
+    }
+  })
+  keys.forEach((key, index) => {
+    if (outcomes[index]?.status === 'rejected') r2Failures.push(key)
+  })
+
+  if (!durable) {
+    logger.warn('asset_gc_outbox_unavailable', {
+      tenantId: tenantScope,
+      phase: opts.phase,
+      assetId: opts.assetId,
+      keys: keys.length,
+      // Bounded sample, consistent with the compensation/guard logs.
+      sampleKeys: keys.slice(0, 10),
+      note: 'upload-rollback delete intents could not be persisted; any object whose inline delete also failed exists only in this log line',
+    })
+    incrementMetric('asset_gc_outbox_unavailable_total', { reason: 'upload_rollback' })
+  }
+
+  logger.warn(opts.event, {
+    tenantId: tenantScope,
+    phase: opts.phase,
+    assetId: opts.assetId,
+    ...opts.context,
+    keysAttempted: keys.length,
+    sampleKeys: keys.slice(0, 10),
+    r2Failures: r2Failures.length,
+    failedKeys: r2Failures.slice(0, 10),
+    durable,
+    ...(rowRetired === undefined ? {} : { rowRetired }),
+    error: opts.error instanceof Error ? opts.error.message : String(opts.error),
+  })
+
+  // Keep the established alert name firing on every path where the cleanup
+  // itself failed (it used to fire only on the original path), now with the
+  // keys and the durability flag so the orphan set is reconstructable even
+  // when the ledger write did not.
+  if (r2Failures.length > 0 && opts.event !== 'asset_orphan_cleanup_failed') {
+    logger.warn('asset_orphan_cleanup_failed', {
+      tenantId: tenantScope,
+      phase: opts.phase,
+      assetId: opts.assetId,
+      count: r2Failures.length,
+      failedKeys: r2Failures.slice(0, 10),
+      durable,
+    })
+  }
+}
+
 /** Asset tag rows deleted per statement, matching the tag-read chunk convention. */
 const ASSET_TAG_DELETE_CHUNK_SIZE = 50
 
@@ -472,12 +599,16 @@ export const assetsService = {
         updatedAt: now,
       })
     } catch (err) {
-      await r2.delete(originalKey).catch((deleteErr) => {
-        logger.warn('asset_orphan_cleanup_failed', {
-          assetId,
-          objectKey: originalKey,
-          error: deleteErr instanceof Error ? deleteErr.message : String(deleteErr),
-        })
+      // The asset row never committed, so the ledger is the ONLY durable copy
+      // of originalKey: enqueue the intent before attempting cleanup (same
+      // ordering rationale as hardDelete). The inline delete stays as the
+      // optimization it always was; a failure now keeps the key 'pending' for
+      // sweepR2GcOutbox instead of leaking it behind a swallowed rejection.
+      await rollbackUploadedKeys(db, r2, tenantScope, [originalKey], {
+        event: 'asset_orphan_cleanup',
+        phase: 'upload_original',
+        assetId,
+        error: err,
       })
       throw err
     }
@@ -498,14 +629,22 @@ export const assetsService = {
     } catch (err) {
       // Compensate: remove variant objects (and the original) uploaded above,
       // plus the D1 asset row (otherwise it dangles at a deleted originalKey).
-      await Promise.allSettled(
-        [...uploadedVariantKeys, originalKey].map((key) => r2.delete(key))
-      ).catch(() => undefined)
-      await db.delete(assets).where(eq(assets.id, assetId)).catch(() => undefined)
-      logger.warn('asset_variant_orphan_cleanup', {
+      // The previous shape was leak-only: Promise.allSettled can never reject,
+      // so the trailing .catch was dead code and every individual r2.delete
+      // rejection was discarded uncounted; the warn logged a COUNT instead of
+      // the keys; and the unconditional row delete destroyed the last durable
+      // copy of each key — making any object whose delete failed unreachable
+      // AND billed forever (nothing in src/ ever calls r2.list). Now the keys
+      // go into the GC outbox FIRST (see rollbackUploadedKeys), the inline
+      // deletes stay an optimization, failures are counted and named, and a
+      // delete that failed is retried by sweepR2GcOutbox instead of lost.
+      await rollbackUploadedKeys(db, r2, tenantScope, [...uploadedVariantKeys, originalKey], {
+        event: 'asset_variant_orphan_cleanup',
+        phase: 'upload_variants',
         assetId,
-        variantCount: uploadedVariantKeys.length,
-        error: err instanceof Error ? err.message : String(err),
+        context: { variantCount: uploadedVariantKeys.length },
+        error: err,
+        afterIntent: () => db.delete(assets).where(eq(assets.id, assetId)),
       })
       throw err
     }

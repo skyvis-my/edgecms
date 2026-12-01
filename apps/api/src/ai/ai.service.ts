@@ -9,6 +9,7 @@ import { getLoadedPluginAiTools } from '@/plugins/plugin-loader'
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { unwrapSchema, SchemaError, type TSchema } from '@/shared/schemas/typebox'
+import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
 import { aiRepository } from './ai.repository'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
@@ -379,6 +380,46 @@ function withServerActor(command: CommandEnvelope, userId: string): CommandEnvel
   }
 }
 
+/**
+ * R7-F1: one replay slot per POSITION of a reviewed plan.
+ *
+ * Without a key, `executeSingleCommand`/`handleTransaction` fall back to
+ * `crypto.randomUUID()` for the `processed_commands` id (engine.ts:1287 and the
+ * equivalent in `handleTransaction`), so the ledger can never recognise a
+ * re-execution of the same plan: after the KV write that marks a preview receipt
+ * consumed is lost (or is simply invisible to another isolate —
+ * `consumeReceiptSafely`/`markPreviewReceiptConsumed` are best-effort and the
+ * saga has no rollback), the retry re-runs the commands that already committed
+ * and duplicates their side effects.
+ *
+ * The key is `(receiptId, index)` and NOT a content hash, for two reasons:
+ *  - two legitimately identical suggestions in one reviewed plan must BOTH apply
+ *    (r6y-apply-replay.test.ts pins the equivalent invariant for the import
+ *    lane), and a content key would answer the second slot from the first's
+ *    ledger row and silently drop an approved mutation;
+ *  - the import lane's apply cursor already hashes SET/ROW identity, so a
+ *    content-derived AI key risks colliding with that namespace.
+ *
+ * `receiptId` is server-minted (`rcpt_<uuid>`) and bound to userId + tenant +
+ * plan hash by `verifyPreviewReceipt`, so the slot is scoped to the reviewer's
+ * own reviewed plan; the derivation goes through the shared
+ * `deriveIdempotencyKey` helper so the 128-character ledger bound is enforced
+ * (with the engine's `:subIndex` suffix reserved) instead of being silently
+ * dropped — a dropped key would make a non-idempotent retry look idempotent.
+ *
+ * Returns keys only for an EXECUTING run. A preview stays keyless on purpose:
+ * `executeSingleCommand`'s dry-run pathway terminalizes whatever key it was
+ * given as 'dry_run' (engine.ts:1403 area), so a keyed preview would answer the
+ * later apply from the cached diff and mutate nothing.
+ */
+async function deriveExecutionKeys(receiptId: string, commandCount: number): Promise<string[]> {
+  return Promise.all(
+    Array.from({ length: commandCount }, (_, index) =>
+      deriveAiCommandIdempotencyKey(receiptId, index)
+    )
+  )
+}
+
 export async function executeGeneratedCommands(options: {
   prompt?: string
   previewReceipt?: string
@@ -453,16 +494,23 @@ export async function executeGeneratedCommands(options: {
     }
 
     const results: CommandResult[] = []
-    for (const envelope of receiptCommands) {
+    const executionKeys = await deriveExecutionKeys(
+      verification.receipt.receiptId,
+      receiptCommands.length
+    )
+    for (const [index, envelope] of receiptCommands.entries()) {
       // In multi-command execution, strip previewReceipt on individual commands
       // so executeCommand does not consume the batch receipt prematurely on command 1.
       // The receipt id is carried as transactionId correlation: the engine exempts
       // transaction sub-commands from the mandatory per-command receipt check
       // because this service already verified the batch receipt above.
+      // `idempotencyKey` is server-owned in every branch: positional under the
+      // verified receipt, so a replay of this plan answers from the ledger
+      // instead of re-applying the committed prefix (R7-F1).
       const envelopeToRun =
         receiptCommands.length > 1
-          ? { ...envelope, previewReceipt: undefined, transactionId: previewReceipt }
-          : { ...envelope, previewReceipt }
+          ? { ...envelope, previewReceipt: undefined, transactionId: previewReceipt, idempotencyKey: executionKeys[index] }
+          : { ...envelope, previewReceipt, idempotencyKey: executionKeys[index] }
       const result = await executeCommand(executionContext, envelopeToRun)
       results.push(result)
       // Anything but 'success' ends the batch. The receipt is spent either way:
@@ -552,14 +600,18 @@ export async function executeGeneratedCommands(options: {
   }
 
   const results: CommandResult[] = []
-  for (const envelope of stagedCommands) {
+  const executionKeys = await deriveExecutionKeys(receipt.receiptId, stagedCommands.length)
+  for (const [index, envelope] of stagedCommands.entries()) {
     // Explicit execution (dryRun:false): every AI envelope must carry the
     // preview receipt minted above so the engine can verify it. For batches,
     // correlate via transactionId to avoid premature receipt consumption.
+    // The positional `idempotencyKey` is what makes a retry of THIS reviewed
+    // plan land on the same processed_commands slot instead of minting a fresh
+    // uuid and re-applying work that already committed (R7-F1).
     const envelopeToRun =
       stagedCommands.length > 1
-        ? { ...envelope, previewReceipt: undefined, transactionId: receipt.receiptId }
-        : { ...envelope, previewReceipt: receipt.receiptId }
+        ? { ...envelope, previewReceipt: undefined, transactionId: receipt.receiptId, idempotencyKey: executionKeys[index] }
+        : { ...envelope, previewReceipt: receipt.receiptId, idempotencyKey: executionKeys[index] }
     const result = await executeCommand(executionContext, envelopeToRun)
     results.push(result)
     // Same rule as the replay path: a non-success outcome ends the batch, and

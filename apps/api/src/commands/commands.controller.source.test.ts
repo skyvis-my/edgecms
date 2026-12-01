@@ -120,15 +120,15 @@ describe('commandsController server-owned actor', () => {
     expect(response.status).toBe(403)
   })
 
-  // R2-D3 / CORRECTED by r6-e-f-superadmin-email. The old comment claimed this
+  // R2-D3 / corrected by r6-e-f-superadmin-email. The old comment claimed this
   // threading was safe because it reused "the same helpers" as the HTTP boundary.
   // It was not: it threaded a grant derived from a bare email, so the engine gate
   // inherited the escalation. The boundary rule now requires verification
-  // evidence, and commands.controller.ts still calls the legacy string form —
-  // which is inert — so the engine sees false for an allowlisted UNVERIFIED
-  // address. Follow-up for the commands lane: pass the actor's emailVerified
-  // through superAdminEmailSubject()/the object form so a genuinely verified
-  // owner gets true here again.
+  // evidence. Closed by r7-v: the controller passes
+  // `isSuperAdminEmail(superAdminEmailSubject(user), …)`, so an allowlisted
+  // UNVERIFIED address still resolves to false here, and a verified one now
+  // reaches the engine as true instead of being pinned false by the legacy
+  // string form. The two assertions below are the fence on both halves.
   it('does not thread an allowlisted-but-unverified email into the engine context', async () => {
     mockUserEmail = 'root@example.com'
     mockUserEmailVerified = false

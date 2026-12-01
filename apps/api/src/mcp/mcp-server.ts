@@ -9,6 +9,7 @@ import {
 } from '@/ai/preview-receipt.service'
 import { ragService } from '@/ai/rag.service'
 import { Type, createSchema, SchemaError } from '@/shared/schemas/typebox'
+import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
 import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
 export interface McpJsonRpcRequest {
@@ -204,6 +205,36 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     },
   },
 ]
+
+/**
+ * R7-F1: the replay slot for one POSITION of an MCP-executed preview receipt.
+ *
+ * `edgecms_execute_command` rebuilt its execution envelopes without an
+ * `idempotencyKey`, so the engine minted a fresh `crypto.randomUUID()` per run
+ * and the `processed_commands` ledger could not recognise a retry: once the
+ * best-effort `markPreviewReceiptConsumed` write is lost (or invisible to another
+ * isolate), a second call re-applied mutations that had already committed.
+ *
+ * POSITION-based and never content-based — two identical staged commands must
+ * both apply — and routed through the shared `deriveIdempotencyKey` helper so the
+ * 128-character ledger bound (with the engine's `:subIndex` suffix reserved) is
+ * enforced rather than silently dropped.
+ *
+ * Deliberately the SAME `ai-cmd` namespace `ai.service` uses: the key identifies
+ * (reviewed plan, position), not which surface pressed the button, so a receipt
+ * executed twice across surfaces still cannot duplicate side effects. The
+ * accepted cost is a fail-closed `IDEMPOTENCY_CONFLICT` in the exotic case where
+ * one surface runs a receipt as N separate commands and another runs the same
+ * receipt as one synthesized transaction at position 0 — an error, not a
+ * duplicate.
+ *
+ * `edgecms_preview_command` stays keyless on purpose: the engine terminalizes
+ * whatever key a dry-run carries as 'dry_run', which would answer the later
+ * apply from the cached diff and mutate nothing.
+ */
+function mcpExecutionKey(receiptId: string, index: number): Promise<string> {
+  return deriveAiCommandIdempotencyKey(receiptId, index)
+}
 
 export async function handleMcpToolCall(
   ctx: CommandContext,
@@ -409,12 +440,27 @@ export async function handleMcpToolCall(
         }
 
         const results: CommandResult[] = []
+        // Hoisted so the narrowing on `verification.receipt` survives into the
+        // map callback below.
+        const verifiedReceiptId = verification.receipt.receiptId
+        // One slot per staged POSITION of the verified receipt (R7-F1). The
+        // receipt id comes from the verified record, not the caller's string, so
+        // the slot a replay lands on is chosen by the server either way.
+        const executionKeys = await Promise.all(
+          verification.receipt.commands.map((_, index) =>
+            mcpExecutionKey(verifiedReceiptId, index)
+          )
+        )
         if (verification.receipt.commands.length === 1) {
           const stagedCommand = verification.receipt.commands[0]!
           const executionEnvelope: CommandEnvelope = {
             ...stagedCommand,
             dryRun: false,
             previewReceipt: previewReceiptId,
+            // Server-owned: a staged envelope that arrived with someone else's
+            // key (an HTTP dry-run receipt minted over a keyed envelope) must not
+            // decide which ledger slot the MCP execution occupies.
+            idempotencyKey: executionKeys[0],
             timestamp: new Date().toISOString(),
           }
 
@@ -454,6 +500,11 @@ export async function handleMcpToolCall(
             },
             dryRun: false,
             previewReceipt: previewReceiptId,
+            // The saga occupies position 0 of this receipt; `handleTransaction`
+            // derives each sub's slot as `<key>:<subIndex>`, so a replay of the
+            // same reviewed plan finds the same parent row instead of re-running
+            // the committed prefix (R7-F1).
+            idempotencyKey: executionKeys[0],
             actor: {
               userId: ctx.actor.userId,
               source: 'ai',

@@ -68,19 +68,18 @@ export type CommandContext = {
    * R2-D3: true when the request boundary resolved the principal as a
    * super admin via the configured SUPER_ADMIN_EMAILS allowlist.
    *
-   * DIVERGENCE (documented by R6-E-W; behavior unchanged): this is NOT the
-   * same signal the HTTP boundary grants on since R6-F.
-   * auth/api-security.plugin.ts resolves the email grant through the object
-   * form of isSuperAdminEmail, which requires `emailVerified === true`
-   * (auth/super-admin.ts). The engine call sites' producer
-   * (commands/commands.controller.ts) still passes the DEPRECATED tombstone
-   * string overload of isSuperAdminEmail, which by construction always
-   * returns false. Net effect: an email-allowlist super admin whose
-   * persisted DB role is 'viewer'/null passes the HTTP gate but is not
-   * promoted executor-side via this flag -- boundary and engine no longer
-   * agree, and the engine side is the narrower (fail-closed) one. Whether to
-   * migrate the controller to the object form is a separate authorization
-   * decision, not a documentation fix.
+   * R7-F2: this is now the SAME signal the HTTP boundary grants on. Since R6-F
+   * auth/api-security.plugin.ts resolves the email grant through the object form
+   * of isSuperAdminEmail, which requires `emailVerified === true`
+   * (auth/super-admin.ts). commands/commands.controller.ts used to produce this
+   * flag through the DEPRECATED tombstone string overload -- always `false` --
+   * so an allowlisted owner with a viewer/null persisted role passed the HTTP
+   * gate and was denied here. It now passes
+   * `isSuperAdminEmail(superAdminEmailSubject(user), ...)` like every other
+   * super-admin surface, so boundary and engine agree, and the flag means
+   * exactly "a boundary asserted the email grant WITH verification evidence".
+   * Producers that cannot state verification evidence (no `emailVerified` on
+   * their actor) must leave this unset: the gate fails closed.
    */
   actorSuperAdminByEmail?: boolean
   /**
@@ -282,15 +281,13 @@ function buildExecutorPrincipal(
   role: string | undefined,
   superAdminByEmail = false
 ): AuthorizationPrincipal {
-  // R2-D3: the email-allowlist grant was built to mirror the HTTP boundary
+  // R2-D3 / R7-F2: the email-allowlist grant mirrors the HTTP boundary
   // (auth/api-security.plugin.ts), resolved there and threaded through
-  // ctx.actorSuperAdminByEmail so both layers agree. DIVERGENCE since R6-F:
-  // the boundary now grants via the object form of isSuperAdminEmail, which
-  // requires emailVerified === true, while the producer of this flag
-  // (commands/commands.controller.ts) still calls the deprecated tombstone
-  // string overload that always returns false. Treat ctx.actorSuperAdminByEmail
-  // as "a boundary asserted the email grant WITH verification evidence", which
-  // no in-tree caller currently satisfies -- see the CommandContext field doc.
+  // ctx.actorSuperAdminByEmail so both layers agree. Since R7-F2 the producer
+  // (commands/commands.controller.ts) passes the object form of
+  // isSuperAdminEmail with the actor's `emailVerified`, so ctx.actorSuperAdminByEmail
+  // means "a boundary asserted the email grant WITH verification evidence" --
+  // an unverified allowlisted address still yields false and is not promoted.
   if (superAdminByEmail || (role && hasSuperAdminRole(role))) {
     return { actorId, isSuperAdmin: true }
   }
@@ -320,12 +317,11 @@ function buildExecutorPrincipal(
  * Decision order for gated sources:
  * 1. ctx.actorRole resolved at the request boundary (e.g. MCP controller).
  * 2. ctx.actorSuperAdminByEmail: the SUPER_ADMIN_EMAILS signal from the
- *    boundary. NOT identical to what auth/api-security.plugin.ts grants on
- *    since R6-F: the boundary requires emailVerified === true (object-form
- *    isSuperAdminEmail) while commands.controller.ts:147 still passes the
- *    deprecated always-false tombstone overload, so this signal is currently
- *    never set true on the HTTP commands path. See the CommandContext field
- *    doc; the behavior difference is an open authorization decision.
+ *    boundary. Since R7-F2 this is the same object-form grant
+ *    auth/api-security.plugin.ts uses -- both require `emailVerified === true`
+ *    (isSuperAdminEmail, auth/super-admin.ts) -- so a verified allowlisted owner
+ *    whose persisted role is viewer/null is promoted here exactly as they are at
+ *    the HTTP gate, and an unverified one is denied by both.
  * 3. Persisted user role (mirrors auth/rbac resolveFallbackRole: persisted
  *    role, then first-user bootstrap admin).
  *

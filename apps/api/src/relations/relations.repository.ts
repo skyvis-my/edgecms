@@ -17,6 +17,21 @@ function requireTenantScope(tenantId?: string): string {
 }
 
 /**
+ * Hard ceiling on the distinct SOURCE entries `findBySourceEntries` will read.
+ *
+ * Exported because it is a TRUNCATION boundary, not an implementation detail: sources
+ * past it receive zero relation reads, so their relation fields keep the stored ids and
+ * are indistinguishable from "this entry has no relations". `relations.resolver` charges
+ * statements against the same number and marks the payload truncated when it drops
+ * sources — it reads the value through `relationsRepository.limits` (see below) so the
+ * two can never drift apart in production.
+ */
+export const RELATION_SOURCE_MAX_IDS = 100
+
+/** Relations read per source, matching the per-source `.limit()` below. */
+export const RELATION_ROWS_MAX_PER_SOURCE = 100
+
+/**
  * Data access layer for the relations table.
  *
  * Every method receives a Drizzle DB instance as its first argument
@@ -24,6 +39,23 @@ function requireTenantScope(tenantId?: string): string {
  * database connection created from the D1 binding.
  */
 export const relationsRepository = {
+  /**
+   * The caps this module applies, mirrored ON THE OBJECT next to the named exports.
+   *
+   * `relations.resolver` needs both numbers, but several test files stub this module with a
+   * PARTIAL factory (`vi.mock('./relations.repository', () => ({ relationsRepository: {...} }))`,
+   * e.g. `relations.resolver.batch-cap.test.ts:7`, `tests/relations/relations.resolver.test.ts:17`).
+   * A *named* import of a value such a factory omits is a module-load SyntaxError under Bun, and a
+   * `import * as` namespace import silently resolves to the UNMOCKED module, so neither is usable
+   * as the seam. The resolver therefore reads `relationsRepository.limits?.x` — the exported
+   * constant itself in every real frame — with the same literal as a defensive default for
+   * stubbed frames, where the query that enforces the cap is faked anyway.
+   */
+  limits: {
+    sourceMaxIds: RELATION_SOURCE_MAX_IDS,
+    rowsPerSourceMax: RELATION_ROWS_MAX_PER_SOURCE,
+  },
+
   /** Create a new relation link. */
   async link(db: Database, data: RelationInsert): Promise<RelationRow> {
     const rows = await db.insert(relations).values(data).returning()
@@ -92,11 +124,15 @@ export const relationsRepository = {
    * Find all relations where source entry is in the given list of IDs, optionally filtered by field.
    *
    * Queries are partitioned PER SOURCE so a shared LIMIT can never starve
-   * later entries: each source gets its own bounded query (100 relations,
-   * ordered by sortOrder). Sources are capped at 100 and queries run with
-   * bounded concurrency (8), so the total stays bounded at 100 x 100 = 10,000
-   * rows max. Results are concatenated in source order; per-source sortOrder
-   * is preserved (the resolver groups by source anyway).
+   * later entries: each source gets its own bounded query (RELATION_ROWS_MAX_PER_SOURCE
+   * relations, ordered by sortOrder). Sources are capped at RELATION_SOURCE_MAX_IDS and
+   * queries run with bounded concurrency (8), so the total stays bounded at
+   * 100 x 100 = 10,000 rows max. Results are concatenated in source order; per-source
+   * sortOrder is preserved (the resolver groups by source anyway).
+   *
+   * The source cap SILENTLY DROPS every source past it, which the caller cannot tell from
+   * an empty result — `relationsResolver.populateMany` therefore reports the drop itself
+   * (truncated payload + `populate_source_cap_truncated`) rather than inferring it here.
    */
   async findBySourceEntries(
     db: Database,
@@ -105,7 +141,7 @@ export const relationsRepository = {
     tenantId?: string
   ): Promise<RelationRow[]> {
     if (sourceEntryIds.length === 0) return []
-    const cappedIds = [...new Set(sourceEntryIds)].slice(0, 100)
+    const cappedIds = [...new Set(sourceEntryIds)].slice(0, RELATION_SOURCE_MAX_IDS)
     if (cappedIds.length === 0) return []
 
     const querySource = (sourceEntryId: string): Promise<RelationRow[]> => {
@@ -121,7 +157,7 @@ export const relationsRepository = {
         .from(relations)
         .where(and(...conditions))
         .orderBy(relations.sortOrder)
-        .limit(100)
+        .limit(RELATION_ROWS_MAX_PER_SOURCE)
     }
 
     const CONCURRENCY = 8

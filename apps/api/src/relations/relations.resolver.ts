@@ -6,6 +6,15 @@ import { incrementMetric } from '@/observability/metrics'
 import { type RelationRow, relationsRepository } from './relations.repository'
 
 /**
+ * The two repository caps, read through `relationsRepository.limits` (see the comment there).
+ * In every real frame these ARE the exported constants from `relations.repository`; the literal
+ * defaults only apply inside test files that stub the module with a partial factory, where the
+ * capped query itself is faked. They must never be edited here — change the repository.
+ */
+const RELATION_SOURCE_MAX_IDS = relationsRepository.limits?.sourceMaxIds ?? 100
+const RELATION_ROWS_MAX_PER_SOURCE = relationsRepository.limits?.rowsPerSourceMax ?? 100
+
+/**
  * Entry with populated relation fields.
  * Relation fields are replaced with the resolved entry data (or arrays of entries).
  */
@@ -36,16 +45,55 @@ export type PopulatedEntry = EntryRow & {
  */
 export const POPULATE_MAX_RELATION_STATEMENTS = 250
 
+/**
+ * Per-request ceiling on ROWS the populate path may materialize.
+ *
+ * The statement budget bounds round-trips, not payload size, so this is the row-side
+ * invariant written down instead of left as arithmetic: both repository seams cap a
+ * statement at `RELATION_ROWS_MAX_PER_SOURCE` (100) rows, so POPULATE_MAX_RELATION_STATEMENTS
+ * statements can hydrate at most 250 x 100 = 25,000 rows. Making it explicit means the
+ * bound holds even if one of those caps is raised (a 500-row batch fetch would otherwise
+ * silently 5x the memory profile of a request that is still "inside the statement budget"),
+ * and it is metered under its own name.
+ *
+ * It is deliberately NOT tightened below the derived maximum: the measured worst cases that
+ * must keep working are a full 100-entry depth-1 list page (20,000 rows) and a depth-3 entry
+ * read (20,200 rows), both measured in `tests/public/r7-populate-truncated-body.test.ts`.
+ */
+export const POPULATE_MAX_RELATION_ROWS =
+  POPULATE_MAX_RELATION_STATEMENTS * RELATION_ROWS_MAX_PER_SOURCE
+
 /** Mutable per-request counter shared by every recursion level of one populate. */
 export type PopulateBudget = {
   used: number
   max: number
+  rowsUsed: number
+  maxRows: number
   /** Highest populate depth actually executed under this budget. */
   depthReached: number
+  /**
+   * ANY channel degraded this payload: statement ceiling, dropped sources or row ceiling.
+   * This is what the public response body flag reports.
+   */
   truncated: boolean
+  /** Narrower: the statement ceiling itself refused a reserved batch. */
+  statementsExhausted: boolean
+  /** Narrower: the row ceiling stopped the descent. */
+  rowsExhausted: boolean
+  /** Sources past `RELATION_SOURCE_MAX_IDS` that received zero relation reads. */
+  sourcesDropped: number
 }
 
 const budgetStorage = new AsyncLocalStorage<PopulateBudget>()
+
+/**
+ * The budget bound to the current async frame, if any. Observability/test seam: it lets a
+ * caller PROVE a read path opted into a budget instead of trusting the wrap site
+ * (`consumeStatements` returns true unconditionally when no ancestor exists).
+ */
+export function getActivePopulateBudget(): Readonly<PopulateBudget> | undefined {
+  return budgetStorage.getStore()
+}
 
 /**
  * Run `fn` with a fresh statement budget bound to the async frame, so every nested
@@ -54,15 +102,36 @@ const budgetStorage = new AsyncLocalStorage<PopulateBudget>()
  * that predate this ticket keep their exact behaviour); pass an explicit `max` to opt
  * any caller in. The returned object reports whether the payload was truncated so the
  * service/controller can surface it — there is deliberately no global/singleton flag.
+ *
+ * `context.maxRows` overrides the row ceiling for one request (defaults to
+ * `POPULATE_MAX_RELATION_ROWS`); the public read paths use the default.
  */
 export async function runWithPopulateBudget<T>(
   max: number,
   fn: () => Promise<T>,
-  context?: { collectionSlug?: string; locale?: string }
-): Promise<{ entries: T; truncated: boolean; statementsUsed: number; maxStatements: number }> {
-  const budget: PopulateBudget = { used: 0, max, depthReached: 0, truncated: false }
+  context?: { collectionSlug?: string; locale?: string; maxRows?: number }
+): Promise<{
+  entries: T
+  truncated: boolean
+  statementsUsed: number
+  maxStatements: number
+  rowsUsed: number
+  maxRows: number
+  sourcesDropped: number
+}> {
+  const budget: PopulateBudget = {
+    used: 0,
+    max,
+    rowsUsed: 0,
+    maxRows: context?.maxRows ?? POPULATE_MAX_RELATION_ROWS,
+    depthReached: 0,
+    truncated: false,
+    statementsExhausted: false,
+    rowsExhausted: false,
+    sourcesDropped: 0,
+  }
   const entries = await budgetStorage.run(budget, fn)
-  if (budget.truncated) {
+  if (budget.statementsExhausted) {
     incrementMetric('populate_statement_budget_exhausted_total', {})
     // No attacker-controlled raw values: the populate token is a length here, and
     // slug/locale are server-normalized (locale is grammar-validated at the route,
@@ -75,7 +144,15 @@ export async function runWithPopulateBudget<T>(
       locale: context?.locale,
     })
   }
-  return { entries, truncated: budget.truncated, statementsUsed: budget.used, maxStatements: budget.max }
+  return {
+    entries,
+    truncated: budget.truncated,
+    statementsUsed: budget.used,
+    maxStatements: budget.max,
+    rowsUsed: budget.rowsUsed,
+    maxRows: budget.maxRows,
+    sourcesDropped: budget.sourcesDropped,
+  }
 }
 
 /** Reserve `count` statements against the active budget; false once exhausted. */
@@ -84,10 +161,59 @@ function consumeStatements(count: number): boolean {
   if (!budget) return true
   if (budget.used + count > budget.max) {
     budget.truncated = true
+    budget.statementsExhausted = true
     return false
   }
   budget.used += count
   return true
+}
+
+/**
+ * Charge `rows` materialized rows to the active budget. Rows can only be counted AFTER a
+ * statement returns, so this bounds the DESCENT (the next level is not issued) rather than
+ * the statement that overshot; the overshoot itself is capped by
+ * `RELATION_ROWS_MAX_PER_SOURCE` rows per statement.
+ */
+function chargeRows(budget: PopulateBudget | undefined, rows: number, depth?: number): void {
+  if (!budget || rows <= 0) return
+  budget.rowsUsed += rows
+  if (budget.rowsUsed <= budget.maxRows || budget.rowsExhausted) return
+  budget.rowsExhausted = true
+  budget.truncated = true
+  incrementMetric('populate_row_budget_exhausted_total', {})
+  logger.warn('populate_row_budget_exhausted', {
+    rowsUsed: budget.rowsUsed,
+    maxRows: budget.maxRows,
+    statementsUsed: budget.used,
+    depth,
+  })
+}
+
+/**
+ * Report sources the repository will not read. The cap is applied inside
+ * `findBySourceEntries`, so the resolver — which chose the id list — owns the signal.
+ */
+function reportDroppedSources(
+  budget: PopulateBudget | undefined,
+  requestedSources: number,
+  depth: number
+): void {
+  if (requestedSources <= RELATION_SOURCE_MAX_IDS) return
+  const dropped = requestedSources - RELATION_SOURCE_MAX_IDS
+  if (budget) {
+    budget.sourcesDropped += dropped
+    // Deliberately NOT `statementsExhausted`: the payload is incomplete because sources
+    // were skipped, not because the statement ceiling refused work. Both roll up into the
+    // single `truncated` signal the response body carries.
+    budget.truncated = true
+  }
+  incrementMetric('populate_source_cap_truncated_total', {})
+  logger.warn('populate_source_cap_truncated', {
+    requestedSources,
+    maxSources: RELATION_SOURCE_MAX_IDS,
+    dropped,
+    depth,
+  })
 }
 
 /**
@@ -170,9 +296,12 @@ export const relationsResolver = {
     if (entryIds.length === 0) {
       return []
     }
+    const budget = budgetStorage.getStore()
     if (entryIds.length <= ENTRY_BATCH_MAX_IDS) {
       if (!consumeStatements(1)) return []
-      return entriesRepository.findByIds(db, entryIds, tenantId)
+      const rows = await entriesRepository.findByIds(db, entryIds, tenantId)
+      chargeRows(budget, rows.length)
+      return rows
     }
     const chunks: string[][] = []
     for (let i = 0; i < entryIds.length; i += ENTRY_BATCH_MAX_IDS) {
@@ -182,13 +311,15 @@ export const relationsResolver = {
     // over-budget tail is dropped and its targets render via the existing
     // unresolved-target path (field becomes [] / null, never a partial object).
     let allowed = chunks.length
-    const budget = budgetStorage.getStore()
     if (budget) {
       allowed = consumeStatements(chunks.length)
         ? chunks.length
         : Math.min(chunks.length, Math.max(0, budget.max - budget.used))
       if (allowed < chunks.length) {
+        // Statement-driven: charge it to BOTH the umbrella signal and the narrower
+        // `statementsExhausted` flag that drives the budget-specific metric/log.
         budget.truncated = true
+        budget.statementsExhausted = true
         budget.used += allowed
       }
     }
@@ -196,7 +327,9 @@ export const relationsResolver = {
     const batches = await Promise.all(
       chunks.slice(0, allowed).map((chunk) => entriesRepository.findByIds(db, chunk, tenantId))
     )
-    return batches.flat()
+    const flat = batches.flat()
+    chargeRows(budget, flat.length)
+    return flat
   },
 
   /**
@@ -220,9 +353,16 @@ export const relationsResolver = {
     if (budget) budget.depthReached = Math.max(budget.depthReached, depth)
 
     const entryIds = entriesList.map((e) => e.id)
-    // One statement per (deduped, capped-at-100) source id, exactly like the real
+    const distinctSources = [...new Set(entryIds)].length
+    // R7-A: the repository reads at most RELATION_SOURCE_MAX_IDS of these sources, so every
+    // source past the cap gets ZERO relation reads and its relation fields keep the stored
+    // ids — indistinguishable from an entry with no relations. The resolver chose this id
+    // list, so it owns the report; it also stops the recursion below (once a payload is
+    // known incomplete it must not keep multiplying work into it).
+    reportDroppedSources(budget, distinctSources, depth)
+    // One statement per (deduped, capped) source id, exactly like the real
     // repository loop; reserve that many before issuing so the budget is a hard stop.
-    const plannedStatements = Math.min([...new Set(entryIds)].length, 100)
+    const plannedStatements = Math.min(distinctSources, RELATION_SOURCE_MAX_IDS)
     if (!consumeStatements(plannedStatements)) {
       // Exhausted: degrade by returning this level's rows UNPOPULATED. The relation
       // fields keep their stored representation (ids/null) — the same shape the code
@@ -235,6 +375,7 @@ export const relationsResolver = {
       fieldNames.length > 0 ? fieldNames : undefined,
       tenantId
     )
+    chargeRows(budget, allRelations.length, depth)
 
     if (allRelations.length === 0) {
       return entriesList as PopulatedEntry[]

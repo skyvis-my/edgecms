@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 const CLAIM_PATTERNS = [
@@ -45,6 +45,7 @@ const NEGATED_CLAIM_PATTERNS = [
 ]
 
 export function listMarkdownFiles(root: string): string[] {
+  if (!existsSync(root)) throw new Error(`Docs scan root does not exist: ${root}`)
   const files: string[] = []
   for (const entry of readdirSync(root)) {
     const path = join(root, entry)
@@ -55,9 +56,23 @@ export function listMarkdownFiles(root: string): string[] {
   return files
 }
 
-export function scanClaims(root: string): string[] {
+/**
+ * Gate invariant (G7): a documentation scan that reads zero markdown files has
+ * proven nothing, yet it used to exit 0. Renaming or emptying the scan root
+ * therefore un-gated `bun run check:docs` silently. Any caller that wants to
+ * report a pass must assert this first.
+ */
+export function requireScannedFiles(files: readonly string[], root: string, label: string): void {
+  if (files.length === 0) {
+    throw new Error(
+      `${label}: no markdown files found under ${root}. An empty scan is a broken gate, not a pass.`
+    )
+  }
+}
+
+export function scanClaims(root: string, files: readonly string[] = listMarkdownFiles(root)): string[] {
   const findings: string[] = []
-  for (const file of listMarkdownFiles(root)) {
+  for (const file of files) {
     const lines = readFileSync(file, 'utf8').split('\n')
     for (const [index, line] of lines.entries()) {
       if (NEGATED_CLAIM_PATTERNS.some((pattern) => pattern.test(line))) continue
@@ -71,10 +86,18 @@ export function scanClaims(root: string): string[] {
 
 if (import.meta.main) {
   const root = process.argv[2] ?? 'docs/public'
-  const findings = scanClaims(root)
+  let files: string[]
+  try {
+    files = listMarkdownFiles(root)
+    requireScannedFiles(files, root, 'Docs claim scan')
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
+    process.exit(1)
+  }
+  const findings = scanClaims(root, files)
   if (findings.length > 0) {
     console.error(findings.join('\n'))
     process.exit(1)
   }
-  console.log(`Docs claim scan passed: ${root}`)
+  console.log(`Docs claim scan passed: ${root} (${files.length} markdown files scanned)`)
 }

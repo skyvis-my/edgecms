@@ -386,7 +386,14 @@ describe('pushPendingCommands', () => {
     })
     expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
     expect(result.synced).toBe(1)
-    expect(mockUpdate).toHaveBeenCalledWith(30, { status: 'syncing' })
+    // RESTATED (E1, contract change, reported): the claim write is unchanged in
+    // kind but now also stamps `claimedAt`, the staleness signal the reclaim
+    // sweeper needs. Strictly stronger than the previous `{ status }`-only pin:
+    // the old shape would still fail this assertion if `claimedAt` were missing.
+    expect(mockUpdate).toHaveBeenCalledWith(
+      30,
+      expect.objectContaining({ status: 'syncing', claimedAt: expect.any(String) })
+    )
     expect(mockUpdate).toHaveBeenCalledWith(
       30,
       expect.objectContaining({ status: 'synced' })
@@ -455,7 +462,13 @@ describe('pushPendingCommands', () => {
     )
   })
 
-  it('processes httpMutation commands before regular commands', async () => {
+  // RESTATED (E3, contract change, reported): the old title was "processes
+  // httpMutation commands before regular commands" — a class partition. This
+  // fixture's ids happen to be in class order (http=40, regular=41), so every
+  // assertion below holds under the new contract too: dispatch follows queue
+  // `++id` order, and here that order is http-first. Cross-class order is
+  // pinned by sync-replay-order.test.ts.
+  it('replays an earlier httpMutation before a later regular command', async () => {
     mockCommandQueueItems.push(
       {
         id: 40,
@@ -643,7 +656,7 @@ describe('pushPendingCommands idempotency keys', () => {
     expect(pushedKeys(0)[0]).not.toBe(pushedKeys(0)[1])
   })
 
-  it('retires a replayed failure out of the queue instead of re-pushing it', async () => {
+  it('retires a replayed failure out of the queue, visibly, instead of re-pushing it', async () => {
     mockCommandQueueItems.push(
       queued(400, {
         type: 'deleteEntry',
@@ -664,11 +677,15 @@ describe('pushPendingCommands idempotency keys', () => {
 
     const summary = await pushPendingCommands()
 
-    // The cached outcome is terminal: re-pushing can never succeed, so the row
-    // must leave the pending queue and never come back.
-    expect(mockCommandQueueItems[0].status).toBe('synced')
+    // RESTATED (E2, contract change, reported): this used to mark the row
+    // `synced` and count it as applied — a definitively-failed command that no
+    // UI could surface, because the error sat on a row the conflicts page
+    // never lists. The terminal outcome is unchanged (the row leaves the
+    // auto-replayed `pending` set and is never re-pushed); the classification
+    // moves to `conflicted`, the one visible terminal bucket in this file.
+    expect(mockCommandQueueItems[0].status).toBe('conflicted')
     expect(mockCommandQueueItems[0].error).toBe('Entry does not exist')
-    expect(summary).toEqual({ synced: 1, conflicted: 0, failed: 0 })
+    expect(summary).toEqual({ synced: 0, conflicted: 1, failed: 0 })
 
     mockedEdenPostForTenant.mockClear()
     const retry = await pushPendingCommands()

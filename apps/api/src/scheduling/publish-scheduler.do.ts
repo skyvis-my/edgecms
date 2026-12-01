@@ -6,11 +6,14 @@
  * to fire at precise timestamps rather than polling with cron.
  */
 
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/d1'
 import { executeCommand } from '@/commands/engine'
+import { entries } from '@/database/schema/entries.schema'
 import type { Env } from '@/env'
 import { kvService } from '@/cache/kv.service'
 import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 
 /**
  * A single pending transition in the queue.
@@ -181,6 +184,66 @@ function effectiveDueTime(transition: PendingTransition): number {
   if (!transition.nextRetryAt) return scheduled
   const retry = parseScheduledAtMs(transition.nextRetryAt)
   return retry === null ? scheduled : Math.max(scheduled, retry)
+}
+
+/**
+ * Execution-time schedule authority (R7 defects 1 + 2, one root cause).
+ *
+ * Defect 1: alarm() claims (persists out of the queue) its whole batch BEFORE
+ * executing it, all inside one blockConcurrencyWhile hold. A cancel landing
+ * mid-batch queues its /remove behind the gate, finds the claimed row in
+ * neither the queue nor the inflight record, reports nothing-to-remove, and
+ * the in-flight executeTransition would run anyway — `draft -> published` is
+ * a VALID lifecycle transition, so the cancelled entry went live AFTER the
+ * cancel returned success.
+ *
+ * Defect 2: a detached /add (waitUntil) can arm the DO AFTER a successful
+ * cancel already marked its intent done. The sweeper only revisits
+ * pending/cancelled rows, so that phantom arm had no reconciliation path and
+ * published days later.
+ *
+ * Both windows collapse to the same invariant: the SCHEDULE ROW in D1 is the
+ * only authority to execute a transition. Before executeCommand, re-read the
+ * entry and ABORT when the row no longer authorizes it — publish requires
+ * status 'scheduled' AND publishAt at the same instant as the transition's
+ * scheduledAt; unpublish requires status 'published' AND unpublishAt at the
+ * same instant. A cancel/reschedule that committed at ANY point before the
+ * command (queue-removable or not) therefore cannot be published over.
+ *
+ * The abort is TERMINAL by design: it is a deliberate no-op, not a failure.
+ * It must not consume the retry budget and must not requeue — a stale row
+ * re-queued would livelock the alarm. The engine-side idempotency ledger is
+ * NOT consulted: an aborted transition never had a terminal outcome to replay.
+ *
+ * Timestamp comparison is EPOCH-MILLIS, not raw string equality: both sides
+ * are ISO strings but written by different layers (the command handlers store
+ * the payload string verbatim; the sweeper/DO round-trip through
+ * new Date(...).toISOString()). A format-sensitive comparison would silently
+ * abort every publish — strictly worse than the bug this closes.
+ *
+ * Fail-open contract: an unreadable DB or a MISSING entry row yields
+ * 'unknown', not 'aborted'. That preserves the pre-existing behavior the
+ * command engine and sweeper already own (ENTRY_NOT_FOUND retries/exhausts;
+ * deleted entries are torn down by the reconcile sweep) and keeps every
+ * existing DO test — which runs against null-object DB bindings — honest.
+ */
+type ScheduleAuthority = {
+  decision: 'authorized' | 'aborted' | 'unknown'
+  entryStatus: string | null
+  entryTimestamp: string | null
+}
+
+function entryAuthorizesTransition(
+  row: { status: string; publishAt: string | null; unpublishAt: string | null },
+  transition: PendingTransition
+): boolean {
+  const expectedMs = parseScheduledAtMs(transition.scheduledAt)
+  if (expectedMs === null) return false
+  const requiredStatus = transition.transitionType === 'publish' ? 'scheduled' : 'published'
+  const liveTimestamp =
+    transition.transitionType === 'publish' ? row.publishAt : row.unpublishAt
+  const liveMs = parseScheduledAtMs(liveTimestamp)
+  return row.status === requiredStatus && liveMs !== null && liveMs === expectedMs
 }
 
 /**
@@ -634,8 +697,10 @@ export class PublishScheduler {
 
       // Save the still-pending queue plus re-queued failed transitions plus
       // anything the budget stopped short of. Every claimed transition is now
-      // accounted for: executed, re-queued with backoff, returned to the queue
-      // by the budget, or dropped above with an explicit log.
+      // accounted for: executed, terminal-aborted (the schedule row no longer
+      // authorizes it — see the ScheduleAuthority contract), re-queued with
+      // backoff, returned to the queue by the budget, or dropped above with an
+      // explicit log.
       const nextQueue = this.sortQueue([
         ...claimedQueue,
         ...requeuedTransitions,
@@ -656,10 +721,80 @@ export class PublishScheduler {
   }
 
   /**
+   * Re-read the entry row and decide whether it still authorizes this
+   * transition (see the ScheduleAuthority contract above). Never throws:
+   * any read failure degrades to 'unknown' (fail-open, pre-fix behavior).
+   */
+  private async readScheduleAuthority(
+    db: ReturnType<typeof drizzle>,
+    transition: PendingTransition
+  ): Promise<ScheduleAuthority> {
+    const unknown: ScheduleAuthority = {
+      decision: 'unknown',
+      entryStatus: null,
+      entryTimestamp: null,
+    }
+    try {
+      const row = await db
+        .select({
+          status: entries.status,
+          publishAt: entries.publishAt,
+          unpublishAt: entries.unpublishAt,
+        })
+        .from(entries)
+        .where(eq(entries.id, transition.entryId))
+        .get()
+      if (!row) return unknown
+      const entryTimestamp =
+        transition.transitionType === 'publish' ? row.publishAt : row.unpublishAt
+      return {
+        decision: entryAuthorizesTransition(row, transition) ? 'authorized' : 'aborted',
+        entryStatus: row.status,
+        entryTimestamp,
+      }
+    } catch (err) {
+      logger.warn('scheduler_transition_authority_read_failed', {
+        entryId: transition.entryId,
+        transitionType: transition.transitionType,
+        scheduledAt: transition.scheduledAt,
+        tenantScope: transition.tenantScope,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return unknown
+    }
+  }
+
+  /**
    * Execute a single transition via the command engine.
+   *
+   * The schedule row is re-checked first (execution-time authority): a
+   * transition the entry no longer authorizes (cancelled or rescheduled since
+   * it was armed, including through a lost /remove) is aborted as a terminal
+   * no-op — logged and metered, never retried, never requeued.
    */
   private async executeTransition(transition: PendingTransition): Promise<void> {
     const db = drizzle(this.env.DB)
+
+    const authority = await this.readScheduleAuthority(db, transition)
+    if (authority.decision === 'aborted') {
+      logger.warn('scheduler_transition_stale_aborted', {
+        entryId: transition.entryId,
+        transitionType: transition.transitionType,
+        scheduledAt: transition.scheduledAt,
+        reason: 'entry_not_authorized',
+        // Why the row no longer authorizes: cancelled (timestamp nulled),
+        // rescheduled (timestamp moved) or moved out of the source status.
+        entryStatus: authority.entryStatus,
+        entryTimestamp: authority.entryTimestamp,
+        // Q3: a dropped publish must be attributable to a tenant.
+        tenantScope: transition.tenantScope,
+        collectionSlug: transition.collectionSlug,
+      })
+      incrementMetric('scheduler_transition_aborted_stale_total', {
+        transition_type: transition.transitionType,
+      })
+      return
+    }
 
     // Build the command based on transition type
     const commandType = transition.transitionType === 'publish' ? 'publishNow' : 'unpublishNow'

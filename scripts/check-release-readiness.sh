@@ -83,7 +83,9 @@ check_package_version() {
 #   envs: { <name>: { database_id, migrations_dir, do_binding_headers,
 #                     classes: [], migrated: [], missing: [] } },
 #   remote_placeholders:  ["<line>:<raw>", ...],  # inside [env.X...] sections
-#   default_placeholders: ["<line>:<raw>", ...]   # everywhere else
+#   default_placeholders: ["<line>:<raw>", ...],  # everywhere else
+#   default_classes:            [...],  # class_name values in the DEFAULT
+#   default_do_binding_headers: N,      # [[durable_objects.bindings]] section
 # }
 # ---------------------------------------------------------------------------
 WRANGLER_REPORT=""
@@ -111,6 +113,8 @@ build_wrangler_report() {
       };
       const remotePlaceholders = [];
       const defaultPlaceholders = [];
+      const defaultClasses = [];
+      let defaultDoHeaders = 0;
       let section = "";
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
@@ -121,6 +125,12 @@ build_wrangler_report() {
           if (en) {
             const e = ensureEnv(en);
             if (section === `[[env.${en}.durable_objects.bindings]]`) e.do_binding_headers += 1;
+          } else if (section === "[[durable_objects.bindings]]") {
+            // The DEFAULT (local) section DO bindings are the reference set for
+            // G-4: an env block that parses no DO classes at all while the default
+            // block binds them is a renamed or misspelled env table, not an
+            // environment that genuinely has no Durable Objects.
+            defaultDoHeaders += 1;
           }
           continue;
         }
@@ -129,7 +139,13 @@ build_wrangler_report() {
           if (envName !== null) remotePlaceholders.push((i + 1) + ":" + line);
           else defaultPlaceholders.push((i + 1) + ":" + line);
         }
-        if (envName === null) continue;
+        if (envName === null) {
+          if (section === "[[durable_objects.bindings]]") {
+            const m = line.match(/^\s*class_name\s*=\s*"([^"]+)"/);
+            if (m && !defaultClasses.includes(m[1])) defaultClasses.push(m[1]);
+          }
+          continue;
+        }
         const env = ensureEnv(envName);
         if (section === `[[env.${envName}.d1_databases]]`) {
           if (!env.database_id) {
@@ -156,7 +172,13 @@ build_wrangler_report() {
       for (const e of Object.values(envs)) {
         e.missing = e.classes.filter((c) => !e.migrated.includes(c));
       }
-      console.log(JSON.stringify({ envs, remote_placeholders: remotePlaceholders, default_placeholders: defaultPlaceholders }));
+      console.log(JSON.stringify({
+        envs,
+        remote_placeholders: remotePlaceholders,
+        default_placeholders: defaultPlaceholders,
+        default_classes: defaultClasses,
+        default_do_binding_headers: defaultDoHeaders,
+      }));
     ' "$WRANGLER_FILE" 2>/dev/null || true
   )"
 }
@@ -164,6 +186,10 @@ build_wrangler_report() {
 # Evaluates a JS expression against the parsed wrangler report. Prints the
 # result (arrays are newline-joined, null/undefined become empty) and exits
 # non-zero when the report is missing/unreadable so callers can fail closed.
+#
+# CALLERS MUST CHECK THE EXIT STATUS. "The report says there are none" and "the
+# report could not be read" both print an empty string, so swallowing the status
+# (e.g. `|| true`) turns an unverifiable check into a PASS.
 wrangler_query() {
   if [ -z "$WRANGLER_REPORT" ]; then
     return 1
@@ -200,24 +226,41 @@ wrangler_env_database_id() {
 check_env_do_migrations() {
   local env_name="$1"
   local label="wrangler.toml env.$env_name Durable Object migrations"
-  local classes headers missing
+  local classes="" headers="" missing="" default_classes="" default_headers=""
+  local classes_status=0 headers_status=0 missing_status=0 default_status=0 default_headers_status=0
 
   if [ -z "$WRANGLER_REPORT" ]; then
     fail "$label" "wrangler.toml could not be parsed (bun unavailable or parser error); DO migration coverage is unverifiable"
     return
   fi
 
-  classes="$(wrangler_query "r.envs[\"$env_name\"]?.classes?.join(\",\") ?? \"\"" || true)"
-  headers="$(wrangler_query "r.envs[\"$env_name\"]?.do_binding_headers ?? 0" || true)"
-  missing="$(wrangler_query "r.envs[\"$env_name\"]?.missing?.join(\",\") ?? \"\"" || true)"
+  # Every read below keeps its exit status: an empty value from a FAILED query is
+  # a parse failure, never "zero Durable Objects".
+  classes="$(wrangler_query "r.envs[\"$env_name\"]?.classes?.join(\",\") ?? \"\"")" || classes_status=$?
+  headers="$(wrangler_query "r.envs[\"$env_name\"]?.do_binding_headers ?? 0")" || headers_status=$?
+  missing="$(wrangler_query "r.envs[\"$env_name\"]?.missing?.join(\",\") ?? \"\"")" || missing_status=$?
+  default_classes="$(wrangler_query "r.default_classes?.join(\",\") ?? \"\"")" || default_status=$?
+  default_headers="$(wrangler_query "r.default_do_binding_headers ?? 0")" || default_headers_status=$?
+
+  if [ "$classes_status" -ne 0 ] || [ "$headers_status" -ne 0 ] || [ "$missing_status" -ne 0 ] ||
+     [ "$default_status" -ne 0 ] || [ "$default_headers_status" -ne 0 ]; then
+    fail "$label" "could not evaluate the parsed wrangler report (bun unavailable or corrupt report); DO migration coverage is unverifiable"
+    return
+  fi
 
   if [ -z "$classes" ]; then
-    if [ "$headers" = "0" ]; then
-      pass "$label (no DO bindings)"
-    else
+    if [ "$headers" != "0" ]; then
       # An empty parse next to a present bindings header is a PARSE FAILURE,
       # not evidence of an environment without Durable Objects.
       fail "$label" "parse failure: ${headers:-<unknown>} [[env.$env_name.durable_objects.bindings]] header(s) present but no class_name entries were parsed"
+    elif [ -n "$default_classes" ] || [ "$default_headers" != "0" ]; then
+      # G-4: the default/local section binds Durable Objects but this remote
+      # environment parses none. A renamed or deleted
+      # [[env.$env_name.durable_objects.bindings]] table produces exactly this
+      # shape, and it would ship with zero DO coverage verification.
+      fail "$label" "no [[env.$env_name.durable_objects.bindings]] entries were parsed while the default [[durable_objects.bindings]] section binds ${default_classes:-$default_headers table(s)}; a misspelled or removed env DO table silently drops DO coverage — verify the table name"
+    else
+      pass "$label (no DO bindings)"
     fi
     return
   fi
@@ -359,6 +402,13 @@ check_public_read_perf_script() {
   fi
 
   if [[ "$script" == *"scripts/public-read-performance.ts"* && "$script" == *"--mode ${expected_mode}"* ]]; then
+    # The DEPLOYED proof must not tolerate an empty result set: an unseeded or
+    # mis-routed production endpoint would otherwise "pass" a performance gate by
+    # measuring nothing. (--allow-empty is a local-dev convenience only.)
+    if [ "$expected_mode" = "remote" ] && [[ "$script" == *"--allow-empty"* ]]; then
+      fail "$label" "the remote/deployed public read perf proof must not pass --allow-empty (an empty deployed list is a failed proof, not a passing one): got $script"
+      return
+    fi
     pass "$label"
   else
     fail "$label" "expected $script_name to run scripts/public-read-performance.ts --mode ${expected_mode}, got $script"
@@ -455,15 +505,31 @@ if [ -f "$WRANGLER_FILE" ]; then
     fail "wrangler.toml Cloudflare binding placeholders removed" "wrangler.toml could not be parsed (bun unavailable or parser error)"
     fail "wrangler.toml default bindings placeholder classification" "wrangler.toml could not be parsed (bun unavailable or parser error)"
   else
-    REMOTE_PLACEHOLDERS="$(wrangler_query "r.remote_placeholders" || true)"
-    DEFAULT_PLACEHOLDERS="$(wrangler_query "r.default_placeholders" || true)"
-    if [ -z "$REMOTE_PLACEHOLDERS" ]; then
+    # G-3: keep the evaluator status. `wrangler_query` returns 1 on an empty
+    # report and its inner `bun -e` exits 2 (report JSON unparseable) or 3
+    # (expression error); `|| true` discarded all of it, so "could not read the
+    # config" and "there were no placeholders" produced the identical empty string
+    # and the gate printed PASS exactly when it had failed to check.
+    REMOTE_PLACEHOLDERS=""
+    DEFAULT_PLACEHOLDERS=""
+    remote_status=0
+    default_status=0
+    REMOTE_PLACEHOLDERS="$(wrangler_query "r.remote_placeholders")" || remote_status=$?
+    DEFAULT_PLACEHOLDERS="$(wrangler_query "r.default_placeholders")" || default_status=$?
+
+    if [ "$remote_status" -ne 0 ]; then
+      fail "wrangler.toml Cloudflare binding placeholders removed" "could not evaluate the parsed wrangler report (exit $remote_status: bun unavailable or corrupt report); placeholder removal is unverifiable"
+    elif [ -z "$REMOTE_PLACEHOLDERS" ]; then
       pass "wrangler.toml Cloudflare binding placeholders removed"
     else
       fail "wrangler.toml Cloudflare binding placeholders removed" "$REMOTE_PLACEHOLDERS"
     fi
 
-    if [ -n "$DEFAULT_PLACEHOLDERS" ]; then
+    if [ "$default_status" -ne 0 ]; then
+      # The default-placeholder scan only feeds a WARN below, but a report this
+      # script cannot read is not a report it may draw conclusions from.
+      fail "wrangler.toml default bindings placeholder classification" "could not evaluate the parsed wrangler report (exit $default_status: bun unavailable or corrupt report); default binding classification is unverifiable"
+    elif [ -n "$DEFAULT_PLACEHOLDERS" ]; then
       warn "wrangler.toml default bindings use Wrangler emulator IDs" \
         "$DEFAULT_PLACEHOLDERS
          Use a named environment for remote deployment with configured D1 and KV bindings."

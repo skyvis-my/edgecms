@@ -64,6 +64,39 @@ describe('publish-packages', () => {
     expect(parseCheckTagArg(['--check-tag', 'v0.2.0'])).toBe('v0.2.0')
     expect(parseCheckTagArg(['--publish'])).toBeUndefined()
   })
+
+  // G5: NPM_PUBLISH=1 leaked into a shell must never upgrade the safest mode.
+  // An explicit --dry-run is authoritative over both --publish and the env var.
+  it('keeps --dry-run authoritative over --publish and NPM_PUBLISH=1', () => {
+    expect(parsePublishOptions(['--dry-run'], { NPM_PUBLISH: '1' }).dryRun).toBe(true)
+    expect(parsePublishOptions(['--publish', '--dry-run'], { NPM_PUBLISH: '1' }).dryRun).toBe(true)
+    // The documented opt-ins still publish.
+    expect(parsePublishOptions(['--publish'], {}).dryRun).toBe(false)
+    expect(parsePublishOptions([], { NPM_PUBLISH: '1' }).dryRun).toBe(false)
+    // No signal at all -> dry-run.
+    expect(parsePublishOptions([], {}).dryRun).toBe(true)
+  })
+
+  // G10: `args[args.indexOf('--tag') + 1]` evaluated to args[0] when --tag was
+  // absent, so `--publish` alone produced the dist-tag "--publish".
+  it('defaults the dist-tag to latest and never picks up another flag', () => {
+    expect(parsePublishOptions(['--publish'], {}).tag).toBe('latest')
+    expect(parsePublishOptions(['--dry-run'], { NPM_PUBLISH: '1' }).tag).toBe('latest')
+    expect(parsePublishOptions([], {}).tag).toBe('latest')
+    expect(parsePublishOptions(['--publish', '--allow-existing'], {}).tag).toBe('latest')
+    expect(parsePublishOptions(['--publish', '--tag', 'next'], {}).tag).toBe('next')
+    expect(parsePublishOptions(['--publish', '--tag=next'], {}).tag).toBe('next')
+  })
+
+  it('rejects a --tag or --check-tag that lost its value instead of silently proceeding', () => {
+    expect(() => parsePublishOptions(['--publish', '--tag'], {})).toThrow(/--tag/)
+    expect(() => parsePublishOptions(['--publish', '--tag', '--allow-existing'], {})).toThrow(/--tag/)
+    expect(() => parsePublishOptions(['--publish', '--tag='], {})).toThrow(/--tag/)
+    // A truncated --check-tag must not skip the tag gate and fall through to publish.
+    expect(() => parseCheckTagArg(['--check-tag'])).toThrow(/--check-tag/)
+    expect(() => parseCheckTagArg(['--publish', '--check-tag', '--dry-run'])).toThrow(/--check-tag/)
+    expect(parseCheckTagArg(['--check-tag=v1.0.0', '--publish'])).toBe('v1.0.0')
+  })
 })
 
 describe('checkTagVersion', () => {
@@ -303,4 +336,120 @@ describe('@edgecms/client published artifact (acceptance)', () => {
     ).toBe(0)
     expect(existsSync(path.join(consumerDir, 'node_modules', '@edgecms', 'client', 'dist', 'index.js'))).toBe(true)
   }, 240_000)
+})
+
+// G9: stagePublishTarball's final self-check (residual dangling lifecycle
+// script / surviving "private") is the last thing standing between a sabotaged
+// artifact and a published one. Without a test, turning that self-check into a
+// no-op would ship silently. These fixtures drive the FINAL repack through a
+// fake npm runner so the returned tarball is exactly the defective shape.
+describe('stagePublishTarball final self-check', () => {
+  const dirs: string[] = []
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  })
+
+  /** Create a `package/` directory tree on disk that can be tarred as-is. */
+  function packageTree(label: string, manifest: Record<string, unknown>, files: Record<string, string>) {
+    const root = mkdtempSync(path.join(tmpdir(), `edgecms-selfcheck-${label}-`))
+    dirs.push(root)
+    const pkgDir = path.join(root, 'package')
+    mkdirSync(pkgDir, { recursive: true })
+    writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n')
+    for (const [rel, contents] of Object.entries(files)) {
+      const target = path.join(pkgDir, rel)
+      mkdirSync(path.dirname(target), { recursive: true })
+      writeFileSync(target, contents)
+    }
+    return pkgDir
+  }
+
+  function tarballFrom(pkgDir: string, destination: string) {
+    const tgz = path.join(destination, `${path.basename(pkgDir)}-0.0.0.tgz`)
+    const res = spawnSync('tar', ['-czf', tgz, '-C', path.dirname(pkgDir), 'package'], {
+      encoding: 'utf8',
+    })
+    expect(res.status).toBe(0)
+  }
+
+  /**
+   * npm runner that serves the first pack (real staged source) from `sourcePkg`
+   * and the final `--ignore-scripts` repack from `finalPkg`, i.e. it simulates a
+   * re-pack that re-introduces a defect the scrub removed.
+   */
+  function selfCheckRunner(sourcePkg: string, finalPkg: string) {
+    return (args: string[], _cwd: string) => {
+      const destIndex = args.indexOf('--pack-destination')
+      const dest = destIndex === -1 ? process.cwd() : args[destIndex + 1]!
+      mkdirSync(dest, { recursive: true })
+      tarballFrom(args.includes('--ignore-scripts') ? finalPkg : sourcePkg, dest)
+      return { status: 0, stdout: '', stderr: '' }
+    }
+  }
+
+  function workDir() {
+    const dir = mkdtempSync(path.join(tmpdir(), 'edgecms-selfcheck-work-'))
+    dirs.push(dir)
+    return dir
+  }
+
+  it('throws when the final artifact still has a consumer lifecycle script with a missing target', () => {
+    const source = packageTree(
+      'source',
+      { name: 'self-check-a', version: '1.0.0', private: true, scripts: { postinstall: 'node scripts/build.mjs' } },
+      { 'scripts/build.mjs': '', 'dist/index.js': '' }
+    )
+    // Same script, target NOT shipped -> every consumer install would fail.
+    const final = packageTree(
+      'final',
+      { name: 'self-check-a', version: '1.0.0', scripts: { postinstall: 'node scripts/build.mjs' } },
+      { 'dist/index.js': '' }
+    )
+
+    expect(() =>
+      stagePublishTarball('/unused', { name: 'self-check-a', dir: 'pkg' }, workDir(), selfCheckRunner(source, final))
+    ).toThrow(/still has consumer lifecycle scripts with missing targets/)
+  })
+
+  it('throws when the final artifact still declares private', () => {
+    const source = packageTree(
+      'source',
+      { name: 'self-check-b', version: '1.0.0', private: true, scripts: {} },
+      { 'dist/index.js': '' }
+    )
+    // No dangling script (so the residual branch is clean) but `private` survives.
+    const final = packageTree(
+      'final',
+      { name: 'self-check-b', version: '1.0.0', private: true, scripts: { postinstall: 'echo done' } },
+      { 'dist/index.js': '' }
+    )
+
+    expect(() =>
+      stagePublishTarball('/unused', { name: 'self-check-b', dir: 'pkg' }, workDir(), selfCheckRunner(source, final))
+    ).toThrow(/still declares "private"/)
+  })
+
+  it('returns the artifact when the final repack is clean (control)', () => {
+    const source = packageTree(
+      'source',
+      { name: 'self-check-c', version: '1.0.0', private: true, scripts: { postinstall: 'node scripts/build.mjs' } },
+      { 'scripts/build.mjs': '', 'dist/index.js': '' }
+    )
+    const final = packageTree(
+      'final',
+      { name: 'self-check-c', version: '1.0.0', scripts: {} },
+      { 'dist/index.js': '' }
+    )
+
+    const tarball = stagePublishTarball(
+      '/unused',
+      { name: 'self-check-c', dir: 'pkg' },
+      workDir(),
+      selfCheckRunner(source, final)
+    )
+    const { manifest, files } = tarballManifest(tarball)
+    expect(manifest.private).toBeUndefined()
+    expect(findMissingLifecycleTargets(manifest.scripts, files)).toEqual([])
+    expect(existsSync(tarball)).toBe(true)
+  })
 })

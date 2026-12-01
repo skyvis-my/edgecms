@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
+import { chmod, mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 
@@ -8,6 +8,56 @@ async function writeFixtureFile(root: string, relativePath: string, contents: st
   await mkdir(path.dirname(target), { recursive: true })
   await writeFile(target, contents)
 }
+
+async function runGate(
+  repoRoot: string,
+  options?: { env?: Record<string, string>; script?: string; args?: string[] }
+) {
+  const proc = Bun.spawn(
+    ['bash', options?.script ?? 'scripts/check-release-readiness.sh', ...(options?.args ?? [repoRoot])],
+    {
+      cwd: process.cwd(),
+      env: options?.env,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    }
+  )
+  const stdout = await new Response(proc.stdout).text()
+  const stderr = await new Response(proc.stderr).text()
+  const exitCode = await proc.exited
+  return { exitCode, stdout, stderr }
+}
+
+/**
+ * Builds a `bun` shim directory that prepends a stdout notice to ONE specific
+ * invocation, simulating a toolchain wrapper that corrupts a machine-readable
+ * report (deprecation banners, version notices, a stray debug log). Everything
+ * else delegates to the real bun binary, so the gate genuinely runs.
+ */
+async function createBunReportShim(marker: string): Promise<string> {
+  const binDir = await mkdtemp(path.join(tmpdir(), 'edgecms-bun-shim-'))
+  const shim = [
+    '#!/bin/sh',
+    `for arg in "$@"; do`,
+    `  case "$arg" in`,
+    `    *'${marker}'*) echo "bun: simulated toolchain notice on stdout" ;;`,
+    `  esac`,
+    `done`,
+    `exec '${process.execPath}' "$@"`,
+    '',
+  ].join('\n')
+  const shimPath = path.join(binDir, 'bun')
+  await writeFile(shimPath, shim)
+  await chmod(shimPath, 0o755)
+  return binDir
+}
+
+const shimDirs: string[] = []
+
+afterEach(async () => {
+  await Promise.all(createdRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })))
+  await Promise.all(shimDirs.splice(0).map((dir) => rm(dir, { force: true, recursive: true })))
+})
 
 async function createFixture(options?: {
   wranglerToml?: string
@@ -162,10 +212,6 @@ async function createFixture(options?: {
 }
 
 const createdRoots: string[] = []
-
-afterEach(async () => {
-  await Promise.all(createdRoots.splice(0).map((root) => rm(root, { force: true, recursive: true })))
-})
 
 describe('check-release-readiness.sh', () => {
   it('passes when versions align and wrangler placeholders are gone', async () => {
@@ -878,5 +924,269 @@ describe('check-release-readiness.sh', () => {
 
     expect(exitCode).toBe(0)
     expect(stdout).toContain('[PASS] .github/workflows/deploy-production.yml gates deploy:production with check:release')
+  })
+})
+
+// G3: the placeholder queries ran as `$(wrangler_query ... || true)`, so a
+// report that could NOT be evaluated produced the same empty string as "no
+// placeholders found" and the gate printed [PASS] exactly when it had failed to
+// check. A non-zero evaluator status must be a NO-GO.
+describe('check-release-readiness.sh fail-closed report evaluation', () => {
+  it('fails closed when the wrangler report cannot be evaluated', async () => {
+    const fixtureRoot = await createFixture()
+    createdRoots.push(fixtureRoot)
+    // Corrupt ONLY the report builder's stdout, so WRANGLER_REPORT is non-empty
+    // but unparseable: the -z guard on line 454 lets it through and every
+    // wrangler_query then exits 2.
+    const shimDir = await createBunReportShim('remote_placeholders: remotePlaceholders')
+    shimDirs.push(shimDir)
+
+    const { exitCode, stdout } = await runGate(fixtureRoot, {
+      env: { PATH: `${shimDir}:${process.env.PATH ?? ''}` },
+    })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).not.toContain('[PASS] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).toContain('[FAIL] wrangler.toml default bindings placeholder classification')
+    // The remote placeholder check must never be reported as a warning instead
+    // of a failure when the read itself failed.
+    expect(stdout).not.toContain('[WARN] wrangler.toml Cloudflare binding placeholders removed')
+    expect(stdout).not.toContain('[PASS] wrangler.toml env.staging D1 migrations_dir')
+    expect(stdout).not.toContain('[PASS] wrangler.toml env.staging Durable Object migrations')
+  })
+
+  // G4: a misspelled/removed [[env.X.durable_objects.bindings]] table parsed to
+  // zero classes AND zero binding headers, which the script reported as
+  // [PASS] "(no DO bindings)" — the same output as an environment that genuinely
+  // has no Durable Objects. When the default section does bind a DO class, an
+  // env section that parses none is a coverage hole.
+  it('fails when an env DO bindings table is misspelled while the default section binds classes', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[[d1_databases]]',
+        'binding = "DB"',
+        'database_id = "real-local-db-id"',
+        '[[durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '# misspelled table: wrangler binds NOTHING here',
+        '[[env.staging.durable_object_bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.staging.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '[[env.production.durable_objects.bindings]]',
+        'name = "PUBLISH_SCHEDULER"',
+        'class_name = "PublishScheduler"',
+        '[[env.production.migrations]]',
+        'tag = "v1"',
+        'new_sqlite_classes = ["PublishScheduler"]',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const { exitCode, stdout } = await runGate(fixtureRoot)
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] wrangler.toml env.staging Durable Object migrations')
+    expect(stdout).toContain('default [[durable_objects.bindings]] section binds PublishScheduler')
+    expect(stdout).not.toContain('[PASS] wrangler.toml env.staging Durable Object migrations (no DO bindings)')
+    // A correctly configured environment still passes, so the new rule cannot
+    // blanket-fail every env.
+    expect(stdout).toContain('[PASS] wrangler.toml env.production Durable Object migrations cover: PublishScheduler')
+  })
+
+  it('keeps passing for an environment with no DO bindings when nothing binds DOs at all', async () => {
+    const fixtureRoot = await createFixture({
+      wranglerToml: [
+        'name = "edgecms-api"',
+        '',
+        '[[d1_databases]]',
+        'binding = "DB"',
+        'database_id = "real-local-db-id"',
+        '',
+        '[env.staging]',
+        '[[env.staging.d1_databases]]',
+        'database_id = "real-staging-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+        '[env.production]',
+        '[[env.production.d1_databases]]',
+        'database_id = "real-production-db-id"',
+        'migrations_dir = "drizzle/migrations"',
+        '',
+      ].join('\n'),
+    })
+    createdRoots.push(fixtureRoot)
+
+    const { exitCode, stdout } = await runGate(fixtureRoot)
+
+    expect(exitCode).toBe(0)
+    expect(stdout).toContain('[PASS] wrangler.toml env.staging Durable Object migrations (no DO bindings)')
+    expect(stdout).toContain('[PASS] wrangler.toml env.production Durable Object migrations (no DO bindings)')
+  })
+
+  // G1: check_public_read_perf_script only matched the presence of the perf
+  // commands. An --allow-empty flag on the REMOTE proof would make "the deployed
+  // API returns nothing" a passing performance measurement, so the wiring check
+  // must reject it.
+  it('fails when the remote public read perf proof is wired with --allow-empty', async () => {
+    const fixtureRoot = await createFixture({
+      rootScripts: {
+        'perf:public-read:local': 'bun scripts/public-read-performance.ts --mode local --expected-kind list --allow-empty',
+        'perf:public-read:remote':
+          'bun scripts/public-read-performance.ts --mode remote --expected-kind list --allow-empty',
+      },
+    })
+    createdRoots.push(fixtureRoot)
+
+    const { exitCode, stdout } = await runGate(fixtureRoot)
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] package.json wires deployed public read perf proof')
+    expect(stdout).toContain('--allow-empty')
+    expect(stdout).toContain('[PASS] package.json wires local public read perf proof')
+  })
+})
+
+// The sibling `bun run check:*` gates that share this release-gate contract:
+// a scan that could not run, or that scanned nothing, must never exit 0.
+describe('check-merge-markers.sh fail-closed scanning', () => {
+  const MERGE = '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n'
+
+  async function markerRepo(options?: {
+    omit?: string[]
+    markers?: Record<string, string>
+    files?: Record<string, string>
+  }) {
+    const root = await mkdtemp(path.join(tmpdir(), 'edgecms-merge-marker-'))
+    createdRoots.push(root)
+    const dirs = ['apps', 'docs', 'packages', 'scripts'].filter((d) => !options?.omit?.includes(d))
+    for (const dir of dirs) await mkdir(path.join(root, dir), { recursive: true })
+    const files = options?.files ?? { 'apps/src/a.ts': 'const x = 1\n', 'docs/readme.md': '# Docs\n' }
+    for (const [rel, contents] of Object.entries(files)) {
+      await writeFixtureFile(root, rel, contents)
+    }
+    for (const [rel, contents] of Object.entries(options?.markers ?? {})) {
+      await writeFixtureFile(root, rel, contents)
+    }
+    return root
+  }
+
+  function runMarkerGate(root: string) {
+    return runGate(root, { script: 'scripts/check-merge-markers.sh' })
+  }
+
+  it('passes a clean repository and reports how much it scanned', async () => {
+    const root = await markerRepo()
+    const { exitCode, stdout } = await runMarkerGate(root)
+    expect(exitCode).toBe(0)
+    expect(stdout).toMatch(/no conflict markers in \d+ scanned file\(s\)/)
+  })
+
+  it('fails (does not vacuously pass) when a required scan path is missing', async () => {
+    const root = await markerRepo({ omit: ['apps'], files: { 'docs/readme.md': '# Docs\n' } })
+    const { exitCode, stdout, stderr } = await runMarkerGate(root)
+    expect(exitCode).toBe(1)
+    expect(stdout + stderr).toContain('apps')
+    expect(stdout + stderr).toMatch(/NO-GO/)
+  })
+
+  it('detects merge markers outside apps/docs (packages, scripts, root, workflows)', async () => {
+    const root = await markerRepo({
+      files: {
+        'apps/src/a.ts': 'const x = 1\n',
+        'packages/client/src/index.ts': MERGE,
+        'scripts/helper.ts': 'export const a = 1\n',
+        'README.md': `# EdgeCMS\n\n${MERGE}\n`,
+        '.github/workflows/ci.yml': `name: CI\n${MERGE}`,
+      },
+    })
+    const { exitCode, stdout, stderr } = await runMarkerGate(root)
+    expect(exitCode).toBe(1)
+    expect(stdout + stderr).toContain('packages/client/src/index.ts')
+    expect(stdout + stderr).toContain('README.md')
+    expect(stdout + stderr).toContain('.github/workflows/ci.yml')
+  })
+
+  it('fails when the scan paths contain zero files at all', async () => {
+    const root = await markerRepo({ files: {} })
+    const { exitCode, stdout, stderr } = await runMarkerGate(root)
+    expect(exitCode).toBe(1)
+    expect(stdout + stderr).toMatch(/no files/)
+  })
+})
+
+describe('docs gate fail-closed on empty scans', () => {
+  it('docs-claim-scan.ts exits non-zero when the scan root has no markdown', async () => {
+    const empty = await mkdtemp(path.join(tmpdir(), 'edgecms-empty-docs-'))
+    createdRoots.push(empty)
+    await writeFixtureFile(empty, 'notes.txt', 'This package is published to npm.\n')
+
+    const proc = Bun.spawn(['bun', 'scripts/docs-claim-scan.ts', empty], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const stdout = await new Response(proc.stdout).text()
+    const stderr = await new Response(proc.stderr).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).not.toContain('Docs claim scan passed')
+    expect(stdout + stderr).toMatch(/no markdown files/)
+  })
+
+  it('docs-link-check.ts exits non-zero when the scan root has no markdown', async () => {
+    const empty = await mkdtemp(path.join(tmpdir(), 'edgecms-empty-links-'))
+    createdRoots.push(empty)
+    await writeFixtureFile(empty, 'index.html', '<a href="missing.md">x</a>\n')
+
+    const proc = Bun.spawn(['bun', 'scripts/docs-link-check.ts', empty], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const stdout = await new Response(proc.stdout).text()
+    const stderr = await new Response(proc.stderr).text()
+    const exitCode = await proc.exited
+
+    expect(exitCode).toBe(1)
+    expect(stdout).not.toContain('Docs link check passed')
+    expect(stdout + stderr).toMatch(/no markdown files/)
+  })
+
+  it('both docs gates still fail loudly on a missing scan root', async () => {
+    const missing = path.join(tmpdir(), 'edgecms-definitely-not-here-' + Date.now())
+    for (const script of ['scripts/docs-claim-scan.ts', 'scripts/docs-link-check.ts']) {
+      const proc = Bun.spawn(['bun', script, missing], {
+        cwd: process.cwd(),
+        stdout: 'pipe',
+        stderr: 'pipe',
+      })
+      const stderr = await new Response(proc.stderr).text()
+      const exitCode = await proc.exited
+      expect({ script, exitCode }).toEqual({ script, exitCode: 1 })
+      expect(stderr).toContain('does not exist')
+    }
   })
 })
