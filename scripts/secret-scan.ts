@@ -89,11 +89,11 @@ const MAX_HITS_SHOWN = 25
 const PEM_RULE = new RegExp("-----BEGIN [A-Z0-9 -]*(PRIVATE KEY|PRIVATE-BLOCK|ENCRYPTED PRIVATE KEY)")
 
 const PREFIX_RULES: Array<[string, RegExp]> = [
-  ["aws-access-key-id", new RegExp("\\b(?:AKIA|ASIA)[0-9A-Z]{16,}\\b")],
-  ["github-token", new RegExp("\\bgh" + "[pousr]_[A-Za-z0-9]{36}\\b")],
-  ["github-pat", new RegExp("\\bgithub" + "_pat_[A-Za-z0-9_]{22,}\\b")],
-  ["slack-token", new RegExp("\\bx(app_[A-Za-z0-9]{12,}|oxe\\.xox[pb]-[A-Za-z0-9-]{10,}|ox[baprs]-[A-Za-z0-9-]{10,})\\b")],
-  ["stripe-live-key", new RegExp("\\b[rs]k" + "_live_[A-Za-z0-9]{16,}\\b")],
+  ["aws-access-key-id", new RegExp("\\b(?:AKIA|ASIA)[0-9A-Z]{16,}\\b", "g")],
+  ["github-token", new RegExp("\\bgh" + "[pousr]_[A-Za-z0-9]{36}\\b", "g")],
+  ["github-pat", new RegExp("\\bgithub" + "_pat_[A-Za-z0-9_]{22,}\\b", "g")],
+  ["slack-token", new RegExp("\\bx(app_[A-Za-z0-9]{12,}|oxe\\.xox[pb]-[A-Za-z0-9-]{10,}|ox[baprs]-[A-Za-z0-9-]{10,})\\b", "g")],
+  ["stripe-live-key", new RegExp("\\b[rs]k" + "_live_[A-Za-z0-9]{16,}\\b", "g")],
 ]
 
 // KEY[:=] value — optional closing quote on the key covers JSON-style
@@ -104,7 +104,7 @@ const SUFFIX_ASSIGN_RE = new RegExp(
   "\\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*?_(" + SECRET_SUFFIXES.join("|") + "))['\"`]? ?[:=] ?(.*)",
   "gi",
 )
-const TOKEN_ASSIGN_RE = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_TOKEN)['"`]? ?[:=] ?(.*)/i
+const TOKEN_ASSIGN_RE = /\b([A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_TOKEN)['"`]? ?[:=] ?(.*)/gi
 const CF_TOKEN_SHAPE = /^[A-Za-z0-9_-]{32,40}$/
 const HAS_LETTER = /[A-Za-z]/
 const HAS_DIGIT = /[0-9]/
@@ -200,10 +200,10 @@ export function scanText(relFile: string, text: string): Hit[] {
     // 2. High-confidence prefixed tokens. Placeholder classes still exempt
     //    canonical documentation samples (AKIA...EXAMPLE, all-x masks).
     for (const [rule, re] of PREFIX_RULES) {
-      const m = line.match(re)
-      if (!m) continue
-      if (isPlaceholder(m[0])) continue
-      hits.push({ file: relFile, line: i + 1, rule, excerpt: mask(m[0]) })
+      for (const m of line.matchAll(re)) {
+        if (isPlaceholder(m[0])) continue
+        hits.push({ file: relFile, line: i + 1, rule, excerpt: mask(m[0]) })
+      }
     }
 
     // 3. Generic *_SECRET / *_API_TOKEN / ... assignments with literal values.
@@ -211,12 +211,11 @@ export function scanText(relFile: string, text: string): Hit[] {
       const value = extractLiteral(m[3] ?? "", isCode)
       if (value === null) continue
       if (isPlaceholder(value)) continue
-      hits.push({ file: relFile, line: i + 1, rule: "assigned-" + (m[2] ?? "").toLowerCase().replace("_", "-"), excerpt: mask(value) })
+      hits.push({ file: relFile, line: i + 1, rule: "assigned-" + (m[2] ?? "").toLowerCase().replaceAll("_", "-"), excerpt: mask(value) })
     }
 
     // 4. Token-named context holding a CF-style 32-40 char base64url literal.
-    const tm = line.match(TOKEN_ASSIGN_RE)
-    if (tm) {
+    for (const tm of line.matchAll(TOKEN_ASSIGN_RE)) {
       const value = extractLiteral(tm[2] ?? "", isCode)
       if (value !== null && CF_TOKEN_SHAPE.test(value) && HAS_LETTER.test(value) && HAS_DIGIT.test(value) && !isPlaceholder(value)) {
         hits.push({ file: relFile, line: i + 1, rule: "token-named-32char-literal", excerpt: mask(value) })
@@ -258,8 +257,9 @@ function enumerate(root: string): Enumeration {
 /** Dependency-free recursive walk with the same exclusions (macOS find flags vary). */
 function walkWorkingTree(root: string): string[] {
   const { lstatSync, readdirSync } = require("node:fs") as typeof import("node:fs")
+  const normalizedRoot = root.replace(/\/+$/, "")
   const out: string[] = []
-  const stack = [root.replace(/\/+$/, "")]
+  const stack = [normalizedRoot]
   while (stack.length > 0 && out.length < 100_000) {
     const dir = stack.pop() as string
     let names: string[]
@@ -278,7 +278,7 @@ function walkWorkingTree(root: string): string[] {
         continue
       }
       if (st.isDirectory()) stack.push(abs)
-      else if (st.isFile()) out.push(abs.slice(root.length + 1))
+      else if (st.isFile()) out.push(abs.slice(normalizedRoot.length + 1))
     }
   }
   return out
@@ -313,6 +313,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     files = new TextDecoder().decode(raw).split("\0").filter((p) => p.length > 0)
     mode = "explicit-list"
+    console.log("MODE|" + mode)
   } else {
     const enumeration = enumerate(root)
     if (enumeration.kind === "hard-fail") {
@@ -363,6 +364,11 @@ export async function main(argv: string[]): Promise<number> {
     scanned += 1
     for (const hit of scanText(rel, new TextDecoder().decode(bytes))) hits.push(hit)
     if (hits.length > 4096) break // runaway guard; the verdict is FAIL regardless
+  }
+
+  if (scanned === 0 && skippedBinary === 0 && skippedTooLarge === 0) {
+    console.log(`SUMMARY|fail|secret scan read 0 scannable files under ${root} (${mode}, ${candidates.length} candidate(s)); nothing is proven clean, fail closed`)
+    return 2
   }
 
   const tail =
