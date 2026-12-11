@@ -146,11 +146,32 @@ describe('resolveFastPathActor', () => {
   it('returns stale after a revision bump on an aged token', async () => {
     const kv = createKv()
     const aged = { ...claims, iat: now - 120 }
-    const before = await resolveFastPathActor({ claims: aged, tenantSlug: 'acme', kv })
+    // Aged tokens fail closed when the revision store cannot answer, so
+    // seed both revisions and issue matching token claims.
+    await bumpAuthRevision(kv, 'u-1', 't-1') // stored rv 1
+    await bumpPermissionRevision(kv, 't-1') // stored pv 1
+    const synced = { ...aged, rv: 1, pv: 1 }
+    const before = await resolveFastPathActor({ claims: synced, tenantSlug: 'acme', kv })
     expect(before.kind).toBe('hit')
     await bumpAuthRevision(kv, 'u-1', 't-1')
-    const after = await resolveFastPathActor({ claims: aged, tenantSlug: 'acme', kv })
+    const after = await resolveFastPathActor({ claims: synced, tenantSlug: 'acme', kv })
     expect(after).toEqual({ kind: 'stale' })
+  })
+
+  it('fails closed on aged tokens when the revision store is empty', async () => {
+    const aged = { ...claims, iat: now - 120 }
+    const tenantResult = await resolveFastPathActor({
+      claims: aged,
+      tenantSlug: 'acme',
+      kv: createKv(),
+    })
+    expect(tenantResult).toEqual({ kind: 'stale' })
+    const globalResult = await resolveFastPathActor({
+      claims: { ...aged, tid: undefined, tsl: undefined, trl: undefined },
+      tenantSlug: undefined,
+      kv: createKv(),
+    })
+    expect(globalResult).toEqual({ kind: 'stale' })
   })
 
   it('returns stale after a permission bump on an aged token', async () => {

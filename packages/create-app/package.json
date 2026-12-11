@@ -24,7 +24,7 @@
     "prepack": "bun scripts/prepare-pack.ts && bun scripts/build.ts",
     "pretest": "bun scripts/build.ts",
     "typecheck": "tsc --noEmit",
-    "test": "bun test"
+    "test": "bun test --isolate"
   },
   "devDependencies": {
     "typescript": "^5.9.3"

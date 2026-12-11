@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { executeCommand } from '@/commands/engine'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
 import {
@@ -268,13 +269,27 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           optimisticVersion: t.Optional(t.Number()),
           dryRun: t.Optional(t.Boolean()),
           transactionId: t.Optional(t.String()),
+          // Client-owned replay guard (ticket 40): mirrors
+          // `commandEnvelope.idempotencyKey` so push and POST /api/admin/commands
+          // write the same shape of row into `processed_commands`. Bounded:
+          // client keys are `sync:<16hex>:<16hex>`.
+          idempotencyKey: t.Optional(t.String({ minLength: 1, maxLength: 256 })),
         })
       ),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { body, user, set, db, kv, tenantCtx } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
+
+    // W4-02: resolve the boundary-verified membership role once for the
+    // batch; the engine binds it to the effective tenantScope per command.
+    const actorTenantRole = await resolveRequestMembershipRole(
+      db,
+      elysiaCtx.request,
+      user.id,
+      tenantCtx
+    )
   
     if (!commands || commands.length === 0) {
       set.status = 400
@@ -298,6 +313,8 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       db,
       kv,
       syncChannel,
+      actorTenantId: tenantCtx?.tenant.id,
+      actorTenantRole,
       executeCommandFn: executeCommand,
     })
   

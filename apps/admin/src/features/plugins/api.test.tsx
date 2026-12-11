@@ -72,7 +72,7 @@ describe('plugins api hooks', () => {
     const hook = renderHook(() => usePlugins(), { wrapper })
 
     await waitFor(() => expect(hook.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/plugins')
+    expect(edenGet).toHaveBeenCalledWith('/admin/plugins', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(hook.result.current.data).toEqual([
       {
         name: 'audit-trace',

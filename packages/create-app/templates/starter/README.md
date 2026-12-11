@@ -93,7 +93,7 @@ Run this for live local API/admin coverage:
 
 ```bash
 E2E_ADMIN_EMAIL=smoke.admin@example.com \
-E2E_ADMIN_PASSWORD='SmokePassw0rd!' \
+E2E_ADMIN_PASSWORD='<printed by the seed script>' \
 E2E_TENANT_SLUG=smoke \
 E2E_COLLECTION_SLUG=smoke-posts \
 bun run smoke:e2e:local-live -- --live-persisted

@@ -10,6 +10,7 @@ import { pluginRegistry } from '@/plugins/plugin-registry'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { unwrapSchema, SchemaError, type TSchema } from '@/shared/schemas/typebox'
 import { aiRepository } from './ai.repository'
+import { MAX_AI_PROMPT_CHARS } from './prompt-limits'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
 import { hashPrompt, logAIRequest } from './gateway/ai-gateway.service'
@@ -262,6 +263,11 @@ export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
   const { prompt, context, metadata, hookContext, env, db } = options
+  // Choke-point cap: every REST/MCP/workflow prompt funnels through here.
+  // Refused before plugin hooks or context building see the oversized text.
+  if (prompt.length > MAX_AI_PROMPT_CHARS) {
+    throw new Error(`Prompt exceeds maximum length of ${MAX_AI_PROMPT_CHARS} characters`)
+  }
   await runBeforeAiHookSafely(resolveAiPluginContext({ prompt, metadata, hookContext }))
 
   const contextPack = await aiRepository.buildContextPack(db, {

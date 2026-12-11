@@ -24,6 +24,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { type CommandQueueItem, db } from '../local-db'
 import { queueCommand } from '../queue-command'
+import { commandScopeOf } from '../command-scope'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
 
@@ -100,7 +101,7 @@ export function ConflictResolver({ conflict, open, onClose }: ConflictResolverPr
         },
       }
 
-      await queueCommand(mergedEnvelope as never)
+      await queueCommand(mergedEnvelope as never, commandScopeOf(conflict))
 
       if (conflict.id !== undefined) {
         await db.commandQueue.delete(conflict.id)

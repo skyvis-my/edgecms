@@ -30,6 +30,16 @@ const { relationsController } = await import(
 
 describe('relationsController', () => {
   const app = new Elysia().use(relationsController)
+  // Relation routes are tenant-scoped: they require tenant context.
+  const makeTenantApp = (tenantId = 't1') =>
+    new Elysia()
+      .derive(() => ({
+        tenant: {
+          tenant: { id: tenantId, slug: 'acme', name: 'Acme', status: 'active' },
+          resources: { mode: 'shared' as const },
+        },
+      }))
+      .use(relationsController)
 
   const linkBody = {
     sourceEntryId: 's1',
@@ -45,7 +55,7 @@ describe('relationsController', () => {
   it('POST /link returns 201 on success', async () => {
     mockRelationsService.link.mockResolvedValue({ success: true, data: { id: 'r1' } })
 
-    const response = await app.handle(
+    const response = await makeTenantApp('t9').handle(
       new Request('http://localhost/api/admin/relations/link', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -54,6 +64,12 @@ describe('relationsController', () => {
     )
 
     expect(response.status).toBe(201)
+    // Tenant id (not slug) must reach the service.
+    expect(mockRelationsService.link).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ sourceEntryId: 's1' }),
+      't9'
+    )
   })
 
   it('POST /link maps not found to 404 and validation errors to 400', async () => {
@@ -62,7 +78,7 @@ describe('relationsController', () => {
       error: { code: 'NOT_FOUND', message: 'x' },
     })
 
-    const notFound = await app.handle(
+    const notFound = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/relations/link', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -76,7 +92,7 @@ describe('relationsController', () => {
       error: { code: 'DUPLICATE_RELATION', message: 'x' },
     })
 
-    const validation = await app.handle(
+    const validation = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/relations/link', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -92,7 +108,7 @@ describe('relationsController', () => {
       error: { code: 'NOT_FOUND', message: 'missing' },
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/relations/unlink', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -109,11 +125,30 @@ describe('relationsController', () => {
       data: [{ id: 'r1' }],
     })
 
-    const response = await app.handle(
+    const response = await makeTenantApp().handle(
       new Request('http://localhost/api/admin/relations/s1?fieldName=author')
     )
 
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({ success: true, data: [{ id: 'r1' }] })
+  })
+
+  it('returns 400 TENANT_REQUIRED without tenant context', async () => {
+    const link = await app.handle(
+      new Request('http://localhost/api/admin/relations/link', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(linkBody),
+      })
+    )
+    expect(link.status).toBe(400)
+    expect(((await link.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    const list = await app.handle(new Request('http://localhost/api/admin/relations/s1'))
+    expect(list.status).toBe(400)
+    expect(((await list.json()) as { error: { code: string } }).error.code).toBe('TENANT_REQUIRED')
+
+    expect(mockRelationsService.link).not.toHaveBeenCalled()
+    expect(mockRelationsService.getRelationsForEntry).not.toHaveBeenCalled()
   })
 })

@@ -1,3 +1,4 @@
+import { logger } from '@/observability/logger'
 import { isTenantAiEnabled } from '@/ai/ai-access'
 import type { Env } from '@/env'
 import type { AssetRow } from './assets.repository'
@@ -71,33 +72,51 @@ function extractEmbedding(payload: unknown): number[] | null {
   return null
 }
 
+const ASSET_EMBEDDING_TIMEOUT_MS = 5000
+const ASSET_EMBEDDING_MAX_INPUT_CHARS = 512
+
 async function createEmbedding(workerEnv: Env, input: string): Promise<number[] | null> {
   if (!workerEnv.CF_API_TOKEN || !workerEnv.CLOUDFLARE_ACCOUNT_ID) {
     return null
   }
 
-  try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${workerEnv.CLOUDFLARE_ACCOUNT_ID}/ai/run/${EMBEDDING_MODEL}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${workerEnv.CF_API_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ text: [input] }),
+  // Slice before spend: the search query is caller-supplied and unbounded at
+  // this layer. One retry on transient failure (throw/timeout, 429, 5xx)
+  // mirrors ai/rag.service.ts getEmbedding.
+  const text = input.slice(0, ASSET_EMBEDDING_MAX_INPUT_CHARS)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), ASSET_EMBEDDING_TIMEOUT_MS)
+    try {
+      const response = await fetch(
+        `https://api.cloudflare.com/client/v4/accounts/${workerEnv.CLOUDFLARE_ACCOUNT_ID}/ai/run/${EMBEDDING_MODEL}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${workerEnv.CF_API_TOKEN}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ text: [text] }),
+          signal: controller.signal,
+        }
+      )
+
+      if (!response.ok) {
+        const retryable = response.status === 429 || response.status >= 500
+        if (retryable && attempt === 0) continue
+        return null
       }
-    )
 
-    if (!response.ok) {
+      const payload = (await response.json()) as unknown
+      return extractEmbedding(payload)
+    } catch {
+      if (attempt === 0) continue
       return null
+    } finally {
+      clearTimeout(timer)
     }
-
-    const payload = (await response.json()) as unknown
-    return extractEmbedding(payload)
-  } catch {
-    return null
   }
+  return null
 }
 
 function buildSearchText(asset: Pick<AssetRow, 'filename' | 'mimeType'>): string {
@@ -134,6 +153,9 @@ export async function indexAssetVector(
       id: buildVectorId(asset.id, tenantId),
       values: embedding,
       metadata: {
+        // Kind stamp (see rag.service.ts): keeps content vectors — which
+        // share the tenantId stamp — out of asset topK at the index layer.
+        kind: 'asset',
         assetId: asset.id,
         tenantId: tenantId ?? 'global',
         filename: asset.filename,
@@ -189,11 +211,15 @@ export async function searchAssetVectorIds(
     const result = await index.query(embedding, {
       topK: input.topK,
       returnMetadata: false,
-      filter: { tenantId: tenantId ?? 'global' },
+      filter: { tenantId: tenantId ?? 'global', kind: 'asset' },
     })
 
     return (result?.matches ?? []).filter((match) => typeof match?.id === 'string')
-  } catch {
+  } catch (err) {
+    logger.warn('asset_vector_search_query_failed', {
+      tenantId: tenantId ?? 'global',
+      error: err instanceof Error ? err.message : String(err),
+    })
     return []
   }
 }

@@ -120,8 +120,8 @@ describe('tenant isolation against real SQLite', () => {
       id: 'asset-t1',
     })
     await expect(assetsRepository.findById(db, 'asset-t1', 't2')).resolves.toBeUndefined()
-    const unscoped = await assetsRepository.findAll(db)
-    expect(unscoped.map((r: { id: string }) => r.id)).toEqual(['asset-global'])
+    const globalRows = await assetsRepository.findAll(db, 'global')
+    expect(globalRows.map((r: { id: string }) => r.id)).toEqual(['asset-global'])
   })
 })
 

@@ -120,7 +120,7 @@ describe('MFA helpers', () => {
     expect(
       isSuperAdminMissingMfa(
         { email: 'x@example.com', mfaVerified: false },
-        { SUPER_ADMIN_REQUIRE_MFA: 'true', SUPER_ADMIN_DEV_MODE: 'true' }
+        { SUPER_ADMIN_REQUIRE_MFA: 'true', SUPER_ADMIN_DEV_MODE: 'true', ENVIRONMENT: 'development' }
       )
     ).toBe(true)
   })

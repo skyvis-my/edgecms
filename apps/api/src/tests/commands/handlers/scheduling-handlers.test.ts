@@ -300,7 +300,7 @@ describe('Scheduling Handlers', () => {
       expect(entriesService.update).toHaveBeenCalledWith(
         mockDb,
         entryId,
-        { unpublishAt },
+        { unpublishAt, status: 'published' },
         'user-123',
         undefined,
         undefined

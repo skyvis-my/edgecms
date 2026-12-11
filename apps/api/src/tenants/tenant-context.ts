@@ -1,6 +1,7 @@
 
 import { createDb, type Database } from '@/database/db'
 import { tenantsRepository } from './tenants.repository'
+import { getCachedMembership, setCachedMembership } from './tenant-cache'
 
 export interface TenantContext {
   tenant: {
@@ -98,4 +99,46 @@ export async function verifyTenantMembership(
 ): Promise<string | null> {
   const membership = await tenantsRepository.findTenantUser(db, tenantId, userId)
   return membership?.role ?? null
+}
+
+/**
+ * Resolve the acting user's RAW tenant membership role for this request:
+ * the per-request membership cache first (seeded by tenant middleware /
+ * the api-security plugin from D1 or verified token claims), then a direct
+ * membership read on cache miss (seeded back into the same cache so later
+ * readers in this request reuse it). Returns undefined when there is no
+ * tenant context, no user, or no membership row.
+ *
+ * The raw role name is returned unfiltered: builtin tenant-role names map
+ * to tenant abilities in the command engine, custom names resolve DB
+ * permissions there. Callers MUST bind the result to the tenant it was
+ * resolved for (e.g. CommandContext.actorTenantId) — a role resolved for
+ * one tenant must never be presented as authority in another tenant's
+ * scope; the engine enforces that binding.
+ */
+export async function resolveRequestMembershipRole(
+  db: Database,
+  request: Request,
+  userId: string | undefined,
+  tenant: TenantContext | undefined
+): Promise<string | undefined> {
+  if (!userId || !tenant) return undefined
+  const { id, slug } = tenant.tenant
+  const cached =
+    getCachedMembership(request, userId, id) ??
+    (slug ? getCachedMembership(request, userId, slug) : undefined)
+  if (cached) {
+    try {
+      return (await cached) ?? undefined
+    } catch {
+      // A rejected cache promise must not 500 the boundary; fall through
+      // to the global-role path (fail-closed relative to tenant grants).
+      return undefined
+    }
+  }
+  const role = await tenantsRepository.findMembershipRole(db, userId, slug)
+  const resolved = Promise.resolve(role ?? null)
+  setCachedMembership(request, userId, id, resolved)
+  if (slug) setCachedMembership(request, userId, slug, resolved)
+  return role
 }

@@ -89,7 +89,7 @@ function createDedupDb() {
         set: vi.fn().mockImplementation((v: Record<string, unknown>) => {
           setCalls.push(v)
           if (deliveries[0]) Object.assign(deliveries[0], v)
-          return { where: vi.fn().mockResolvedValue(undefined) }
+          return { where: vi.fn().mockResolvedValue({ meta: { changes: 1 } }) }
         }),
       })),
     },
@@ -172,7 +172,68 @@ describe('queue consumer dedup (H2)', () => {
     expect(msg.ack).toHaveBeenCalledTimes(1)
     expect(fake.deliveries).toHaveLength(1)
     expect(fake.deliveries[0]).toMatchObject({ status: 'delivered', attempts: 1 })
-    expect(fake.setCalls).toHaveLength(1)
+    // Claim takeover CAS + owned-result CAS (H2/W2a claim port).
+    expect(fake.setCalls).toHaveLength(2)
+  })
+
+  it('live in_flight claim defers redelivery without a second POST', async () => {
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+    const fake = createDedupDb()
+    fake.deliveries.push({
+      id: 'seed',
+      webhookId: 'webhook-1',
+      eventId: 'event-inflight-1',
+      eventType: 'entry.created',
+      payload: {},
+      status: 'in_flight',
+      attempts: 1,
+      lastAttemptAt: new Date().toISOString(),
+      nextRetryAt: null,
+      responseStatus: 0,
+      responseBody: '',
+      createdAt: new Date().toISOString(),
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
+
+    const msg = queueMessage(buildMessage('event-inflight-1'), 1)
+    fake.filter.eventId = 'event-inflight-1'
+    await handleQueue(createBatch([msg]), mockEnv)
+
+    expect(mockFetch).not.toHaveBeenCalled()
+    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 30 })
+    expect(msg.ack).not.toHaveBeenCalled()
+    expect(fake.deliveries[0]).toMatchObject({ status: 'in_flight', attempts: 1 })
+  })
+
+  it('stale in_flight claim is taken over after the lease expires', async () => {
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+    const fake = createDedupDb()
+    fake.deliveries.push({
+      id: 'seed',
+      webhookId: 'webhook-1',
+      eventId: 'event-stale-1',
+      eventType: 'entry.created',
+      payload: {},
+      status: 'in_flight',
+      attempts: 1,
+      lastAttemptAt: '2025-01-01T00:00:00.000Z',
+      nextRetryAt: null,
+      responseStatus: 0,
+      responseBody: '',
+      createdAt: '2025-01-01T00:00:00.000Z',
+    })
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
+
+    const msg = queueMessage(buildMessage('event-stale-1'), 1)
+    fake.filter.eventId = 'event-stale-1'
+    await handleQueue(createBatch([msg]), mockEnv)
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(msg.ack).toHaveBeenCalledTimes(1)
+    expect(fake.deliveries).toHaveLength(1)
+    expect(fake.deliveries[0]).toMatchObject({ status: 'delivered' })
+    // Lease takeover CAS + owned-result CAS.
+    expect(fake.setCalls).toHaveLength(2)
   })
 
   it('different events still produce separate delivery rows', async () => {

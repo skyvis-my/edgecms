@@ -80,7 +80,7 @@ describe('engine webhook outbox (H1)', () => {
       auditEntries: [],
     })
     const { db, builders, batches } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' }, actorRole: 'admin' }
 
     const result = await executeCommand(ctx, {
       type: 'createEntry',
@@ -113,7 +113,7 @@ describe('engine webhook outbox (H1)', () => {
       auditEntries: [],
     })
     const { db, builders } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' }, actorRole: 'admin' }
 
     await executeCommand(ctx, {
       type: 'createEntry',
@@ -147,6 +147,7 @@ describe('engine webhook outbox (H1)', () => {
     const ctx: CommandContext = {
       db,
       actor: { userId: 'user1', source: 'admin' },
+      actorRole: 'admin',
       executionCtx: { waitUntil: waitUntilMock } as unknown as ExecutionContext,
     }
 
@@ -173,7 +174,7 @@ describe('engine webhook outbox (H1)', () => {
       auditEntries: [],
     })
     const { db, builders } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' }, actorRole: 'admin' }
 
     await executeCommand(ctx, {
       type: 'createEntry',
@@ -194,7 +195,7 @@ describe('engine webhook outbox (H1)', () => {
       error: { code: 'VALIDATION_ERROR', message: 'bad' },
     })
     const { db, builders, batches } = createBatchDb()
-    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' } }
+    const ctx: CommandContext = { db, actor: { userId: 'user1', source: 'admin' }, actorRole: 'admin' }
 
     const result = await executeCommand(ctx, {
       type: 'createEntry',

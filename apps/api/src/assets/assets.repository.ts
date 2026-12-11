@@ -1,4 +1,6 @@
 import { and, count, desc, eq, inArray, isNotNull, isNull, like, lt, or, sql } from 'drizzle-orm'
+import { logger } from '@/observability/logger'
+import { clampCount } from '@/shared/utils/pagination'
 import type { Database } from '@/database/db'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
@@ -12,7 +14,21 @@ export type AssetUsageSummary = {
 }
 
 function resolveTenantScope(tenantId?: string): string {
-  return tenantId ?? 'global'
+  if (!tenantId) {
+    throw new Error('Tenant scope is required: pass an explicit tenantId (or "global")')
+  }
+  return tenantId
+}
+
+/**
+ * One batch never carries an unbounded IN list into D1 (W4-03). Service-layer
+ * callers already cap at 100; this is the repository backstop for internal
+ * callers, mirroring entries.findByIds.
+ */
+function assertBatchWithinCap(uniqueIds: string[]) {
+  if (uniqueIds.length > 100) {
+    throw new Error('Maximum 100 IDs per batch request')
+  }
 }
 
 function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetVariantRow[]> {
@@ -58,6 +74,12 @@ async function findVariantViaMockSelect(
   return undefined
 }
 
+const LIKE_ESCAPE_CHAR = '\\'
+
+function likeLiteral(column: typeof assets.filename | typeof assets.mimeType, pattern: string) {
+  return sql`${column} LIKE ${pattern} ESCAPE ${LIKE_ESCAPE_CHAR}`
+}
+
 export const assetsRepository = {
   async createAsset(db: Database, data: typeof assets.$inferInsert): Promise<AssetRow> {
     const rows = await db
@@ -98,6 +120,10 @@ export const assetsRepository = {
   },
 
   async summarizeUsageByTenant(db: Database): Promise<AssetUsageSummary[]> {
+    // System/admin aggregate only (assetsService.usage without a tenant). The
+    // GROUP BY scan is inherent to the question, but the result set is bounded
+    // and a capped read is loud instead of silent (W4-03).
+    const USAGE_TENANT_LIMIT = 1000
     const rows = await db
       .select({
         tenantId: assets.tenantId,
@@ -107,7 +133,11 @@ export const assetsRepository = {
       .from(assets)
       .where(isNull(assets.deletedAt))
       .groupBy(assets.tenantId)
+      .limit(USAGE_TENANT_LIMIT)
       .all()
+    if (rows.length >= USAGE_TENANT_LIMIT) {
+      logger.warn('assets_usage_by_tenant_capped', { limit: USAGE_TENANT_LIMIT })
+    }
     return rows.map((row) => ({
       tenantId: row.tenantId,
       assetCount: Number(row.assetCount),
@@ -121,7 +151,7 @@ export const assetsRepository = {
     options: { limit?: number } = {}
   ): Promise<AssetWithVariants[]> {
     const tenantScope = resolveTenantScope(tenantId)
-    const limit = Math.min(100, Math.max(1, options.limit ?? 100))
+    const limit = clampCount(options.limit, 100, 100)
     const assetRows = await db
       .select()
       .from(assets)
@@ -218,11 +248,13 @@ export const assetsRepository = {
 
   async softDeleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
+    const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
@@ -237,6 +269,8 @@ export const assetsRepository = {
 
   async deleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
+    const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const existing = await db
       .select({ id: assets.id })
@@ -252,6 +286,7 @@ export const assetsRepository = {
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<AssetWithVariants[]> {
     if (ids.length === 0) return []
     const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const assetRows = await db
       .select()
@@ -286,6 +321,7 @@ export const assetsRepository = {
   ): Promise<AssetWithVariants[]> {
     if (ids.length === 0) return []
     const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const assetRows = await db
       .select()
@@ -317,7 +353,7 @@ export const assetsRepository = {
     db: Database,
     input: { cutoffIso: string; limit?: number; tenantId?: string }
   ): Promise<Array<Pick<AssetRow, 'id' | 'originalKey' | 'tenantId'>>> {
-    const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 50) || 50))
+    const limit = clampCount(input.limit, 50, 100)
     const filters = [
       isNotNull(assets.deletedAt),
       lt(assets.deletedAt, input.cutoffIso),
@@ -337,18 +373,25 @@ export const assetsRepository = {
     db: Database,
     input: { term: string; limit: number; folder?: string; mimeTypePrefix?: string; tenantId?: string }
   ): Promise<AssetWithVariants[]> {
-    const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 50)
-    const escapedTerm = input.term.replace(/[%_]/g, (char) => `\\${char}`)
+    const limit = clampCount(input.limit, 20, 50)
+    // Bound the term before it becomes a leading-wildcard LIKE pattern:
+    // an empty term matches everything ('%%') and an unbounded term pays
+    // full-string scan/sort cost per search (MAIN parity).
+    const term = input.term.trim().slice(0, 100)
+    if (!term) return []
+    const escapedTerm = term.replace(/[\\%_]/g, (char) => `\\${char}`)
     const likeTerm = `%${escapedTerm}%`
     const tenantScope = resolveTenantScope(input.tenantId)
     const filters = [
       eq(assets.tenantId, tenantScope),
       isNull(assets.deletedAt),
-      or(like(assets.filename, likeTerm), like(assets.mimeType, likeTerm)),
+      or(likeLiteral(assets.filename, likeTerm), likeLiteral(assets.mimeType, likeTerm)),
       input.folder
-        ? like(assets.filename, `${input.folder.replace(/[%_]/g, (char) => `\\${char}`)}/%`)
+        ? likeLiteral(assets.filename, `${input.folder.replace(/[\\%_]/g, (char) => `\\${char}`)}/%`)
         : undefined,
-      input.mimeTypePrefix ? like(assets.mimeType, `${input.mimeTypePrefix}%`) : undefined,
+      input.mimeTypePrefix
+        ? likeLiteral(assets.mimeType, `${input.mimeTypePrefix.replace(/[%_\\]/g, (char) => `\\${char}`)}%`)
+        : undefined,
     ].filter((value) => value !== undefined)
 
     const rows = await db
@@ -356,7 +399,7 @@ export const assetsRepository = {
       .from(assets)
       .where(and(...filters))
       .orderBy(
-        sql`CASE WHEN lower(${assets.filename}) LIKE lower(${`${input.term}%`}) THEN 0 ELSE 1 END`,
+        sql`CASE WHEN lower(${assets.filename}) LIKE lower(${`${escapedTerm}%`}) ESCAPE ${LIKE_ESCAPE_CHAR} THEN 0 ELSE 1 END`,
         desc(assets.createdAt)
       )
       .limit(limit)

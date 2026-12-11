@@ -1,9 +1,14 @@
 const counters = new Map<string, number>()
 const MAX_METRIC_SERIES = 2000
 
+/** Codepoint compare: label keys are code identifiers, locale order is wasted CPU. */
+function compareLabelKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function normalizeLabelKey(labels: Record<string, string>): string {
   const serialized = Object.entries(labels)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareLabelKeys(a, b))
     .map(([k, v]) => `${k}=${v}`)
     .join(',')
   return serialized || 'none'
@@ -110,7 +115,10 @@ export class MetricsRegistry {
   }
 
   increment(name: string, labels: Record<string, string> = {}): void {
-    const key = normalizeKey(name, labels)
+    this.incrementWithKey(normalizeKey(name, labels), name, labels)
+  }
+
+  incrementWithKey(key: string, name: string, labels: Record<string, string> = {}): void {
     const existing = this.counters.get(key)
     if (existing !== undefined) {
       const value = existing + 1
@@ -164,12 +172,13 @@ export function incrementMetric(name: string, labels: Record<string, string> = {
   const key = normalizeKey(name, labels)
   const existing = counters.get(key)
   if (existing === undefined && counters.size >= MAX_METRIC_SERIES) {
-    defaultMetricsRegistry.increment(name, labels)
+    defaultMetricsRegistry.incrementWithKey(key, name, labels)
     return
   }
   const value = (existing ?? 0) + 1
   counters.set(key, value)
-  defaultMetricsRegistry.increment(name, labels)
+  // Reuse the already-normalized key instead of re-sorting labels in the registry.
+  defaultMetricsRegistry.incrementWithKey(key, name, labels)
 }
 
 export function getMetric(name: string, labels: Record<string, string> = {}): number {

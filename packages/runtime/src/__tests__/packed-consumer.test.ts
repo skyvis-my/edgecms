@@ -54,7 +54,7 @@ describe('F08 — Packed consumer runtime qualification', () => {
     const response = await app.handle(
       new Request('http://localhost/api/health', {
         method: 'POST',
-        headers: { 'content-type': 'text/plain' },
+        headers: { 'content-type': 'text/plain', 'content-length': '15' },
         body: 'invalid-content',
       }),
     )

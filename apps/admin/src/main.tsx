@@ -2,7 +2,6 @@ import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-qu
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
-import { toast } from 'sonner'
 import { ApiClientError } from '@/lib/api-error'
 import { signOut } from '@/lib/auth-client'
 import { handleServerError } from '@/lib/handle-server-error'
@@ -16,6 +15,17 @@ import './styles/index.css'
 
 const isApiStatusError = (error: unknown, status: number) =>
   error instanceof ApiClientError && error.status === status
+
+// Lazy sonner: the entry chunk must not statically pull sonner-vendor for
+// error paths that may never fire (W4-05R F2 parity). First toast pays one
+// chunk load; subsequent calls reuse the module cache.
+async function showErrorToast(
+  message: string,
+  options?: { id?: string; description?: string }
+): Promise<void> {
+  const { toast } = await import('sonner')
+  toast.error(message, options as never)
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -37,7 +47,7 @@ const queryClient = new QueryClient({
         handleServerError(error)
 
         if (isApiStatusError(error, 304)) {
-          toast.error('Content not modified!')
+          void showErrorToast('Content not modified!')
         }
       },
     },
@@ -45,26 +55,26 @@ const queryClient = new QueryClient({
   queryCache: new QueryCache({
     onError: (error) => {
       if (isApiStatusError(error, 401)) {
-        toast.error('Session expired!')
+        void showErrorToast('Session expired!')
         signOut().then(() => {
           const redirect = `${router.history.location.href}`
           router.navigate({ to: '/sign-in', search: { redirect } })
         })
       }
       if (isApiStatusError(error, 500)) {
-        toast.error('Internal Server Error!')
+        void showErrorToast('Internal Server Error!')
         if (import.meta.env.PROD) {
           router.navigate({ to: '/500' })
         }
       }
       if (isApiStatusError(error, 403) && (error as ApiClientError).code === 'MFA_REQUIRED') {
-        toast.error('This workspace requires two-factor authentication.', {
+        void showErrorToast('This workspace requires two-factor authentication.', {
           id: 'mfa-required',
           description: 'Set it up in your profile to continue.',
         })
         router.navigate({ to: '/settings' })
       } else if (isApiStatusError(error, 403)) {
-        toast.error('You do not have permission to access this resource.')
+        void showErrorToast('You do not have permission to access this resource.')
         router.navigate({ to: '/403' })
       }
     },

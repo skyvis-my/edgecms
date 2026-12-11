@@ -8,7 +8,7 @@ metadata:
 data:
   DATABASE_DRIVER: "postgres"
   # memory = single-replica. For multi-replica: uncomment redis.yaml in kustomization,
-  # set CACHE_DRIVER=redis and REDIS_URL=redis://redis:6379 (or an external URL).
+  # set CACHE_DRIVER=redis with REDIS_HOST=redis + REDIS_PORT=6379 (password via secret), or REDIS_URL for external Redis.
   # Redis defaults to two-tier L1 memory + L2 Redis; set CACHE_L1_ENABLED=false for Redis-only.
   CACHE_DRIVER: "memory"
   MEDIA_DRIVER: "s3"

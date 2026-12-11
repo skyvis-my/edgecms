@@ -52,7 +52,6 @@ const persistedEnvKeys = [
 ]
 const persistedEnvDefaults: Record<string, string> = {
   E2E_ADMIN_EMAIL: defaultSmokeAdminEmail,
-  E2E_ADMIN_PASSWORD: 'SmokePassw0rd!',
   E2E_TENANT_SLUG: 'smoke',
   E2E_COLLECTION_SLUG: 'smoke-posts',
 }

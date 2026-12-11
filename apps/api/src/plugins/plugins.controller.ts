@@ -16,7 +16,7 @@ export function createPluginsController(runtime?: PluginRuntime) {
       auth: true,
       body: t.Object({
         enabled: t.Boolean(),
-      }),
+      }, { additionalProperties: false } ),
     }, async ({ params, body }) => {
       const { pluginName } = params
       const { enabled } = body

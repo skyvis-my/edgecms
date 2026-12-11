@@ -26,8 +26,16 @@ export function setRequestIdHeader(set: { headers?: unknown }, requestId: string
   }
 }
 
+const traceIdCache = new Map<string, string>()
+const TRACE_ID_CACHE_MAX = 256
+
 export function createTraceparentHeader(traceId: string): string {
-  const normalizedTraceId = traceId.replace(/-/g, '').padEnd(32, '0').slice(0, 32)
+  let normalizedTraceId = traceIdCache.get(traceId)
+  if (!normalizedTraceId) {
+    normalizedTraceId = traceId.replace(/-/g, '').padEnd(32, '0').slice(0, 32)
+    if (traceIdCache.size >= TRACE_ID_CACHE_MAX) traceIdCache.clear()
+    traceIdCache.set(traceId, normalizedTraceId)
+  }
   const spanId = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
   return `00-${normalizedTraceId}-${spanId}-01`
 }

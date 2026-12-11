@@ -4,6 +4,10 @@ import { collectionsRepository } from '@/collections/collections.repository'
 import type { CollectionRow } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
+import { assetsRepository } from '@/assets/assets.repository'
+import { aiImportSources } from '@/database/schema/ai-imports.schema'
+import { and, asc, count, eq, isNull, lte, sql } from 'drizzle-orm'
+import { logger } from '@/observability/logger'
 import type { Env } from '@/env'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { runContextTool, type ContextCitation } from './context/context-gateway'
@@ -12,6 +16,25 @@ import {
   stageWordPressImportCommands,
   type StageWordPressResult,
 } from './wordpress-wxr-parser'
+
+export const MAX_PURGE_ATTEMPTS = 5
+export const PURGE_RETRY_AFTER_MS = 24 * 60 * 60 * 1000
+
+export type PurgeExpiredSourcesResult = {
+  purged: number
+  failed: number
+  /** True when the read was capped, i.e. more expired rows are owed work. */
+  remaining: boolean
+  /**
+   * Rows still expired and unpurged whose attempt budget is spent (they are excluded
+   * from the window and only re-probed after PURGE_RETRY_AFTER_MS). This is the
+   * wedge signal: purged==0 && failed==0 && remaining==false with wedged>0 means the
+   * sweep is NOT draining. -1 means the wedge count itself was unreadable.
+   */
+  wedged: number
+  /** True when the sweep could not observe its own input/output (failed read or failed count). */
+  inconclusive: boolean
+}
 
 const TEXT_LIMIT = 100_000
 const FILE_LIMIT = 5_000_000
@@ -229,14 +252,21 @@ export const aiImportService = {
     }
 
     if (input.kind === 'asset') {
+      const existingAssetId = input.existingAssetId?.trim()
+      if (!existingAssetId) throw new Error('Existing asset id is required')
+      // Tenant-scoped existence check (MAIN c1 item 5 parity): the id is echoed
+      // back through batch detail, so an unvalidated write would turn the batch
+      // detail into a cross-tenant asset-existence oracle.
+      const asset = await assetsRepository.findById(db, existingAssetId, tenantScope(tenantId))
+      if (!asset) throw new Error('Existing asset was not found in this tenant')
       return aiImportsRepository.createSource(db, {
         id: crypto.randomUUID(),
         batchId,
         tenantId,
         kind: 'asset',
-        existingAssetId: input.existingAssetId,
+        existingAssetId,
         extractionStatus: 'ready',
-        mediaSummaryJson: { existingAssetId: input.existingAssetId },
+        mediaSummaryJson: { existingAssetId },
         expiresAt: expiresAt(),
         createdAt: timestamp,
       })
@@ -284,6 +314,248 @@ export const aiImportService = {
   },
 
 // fallow-ignore-next-line complexity
+  async purgeExpiredSources(
+    db: Database,
+    env: Env | undefined,
+    opts: { tenantId?: string; now?: number; limit?: number } = {}
+  ): Promise<PurgeExpiredSourcesResult> {
+    const empty: PurgeExpiredSourcesResult = {
+      purged: 0,
+      failed: 0,
+      remaining: false,
+      wedged: 0,
+      inconclusive: false,
+    }
+    if (typeof (db as unknown as { select?: unknown }).select !== 'function') {
+      return { ...empty, inconclusive: true }
+    }
+
+    const nowMs = opts.now ?? Date.now()
+    const nowIso = new Date(nowMs).toISOString()
+    const retryOpenIso = new Date(nowMs - PURGE_RETRY_AFTER_MS).toISOString()
+    const limit = Math.min(200, Math.max(1, Math.floor(opts.limit ?? 50) || 50))
+    // Tenant scope: `!== undefined`, so '' is a filter that matches nothing rather
+    // than an accidental all-tenant sweep (falsy-means-unbounded class).
+    const tenantCond = opts.tenantId !== undefined ? [eq(aiImportSources.tenantId, opts.tenantId)] : []
+    const attemptsExpr = sql`(COALESCE(json_extract(${aiImportSources.purgeAuditJson}, '$.purgeAttempts'), 0))`
+    const lastAttemptExpr = sql`(json_extract(${aiImportSources.purgeAuditJson}, '$.lastAttemptAt'))`
+    const retryOpen = sql`(
+      ${attemptsExpr} < ${MAX_PURGE_ATTEMPTS}
+      OR ${lastAttemptExpr} IS NULL
+      OR ${lastAttemptExpr} <= ${retryOpenIso}
+    )`
+    const wedgedCond = sql`(
+      ${attemptsExpr} >= ${MAX_PURGE_ATTEMPTS}
+      AND (${lastAttemptExpr} IS NULL OR ${lastAttemptExpr} > ${retryOpenIso})
+    )`
+
+    /**
+     * Record one failed purge attempt on the row itself (best effort: if the marker
+     * write also fails the row keeps its old count and simply retries next cycle).
+     */
+    const markAttempt = async (
+      source: {
+        id: string
+        batchId: string
+        tenantId: string
+        kind: string
+        expiresAt: string
+        purgeAttempts: number
+      },
+      stage: 'media_binding_missing' | 'media_delete' | 'stamp_update',
+      error: string
+    ): Promise<void> => {
+      try {
+        await db
+          .update(aiImportSources)
+          .set({
+            purgeAuditJson: {
+              reason: 'purge_attempt_failed',
+              sourceId: source.id,
+              batchId: source.batchId,
+              tenantId: source.tenantId,
+              kind: source.kind,
+              expiresAt: source.expiresAt,
+              purgeAttempts: source.purgeAttempts + 1,
+              lastAttemptAt: nowIso,
+              lastFailureStage: stage,
+              lastError: error.slice(0, 300),
+            },
+          })
+          .where(eq(aiImportSources.id, source.id))
+      } catch (err) {
+        logger.warn('ai_import_purge_marker_failed', {
+          sourceId: source.id,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    const priorAttempts = (audit: unknown): number => {
+      const raw =
+        typeof audit === 'object' && audit !== null
+          ? (audit as Record<string, unknown>).purgeAttempts
+          : typeof audit === 'string'
+            ? (JSON.parse(audit) as Record<string, unknown>).purgeAttempts
+            : 0
+      const n = Number(raw ?? 0)
+      return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+    }
+
+    let candidates: Array<typeof aiImportSources.$inferSelect>
+    try {
+      const chain = db
+        .select()
+        .from(aiImportSources)
+        .where(
+          and(
+            isNull(aiImportSources.purgedAt),
+            lte(aiImportSources.expiresAt, nowIso),
+            retryOpen,
+            ...tenantCond
+          )
+        )
+        // Rows that already burned an attempt sink behind fresh ones, so one failing
+        // row cannot starve the rest of the expired set while it is inside its budget.
+        .orderBy(sql`(${attemptsExpr} > 0) ASC`, asc(aiImportSources.expiresAt)) as unknown as {
+        limit?: (n: number) => PromiseLike<Array<typeof aiImportSources.$inferSelect>>
+      } & PromiseLike<Array<typeof aiImportSources.$inferSelect>>
+      candidates =
+        typeof chain?.limit === 'function'
+          ? await chain.limit(limit)
+          : ((await chain) as Array<typeof aiImportSources.$inferSelect>)
+    } catch (err) {
+      logger.warn('ai_import_purge_read_failed', {
+        tenantId: opts.tenantId ?? 'all',
+        error: err instanceof Error ? err.message : String(err),
+      })
+      // A sweep that could not read its candidates is inconclusive, not "clean":
+      // reporting zeros here is what made wedged/failing states look healthy.
+      return { ...empty, inconclusive: true }
+    }
+
+    let purged = 0
+    let failed = 0
+    for (const source of candidates) {
+      const objectKey = source.r2ObjectKey?.trim()
+      const tracked = {
+        id: source.id,
+        batchId: source.batchId,
+        tenantId: source.tenantId,
+        kind: source.kind,
+        expiresAt: source.expiresAt,
+        purgeAttempts: priorAttempts(source.purgeAuditJson),
+      }
+      if (objectKey) {
+        const media = env?.MEDIA
+        if (!media || typeof media.delete !== 'function') {
+          failed++
+          await markAttempt(tracked, 'media_binding_missing', 'MEDIA binding unavailable')
+          continue
+        }
+        try {
+          await media.delete(objectKey)
+        } catch (err) {
+          logger.warn('ai_import_purge_object_failed', {
+            sourceId: source.id,
+            tenantId: source.tenantId,
+            purgeAttempt: tracked.purgeAttempts + 1,
+            error: err instanceof Error ? err.message : String(err),
+          })
+          failed++
+          await markAttempt(
+            tracked,
+            'media_delete',
+            err instanceof Error ? err.message : String(err)
+          )
+          continue
+        }
+      }
+
+      try {
+        await db
+          .update(aiImportSources)
+          .set({
+            purgedAt: nowIso,
+            purgeAuditJson: {
+              reason: 'retention_window_elapsed',
+              retentionDays: RETENTION_DAYS,
+              sourceId: source.id,
+              batchId: source.batchId,
+              tenantId: source.tenantId,
+              kind: source.kind,
+              expiresAt: source.expiresAt,
+              r2ObjectKey: objectKey ?? null,
+              r2KeyDeleted: Boolean(objectKey),
+              contentCleared: source.extractedText != null,
+              sizeBytes: source.sizeBytes ?? null,
+            },
+            // The retained payload itself: for kind 'text' there is no R2
+            // object, so this column IS the thing the promise covers.
+            extractedText: null,
+          })
+          .where(eq(aiImportSources.id, source.id))
+        purged++
+      } catch (err) {
+        logger.warn('ai_import_purge_stamp_failed', {
+          sourceId: source.id,
+          purgeAttempt: tracked.purgeAttempts + 1,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        failed++
+        await markAttempt(tracked, 'stamp_update', err instanceof Error ? err.message : String(err))
+      }
+    }
+
+    // Wedge census: rows still expired + unpurged but excluded from this window
+    // because their attempt budget is spent. One COUNT statement, bounded fan-out.
+    let wedged = 0
+    try {
+      const [row] = await db
+        .select({ n: count() })
+        .from(aiImportSources)
+        .where(
+          and(
+            isNull(aiImportSources.purgedAt),
+            lte(aiImportSources.expiresAt, nowIso),
+            wedgedCond,
+            ...tenantCond
+          )
+        )
+      wedged = Number(row?.n ?? 0)
+    } catch (err) {
+      wedged = -1
+      logger.warn('ai_import_purge_wedge_count_failed', {
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+    if (wedged !== 0) {
+      // Retention debt an operator can actually act on: worker logs / logpush filter on
+      // this event; per-row context lives in ai_import_sources.purge_audit_json
+      // (reason='purge_attempt_failed', lastFailureStage, lastError).
+      logger.warn('ai_import_purge_wedged', {
+        wedged,
+        tenantId: opts.tenantId ?? 'all',
+        maxAttempts: MAX_PURGE_ATTEMPTS,
+        retryAfterMs: PURGE_RETRY_AFTER_MS,
+      })
+    }
+
+    logger.info('ai_import_purge_completed', {
+      purged,
+      failed,
+      wedged,
+      tenantId: opts.tenantId ?? 'all',
+      capped: candidates.length === limit,
+    })
+    return {
+      purged,
+      failed,
+      wedged,
+      remaining: candidates.length === limit,
+      inconclusive: wedged < 0,
+    }
+  },
+
   async analyze(db: Database, batchId: string, tenantId?: string) {
     const batch = await aiImportsRepository.findBatch(db, batchId, tenantId)
     if (!batch) throw new Error('Import batch was not found')

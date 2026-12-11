@@ -1,6 +1,8 @@
 import { Elysia, t } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { cancelDurableSchedule } from '@/commands/handlers/scheduling-handlers'
+import type { Env } from '@/env'
 import { entriesService } from './entries.service'
 import { parsePublicFilters, buildDrizzleConditions, buildSortClause } from '@/public/query-filter'
 import { toServiceResponse, createErrorEnvelope } from '@/shared/utils/service-response'
@@ -34,14 +36,15 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       return createErrorEnvelope('TENANT_REQUIRED', 'Tenant context is required')
     }
     const allQueryParams = query as Record<string, string | undefined>
-    const { filters, sort, errors } = parsePublicFilters(allQueryParams)
+    const ADMIN_QUERY_OPTIONS = { valueMaxLen: null } as const
+    const { filters, sort, errors } = parsePublicFilters(allQueryParams, ADMIN_QUERY_OPTIONS)
 
     if (errors.length > 0) {
       set.status = 400
       return createErrorEnvelope('VALIDATION_ERROR', errors.join('; '))
     }
 
-    const extraConditions = buildDrizzleConditions(filters)
+    const extraConditions = buildDrizzleConditions(filters, ADMIN_QUERY_OPTIONS)
     const orderByClause = buildSortClause(sort)
 
     const rawPage = query.page ? Number(query.page) : undefined
@@ -138,7 +141,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       slug: t.Optional(t.String()),
       status: t.Optional(t.String()),
       data: t.Record(t.String(), t.Unknown()),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, user, set, tenantCtx }) => {
     const result = await entriesService.create(db, body, user?.id, tenantCtx?.tenant.id)
     return toServiceResponse(set, result, { successStatus: 201 })
@@ -150,8 +153,8 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       slug: t.Optional(t.String()),
       status: t.Optional(t.String()),
       data: t.Optional(t.Record(t.String(), t.Unknown())),
-    }),
-  }, async ({ db, params, body, user, set, tenantCtx }) => {
+    }, { additionalProperties: false, minProperties: 1 } ),
+  }, async ({ db, params, body, user, set, tenantCtx, workerEnv }) => {
     const result = await entriesService.update(
       db,
       params.entryId,
@@ -160,10 +163,30 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       undefined,
       tenantCtx?.tenant.id
     )
+    if (result.success && (result.data as { scheduleSuperseded?: boolean }).scheduleSuperseded) {
+      await cancelDurableSchedule(
+        { db, env: workerEnv as unknown as Env, tenantScope: tenantCtx?.tenant.id },
+        params.entryId
+      )
+    }
     return toServiceResponse(set, result)
   })
 
-  .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .delete('/:entryId', { auth: true }, async ({ db, params, set, tenantCtx, workerEnv }) => {
+    const beforeResult = await entriesService.findById(db, params.entryId, tenantCtx?.tenant.id)
     const result = await entriesService.deleteById(db, params.entryId, tenantCtx?.tenant.id)
+    if (result.success && beforeResult.success) {
+      const before = beforeResult.data
+      if (
+        before.status === 'scheduled' ||
+        typeof before.publishAt === 'string' ||
+        typeof before.unpublishAt === 'string'
+      ) {
+        await cancelDurableSchedule(
+          { db, env: workerEnv as unknown as Env, tenantScope: tenantCtx?.tenant.id },
+          params.entryId
+        )
+      }
+    }
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })

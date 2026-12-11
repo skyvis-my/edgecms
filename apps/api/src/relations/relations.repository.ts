@@ -6,6 +6,12 @@ export type RelationRow = typeof relations.$inferSelect
 
 type RelationInsert = typeof relations.$inferInsert
 
+/** Source ids per findBySourceEntries query chunk. */
+export const RELATION_SOURCE_CHUNK = 100
+
+/** Relations returned per source entry (MAIN RELATION_ROWS_MAX_PER_SOURCE parity). */
+export const RELATION_ROWS_MAX_PER_SOURCE = 100
+
 export const relationsRepository = {
   async link(db: Database, data: RelationInsert): Promise<RelationRow> {
     const rows = await db.insert(relations).values(data).returning()
@@ -77,21 +83,37 @@ export const relationsRepository = {
     tenantId?: string
   ): Promise<RelationRow[]> {
     if (sourceEntryIds.length === 0) return []
-    const cappedIds = [...new Set(sourceEntryIds)].slice(0, 100)
-    if (cappedIds.length === 0) return []
-    const conditions = [inArray(relations.sourceEntryId, cappedIds)]
-    if (fieldNames && fieldNames.length > 0) {
-      conditions.push(inArray(relations.fieldName, fieldNames))
+    const uniqueIds = [...new Set(sourceEntryIds)]
+    if (uniqueIds.length === 0) return []
+    // Chunked by source ids (the old single `.limit(100)` silently truncated
+    // the TOTAL across sources: 100 sources x 5 relations returned only the
+    // first 100 rows overall). Each chunk is bounded at
+    // RELATION_ROWS_MAX_PER_SOURCE rows per source, enforced in JS below.
+    const results: RelationRow[] = []
+    const perSourceCounts = new Map<string, number>()
+    for (let i = 0; i < uniqueIds.length; i += RELATION_SOURCE_CHUNK) {
+      const chunkIds = uniqueIds.slice(i, i + RELATION_SOURCE_CHUNK)
+      const conditions = [inArray(relations.sourceEntryId, chunkIds)]
+      if (fieldNames && fieldNames.length > 0) {
+        conditions.push(inArray(relations.fieldName, fieldNames))
+      }
+      if (tenantId) {
+        conditions.push(eq(relations.tenantId, tenantId))
+      }
+      const rows = await db
+        .select()
+        .from(relations)
+        .where(and(...conditions))
+        .orderBy(relations.sortOrder)
+        .limit(chunkIds.length * RELATION_ROWS_MAX_PER_SOURCE)
+      for (const row of rows) {
+        const count = perSourceCounts.get(row.sourceEntryId) ?? 0
+        if (count >= RELATION_ROWS_MAX_PER_SOURCE) continue
+        perSourceCounts.set(row.sourceEntryId, count + 1)
+        results.push(row)
+      }
     }
-    if (tenantId) {
-      conditions.push(eq(relations.tenantId, tenantId))
-    }
-    return db
-      .select()
-      .from(relations)
-      .where(and(...conditions))
-      .orderBy(relations.sortOrder)
-      .limit(100)
+    return results
   },
 
   async findByTargetEntry(

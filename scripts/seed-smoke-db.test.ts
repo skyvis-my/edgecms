@@ -8,7 +8,8 @@ describe('seed-smoke-db options', () => {
       remote: false,
       allowProduction: false,
       email: 'smoke.admin@example.com',
-      password: 'SmokePassw0rd!',
+      // Generated per-seed (no shipped default); asserted non-empty below via regex.
+      password: expect.stringMatching(/^Smoke-[0-9a-f-]{12}!$/),
       tenantSlug: 'smoke',
       tenantName: 'Smoke Tenant',
       collectionSlug: 'smoke-posts',

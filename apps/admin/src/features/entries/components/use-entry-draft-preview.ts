@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { edenGet } from '@/lib/eden-client'
 import { logger } from '@/lib/logger'
 import { useTenantStore } from '@/stores/tenant-store'
 import { EDGECMS_PREVIEW_READY_TYPE, sendDraftPreviewUpdate } from '@edgecms/client'
@@ -22,6 +24,56 @@ type PreviewView = 'iframe' | 'inspector'
 
 function getWindowOrigin(): string {
   return typeof window !== 'undefined' ? window.location.origin : FALLBACK_PREVIEW_ORIGIN
+}
+
+/**
+ * Validates the free-text preview target URL and returns its origin, or null
+ * when the URL is missing, malformed, or not http(s). Draft content and preview
+ * tokens must never be sent to (or accepted from) arbitrary origins/schemes.
+ *
+ * `allowedOrigins` is the active tenant's declared front-end origin set. When the
+ * tenant declares at least one usable origin, a target outside it is rejected:
+ * the minted token is bound to a specific front-end and must not be delivered to
+ * an origin the operator never configured.
+ */
+export function getPreviewTargetOrigin(rawUrl: string, allowedOrigins?: string[]): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') return null
+  try {
+    const url = new URL(rawUrl, getWindowOrigin())
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    if (allowedOrigins && allowedOrigins.length > 0 && !allowedOrigins.includes(url.origin)) {
+      return null
+    }
+    return url.origin
+  } catch {
+    return null
+  }
+}
+
+type TenantPreviewConfig = {
+  targetUrl?: string | null
+  corsOrigin?: string | null
+}
+
+/**
+ * Origins the active tenant declares as its own front-end. Wildcard or malformed
+ * values are ignored rather than treated as "anything goes".
+ */
+export function collectTenantPreviewOrigins(tenant: TenantPreviewConfig | undefined): string[] {
+  if (!tenant) return []
+  const origins: string[] = []
+  for (const candidate of [tenant.targetUrl, tenant.corsOrigin]) {
+    if (typeof candidate !== 'string' || !candidate) continue
+    try {
+      const parsed = new URL(candidate)
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.origin !== 'null') {
+        if (!origins.includes(parsed.origin)) origins.push(parsed.origin)
+      }
+    } catch {
+      // Not a URL (for example "*"): contributes no allowed origin.
+    }
+  }
+  return origins
 }
 
 function buildPreviewUrl(args: {
@@ -58,13 +110,34 @@ export function useEntryDraftPreview(args: {
   const [showLivePreview, setShowLivePreview] = useState(false)
   const [previewTargetUrl, setPreviewTargetUrl] = useState(DEFAULT_PREVIEW_TARGET_URL)
   const [previewToken, setPreviewToken] = useState<string | null>(null)
+  const [previewMintedOrigin, setPreviewMintedOrigin] = useState<string | null>(null)
   const [previewDevice, setPreviewDevice] = useState<PreviewDevice>('desktop')
   const [previewView, setPreviewView] = useState<PreviewView>('iframe')
   const [iframeReady, setIframeReady] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement>(null)
 
+  // The preview target must be the tenant's own front-end, not whatever is typed
+  // into the target box. Loaded only while the preview pane is open.
+  const tenantPreviewConfig = useQuery({
+    queryKey: ['tenant-preview-config', tenantSlug],
+    queryFn: ({ signal }) =>
+      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}`, { signal }),
+    enabled: showLivePreview && !!tenantSlug && tenantSlug !== 'default',
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+  const tenantPreviewOrigins = useMemo(
+    () => collectTenantPreviewOrigins(tenantPreviewConfig.data),
+    [tenantPreviewConfig.data]
+  )
+
   const fetchPreviewToken = useCallback(async () => {
     if (!tenantSlug) return
+    const mintedOrigin = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    if (!mintedOrigin) {
+      logger.warn('Preview target URL must be a valid http(s) URL on the tenant front-end')
+      return
+    }
     try {
       const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`, {
         method: 'POST',
@@ -81,11 +154,12 @@ export function useEntryDraftPreview(args: {
       if (res.ok) {
         const data = (await res.json()) as { token: string }
         setPreviewToken(data.token)
+        setPreviewMintedOrigin(mintedOrigin)
       }
     } catch (err) {
       logger.warn('Failed to fetch preview token', err)
     }
-  }, [tenantSlug, getSlugValue, entry?.slug, entry?.id, collectionSlug, previewTargetUrl])
+  }, [tenantSlug, getSlugValue, entry?.slug, entry?.id, collectionSlug, previewTargetUrl, tenantPreviewOrigins])
 
   const toggleLivePreview = () => {
     setShowLivePreview((prev) => {
@@ -97,40 +171,67 @@ export function useEntryDraftPreview(args: {
     })
   }
 
+  const handlePreviewTargetUrlChange = useCallback(
+    (url: string) => {
+      if (url !== previewTargetUrl) {
+        setPreviewToken(null)
+        setPreviewMintedOrigin(null)
+        setIframeReady(false)
+      }
+      setPreviewTargetUrl(url)
+    },
+    [previewTargetUrl]
+  )
+
+  // Delivery is pinned twice over: the target must be an origin the tenant owns,
+  // and it must still be the origin the token was minted for.
+  const previewOrigin = useMemo(() => {
+    const current = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
+    if (!current) return null
+    if (previewToken && previewMintedOrigin !== current) return null
+    return current
+  }, [previewTargetUrl, tenantPreviewOrigins, previewToken, previewMintedOrigin])
+
   const computedPreviewUrl = useMemo(() => {
+    if (!previewOrigin) return ''
     return buildPreviewUrl({
       previewTargetUrl,
       previewToken,
       tenantSlug,
       slug: formValues?.slug || entry?.slug,
     })
-  }, [previewTargetUrl, previewToken, tenantSlug, formValues, entry?.slug])
+  }, [previewTargetUrl, previewToken, tenantSlug, formValues, entry?.slug, previewOrigin])
 
   const streamDraftUpdate = useCallback(() => {
-    if (!iframeRef.current?.contentWindow) return
+    if (!previewOrigin || !iframeRef.current?.contentWindow) return
 
     sendDraftPreviewUpdate(iframeRef.current.contentWindow, getPayload(), {
       token: previewToken ?? undefined,
-      targetOrigin: '*',
+      targetOrigin: previewOrigin,
     })
-  }, [getPayload, previewToken])
+  }, [getPayload, previewToken, previewOrigin])
 
-  useEffect(() => {
-    if (showLivePreview) {
-      streamDraftUpdate()
-    }
-  }, [formValues, showLivePreview, streamDraftUpdate])
+  // Per-keystroke streaming lives in the entry form's PreviewStreamEffect
+  // (mounted only while the pane is open) so this hook needs no whole-form
+  // subscription; formValues carries only the slug for the preview URL.
 
+  // Only accept the ready signal from the pinned preview origin AND the exact
+  // iframe window we embedded; otherwise any frame could trigger draft streams.
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.data?.type === EDGECMS_PREVIEW_READY_TYPE) {
+      if (
+        event.data?.type === EDGECMS_PREVIEW_READY_TYPE &&
+        previewOrigin !== null &&
+        event.origin === previewOrigin &&
+        event.source === iframeRef.current?.contentWindow
+      ) {
         setIframeReady(true)
         streamDraftUpdate()
       }
     }
     window.addEventListener('message', handleMessage)
     return () => window.removeEventListener('message', handleMessage)
-  }, [streamDraftUpdate])
+  }, [streamDraftUpdate, previewOrigin])
 
   const closePreview = useCallback(() => setShowLivePreview(false), [])
 
@@ -142,6 +243,7 @@ export function useEntryDraftPreview(args: {
   return {
     showLivePreview,
     toggleLivePreview,
+    streamDraftUpdate,
     panelProps: {
       iframeReady,
       previewView,
@@ -152,7 +254,7 @@ export function useEntryDraftPreview(args: {
       iframeRef,
       onClosePreview: closePreview,
       previewTargetUrl,
-      setPreviewTargetUrl,
+      setPreviewTargetUrl: handlePreviewTargetUrlChange,
       previewToken,
       onFetchPreviewToken: fetchPreviewToken,
       onIframeLoad: handleIframeLoad,

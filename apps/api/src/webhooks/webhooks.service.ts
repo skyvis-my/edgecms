@@ -5,7 +5,8 @@ import {
   type WebhookDestinationPolicy,
   validateWebhookDestination,
 } from './webhook-destination-policy'
-import { type WebhookRow, webhooksRepository } from './webhooks.repository'
+import { type WebhookRow, WEBHOOK_MAX_PER_TENANT, webhooksRepository } from './webhooks.repository'
+import { readResponseBodyCapped, signSerializedPayload } from './webhook-delivery.service'
 
 interface CreateWebhookInput {
   url: string
@@ -35,6 +36,136 @@ interface TestDeliveryResult {
 
 const MAX_STORED_RESPONSE_BODY_BYTES = 10_240
 const MAX_QUEUE_RETRIES = 5
+
+/**
+ * Header names the delivery signer owns. A webhook row that carries any of
+ * them would send a static attacker-chosen "signature" instead of the HMAC
+ * computed over the payload, so they are denied at write time and stripped
+ * on the send path. Compared case-insensitively. Mirrors MAIN.
+ */
+/**
+ * Header names the delivery path owns outright: the computed HMAC signature
+ * names, the fixed content headers, and the trace/correlation headers the
+ * consumer stamps per delivery. A webhook row that carries any of them would
+ * override (or, by case-variant duplication, corrupt) a header the delivery
+ * relies on, so they are denied at write time and stripped on the send path.
+ * Compared case-insensitively: HTTP header names are case-insensitive, and a
+ * mixed-case variant would otherwise be sent alongside the real header.
+ */
+export const RESERVED_WEBHOOK_HEADER_NAMES = [
+  'x-edgecms-signature',
+  'x-webhook-signature',
+  'content-type',
+  'content-length',
+  'host',
+  'user-agent',
+  'x-request-id',
+  'x-webhook-delivery-id',
+  'traceparent',
+  'tracestate',
+  'x-edgecms-origin-request-id',
+  'x-b3-traceid',
+  'x-b3-spanid',
+  'x-b3-parentspanid',
+  'x-b3-sampled',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+]
+
+const WEBHOOK_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const MAX_CUSTOM_WEBHOOK_HEADERS = 32
+const MAX_WEBHOOK_HEADER_NAME_LENGTH = 64
+const MAX_WEBHOOK_HEADER_VALUE_LENGTH = 1024
+
+export function isValidWebhookHeaderName(name: string): boolean {
+  return name.length <= MAX_WEBHOOK_HEADER_NAME_LENGTH && WEBHOOK_HEADER_NAME_PATTERN.test(name)
+}
+
+export function isValidWebhookHeaderValue(value: string): boolean {
+  return value.length <= MAX_WEBHOOK_HEADER_VALUE_LENGTH && !/[\r\n\x00]/.test(value)
+}
+
+/**
+ * Custom-header entries that could never be sent safely: non-token names,
+ * CR/LF/NUL-bearing or oversized values, non-string values (DB-cast rows),
+ * or an entry count above the cap. Reported by name for write-time errors;
+ * the send path strips the same entries instead of failing the delivery.
+ */
+export function findInvalidWebhookHeaderNames(
+  headers?: Record<string, string> | null,
+): string[] {
+  if (!headers) return []
+  const invalid: string[] = []
+  const entries = Object.entries(headers)
+  if (entries.length > MAX_CUSTOM_WEBHOOK_HEADERS) {
+    invalid.push(`(more than ${MAX_CUSTOM_WEBHOOK_HEADERS} headers)`)
+  }
+  for (const [name, value] of entries) {
+    if (
+      !isValidWebhookHeaderName(name) ||
+      typeof value !== 'string' ||
+      !isValidWebhookHeaderValue(value)
+    ) {
+      invalid.push(name)
+    }
+  }
+  return invalid
+}
+
+export function findReservedWebhookHeaderNames(
+  headers?: Record<string, string> | null
+): string[] {
+  if (!headers) return []
+  return Object.keys(headers).filter((name) =>
+    RESERVED_WEBHOOK_HEADER_NAMES.includes(name.trim().toLowerCase())
+  )
+}
+
+export function stripReservedWebhookHeaders(
+  headers?: Record<string, string> | null
+): Record<string, string> {
+  if (!headers) return {}
+  const safe: Record<string, string> = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (RESERVED_WEBHOOK_HEADER_NAMES.includes(name.trim().toLowerCase())) continue
+    if (!isValidWebhookHeaderName(name) || typeof value !== 'string' || !isValidWebhookHeaderValue(value)) continue
+    safe[name] = value
+  }
+  return safe
+}
+
+function reservedHeaderError(
+  headers?: Record<string, string> | null
+): ServiceResult<never> | null {
+  const reserved = findReservedWebhookHeaderNames(headers)
+  if (reserved.length > 0) {
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Reserved signing headers cannot be configured on a webhook: ${reserved.join(', ')}. The signature is computed from the payload and the webhook secret.`,
+      },
+    }
+  }
+  const invalid = findInvalidWebhookHeaderNames(headers)
+  if (invalid.length > 0) {
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid custom webhook headers: ${invalid.join(', ')}. Header names must be HTTP tokens of at most ${MAX_WEBHOOK_HEADER_NAME_LENGTH} chars, values must not contain CR/LF/NUL or exceed ${MAX_WEBHOOK_HEADER_VALUE_LENGTH} chars, and at most ${MAX_CUSTOM_WEBHOOK_HEADERS} headers may be configured.`,
+      },
+    }
+  }
+  return null
+}
+
+function clampWebhookTimeoutSeconds(value: number): number {
+  if (!Number.isFinite(value)) return 30
+  return Math.min(120, Math.max(5, Math.trunc(value)))
+}
 
 function normalizeRetryMaxRetries(value: number | undefined): number {
   if (typeof value !== 'number' || Number.isNaN(value)) {
@@ -153,6 +284,23 @@ export const webhooksService = {
       }
     }
 
+    const reservedCreateError = reservedHeaderError(input.headers)
+    if (reservedCreateError) return reservedCreateError
+
+    // Per-tenant registration cap (mirrors MAIN): refuse at creation instead
+    // of silently truncating at the producer fan-out ceiling.
+    const tenantScope = tenantId ?? 'global'
+    const existingCount = await webhooksRepository.countByTenant(db, tenantScope)
+    if (existingCount >= WEBHOOK_MAX_PER_TENANT) {
+      return {
+        success: false,
+        error: {
+          code: 'LIMIT_EXCEEDED',
+          message: `Webhook limit reached: a tenant may register at most ${WEBHOOK_MAX_PER_TENANT} webhooks (found ${existingCount}). Delete or disable unused webhooks first.`,
+        },
+      }
+    }
+
     const id = crypto.randomUUID()
     const secret = generateSecret(32)
     const now = new Date().toISOString()
@@ -214,6 +362,9 @@ export const webhooksService = {
       }
     }
 
+    const reservedUpdateError = reservedHeaderError(input.headers)
+    if (reservedUpdateError) return reservedUpdateError
+
     const now = new Date().toISOString()
     const updateInput: UpdateWebhookInput = { ...input }
     if (updateInput.retryMaxRetries !== undefined) {
@@ -267,7 +418,8 @@ export const webhooksService = {
   async testDelivery(
     db: Database,
     webhookId: string,
-    tenantId?: string
+    tenantId?: string,
+    policy?: WebhookDestinationPolicy
   ): Promise<ServiceResult<TestDeliveryResult>> {
     const webhook = tenantId
       ? await webhooksRepository.findById(db, webhookId, tenantId)
@@ -285,24 +437,77 @@ export const webhooksService = {
       data: { test: true },
     }
 
+    /**
+     * Every non-success outcome lands in the delivery log, so a refused
+     * destination is visible to operators instead of looking untested.
+     */
+    const recordFailedDelivery = async (
+      responseStatus: number | null,
+      reason: string
+    ): Promise<void> => {
+      const now = new Date().toISOString()
+      await webhooksRepository.createDelivery(db, {
+        id: crypto.randomUUID(),
+        webhookId: webhook.id,
+        eventId: crypto.randomUUID(),
+        eventType: 'test',
+        payload: testPayload,
+        status: 'failed',
+        attempts: 1,
+        lastAttemptAt: now,
+        nextRetryAt: null,
+        responseStatus,
+        responseBody: reason.slice(0, MAX_STORED_RESPONSE_BODY_BYTES),
+        createdAt: now,
+      })
+    }
+
+    // The same destination policy the queue send path applies, BEFORE the
+    // request: this endpoint reflects up to 10KB of the response body back
+    // to an editor-role caller, so an unvalidated URL would be a readable
+    // SSRF proxy.
+    const destination = validateWebhookDestination(webhook.url, policy)
+    if (!destination.valid) {
+      await recordFailedDelivery(null, destination.error)
+      return {
+        success: false,
+        error: { code: 'FORBIDDEN', message: `Test delivery refused: ${destination.error}` },
+      }
+    }
+
     try {
+      const serializedBody = JSON.stringify(testPayload)
+      const signingHeaders = await signSerializedPayload(webhook.secret, serializedBody)
+      // Configured headers first (reserved owned names stripped, invalid
+      // entries dropped); owned content headers override, HMAC merged last —
+      // the test ping is verifiable exactly like a real delivery.
       const headers: Record<string, string> = {
+        ...stripReservedWebhookHeaders(webhook.headers),
         'Content-Type': 'application/json',
         'User-Agent': 'EdgeCMS-Webhook/1.0',
+        ...signingHeaders,
       }
 
-      if (webhook.headers) {
-        Object.assign(headers, webhook.headers)
-      }
-
+      // Redirects are refused: following them would move the request to a
+      // destination that was never validated.
       const response = await fetch(webhook.url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(testPayload),
-        signal: AbortSignal.timeout(webhook.retryTimeout * 1000),
+        body: serializedBody,
+        signal: AbortSignal.timeout(clampWebhookTimeoutSeconds(webhook.retryTimeout) * 1000),
+        redirect: 'manual',
       })
 
-      const body = (await response.text()).slice(0, MAX_STORED_RESPONSE_BODY_BYTES)
+      if (response.status >= 300 && response.status < 400) {
+        const reason = `Delivery refused: webhook endpoint returned redirect (${response.status}); redirects are not followed`
+        await recordFailedDelivery(response.status, reason)
+        return {
+          success: false,
+          error: { code: 'DELIVERY_FAILED', message: `Failed to deliver test webhook: ${reason}` },
+        }
+      }
+
+      const body = await readResponseBodyCapped(response, MAX_STORED_RESPONSE_BODY_BYTES)
 
       const now = new Date().toISOString()
       await webhooksRepository.createDelivery(db, {
@@ -329,26 +534,8 @@ export const webhooksService = {
         },
       }
     } catch (error) {
-      const errorMessage = (error instanceof Error ? error.message : 'Unknown error').slice(
-        0,
-        MAX_STORED_RESPONSE_BODY_BYTES
-      )
-
-      const now = new Date().toISOString()
-      await webhooksRepository.createDelivery(db, {
-        id: crypto.randomUUID(),
-        webhookId: webhook.id,
-        eventId: crypto.randomUUID(),
-        eventType: 'test',
-        payload: testPayload,
-        status: 'failed',
-        attempts: 1,
-        lastAttemptAt: now,
-        nextRetryAt: null,
-        responseStatus: null,
-        responseBody: errorMessage,
-        createdAt: now,
-      })
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error'
+      await recordFailedDelivery(null, errorMessage)
 
       return {
         success: false,

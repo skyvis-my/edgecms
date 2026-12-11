@@ -50,11 +50,11 @@ export function useEntryRelations(entryId: string, fieldName?: string) {
     queryKey: fieldName
       ? relationsKeys.byEntryAndField(entryId, fieldName)
       : relationsKeys.byEntry(entryId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const queryParams = new URLSearchParams()
       if (fieldName) queryParams.set('fieldName', fieldName)
 
-      return edenGet<Relation[]>(`/admin/relations/${entryId}?${queryParams.toString()}`)
+      return edenGet<Relation[]>(`/admin/relations/${entryId}?${queryParams.toString()}`, { signal })
     },
     enabled: !!entryId,
   })

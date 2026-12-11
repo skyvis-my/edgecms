@@ -65,6 +65,7 @@ vi.mock('@/sync/sync-events', () => ({
   },
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: unknown) => {
     if (!mockTenantContext || typeof ctx !== 'object' || ctx === null) return false
     Object.assign(ctx as Record<string, unknown>, { tenant: mockTenantContext })

@@ -12,7 +12,7 @@
     "lint:fix": "oxlint --fix .",
     "format": "oxlint --fix .",
     "format:check": "oxlint .",
-    "check:no-axios": "if grep -RInE \"@/lib/api-client|from 'axios'|from \\\"axios\\\"\" src; then echo 'Found forbidden axios/api-client imports'; exit 1; fi",
+    "check:no-axios": "test -d src || { echo 'check:no-axios: src/ directory missing \u2014 gate cannot scan'; exit 1; }; grep -RInE \"@/lib/api-client|(from|import)[[:space:]]+['\\\"]axios|require\\([[:space:]]*['\\\"]axios|import\\([[:space:]]*['\\\"]axios\" src; s=$?; if [ $s -ge 2 ]; then echo 'check:no-axios: grep failed to scan'; exit 1; fi; if [ $s -eq 0 ]; then echo 'Found forbidden axios/api-client imports'; exit 1; fi",
     "test": "bun test --isolate src",
     "test:coverage": "bun test --isolate --coverage src",
     "test:watch": "bun test --isolate --watch src",

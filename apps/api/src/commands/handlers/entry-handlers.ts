@@ -1,12 +1,88 @@
-import { eq } from 'drizzle-orm'
-import { entries, entryVersions } from '@/database/schema'
+import { and, eq, sql } from 'drizzle-orm'
+import { collections, entries, entryVersions } from '@/database/schema'
 import { entriesService } from '@/entries/entries.service'
 import type { EntryRow } from '@/entries/entries.repository'
+import { ragService } from '@/ai/rag.service'
 import { scheduleDeferredWork } from '../deferred-work'
 import type { AuditEntry, CommandContext, CommandHandler } from '../engine'
 import { isCommandLifecycleStatus } from '@/shared/schemas/entry'
 import type { ServiceResult } from '@/shared/types/result'
 import { retentionService } from '@/versioning/retention.service'
+import { cancelDurableSchedule } from './scheduling-handlers'
+
+function committedEntryStatus(
+  after: Record<string, unknown> | null | undefined,
+  before: Record<string, unknown> | null | undefined,
+  requestedStatus?: string
+): string | undefined {
+  if (typeof after?.status === 'string') return after.status
+  if (typeof requestedStatus === 'string') return requestedStatus
+  return typeof before?.status === 'string' ? before.status : undefined
+}
+
+/**
+ * Ticket 5c (MAIN parity): a data edit on a still-published row must refresh
+ * its vector — without this the index keeps serving pre-edit text for
+ * content that is still public. Removal on unpublish/delete is wired at
+ * those handlers; every leg is an idempotent deferred delete/index.
+ */
+function scheduleRagReindexIfPublished(
+  ctx: CommandContext,
+  entryId: string,
+  after: Record<string, unknown> | null | undefined,
+  before: Record<string, unknown> | null | undefined,
+  requestedStatus?: string
+): void {
+  if (committedEntryStatus(after, before, requestedStatus) !== 'published') return
+  // Transaction-wide dedupe: subs sharing this ctx must not re-embed the
+  // same entry per sub.
+  if (ctx.ragReindexScheduledIds?.has(entryId)) return
+  ;(ctx.ragReindexScheduledIds ??= new Set()).add(entryId)
+  scheduleDeferredWork(
+    ctx,
+    ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope),
+    'rag_reindex_after_update'
+  )
+}
+
+/**
+ * Bulk form: one deferred job, deduped, sequential (N parallel AI
+ * subrequests out of one waitUntil is not absorbable), capped at the bulk
+ * id bound the handlers already enforce.
+ */
+function scheduleBulkRagSync(
+  ctx: CommandContext,
+  publishedEntryIds: Iterable<string>,
+  unpublishedEntryIds: Iterable<string>
+): void {
+  const scheduled = (ctx.ragReindexScheduledIds ??= new Set())
+  const freshPublished = [...new Set(publishedEntryIds)].filter((id) => !scheduled.has(id))
+  for (const id of freshPublished) scheduled.add(id)
+  const published = freshPublished.slice(0, 100)
+  const unpublished = [...new Set(unpublishedEntryIds)].slice(0, 100)
+  if (published.length === 0 && unpublished.length === 0) return
+  scheduleDeferredWork(
+    ctx,
+    unpublished
+      .reduce<Promise<unknown>>(
+        (chain, entryId) =>
+          chain.then(() =>
+            ragService.removePublishedEntry(ctx.env, entryId, ctx.tenantScope).catch(() => false)
+          ),
+        Promise.resolve()
+      )
+      .then(() =>
+        published.reduce<Promise<unknown>>(
+          (chain, entryId) =>
+            chain.then(() =>
+              ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope).catch(() => false)
+            ),
+          Promise.resolve()
+        )
+      ),
+    'rag_sync_after_bulk_update'
+  )
+}
 
 function lifecycleCommandError(targetStatus: string, beforeStatus?: string) {
   const command =
@@ -38,7 +114,11 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
     data: Record<string, unknown>
   }
 
-  if (status !== undefined && isCommandLifecycleStatus(status)) {
+  // Ticket 8: create-as-published is a supported command shape (engine
+  // emits entry.created + entry.published, RAG indexes). Only
+  // create-as-scheduled stays forbidden — scheduling must arm intent+DO via
+  // schedulePublish.
+  if (status === 'scheduled') {
     return { success: false, error: lifecycleCommandError(status) }
   }
 
@@ -54,6 +134,18 @@ export const handleCreateEntry: CommandHandler = async (ctx, payload) => {
   }
 
   ctx.cachedEntry = result.data as EntryRow
+
+  // Ticket 42 (W5-17 P2-1): create-as-published must index. This path
+  // previously returned without scheduling even though the comment
+  // claimed RAG indexes; the entry stayed invisible to semantic search
+  // until a later edit.
+  scheduleRagReindexIfPublished(
+    ctx,
+    result.data.id,
+    result.data as unknown as Record<string, unknown>,
+    null,
+    status
+  )
 
   return {
     success: true,
@@ -112,16 +204,34 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     return { success: false, error: result.error }
   }
 
+  // The service cleared publishAt/unpublishAt when this status change
+  // superseded an armed schedule; de-arm the DO like the REST controller
+  // does, and flag schedulerSyncRequired if the cancel could not complete.
+  let schedulerSyncRequired = false
+  if ((result.data as { scheduleSuperseded?: boolean }).scheduleSuperseded) {
+    schedulerSyncRequired = await cancelDurableSchedule(ctx, entryId)
+  }
+
   ctx.cachedEntry = result.data as EntryRow
   scheduleDeferredWork(
     ctx,
     retentionService.enforceRetention(ctx.db, entryId),
     'version_retention'
   )
+  scheduleRagReindexIfPublished(
+    ctx,
+    entryId,
+    result.data as unknown as Record<string, unknown>,
+    before,
+    status
+  )
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
+    data: {
+      ...(result.data as unknown as Record<string, unknown>),
+      ...(schedulerSyncRequired ? { schedulerSyncRequired: true as const } : {}),
+    },
     before,
     auditEntries: [
       {
@@ -137,14 +247,36 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
 export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   const { entryId } = payload as { entryId: string }
 
+  const beforeResult = await entriesService.findById(ctx.db, entryId, ctx.tenantScope)
   const result = await entriesService.deleteById(ctx.db, entryId, ctx.tenantScope)
 
   if (!result.success) {
     return { success: false, error: result.error }
   }
 
+  // Ticket 5c: tear down the vector with the row (idempotent; tenantScope
+  // explicit because the row is gone). Deferred so a Vectorize outage can
+  // never fail the committed delete.
+  scheduleDeferredWork(
+    ctx,
+    ragService.removePublishedEntry(ctx.env, entryId, ctx.tenantScope),
+    'rag_vector_teardown'
+  )
+
   if (ctx.cachedEntry && (ctx.cachedEntry as EntryRow).id === entryId) {
     ctx.cachedEntry = null
+  }
+
+  // De-arm any pending schedule so the DO does not fire for a deleted entry.
+  if (beforeResult.success) {
+    const before = beforeResult.data
+    if (
+      before.status === 'scheduled' ||
+      typeof before.publishAt === 'string' ||
+      typeof before.unpublishAt === 'string'
+    ) {
+      await cancelDurableSchedule(ctx, entryId)
+    }
   }
 
   return {
@@ -160,7 +292,12 @@ export const handleDeleteEntry: CommandHandler = async (ctx, payload) => {
   }
 }
 
-type BulkUpdates = { status?: string; data?: Record<string, unknown> }
+type BulkUpdates = {
+  status?: string
+  data?: Record<string, unknown>
+  publishAt?: string | null
+  unpublishAt?: string | null
+}
 
 type BulkFailure = { entryId: string; error: { code: string; message: string } }
 
@@ -168,6 +305,8 @@ type BulkOutcome = {
   results: Record<string, unknown>[]
   auditEntries: AuditEntry[]
   errors: BulkFailure[]
+  publishedEntryIds: string[]
+  unpublishedEntryIds: string[]
 }
 
 function bulkIdsError(entryIds: string[]): { code: string; message: string } | null {
@@ -255,6 +394,17 @@ function collectBulkTargets(
   return targets
 }
 
+function bulkRowScheduleSuperseded(updates: BulkUpdates, row: EntryRow): boolean {
+  return (
+    updates.status !== undefined &&
+    updates.status !== row.status &&
+    updates.status !== 'scheduled' &&
+    (row.status === 'scheduled' ||
+      typeof row.publishAt === 'string' ||
+      typeof row.unpublishAt === 'string')
+  )
+}
+
 function buildBulkSetClause(updates: BulkUpdates): BulkUpdates {
   const clause: BulkUpdates = {}
   if (updates.status !== undefined) clause.status = updates.status
@@ -271,8 +421,29 @@ function buildBulkUpdateStatements(
   return rows.flatMap((row) => [
     ctx.db
       .update(entries)
-      .set({ ...setClause, version: row.version + 1, updatedAt: now })
-      .where(eq(entries.id, row.id))
+      .set({
+        ...setClause,
+        ...(bulkRowScheduleSuperseded(setClause, row)
+          ? { publishAt: null, unpublishAt: null }
+          : {}),
+        version: row.version + 1,
+        updatedAt: now,
+      })
+      // P2-4/P3-7: CAS on the prefetched version (and status when this bulk
+      // writes one) plus the single-statement tenant EXISTS predicate; a
+      // concurrent writer makes this leg match 0 rows instead of double-apply.
+      .where(
+        and(
+          eq(entries.id, row.id),
+          eq(entries.version, row.version),
+          ...(setClause.status !== undefined ? [eq(entries.status, row.status)] : []),
+          ...(ctx.tenantScope !== undefined
+            ? [
+                sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${ctx.tenantScope})`,
+              ]
+            : [])
+        )
+      )
       .returning(),
     ctx.db
       .insert(entryVersions)
@@ -303,6 +474,9 @@ function recordBulkSuccess(
     changes: data as unknown as Record<string, unknown>,
   })
   if (cacheAsLatest) ctx.cachedEntry = data
+  if ((data as unknown as Record<string, unknown>).status === 'published') {
+    outcome.publishedEntryIds.push(entryId)
+  }
   scheduleDeferredWork(
     ctx,
     retentionService.enforceRetention(ctx.db, entryId),
@@ -314,8 +488,10 @@ function recordBulkBatchSettled(
   ctx: CommandContext,
   outcome: BulkOutcome,
   chunk: EntryRow[],
-  settled: EntryRow[][]
-): void {
+  settled: EntryRow[][],
+  updates: BulkUpdates
+): string[] {
+  const supersededEntryIds: string[] = []
   chunk.forEach((row, idx) => {
     const updated = settled[idx * 2]?.[0]
     if (!updated) {
@@ -326,7 +502,9 @@ function recordBulkBatchSettled(
       return
     }
     recordBulkSuccess(ctx, outcome, row.id, updated, idx === 0)
+    if (bulkRowScheduleSuperseded(updates, row)) supersededEntryIds.push(row.id)
   })
+  return supersededEntryIds
 }
 
 async function updateBulkRows(
@@ -346,6 +524,9 @@ async function updateBulkRows(
     )
     if (result.success) {
       recordBulkSuccess(ctx, outcome, entryId, result.data)
+      if ((result.data as { scheduleSuperseded?: boolean }).scheduleSuperseded) {
+        await cancelDurableSchedule(ctx, entryId)
+      }
     } else {
       outcome.errors.push({ entryId, error: result.error })
     }
@@ -366,9 +547,10 @@ async function runBulkBatchUpdate(
   for (let i = 0; i < targets.length; i += chunkEntries) {
     const chunk = targets.slice(i, i + chunkEntries)
     const statements = buildBulkUpdateStatements(ctx, chunk, setClause, now)
+    let supersededEntryIds: string[] = []
     try {
       const settled = (await (ctx.db as any).batch(statements)) as unknown as EntryRow[][]
-      recordBulkBatchSettled(ctx, outcome, chunk, settled)
+      supersededEntryIds = recordBulkBatchSettled(ctx, outcome, chunk, settled, updates)
     } catch {
       await updateBulkRows(
         ctx,
@@ -376,6 +558,9 @@ async function runBulkBatchUpdate(
         chunk.map((row) => row.id),
         updates
       )
+    }
+    for (const entryId of supersededEntryIds) {
+      await cancelDurableSchedule(ctx, entryId)
     }
   }
   if (outcome.results.length === 0 && outcome.errors.length === 0) {
@@ -389,14 +574,21 @@ async function runBulkBatchUpdate(
 }
 
 export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
-  const { entryIds, updates } = payload as { entryIds: string[]; updates: BulkUpdates }
+  const { entryIds, updates: rawUpdates } = payload as { entryIds: string[]; updates: BulkUpdates }
+  // Whitelist once (W5-08 P3, MAIN parity): only status/data may ride a
+  // bulk update; extra publishAt/unpublishAt would be stored by the
+  // sequential leg with no intent/DO arm.
+  const updates: BulkUpdates = {
+    ...(rawUpdates?.status !== undefined ? { status: rawUpdates.status } : {}),
+    ...(rawUpdates?.data !== undefined ? { data: rawUpdates.data } : {}),
+  }
 
   const invalidIds = bulkIdsError(entryIds)
   if (invalidIds) {
     return { success: false, error: invalidIds }
   }
 
-  const outcome: BulkOutcome = { results: [], auditEntries: [], errors: [] }
+  const outcome: BulkOutcome = { results: [], auditEntries: [], errors: [], publishedEntryIds: [], unpublishedEntryIds: [] }
   const prefetched = await prefetchBulkEntries(ctx, entryIds)
 
   if (updates.status !== undefined) {
@@ -421,6 +613,13 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
       },
     }
   }
+
+  // Ticket 5c: bulk status moves away from published tear vectors down
+  // (idempotent); published/data-only legs reindex via publishedEntryIds.
+  if (updates.status !== undefined && updates.status !== 'published') {
+    for (const row of outcome.results) outcome.unpublishedEntryIds.push(String(row.id))
+  }
+  scheduleBulkRagSync(ctx, outcome.publishedEntryIds, outcome.unpublishedEntryIds)
 
   return {
     success: true,
@@ -472,6 +671,13 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
       retentionService.enforceRetention(ctx.db, existingEntry.id),
       'version_retention'
     )
+    scheduleRagReindexIfPublished(
+      ctx,
+      existingEntry.id,
+      result.data as unknown as Record<string, unknown>,
+      before,
+      undefined
+    )
 
     return {
       success: true,
@@ -516,6 +722,16 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
           ctx,
           retentionService.enforceRetention(ctx.db, winner.id),
           'version_retention'
+        )
+        // Ticket 42 (W5-17 P3-8): the race-winner branch skipped the
+        // reindex the main branch performs — a published singleton
+        // edited through this path kept its pre-edit embedding.
+        scheduleRagReindexIfPublished(
+          ctx,
+          winner.id,
+          updateResult.data as unknown as Record<string, unknown>,
+          winner as unknown as Record<string, unknown>,
+          undefined
         )
         return {
           success: true,

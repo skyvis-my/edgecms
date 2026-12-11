@@ -159,6 +159,24 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     }
   }
 
+  // Slug-reuse guard (W5-02): a fast-path token bound to a different tenant
+  // id than the row currently owning this slug must not fall through to the
+  // session path or the unauthenticated context return — the security plugin
+  // grafts the token's tenant role, so both would mis-authorize.
+  const mismatchedFast = getCachedFastActor(request)
+  if (
+    mismatchedFast &&
+    mismatchedFast.tenantSlug === tenantSlug &&
+    mismatchedFast.actor.tenantId &&
+    mismatchedFast.actor.tenantId !== tenant.id &&
+    mismatchedFast.actor.isSuperAdminByToken !== true
+  ) {
+    throw status(403, {
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Token tenant does not match this tenant' },
+    })
+  }
+
   const ctx = await resolveAuthenticatedTenantContext(
     request,
     db,

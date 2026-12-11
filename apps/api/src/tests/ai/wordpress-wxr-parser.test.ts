@@ -14,6 +14,17 @@ describe('WordPress WXR XML & Gutenberg-to-TipTap Block Migration (C-13)', () =>
       const decoded = decodeXmlEntities(input)
       expect(decoded).toContain('Tom & Jerry <rocks> "always\'')
     })
+
+    it('does not double-decode escaped entities', () => {
+      expect(decodeXmlEntities('&amp;lt;')).toBe('&lt;')
+      expect(decodeXmlEntities('&amp;amp;')).toBe('&amp;')
+    })
+
+    it('decodes numeric and hex entities, preserves unknown ones', () => {
+      expect(decodeXmlEntities('&#65;&#x42;&apos;&nbsp;x')).toBe("AB' x")
+      expect(decodeXmlEntities('&copy; &unknown;')).toBe('&copy; &unknown;')
+      expect(decodeXmlEntities('no entities here')).toBe('no entities here')
+    })
   })
 
   describe('parseInlineContent', () => {

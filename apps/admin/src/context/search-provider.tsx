@@ -19,6 +19,11 @@ type SearchProviderProps = {
 
 export function SearchProvider({ children }: SearchProviderProps) {
   const [open, setOpen] = useState(false)
+  const [hasOpened, setHasOpened] = useState(false)
+
+  useEffect(() => {
+    if (open) setHasOpened(true)
+  }, [open])
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -34,13 +39,15 @@ export function SearchProvider({ children }: SearchProviderProps) {
   return (
     <SearchContext value={{ open, setOpen }}>
       {children}
-      <Suspense fallback={null}>
-        <LazyCommandPalette
-          open={open}
-          onOpenChange={(nextOpen) => setOpen(nextOpen)}
-          enableKeyboardShortcut={false}
-        />
-      </Suspense>
+      {hasOpened && (
+        <Suspense fallback={null}>
+          <LazyCommandPalette
+            open={open}
+            onOpenChange={(nextOpen) => setOpen(nextOpen)}
+            enableKeyboardShortcut={false}
+          />
+        </Suspense>
+      )}
     </SearchContext>
   )
 }

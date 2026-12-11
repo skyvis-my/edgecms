@@ -52,6 +52,15 @@ export type BenchmarkEvaluationOptions = {
   p95BudgetMs?: number
 }
 
+async function withDeclaredLength(request: Request): Promise<Request> {
+  if (request.body === null || request.headers.has('content-length')) return request
+  const text = await request.clone().text()
+  if (text.length === 0) return request
+  const headers = new Headers(request.headers)
+  headers.set('content-length', String(new TextEncoder().encode(text).byteLength))
+  return new Request(request, { headers })
+}
+
 type AppLike = {
   handle(request: Request): Response | Promise<Response>
 }
@@ -198,7 +207,7 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
   }
 
   for (let i = 0; i < warmup; i++) {
-    const result = await timedHandle(app, testCase.request(i), timeoutMs)
+    const result = await timedHandle(app, await withDeclaredLength(testCase.request(i)), timeoutMs)
     if (result.status !== testCase.expectedStatus) {
       throw new Error(
         `${testCase.name} warmup returned ${result.status}, expected ${testCase.expectedStatus}`
@@ -213,7 +222,7 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
 
   for (let i = 0; i < samples; i++) {
     try {
-      const result = await timedHandle(app, testCase.request(i + warmup), timeoutMs)
+      const result = await timedHandle(app, await withDeclaredLength(testCase.request(i + warmup)), timeoutMs)
       completed++
       if (result.status !== testCase.expectedStatus) {
         throw new Error(

@@ -116,7 +116,8 @@ describe('MCP Controller Authentication & API Key Enforcement (C-21)', () => {
     expect(response.status).toBe(200)
     expect(mockProcessMcpMessage).toHaveBeenCalledTimes(1)
     const calledContext = mockProcessMcpMessage.mock.calls[0]?.[0]
-    expect(calledContext.actor.userId).toContain('mcp-key-test-mcp')
+    expect(calledContext.actor.userId).toMatch(/^mcp-key-[0-9a-f]{16}$/)
+    expect(calledContext.actor.userId).not.toContain('test-mcp')
     expect(calledContext.actor.source).toBe('ai')
   })
 
@@ -302,7 +303,7 @@ describe('MCP access-token bearer auth (AI-06)', () => {
   })
 
   it('rejects an access token signed with another secret', async () => {
-    const token = await createAccessToken({ sub: 'user-42' }, 'some-other-secret-value-xyz')
+    const token = await createAccessToken({ sub: 'user-42' }, 'some-other-secret-value-xyz-0123456789')
     const response = await listToolsWithBearer(token)
     expect(response.status).toBe(401)
     expect(mockProcessMcpMessage).not.toHaveBeenCalled()

@@ -28,7 +28,7 @@ export function SettingsAi() {
   const queryClient = useQueryClient()
   const { data, isLoading, isError } = useQuery({
     queryKey: aiSettingsKey,
-    queryFn: () => edenGet<TenantAiSettings>('/admin/settings/ai'),
+    queryFn: ({ signal }) => edenGet<TenantAiSettings>('/admin/settings/ai', { signal }),
   })
   const mutation = useMutation({
     mutationFn: (aiEnabled: boolean) =>

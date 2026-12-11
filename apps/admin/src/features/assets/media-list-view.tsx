@@ -29,7 +29,8 @@ export interface MediaListViewProps {
   onContextMenuFolder: (event: React.MouseEvent, entry: FolderEntry) => void
   onFolderDrop: (targetPath: string, event: React.DragEvent) => Promise<void> | void
   selectedAssetIds: string[]
-  visibleAssetIds: string[]
+  selectedAssetIdSet: ReadonlySet<string>
+  visibleIndexById: ReadonlyMap<string, number>
   handleAssetClick: (id: string, index: number, event: React.MouseEvent) => void
   openPreviewAt: (id: string) => void
   onContextMenuAsset: (event: React.MouseEvent, entry: AssetEntry, index: number) => void
@@ -57,7 +58,8 @@ export function MediaListView({
   onContextMenuFolder,
   onFolderDrop,
   selectedAssetIds,
-  visibleAssetIds,
+  selectedAssetIdSet,
+  visibleIndexById,
   handleAssetClick,
   openPreviewAt,
   onContextMenuAsset,
@@ -156,9 +158,9 @@ export function MediaListView({
           }
 
           const asset = entry.asset
-          const previewPath = getPreviewPath(asset, ['small', 'medium'])
-          const isSelected = selectedAssetIds.includes(asset.id)
-          const assetIndex = visibleAssetIds.indexOf(asset.id)
+          const previewPath = getPreviewPath(asset, ['thumbnail', 'small'])
+          const isSelected = selectedAssetIdSet.has(asset.id)
+          const assetIndex = visibleIndexById.get(asset.id) ?? idx
           const dragIds = isSelected ? selectedAssetIds : [asset.id]
 
           return (
@@ -190,6 +192,7 @@ export function MediaListView({
                     alt={asset.filename}
                     className='h-8 w-8 rounded object-cover'
                     loading='lazy'
+                    decoding='async'
                   />
                 ) : (
                   <span className='flex h-8 w-8 items-center justify-center rounded bg-muted'>

@@ -160,7 +160,7 @@ export function useCurrentTenantSlug() {
 export function useTenants() {
   return useQuery({
     queryKey: tenantsKeys.all,
-    queryFn: async () => edenGet<Tenant[]>('/admin/tenants'),
+    queryFn: async ({ signal }) => edenGet<Tenant[]>('/admin/tenants', { signal }),
     staleTime: 10 * 60 * 1000,
   })
 }
@@ -168,7 +168,7 @@ export function useTenants() {
 export function useTenant(slug: string) {
   return useQuery({
     queryKey: tenantsKeys.detail(slug),
-    queryFn: async () => edenGet<TenantDetail>(`/admin/tenants/${slug}`),
+    queryFn: async ({ signal }) => edenGet<TenantDetail>(`/admin/tenants/${slug}`, { signal }),
     enabled: !!slug,
     staleTime: 10 * 60 * 1000,
   })

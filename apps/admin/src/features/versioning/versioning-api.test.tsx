@@ -33,7 +33,7 @@ describe('versioning api hooks', () => {
     const enabled = renderHook(() => useVersions('entry_1', 2), { wrapper })
     await waitFor(() => expect(enabled.result.current.isSuccess).toBe(true))
 
-    expect(edenGet).toHaveBeenCalledWith('/admin/entries/entry_1/versions?page=2')
+    expect(edenGet).toHaveBeenCalledWith('/admin/entries/entry_1/versions?page=2', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('fetches single version and version diff with enabled guards', async () => {
@@ -60,14 +60,14 @@ describe('versioning api hooks', () => {
 
     const versionHook = renderHook(() => useVersion('entry_1', 'version_1'), { wrapper })
     await waitFor(() => expect(versionHook.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenNthCalledWith(1, '/admin/entries/entry_1/versions/version_1')
+    expect(edenGet).toHaveBeenNthCalledWith(1, '/admin/entries/entry_1/versions/version_1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     const disabledDiff = renderHook(() => useVersionDiff('entry_1', 'v1', ''), { wrapper })
     expect(disabledDiff.result.current.fetchStatus).toBe('idle')
 
     const diffHook = renderHook(() => useVersionDiff('entry_1', 'v1', 'v2'), { wrapper })
     await waitFor(() => expect(diffHook.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenNthCalledWith(2, '/admin/entries/entry_1/versions/v1/diff/v2')
+    expect(edenGet).toHaveBeenNthCalledWith(2, '/admin/entries/entry_1/versions/v1/diff/v2', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(diffHook.result.current.data).toEqual([
       { field: 'title', before: 'A', after: 'B', action: 'update' },
     ])

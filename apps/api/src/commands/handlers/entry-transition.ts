@@ -38,14 +38,15 @@ export function checkTransition(currentStatus: string, toStatus: string): GateFa
 export async function updateEntry(
   ctx: CommandContext,
   entryId: string,
-  patch: Record<string, unknown>
+  patch: Record<string, unknown>,
+  optimisticVersion?: number
 ): Promise<({ success: true; data: Record<string, unknown> }) | GateFailure> {
   const result = await entriesService.update(
     ctx.db,
     entryId,
     patch,
     ctx.actor.userId,
-    undefined,
+    optimisticVersion,
     ctx.tenantScope
   )
   if (!result.success) {

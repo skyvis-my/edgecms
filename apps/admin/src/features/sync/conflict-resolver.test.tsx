@@ -63,7 +63,10 @@ describe('ConflictResolver', () => {
           payload: expect.objectContaining({
             data: { title: 'Server title', body: 'Server body' },
           }),
-        })
+        }),
+        // Ticket 7: fixture carries no tenantSlug, so the merged envelope
+        // queues under the conflict's own (unassigned) scope, never ambient.
+        '__unassigned__'
       )
     })
 

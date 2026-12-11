@@ -140,7 +140,7 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
         mediaUploadMaxBytes: t.Optional(t.Number({ minimum: 1 })),
         mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
         mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
-      }),
+      }, { additionalProperties: false } ),
     }, async ({ db, body, set, user }) => {
       const superAdminDenial = evaluateSuperAdmin(user)
       if (superAdminDenial?.status === 401) {
@@ -184,7 +184,7 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
         mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
         mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
         requireMfa: t.Optional(t.Boolean()),
-      }),
+      }, { additionalProperties: false, minProperties: 1 } ),
     }, async ({ db, params, body, set, user }) => {
       const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
       if ('error' in resolved) return resolved.error
@@ -233,7 +233,7 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       body: t.Object({
         userId: t.String({ minLength: 1 }),
         role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
-      }),
+      }, { additionalProperties: false } ),
     }, async ({ db, params, body, set }) => {
       const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
       if ('error' in resolved) return resolved.error
@@ -268,7 +268,7 @@ export function createTenantsController(options: TenantsControllerOptions = {}) 
       }),
       body: t.Object({
         role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
-      }),
+      }, { additionalProperties: false } ),
     }, async ({ db, params, body, set }) => {
       const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
       if ('error' in resolved) return resolved.error

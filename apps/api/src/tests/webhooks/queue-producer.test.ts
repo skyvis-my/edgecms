@@ -53,6 +53,7 @@ function createMockDrizzleDb(opts: { allResult?: unknown[]; allError?: Error }) 
   const selectChainBase = {
     from: vi.fn().mockReturnThis(),
     where: vi.fn().mockReturnThis(),
+    limit: vi.fn().mockReturnThis(),
     all: opts.allError
       ? vi.fn().mockRejectedValue(opts.allError)
       : vi.fn().mockResolvedValue(rows),
@@ -130,7 +131,7 @@ describe('initWebhookProducer', () => {
   it('registers listeners for all event types', async () => {
     initProducer()
 
-    await emitEvent('entry.created', { after: { id: 'entry-1', title: 'Test Entry' } })
+    await emitEvent('entry.created', scopedEvent('global'))
 
     expect(mockOrm.select).toHaveBeenCalledTimes(1)
   })
@@ -159,11 +160,13 @@ describe('initWebhookProducer', () => {
     expectSingleEnqueuedBody({
       webhookId: 'webhook-1',
       webhookUrl: 'https://example.com/webhook1',
-      webhookSecret: 'secret-1',
-      webhookHeaders: { 'X-Custom': 'value1' },
       maxRetries: 5,
       timeout: 30,
     })
+    // Secrets/auth headers must not persist in queue bodies (consumer re-reads D1).
+    const enqueued = firstBatchMessages()[0] as { body: Record<string, unknown> }
+    expect(enqueued.body).not.toHaveProperty('webhookSecret')
+    expect(enqueued.body).not.toHaveProperty('webhookHeaders')
   })
 
   it('enqueues messages for all matching webhooks', async () => {
@@ -188,7 +191,7 @@ describe('initWebhookProducer', () => {
     expectSingleEnqueuedBody({ webhookId: 'webhook-1', maxRetries: 5 })
   })
 
-  it('reuses an event subscription index instead of querying enabled webhooks per event', async () => {
+  it('queries tenant-predicated subscriptions per event (no shared all-tenants cache)', async () => {
     initProducer({
       rows: [mockWebhook({ id: 'webhook-1', events: ['entry.created', 'entry.updated'] })],
     })
@@ -197,11 +200,11 @@ describe('initWebhookProducer', () => {
     await eventBus.emit('entry.updated', scopedEvent('global'))
     await settle()
 
-    expect(mockOrm.select).toHaveBeenCalledTimes(1)
+    expect(mockOrm.select).toHaveBeenCalledTimes(2)
     expect(mockQueue.sendBatch).toHaveBeenCalledTimes(2)
   })
 
-  it('refreshes subscriptions after explicit cache invalidation', async () => {
+  it('re-queries per event, so subscription changes apply without any invalidation', async () => {
     initProducer({ rows: [mockWebhook({ id: 'webhook-1' })] })
 
     await eventBus.emit('entry.created', scopedEvent('global'))

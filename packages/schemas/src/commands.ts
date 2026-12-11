@@ -169,9 +169,11 @@ export const commandEnvelopeSchema = commandEnvelope
 
 export type CommandEnvelope = typeof commandEnvelope.infer
 
+export const TRANSACTION_MAX_COMMANDS = 100
+
 export const transactionPayload = createSchema(
   Type.Object({
-    commands: Type.Array(commandEnvelope),
+    commands: Type.Array(commandEnvelope, { maxItems: TRANSACTION_MAX_COMMANDS }),
   })
 )
 

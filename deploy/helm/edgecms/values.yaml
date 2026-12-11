@@ -1,5 +1,32 @@
 replicaCount: 1
 
+# Pod/container security baselines (drop privileges, no escalation, seccomp).
+# The api image runs as uid 1000 (Dockerfile USER bun; /data chowned, fsGroup
+# covers the PVC), so api pods pin runAsNonRoot/runAsUser below. The shared
+# contexts stay free of runAs* because pg/minio/redis manage their own uids.
+podSecurityContext:
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+# API-only non-root identity (rendered by deployment.yaml after the shared
+# contexts above; keys must not collide with them).
+apiPodSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+apiContainerSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  # Rootfs stays writable (api writes /data; Bun may touch /tmp). Flip once
+  # tmpfs mounts are in place.
+  readOnlyRootFilesystem: false
+
 image:
   repository: ghcr.io/skyvis-my/edgecms-api
   tag: oss
@@ -39,22 +66,27 @@ env:
   # SSO_MODE: entra
 
 # Provide via --set-file / SealedSecret / ExternalSecrets in real deploys.
+# No usable defaults: the api Secret template fails when BETTER_AUTH_SECRET
+# or DATABASE_URL is empty. Supply real values via --set-file / ExternalSecrets.
 secrets:
-  BETTER_AUTH_SECRET: "REPLACE_WITH_32+_CHAR_SECRET"
-  DATABASE_URL: "postgres://edgecms:edgecms@postgres:5432/edgecms"
+  BETTER_AUTH_SECRET: ""
+  DATABASE_URL: ""
   S3_ACCESS_KEY_ID: "minioadmin"
-  S3_SECRET_ACCESS_KEY: "minioadmin"
+  S3_SECRET_ACCESS_KEY: ""
   SUPER_ADMIN_EMAILS: "admin@example.com"
-  # Optional when redis.externalUrl embeds credentials, or pass REDIS_PASSWORD separately via secret.
+  # Required when redis.enabled without externalUrl (--requirepass).
+  REDIS_PASSWORD: ""
+  # Required for managed Redis (externalHost) and in-chart Redis alike.
   # Optional Microsoft Entra ID (omit keys to leave disabled):
   # ENTRA_CLIENT_ID: ""
   # ENTRA_CLIENT_SECRET: ""
 
 postgres:
   enabled: true
-  image: postgres:16-alpine
+  image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
   user: edgecms
-  password: edgecms
+  # Required when postgres.enabled: generate and set per-install (openssl rand -hex 24).
+  password: ""
   database: edgecms
   persistence:
     size: 10Gi
@@ -67,11 +99,17 @@ minio:
 
 # Optional shared KV for replicaCount > 1. When enabled, ConfigMap sets CACHE_DRIVER=redis
 # (two-tier: L1 in-process + L2 Redis by default; override via values.env CACHE_L1_*).
-# externalUrl: use a managed Redis instead of the in-chart Deployment (leave blank for chart Redis).
+# Managed Redis: set externalHost (+ externalPort/externalDb) — the password
+# goes in secrets.REDIS_PASSWORD, never in a URL rendered into the ConfigMap.
+# externalUrl remains for credential-free endpoints only; templates fail when
+# it embeds credentials (host/port + secret form is the supported path).
 redis:
   enabled: false
+  externalHost: ""
+  externalPort: 6379
+  externalDb: ""
   externalUrl: ""
-  image: redis:7-alpine
+  image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
   persistence:
     size: 2Gi
 

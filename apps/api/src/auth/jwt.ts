@@ -1,3 +1,5 @@
+import { assertOptionalJwtHs256Secret, isPlaceholderAuthSecret } from './secret-placeholders'
+
 type JwtPayload = {
   sub?: string
   iss?: string
@@ -63,6 +65,43 @@ export type CreateAccessTokenOptions = {
 export const ACCESS_TOKEN_DEFAULT_TTL_SECONDS = 600
 
 const MAX_CLAIM_STRING_LENGTH = 128
+
+/**
+ * Hard caps applied before any decode/verify work: legit access tokens are
+ * ~1.6KB (claims are length-capped above; the HS256 signature is a fixed
+ * 43-char base64url segment). An oversized bearer must cost O(1) to refuse,
+ * not an attacker-sized base64 decode + HMAC over attacker-sized input.
+ */
+const MAX_ACCESS_TOKEN_LENGTH = 8192
+const HS256_SIGNATURE_LENGTH = 43
+/** Clock-skew tolerance for `iat` sanity (seconds). */
+const MAX_CLOCK_SKEW_SECONDS = 60
+
+/**
+ * Subjects the authorization layer asserts from a principal's own role.
+ * A token minted with one of these as `sub` (or an unbounded `*`) would be a
+ * standing privilege primitive for anyone ever handed the signing secret,
+ * so the minter refuses them outright.
+ */
+const RESERVED_TOKEN_SUBJECTS = new Set([
+  '*',
+  'all',
+  'global',
+  'GlobalAdminApi',
+  'TenantAdminApi',
+  'GlobalAdminUsers',
+  'TenantAdminUsers',
+])
+
+/** Global-role vocabulary a minted access token may carry. */
+const ACCESS_TOKEN_ROLE_ALLOWLIST = new Set([
+  'viewer',
+  'member',
+  'editor',
+  'admin',
+  'owner',
+  'superadmin',
+])
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
@@ -137,8 +176,27 @@ export async function createAccessToken(
 ): Promise<string> {
   if (!input.sub) throw new Error('createAccessToken requires sub')
   if (!secret) throw new Error('createAccessToken requires secret')
+  assertOptionalJwtHs256Secret(secret)
   const iat = options.issuedAtSeconds ?? Math.floor(Date.now() / 1000)
   const ttl = options.ttlSeconds ?? ACCESS_TOKEN_DEFAULT_TTL_SECONDS
+  // Mint-side guards: a caller sharing the secret must not be able to mint
+  // reserved subjects, arbitrary role strings, or immortal/far-future
+  // lifetimes. The sole prod caller passes session-resolved values inside
+  // these bounds; anything outside is a programming error, surfaced loudly.
+  if (RESERVED_TOKEN_SUBJECTS.has(input.sub)) {
+    throw new Error('createAccessToken sub is a reserved subject')
+  }
+  if (input.role !== undefined && !ACCESS_TOKEN_ROLE_ALLOWLIST.has(input.role)) {
+    throw new Error(`createAccessToken role '${input.role}' is not an allowed access-token role`)
+  }
+  if (!Number.isFinite(ttl) || ttl <= 0 || ttl > ACCESS_TOKEN_DEFAULT_TTL_SECONDS) {
+    throw new Error(
+      `createAccessToken ttlSeconds must be finite and within (0, ${ACCESS_TOKEN_DEFAULT_TTL_SECONDS}]`
+    )
+  }
+  if (!Number.isFinite(iat)) {
+    throw new Error('createAccessToken issuedAt must be finite')
+  }
   const payload = buildAccessTokenPayload(input, options, iat, iat + ttl)
 
   const headerPart = base64UrlEncodeJson({ alg: 'HS256', typ: 'JWT' })
@@ -184,8 +242,8 @@ function assignRevisionClaims(claims: AccessTokenClaims, record: Record<string, 
 }
 
 function assignRegisteredClaims(claims: AccessTokenClaims, record: Record<string, unknown>): void {
-  if (typeof record.iat === 'number') claims.iat = record.iat
-  if (typeof record.exp === 'number') claims.exp = record.exp
+  if (typeof record.iat === 'number' && Number.isFinite(record.iat)) claims.iat = record.iat
+  if (typeof record.exp === 'number' && Number.isFinite(record.exp)) claims.exp = record.exp
   if (typeof record.iss === 'string') claims.iss = record.iss
   if (typeof record.aud === 'string' || Array.isArray(record.aud)) {
     claims.aud = record.aud as string | string[]
@@ -268,11 +326,32 @@ async function verifyHs256Signature(
 function validateRegisteredClaims(payload: JwtPayload, config: JwtValidationConfig): string | null {
   const nowSeconds = Math.floor(Date.now() / 1000)
 
-  if (typeof payload.exp === 'number' && nowSeconds >= payload.exp) {
+  // `exp` is mandatory and finite: an absent or infinite expiry would
+  // otherwise authenticate forever (the minter always sets exp = iat + ttl).
+  if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+    return 'JWT expiry is missing or invalid'
+  }
+  if (nowSeconds >= payload.exp) {
     return 'JWT has expired'
   }
-  if (typeof payload.nbf === 'number' && nowSeconds < payload.nbf) {
-    return 'JWT is not active yet'
+  if (payload.iat !== undefined) {
+    if (typeof payload.iat !== 'number' || !Number.isFinite(payload.iat)) {
+      return 'JWT issued-at is invalid'
+    }
+    if (payload.iat > nowSeconds + MAX_CLOCK_SKEW_SECONDS) {
+      return 'JWT issued in the future'
+    }
+    if (payload.exp <= payload.iat) {
+      return 'JWT expiry precedes issued-at'
+    }
+  }
+  if (payload.nbf !== undefined) {
+    if (typeof payload.nbf !== 'number' || !Number.isFinite(payload.nbf)) {
+      return 'JWT not-before is invalid'
+    }
+    if (nowSeconds < payload.nbf) {
+      return 'JWT is not active yet'
+    }
   }
   if (config.issuer && payload.iss !== config.issuer) {
     return 'JWT issuer mismatch'
@@ -306,6 +385,24 @@ export async function validateRequestJwt(
       message: 'JWT secret is not configured',
     }
   }
+  // Verify-side strength assert: boot paths already reject weak/placeholder
+  // secrets, but a secret configured outside them must not verify tokens
+  // either (including super-admin claims).
+  if (config.secret.trim().length < 32 || isPlaceholderAuthSecret(config.secret)) {
+    return {
+      valid: false,
+      code: 'JWT_INVALID',
+      message: 'JWT secret is not configured',
+    }
+  }
+
+  if (token.length > MAX_ACCESS_TOKEN_LENGTH) {
+    return {
+      valid: false,
+      code: 'JWT_INVALID',
+      message: 'Malformed JWT',
+    }
+  }
 
   const parts = token.split('.')
   if (parts.length !== 3) {
@@ -325,10 +422,21 @@ export async function validateRequestJwt(
     }
   }
 
-  const header = decodeJson<JwtHeader>(headerPart)
-  const payload = decodeJson<JwtPayload>(payloadPart)
+  // Fixed-shape signature segment, refused before any decode work.
+  if (signaturePart.length !== HS256_SIGNATURE_LENGTH) {
+    return {
+      valid: false,
+      code: 'JWT_INVALID',
+      message: 'Invalid JWT signature',
+    }
+  }
 
-  if (!header || !payload) {
+  // Verify BEFORE decoding the payload: header decode is unavoidable (the
+  // alg pin must precede verification), but attacker-controlled payload
+  // bytes must not cost a base64 decode + UTF-8 decode + JSON.parse until
+  // the HMAC has authenticated them.
+  const header = decodeJson<JwtHeader>(headerPart)
+  if (!header) {
     return {
       valid: false,
       code: 'JWT_INVALID',
@@ -344,12 +452,30 @@ export async function validateRequestJwt(
     }
   }
 
-  const verified = await verifyHs256Signature(`${headerPart}.${payloadPart}`, signaturePart, config.secret)
+  let verified = false
+  try {
+    verified = await verifyHs256Signature(
+      `${headerPart}.${payloadPart}`,
+      signaturePart,
+      config.secret
+    )
+  } catch {
+    verified = false
+  }
   if (!verified) {
     return {
       valid: false,
       code: 'JWT_INVALID',
       message: 'Invalid JWT signature',
+    }
+  }
+
+  const payload = decodeJson<JwtPayload>(payloadPart)
+  if (!payload) {
+    return {
+      valid: false,
+      code: 'JWT_INVALID',
+      message: 'Malformed JWT payload',
     }
   }
 

@@ -1,4 +1,5 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
+import { deepEqualJson } from '@/shared/utils/deep-equal'
 import { cdnPurgeService } from '@/cache/cdn-purge.service'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
@@ -8,6 +9,7 @@ import { incrementMetric } from '@/observability/metrics'
 import type { PluginHookContext } from '@/plugins/plugin-hooks'
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
+import { TRANSACTION_MAX_COMMANDS } from '@edgecms/schemas/commands'
 import { publishSyncEvent } from '@/sync/sync-events'
 import { type EventType, eventBus } from '@/webhooks/event-bus'
 import {
@@ -19,6 +21,14 @@ import { relayOutbox } from '@/webhooks/outbox-relay'
 import { recordCommandAuditEvent } from '@/audit/audit-recorders'
 import { scheduleDeferredWork } from './deferred-work'
 import { buildMessagesForEvent, type WebhookQueueMessage } from '@/webhooks/queue-producer'
+import {
+  createAuthorizationAbility,
+  type AuthorizationPrincipal,
+  type DbPermission,
+} from '@/auth/authorization'
+import { hasSuperAdminRole } from '@/auth/super-admin'
+import { rbacService } from '@/auth/rbac.service'
+import { usersRepository } from '@/users/users.repository'
 import { commandsRepository } from './commands.repository'
 import { computeDiff } from './diff.service'
 import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
@@ -42,6 +52,34 @@ export type CommandContext = {
   db: Database
   actor: { userId: string; source: string }
   tenantScope?: string
+  /**
+   * Entry ids already scheduled for RAG (re)indexing under this context (one
+   * request / one transaction saga). Transaction subs share the context
+   * object, so without this set a multi-sub transaction re-embeds the same
+   * published entry once per sub. Lazily created by the entry handlers.
+   */
+  ragReindexScheduledIds?: Set<string>
+  /** Boundary-resolved actor role for the executor gate (preferred over DB lookup). */
+  actorRole?: string
+  /**
+   * Tenant-role threading (W4-02): the tenant THIS request's boundary
+   * resolved the actor's membership role FOR, and that raw membership role
+   * name (builtin or custom). Producers must set both from the same
+   * boundary-resolved tenant context (tenantCtx + membership cache/D1);
+   * the engine applies the tenant role ONLY when actorTenantId equals
+   * ctx.tenantScope, so a mismatched pair can never launder one tenant's
+   * role into another tenant's scope. Absent for internal callers and
+   * global (non-tenant) mounts.
+   */
+  actorTenantId?: string
+  actorTenantRole?: string
+  /** Boundary-asserted verified super-admin email grant (see super-admin.ts). */
+  actorSuperAdminByEmail?: boolean
+  /** Explicit opt-in for internal harness contexts that cannot resolve identity. */
+  trustedInternal?: boolean
+  /** MCP tenant-override privilege boundary: 'api-key' = deployment-key actor. */
+  actorKind?: 'api-key' | 'user'
+  isSuperAdminActor?: boolean
   kv?: KVNamespace
   env?: Env
   executionCtx?: Pick<ExecutionContext, 'waitUntil'>
@@ -53,6 +91,11 @@ export type CommandContext = {
     method?: string
   }
   invalidatedCacheTags?: string[]
+  /**
+   * Ticket 9: tags whose cache purge could not be confirmed — certification
+   * is withheld for these and failure is announced instead.
+   */
+  cachePurgeFailedTags?: string[]
   cachedEntry?: EntryRow | null
   hostHooks?: CommandHostHooks
 }
@@ -97,6 +140,175 @@ const handlers: Record<string, CommandHandler> = {
   schedulePublish: handleSchedulePublish,
   scheduleUnpublish: handleScheduleUnpublish,
   cancelSchedule: handleCancelSchedule,
+}
+
+// ============================================================================
+// Executor-side authorization (ported from MAIN; forks previously had no gate,
+// so a viewer could mutate content via sync/MCP/AI surfaces)
+// ============================================================================
+
+/**
+ * Actor sources executed on behalf of an authenticated principal. 'sync' is
+ * included because sync.service stamps the authenticated caller's userId
+ * behind POST /sync/push (auth:true, no role check). Machine sources
+ * ('scheduler') and userId-less system envelopes stay exempt.
+ */
+const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai', 'sync'])
+
+const BUILTIN_EXECUTOR_ROLES = new Set(['viewer', 'editor', 'admin', 'owner', 'member'])
+
+/** Tenant membership role names that map to built-in tenant abilities. */
+const TENANT_ACTOR_ROLES = new Set(['viewer', 'member', 'editor', 'admin', 'owner'])
+
+function buildExecutorPrincipal(
+  actorId: string,
+  role: string | undefined,
+  superAdminByEmail = false
+): AuthorizationPrincipal {
+  if (superAdminByEmail || (role && hasSuperAdminRole(role))) {
+    return { actorId, isSuperAdmin: true }
+  }
+  switch (role) {
+    case 'admin':
+      return { actorId, actorRole: 'admin' }
+    case 'editor':
+      return { actorId, actorRole: 'editor' }
+    case 'viewer':
+      return { actorId, actorRole: 'viewer' }
+    case 'owner':
+      return { actorId, tenantRole: 'owner' }
+    case 'member':
+      return { actorId, tenantRole: 'member' }
+    default:
+      return { actorId }
+  }
+}
+
+/**
+ * Authorize inside the engine, independent of the HTTP boundary. Every
+ * registered command is a mutation: the principal must hold `mutate` on the
+ * admin API ability (global or tenant). Role resolution order: ctx.actorRole,
+ * then persisted user role (first-user bootstrap admin fallback). Fail-closed:
+ * unresolvable role denies. ctx.trustedInternal is the explicit harness opt-in.
+ */
+async function authorizeCommandExecution(
+  ctx: CommandContext,
+  envelope: CommandEnvelope
+): Promise<{ allowed: true } | { allowed: false; message: string }> {
+  const source = envelope.actor?.source
+  const userId = envelope.actor?.userId
+  if (!EXECUTOR_GATED_SOURCES.has(source) || !userId) {
+    return { allowed: true }
+  }
+
+  let role: string | undefined = ctx.actorRole
+  if (role === undefined && ctx.actorSuperAdminByEmail !== true) {
+    if (ctx.trustedInternal === true) {
+      return { allowed: true }
+    }
+    try {
+      role = await usersRepository.findRoleById(ctx.db, userId)
+      if (!role) {
+        const firstUserId = await usersRepository.findFirstUserId(ctx.db)
+        if (firstUserId === userId) role = 'admin'
+      }
+    } catch {
+      return {
+        allowed: false,
+        message: 'Actor role could not be resolved; command execution denied',
+      }
+    }
+  }
+
+  const principal = buildExecutorPrincipal(userId, role, ctx.actorSuperAdminByEmail === true)
+  // W4-02: a tenant owner/editor commonly holds only the default global
+  // 'viewer' role, while the HTTP boundary already granted TenantAdminApi
+  // mutate from the verified membership role. Apply that same role here —
+  // but only when it was resolved for exactly this tenantScope.
+  const boundTenantRole =
+    ctx.tenantScope && ctx.actorTenantId && ctx.tenantScope === ctx.actorTenantId
+      ? ctx.actorTenantRole
+      : undefined
+  if (boundTenantRole && !principal.isSuperAdmin && TENANT_ACTOR_ROLES.has(boundTenantRole)) {
+    principal.tenantRole = boundTenantRole as NonNullable<AuthorizationPrincipal['tenantRole']>
+  }
+  let customPermissions: DbPermission[] | undefined
+  if (ctx.tenantScope && ctx.actorSuperAdminByEmail !== true) {
+    // Custom-role grants: the persisted global role (existing path) and a
+    // scope-bound custom TENANT membership role (W4-02) resolve through the
+    // same tenant-scoped permission lookup and merge into one ability.
+    const customRoleNames: string[] = []
+    if (role && !BUILTIN_EXECUTOR_ROLES.has(role) && !hasSuperAdminRole(role)) {
+      customRoleNames.push(role)
+    }
+    if (
+      boundTenantRole &&
+      !TENANT_ACTOR_ROLES.has(boundTenantRole) &&
+      !hasSuperAdminRole(boundTenantRole)
+    ) {
+      customRoleNames.push(boundTenantRole)
+    }
+    for (const customRole of new Set(customRoleNames)) {
+      try {
+        const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, customRole)
+        if (perms.success) {
+          customPermissions = [...(customPermissions ?? []), ...perms.data]
+        } else {
+          logger.warn('executor_custom_permissions_unavailable', {
+            role: customRole,
+            reason: perms.error?.code ?? 'unknown',
+          })
+        }
+      } catch (error) {
+        logger.warn('executor_custom_permissions_lookup_failed', {
+          role: customRole,
+          error: error instanceof Error ? error.message : String(error),
+        })
+        incrementMetric('executor_custom_permissions_lookup_failed_total')
+      }
+    }
+  }
+
+  const ability = createAuthorizationAbility(principal, customPermissions)
+  if (ability.can('mutate', 'GlobalAdminApi') || ability.can('mutate', 'TenantAdminApi')) {
+    return { allowed: true }
+  }
+  return {
+    allowed: false,
+    message: `Role '${role ?? 'unknown'}' is not allowed to execute '${envelope.type}' commands`,
+  }
+}
+
+/**
+ * FORBIDDEN result for a denied TOP-LEVEL envelope, with a fresh commandId
+ * (never the idempotency slot, so an upgraded retry is not poisoned). Safe
+ * only because executeCommand gates BEFORE any 'pending' reservation exists;
+ * transaction sub-denials must terminalize via failCommandStage instead.
+ */
+async function forbiddenCommandResult(
+  ctx: CommandContext,
+  envelope: CommandEnvelope,
+  message: string
+): Promise<CommandResult> {
+  const commandId = crypto.randomUUID()
+  const errorResult: CommandResult = {
+    commandId,
+    type: envelope.type,
+    status: 'failed',
+    error: { code: 'FORBIDDEN', message },
+    executedAt: new Date().toISOString(),
+  }
+  const tenantScope =
+    ctx.tenantScope ?? (ctx.syncChannel && ctx.syncChannel !== 'global' ? ctx.syncChannel : null)
+  try {
+    await recordCommand(ctx.db, commandId, envelope, 'failed', tenantScope, {
+      error: errorResult.error,
+    })
+  } catch {
+    // Audit of the denial is best-effort; never mask the FORBIDDEN outcome.
+  }
+  incrementMetric('command_runs_total', { type: envelope.type, status: 'failed' })
+  return errorResult
 }
 
 const DEFAULT_PLUGIN_PATHNAME = '/internal/commands'
@@ -335,7 +547,7 @@ function buildIdempotencyConflict(
     }
   }
 
-  if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+  if (!deepEqualJson(existing.payload ?? {}, envelope.payload ?? {})) {
     return {
       commandId,
       type: envelope.type,
@@ -589,26 +801,64 @@ async function resolveCacheTagsStage(
   }
 }
 
+/**
+ * Ticket 9 (MAIN R9-rho parity): record tags whose KV purge could NOT be
+ * confirmed. Certification (`invalidatedCacheTags`) is assigned only after a
+ * purge completes with zero failed keys — assigning it before the attempt
+ * made controllers emit purge-certification headers for purges that threw,
+ * partially failed, or never ran (no KV binding).
+ */
+function recordCachePurgeFailure(
+  ctx: CommandContext,
+  tags: string[],
+  reason: 'missing_kv_binding' | 'kv_invalidate_partial' | 'kv_invalidate_threw',
+  level: 'warn' | 'error',
+  errorMessage?: string
+): void {
+  ctx.cachePurgeFailedTags = [...new Set([...(ctx.cachePurgeFailedTags ?? []), ...tags])]
+  incrementMetric('command_cache_purge_unconfirmed_total', { reason })
+  const event =
+    reason === 'missing_kv_binding' ? 'cache_invalidation_skipped' : 'cache_invalidation_failed'
+  const fields = {
+    reason,
+    tagCount: tags.length,
+    ...(errorMessage ? { error: errorMessage } : {}),
+  }
+  if (level === 'warn') logger.warn(event, fields)
+  else logger.error(event, fields)
+}
+
 async function invalidateCacheTagsStage(
   ctx: CommandContext,
   cacheTags: string[]
 ): Promise<void> {
-  ctx.invalidatedCacheTags = cacheTags
-  if (ctx.kv) {
+  if (!ctx.kv) {
+    recordCachePurgeFailure(ctx, cacheTags, 'missing_kv_binding', 'warn')
+  } else {
     try {
-      const { invalidatedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
-      if (invalidatedKeys.length > 0) {
-        logger.info('cache_invalidation_completed', {
-          invalidatedKeys: invalidatedKeys.length,
-          tags: cacheTags.join(', '),
-        })
+      const { invalidatedKeys, failedKeys } = await invalidateByTags(ctx.db, ctx.kv, cacheTags)
+      if (failedKeys.length > 0) {
+        recordCachePurgeFailure(ctx, cacheTags, 'kv_invalidate_partial', 'error')
+      } else {
+        ctx.invalidatedCacheTags = cacheTags
+        if (invalidatedKeys.length > 0) {
+          logger.info('cache_invalidation_completed', {
+            tags: cacheTags.join(','),
+            keysInvalidated: invalidatedKeys.length,
+          })
+        }
       }
     } catch (err) {
-      logger.error('cache_invalidation_failed', {
-        error: err instanceof Error ? err.message : String(err),
-      })
+      recordCachePurgeFailure(
+        ctx,
+        cacheTags,
+        'kv_invalidate_threw',
+        'error',
+        err instanceof Error ? err.message : String(err)
+      )
     }
   }
+
   scheduleDeferredWork(
     ctx,
     cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
@@ -657,6 +907,33 @@ function emitWebhookStage(
       ),
       'webhook_event_emission'
     )
+
+    // P3-10 + ticket 8: create-as-published also notifies entry.published
+    // subscribers, under its OWN derived id (`${outboxEventId}:published`)
+    // carried in both the emit option and metadata — sharing the primary
+    // id would collapse it into the entry.created delivery under consumer
+    // (eventId, webhookId) dedupe.
+    if (
+      envelope.type === 'createEntry' &&
+      (handlerResult.data as { status?: unknown } | undefined)?.status === 'published'
+    ) {
+      const derivedPublishedEventId = outboxEventId ? `${outboxEventId}:published` : undefined
+      scheduleDeferredWork(
+        ctx,
+        eventBus.emit(
+          'entry.published',
+          {
+            before: null,
+            after: handlerResult.data,
+            metadata: derivedPublishedEventId
+              ? { ...derived.metadata, outboxEventId: derivedPublishedEventId }
+              : derived.metadata,
+          },
+          derivedPublishedEventId ? { eventId: derivedPublishedEventId } : undefined
+        ),
+        'webhook_event_emission'
+      )
+    }
 
     if (ctx.env?.FRONTEND_REVALIDATE_URL && revalidateInfo) {
       scheduleDeferredWork(
@@ -943,16 +1220,31 @@ async function invokeCommandHandler(
     tenantScope
   )
 
-  await recordCommand(
-    ctx.db,
-    commandId,
-    envelope,
-    'success',
-    tenantScope,
-    handlerResult.data,
-    handlerResult.auditEntries,
-    outboxEntries
-  )
+  try {
+    await recordCommand(
+      ctx.db,
+      commandId,
+      envelope,
+      'success',
+      tenantScope,
+      handlerResult.data,
+      handlerResult.auditEntries,
+      outboxEntries
+    )
+  } catch (err) {
+    // Record-after-commit (ticket 39, MAIN W5-08 parity): the handler
+    // mutation is already committed, so a ledger/audit/outbox write failure
+    // must not flip the outcome to INTERNAL_ERROR (callers would retry a
+    // committed command). Surface loudly, still report success; direct
+    // post-execution emission below still delivers the event.
+    logger.error('command_record_failed_after_commit', {
+      commandId,
+      commandType: envelope.type,
+      tenantScope: tenantScope ?? undefined,
+      error: err instanceof Error ? err.message : String(err),
+    })
+    incrementMetric('command_record_failed_total', { type: envelope.type })
+  }
 
   await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope, {
     cacheTags: precomputedCacheTags,
@@ -1068,7 +1360,62 @@ function validateTransactionPayload(
     }
   }
 
+  if (payload.commands.length > TRANSACTION_MAX_COMMANDS) {
+    return {
+      commandId: transactionId,
+      type: 'transaction',
+      status: 'failed',
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Transaction commands exceeds maximum of ${TRANSACTION_MAX_COMMANDS}`,
+      },
+      executedAt: new Date().toISOString(),
+    }
+  }
+
+  // Aggregate target budget, enforced before validation/execution: subs are
+  // individually capped but fan out multiplicatively otherwise.
+  {
+    let aggregateTargets = 0
+    for (const sub of payload.commands as Array<{ type?: unknown; payload?: unknown }>) {
+      aggregateTargets += transactionSubTargetCount(sub)
+      if (aggregateTargets > TRANSACTION_MAX_TARGET_IDS) break
+    }
+    if (aggregateTargets > TRANSACTION_MAX_TARGET_IDS) {
+      return {
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Transaction aggregate targets exceeds maximum of ${TRANSACTION_MAX_TARGET_IDS}`,
+        },
+        executedAt: new Date().toISOString(),
+      }
+    }
+  }
+
   for (const [index, subEnvelope] of payload.commands.entries()) {
+    const candidate = subEnvelope as Partial<CommandEnvelope> | null
+    if (
+      !candidate ||
+      typeof candidate !== 'object' ||
+      Array.isArray(candidate) ||
+      typeof candidate.type !== 'string' ||
+      typeof candidate.payload !== 'object' ||
+      candidate.payload === null
+    ) {
+      return {
+        commandId: transactionId,
+        type: 'transaction',
+        status: 'failed',
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Invalid command envelope at index ${index}`,
+        },
+        executedAt: new Date().toISOString(),
+      }
+    }
     if (subEnvelope.type === 'transaction') {
       return {
         commandId: transactionId,
@@ -1182,6 +1529,26 @@ function buildTransactionResult(
   }
 }
 
+/**
+ * Upper bound on aggregate target entries one `transaction` may touch,
+ * counted across ALL sub-commands before execution (bulkUpdate counts its
+ * raw entryIds; every other sub counts one). Without this cross-sub budget
+ * the 100-sub cap and the 100-id bulk cap compose to ~10k writes +
+ * snapshots + embeddings from a single authenticated request.
+ */
+const TRANSACTION_MAX_TARGET_IDS = 500
+
+function transactionSubTargetCount(
+  sub: { type?: unknown; payload?: unknown } | null | undefined
+): number {
+  if (sub && typeof sub === 'object' && sub.type === 'bulkUpdate') {
+    const payload = (sub.payload ?? {}) as { entryIds?: unknown; ids?: unknown }
+    const ids = Array.isArray(payload.entryIds) ? payload.entryIds : payload.ids
+    return Array.isArray(ids) ? ids.length : 0
+  }
+  return 1
+}
+
 async function handleTransaction(
   ctx: CommandContext,
   envelope: CommandEnvelope
@@ -1209,7 +1576,54 @@ async function handleTransaction(
 
   const invalid = validateTransactionPayload(payload, transactionId)
   if (invalid) return finalizeCommand(hookContext, invalid)
-  const subEnvelopes = payload.commands as CommandEnvelope[]
+  const rawSubEnvelopes = payload.commands as CommandEnvelope[]
+
+  // Sub-envelope actors are caller-controlled JSON. A sub claiming a machine
+  // source ('sync'/'scheduler') or a foreign userId must neither bypass the
+  // executor gate nor poison processed_commands attribution (MAIN R2-D1):
+  // mismatches are denied, and every sub runs under the parent actor.
+  for (const [index, sub] of rawSubEnvelopes.entries()) {
+    const claimedActor = sub.actor as { userId?: unknown; source?: unknown } | undefined
+    if (claimedActor !== undefined) {
+      if (
+        typeof claimedActor !== 'object' ||
+        claimedActor === null ||
+        typeof claimedActor.userId !== 'string' ||
+        typeof claimedActor.source !== 'string'
+      ) {
+        const invalidActorResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+          code: 'VALIDATION_ERROR',
+          message: `Invalid actor on command envelope at index ${index}`,
+        })
+        return finalizeCommand(hookContext, invalidActorResult)
+      }
+      if (
+        claimedActor.userId !== envelope.actor?.userId ||
+        claimedActor.source !== envelope.actor?.source
+      ) {
+        const forbiddenResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+          code: 'FORBIDDEN',
+          message: `Transaction sub-command at index ${index} claims actor '${claimedActor.userId}/${claimedActor.source}' which does not match the transaction actor`,
+        })
+        return finalizeCommand(hookContext, forbiddenResult)
+      }
+    }
+  }
+  const subEnvelopes = rawSubEnvelopes.map((sub) => ({ ...sub, actor: envelope.actor }))
+
+  // Executor gate per sub-envelope (actor normalized to the parent's above).
+  // Runs after the idempotency claim, so denials terminalize the reservation
+  // via failCommandStage — never the top-level forbiddenCommandResult helper.
+  for (const subEnvelope of subEnvelopes) {
+    const subAuthorization = await authorizeCommandExecution(ctx, subEnvelope)
+    if (!subAuthorization.allowed) {
+      const deniedResult = await failCommandStage(ctx, transactionId, envelope, tenantScope, {
+        code: 'FORBIDDEN',
+        message: subAuthorization.message,
+      })
+      return finalizeCommand(hookContext, deniedResult)
+    }
+  }
 
   const receiptCheck = await verifyReceiptSafely(envelope, subEnvelopes, ctx, receiptScope(ctx))
   if (!receiptCheck.valid) {
@@ -1255,6 +1669,21 @@ export async function executeCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
+  // Executor-side RBAC before any reservation/hook side effects: gated sources
+  // ('admin'/'ai'/'sync') must hold a mutation ability regardless of surface.
+  const authorization = await authorizeCommandExecution(ctx, envelope)
+  if (!authorization.allowed) {
+    const denied = await forbiddenCommandResult(ctx, envelope, authorization.message)
+    await recordCommandAuditEvent({
+      db: ctx.db,
+      env: ctx.env,
+      tenantScope: ctx.tenantScope ?? scopedTenantScope(ctx),
+      envelope,
+      result: denied,
+    })
+    return denied
+  }
+
   const hooks = envelope.dryRun ? undefined : ctx.hostHooks
   if (hooks?.beforeExecute) {
     const rejected = await hooks.beforeExecute(envelope)

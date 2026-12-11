@@ -1,6 +1,8 @@
 import type { ComponentProps } from 'react'
+import { useWatch, type Control } from 'react-hook-form'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import { EntryPreviewPanel } from './entry-preview-panel'
+import type { EntryFormValues } from './entry-form-schema'
 import type { Entry } from '../api/entries-api'
 
 type PreviewPanelProps = Omit<
@@ -13,20 +15,23 @@ export function EntryPreviewPane({
   panelProps,
   watchedSlug,
   entry,
-  status,
+  control,
   activeLocale,
   collection,
-  entryData,
 }: {
   open: boolean
   panelProps: PreviewPanelProps
   watchedSlug?: string
   entry?: Entry
-  status?: string
+  control: Control<EntryFormValues>
   activeLocale: string
   collection: CollectionDefinition
-  entryData?: Record<string, unknown>
 }) {
+  // Own the data/status watches (W4-05R parity): this subtree re-renders per
+  // keystroke instead of the whole EntryForm. Hooks run unconditionally;
+  // the pane body still renders nothing while closed.
+  const entryData = useWatch({ control, name: 'data' }) as Record<string, unknown> | undefined
+  const status = useWatch({ control, name: 'status' })
   if (!open) return null
 
   return (

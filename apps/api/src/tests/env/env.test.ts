@@ -209,6 +209,7 @@ describe('env schema', () => {
       'SUPER_ADMIN_EMAILS',
       'SUPER_ADMIN_DEV_MODE',
       'SUPER_ADMIN_REQUIRE_MFA',
+      'ENVIRONMENT',
       'SIGNUP_POLICY',
       'AUTH_EMAIL_SENDER',
       'CORS_ALLOWED_ORIGINS',

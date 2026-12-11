@@ -5,7 +5,7 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
 import { queueCommand } from '@/features/sync/queue-command'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
@@ -30,8 +30,8 @@ vi.mock('@/features/sync/queue-command', () => ({
   queueCommand: vi.fn(),
 }))
 
-vi.mock('@/features/sync/sync-scheduler', () => ({
-  triggerSync: vi.fn(),
+vi.mock('@/features/sync/trigger-sync-lazy', () => ({
+  triggerSyncLazy: vi.fn(),
 }))
 
 vi.mock('@/features/sync/offline-http-queue', () => ({
@@ -40,7 +40,7 @@ vi.mock('@/features/sync/offline-http-queue', () => ({
 
 const mockedEdenPost = edenPost as unknown as ReturnType<typeof mock>
 const mockedQueueCommand = queueCommand as unknown as ReturnType<typeof mock>
-const mockedTriggerSync = triggerSync as unknown as ReturnType<typeof mock>
+const mockedTriggerSync = triggerSyncLazy as unknown as ReturnType<typeof mock>
 const mockedCanQueueOfflineMutation = canQueueOfflineMutation as unknown as ReturnType<typeof mock>
 
 const { useDryRunCommand, useExecuteCommand } = await import(
@@ -157,7 +157,7 @@ describe('useExecuteCommand', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
 
-    expect(mockedQueueCommand).toHaveBeenCalledWith(mockEnvelope)
+    expect(mockedQueueCommand).toHaveBeenCalledWith(mockEnvelope, '__global__')
     expect(mockedTriggerSync).not.toHaveBeenCalled()
     expect(response.status).toBe('queued')
     expect(toast.success).toHaveBeenCalledWith('Command queued for offline sync')

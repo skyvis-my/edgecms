@@ -5,6 +5,14 @@ const mockedEdenPost = vi.fn()
 const mockedEdenPut = vi.fn()
 const mockedEdenDelete = vi.fn()
 const mockedEdenPostForTenant = vi.fn()
+const mockedEdenPutForTenant = vi.fn()
+const mockedEdenDeleteForTenant = vi.fn()
+
+let mockCurrentTenantSlug: string | null = null
+
+vi.mock('@/lib/tenant-storage', () => ({
+  getCurrentTenantSlug: () => mockCurrentTenantSlug,
+}))
 
 vi.mock('@/lib/eden-client', () => ({
   edenGet: mockedEdenGet,
@@ -12,6 +20,8 @@ vi.mock('@/lib/eden-client', () => ({
   edenPut: mockedEdenPut,
   edenDelete: mockedEdenDelete,
   edenPostForTenant: mockedEdenPostForTenant,
+  edenPutForTenant: mockedEdenPutForTenant,
+  edenDeleteForTenant: mockedEdenDeleteForTenant,
 }))
 
 const mockCommandQueueItems: Array<{
@@ -20,8 +30,14 @@ const mockCommandQueueItems: Array<{
   status: string
   createdAt: string
   tenantSlug?: string
+  claimedAt?: string
+  concurrentRetries?: number
 }> = []
-const mockUpdate = vi.fn().mockResolvedValue(1)
+const mockUpdate = vi.fn().mockImplementation(async (id: number, changes: Record<string, unknown>) => {
+  const item = mockCommandQueueItems.find((candidate) => candidate.id === id)
+  if (item) Object.assign(item, changes)
+  return 1
+})
 const mockPut = vi.fn().mockResolvedValue(undefined)
 const mockDelete = vi.fn().mockResolvedValue(undefined)
 const mockBulkPut = vi.fn().mockResolvedValue(undefined)
@@ -40,17 +56,35 @@ function mockedRecordStore() {
 vi.mock('./local-db', () => ({
   db: {
     commandQueue: {
-      where: vi.fn().mockImplementation(() => ({
-        equals: vi.fn().mockImplementation(() => ({
-          toArray: vi
-            .fn()
-            .mockImplementation(() =>
-              Promise.resolve(mockCommandQueueItems.filter((i) => i.status === 'pending'))
-            ),
-          count: vi.fn().mockResolvedValue(0),
-        })),
-      })),
-      update: (...args: unknown[]) => mockUpdate(...args),
+      where: vi.fn().mockImplementation((selector: unknown) => {
+        // Ticket 40: object-form where({id, status}) is the CAS claim path.
+        if (
+          selector !== null &&
+          typeof selector === 'object' &&
+          !Array.isArray(selector) &&
+          'id' in selector
+        ) {
+          const wanted = selector as { id: number; status: string }
+          return {
+            modify: vi.fn().mockImplementation(async (changes: Record<string, unknown>) => {
+              const item = mockCommandQueueItems.find((candidate) => candidate.id === wanted.id)
+              if (!item || item.status !== wanted.status) return 0
+              Object.assign(item, changes)
+              return 1
+            }),
+          }
+        }
+        return {
+          equals: vi.fn().mockImplementation((key: unknown) => ({
+            toArray: vi.fn().mockImplementation(() => {
+              const wanted = Array.isArray(key) ? key[1] : 'pending'
+              return Promise.resolve(mockCommandQueueItems.filter((i) => i.status === wanted))
+            }),
+            count: vi.fn().mockResolvedValue(0),
+          })),
+        }
+      }),
+      update: (...args: unknown[]) => mockUpdate(...(args as [number, Record<string, unknown>])),
     },
     collections: mockedRecordStore(),
     entries: mockedRecordStore(),
@@ -67,7 +101,7 @@ vi.mock('./local-db', () => ({
   },
 }))
 
-const { pullChanges, pushPendingCommands, sync } = await import(
+const { buildPushIdempotencyKey, pullChanges, pushPendingCommands, sync } = await import(
   `./sync-engine?bypass=${Date.now()}`
 )
 
@@ -79,14 +113,15 @@ const BASE_TIME = stamp(0)
 function queueCommand(
   id: number,
   envelope: Record<string, unknown>,
-  opts: { createdAt?: string; tenantSlug?: string } = {}
+  opts: { createdAt?: string; tenantSlug?: string; concurrentRetries?: number } = {}
 ): QueuedCommand {
   const item: QueuedCommand = {
     id,
     envelope,
     status: 'pending',
     createdAt: opts.createdAt ?? BASE_TIME,
-    ...(opts.tenantSlug === undefined ? {} : { tenantSlug: opts.tenantSlug }),
+    tenantSlug: opts.tenantSlug ?? '__global__',
+    ...(opts.concurrentRetries === undefined ? {} : { concurrentRetries: opts.concurrentRetries }),
   }
   mockCommandQueueItems.push(item)
   return item
@@ -128,7 +163,14 @@ const successResults = (entryIds: string[]) => ({
 })
 
 function expectPushSent(commands: unknown[], tenantSlug: string | null = null) {
-  expect(mockedEdenPostForTenant).toHaveBeenCalledWith('/admin/sync/push', { commands }, tenantSlug)
+  // Ticket 40: every sent command now also carries a per-command
+  // `idempotencyKey` derived from its queue rows; strip it for the shape
+  // assertions (its exact value is asserted in the dedicated test below).
+  const call = mockedEdenPostForTenant.mock.calls.at(-1)
+  expect(call?.[0]).toBe('/admin/sync/push')
+  expect(call?.[2]).toBe(tenantSlug)
+  const sent = (call?.[1] as { commands: Array<Record<string, unknown>> }).commands
+  expect(sent.map(({ idempotencyKey: _key, ...rest }) => rest)).toEqual(commands)
 }
 
 function expectQueueUpdate(id: number, status: string, extra: Record<string, unknown> = {}) {
@@ -164,6 +206,7 @@ function mockPullPage(changes: unknown[], cursor: number, hasMore = false) {
 describe('pushPendingCommands', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockCurrentTenantSlug = null
     mockCommandQueueItems.length = 0
   })
 
@@ -295,12 +338,13 @@ describe('pushPendingCommands', () => {
     expect(mockUpdate).toHaveBeenCalledWith(4, { status: 'pending' })
   })
 
-  it('pushes queued commands using each command tenant context', async () => {
+  it('pushes only queued commands for the current tenant scope', async () => {
+    mockCurrentTenantSlug = 'tenant-a'
     const itemA = queueCommand(20, { type: 'createEntry', payload: { collectionId: 'col-1' } }, {
       createdAt: stamp(0),
       tenantSlug: 'tenant-a',
     })
-    const itemB = queueCommand(21, { type: 'createEntry', payload: { collectionId: 'col-2' } }, {
+    queueCommand(21, { type: 'createEntry', payload: { collectionId: 'col-2' } }, {
       createdAt: stamp(1),
       tenantSlug: 'tenant-b',
     })
@@ -308,41 +352,47 @@ describe('pushPendingCommands', () => {
 
     const result = await pushPendingCommands()
 
-    expect(result.synced).toBe(2)
-    expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(2)
+    // Tenant B's command stays pending until tenant B is selected; it must
+    // never replay under tenant A's route (or any other tenant's).
+    expect(result.synced).toBe(1)
+    expect(mockedEdenPostForTenant).toHaveBeenCalledTimes(1)
     expectPushSent([itemA.envelope], 'tenant-a')
-    expectPushSent([itemB.envelope], 'tenant-b')
+    expect(mockUpdate).not.toHaveBeenCalledWith(21, expect.objectContaining({ status: 'synced' }))
   })
 
   it('replays httpMutation commands as direct HTTP calls', async () => {
-    queueHttpMutation(30, {
+    const item = queueHttpMutation(30, {
       method: 'POST',
       path: '/admin/webhooks',
       body: { url: 'https://example.com' },
     })
-    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenPostForTenant.mockResolvedValueOnce({ id: 'w1' })
 
     const result = await pushPendingCommands()
 
-    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {
-      url: 'https://example.com',
-    })
-    expect(mockedEdenPostForTenant).not.toHaveBeenCalled()
+    // Ticket 7: replay is pinned to the row's own scope (global here).
+    expect(mockedEdenPostForTenant).toHaveBeenCalledWith(
+      '/admin/webhooks',
+      { url: 'https://example.com' },
+      null
+    )
+    expect(mockedEdenPost).not.toHaveBeenCalled()
     expect(result.synced).toBe(1)
-    expect(mockUpdate).toHaveBeenCalledWith(30, { status: 'syncing' })
+    // Ticket 40: the CAS claim stamps `claimedAt` via modify(), not update().
+    expect(item.claimedAt).toEqual(expect.any(String))
     expectQueueUpdate(30, 'synced')
   })
 
   it('replays httpMutation PUT and DELETE commands', async () => {
     queueHttpMutation(31, { method: 'PUT', path: '/admin/webhooks/w1', body: { status: 'disabled' } }, stamp(0))
     queueHttpMutation(32, { method: 'DELETE', path: '/admin/webhooks/w2' }, stamp(1))
-    mockedEdenPut.mockResolvedValueOnce({ id: 'w1' })
-    mockedEdenDelete.mockResolvedValueOnce(undefined)
+    mockedEdenPutForTenant.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenDeleteForTenant.mockResolvedValueOnce(undefined)
 
     const result = await pushPendingCommands()
 
-    expect(mockedEdenPut).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' })
-    expect(mockedEdenDelete).toHaveBeenCalledWith('/admin/webhooks/w2')
+    expect(mockedEdenPutForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' }, null)
+    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w2', null)
     expect(result.synced).toBe(2)
   })
 
@@ -350,7 +400,7 @@ describe('pushPendingCommands', () => {
     queueHttpMutation(33, { method: 'POST', path: '/admin/webhooks', body: {} })
     const clientError = new Error('Bad Request')
     ;(clientError as unknown as { status: number }).status = 400
-    mockedEdenPost.mockRejectedValueOnce(clientError)
+    mockedEdenPostForTenant.mockRejectedValueOnce(clientError)
 
     const result = await pushPendingCommands()
 
@@ -358,25 +408,128 @@ describe('pushPendingCommands', () => {
     expectQueueUpdate(33, 'conflicted', { error: 'Bad Request' })
   })
 
-  it('processes httpMutation commands before regular commands', async () => {
+  it('replays interleaved queue in strict id order (ticket 40)', async () => {
     queueHttpMutation(40, { method: 'POST', path: '/admin/webhooks', body: {} })
-    queueCommand(41, { type: 'createEntry', payload: { collectionId: 'col-1' } }, {
-      createdAt: stamp(1),
-    })
-    mockedEdenPost.mockResolvedValueOnce({ id: 'w1' })
+    queueCommand(
+      41,
+      { type: 'updateEntry', payload: { entryId: 'e1', data: { title: 'T' } } },
+      { createdAt: stamp(1) }
+    )
+    queueHttpMutation(
+      42,
+      { method: 'DELETE', path: '/admin/webhooks/w1' },
+      stamp(2)
+    )
+    queueCommand(
+      43,
+      { type: 'createEntry', payload: { collectionId: 'col-1' } },
+      { createdAt: stamp(3) }
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({ id: 'w1' })
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['e1']))
+    mockedEdenDeleteForTenant.mockResolvedValueOnce(undefined)
     mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
 
     const result = await pushPendingCommands()
 
-    expect(result.synced).toBe(2)
-    expect(mockedEdenPost).toHaveBeenCalledWith('/admin/webhooks', {})
-    expectPushSent([{ type: 'createEntry', payload: { collectionId: 'col-1' } }])
+    expect(result.synced).toBe(4)
+    // Dispatch order follows queue ids: http(40) → push update(41) →
+    // http DELETE(42) → push create(43). An edit followed by an offline
+    // delete must never see the DELETE overtake it.
+    const calls = mockedEdenPostForTenant.mock.calls.map((call) => call[0])
+    expect(calls).toEqual(['/admin/webhooks', '/admin/sync/push', '/admin/sync/push'])
+    expect(mockedEdenDeleteForTenant).toHaveBeenCalledWith('/admin/webhooks/w1', null)
+    const deleteOrder =
+      mockedEdenDeleteForTenant.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER
+    const firstPushOrder = mockedEdenPostForTenant.mock.invocationCallOrder[1] ?? 0
+    const secondPushOrder = mockedEdenPostForTenant.mock.invocationCallOrder[2] ?? 0
+    expect(firstPushOrder).toBeLessThan(deleteOrder)
+    expect(deleteOrder).toBeLessThan(secondPushOrder)
+  })
+
+  it('attaches a stable per-command idempotencyKey to pushed envelopes (ticket 40)', async () => {
+    const envelope = { type: 'createEntry', payload: { title: 'Keyed' } }
+    queueCommand(50, envelope)
+    mockedEdenPostForTenant.mockResolvedValueOnce(successResults(['entry-1']))
+
+    await pushPendingCommands()
+
+    const sent = (
+      mockedEdenPostForTenant.mock.calls[0]?.[1] as {
+        commands: Array<Record<string, unknown>>
+      }
+    ).commands
+    expect(sent[0]?.idempotencyKey).toMatch(/^sync:[0-9a-f]{16}:[0-9a-f]{16}$/)
+    expect(sent[0]?.idempotencyKey).toBe(
+      buildPushIdempotencyKey([50], envelope as never)
+    )
+  })
+
+  it('re-queues CONCURRENT_REQUEST to pending with a bounded retry budget (ticket 40)', async () => {
+    queueCommand(51, { type: 'createEntry', payload: {} })
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'failed',
+          error: { code: 'CONCURRENT_REQUEST', message: 'still running' },
+        },
+      ],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result).toEqual({ synced: 0, conflicted: 0, failed: 0 })
+    expectQueueUpdate(51, 'pending', { concurrentRetries: 1 })
+  })
+
+  it('retires CONCURRENT_REQUEST to conflicted once the retry budget is spent (ticket 40)', async () => {
+    queueCommand(
+      52,
+      { type: 'createEntry', payload: {} },
+      { concurrentRetries: 10 }
+    )
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'failed',
+          error: { code: 'CONCURRENT_REQUEST', message: 'still running' },
+        },
+      ],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.failed).toBe(1)
+    expectQueueUpdate(52, 'conflicted', { concurrentRetries: 11 })
+  })
+
+  it('retires a replayed server failure as conflicted (ticket 40)', async () => {
+    queueCommand(53, { type: 'deleteEntry', payload: { entryId: 'e1' } })
+    mockedEdenPostForTenant.mockResolvedValueOnce({
+      results: [
+        {
+          index: 0,
+          status: 'failed',
+          replayed: true,
+          error: { code: 'NOT_FOUND', message: 'missing' },
+        },
+      ],
+    })
+
+    const result = await pushPendingCommands()
+
+    expect(result.conflicted).toBe(1)
+    expect(result.failed).toBe(0)
+    expectQueueUpdate(53, 'conflicted', { error: 'missing' })
   })
 })
 
 describe('pullChanges', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockCurrentTenantSlug = null
     mockSyncStateGet.mockResolvedValue({ cursor: 0 })
   })
 
@@ -390,7 +543,9 @@ describe('pullChanges', () => {
 
     expect(result.changesApplied).toBe(1)
     expect(result.newCursor).toBe(1)
-    expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=0&limit=100')
+    expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=0&limit=100', {
+      tenantSlug: null,
+    })
     expect(mockBulkPut).toHaveBeenCalledWith([{ id: 'entry-1', title: 'New Entry' }])
   })
 
@@ -435,11 +590,29 @@ describe('pullChanges', () => {
     expect(result.newCursor).toBe(2)
     expect(mockedEdenGet).toHaveBeenCalledTimes(2)
   })
+
+  it('resumes pull from the current tenant cursor row, not the shared global row', async () => {
+    mockCurrentTenantSlug = 'tenant-a'
+    mockSyncStateGet.mockResolvedValue({ cursor: 42 })
+    mockPullPage([], 42)
+
+    const result = await pullChanges()
+
+    expect(mockSyncStateGet).toHaveBeenCalledWith('tenant:tenant-a')
+    expect(mockedEdenGet).toHaveBeenCalledWith('/admin/sync/pull?cursor=42&limit=100', {
+      tenantSlug: 'tenant-a',
+    })
+    expect(result.newCursor).toBe(42)
+    expect(mockPut).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'tenant:tenant-a', cursor: 42 })
+    )
+  })
 })
 
 describe('sync', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockCurrentTenantSlug = null
     mockCommandQueueItems.length = 0
     mockSyncStateGet.mockResolvedValue({ cursor: 0 })
   })

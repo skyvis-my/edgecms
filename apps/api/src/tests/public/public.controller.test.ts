@@ -38,10 +38,37 @@ const publicRepository = {
 }
 const computeDynamicTTL = vi.fn()
 
+// Mutable worker env + auth state: preview-token mint requires a configured
+// secret and an editor/admin actor (MAIN parity gate).
+const mockWorkerEnv: Record<string, unknown> = {
+  DB: mockDb,
+  CACHE: mockKv,
+  MEDIA: mockR2,
+  PREVIEW_SECRET: 'test-preview-secret-at-least-32-chars',
+}
+let authState: {
+  user: { id: string; role?: string; email?: string }
+  session: { role?: string }
+} | null = { user: { id: 'u1', role: 'editor' }, session: {} }
+
 vi.mock('cloudflare:workers', () => ({
-  env: { DB: mockDb, CACHE: mockKv, MEDIA: mockR2 },
+  env: mockWorkerEnv,
+}))
+vi.mock('@/auth/auth.middleware', () => ({
+  betterAuthPlugin: new Elysia({ name: 'better-auth' }).macro({
+    auth: {
+      derive({ status }: { status: (code: number) => unknown }) {
+        if (!authState) return status(401) as never
+        return authState
+      },
+    },
+  }),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  // Membership role mirrors the fixture user's global role: the mint gate
+  // now reads tenant authority from membership, not the account role.
+  resolveRequestMembershipRole: async () =>
+    authState?.user?.role === 'editor' ? 'editor' : undefined,
   hasTenantContext: (ctx: unknown) =>
     typeof ctx === 'object' &&
     ctx !== null &&
@@ -79,6 +106,7 @@ describe('publicController', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    authState = { user: { id: 'u1', role: 'editor' }, session: {} }
     kvService.getCurrentVersion.mockResolvedValue(1)
     kvService.getVersionedKey.mockImplementation((key: string) => `v1:${key}`)
     computeDynamicTTL.mockResolvedValue(60)
@@ -716,7 +744,18 @@ describe('publicController', () => {
   })
 
   it('POST /preview-token generates ephemeral preview token', async () => {
-    const response = await app.handle(
+    // Mint requires auth + editor/admin role and tenant context (MAIN parity).
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: {
+            tenant: { id: 'tenant-acme', slug: 'acme-corp' },
+            resources: {},
+          },
+        }))
+        .use(publicController)
+    )
+    const response = await previewApp.handle(
       new Request('http://localhost/api/public/preview-token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -739,9 +778,10 @@ describe('publicController', () => {
       new Request('http://localhost/api/public/preview-token/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // Ticket 48: body schema is closed; tenantSlug is mount-derived only
+        // (W5-27 P9 hardening ported from MAIN).
         body: JSON.stringify({
           token: json.token,
-          tenantSlug: 'acme-corp',
         }),
       })
     )
@@ -750,6 +790,52 @@ describe('publicController', () => {
     const verifyJson = (await verifyResponse.json()) as { valid: boolean; payload: { tenantSlug: string } }
     expect(verifyJson.valid).toBe(true)
     expect(verifyJson.payload.tenantSlug).toBe('acme-corp')
+  })
+
+  it('POST /preview-token rejects unauthenticated (401) and viewer actors (403)', async () => {
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: { tenant: { id: 'tenant-acme', slug: 'acme-corp' }, resources: {} },
+        }))
+        .use(publicController)
+    )
+    const mint = () =>
+      previewApp.handle(
+        new Request('http://localhost/api/public/preview-token', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ tenantSlug: 'acme-corp', entrySlug: 'launch-announcement' }),
+        })
+      )
+
+    authState = null
+    const unauth = await mint()
+    expect(unauth.status).toBe(401)
+
+    authState = { user: { id: 'u2', role: 'viewer' }, session: {} }
+    const viewer = await mint()
+    expect(viewer.status).toBe(403)
+    expect(((await viewer.json()) as { error: string }).error).toContain('Editor or admin')
+  })
+
+  it('POST /preview-token rejects cross-tenant body slug for non-super-admin editor', async () => {
+    const previewApp = applyPublicAssetFormatAliases(
+      new Elysia()
+        .derive(() => ({
+          tenant: { tenant: { id: 'tenant-acme', slug: 'acme-corp' }, resources: {} },
+        }))
+        .use(publicController)
+    )
+    const response = await previewApp.handle(
+      new Request('http://localhost/api/public/preview-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tenantSlug: 'victim-corp', entrySlug: 'launch-announcement' }),
+      })
+    )
+    expect(response.status).toBe(403)
+    expect(((await response.json()) as { error: string }).error).toContain('Cross-tenant')
   })
 
   it('GET /:collectionSlug emits ETag header and handles conditional 304 Not Modified', async () => {

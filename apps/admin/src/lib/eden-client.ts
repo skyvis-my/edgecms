@@ -15,6 +15,8 @@ import {
   getCurrentTenantSlug,
 } from './tenant-storage'
 import { prefixTenantPath } from './tenant-path'
+import { isValidTenantSlug } from './tenant-slug'
+import { logger } from './logger'
 
 type EdenLikeSuccess<T> = {
   data: T
@@ -50,29 +52,44 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
 const CSRF_COOKIE_NAME = 'csrf_token'
 let cachedTenantSlug: string | null | undefined
 
+/**
+ * Storage, switch events and explicit callers are all independent sources for
+ * the active slug, and a crafted/legacy value can reach `request()` without ever
+ * passing through `setCurrentTenantSlug`. Revalidate here so the `x-tenant`
+ * header and the tenant path segment never receive an unvalidated value.
+ * (Ticket 7: MAIN port.)
+ */
+function scopeTenantSlug(slug: string | null | undefined): string | null {
+  if (slug === null || slug === undefined) return null
+  if (isValidTenantSlug(slug)) return slug
+  // Length only: the value is attacker-controlled and may contain newlines.
+  logger.warn('invalid_tenant_slug_dropped', { length: String(slug).length })
+  return null
+}
+
 function getCachedTenantSlug(): string | null {
   if (cachedTenantSlug !== undefined) {
     if (cachedTenantSlug === null) {
-      const refreshed = getCurrentTenantSlug()
+      const refreshed = scopeTenantSlug(getCurrentTenantSlug())
       if (refreshed) {
         cachedTenantSlug = refreshed
       }
     }
     return cachedTenantSlug
   }
-  cachedTenantSlug = getCurrentTenantSlug()
+  cachedTenantSlug = scopeTenantSlug(getCurrentTenantSlug())
   return cachedTenantSlug
 }
 
 if (typeof window !== 'undefined') {
   window.addEventListener(TENANT_SWITCH_EVENT, (event) => {
     const detail = (event as CustomEvent<{ slug: string | null }>).detail
-    cachedTenantSlug = detail?.slug ?? null
+    cachedTenantSlug = scopeTenantSlug(detail?.slug ?? null)
     clearAccessTokens()
   })
   window.addEventListener('storage', (event) => {
     if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
-      cachedTenantSlug = event.newValue
+      cachedTenantSlug = scopeTenantSlug(event.newValue)
     }
   })
 }
@@ -105,7 +122,22 @@ export function normalizeEdenResponse<T>(result: EdenLikeSuccess<T> | EdenLikeFa
 }
 
 function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
-  return typeof value === 'object' && value !== null && 'success' in value
+  if (typeof value !== 'object' || value === null || !('success' in value)) return false
+  const candidate = value as { success: unknown; error?: unknown }
+  if (candidate.success === true) return true
+  if (candidate.success === false) {
+    // Ticket 9: a failure envelope must carry error.code/message strings —
+    // a non-standard shape (e.g. legacy `{ success: false, err: {...} }`)
+    // must not reach `payload.error.code` destructuring and crash the client.
+    const error = candidate.error
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      typeof (error as { code?: unknown }).code === 'string' &&
+      typeof (error as { message?: unknown }).message === 'string'
+    )
+  }
+  return false
 }
 
 function isTokenStalePayload(payload: unknown): boolean {
@@ -248,13 +280,22 @@ async function request<T>(
   method: HttpMethod,
   path: string,
   body?: unknown,
-  options?: { tenantSlug?: string | null; bodyType?: BodyType }
+  options?: { tenantSlug?: string | null; bodyType?: BodyType; signal?: AbortSignal }
 ): Promise<T> {
-  const tenantSlug = options?.tenantSlug ?? getCachedTenantSlug()
+  // Ticket 7: an explicit tenantSlug (including null = global route) is a
+  // caller pin and must never fall back to the ambient cached tenant; only
+  // an omitted option resolves ambient. Explicit values are still validated.
+  const tenantSlug =
+    options && 'tenantSlug' in options
+      ? scopeTenantSlug(options.tenantSlug)
+      : getCachedTenantSlug()
   const bodyType = options?.bodyType ?? 'json'
 
   const headers = await buildRequestHeaders(method, body, bodyType, tenantSlug)
   const fetchOptions = buildFetchOptions(method, body, bodyType, headers)
+  if (options?.signal) {
+    fetchOptions.signal = options.signal
+  }
   const tenantPath = prefixTenantPath(path, tenantSlug)
 
   const { response, payload } = await fetchWithAccessToken(
@@ -269,13 +310,29 @@ async function request<T>(
   return unwrapResponsePayload<T>(payload, response.status)
 }
 
-export const edenGet = <T>(path: string) => request<T>('GET', path)
-export const edenPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
+export const edenGet = <T>(
+  path: string,
+  options?: { signal?: AbortSignal; tenantSlug?: string | null }
+) =>
+  request<T>('GET', path, undefined, options)
+export const edenPost = <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
+  request<T>('POST', path, body, options)
 export const edenPostMultipart = <T>(path: string, body: FormData) =>
   request<T>('POST', path, body, { bodyType: 'multipart' })
-export const edenPut = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)
+export const edenPut = <T>(
+  path: string,
+  body?: unknown,
+  options?: { tenantSlug?: string | null }
+) => request<T>('PUT', path, body, options)
 export const edenPatch = <T>(path: string, body?: unknown) => request<T>('PATCH', path, body)
-export const edenDelete = <T = void>(path: string) => request<T>('DELETE', path)
+export const edenDelete = <T = void>(
+  path: string,
+  options?: { tenantSlug?: string | null }
+) => request<T>('DELETE', path, undefined, options)
 
 export const edenPostForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>
   request<T>('POST', path, body, { tenantSlug })
+export const edenPutForTenant = <T>(path: string, body: unknown, tenantSlug: string | null) =>
+  request<T>('PUT', path, body, { tenantSlug })
+export const edenDeleteForTenant = <T = void>(path: string, tenantSlug: string | null) =>
+  request<T>('DELETE', path, undefined, { tenantSlug })

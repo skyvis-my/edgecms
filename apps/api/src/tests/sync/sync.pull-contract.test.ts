@@ -25,6 +25,7 @@ const { db: mockDb, kv: mockKv, setAuthUser } = stubWorkerEnvAuth({
 })
 
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: unknown) =>
     typeof ctx === 'object' &&
     ctx !== null &&

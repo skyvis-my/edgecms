@@ -108,7 +108,7 @@ const deleteCollectionMutationDescriptor: OfflineMutationDescriptor<string> = {
 export function useCollections(options?: { enabled?: boolean }) {
   return useQuery({
     queryKey: collectionsKeys.all,
-    queryFn: async () => edenGet<CollectionDefinition[]>('/admin/collections'),
+    queryFn: async ({ signal }) => edenGet<CollectionDefinition[]>('/admin/collections', { signal }),
     enabled: options?.enabled ?? true,
     staleTime: 5 * 60 * 1000,
   })
@@ -117,7 +117,7 @@ export function useCollections(options?: { enabled?: boolean }) {
 export function useCollection(id: string) {
   return useQuery({
     queryKey: collectionsKeys.detail(id),
-    queryFn: async () => edenGet<CollectionDefinition>(`/admin/collections/${id}`),
+    queryFn: async ({ signal }) => edenGet<CollectionDefinition>(`/admin/collections/${id}`, { signal }),
     enabled: !!id,
     staleTime: 5 * 60 * 1000,
   })
@@ -127,17 +127,17 @@ export function useCollectionByIdentifier(identifier: string) {
   const queryClient = useQueryClient()
   return useQuery({
     queryKey: [...collectionsKeys.detail(identifier), 'by-identifier'],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const cachedList = queryClient.getQueryData<CollectionDefinition[]>(collectionsKeys.all)
       const cachedMatch = cachedList?.find(
         (collection) => collection.id === identifier || collection.slug === identifier
       )
       if (cachedMatch) return cachedMatch
       try {
-        return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`)
+        return await edenGet<CollectionDefinition>(`/admin/collections/${identifier}`, { signal })
       } catch (error) {
         const collections =
-          cachedList ?? (await edenGet<CollectionDefinition[]>('/admin/collections'))
+          cachedList ?? (await edenGet<CollectionDefinition[]>('/admin/collections', { signal }))
         const matched = collections.find((collection) => collection.slug === identifier)
         if (matched) return matched
         throw error

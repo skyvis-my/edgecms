@@ -10,4 +10,10 @@ apps/website
 apps/admin/e2e
 **/.env
 **/.env.*
+**/.dev.vars
+**/.dev.vars.*
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
 !.env.example

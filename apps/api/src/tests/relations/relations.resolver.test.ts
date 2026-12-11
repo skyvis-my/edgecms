@@ -17,6 +17,7 @@ vi.mock('@/entries/entries.repository', () => ({
 vi.mock('../../relations/relations.repository', () => ({
   relationsRepository: {
     findBySourceEntry: vi.fn(),
+    findBySourceEntries: vi.fn(),
   },
 }))
 
@@ -29,13 +30,33 @@ const mockEntriesRepo = entriesRepository as unknown as {
 }
 const mockRelRepo = relationsRepository as unknown as {
   findBySourceEntry: ReturnType<typeof vi.fn>
+  findBySourceEntries: ReturnType<typeof vi.fn>
 }
+
+// populate() now delegates to populateMany (MAIN parity), which reads via
+// findBySourceEntries. Bridge it onto the per-entry mock so existing
+// findBySourceEntry seedings (incl. Once-chains per recursion level) apply.
+mockRelRepo.findBySourceEntries.mockImplementation(
+  async (_db: unknown, ids: string[], fields?: string[]) => {
+    const out: RelationRow[] = []
+    for (const id of ids) {
+      const rows = (await mockRelRepo.findBySourceEntry(_db, id)) as RelationRow[]
+      out.push(...rows.filter((r) => !fields || fields.length === 0 || fields.includes(r.fieldName)))
+    }
+    return out
+  }
+)
 
 describe('relationsResolver', () => {
   const db = {} as Database
 
   beforeEach(() => {
     vi.clearAllMocks()
+    // clearAllMocks keeps implementations (Bun), so persistent/Once values
+    // seeded by earlier tests leak across cases; reset the two seams the
+    // batchFetchEntries cases drive via Once-queues.
+    mockEntriesRepo.findByIds.mockReset()
+    mockRelRepo.findBySourceEntry.mockReset()
   })
 
   describe('populate', () => {
@@ -226,6 +247,32 @@ describe('relationsResolver', () => {
       const result = await relationsResolver.batchFetchEntries(db, ['e1', 'e2', 'e3'], undefined, true)
       expect(result).toHaveLength(1)
       expect(result[0]?.id).toBe('e1')
+    })
+    it('fetches more than 100 ids in capped chunks instead of throwing', async () => {
+      const ids = Array.from({ length: 150 }, (_, i) => `e${i}`)
+      mockEntriesRepo.findByIds.mockImplementation(
+        async (_db: unknown, chunk: string[]) => chunk.map((id) => makeEntry({ id }))
+      )
+
+      const result = await relationsResolver.batchFetchEntries(db, ids)
+
+      expect(result).toHaveLength(150)
+      expect(mockEntriesRepo.findByIds).toHaveBeenCalledTimes(2)
+      const firstChunk = (mockEntriesRepo.findByIds as any).mock.calls[0][1] as string[]
+      const secondChunk = (mockEntriesRepo.findByIds as any).mock.calls[1][1] as string[]
+      expect(firstChunk).toHaveLength(100)
+      expect(secondChunk).toHaveLength(50)
+    })
+
+    it('dedupes ids before chunking', async () => {
+      mockEntriesRepo.findByIds.mockImplementation(
+        async (_db: unknown, chunk: string[]) => chunk.map((id) => makeEntry({ id }))
+      )
+
+      const result = await relationsResolver.batchFetchEntries(db, ['e1', 'e1', 'e2'])
+
+      expect(result.map((r: { id: string }) => r.id)).toEqual(['e1', 'e2'])
+      expect(mockEntriesRepo.findByIds).toHaveBeenCalledTimes(1)
     })
   })
 

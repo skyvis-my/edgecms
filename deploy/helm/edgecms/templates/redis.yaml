@@ -1,5 +1,12 @@
 {{- if .Values.redis.enabled }}
 {{- if not .Values.redis.externalUrl }}
+{{- if not .Values.redis.externalHost }}
+{{- if not (index .Values.secrets "REDIS_PASSWORD") }}
+{{- fail "secrets.REDIS_PASSWORD is required when redis.enabled without externalUrl/externalHost" }}
+{{- end }}
+{{- else if not (index .Values.secrets "REDIS_PASSWORD") }}
+{{- fail "secrets.REDIS_PASSWORD is required when redis.externalHost is set (password must come from the Secret, never a URL)" }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
@@ -26,10 +33,24 @@ spec:
       labels:
         app.kubernetes.io/name: redis
     spec:
+{{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+{{- end }}
       containers:
         - name: redis
           image: {{ .Values.redis.image }}
-          args: ["redis-server", "--appendonly", "yes"]
+{{- with .Values.containerSecurityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+{{- end }}
+          args: ["redis-server", "--appendonly", "yes", "--requirepass", "$(REDIS_PASSWORD)"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "edgecms.name" . }}-api
+                  key: REDIS_PASSWORD
           ports:
             - containerPort: 6379
           volumeMounts:

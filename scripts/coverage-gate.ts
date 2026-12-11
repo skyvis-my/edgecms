@@ -186,6 +186,24 @@ function assertMinimums(label: string, summary: CoverageSummary, minimums: Recor
   return failures
 }
 
+
+export function warnMissingCounters(label: string, summary: CoverageSummary, minimums: Record<MetricName, number>) {
+  const warnings: string[] = []
+  for (const metric of ['lines', 'functions', 'branches'] as MetricName[]) {
+    if (summary[metric].found === 0) {
+      warnings.push(
+        `${label}: lcov has NO ${metric} counters (found=0). ` +
+          (minimums[metric] > 0
+            ? `The gate fails this target ("no coverage counters" check).`
+            : `The --min-${metric} floor is 0, so NOTHING is enforced for ${metric} — ` +
+              `this usually means the runtime cannot emit ${metric} data (e.g. Bun 1.4.x test coverage emits no branches).`)
+      )
+    }
+  }
+  for (const warning of warnings) console.warn(`[WARN] ${warning}`)
+  return warnings
+}
+
 export function runCoverageGate(args: string[]) {
   const options = parseCoverageOptions(args)
   const failures: string[] = []
@@ -193,6 +211,7 @@ export function runCoverageGate(args: string[]) {
   for (const target of options.targets) {
     const summary = parseLcov(readFileSync(target.path, 'utf8'))
     console.log(formatCoverageSummary(target.label, summary))
+    warnMissingCounters(target.label, summary, options.minimums)
     failures.push(...assertMinimums(target.label, summary, options.minimums))
   }
 

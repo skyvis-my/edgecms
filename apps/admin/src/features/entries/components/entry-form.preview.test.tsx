@@ -4,6 +4,18 @@ import { describe, expect, it, vi, beforeEach } from 'bun:test'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { EntryForm } from './entry-form'
 import { EDGECMS_PREVIEW_MESSAGE_TYPE, EDGECMS_PREVIEW_READY_TYPE } from '@edgecms/client'
+import { getPreviewTargetOrigin } from './use-entry-draft-preview'
+
+const PREVIEW_ORIGIN = 'http://localhost:3000'
+
+function dispatchReady(options: { origin: string; source: unknown }) {
+  const event = new MessageEvent('message', {
+    data: { type: EDGECMS_PREVIEW_READY_TYPE },
+    origin: options.origin,
+  })
+  Object.defineProperty(event, 'source', { value: options.source })
+  window.dispatchEvent(event)
+}
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: vi.fn().mockReturnValue(vi.fn()),
@@ -180,6 +192,9 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       expect(lastCall[0].type).toBe(EDGECMS_PREVIEW_MESSAGE_TYPE)
       expect(lastCall[0].payload.data.title).toBe('My Real-Time Draft Title')
       expect(lastCall[0].payload.collectionSlug).toBe('articles')
+      // Draft payloads (with the preview token) must be pinned to the preview
+      // origin, never broadcast with '*'.
+      expect(lastCall[1]).toBe(PREVIEW_ORIGIN)
     })
   })
 
@@ -198,17 +213,34 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
       writable: true,
     })
 
+    // A ready signal from any other origin must be ignored.
     await act(async () => {
-      window.dispatchEvent(
-        new MessageEvent('message', {
-          data: { type: EDGECMS_PREVIEW_READY_TYPE },
-        })
-      )
+      dispatchReady({ origin: 'http://evil.example.com', source: iframe.contentWindow })
+    })
+    expect(postMessageMock).not.toHaveBeenCalled()
+
+    await act(async () => {
+      dispatchReady({ origin: PREVIEW_ORIGIN, source: iframe.contentWindow })
     })
 
     await waitFor(() => {
       expect(postMessageMock).toHaveBeenCalled()
       expect(screen.getByText('Streaming Real-Time')).toBeDefined()
     })
+  })
+
+  it('getPreviewTargetOrigin validates http(s) only', () => {
+    expect(getPreviewTargetOrigin('http://localhost:3000/preview')).toBe(PREVIEW_ORIGIN)
+    expect(getPreviewTargetOrigin('https://preview.example.com/x')).toBe(
+      'https://preview.example.com'
+    )
+    expect(getPreviewTargetOrigin('javascript:alert(1)')).toBeNull()
+    expect(getPreviewTargetOrigin('data:text/html,hi')).toBeNull()
+    expect(getPreviewTargetOrigin('ftp://example.com')).toBeNull()
+    expect(getPreviewTargetOrigin('')).toBeNull()
+    // Tenant-declared origin set rejects unconfigured front-ends.
+    expect(
+      getPreviewTargetOrigin('https://evil.example.com/x', ['https://preview.example.com'])
+    ).toBeNull()
   })
 })

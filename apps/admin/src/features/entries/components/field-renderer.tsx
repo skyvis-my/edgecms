@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { memo, useCallback } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Label } from '@/components/ui/label'
 import type { FieldDefinition } from '@/features/collections/api/collections-api'
@@ -19,7 +19,7 @@ type FieldRendererProps = {
   activeLocale?: string
 }
 
-export function FieldRenderer({
+function FieldRendererImpl({
   field,
   value,
   onChange,
@@ -114,3 +114,10 @@ export function FieldRenderer({
     </div>
   )
 }
+
+/**
+ * Memoized: props are per-field primitives/stable references (field def from
+ * the collection memo, controller value/onChange, error string), so a parent
+ * re-render that did not touch this field skips it entirely (W4-05R parity).
+ */
+export const FieldRenderer = memo(FieldRendererImpl)

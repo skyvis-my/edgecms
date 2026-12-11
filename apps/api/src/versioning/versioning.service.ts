@@ -1,9 +1,11 @@
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
+import { deepEqualJson } from '@/shared/utils/deep-equal'
+import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { commandsRepository } from '@/commands/commands.repository'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
-import { entries, entryVersions } from '@/database/schema'
+import { collections, entries, entryVersions } from '@/database/schema'
 import { projectEntryDataWithSchema } from '@/entries/schema-projection'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
@@ -48,7 +50,7 @@ function computeFieldDiff(
     const beforeValue = beforeData[key]
     const afterValue = afterData[key]
 
-    if (JSON.stringify(beforeValue) === JSON.stringify(afterValue)) {
+    if (deepEqualJson(beforeValue, afterValue)) {
       continue
     }
 
@@ -151,13 +153,14 @@ export const versioningService = {
   async listVersions(
     db: Database,
     entryId: string,
-    options: { page?: number; limit?: number } = {}
+    options: { page?: number; limit?: number } = {},
+    tenantId?: string
   ): Promise<ServiceResult<VersionListResult>> {
-    const page = Math.max(1, options.page ?? 1)
-    const perPage = Math.min(100, Math.max(1, options.limit ?? 20))
+    const perPage = clampPerPage(options.limit, 20, 100)
+    const page = clampPage(options.page, perPage)
     const offset = (page - 1) * perPage
 
-    const entry = await versioningRepository.findEntryById(db, entryId)
+    const entry = await versioningRepository.findEntryById(db, entryId, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -213,9 +216,10 @@ export const versioningService = {
   async getVersion(
     db: Database,
     entryId: string,
-    versionId: string
+    versionId: string,
+    tenantId?: string
   ): Promise<ServiceResult<EntryVersionRow>> {
-    const entry = await versioningRepository.findEntryById(db, entryId)
+    const entry = await versioningRepository.findEntryById(db, entryId, tenantId)
     if (!entry) {
       return {
         success: false,
@@ -270,11 +274,12 @@ export const versioningService = {
     db: Database,
     entryId: string,
     versionId1: string,
-    versionId2: string
+    versionId2: string,
+    tenantId?: string
   ): Promise<ServiceResult<VersionDiffEntry[]>> {
     const [version1Result, version2Result] = await Promise.all([
-      versioningService.getVersion(db, entryId, versionId1),
-      versioningService.getVersion(db, entryId, versionId2),
+      versioningService.getVersion(db, entryId, versionId1, tenantId),
+      versioningService.getVersion(db, entryId, versionId2, tenantId),
     ])
     if (!version1Result.success) {
       return version1Result
@@ -294,11 +299,12 @@ export const versioningService = {
     entryId: string,
     versionId: string,
     userId?: string,
-    tenantScope?: string | null
+    tenantId?: string | null
   ): Promise<ServiceResult<{ entry: EntryRow; newVersion: EntryVersionRow }>> {
+    const tenantScope = tenantId ?? undefined
     const [versionResult, entry] = await Promise.all([
-      versioningService.getVersion(db, entryId, versionId),
-      versioningRepository.findEntryById(db, entryId),
+      versioningService.getVersion(db, entryId, versionId, tenantScope),
+      versioningRepository.findEntryById(db, entryId, tenantScope),
     ])
     if (!versionResult.success) {
       return versionResult
@@ -321,10 +327,16 @@ export const versioningService = {
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     if (hasBatch) {
       try {
+        const updateConditions = [eq(entries.id, entryId), eq(entries.version, entry.version)]
+        if (tenantScope) {
+          updateConditions.push(
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
+          )
+        }
         const updateBuilder = db
           .update(entries)
           .set({ data: restoredData, version: newVersionNumber, updatedAt: now })
-          .where(and(eq(entries.id, entryId), eq(entries.version, entry.version)))
+          .where(and(...updateConditions))
           .returning()
         const versionId = crypto.randomUUID()
         const versionBuilder = db
@@ -347,7 +359,7 @@ export const versioningService = {
         const batchUpdated = updatedRows[0]
         const batchVersion = versionRows[0]
         if (batchUpdated && batchVersion) {
-          await recordRollbackChange(db, entryId, batchUpdated, versionId, tenantScope, now)
+          await recordRollbackChange(db, entryId, batchUpdated, versionId, tenantId, now)
           scheduleDeferredWork(
             undefined,
             retentionService.enforceRetention(db, entryId),
@@ -365,13 +377,13 @@ export const versioningService = {
               data: restoredData,
               version: newVersionNumber,
               updatedAt: now,
-            })
+            }, tenantScope)
         : () =>
             versioningRepository.updateEntry(db, entryId, {
               data: restoredData,
               version: newVersionNumber,
               updatedAt: now,
-            })
+            }, tenantScope)
 
     const updated = await updateFn()
 
@@ -397,11 +409,11 @@ export const versioningService = {
         data: entry.data || {},
         version: entry.version,
         updatedAt: entry.updatedAt,
-      })
+      }, tenantScope)
       throw createErr
     }
 
-    await recordRollbackChange(db, entryId, updated, versionId, tenantScope, now)
+    await recordRollbackChange(db, entryId, updated, versionId, tenantId, now)
 
     scheduleDeferredWork(
       undefined,

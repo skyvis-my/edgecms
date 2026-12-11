@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   parseAllowedWebhookHosts,
   validateWebhookDestination,
+  resolveWebhookDestinationPolicy,
 } from '../../webhooks/webhook-destination-policy'
 
 describe('webhook-destination-policy', () => {
@@ -35,7 +36,7 @@ describe('webhook-destination-policy', () => {
       })
 
       it('accepts public IPv4 addresses over HTTPS', () => {
-        const result = validateWebhookDestination('https://203.0.113.50/webhook')
+        const result = validateWebhookDestination('https://8.8.8.8/webhook')
         expect(result).toEqual({ valid: true })
       })
 
@@ -215,6 +216,35 @@ describe('webhook-destination-policy', () => {
     })
 
     describe('local hostnames', () => {
+      it('rejects trailing-dot local hostnames (ticket 46)', () => {
+        for (const url of [
+          'https://localhost./webhook',
+          'https://foo.local./webhook',
+          'https://foo.internal./webhook',
+          'https://localhost.localdomain/webhook',
+          'https://nas.localdomain/webhook',
+          'https://broadcasthost/webhook',
+        ]) {
+          const result = validateWebhookDestination(url)
+          expect(result.valid).toBe(false)
+          if (!result.valid) {
+            expect(result.error).toContain('private network')
+          }
+        }
+      })
+
+      it('matches a trailing-dot FQDN against the allowlist (ticket 46)', () => {
+        const dotted = validateWebhookDestination('https://example.com./webhook', {
+          allowedHosts: ['example.com'],
+        })
+        expect(dotted).toEqual({ valid: true })
+
+        const dottedAllowed = validateWebhookDestination('https://example.com/webhook', {
+          allowedHosts: ['example.com.'],
+        })
+        expect(dottedAllowed).toEqual({ valid: true })
+      })
+
       it('rejects localhost hostname', () => {
         const result = validateWebhookDestination('https://localhost/webhook')
         expect(result.valid).toBe(false)
@@ -339,5 +369,87 @@ describe('webhook-destination-policy', () => {
       const result = parseAllowedWebhookHosts('*.example.com,hooks.io')
       expect(result).toEqual(['example.com', 'hooks.io'])
     })
+  })
+})
+
+describe('validateWebhookDestination SSRF blocklist (ported regression tables)', () => {
+  const blockedUrls = [
+    'https://0.0.0.0/hook',
+    'https://0.1.2.3/hook',
+    'https://100.64.1.1/hook',
+    'https://100.127.255.254/hook',
+    'https://192.0.2.1/hook',
+    'https://198.18.0.1/hook',
+    'https://198.51.100.1/hook',
+    'https://203.0.113.1/hook',
+    'https://224.0.0.1/hook',
+    'https://240.0.0.1/hook',
+    'https://255.255.255.255/hook',
+    // Non-dotted IPv4 literals
+    'https://2130706433/hook', // 127.0.0.1
+    'https://0x7f000001/hook',
+    'https://0177.0.0.1/hook',
+    'https://127.1/hook',
+    // IPv6
+    'https://[::]/hook',
+    'https://[::ffff:127.0.0.1]/hook',
+    'https://[::ffff:8.8.8.8]/hook', // mapped form refused wholesale
+    'https://[::7f00:1]/hook', // hex IPv4-mapped loopback
+    'https://[fc00::1]/hook',
+    'https://[fec0::1]/hook',
+    'https://[2001:db8::1]/hook',
+    'https://foo.localhost/hook',
+  ]
+
+  for (const url of blockedUrls) {
+    it(`blocks ${url}`, () => {
+      const result = validateWebhookDestination(url)
+      expect(result.valid).toBe(false)
+    })
+  }
+
+  const allowedUrls = [
+    'https://8.8.8.8/hook',
+    'https://100.63.255.255/hook', // just below CGNAT
+    'https://100.128.0.1/hook', // just above CGNAT
+    'https://172.32.0.1/hook', // just above private 172.16/12
+    'https://[2606:4700::1111]/hook',
+  ]
+
+  for (const url of allowedUrls) {
+    it(`allows ${url}`, () => {
+      const result = validateWebhookDestination(url)
+      expect(result.valid).toBe(true)
+    })
+  }
+})
+
+describe('resolveWebhookDestinationPolicy', () => {
+  it('denies when allowlist unset in a declared non-dev environment', () => {
+    const policy = resolveWebhookDestinationPolicy({ ENVIRONMENT: 'production' })
+    expect(policy.denyWhenAllowlistUnset).toBe(true)
+    expect(validateWebhookDestination('https://example.com/hook', policy).valid).toBe(false)
+  })
+
+  it('allows when allowlist unset in a dev environment', () => {
+    const policy = resolveWebhookDestinationPolicy({ ENVIRONMENT: 'development' })
+    expect(policy.denyWhenAllowlistUnset).toBe(false)
+    expect(validateWebhookDestination('https://example.com/hook', policy).valid).toBe(true)
+  })
+
+  it('allows when allowlist unset and no environment is declared', () => {
+    const policy = resolveWebhookDestinationPolicy({})
+    expect(policy.denyWhenAllowlistUnset).toBe(false)
+    expect(validateWebhookDestination('https://example.com/hook', policy).valid).toBe(true)
+  })
+
+  it('parses WEBHOOK_ALLOWED_HOSTS into the policy', () => {
+    const policy = resolveWebhookDestinationPolicy({
+      ENVIRONMENT: 'production',
+      WEBHOOK_ALLOWED_HOSTS: 'hooks.example.com',
+    })
+    expect(policy.allowedHosts).toEqual(['hooks.example.com'])
+    expect(validateWebhookDestination('https://hooks.example.com/hook', policy).valid).toBe(true)
+    expect(validateWebhookDestination('https://evil.example.com/hook', policy).valid).toBe(false)
   })
 })

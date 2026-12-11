@@ -2,7 +2,7 @@ import { Elysia, t } from 'elysia'
 import { isSuperAdminUser } from '@/auth/super-admin'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
-import { parseAllowedWebhookHosts } from './webhook-destination-policy'
+import { resolveWebhookDestinationPolicy } from './webhook-destination-policy'
 import { webhooksService } from './webhooks.service'
 import { toServiceResponse } from '@/shared/utils/service-response'
 
@@ -15,12 +15,6 @@ type SecretBearingWebhook = {
 function redactWebhookSecret<T extends SecretBearingWebhook>(webhook: T): Omit<T, 'secret'> {
   const { secret: _secret, ...safe } = webhook
   return safe
-}
-
-function resolveWebhookDestinationPolicy(workerEnv: { WEBHOOK_ALLOWED_HOSTS?: string }) {
-  return {
-    allowedHosts: parseAllowedWebhookHosts(workerEnv.WEBHOOK_ALLOWED_HOSTS),
-  }
 }
 
 export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
@@ -48,7 +42,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set, workerEnv, tenantCtx, user }) => {
     const result = await webhooksService.create(
       db,
@@ -90,7 +84,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ db, params, body, set, workerEnv, tenantCtx, user }) => {
     const result = await webhooksService.update(
       db,
@@ -115,11 +109,15 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
     return toServiceResponse(set, result, { defaultErrorStatus: 404 })
   })
 
-  .post('/:webhookId/test', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .post('/:webhookId/test', { auth: true }, async ({ db, params, set, tenantCtx, workerEnv }) => {
+    // The policy has to arrive from the request env: without it testDelivery
+    // only gets the base SSRF block and a stored host can escape the
+    // configured allowlist through the endpoint that exists to reach it.
     const result = await webhooksService.testDelivery(
       db,
       params.webhookId,
-      tenantCtx?.tenant.id
+      tenantCtx?.tenant.id,
+      resolveWebhookDestinationPolicy(workerEnv)
     )
     return toServiceResponse(set, result, { defaultErrorStatus: 500 })
   })

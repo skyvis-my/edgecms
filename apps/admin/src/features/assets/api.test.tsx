@@ -48,7 +48,7 @@ describe('assets api hooks', () => {
       query: '  hero  ',
       folder: 'banners',
       mimeTypePrefix: 'image/',
-    })
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('invalidates asset list after upload and delete mutations', async () => {

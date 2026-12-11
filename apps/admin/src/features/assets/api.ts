@@ -41,12 +41,12 @@ export function useAssets(params: AssetsListParams = {}) {
   const { page, perPage } = params
   return useQuery({
     queryKey: assetsKeys.list(params),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const queryParams = new URLSearchParams()
       if (page) queryParams.set('page', String(page))
       if (perPage) queryParams.set('perPage', String(perPage))
       const suffix = queryParams.size > 0 ? `?${queryParams.toString()}` : ''
-      return edenGet<Asset[]>(`/admin/assets${suffix}`)
+      return edenGet<Asset[]>(`/admin/assets${suffix}`, { signal })
     },
     staleTime: 10 * 60 * 1000,
     gcTime: 5 * 60 * 1000,
@@ -62,7 +62,7 @@ type AssetUploadConfig = {
 export function useAssetUploadConfig() {
   return useQuery({
     queryKey: assetsKeys.config,
-    queryFn: async () => edenGet<AssetUploadConfig>('/admin/assets/config'),
+    queryFn: async ({ signal }) => edenGet<AssetUploadConfig>('/admin/assets/config', { signal }),
     staleTime: 10 * 60 * 1000,
   })
 }
@@ -83,7 +83,7 @@ export function useSemanticAssetSearch(input: SearchAssetsInput, enabled = true)
   }, [normalizedQuery])
   return useQuery({
     queryKey: assetsKeys.search(debouncedQuery, input.folder ?? '', input.mimeTypePrefix ?? ''),
-    queryFn: async () => edenPost<Asset[]>('/admin/assets/search', input),
+    queryFn: async ({ signal }) => edenPost<Asset[]>('/admin/assets/search', input, { signal }),
     enabled: enabled && debouncedQuery.length > 2,
     staleTime: 15_000,
   })

@@ -47,6 +47,13 @@ function resolveVariant(asset: Asset, variant?: string): string | undefined {
   return asset.variants[0]?.variant
 }
 
+function pickDisplayVariant(asset: Asset): string | undefined {
+  for (const key of ['thumbnail', 'small', 'medium', 'large']) {
+    if (asset.variants.some((candidate) => candidate.variant === key)) return key
+  }
+  return asset.variants[0]?.variant
+}
+
 function buildPreviewSrc(asset: Asset, variant?: string, tenantSlug?: string | null): string | null {
   const preferred =
     asset.variants.find((candidate) => candidate.variant === variant) ??
@@ -709,7 +716,7 @@ function AssetCard({
   onToggle,
   onSelectFolder,
 }: AssetCardProps) {
-  const cardPreview = buildPreviewSrc(asset, resolveVariant(asset), tenantSlug)
+  const cardPreview = buildPreviewSrc(asset, pickDisplayVariant(asset), tenantSlug)
   const { folder, basename } = splitAssetFilename(asset.filename)
   const folderSegments = folder.split('/').filter(Boolean)
 
@@ -741,6 +748,7 @@ function AssetCard({
             alt='Asset option preview'
             className='h-full w-full object-cover'
             loading='lazy'
+            decoding='async'
           />
         ) : (
           <div className='flex h-full items-center justify-center bg-muted text-muted-foreground'>

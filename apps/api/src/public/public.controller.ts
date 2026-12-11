@@ -8,8 +8,13 @@ import { publicService, type ImageTransformOptions } from './public.service'
 import { isIfNoneMatch, serveByteRangeRequest, buildImmutableNotModifiedResponse } from './http-validators'
 import { publicRepository } from './public.repository'
 import type { CollectionRow } from '@/collections/collections.repository'
-import { generatePreviewToken, verifyPreviewToken } from './preview-token'
+import { generatePreviewToken, toPreviewTokenClaims, verifyPreviewToken } from './preview-token'
 import { handleX402Gate } from './x402.middleware'
+import { isSuperAdminUser } from '@/auth/super-admin'
+import { isPlaceholderAuthSecret } from '@/auth/secret-placeholders'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
+import { createDb } from '@/database/db'
+import { betterAuthPlugin } from '@/auth/auth.middleware'
 
 type CacheHeaders = Record<string, string | number | string[] | undefined>
 const PUBLIC_STALE_WHILE_REVALIDATE_SECONDS = 300
@@ -48,17 +53,28 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return parsed
 }
 
-function resolveX402Secret(workerEnv: Env | undefined): string {
-  return workerEnv?.BETTER_AUTH_SECRET || workerEnv?.EDGECMS_API_KEY || 'edgecms_secret'
+function resolveX402Secret(workerEnv: Env | undefined): string | undefined {
+  // BETTER_AUTH_SECRET is boot-asserted (>=32 chars, non-placeholder).
+  // Previously a fixed 'edgecms_secret' literal signed when unset, and
+  // EDGECMS_API_KEY was silently reused as a signing key.
+  const secret = workerEnv?.BETTER_AUTH_SECRET?.trim()
+  return secret ? secret : undefined
 }
 
-function resolvePreviewSecret(workerEnv: Env | undefined): string {
-  return (
-    workerEnv?.PREVIEW_SECRET ||
-    workerEnv?.BETTER_AUTH_SECRET ||
-    workerEnv?.EDGECMS_API_KEY ||
-    'edgecms_preview_secret'
-  )
+function resolvePreviewSecret(workerEnv: Env | undefined): string | undefined {
+  // PREVIEW_SECRET when set must be a distinct strong secret; otherwise
+  // fall back to the boot-asserted BETTER_AUTH_SECRET. No fixed literal
+  // fallback: a missing secret fails closed (503) at the handlers instead
+  // of signing with a publicly known string.
+  const preview = workerEnv?.PREVIEW_SECRET?.trim()
+  const auth = workerEnv?.BETTER_AUTH_SECRET?.trim()
+  if (preview) {
+    if (preview.length < 32 || isPlaceholderAuthSecret(preview) || preview === auth) {
+      return undefined
+    }
+    return preview
+  }
+  return auth ? auth : undefined
 }
 
 function setPublicMissCache(headers: CacheHeaders) {
@@ -174,6 +190,7 @@ function toServerTiming(debugHeaders: Record<string, string>): string | undefine
 
 export const publicController = new Elysia({ prefix: '/api/public', normalize: 'typebox' })
   .use(withTenantBindings)
+  .use(betterAuthPlugin)
   .get('/assets/:assetId/:variant/:format', {
     params: t.Object({
       assetId: t.String({ minLength: 1 }),
@@ -333,7 +350,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const perPage = Math.min(100, parsePositiveInt(query.perPage as string | undefined, 20))
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: resolveX402Secret(workerEnv),
+      secret: resolveX402Secret(workerEnv) ?? '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -423,7 +440,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const depth = Math.min(Math.max(depthParam, 1), 3)
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: resolveX402Secret(workerEnv),
+      secret: resolveX402Secret(workerEnv) ?? '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -465,7 +482,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     const { params, query, set, db, kv, tenantCtx, workerEnv, request } = ctx
 
     const x402Res = await handleX402Gate(ctx, {
-      secret: resolveX402Secret(workerEnv),
+      secret: resolveX402Secret(workerEnv) ?? '',
       collectionSlug: params.collectionSlug,
       kv,
     })
@@ -493,20 +510,66 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     )
   })
   .post('/preview-token', {
+    auth: true,
     body: t.Object({
-      tenantSlug: t.Optional(t.String()),
-      entrySlug: t.Optional(t.String()),
-      entryId: t.Optional(t.String()),
-      collectionSlug: t.Optional(t.String()),
-      previewUrl: t.Optional(t.String()),
+      tenantSlug: t.Optional(t.String({ minLength: 1, maxLength: 255 })),
+      entrySlug: t.Optional(t.String({ minLength: 1, maxLength: 255 })),
+      entryId: t.Optional(t.String({ minLength: 1, maxLength: 64 })),
+      collectionSlug: t.Optional(t.String({ minLength: 1, maxLength: 255 })),
+      previewUrl: t.Optional(t.String({ minLength: 1, maxLength: 2048 })),
       ttlSeconds: t.Optional(t.Number()),
-    }),
+    }, { additionalProperties: false } ),
   }, async (ctx) => {
-    const { body, params, set, tenantCtx, workerEnv } = ctx
-    const tenantSlug =
+    const { body, params, set, tenantCtx, workerEnv, user, session, request } = ctx
+
+    // MAIN parity: minting is an editor+ capability. The route previously had no
+    // auth gate at all, so anyone could mint a server-signed draft-preview token
+    // for an arbitrary tenant/entry.
+    const userRole = (user as { role?: unknown } | undefined)?.role
+    const sessionRole = (session as { role?: unknown } | undefined)?.role
+    const isSuperAdmin = isSuperAdminUser(
+      user as { email?: string | null; emailVerified?: boolean | null; role?: unknown } | undefined,
+      workerEnv ?? {}
+    )
+    // Role authority for a tenant mount is the MEMBERSHIP role in that
+    // tenant, not the global account role: a tenant editor with a global
+    // viewer role must be able to mint, and a tenant viewer holding a
+    // global editor role must not. The global role only counts on the
+    // unscoped mount (where a body slug still requires super admin below).
+    const userId =
+      (user as { id?: unknown } | undefined)?.id ??
+      (session as { userId?: unknown } | undefined)?.userId
+    const membershipRole = tenantCtx
+      ? await resolveRequestMembershipRole(
+          createDb((workerEnv as Env).DB),
+          request,
+          typeof userId === 'string' ? userId : undefined,
+          tenantCtx
+        ).catch(() => undefined)
+      : undefined
+    const isEditorOrAdmin = tenantCtx
+      ? isSuperAdmin || ['editor', 'admin', 'owner'].includes(membershipRole ?? '')
+      : isSuperAdmin ||
+        ['editor', 'admin', 'owner'].includes(typeof userRole === 'string' ? userRole : '') ||
+        ['editor', 'admin', 'owner'].includes(typeof sessionRole === 'string' ? sessionRole : '')
+
+    if (!isEditorOrAdmin) {
+      set.status = 403
+      return { error: 'Editor or admin role required to mint preview tokens' }
+    }
+
+    // Tenant comes from the authenticated context. A body tenantSlug is only
+    // honored as an explicit cross-tenant super-admin override.
+    const contextTenantSlug =
       tenantCtx?.tenant.slug ||
-      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      body?.tenantSlug
+      (params as Record<string, string | undefined> | undefined)?.tenantSlug
+    const requestedTenantSlug = body.tenantSlug?.trim() || undefined
+    if (requestedTenantSlug && requestedTenantSlug !== contextTenantSlug && !isSuperAdmin) {
+      set.status = 403
+      return { error: 'Cross-tenant preview tokens require super admin' }
+    }
+    const tenantSlug =
+      requestedTenantSlug && isSuperAdmin ? requestedTenantSlug : contextTenantSlug
 
     if (!tenantSlug) {
       set.status = 400
@@ -514,6 +577,10 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
     }
 
     const secret = resolvePreviewSecret(workerEnv)
+    if (!secret) {
+      set.status = 503
+      return { error: 'Preview signing secret is not configured' }
+    }
 
     const result = await generatePreviewToken({
       tenantSlug,
@@ -530,16 +597,23 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .post('/preview-token/verify', {
     body: t.Object({
       token: t.String(),
-      tenantSlug: t.Optional(t.String()),
-    }),
+    }, { additionalProperties: false } ),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv } = ctx
+    // Ticket 48 (W5-27 P9, ported from MAIN): the tenant expectation comes
+    // ONLY from the server-side tenant mount. A caller-supplied
+    // body.tenantSlug is self-fulfilling — whoever is asserting the tenant is
+    // the caller the check exists to constrain — and the closed body schema
+    // now refuses the field at the edge anyway.
     const expectedTenantSlug =
       tenantCtx?.tenant.slug ||
-      (params as Record<string, string | undefined> | undefined)?.tenantSlug ||
-      body?.tenantSlug
+      (params as Record<string, string | undefined> | undefined)?.tenantSlug
 
     const secret = resolvePreviewSecret(workerEnv)
+    if (!secret) {
+      set.status = 503
+      return { valid: false, error: 'Preview signing secret is not configured' }
+    }
 
     const result = await verifyPreviewToken(body.token, secret, {
       expectedTenantSlug: expectedTenantSlug || undefined,
@@ -550,5 +624,5 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       return { valid: false, error: result.error }
     }
 
-    return { valid: true, payload: result.payload }
+    return { valid: true, payload: toPreviewTokenClaims(result.payload) }
   })

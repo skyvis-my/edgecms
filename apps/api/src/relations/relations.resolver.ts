@@ -6,6 +6,9 @@ export type PopulatedEntry = EntryRow & {
   data: Record<string, unknown>
 }
 
+/** Mirrors entriesRepository.findByIds' 100-id per-call cap. */
+const ENTRY_BATCH_CHUNK = 100
+
 export const relationsResolver = {
   async populate(
     db: Database,
@@ -25,77 +28,46 @@ export const relationsResolver = {
       return entry as PopulatedEntry
     }
 
-    const newVisited = new Set(visited)
-    newVisited.add(entry.id)
-
-    const populatedData = { ...entry.data }
-
-    const allRelations = await relationsRepository.findBySourceEntry(db, entry.id)
-    const fieldsToPopulate =
-      fieldNames.length > 0 ? fieldNames : Array.from(new Set(allRelations.map((r) => r.fieldName)))
-
-    const relationsByField = new Map<string, typeof allRelations>()
-    for (const fieldName of fieldsToPopulate) {
-      const fieldRelations = allRelations.filter((r) => r.fieldName === fieldName)
-      if (fieldRelations.length > 0) relationsByField.set(fieldName, fieldRelations)
-    }
-    const allTargetIds = [...new Set([...relationsByField.values()].flat().map((r) => r.targetEntryId))]
-    const targetEntries = await this.batchFetchEntries(db, allTargetIds, tenantId, publishedOnly)
-
-    const targetEntriesMap = new Map(targetEntries.map((e) => [e.id, e]))
-
-    for (const [fieldName, fieldRelations] of relationsByField) {
-
-      const populatedTargets = (
-        await Promise.all(
-          fieldRelations.map(async (relation) => {
-            const targetEntry = targetEntriesMap.get(relation.targetEntryId)
-            if (!targetEntry) {
-              return null
-            }
-
-            if (depth < maxDepth) {
-              return this.populate(
-                db,
-                targetEntry,
-                [],
-                depth + 1,
-                maxDepth,
-                newVisited,
-                tenantId,
-                publishedOnly
-              )
-            }
-            return targetEntry as PopulatedEntry
-          })
-        )
-      ).filter((target): target is PopulatedEntry => target !== null)
-
-      const relationType = fieldRelations[0]?.relationType
-
-      if (relationType === 'one-to-one') {
-        populatedData[fieldName] = populatedTargets[0] ?? null
-      } else {
-        populatedData[fieldName] = populatedTargets
-      }
-    }
-
-    return {
-      ...entry,
-      data: populatedData,
-    }
+    // Delegate to the batched resolver (MAIN parity): the old recursive
+    // single-entry path re-ran one relation query + target fetch per
+    // recursion branch, so diamond graphs (a target reachable via several
+    // paths) were re-populated exponentially. populateMany dedupes targets
+    // per level. Note: relations now come through findBySourceEntries'
+    // per-source 100-row cap, matching the list path (previously the
+    // singular path read unbounded rows for one entry).
+    const [populated] = await this.populateMany(
+      db,
+      [entry],
+      fieldNames,
+      depth,
+      maxDepth,
+      visited,
+      tenantId,
+      publishedOnly
+    )
+    return populated ?? (entry as PopulatedEntry)
   },
-
   async batchFetchEntries(
     db: Database,
     entryIds: string[],
     tenantId?: string,
     publishedOnly = false
   ): Promise<EntryRow[]> {
-    if (entryIds.length === 0) {
+    const uniqueIds = [...new Set(entryIds)]
+    if (uniqueIds.length === 0) {
       return []
     }
-    const rows = await entriesRepository.findByIds(db, entryIds, tenantId)
+    // entriesRepository.findByIds caps at 100 ids per call and throws beyond
+    // it; well-connected entries legitimately reference more targets than
+    // that, so fetch in capped chunks instead of failing the whole populate.
+    const chunks: string[][] = []
+    for (let i = 0; i < uniqueIds.length; i += ENTRY_BATCH_CHUNK) {
+      chunks.push(uniqueIds.slice(i, i + ENTRY_BATCH_CHUNK))
+    }
+    const chunkRows = await Promise.all(
+      chunks.map((chunk) => entriesRepository.findByIds(db, chunk, tenantId))
+    )
+    const rows = chunkRows.flat()
     return publishedOnly ? rows.filter((r) => r.status === 'published') : rows
   },
 

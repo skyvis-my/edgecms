@@ -60,7 +60,7 @@ function useHealth() {
 function useDashboardSummary() {
   return useQuery<DashboardSummary>({
     queryKey: ['dashboard', 'summary'],
-    queryFn: () => edenGet<DashboardSummary>('/admin/system/dashboard'),
+    queryFn: ({ signal }) => edenGet<DashboardSummary>('/admin/system/dashboard', { signal }),
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,
   })

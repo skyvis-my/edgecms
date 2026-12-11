@@ -20,6 +20,7 @@ mock.module('@/auth/auth.middleware', () => ({
   }),
 }))
 mock.module('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: mockHasTenantContext,
   resolveTenantBindings: () => ({ db: mockEnv.DB, kv: {} as KVNamespace, r2: {} as R2Bucket }),
 }))

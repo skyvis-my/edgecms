@@ -3,6 +3,9 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { aiImportService } from './imports.service'
+import { createErrorEnvelope } from '@/shared/utils/service-response'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
 import { getRequestPathname } from '@/shared/utils/request-url'
 
 function isAiImportReviewEnabled(workerEnv: Env) {
@@ -11,18 +14,70 @@ function isAiImportReviewEnabled(workerEnv: Env) {
 
 function aiImportReviewDisabled(set: { status?: unknown }) {
   set.status = 404
-  return {
-    success: false as const,
-    err: {
-      code: 'AI_IMPORT_REVIEW_DISABLED',
-      msg: 'AI import review is post-launch and disabled in this environment.',
-    },
+  return createErrorEnvelope('AI_IMPORT_REVIEW_DISABLED', 'AI import review is post-launch and disabled in this environment.',)
+}
+
+const SOURCE_PATH_SUFFIX = '/sources'
+/**
+ * Request-side byte ceilings, restated instead of imported from `./imports.service`
+ * (service TEXT_LIMIT=100_000 chars / FILE_LIMIT=5_000_000 bytes): pre-parse
+ * budgets must not drift from the service payload checks.
+ * Boundary/part-header bytes a multipart body carries on top of the file.
+ */
+const MULTIPART_ENVELOPE_HEADROOM_BYTES = 8 * 1024
+/** JSON framing plus the UTF-8 worst case for a 100,000-character source text. */
+const JSON_TEXT_BUDGET_BYTES = 100_000 * 4 + 8 * 1024
+const MULTIPART_BUDGET_BYTES = 5_000_000 + MULTIPART_ENVELOPE_HEADROOM_BYTES
+
+function declaredLength(request: Request): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared
+}
+
+/**
+ * Fails closed on the declared size, and refuses a missing/invalid declared
+ * length outright (411) — the same contract as the asset upload gate.
+ * Failing open on undeclared (chunked) bodies would let them buffer
+ * unbounded before the post-parse service checks ever run; streaming
+ * (`duplex: 'half'`) clients must declare their length.
+ */
+export function rejectOversizedImportSourceRequest(ctx: {
+  request: Request
+  set: { status?: unknown }
+}): ReturnType<typeof createErrorEnvelope> | void {
+  if (ctx.request.method !== 'POST') return
+  if (!getRequestPathname(ctx.request).endsWith(SOURCE_PATH_SUFFIX)) return
+  const contentType = ctx.request.headers.get('content-type') ?? ''
+  const isMultipart = contentType.includes('multipart/form-data')
+  const budgetBytes = isMultipart ? MULTIPART_BUDGET_BYTES : JSON_TEXT_BUDGET_BYTES
+  const declared = declaredLength(ctx.request)
+  if (declared === null) {
+    logger.warn('ai_import_source_length_required', {
+      budgetBytes,
+      stage: 'before_parse',
+    })
+    incrementMetric('ai_import_source_rejected_total', { reason: 'length_required' })
+    ctx.set.status = 411
+    return createErrorEnvelope('AI_IMPORT_LENGTH_REQUIRED', 'Import source requests must declare a Content-Length',)
   }
+  if (declared <= budgetBytes) return
+  logger.warn('ai_import_source_declared_size_rejected', {
+    declaredBytes: declared,
+    budgetBytes,
+    stage: 'before_parse',
+  })
+  incrementMetric('ai_import_source_rejected_total', { reason: 'payload_too_large' })
+  ctx.set.status = 413
+  return createErrorEnvelope('AI_IMPORT_SOURCE_TOO_LARGE', `Import source body declares ${declared} bytes, over the ${budgetBytes} byte request budget`,)
 }
 
 export const aiImportsController = new Elysia()
   .use(betterAuthPlugin)
   .use(withTenantBindings)
+  .onRequest(rejectOversizedImportSourceRequest)
 
   .post('/import-batches', {
     auth: true,
@@ -32,7 +87,7 @@ export const aiImportsController = new Elysia()
       targetEntryId: t.Optional(t.String()),
       sourceLocale: t.Optional(t.String()),
       targetLocales: t.Optional(t.Array(t.String())),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ body, user, set, workerEnv, tenantCtx, db }) => {
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
 
@@ -53,13 +108,7 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: { batch } }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_BATCH_FAILED',
-          msg: err instanceof Error ? err.message : 'Import batch creation failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_BATCH_FAILED', err instanceof Error ? err.message : 'Import batch creation failed',)
     }
   })
 
@@ -130,13 +179,7 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: { source } }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_SOURCE_FAILED',
-          msg: err instanceof Error ? err.message : 'Import source upload failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_SOURCE_FAILED', err instanceof Error ? err.message : 'Import source upload failed',)
     }
   })
 
@@ -150,13 +193,7 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: result }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_ANALYZE_FAILED',
-          msg: err instanceof Error ? err.message : 'Import analysis failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_ANALYZE_FAILED', err instanceof Error ? err.message : 'Import analysis failed',)
     }
   })
 
@@ -179,13 +216,7 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: detail }
     } catch (err) {
       set.status = 404
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_BATCH_NOT_FOUND',
-          msg: err instanceof Error ? err.message : 'Import batch was not found',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_BATCH_NOT_FOUND', err instanceof Error ? err.message : 'Import batch was not found',)
     }
   })
 
@@ -195,7 +226,7 @@ export const aiImportsController = new Elysia()
     body: t.Object({
       status: t.Optional(t.Union([t.Literal('pending'), t.Literal('accepted'), t.Literal('rejected')])),
       editedValue: t.Optional(t.Unknown()),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ params, body, set, workerEnv, tenantCtx, db }) => {
     if (!isAiImportReviewEnabled(workerEnv)) return aiImportReviewDisabled(set)
     try {
@@ -211,13 +242,7 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: { suggestion } }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_SUGGESTION_FAILED',
-          msg: err instanceof Error ? err.message : 'Suggestion update failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_SUGGESTION_FAILED', err instanceof Error ? err.message : 'Suggestion update failed',)
     }
   })
 
@@ -244,20 +269,14 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: result }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_DRY_RUN_FAILED',
-          msg: err instanceof Error ? err.message : 'Suggestion dry-run failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_DRY_RUN_FAILED', err instanceof Error ? err.message : 'Suggestion dry-run failed',)
     }
   })
 
   .post('/suggestion-sets/:suggestionSetId/apply', {
     auth: true,
     params: t.Object({ suggestionSetId: t.String({ minLength: 1 }) }),
-    body: t.Object({ dryRunHash: t.String({ minLength: 1 }) }),
+    body: t.Object({ dryRunHash: t.String({ minLength: 1 }) }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { params, body, user, set, request, workerEnv, tenantCtx, db, kv } = elysiaCtx
     const requestPathname = getRequestPathname(request)
@@ -279,12 +298,6 @@ export const aiImportsController = new Elysia()
       return { success: true as const, data: result }
     } catch (err) {
       set.status = 400
-      return {
-        success: false as const,
-        err: {
-          code: 'AI_IMPORT_APPLY_FAILED',
-          msg: err instanceof Error ? err.message : 'Suggestion apply failed',
-        },
-      }
+      return createErrorEnvelope('AI_IMPORT_APPLY_FAILED', err instanceof Error ? err.message : 'Suggestion apply failed',)
     }
   })

@@ -2,7 +2,9 @@ import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
 import { queueCommand } from '@/features/sync/queue-command'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { commandScopeForTenant } from '@/features/sync/command-scope'
+import { getCurrentTenantSlug } from '@/lib/tenant-storage'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
@@ -27,6 +29,10 @@ export type DiffEntry = {
 export function useExecuteCommand() {
   return useMutation({
     mutationFn: async (envelope: CommandEnvelope): Promise<CommandResult> => {
+      // Ticket 7: capture the scope when the mutation starts so a tenant
+      // switch while the request is in flight cannot re-home the offline
+      // replay under the new tenant.
+      const capturedScope = commandScopeForTenant(getCurrentTenantSlug())
       try {
         return await edenPost<CommandResult>('/admin/commands', envelope)
       } catch (error) {
@@ -34,9 +40,9 @@ export function useExecuteCommand() {
           throw error
         }
 
-        await queueCommand(envelope)
+        await queueCommand(envelope, capturedScope)
         if (typeof navigator !== 'undefined' && navigator.onLine) {
-          void triggerSync().catch((syncError) => {
+          void triggerSyncLazy().catch((syncError) => {
             logger.error('Failed to trigger sync for queued command:', syncError)
           })
         }
@@ -52,7 +58,7 @@ export function useExecuteCommand() {
     },
     onSuccess: (result) => {
       if (result.status !== 'queued' && typeof navigator !== 'undefined' && navigator.onLine) {
-        void triggerSync().catch((error) => {
+        void triggerSyncLazy().catch((error) => {
           logger.error('Failed to trigger post-command sync:', error)
         })
       }

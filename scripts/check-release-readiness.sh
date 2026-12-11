@@ -124,8 +124,18 @@ API_PACKAGE_JSON="$REPO_ROOT/apps/api/package.json"
 PRODUCTION_ENV="production"
 # RELEASE_SCOPE=library checks a framework release (versions, CHANGELOG, wrangler
 # environments) and skips hosting checks: the public repo keeps placeholder IDs
-# and no deploy workflows by design. The default scope checks a hosted deploy.
-RELEASE_SCOPE="${RELEASE_SCOPE:-hosted}"
+# and no deploy workflows by design. When RELEASE_SCOPE is unset the script
+# auto-selects: hosted when deploy workflows are present, otherwise library
+# (with a warning) so a clean clone is not permanently NO-GO.
+RELEASE_SCOPE="${RELEASE_SCOPE:-}"
+if [ -z "$RELEASE_SCOPE" ]; then
+  if [ -f "$REPO_ROOT/.github/workflows/deploy-production.yml" ]; then
+    RELEASE_SCOPE="hosted"
+  else
+    RELEASE_SCOPE="library"
+    echo "[WARN] RELEASE_SCOPE unset and no deploy workflows present; using library scope (hosting checks skipped). Set RELEASE_SCOPE=hosted to force hosting checks."
+  fi
+fi
 
 if [ ! -f "$ROOT_PACKAGE_JSON" ]; then
   fail "package.json exists" "missing file: package.json"

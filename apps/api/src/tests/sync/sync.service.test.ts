@@ -172,6 +172,64 @@ describe('sync.service', () => {
       expect(findEntryByIdFn).toHaveBeenCalledTimes(1)
     })
 
+    it('threads idempotencyKey into the envelope and marks cached outcomes replayed (ticket 40)', async () => {
+      const executeCommandFn = vi.fn().mockResolvedValue({
+        commandId: 'idem_sync:abc:def',
+        type: 'createEntry',
+        status: 'failed',
+        error: { code: 'NOT_FOUND', message: 'original failure' },
+        // A stored outcome predates this call's start stamp.
+        executedAt: '2020-01-01T00:00:00.000Z',
+      })
+
+      const results = await executeSyncPushCommands({
+        commands: [
+          { type: 'createEntry', payload: {}, idempotencyKey: 'sync:abc:def' },
+          { type: 'createEntry', payload: {} },
+        ],
+        userId: 'u1',
+        db: {} as never,
+        kv: {} as KVNamespace,
+        syncChannel: 'global',
+        executeCommandFn,
+        findEntryByIdFn: vi.fn(),
+      })
+
+      expect(executeCommandFn).toHaveBeenNthCalledWith(
+        1,
+        expect.anything(),
+        expect.objectContaining({ idempotencyKey: 'sync:abc:def' })
+      )
+      expect(results[0]).toEqual(
+        expect.objectContaining({ index: 0, status: 'failed', replayed: true })
+      )
+      // No key supplied: never marked replayed, even with a stale stamp.
+      expect(results[1]?.replayed).toBeUndefined()
+    })
+
+    it('never marks CONCURRENT_REQUEST as replayed (ticket 40)', async () => {
+      const results = await executeSyncPushCommands({
+        commands: [{ type: 'createEntry', payload: {}, idempotencyKey: 'sync:abc:def' }],
+        userId: 'u1',
+        db: {} as never,
+        kv: {} as KVNamespace,
+        syncChannel: 'global',
+        executeCommandFn: vi.fn().mockResolvedValue({
+          commandId: 'idem_sync:abc:def',
+          type: 'createEntry',
+          status: 'failed',
+          error: { code: 'CONCURRENT_REQUEST', message: 'still running' },
+          executedAt: '2020-01-01T00:00:00.000Z',
+        }),
+        findEntryByIdFn: vi.fn(),
+      })
+
+      expect(results[0]).toEqual(
+        expect.objectContaining({ index: 0, status: 'failed' })
+      )
+      expect(results[0]?.replayed).toBeUndefined()
+    })
+
     it('converts thrown command errors into INTERNAL_ERROR failures', async () => {
       const results = await executeSyncPushCommands({
         commands: [{ type: 'createEntry', payload: {} }],

@@ -24,7 +24,7 @@ export const aiSettingsController = new Elysia({ prefix: '/api/admin/settings/ai
   })
   .put('/', {
     auth: true,
-    body: t.Object({ aiEnabled: t.Boolean() }),
+    body: t.Object({ aiEnabled: t.Boolean() }, { additionalProperties: false } ),
   }, async ({ user, tenantCtx, workerEnv, db, body, set }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400

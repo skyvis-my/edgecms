@@ -1,6 +1,6 @@
 # EdgeCMS API — OSS / Docker hosting path (Bun + Postgres/SQLite adapters).
 # Cloudflare Workers image is NOT this file; Workers still use wrangler deploy.
-FROM oven/bun:1.4.2-alpine AS deps
+FROM oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f AS deps
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 COPY apps/api/package.json apps/api/
@@ -20,7 +20,7 @@ FROM deps AS build-hosting
 COPY . .
 RUN bun run --filter edgecms-api hosting:build
 
-FROM oven/bun:1.4.2-alpine AS runtime
+FROM oven/bun:1.4.2-alpine@sha256:d888c0ae6c86d7866ff10c5aafdd9077b36aee6455b33dd270fb93c0dd5cef6f AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=deps /app/node_modules ./node_modules
@@ -44,4 +44,9 @@ EXPOSE 8787
 VOLUME ["/data"]
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=3 \
   CMD bun -e 'fetch("http://127.0.0.1:8787/api/health/live").then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))'
+# Run as the bun user (uid 1000), never root. /data must be writable for the
+# media dir + SQLite path; named volumes inherit this ownership on first
+# mount. Bind-mount operators: chown the host dir to uid 1000.
+RUN mkdir -p /data/media && chown -R bun:bun /data
+USER bun
 CMD ["bun", "dist-hosting/server.js"]

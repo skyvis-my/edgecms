@@ -3,6 +3,12 @@
  * Cloudflare Workers continue to use wrangler bindings; this path is opt-in.
  */
 
+import {
+  PLACEHOLDER_AUTH_SECRET_MESSAGE,
+  isPlaceholderAuthSecret,
+  assertOptionalJwtHs256Secret,
+} from '@/auth/secret-placeholders'
+
 export type DatabaseDriver = 'sqlite' | 'postgres'
 export type MediaDriver = 'filesystem' | 's3'
 export type CacheDriver = 'memory' | 'redis'
@@ -84,6 +90,9 @@ function requireSecret(name: string, minLen = 32): string {
   const value = process.env[name]?.trim()
   if (!value || value.length < minLen) {
     throw new Error(`${name} must be set and at least ${minLen} characters for the OSS hosting path`)
+  }
+  if (isPlaceholderAuthSecret(value)) {
+    throw new Error(`${name} ${PLACEHOLDER_AUTH_SECRET_MESSAGE}`)
   }
   return value
 }
@@ -277,6 +286,10 @@ export function loadHostingConfig(cwd = process.cwd()): HostingConfig {
   const hostname = process.env.HOST ?? '0.0.0.0'
   const baseUrl = (process.env.BASE_URL ?? `http://127.0.0.1:${port}`).replace(/\/$/, '')
 
+  const betterAuthSecret = requireSecret('BETTER_AUTH_SECRET')
+  const jwtHs256Secret = process.env.JWT_HS256_SECRET?.trim() || undefined
+  assertOptionalJwtHs256Secret(jwtHs256Secret, betterAuthSecret)
+
   return {
     runtime: 'node',
     port: Number.isFinite(port) ? port : 8787,
@@ -319,8 +332,8 @@ export function loadHostingConfig(cwd = process.cwd()): HostingConfig {
     },
     adminDistDir: process.env.ADMIN_DIST_DIR ?? `${repoRoot}/apps/admin/dist`,
     secrets: {
-      betterAuthSecret: requireSecret('BETTER_AUTH_SECRET'),
-      jwtHs256Secret: process.env.JWT_HS256_SECRET?.trim() || undefined,
+      betterAuthSecret,
+      jwtHs256Secret,
     },
     featureFlags: {
       enablePromoteCacheWarming: envFlag('ENABLE_PROMOTE_CACHE_WARMING', false),

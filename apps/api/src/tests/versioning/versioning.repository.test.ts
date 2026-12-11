@@ -133,7 +133,7 @@ describe('versioningRepository', () => {
       expect(mockEntriesRepository.update).toHaveBeenCalledWith(db, 'entry-1', {
         data: { title: 'Updated' },
         version: 4,
-      })
+      }, undefined)
     })
 
     it('returns undefined when update finds no matching entry', async () => {
@@ -158,7 +158,21 @@ describe('versioningRepository', () => {
       expect(mockEntriesRepository.update).toHaveBeenCalledWith(
         db,
         'my-entry-id',
-        expect.objectContaining({ version: 5 })
+        expect.objectContaining({ version: 5 }),
+        undefined
+      )
+    })
+
+    it('forwards tenantId for tenant-scoped update', async () => {
+      mockEntriesRepository.update.mockResolvedValue({ id: 'entry-1' })
+
+      await versioningRepository.updateEntry(db, 'entry-1', { version: 4 }, 'tenant-1')
+
+      expect(mockEntriesRepository.update).toHaveBeenCalledWith(
+        db,
+        'entry-1',
+        expect.objectContaining({ version: 4 }),
+        'tenant-1'
       )
     })
   })

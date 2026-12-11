@@ -13,13 +13,15 @@ name: edgecms-oss
 
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-edgecms}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-edgecms}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}
       POSTGRES_DB: ${POSTGRES_DB:-edgecms}
+    # Loopback-only: the API reaches Postgres over the compose network;
+     # do not publish the database on all host interfaces.
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - edgecms_pg:/var/lib/postgresql/data
     healthcheck:
@@ -30,10 +32,14 @@ services:
 
   redis:
     profiles: ["redis"]
-    image: redis:7-alpine
-    command: ["redis-server", "--appendonly", "yes"]
+    image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD for the redis profile}"]
+    environment:
+      # Healthcheck authenticates with the same password (REDISCLI_AUTH);
+      # an unauthenticated ping would sit at NOAUTH/unhealthy forever.
+      REDISCLI_AUTH: "${REDIS_PASSWORD:?set REDIS_PASSWORD for the redis profile}"
     ports:
-      - "${REDIS_HOST_PORT:-6379}:6379"
+      - "127.0.0.1:${REDIS_HOST_PORT:-6379}:6379"
     volumes:
       - edgecms_redis:/data
     healthcheck:
@@ -47,10 +53,11 @@ services:
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/docker/.env}
+    # Loopback-only: console and S3 API are host-debug surfaces, not LAN services.
     ports:
-      - "${MINIO_API_PORT:-9000}:9000"
-      - "${MINIO_CONSOLE_PORT:-9001}:9001"
+      - "127.0.0.1:${MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
     volumes:
       - edgecms_minio:/data
     healthcheck:
@@ -67,19 +74,22 @@ services:
     entrypoint: >
       /bin/sh -c "
       sleep 3;
-      mc alias set local http://minio:9000 $${MINIO_ROOT_USER:-minioadmin} $${MINIO_ROOT_PASSWORD:-minioadmin};
+      mc alias set local http://minio:9000 $${MINIO_ROOT_USER} $${MINIO_ROOT_PASSWORD};
       mc mb --ignore-existing local/$${S3_BUCKET:-edgecms-media};
       exit 0;
       "
     environment:
       MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:-minioadmin}
-      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/docker/.env}
       S3_BUCKET: ${S3_BUCKET:-edgecms-media}
 
   api:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.api
+    cap_drop: ["ALL"]
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,7 +97,7 @@ services:
         condition: service_completed_successfully
     environment:
       DATABASE_DRIVER: postgres
-      DATABASE_URL: postgres://${POSTGRES_USER:-edgecms}:${POSTGRES_PASSWORD:-edgecms}@postgres:5432/${POSTGRES_DB:-edgecms}
+      DATABASE_URL: postgres://${POSTGRES_USER:-edgecms}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/docker/.env}@postgres:5432/${POSTGRES_DB:-edgecms}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?set BETTER_AUTH_SECRET (>=32 chars)}
       JWT_HS256_SECRET: ${JWT_HS256_SECRET:-}
       BASE_URL: ${BASE_URL:-http://localhost:8787}
@@ -106,7 +116,7 @@ services:
       S3_REGION: ${S3_REGION:-us-east-1}
       S3_BUCKET: ${S3_BUCKET:-edgecms-media}
       S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-minioadmin}
-      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-minioadmin}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:?set S3_SECRET_ACCESS_KEY in deploy/docker/.env}
       S3_FORCE_PATH_STYLE: "true"
       CDN_BASE_URL: ${CDN_BASE_URL:-}
       MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-}

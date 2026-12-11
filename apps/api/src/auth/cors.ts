@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers'
 import type { Env } from '@/env'
+import { isDevEnvironment } from '@/env'
 import { parseBooleanEnv } from '@/shared/utils/env-flags'
 import { createDb } from '@/database/db'
 import { tenantsService } from '@/tenants/tenants.service'
@@ -54,27 +55,53 @@ export const CORS_EXPOSED_HEADERS = 'x-d1-session'
 export const CORS_MAX_AGE_SECONDS = '86400'
 export const CORS_PREFLIGHT_CACHE_CONTROL = `public, max-age=${CORS_MAX_AGE_SECONDS}`
 
+export const DEV_ADMIN_CORS_DEFAULT_ORIGINS = ['http://localhost:5173'] as const
+
+/**
+ * Default (unconfigured) admin allow-list seed, mirroring MAIN's fail-closed
+ * posture: the localhost dev origin is seeded ONLY in dev/test environments,
+ * and outside dev only an https BASE_URL origin is seeded. Previously the
+ * localhost origin was seeded unconditionally, handing any local app a
+ * credentialed admin origin in production.
+ */
+export function adminCorsDefaultOrigins(config: Partial<Env>): string[] {
+  const baseUrlOrigin = config.BASE_URL ? normalizeConfiguredOrigin(config.BASE_URL) : undefined
+  if (isDevEnvironment(config)) {
+    return [...DEV_ADMIN_CORS_DEFAULT_ORIGINS, ...(baseUrlOrigin ? [baseUrlOrigin] : [])]
+  }
+  return baseUrlOrigin && new URL(baseUrlOrigin).protocol === 'https:' ? [baseUrlOrigin] : []
+}
+
 const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
-const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
-  ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
-  : undefined
 const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
   typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
+  adminCorsDefaultOrigins(typedStartupEnv)
 )
 const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
   typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,
   []
 )
 
+const normalizeOriginCache = new Map<string, string>()
+const NORMALIZE_ORIGIN_CACHE_MAX = 500
+
 export function normalizeOrigin(origin: string): string {
+  // Bounded memo by trimmed input: the per-request resolver normalizes the
+  // same Origin header repeatedly, and `new URL` per request is pure waste
+  // (the result depends only on the input string).
   const trimmed = origin.trim()
+  const cached = normalizeOriginCache.get(trimmed)
+  if (cached !== undefined) return cached
+  let normalized: string
   try {
-    return new URL(trimmed).origin
+    normalized = new URL(trimmed).origin
   } catch {
-    return trimmed.replace(/\/+$/, '')
+    normalized = trimmed.replace(/\/+$/, '')
   }
+  if (normalizeOriginCache.size >= NORMALIZE_ORIGIN_CACHE_MAX) normalizeOriginCache.clear()
+  normalizeOriginCache.set(trimmed, normalized)
+  return normalized
 }
 
 const MAX_PARSED_ORIGINS_CACHE_SIZE = 500

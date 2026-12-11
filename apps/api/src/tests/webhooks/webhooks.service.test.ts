@@ -6,7 +6,9 @@ import { webhooksRepository } from '../../webhooks/webhooks.repository'
 const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
 
 vi.mock('../../webhooks/webhooks.repository', () => ({
+  WEBHOOK_MAX_PER_TENANT: 100,
   webhooksRepository: {
+    countByTenant: vi.fn().mockResolvedValue(0),
     findAll: vi.fn(),
     findById: vi.fn(),
     create: vi.fn(),
@@ -20,6 +22,7 @@ vi.mock('../../webhooks/webhooks.repository', () => ({
 const mockWebhooksRepository = webhooksRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
   findById: ReturnType<typeof vi.fn>
+  countByTenant: ReturnType<typeof vi.fn>
   create: ReturnType<typeof vi.fn>
   update: ReturnType<typeof vi.fn>
   deleteById: ReturnType<typeof vi.fn>
@@ -140,6 +143,18 @@ describe('webhooksService', () => {
         expect(result.data.secret).toBeTruthy()
         expect(result.data.enabled).toBe(true)
       }
+    })
+
+    it('refuses creation at the per-tenant webhook cap', async () => {
+      mockWebhooksRepository.countByTenant.mockResolvedValueOnce(100)
+
+      const result = await webhooksService.create(mockDb, {
+        url: 'https://example.com/webhook',
+        events: ['entry.created'],
+      })
+
+      expectServiceFailure(result, 'LIMIT_EXCEEDED')
+      expect(mockWebhooksRepository.create).not.toHaveBeenCalled()
     })
 
     it('rejects non-HTTPS URLs', async () => {
@@ -595,11 +610,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: () => Promise.resolve('OK'),
-      } as Response)
+      mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
       const result = await webhooksService.testDelivery(mockDb, '1')
 
@@ -656,11 +667,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: () => Promise.resolve('OK'),
-      } as Response)
+      mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
       await webhooksService.testDelivery(mockDb, '1')
 

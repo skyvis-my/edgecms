@@ -52,8 +52,26 @@ import {
 } from '@/tenants/tenant-cache'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 
+
+/**
+ * Global ceiling for DECLARED request sizes on mutating API routes, refused
+ * in `onRequest` before Elysia parses (buffers) the body. The upload/import
+ * route handlers enforce their tighter size budgets once bytes are known;
+ * this ceiling only refuses absurd declared bodies up front.
+ */
+export const MAX_DECLARED_REQUEST_BYTES = 40 * 1024 * 1024
+
+function declaredContentLength(request: Request): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared
+}
+
 function hasRequestPayload(request: Request): boolean {
-  if (!['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase())) {
+  // DELETE can carry a body too; excluding it skipped the 411/413 gates (W5-01 P1).
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method.toUpperCase())) {
     return false
   }
   const contentLength = request.headers.get('content-length')
@@ -205,6 +223,24 @@ function usesMcpApiKey(
   return method === 'POST' && TENANT_MCP_PATH.test(pathname) && hasValidMcpApiKey(request, typedEnv)
 }
 
+/**
+ * Requests already charged on the anonymous caller key by `onRequest`
+ * (credentialed actor-path requests, W4-01 fork port). Suppresses only the
+ * duplicate identical-key caller charge in `checkRateLimits`; the tenant
+ * bucket and the resolved-actor charge still run in full.
+ */
+const preChargedAnonymous = new WeakMap<Request, true>()
+
+/**
+ * Requests already charged on the caller bucket by `onRequest` because no
+ * actor can ever resolve for them (actorless paths, MAIN parity W5-27 P3).
+ * Their 422/415 rejections fire before `onBeforeHandle`, so without the
+ * pre-charge they were free to flood forever. Marks the request so
+ * `checkRateLimits` skips only the caller consume; the tenant bucket
+ * still charges normally.
+ */
+const preValidationCharged = new WeakMap<Request, true>()
+
 async function checkAccessJwt(
   request: Request,
   typedEnv: Env,
@@ -325,10 +361,10 @@ async function resolveRateLimitPolicy(
 }
 
 function pickRateLimitDenial(
-  rate: RateLimitCounter,
+  rate: RateLimitCounter | undefined,
   tenantRate: RateLimitCounter | undefined
 ): RateLimitDenial | undefined {
-  if (!rate.allowed) return { scope: 'caller', resetAt: rate.resetAt }
+  if (rate && !rate.allowed) return { scope: 'caller', resetAt: rate.resetAt }
   if (tenantRate && !tenantRate.allowed) return { scope: 'tenant', resetAt: tenantRate.resetAt }
   return undefined
 }
@@ -364,6 +400,12 @@ async function checkRateLimits(input: {
   actorId: string | undefined
   kv: Env['CACHE']
   resolveTenantRateLimit: TenantRateLimitResolver | undefined
+  /**
+   * Caller bucket already paid on the identical anonymous key by the
+   * `onRequest` pre-charge (actor unresolved): skip only the caller consume.
+   * The tenant bucket still charges normally.
+   */
+  skipCaller?: boolean
 }): Promise<GuardFailure | undefined> {
   const category = getRateLimitCategory(input.pathname, input.method)
   const policy = await resolveRateLimitPolicy(
@@ -372,18 +414,20 @@ async function checkRateLimits(input: {
     input.resolveTenantRateLimit
   )
   const clientIp = input.request.headers.get('cf-connecting-ip') ?? undefined
-  const rate = await consumeRateLimitDistributed(
-    getRateLimitKey(input.pathname, input.method, input.actorId, input.tenantSlug, clientIp),
-    {
-      kv: input.kv,
-      windowMs: policy.windowMs,
-      limit: policy.limit,
-      source: input.source,
-    }
-  )
+  const rate = input.skipCaller
+    ? undefined
+    : await consumeRateLimitDistributed(
+        getRateLimitKey(input.pathname, input.method, input.actorId, input.tenantSlug, clientIp),
+        {
+          kv: input.kv,
+          windowMs: policy.windowMs,
+          limit: policy.limit,
+          source: input.source,
+        }
+      )
   const tenantLimit = policy.tenantLimit
   const tenantRate =
-    rate.allowed && input.tenantSlug && tenantLimit
+    rate?.allowed !== false && input.tenantSlug && tenantLimit
       ? await consumeRateLimitDistributed(getTenantRateLimitKey(input.tenantSlug, category), {
           kv: input.kv,
           windowMs: policy.windowMs,
@@ -617,13 +661,121 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
   const { hstsHeader, resolveAllowedCorsOrigin, resolveTenantRateLimit } = options
 
   return new Elysia({ name: 'api-security-guard' })
-    .onRequest(({ request, set }) => {
+    .onRequest(async ({ request, set }) => {
       const url = getRequestUrl(request)
       const pathname = url.pathname
       const headers = set.headers as MutableHeaders
       applyApiSecurityHeaders(headers, pathname)
       if (hstsHeader && url.protocol === 'https:') {
         headers['Strict-Transport-Security'] = hstsHeader
+      }
+      // W4-01 fork port: credentialed requests to actor-resolvable paths pay
+      // the anonymous caller bucket HERE, before session resolution / JWT
+      // rejection downstream can be flooded for free. Additional gate only:
+      // the tenant-resolved policy charge in onBeforeHandle still runs (the
+      // caller consume is skipped only while the actor stays unresolved).
+      // Actorless paths (no actor can ever resolve) pay HERE too (W5-27 P3,
+      // MAIN parity): their validation/content-type rejections fire before
+      // onBeforeHandle, so without this charge they were entirely free.
+      // T59 fix (Option C): tenant-scoped requests pre-charge under the
+      // RESOLVED tenant policy, never the default. The pre-charge consumes
+      // the identical caller bucket the onBeforeHandle limiter would, and
+      // skipCaller suppresses that later consume — charging the default
+      // limit here would silently discard a stricter (or looser) host
+      // limit. resolveRateLimitPolicy returns the default when no tenant
+      // slug/resolver applies; the production resolver is cached (30s).
+      const actorlessPath = !shouldResolveActorSession(pathname, request.method)
+      if (
+        shouldRateLimitRequest(pathname) &&
+        request.method !== 'OPTIONS' &&
+        (actorlessPath ||
+          request.headers.has('authorization') ||
+          request.headers.has('cookie'))
+      ) {
+        const category = getRateLimitCategory(pathname, request.method)
+        const policy = await resolveRateLimitPolicy(
+          extractTenantSlug(pathname),
+          category,
+          resolveTenantRateLimit
+        )
+        const rate = await consumeRateLimitDistributed(
+          getRateLimitKey(
+            pathname,
+            request.method,
+            undefined,
+            extractTenantSlug(pathname),
+            request.headers.get('cf-connecting-ip') ?? undefined
+          ),
+          {
+            kv: (env as Env).CACHE,
+            windowMs: policy.windowMs,
+            limit: policy.limit,
+            source: { request, set },
+          }
+        )
+        if (!rate.allowed) {
+          const failure = rateLimitFailure(
+            { scope: 'caller', resetAt: rate.resetAt },
+            category,
+            policy,
+            undefined
+          )
+          set.status = failure.status
+          for (const [name, value] of Object.entries(failure.headers ?? {})) {
+            headers[name] = value
+          }
+          return failure.envelope
+        }
+        if (actorlessPath) {
+          preValidationCharged.set(request, true)
+        } else {
+          preChargedAnonymous.set(request, true)
+        }
+      }
+      // Undeclared-length bodies fail closed with 411: Elysia buffers the
+      // full body before handler caps apply, so a chunked request of unbounded
+      // size is an isolate-memory amplifier and the declared-size ceiling
+      // below never sees it. Every first-party client (browser fetch sets
+      // Content-Length for string/FormData bodies) declares its length; the
+      // upload/import routes already 411 on their own — this extends the same
+      // rule to every mutating API route, including /api/auth/* (whose
+      // content-type gate further down deliberately does not apply).
+      if (isApiRequestPath(pathname) && hasRequestPayload(request)) {
+        const transferEncoding = request.headers.get('transfer-encoding')
+        // W5-01 P1: a streamed body with NEITHER Content-Length NOR
+        // Transfer-Encoding also has no declared length and must fail closed.
+        if (declaredContentLength(request) === null) {
+          logger.warn('request_undeclared_length_rejected', {
+            stage: 'on_request',
+            hasTransferEncoding: transferEncoding !== null,
+          })
+          set.status = 411
+          return createErrorEnvelope(
+            'LENGTH_REQUIRED',
+            'Requests must declare Content-Length; chunked request bodies are not accepted on this API'
+          )
+        }
+      }
+      // Global declared-size ceiling: refuse absurd declared bodies before
+      // Elysia parses (buffers) them. Requests without a declared length
+      // fall through here — handler-side validation still applies.
+      const declaredRequestBytes = declaredContentLength(request)
+      if (
+        isApiRequestPath(pathname) &&
+        hasRequestPayload(request) &&
+        declaredRequestBytes !== null &&
+        declaredRequestBytes > MAX_DECLARED_REQUEST_BYTES
+      ) {
+        logger.warn('request_declared_size_rejected', {
+          declaredBytes: declaredRequestBytes,
+          budgetBytes: MAX_DECLARED_REQUEST_BYTES,
+          stage: 'on_request',
+        })
+        set.status = 413
+        return createErrorEnvelope(
+          'PAYLOAD_TOO_LARGE',
+          `Request body declares ${declaredRequestBytes} bytes, over the ${MAX_DECLARED_REQUEST_BYTES} byte request budget`
+        )
       }
       if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
         const contentType = request.headers.get('content-type')
@@ -667,7 +819,38 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
         requiresAuthorizationCheck(pathname, method)
 
       const jwtStep = await checkAccessJwt(ctx.request, typedEnv, shouldCheckAuthorization)
-      if (!jwtStep.ok) return rejectRequest(ctx.set, jwtStep.failure)
+      if (!jwtStep.ok) {
+        // Forged/expired token: charge the anonymous caller bucket before
+        // the rejection (identical key to the onRequest pre-charge), or
+        // the 401 path stays free no matter how many tokens are tried.
+        // Pre-charged requests already paid this key — never charge twice.
+        if (!preChargedAnonymous.has(ctx.request) && shouldRateLimitRequest(pathname)) {
+          const category = getRateLimitCategory(pathname, method)
+          const policy = await resolveRateLimitPolicy(tenantSlug, category, resolveTenantRateLimit)
+          const rate = await consumeRateLimitDistributed(
+            getRateLimitKey(
+              pathname,
+              method,
+              undefined,
+              tenantSlug,
+              ctx.request.headers.get('cf-connecting-ip') ?? undefined
+            ),
+            {
+              kv: typedEnv.CACHE,
+              windowMs: policy.windowMs,
+              limit: policy.limit,
+              source: ctx,
+            }
+          )
+          if (!rate.allowed) {
+            return rejectRequest(
+              ctx.set,
+              rateLimitFailure({ scope: 'caller', resetAt: rate.resetAt }, category, policy, undefined)
+            )
+          }
+        }
+        return rejectRequest(ctx.set, jwtStep.failure)
+      }
 
       const fastStep = await resolveFastPathStep({
         request: ctx.request,
@@ -692,6 +875,9 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           actorId: identity.actorId,
           kv: typedEnv.CACHE,
           resolveTenantRateLimit,
+          skipCaller:
+            preValidationCharged.has(ctx.request) ||
+            (!identity.actorId && preChargedAnonymous.has(ctx.request)),
         })
         if (rateLimitFailureResult) return rejectRequest(ctx.set, rateLimitFailureResult)
       }

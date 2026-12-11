@@ -207,3 +207,12 @@ function createChainableDb(opts: {
 function createMockDrizzleDb() {
   return createChainableDb({}) as unknown as Database
 }
+
+describe('findByIds chunking (W4-03)', () => {
+  it('chunks >100 ids instead of silently truncating', async () => {
+    const mockDb = createChainableDb({ allResult: [] })
+    const ids = Array.from({ length: 250 }, (_, i) => `id-${i}`)
+    await collectionsRepository.findByIds(mockDb as unknown as Database, ids, 'tenant-1')
+    expect(mockDb.select.mock.calls.length).toBe(3)
+  })
+})

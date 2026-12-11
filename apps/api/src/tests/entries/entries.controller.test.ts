@@ -16,6 +16,7 @@ const mockEntriesService = {
   create: vi.fn(),
   update: vi.fn(),
   deleteById: vi.fn(),
+  findById: vi.fn(),
 }
 
 vi.mock('cloudflare:workers', () => ({
@@ -33,6 +34,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 mock.module('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: hasTenantContextStub,
   getTenantContext: getTenantContextStub,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: {} as R2Bucket }),
@@ -168,6 +170,10 @@ describe('entriesController', () => {
     )
     expect(put400.status).toBe(400)
 
+    mockedEntriesService.findById.mockResolvedValueOnce({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'missing' },
+    })
     mockedEntriesService.deleteById.mockResolvedValueOnce({
       success: false,
       error: { code: 'NOT_FOUND', message: 'missing' },
