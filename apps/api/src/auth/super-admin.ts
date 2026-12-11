@@ -1,10 +1,25 @@
+import { isDevEnvironment } from '@/env'
+
 function normalizeEmail(email: string): string {
   return email.trim().toLowerCase()
 }
 
+const parsedSuperAdminEmailsCache = new Map<string, string[]>()
+
 export function parseSuperAdminEmails(raw: string | undefined): string[] {
   if (!raw) return []
-  return [...new Set(raw.split(',').map(normalizeEmail).filter(Boolean))]
+  // Called on authorized requests with the same env string; memoize by raw
+  // value (bounded: env strings are few and startup-fixed in practice).
+  // Callers only read the result (membership checks).
+  const cached = parsedSuperAdminEmailsCache.get(raw)
+  if (cached) return cached
+  const parsed = [...new Set(raw.split(',').map(normalizeEmail).filter(Boolean))]
+  if (parsedSuperAdminEmailsCache.size >= 16) {
+    const oldest = parsedSuperAdminEmailsCache.keys().next().value
+    if (oldest !== undefined) parsedSuperAdminEmailsCache.delete(oldest)
+  }
+  parsedSuperAdminEmailsCache.set(raw, parsed)
+  return parsed
 }
 
 export function isListedSuperAdminEmail(
@@ -34,11 +49,15 @@ export function hasSuperAdminRole(role: unknown): boolean {
 
 export function isSuperAdminUser(
   user: { email?: string | null; emailVerified?: boolean | null; role?: unknown } | undefined,
-  config: { SUPER_ADMIN_EMAILS?: string; SUPER_ADMIN_DEV_MODE?: string }
+  config: { SUPER_ADMIN_EMAILS?: string; SUPER_ADMIN_DEV_MODE?: string; ENVIRONMENT?: string }
 ): boolean {
   if (!user) return false
   if (hasSuperAdminRole(user.role)) return true
   const emails = parseSuperAdminEmails(config.SUPER_ADMIN_EMAILS)
-  if (emails.length === 0) return config.SUPER_ADMIN_DEV_MODE === 'true'
+  // Dev-mode grant is conjunctive (mirrors the main repo): it fires only
+  // in a recognised dev environment, never on an unmarked worker.
+  if (emails.length === 0) {
+    return config.SUPER_ADMIN_DEV_MODE === 'true' && isDevEnvironment(config)
+  }
   return isSuperAdminEmail(user.email, emails, user.emailVerified)
 }

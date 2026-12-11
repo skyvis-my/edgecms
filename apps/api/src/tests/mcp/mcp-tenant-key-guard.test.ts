@@ -62,11 +62,16 @@ function buildApp() {
 }
 
 async function post(path: string, headers: Record<string, string> = {}) {
+  const payload = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })
   const response = await buildApp().handle(
     new Request(`http://localhost${path}`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', ...headers },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' }),
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(new TextEncoder().encode(payload).byteLength),
+        ...headers,
+      },
+      body: payload,
     })
   )
   const body = (await response.json().catch(() => null)) as {

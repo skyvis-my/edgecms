@@ -22,13 +22,13 @@ describe('relations api hooks', () => {
 
     const byEntry = renderHook(() => useEntryRelations('entry_1'), { wrapper })
     await waitFor(() => expect(byEntry.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenNthCalledWith(1, '/admin/relations/entry_1?')
+    expect(edenGet).toHaveBeenNthCalledWith(1, '/admin/relations/entry_1?', expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     const byEntryAndField = renderHook(() => useEntryRelations('entry_1', 'relatedPosts'), {
       wrapper,
     })
     await waitFor(() => expect(byEntryAndField.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenNthCalledWith(2, '/admin/relations/entry_1?fieldName=relatedPosts')
+    expect(edenGet).toHaveBeenNthCalledWith(2, '/admin/relations/entry_1?fieldName=relatedPosts', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('does not fetch relations when entryId is empty', async () => {

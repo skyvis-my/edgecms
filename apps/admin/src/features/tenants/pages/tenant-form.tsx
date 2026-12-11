@@ -46,7 +46,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/features/assets/file-policy'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { CANONICAL_LOCALES } from '@/lib/locales'
 import { slugify } from '@/lib/slugify'
 import { cn } from '@/lib/utils'
@@ -177,7 +177,7 @@ function toggleLocaleValue(selected: string[], locale: string): string[] {
 function triggerSyncIfOnline(logLabel: string) {
   if (!navigator.onLine) return
 
-  void triggerSync().catch((syncError) => {
+  void triggerSyncLazy().catch((syncError) => {
     logger.error(logLabel, syncError)
   })
 }

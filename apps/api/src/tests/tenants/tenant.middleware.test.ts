@@ -52,7 +52,7 @@ mock.module('@/auth/auth.middleware', () => ({
 }))
 
 const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
-const { clearTenantIsolateCache, setTenantIsolateCacheEnabled } = await import('../../tenants/tenant-cache')
+const { clearTenantIsolateCache, setCachedFastActor, setTenantIsolateCacheEnabled } = await import('../../tenants/tenant-cache')
 
 const TENANT_TIMESTAMP = '2026-02-07T00:00:00Z'
 
@@ -344,6 +344,49 @@ describe('Tenant Middleware', () => {
       const res3 = await app.handle(new Request('http://localhost/test/nonexistent-tenant'))
       expect(res3.status).toBe(200)
       expect(mockFindBySlug).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  describe('fast-path token tenant binding (slug reuse)', () => {
+    async function fetchWithFastActor(actor: Parameters<typeof setCachedFastActor>[1]) {
+      const app = new Elysia()
+        .use(tenantMiddleware)
+        .get('/test/:tenantSlug', ({ tenant }: { tenant?: TenantContext }) => ({
+          tenant,
+        }))
+      const request = new Request('http://localhost/test/acme', { method: 'GET' })
+      setCachedFastActor(request, actor, 'acme')
+      return app.handle(request)
+    }
+
+    it('rejects a token whose tenant id no longer owns the slug', async () => {
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-new', 'acme', 'Acme'))
+      const response = await fetchWithFastActor({
+        actorId: 'user-1',
+        tenantId: 'tenant-old',
+        tenantRole: 'owner',
+      })
+      expect(response.status).toBe(403)
+    })
+
+    it('accepts a token bound to the tenant that owns the slug', async () => {
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-new', 'acme', 'Acme'))
+      const response = await fetchWithFastActor({
+        actorId: 'user-1',
+        tenantId: 'tenant-new',
+        tenantRole: 'owner',
+      })
+      expect(response.status).toBe(200)
+    })
+
+    it('does not block a super-admin token on tenant-id mismatch', async () => {
+      mockFindBySlug.mockResolvedValue(makeTenant('tenant-new', 'acme', 'Acme'))
+      const response = await fetchWithFastActor({
+        actorId: 'root-1',
+        tenantId: 'tenant-old',
+        isSuperAdminByToken: true,
+      })
+      expect(response.status).toBe(200)
     })
   })
 })

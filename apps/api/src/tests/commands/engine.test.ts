@@ -44,6 +44,17 @@ mock.module('@/plugins/plugin-registry', () => ({
   },
 }))
 
+// Custom-role grant lookup (W4-02): 'support-lead' holds a legacy
+// TenantAdminApi mutate row (read-honoured gate subject); others get none.
+const mockGetEffectivePermissions = vi.fn(async (_db: unknown, _scope: unknown, role: string) =>
+  role === 'support-lead'
+    ? { success: true as const, data: [{ subject: 'TenantAdminApi', action: 'mutate' }] }
+    : { success: true as const, data: [] }
+)
+mock.module('@/auth/rbac.service', () => ({
+  rbacService: { getEffectivePermissions: mockGetEffectivePermissions },
+}))
+
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import { pluginRegistry } from '@/plugins/plugin-registry'
 import { publishSyncEvent } from '@/sync/sync-events'
@@ -203,6 +214,8 @@ describe('executeCommand', () => {
         insert: mockInsert,
       } as unknown as Database,
       actor: { userId: 'user1', source: 'admin' },
+      // Executor gate (MAIN port): boundary-resolved role for the fake harness.
+      actorRole: 'admin',
     }
   })
 
@@ -496,6 +509,185 @@ describe('executeCommand', () => {
       expect(mockCreateEntry).not.toHaveBeenCalled()
     })
 
+    it('rejects transactions exceeding TRANSACTION_MAX_COMMANDS before executing', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const commands = Array.from({ length: 101 }, () =>
+        envelope('createEntry', { collectionId: 'c1', data: {} })
+      )
+
+      const result = await run(envelope('transaction', { commands }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(result.error?.message).toContain('exceeds maximum of 100')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('rejects malformed sub-envelopes before executing', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await run(
+        envelope('transaction', {
+          commands: [envelope('createEntry', { collectionId: 'c1', data: {} }), null],
+        })
+      )
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(result.error?.message).toContain('Invalid command envelope at index 1')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('denies sub-commands claiming a foreign actor (identity spoofing)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const spoofed = envelope(
+        'createEntry',
+        { collectionId: 'c1', data: {} },
+        { actor: { userId: 'system', source: 'sync' } }
+      )
+
+      const result = await run(envelope('transaction', { commands: [spoofed] }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.message).toContain('does not match the transaction actor')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('executor gate denies viewer principals on sync/admin sources (fail-closed)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const viewerCtx: CommandContext = { ...ctx, actorRole: 'viewer' }
+
+      const syncResult = await executeCommand(
+        viewerCtx,
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: {} },
+          { actor: { userId: 'viewer-1', source: 'sync' } }
+        )
+      )
+      expect(syncResult.status).toBe('failed')
+      expect(syncResult.error?.code).toBe('FORBIDDEN')
+      expect(syncResult.error?.message).toContain("Role 'viewer' is not allowed")
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      const adminResult = await executeCommand(
+        viewerCtx,
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: {} },
+          { actor: { userId: 'viewer-1', source: 'admin' } }
+        )
+      )
+      expect(adminResult.status).toBe('failed')
+      expect(adminResult.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('executor gate exempts machine sources (scheduler) from role checks', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const viewerCtx: CommandContext = { ...ctx, actorRole: 'viewer' }
+
+      const result = await executeCommand(
+        viewerCtx,
+        envelope(
+          'createEntry',
+          { collectionId: 'c1', data: {} },
+          { actor: { userId: 'system', source: 'scheduler' } }
+        )
+      )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalled()
+    })
+
+    it('executor gate allows tenant owner/editor membership roles bound to the tenant scope (W4-02)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      for (const actorTenantRole of ['owner', 'editor']) {
+        const tenantCtx: CommandContext = {
+          ...ctx,
+          actorRole: 'viewer',
+          tenantScope: 'tenant-1',
+          actorTenantId: 'tenant-1',
+          actorTenantRole,
+        }
+        const result = await executeCommand(
+          tenantCtx,
+          envelope('createEntry', { collectionId: 'c1', data: {} })
+        )
+        expect(result.status).toBe('success')
+      }
+      expect(mockCreateEntry).toHaveBeenCalledTimes(2)
+    })
+
+    it('executor gate denies a membership role resolved for a different tenant (W4-02)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const tenantCtx: CommandContext = {
+        ...ctx,
+        actorRole: 'viewer',
+        tenantScope: 'tenant-1',
+        actorTenantId: 'tenant-2',
+        actorTenantRole: 'owner',
+      }
+      const result = await executeCommand(
+        tenantCtx,
+        envelope('createEntry', { collectionId: 'c1', data: {} })
+      )
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('executor gate denies read-only membership roles (W4-02)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      for (const actorTenantRole of ['viewer', 'member']) {
+        const tenantCtx: CommandContext = {
+          ...ctx,
+          actorRole: 'viewer',
+          tenantScope: 'tenant-1',
+          actorTenantId: 'tenant-1',
+          actorTenantRole,
+        }
+        const result = await executeCommand(
+          tenantCtx,
+          envelope('createEntry', { collectionId: 'c1', data: {} })
+        )
+        expect(result.status).toBe('failed')
+        expect(result.error?.code).toBe('FORBIDDEN')
+      }
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('executor gate allows a custom tenant membership role with a mutate grant (W4-02)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const tenantCtx: CommandContext = {
+        ...ctx,
+        actorRole: 'viewer',
+        tenantScope: 'tenant-1',
+        actorTenantId: 'tenant-1',
+        actorTenantRole: 'support-lead',
+      }
+      const result = await executeCommand(
+        tenantCtx,
+        envelope('createEntry', { collectionId: 'c1', data: {} })
+      )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+      expect(mockGetEffectivePermissions).toHaveBeenCalledWith(
+        expect.anything(),
+        'tenant-1',
+        'support-lead'
+      )
+    })
+
+    it('normalizes sub-command actor to the parent transaction actor', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+      const sub = envelope('createEntry', { collectionId: 'c1', data: {} }, { actor: undefined })
+
+      const result = await run(envelope('transaction', { commands: [sub] }))
+
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+
     it('rejects nested transactions before executing sub-commands', async () => {
       const result = await run(
         envelope('transaction', { commands: [envelope('transaction', { commands: [] })] })
@@ -563,6 +755,24 @@ describe('executeCommand', () => {
       await run(envelope('linkRelation', { sourceId: 'e1', targetId: 'e2', fieldId: 'author' }))
 
       expectEmitted('relation.linked', { sourceId: 'e1', targetId: 'e2' })
+    })
+
+    it('emits entry.published too for create-as-published (P3-10)', async () => {
+      mockSuccess(mockCreateEntry, { id: 'e1', status: 'published' })
+
+      await run(envelope('createEntry', { collectionId: 'c1', status: 'published', data: {} }))
+
+      // Ticket 8: derived event carries its OWN id (`${outboxEventId}:published`)
+      // in both the emit option and metadata — never the primary event id.
+      expect(mockEventBusEmit).toHaveBeenCalledWith(
+        'entry.published',
+        {
+          before: null,
+          after: { id: 'e1', status: 'published' },
+          metadata: { ...emitMetadata(), outboxEventId: 'cmd-uuid:published' },
+        },
+        { eventId: 'cmd-uuid:published' }
+      )
     })
 
     it('does NOT throw if event emission fails', async () => {

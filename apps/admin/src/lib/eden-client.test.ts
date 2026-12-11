@@ -12,6 +12,23 @@ describe('eden-client', () => {
     vi.restoreAllMocks()
   })
 
+  it('edenGet forwards AbortSignal to fetch and propagates abort', async () => {
+    const { edenGet } = await import('./eden-client')
+    const controller = new AbortController()
+    let seenSignal: AbortSignal | undefined
+    ;(globalThis.fetch as ReturnType<typeof vi.fn>).mockImplementation(
+      (_url: string, init?: RequestInit) => {
+        seenSignal = init?.signal ?? undefined
+        return Promise.reject(new DOMException('aborted', 'AbortError'))
+      }
+    )
+
+    await expect(edenGet('/admin/entries', { signal: controller.signal })).rejects.toMatchObject({
+      name: 'AbortError',
+    })
+    expect(seenSignal).toBe(controller.signal)
+  })
+
   it('normalizeEdenResponse returns data for successful responses', async () => {
     const { normalizeEdenResponse } = await import('./eden-client')
 

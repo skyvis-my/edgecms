@@ -87,7 +87,7 @@ export function useEntries(params: EntriesListParams = {}) {
   const { enabled = true, ...queryParamsInput } = params
   return useQuery({
     queryKey: entriesKeys.list(queryParamsInput),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const queryParams = new URLSearchParams()
       if (queryParamsInput.collectionId)
         queryParams.set('collectionId', queryParamsInput.collectionId)
@@ -97,7 +97,7 @@ export function useEntries(params: EntriesListParams = {}) {
       if (queryParamsInput.page) queryParams.set('page', String(queryParamsInput.page))
       if (queryParamsInput.perPage) queryParams.set('perPage', String(queryParamsInput.perPage))
 
-      return edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
+      return edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`, { signal })
     },
     enabled,
     staleTime: 30_000,
@@ -120,14 +120,14 @@ export function useEntriesByIds(ids: string[]) {
   const batchKey = joinedIds.length > 200 ? hashIdsKey(joinedIds) : joinedIds
   return useQuery({
     queryKey: [...entriesKeys.all, 'batch', batchKey],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (sortedIds.length === 0) return []
       const chunks: string[][] = []
       for (let i = 0; i < sortedIds.length; i += ENTRIES_BY_IDS_CHUNK_SIZE) {
         chunks.push(sortedIds.slice(i, i + ENTRIES_BY_IDS_CHUNK_SIZE))
       }
       const pages = await Promise.all(
-        chunks.map((chunk) => edenGet<Entry[]>(`/admin/entries/batch?ids=${chunk.join(',')}`))
+        chunks.map((chunk) => edenGet<Entry[]>(`/admin/entries/batch?ids=${chunk.join(',')}`, { signal }))
       )
       return pages.flat()
     },
@@ -141,8 +141,8 @@ export function useEntriesByIds(ids: string[]) {
 export function useEntry(id: string) {
   return useQuery({
     queryKey: entriesKeys.detail(id),
-    queryFn: async () => {
-      return edenGet<Entry>(`/admin/entries/${id}`)
+    queryFn: async ({ signal }) => {
+      return edenGet<Entry>(`/admin/entries/${id}`, { signal })
     },
     enabled: !!id,
     staleTime: 30_000,
@@ -161,7 +161,7 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
 
   return useQuery({
     queryKey: entriesKeys.byIdentifier(identifier, collectionId),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const findByCollectionScope = async (): Promise<Entry | null> => {
         if (!collectionId) return null
 
@@ -170,12 +170,12 @@ export function useEntryByIdentifier(identifier: string, options: EntryByIdentif
         queryParams.set('page', '1')
         queryParams.set('perPage', '50')
 
-        const response = await edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`)
+        const response = await edenGet<EntriesListResponse>(`/admin/entries?${queryParams.toString()}`, { signal })
         return response.data.find((entry) => entry.slug === identifier || entry.id === identifier) ?? null
       }
 
       try {
-        return await edenGet<Entry>(`/admin/entries/${identifier}`)
+        return await edenGet<Entry>(`/admin/entries/${identifier}`, { signal })
       } catch (error) {
         const matched = await findByCollectionScope()
         if (matched) return matched

@@ -70,7 +70,7 @@ describe('collections-api', () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
       expect(result.current.data).toEqual([sampleCollection])
-      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections')
+      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('does not run query when disabled', () => {
@@ -89,7 +89,7 @@ describe('collections-api', () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
       expect(result.current.data).toEqual(sampleCollection)
-      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections/col-1')
+      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections/col-1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('does not run query when id is empty', () => {
@@ -120,8 +120,8 @@ describe('collections-api', () => {
 
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
       expect(result.current.data).toEqual(sampleCollection)
-      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections/articles')
-      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections')
+      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections/articles', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+      expect(mockEdenGet).toHaveBeenCalledWith('/admin/collections', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     })
 
     it('throws if neither direct lookup nor slug match succeeds', async () => {

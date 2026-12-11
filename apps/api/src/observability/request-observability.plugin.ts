@@ -1,6 +1,5 @@
 import { Elysia } from 'elysia'
 import {
-  createRequestMetrics,
   defaultMetricsRegistry,
   type MetricsRegistry,
 } from '@/observability/metrics'
@@ -37,9 +36,6 @@ function normalizePathLabel(pathname: string): string {
 type ObservabilityCtx = {
   request: Request
   set: { status?: unknown; headers: Record<string, string | number | string[] | undefined> }
-  requestMetrics?: {
-    flush: (cb: (name: string, labels: Record<string, string>, value: number) => void) => void
-  }
   requestId?: string
   pathname?: string
   parsedUrl?: URL
@@ -52,10 +48,6 @@ function recordRequestMetrics(
   requestId: string,
   pathLabel: string
 ) {
-  ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, _value: number) => {
-    metricsRegistry.increment(name, labels)
-  })
-
   metricsRegistry.increment('http_requests_total', {
     method: ctx.request.method,
     path: pathLabel,
@@ -141,7 +133,6 @@ export function createRequestObservabilityPlugin(options: RequestObservabilityOp
       return {
         startTime: performance.now(),
         requestId: getOrCreateRequestId(request),
-        requestMetrics: createRequestMetrics(),
         metrics: metricsRegistry,
         parsedUrl: url,
         pathname: url.pathname,

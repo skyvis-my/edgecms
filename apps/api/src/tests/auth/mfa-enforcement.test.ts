@@ -101,12 +101,15 @@ describe('super-admin MFA requirement (SUPER_ADMIN_REQUIRE_MFA)', () => {
     mockEnv.SUPER_ADMIN_REQUIRE_MFA = 'true'
     mockEnv.SUPER_ADMIN_EMAILS = undefined
     mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
+    // The dev-mode grant is conjunctive: it also needs a dev ENVIRONMENT marker.
+    mockEnv.ENVIRONMENT = 'development'
     try {
       mockGetSession.mockResolvedValue(sessionFor('anyone@example.com', false, 'admin'))
       expect((await get('/api/admin/system/info')).code).toBe('MFA_REQUIRED')
     } finally {
       mockEnv.SUPER_ADMIN_EMAILS = 'root@example.com'
       mockEnv.SUPER_ADMIN_DEV_MODE = undefined
+      mockEnv.ENVIRONMENT = undefined
     }
   })
 

@@ -12,8 +12,11 @@ type IsolateTenantCacheEntry = {
 }
 
 const ISOLATE_TENANT_CACHE_MAX = 200
-const ISOLATE_TENANT_TTL_MS = 20_000 // 20s for active tenant rows
-const ISOLATE_NEGATIVE_TTL_MS = 5_000 // 5s for not found slugs to prevent D1 stampedes on bogus slugs
+// Mutable fields (status, requireMfa) are read from this cached row by the
+// tenant middleware, so the positive TTL stays at 2s: a suspension or MFA
+// requirement must block access almost immediately, not up to 20s later.
+const ISOLATE_TENANT_TTL_MS = 2_000
+const ISOLATE_NEGATIVE_TTL_MS = 1_000 // 1s for not found slugs to prevent D1 stampedes on bogus slugs
 
 const isolateTenantCache = new Map<string, IsolateTenantCacheEntry>()
 

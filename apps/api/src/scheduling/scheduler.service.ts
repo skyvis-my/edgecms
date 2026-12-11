@@ -2,13 +2,23 @@
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 
-const SCHEDULER_DO_NAME = 'default'
+// Ticket 49 (W6-08 P1, ported from MAIN): the default partition is 'global'
+// — the same value intent rows store for scopeless writes — so an unscoped
+// arm, its intent row, and its cancel all resolve to one DO instance.
+// Pre-migration arms in the old 'default' partition are recovered by the
+// sweeper re-notifying pending intents into the correct partition.
+const SCHEDULER_DO_NAME = 'global'
 const SCHEDULER_MAX_ATTEMPTS = 3
 const SCHEDULER_BASE_BACKOFF_MS = 100
 const SCHEDULER_MAX_BACKOFF_MS = 500
 const SCHEDULER_FETCH_TIMEOUT_MS = 5000
 
 export type SchedulerRequestOptions = {
+  /**
+   * Tenant partition for the scheduler DO (idFromName(tenantScope)); each
+   * tenant gets its own DO instance, unscoped callers use SCHEDULER_DO_NAME.
+   */
+  tenantScope?: string
   signal?: AbortSignal
   maxAttempts?: number
 }
@@ -30,7 +40,10 @@ function isRetryableStatus(status: number): boolean {
 }
 
 function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError'
+  // AbortSignal.timeout() rejects with name 'TimeoutError', not 'AbortError';
+  // treating a timeout as retryable would re-issue a call the caller already
+  // gave up on (W5-08 P3, MAIN parity).
+  return err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')
 }
 
 function backoffDelayMs(attempt: number): number {
@@ -113,7 +126,9 @@ async function schedulerFetch(
   let lastError: unknown
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const stub = env.PUBLISH_SCHEDULER.get(env.PUBLISH_SCHEDULER.idFromName(SCHEDULER_DO_NAME))
+    const stub = env.PUBLISH_SCHEDULER.get(
+      env.PUBLISH_SCHEDULER.idFromName(opts?.tenantScope?.trim() || SCHEDULER_DO_NAME)
+    )
     const signal = getAttemptSignal(opts?.signal)
 
     try {
@@ -169,7 +184,9 @@ export async function notifySchedule(
         tenantScope: metadata?.tenantScope,
       }),
     },
-    opts
+    // Ticket 49: route the arm to the tenant's DO partition (explicit opts
+    // win over metadata; metadata is what schedule handlers/sweeper pass).
+    { ...opts, tenantScope: opts?.tenantScope ?? metadata?.tenantScope }
   )
   await response.text().catch(() => '')
 }

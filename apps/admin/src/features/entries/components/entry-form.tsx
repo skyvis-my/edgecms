@@ -1,6 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useCallback, useMemo, useState } from 'react'
-import { useForm, useWatch } from 'react-hook-form'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type Control, type FieldValues, useForm, useWatch } from 'react-hook-form'
 import { RollbackDialog } from '@/features/versioning/components/rollback-dialog'
 import type { CollectionDefinition } from '@/features/collections/api/collections-api'
 import {
@@ -25,7 +25,6 @@ import {
 } from './entry-form-schema'
 import {
   buildEntryFormDefaults,
-  computeMissingLocales,
   getDraftConflictWarning,
   previewLayoutClass,
   resolveEntryLabel,
@@ -42,6 +41,45 @@ type EntryFormProps = {
   entry?: Entry
   mode: 'create' | 'edit'
   onSaved?: (slug: string) => void
+}
+
+/**
+ * Owns the whole-form subscription for live-preview streaming so the
+ * EntryForm root does not re-render on every keystroke. Mounted only
+ * while the preview pane is open; streams are debounced (150ms) so a
+ * burst of keystrokes collapses into one postMessage with the latest
+ * values (the draft payload is read via getValues() at fire time).
+ */
+function PreviewStreamEffect<TValues extends FieldValues>({
+  control,
+  onStream,
+}: {
+  control: Control<TValues>
+  onStream: () => void
+}) {
+  const watchedFormValues = useWatch({ control })
+  const onStreamRef = useRef(onStream)
+  onStreamRef.current = onStream
+
+  useEffect(() => {
+    const timer = setTimeout(() => onStreamRef.current(), 150)
+    return () => clearTimeout(timer)
+  }, [watchedFormValues])
+
+  return null
+}
+
+/** Create-mode slug seeding, hoisted into its own component so the hook's
+ *  watches subscribe this leaf instead of the EntryForm root. */
+function SlugSeedEffect({
+  mode,
+  control,
+  fields,
+  defaultLocale,
+  setSlug,
+}: Parameters<typeof useEntrySlugSeed>[0]) {
+  useEntrySlugSeed({ mode, control, fields, defaultLocale, setSlug })
+  return null
 }
 
 export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) {
@@ -71,7 +109,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     defaultValues: buildEntryFormDefaults(collection, entry),
   })
 
-  const { control, handleSubmit, watch, setValue, getValues, formState } = form
+  const { control, handleSubmit, setValue, getValues, formState } = form
   const { errors, isSubmitting, isDirty } = formState
 
   const { currentVersionRef, hasConflict, setHasConflict } = useEntryVersionGuard({
@@ -83,21 +121,16 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const editableEntry = mode === 'edit' ? entry : undefined
   const autosaveConflictWarning = getDraftConflictWarning(mode, entry)
 
-  const watchedFormValues = useWatch({ control })
-  const data = useWatch({ control, name: 'data' })
-  const watchedSlug = watch('slug')
+  const currentSlug = useWatch({ control, name: 'slug' })
+  const watchedSlug = currentSlug
+  const previewFormValues = useMemo(() => ({ slug: currentSlug }), [currentSlug])
 
   const setSlug = useCallback(
     (value: string) => setValue('slug', value),
     [setValue],
   )
-  useEntrySlugSeed({
-    mode,
-    control,
-    fields: collectionFields,
-    defaultLocale: collection.defaultLocale,
-    setSlug,
-  })
+  // Slug seeding lives in a create-only child (see SlugSeedEffect below) so
+  // its title/name watches never subscribe the form root in edit mode.
 
   const getSlugValue = useCallback(() => getValues('slug'), [getValues])
   const getDraftPayload = useCallback(
@@ -118,21 +151,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const preview = useEntryDraftPreview({
     collectionSlug: collection.slug,
     entry,
-    formValues: watchedFormValues,
+    formValues: previewFormValues,
     getSlugValue,
     getPayload: getDraftPayload,
   })
-
-  const missingLocales = useMemo(
-    () =>
-      computeMissingLocales({
-        data,
-        fields: collectionFields,
-        supportedLocales: collection.supportedLocales,
-        hasLocalizableFields,
-      }),
-    [data, collectionFields, collection.supportedLocales, hasLocalizableFields]
-  )
 
   const {
     onSubmit,
@@ -187,6 +209,15 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className='space-y-6' data-mode={mode}>
+      {mode === 'create' && (
+        <SlugSeedEffect
+          mode={mode}
+          control={control}
+          fields={collectionFields}
+          defaultLocale={collection.defaultLocale}
+          setSlug={setSlug}
+        />
+      )}
       <EntryFormToolbar
         editableEntry={editableEntry}
         slugLabel={resolveEntryLabel(watchedSlug, entry?.slug)}
@@ -242,22 +273,24 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
                 hasLocalizableFields={hasLocalizableFields}
                 activeLocale={activeLocale}
                 onLocaleChange={setActiveLocale}
-                missingLocales={missingLocales}
               />
             }
             onRollbackRequest={setRollbackVersion}
           />
         </div>
 
+        {preview.showLivePreview && (
+          <PreviewStreamEffect control={control} onStream={preview.streamDraftUpdate} />
+        )}
+
         <EntryPreviewPane
           open={preview.showLivePreview}
           panelProps={preview.panelProps}
           watchedSlug={watchedSlug}
           entry={entry}
-          status={watch('status')}
+          control={control}
           activeLocale={activeLocale}
           collection={collection}
-          entryData={watch('data') as Record<string, unknown> | undefined}
         />
       </div>
 

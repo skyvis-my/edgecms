@@ -13,9 +13,21 @@ data:
   {{- /* Redis overrides come last so multi-replica CACHE_DRIVER=redis wins over values.env.memory */}}
   {{- if .Values.redis.enabled }}
   CACHE_DRIVER: "redis"
-  {{- if .Values.redis.externalUrl }}
+  {{- if .Values.redis.externalHost }}
+  REDIS_HOST: {{ .Values.redis.externalHost | quote }}
+  REDIS_PORT: {{ .Values.redis.externalPort | quote }}
+  {{- if .Values.redis.externalDb }}
+  REDIS_DB: {{ .Values.redis.externalDb | quote }}
+  {{- end }}
+  {{- else if .Values.redis.externalUrl }}
+  {{- if regexMatch "://[^/@]+@" .Values.redis.externalUrl }}
+  {{- fail "redis.externalUrl must not embed credentials (they would land in the ConfigMap); use redis.externalHost/externalPort and secrets.REDIS_PASSWORD instead" }}
+  {{- end }}
   REDIS_URL: {{ .Values.redis.externalUrl | quote }}
   {{- else }}
-  REDIS_URL: {{ printf "redis://%s-redis:6379" (include "edgecms.name" .) | quote }}
+  {{- /* Host/port form: the password comes from secrets.REDIS_PASSWORD
+        (api secret envFrom) and the URL builder embeds it. */}}
+  REDIS_HOST: {{ printf "%s-redis" (include "edgecms.name" .) | quote }}
+  REDIS_PORT: "6379"
   {{- end }}
   {{- end }}

@@ -49,11 +49,15 @@ const VENDOR_CHUNK_RULES: readonly VendorChunkRule[] = [
   { chunk: 'radix-vendor', prefix: ['@radix-ui/'] },
   { chunk: 'floating-vendor', prefix: ['@floating-ui/'] },
   { chunk: 'editor-vendor', prefix: ['prosemirror-', '@tiptap/'] },
-  { chunk: 'form-vendor', exact: ['react-hook-form', 'zod', '@sinclair/typebox'], prefix: ['@hookform/'] },
+  { chunk: 'zod-vendor', exact: ['zod'] },
+  { chunk: 'form-vendor', exact: ['react-hook-form', '@sinclair/typebox'], prefix: ['@hookform/'] },
   { chunk: 'date-vendor', exact: ['date-fns', 'react-day-picker'], prefix: ['@date-fns/'] },
   { chunk: 'storage-vendor', exact: ['dexie'], prefix: ['dexie-'] },
   { chunk: 'css-vendor', exact: ['tailwind-merge', 'clsx', 'class-variance-authority'] },
-  { chunk: 'ui-vendor', exact: ['lucide-react', 'sonner', 'cmdk', 'input-otp'] },
+  { chunk: 'sonner-vendor', exact: ['sonner'] },
+  { chunk: 'icons-vendor', exact: ['lucide-react'] },
+  { chunk: 'command-vendor', exact: ['cmdk'] },
+  { chunk: 'otp-vendor', exact: ['input-otp'] },
   { chunk: 'auth-vendor', exact: ['better-auth'], prefix: ['@better-auth/'] },
 ]
 

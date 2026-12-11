@@ -35,13 +35,9 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
   })
 
   describe('D1 Session Bookmark Propagation', () => {
-    it('invokes withSession when x-d1-session header is present', async () => {
-      const sessionBookmark = 'bm_abc123'
-      const mockSessionDb = {
-        name: 'session-d1',
-        getBookmark: vi.fn().mockReturnValue(sessionBookmark),
-      }
-      mockWithSession.mockReturnValueOnce(mockSessionDb)
+    it('drops x-d1-session for unauthenticated callers (gated contract, MAIN parity)', async () => {
+      const sessionBookmark = 'Q'.repeat(64)
+      mockWithSession.mockClear()
 
       const testApp = new Elysia()
         .derive(() => ({
@@ -64,9 +60,9 @@ describe('D1 Session Bookmark Propagation & Dual-Indexed Cache Tags', () => {
       )
 
       expect(res.status).toBe(200)
-      expect(mockWithSession).toHaveBeenCalledWith(sessionBookmark)
+      expect(mockWithSession).not.toHaveBeenCalled()
       const json = (await res.json()) as { dbName: string }
-      expect(json.dbName).toBe('session-d1')
+      expect(json.dbName).toBe('root-d1')
     })
 
     it('emits x-d1-session header from db bookmark in afterHandle hook', async () => {

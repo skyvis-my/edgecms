@@ -24,21 +24,21 @@ describe('webhooks api hooks', () => {
     edenGet
       .mockResolvedValueOnce([{ id: 'w1' }])
       .mockResolvedValueOnce({ id: 'w1', url: 'https://example.com' })
-      .mockResolvedValueOnce([{ id: 'd1', webhookId: 'w1' }])
+      .mockResolvedValueOnce({ deliveries: [{ id: 'd1', webhookId: 'w1' }], total: 1 })
 
     const { wrapper } = createQueryWrapper()
 
     const list = renderHook(() => useWebhooks(), { wrapper })
     await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks')
+    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks', expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     const detail = renderHook(() => useWebhook('w1'), { wrapper })
     await waitFor(() => expect(detail.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks/w1')
+    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks/w1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     const deliveries = renderHook(() => useWebhookDeliveries('w1'), { wrapper })
     await waitFor(() => expect(deliveries.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks/w1/deliveries')
+    expect(edenGet).toHaveBeenCalledWith('/admin/webhooks/w1/deliveries', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('create/update/delete/test mutations call API and invalidate keys', async () => {
@@ -65,7 +65,7 @@ describe('webhooks api hooks', () => {
 
     const updateHook = renderHook(() => useUpdateWebhook(), { wrapper })
     await updateHook.result.current.mutateAsync({ id: 'w1', input: { status: 'disabled' } })
-    expect(edenPut).toHaveBeenCalledWith('/admin/webhooks/w1', { status: 'disabled' })
+    expect(edenPut).toHaveBeenCalledWith('/admin/webhooks/w1', { enabled: false })
 
     const deleteHook = renderHook(() => useDeleteWebhook(), { wrapper })
     await deleteHook.result.current.mutateAsync('w1')
@@ -96,7 +96,7 @@ describe('webhooks api hooks', () => {
           payload: {
             method: 'PUT',
             path: '/admin/webhooks/w1',
-            body: { status: 'disabled' },
+            body: { enabled: false },
           },
         }),
         status: 'pending',
@@ -104,5 +104,127 @@ describe('webhooks api hooks', () => {
     )
 
     restoreOnline()
+  })
+})
+
+describe('webhook wire mapping (server fields vs admin fields)', () => {
+  it('maps admin input to the server body shape, clamping retry bounds', async () => {
+    const { toServerWebhookInput } = await import('./api')
+
+    expect(
+      toServerWebhookInput({
+        url: 'https://example.com/hook',
+        events: ['entry.published'],
+        customHeaders: { 'X-Api-Key': 'k' },
+        status: 'disabled',
+        retryConfig: { maxRetries: 10, timeout: 1500 },
+      })
+    ).toEqual({
+      url: 'https://example.com/hook',
+      events: ['entry.published'],
+      headers: { 'X-Api-Key': 'k' },
+      enabled: false,
+      retryMaxRetries: 5,
+      retryTimeout: 5,
+    })
+  })
+
+  it('omits undefined fields so partial updates cannot clear server values', async () => {
+    const { toServerWebhookInput } = await import('./api')
+
+    expect(toServerWebhookInput({ status: 'disabled' })).toEqual({ enabled: false })
+    expect(toServerWebhookInput({ url: 'https://example.com' })).toEqual({
+      url: 'https://example.com',
+    })
+    expect(toServerWebhookInput({ retryConfig: { maxRetries: 2, timeout: 30_000 } })).toEqual({
+      retryMaxRetries: 2,
+      retryTimeout: 30,
+    })
+  })
+
+  it('maps server rows to the admin definition, converting timeout to ms', async () => {
+    const { toWebhookDefinition } = await import('./api')
+
+    expect(
+      toWebhookDefinition({
+        id: 'w1',
+        url: 'https://example.com/hook',
+        events: ['entry.created'],
+        headers: { 'X-A': '1' },
+        enabled: false,
+        retryMaxRetries: 4,
+        retryTimeout: 45,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-02T00:00:00.000Z',
+      })
+    ).toEqual({
+      id: 'w1',
+      url: 'https://example.com/hook',
+      events: ['entry.created'],
+      customHeaders: { 'X-A': '1' },
+      secret: '',
+      retryConfig: { maxRetries: 4, timeout: 45_000 },
+      status: 'disabled',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    })
+  })
+
+  it('defaults null headers and redacted secret on list rows', async () => {
+    const { toWebhookDefinition } = await import('./api')
+
+    const definition = toWebhookDefinition({
+      id: 'w2',
+      url: 'https://example.com',
+      headers: null,
+      enabled: true,
+    })
+
+    expect(definition.customHeaders).toEqual({})
+    expect(definition.secret).toBe('')
+    expect(definition.status).toBe('enabled')
+    expect(definition.retryConfig).toEqual({ maxRetries: 3, timeout: 30_000 })
+    expect(definition.events).toEqual([])
+  })
+
+  it('maps delivery rows, folding in_flight into pending', async () => {
+    const { toWebhookDelivery } = await import('./api')
+
+    expect(
+      toWebhookDelivery({
+        id: 'd1',
+        webhookId: 'w1',
+        eventType: 'entry.created',
+        status: 'in_flight',
+        attempts: 2,
+        responseStatus: null,
+        responseBody: null,
+        lastAttemptAt: '2026-01-01T00:00:00.000Z',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toMatchObject({
+      status: 'pending',
+      retryCount: 2,
+      responseStatusCode: undefined,
+      deliveredAt: undefined,
+    })
+
+    expect(
+      toWebhookDelivery({
+        id: 'd2',
+        webhookId: 'w1',
+        eventType: 'entry.published',
+        status: 'delivered',
+        attempts: 1,
+        responseStatus: 200,
+        responseBody: 'ok',
+        lastAttemptAt: '2026-01-01T01:00:00.000Z',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      })
+    ).toMatchObject({
+      status: 'delivered',
+      responseStatusCode: 200,
+      deliveredAt: '2026-01-01T01:00:00.000Z',
+    })
   })
 })

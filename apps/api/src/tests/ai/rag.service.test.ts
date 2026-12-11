@@ -13,9 +13,19 @@ import { collectionsRepository } from '@/collections/collections.repository'
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
+    findByIds: vi.fn(),
     findAll: vi.fn(),
   },
 }))
+
+const MODEL_VECTOR_768 = Array.from({ length: 768 }, (_, i) => Number(((i % 97) / 97).toFixed(6)))
+
+function stubModelEmbeddingFetch(): void {
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ result: { data: [MODEL_VECTOR_768] } }),
+  })) as unknown as typeof fetch
+}
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
@@ -65,6 +75,32 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(extracted).toContain('Section Title')
     })
 
+    it('bounds the walk by maxChars without changing under-cap output', () => {
+      const doc = {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'alpha beta ' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'gamma delta epsilon zeta' }] },
+        ],
+      }
+      expect(extractTextFromContent(doc)).toBe('alpha beta  gamma delta epsilon zeta')
+      expect(extractTextFromContent(doc, 10)).toBe('alpha beta')
+      expect(extractTextFromContent(['one', 'two', 'three'], 3)).toBe('one')
+      expect(extractTextFromContent('1234567890', 4)).toBe('1234')
+    })
+
+    it('bounds deeply nested payloads instead of overflowing the stack (ticket 42)', () => {
+      let deep: unknown = 'leaf'
+      for (let i = 0; i < 50000; i++) deep = { content: [deep] }
+      expect(() => extractTextFromContent(deep, 2048)).not.toThrow()
+      // Depth cap stops the walk long before the leaf; partial text, no throw.
+      expect(extractTextFromContent(deep, 2048)).toBe('')
+
+      const wide = Array.from({ length: 20000 }, () => ({}))
+      expect(() => extractTextFromContent(wide, 2048)).not.toThrow()
+      expect(extractTextFromContent(wide, 2048)).toBe('')
+    })
+
     it('handles empty or nullish values safely', () => {
       expect(extractTextFromContent(null)).toBe('')
       expect(extractTextFromContent(undefined)).toBe('')
@@ -75,8 +111,10 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
   describe('getEmbedding', () => {
     it('produces deterministic 768-dimensional normalized embeddings for fallback', async () => {
       const vector = await getEmbedding(undefined, 'EdgeCMS Cloudflare Workers')
+      // Unconfigured env returns the deterministic stand-in (never null).
+      expect(vector).not.toBeNull()
       expect(vector).toHaveLength(768)
-      const magnitude = Math.sqrt(vector.reduce((sum, v) => sum + v * v, 0))
+      const magnitude = Math.sqrt(vector!.reduce((sum, v) => sum + v * v, 0))
       expect(magnitude).toBeGreaterThan(0.99)
       expect(magnitude).toBeLessThan(1.01)
 
@@ -120,7 +158,12 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       })
 
       const mockUpsert = vi.fn().mockResolvedValue({})
+      // Ticket 5: index writes require a model embedding source; an
+      // unconfigured env's deterministic stand-in is refused.
+      stubModelEmbeddingFetch()
       const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
         ASSET_VECTORS: {
           upsert: mockUpsert,
         },
@@ -139,6 +182,59 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       const offEnv = { ...mockEnv, DB: aiSwitchD1(false) } as unknown as Env
       const offResult = await ragService.indexPublishedEntry(mockDb, offEnv, 'entry-published', 'tenant-1')
       expect(offResult).toBe(false)
+      expect(mockUpsert).not.toHaveBeenCalled()
+    })
+
+    it('refuses to index a deterministic vector when AI is unconfigured (ticket 5)', async () => {
+      ;(entriesRepository.findById as any).mockResolvedValueOnce({
+        id: 'entry-published',
+        collectionId: 'articles',
+        status: 'published',
+        publishAt: null,
+        unpublishAt: null,
+        data: { title: 'Building Edge CMS', body: 'Deep dive into D1 and KV' },
+      })
+      ;(collectionsRepository.findById as any).mockResolvedValueOnce({
+        id: 'articles',
+        slug: 'articles',
+      })
+
+      const mockUpsert = vi.fn().mockResolvedValue({})
+      const mockEnv = {
+        ASSET_VECTORS: { upsert: mockUpsert },
+        DB: aiSwitchD1(true),
+      } as unknown as Env
+
+      const indexed = await ragService.indexPublishedEntry(mockDb, mockEnv, 'entry-published', 'tenant-1')
+      expect(indexed).toBe(false)
+      expect(mockUpsert).not.toHaveBeenCalled()
+    })
+
+    it('does not index entries outside the publish window, incl. garbage dates (ticket 5)', async () => {
+      stubModelEmbeddingFetch()
+      const mockUpsert = vi.fn().mockResolvedValue({})
+      const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+        ASSET_VECTORS: { upsert: mockUpsert },
+        DB: aiSwitchD1(true),
+      } as unknown as Env
+
+      for (const window of [
+        { publishAt: new Date(Date.now() + 60_000).toISOString(), unpublishAt: null },
+        { publishAt: null, unpublishAt: new Date(Date.now() - 60_000).toISOString() },
+        { publishAt: 'not-a-date', unpublishAt: null },
+      ]) {
+        ;(entriesRepository.findById as any).mockResolvedValueOnce({
+          id: 'entry-published',
+          collectionId: 'articles',
+          status: 'published',
+          ...window,
+          data: { title: 'Building Edge CMS', body: 'Deep dive into D1 and KV' },
+        })
+        const indexed = await ragService.indexPublishedEntry(mockDb, mockEnv, 'entry-published', 'tenant-1')
+        expect(indexed).toBe(false)
+      }
       expect(mockUpsert).not.toHaveBeenCalled()
     })
   })
@@ -171,12 +267,20 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
         ],
       })
 
+      stubModelEmbeddingFetch()
       const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
         ASSET_VECTORS: {
           query: mockQuery,
         },
         DB: aiSwitchD1(true),
       } as unknown as Env
+
+      // Visibility re-check: the matched row is still published in D1.
+      ;(entriesRepository.findByIds as any).mockResolvedValue([
+        { id: 'post-1', status: 'published', publishAt: null, unpublishAt: null },
+      ])
 
       const results = await ragService.searchRag({
         db: mockDb,
@@ -257,6 +361,70 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
         mockDb,
         expect.objectContaining({ collectionId: 'col-tech' })
       )
+    })
+
+    it('serves an empty snippet — not the index metadata — when D1 text is cleared (ticket 42)', async () => {
+      const mockQuery = vi.fn().mockResolvedValue({
+        matches: [
+          {
+            id: 'content:tenant-1:post-1',
+            score: 0.9542,
+            metadata: {
+              entryId: 'post-1',
+              collectionSlug: 'posts',
+              title: 'Vectorize Search',
+              snippet: 'Semantic retrieval on Cloudflare Workers',
+            },
+          },
+        ],
+      })
+
+      stubModelEmbeddingFetch()
+      const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+        ASSET_VECTORS: { query: mockQuery },
+        DB: aiSwitchD1(true),
+      } as unknown as Env
+
+      ;(entriesRepository.findByIds as any).mockResolvedValue([
+        { id: 'post-1', status: 'published', publishAt: null, unpublishAt: null, data: {} },
+      ])
+
+      const results = await ragService.searchRag({
+        db: mockDb,
+        env: mockEnv,
+        query: 'semantic vector search',
+        tenantId: 'tenant-1',
+        limit: 5,
+      })
+
+      expect(results).toHaveLength(1)
+      expect(results[0]?.snippet).toBe('')
+    })
+
+    it('fails closed when collection slug resolution errors (ticket 42)', async () => {
+      ;(collectionsRepository.findBySlug as any).mockRejectedValue(new Error('D1 unavailable'))
+      ;(entriesRepository.findAll as any).mockResolvedValue({
+        rows: [
+          {
+            id: 'post-other',
+            collectionId: 'col-other',
+            status: 'published',
+            data: { title: 'Other', body: 'edge computing notes' },
+          },
+        ],
+      })
+
+      const results = await ragService.searchRag({
+        db: mockDb,
+        env: undefined,
+        query: 'edge computing',
+        collectionSlug: 'tech',
+      })
+
+      expect(results).toEqual([])
+      expect(entriesRepository.findAll).not.toHaveBeenCalled()
     })
   })
 })

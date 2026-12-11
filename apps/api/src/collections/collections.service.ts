@@ -148,10 +148,20 @@ async function resolveCollectionSlug(
   baseSlug: string,
   tenantId?: string
 ): Promise<string> {
+  // Fast path: the prefix window answers the common case in one query.
   const existingSlugs = new Set(await collectionsRepository.findSlugsByPrefix(db, baseSlug, tenantId))
   if (!existingSlugs.has(baseSlug)) return baseSlug
+  // Exact-probe lane (MAIN parity): the prefix window is LIMIT 100
+  // unordered, so with >100 same-prefix slugs the true next free suffix
+  // may sit outside the window and the in-window walk would return a
+  // taken slug (false CONFLICT on insert). Probe each candidate exactly.
   let suffix = 1
-  while (existingSlugs.has(`${baseSlug}-${suffix}`)) {
+  while (suffix <= 1000) {
+    const candidate = `${baseSlug}-${suffix}`
+    if (!existingSlugs.has(candidate)) {
+      const taken = await collectionsRepository.findBySlug(db, candidate, tenantId)
+      if (!taken) return candidate
+    }
     suffix++
   }
   return `${baseSlug}-${suffix}`

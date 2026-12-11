@@ -1,4 +1,5 @@
 import { like } from 'drizzle-orm'
+import { ftsService } from '@/search/fts.service'
 import { assetsRepository } from '@/assets/assets.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
@@ -105,6 +106,24 @@ async function entrySearchCitations(
   const query = String(call.input.query ?? '').trim()
   const collectionId = call.input.collectionId ? String(call.input.collectionId) : undefined
   if (query && query.length < 2) return []
+
+  if (query) {
+    const hits = await ftsService.search(db, query, call.tenantId, limit)
+    if (hits.length > 0) {
+      const byId = new Map(
+        (await entriesRepository.findByIds(db, hits.map((h) => h.entryId), call.tenantId)).map(
+          (e) => [e.id, e]
+        )
+      )
+      return hits
+        .flatMap((h) => {
+          const entry = byId.get(h.entryId)
+          return entry && (!collectionId || entry.collectionId === collectionId) ? [entry] : []
+        })
+        .slice(0, limit)
+        .map((entry) => buildCitation('entry', entry.id, entry.slug, snippet(entry.data), 0.7))
+    }
+  }
 
   const rows = await entriesRepository.findAll(db, {
     tenantId: call.tenantId,

@@ -7,6 +7,7 @@ import {
   parseCoverageOptions,
   parseLcov,
   runCoverageGate,
+  warnMissingCounters,
 } from './coverage-gate'
 
 const SAMPLE_LCOV = [
@@ -34,6 +35,14 @@ describe('coverage-gate lcov parser', () => {
       functions: { covered: 1, found: 2, percent: 50 },
       branches: { covered: 1, found: 2, percent: 50 },
     })
+  })
+
+  it('warns when a metric has no counters at all (ticket 47)', () => {
+    const summary = parseLcov(['SF:src/example.ts', 'LF:1', 'LH:1', 'FNF:1', 'FNH:1'].join('\n'))
+    const warnings = warnMissingCounters('api', summary, { lines: 67, functions: 67, branches: 0 })
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('branches')
+    expect(warnings[0]).toContain('NOTHING is enforced')
   })
 
   it('treats empty branch totals as fully covered', () => {

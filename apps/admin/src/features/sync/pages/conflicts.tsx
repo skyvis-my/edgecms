@@ -1,6 +1,6 @@
 import { useLiveQuery } from 'dexie-react-hooks'
 import { CheckCircle, RefreshCw } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Header } from '@/components/layout/header'
 import { HeaderActions } from '@/components/layout/header-actions'
 import { Main } from '@/components/layout/main'
@@ -19,7 +19,8 @@ import {
 } from '@/components/ui/table'
 import { toBrowserDateTime, toRelativeTime } from '@/lib/date-time'
 import { ConflictResolver } from '../components/conflict-resolver'
-import { type CommandQueueItem, db } from '../local-db'
+import { type CommandQueueItem, listConflictsForCurrentTenant } from '../local-db'
+import { currentCommandScope } from '../command-scope'
 import { triggerSync } from '../sync-scheduler'
 import { useSyncStore } from '../sync-store'
 
@@ -28,10 +29,15 @@ export function Conflicts() {
   const { status } = useSyncStore()
   const isSyncing = status === 'syncing'
 
-  const conflicts = useLiveQuery(
-    () => db.commandQueue.where('status').equals('conflicted').toArray(),
-    []
-  )
+  // Ticket 7: list only the active tenant scope's conflicts (plus
+  // unassigned ones in the global view). The previous unscoped live query
+  // exposed every tenant's conflict payloads under any active tenant.
+  const scope = currentCommandScope()
+  const conflicts = useLiveQuery(() => listConflictsForCurrentTenant(), [scope])
+
+  useEffect(() => {
+    setSelectedConflict(null)
+  }, [scope])
 
   const handleManualSync = async () => {
     try {

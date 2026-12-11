@@ -28,7 +28,7 @@ export const invitesController = new Elysia({ prefix: '/api/admin/invites' })
           t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')])
         ),
         expiresInHours: t.Optional(t.Number({ minimum: 1, maximum: MAX_INVITE_TTL_HOURS })),
-      }),
+      }, { additionalProperties: false } ),
     },
     async ({ db, body, set, user, request }) => {
       const result = await invitesService.create(db, { ...body, createdBy: user.id })

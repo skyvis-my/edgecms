@@ -78,6 +78,31 @@ describe('retentionService', () => {
       expect(mockDelete).toHaveBeenCalledTimes(1)
     })
 
+    it('pages the full history instead of one blob page (W4-03)', async () => {
+      const now = new Date()
+      const entry = makeEntry({ id: 'entry1', version: 250 })
+      const all: EntryVersionRow[] = []
+      for (let i = 250; i >= 1; i--) {
+        all.push(makeVersion({ id: `v${i}`, version: i, createdAt: now.toISOString() }))
+      }
+      mockRepo.findById.mockResolvedValue(entry)
+      mockRepo.findVersions.mockImplementation(
+        async (_db: unknown, _entryId: string, opts?: { limit?: number; offset?: number }) => {
+          const limit = opts?.limit ?? 100
+          const offset = opts?.offset ?? 0
+          return all.slice(offset, offset + limit)
+        }
+      )
+
+      const result = await retentionService.enforceRetention(mockDb, 'entry1', { maxVersions: 50 })
+
+      expect(result.deleted).toBe(199)
+      expect(result.kept).toBe(51)
+      // PUBLIC deletes in one statement (no chunk loop in this generation);
+      // the loop proof is the full-history count above.
+      expect(mockDelete).toHaveBeenCalledTimes(1)
+    })
+
     it('deletes versions older than 90 days', async () => {
       const now = new Date()
       const oldDate = new Date(now.getTime() - 100 * 24 * 60 * 60 * 1000) // 100 days ago

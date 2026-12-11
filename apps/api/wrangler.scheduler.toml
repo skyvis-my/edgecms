@@ -4,10 +4,15 @@
 # Cloudflare Durable Object alarms (`PublishScheduler` in `apps/api/wrangler.toml`).
 # This separate worker is an optional standalone cron sweeper that periodically
 # executes `sweepScheduleIntents` to reconcile any orphaned or dropped intents.
+#
+# NOT DEPLOYABLE AS COMMITTED: account_id / database_id / KV id below are
+# LOCAL_* placeholders. Fill every one from the target environment before any
+# deploy — a partial edit binds the worker to the wrong account's D1/KV. There
+# is deliberately no deploy script for this file; deploy it manually only.
 
 name = "edgecms-scheduler"
 main = "src/scheduler/worker.ts"
-compatibility_date = "2025-04-01"
+compatibility_date = "2025-06-02"
 compatibility_flags = ["nodejs_compat"]
 account_id = "LOCAL_ACCOUNT_ID"
 

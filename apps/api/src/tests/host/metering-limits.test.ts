@@ -544,14 +544,14 @@ describe('HS-05/HS-06 command hooks', () => {
     }
     const beforeExecute = vi.fn(async () => rejection)
     const result = await executeCommand(
-      { db: db as never, actor: { userId: 'u1', source: 'admin' }, hostHooks: { beforeExecute } },
+      { db: db as never, actor: { userId: 'u1', source: 'admin' }, actorRole: 'admin', hostHooks: { beforeExecute } },
       envelope('createEntry')
     )
     expect(result).toBe(rejection)
 
     const dryRunHooks = { beforeExecute: vi.fn(), afterExecute: vi.fn() }
     await executeCommand(
-      { db: db as never, actor: { userId: 'u1', source: 'admin' }, hostHooks: dryRunHooks },
+      { db: db as never, actor: { userId: 'u1', source: 'admin' }, actorRole: 'admin', hostHooks: dryRunHooks },
       envelope('createEntry', { dryRun: true })
     ).catch(() => undefined)
     expect(dryRunHooks.beforeExecute).not.toHaveBeenCalled()

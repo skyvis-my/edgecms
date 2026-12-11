@@ -3,6 +3,7 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { AI_DISABLED_CODE, AI_DISABLED_MESSAGE, isTenantAiEnabled } from './ai-access'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
+import { MAX_AI_PROMPT_CHARS } from './prompt-limits'
 import { aiImportsController } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
@@ -24,7 +25,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
   .post('/command', {
     auth: true,
     body: t.Object({
-      prompt: t.Optional(t.String({ minLength: 1 })),
+      prompt: t.Optional(t.String({ minLength: 1, maxLength: MAX_AI_PROMPT_CHARS })),
       previewReceipt: t.Optional(t.String()),
       context: t.Optional(
         t.Object({
@@ -33,7 +34,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         })
       ),
       dryRun: t.Optional(t.Boolean()),
-    }),
+    }, { additionalProperties: false } ),
   },
 // fallow-ignore-next-line complexity
   async (elysiaCtx) => {
@@ -161,14 +162,16 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         t.Literal('bulk_localization'),
         t.Literal('transaction_builder'),
       ]),
-      prompt: t.String({ minLength: 1 }),
+      // 2,000 chars of headroom: workflow templates embed this prompt, and
+      // the built prompt must stay under the service cap (prompt-limits.ts).
+      prompt: t.String({ minLength: 1, maxLength: MAX_AI_PROMPT_CHARS - 2_000 }),
       context: t.Optional(
         t.Object({
           collectionSlug: t.Optional(t.String()),
           entryId: t.Optional(t.String()),
         })
       ),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { body, set, workerEnv, tenantCtx, db } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)

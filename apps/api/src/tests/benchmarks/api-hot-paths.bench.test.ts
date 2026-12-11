@@ -77,6 +77,12 @@ const mockEntriesService = {
     data: { id: 'entry-1' },
   })),
   findByIds: vi.fn(async () => ({ success: true, data: [] })),
+  // Delete pre-loads the entry to de-arm schedules (supersede port); a plain
+  // draft with no schedule timestamps keeps the bench off the DO path.
+  findById: vi.fn(async () => ({
+    success: true,
+    data: { id: 'entry-1', status: 'draft', publishAt: null, unpublishAt: null },
+  })),
   duplicate: vi.fn(async () => ({ success: true, data: { id: 'entry-copy' } })),
   create: vi.fn(async () => ({ success: true, data: { id: 'entry-1' } })),
   update: vi.fn(async () => ({ success: true, data: { id: 'entry-1' } })),
@@ -531,6 +537,7 @@ function installBenchmarkModuleMocks(): void {
   }))
 
   mock.module('@/tenants/tenant-context', () => ({
+    resolveRequestMembershipRole: async () => undefined,
     hasTenantContext: hasTenantContextStub,
     getTenantContext: getTenantContextStub,
     resolveTenantBindings: () => ({
@@ -1148,13 +1155,13 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/relations/:entryId mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/relations/entry-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/relations/entry-1'),
       },
       {
         name: 'POST /api/admin/relations/link mocked mutation full app',
         expectedStatus: 201,
         request: () =>
-          new Request('http://localhost/api/admin/relations/link', {
+          new Request('http://localhost/api/tenants/acme/api/admin/relations/link', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -1171,7 +1178,7 @@ describe('API in-process benchmark contract', () => {
         name: 'POST /api/admin/relations/unlink mocked mutation full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/relations/unlink', {
+          new Request('http://localhost/api/tenants/acme/api/admin/relations/unlink', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({
@@ -1184,24 +1191,24 @@ describe('API in-process benchmark contract', () => {
       {
         name: 'GET /api/admin/entries/:entryId/versions mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries/entry-1/versions'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions'),
       },
       {
         name: 'GET /api/admin/entries/:entryId/versions/:versionId mocked read full app',
         expectedStatus: 200,
-        request: () => new Request('http://localhost/api/admin/entries/entry-1/versions/version-1'),
+        request: () => new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1'),
       },
       {
         name: 'GET /api/admin/entries/:entryId/versions/:versionId/diff/:targetVersionId mocked read full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/diff/version-2'),
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1/diff/version-2'),
       },
       {
         name: 'POST /api/admin/entries/:entryId/versions/:versionId/rollback mocked mutation full app',
         expectedStatus: 200,
         request: () =>
-          new Request('http://localhost/api/admin/entries/entry-1/versions/version-1/rollback', {
+          new Request('http://localhost/api/tenants/acme/api/admin/entries/entry-1/versions/version-1/rollback', {
             method: 'POST',
             headers: jsonHeaders(),
             body: JSON.stringify({}),

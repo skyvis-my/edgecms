@@ -16,29 +16,85 @@ type RagSearchResult = {
   score: number
 }
 
-export function extractTextFromContent(value: unknown): string {
-  if (!value) return ''
-  if (typeof value === 'string') {
-    return value.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
-  }
-  if (typeof value === 'number' || typeof value === 'boolean') {
-    return String(value)
-  }
-  if (Array.isArray(value)) {
-    return value.map(extractTextFromContent).filter(Boolean).join(' ')
-  }
-  if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>
-    if (obj.text && typeof obj.text === 'string') {
-      return obj.text
+/**
+ * Recursively extracts plain text from entry data values, including
+ * TipTap / ProseMirror JSON AST and nested fields.
+ *
+ * `maxChars` bounds the walk: once the budget is spent, remaining subtrees
+ * are not visited at all, so a huge rich-text field costs O(cap) instead of
+ * O(size). Output is identical to the unbounded walk whenever the extracted
+ * text fits under the cap (join separators are not counted against it, and
+ * callers slice to their own ceilings regardless).
+ */
+export function extractTextFromContent(
+  value: unknown,
+  maxChars: number = Number.POSITIVE_INFINITY
+): string {
+  const budget = { remaining: maxChars }
+  // Ticket 42: structural caps. The char budget alone does not bound the
+  // walk — a text-free container tree never spends it, and unbounded
+  // recursion on a deeply nested payload throws RangeError, aborting the
+  // whole RAG search (fallback catch returns []). Depth/node caps turn
+  // overflow into partial text instead.
+  let visitedNodes = 0
+  const MAX_DEPTH = 32
+  const MAX_VISITED_NODES = 8192
+  const take = (text: string): string => {
+    if (text.length <= budget.remaining) {
+      budget.remaining -= text.length
+      return text
     }
-    if (Array.isArray(obj.content)) {
-      return obj.content.map(extractTextFromContent).filter(Boolean).join(' ')
-    }
-    return Object.values(obj).map(extractTextFromContent).filter(Boolean).join(' ')
+    const cut = text.slice(0, Math.max(0, budget.remaining))
+    budget.remaining = 0
+    return cut
   }
-  return ''
+  const walk = (current: unknown, depth: number): string => {
+    if (!current || budget.remaining <= 0) return ''
+    if (depth > MAX_DEPTH || ++visitedNodes > MAX_VISITED_NODES) return ''
+    if (typeof current === 'string') {
+      // Ticket 42: bound the regex input by the remaining budget before the
+      // two global replaces — a multi-MB HTML leaf otherwise pays O(size)
+      // CPU to produce at most `remaining` chars. The +4096 slack absorbs
+      // tag markup so in-budget documents extract identically.
+      const inputCap = Math.max(0, budget.remaining) + 4096
+      const bounded =
+        current.length > inputCap ? current.slice(0, inputCap) : current
+      return take(bounded.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim())
+    }
+    if (typeof current === 'number' || typeof current === 'boolean') {
+      return take(String(current))
+    }
+    if (Array.isArray(current)) {
+      const parts: string[] = []
+      for (const item of current) {
+        if (budget.remaining <= 0 || visitedNodes > MAX_VISITED_NODES) break
+        const text = walk(item, depth + 1)
+        if (text) parts.push(text)
+      }
+      return parts.join(' ')
+    }
+    if (typeof current === 'object') {
+      const obj = current as Record<string, unknown>
+      // TipTap / ProseMirror node
+      if (obj.text && typeof obj.text === 'string') {
+        return take(obj.text)
+      }
+      const children = Array.isArray(obj.content) ? obj.content : Object.values(obj)
+      const parts: string[] = []
+      for (const child of children) {
+        if (budget.remaining <= 0 || visitedNodes > MAX_VISITED_NODES) break
+        const text = walk(child, depth + 1)
+        if (text) parts.push(text)
+      }
+      return parts.join(' ')
+    }
+    return ''
+  }
+  return walk(value, 0)
 }
+
+/** Embedding/snippet consumers never read past this many extracted chars. */
+const RAG_EXTRACTION_CHAR_BUDGET = 2048
 
 function createDeterministicEmbedding(text: string): number[] {
   const vector = Array.from({ length: EMBEDDING_DIMENSION }, () => 0)
@@ -89,43 +145,74 @@ async function embeddingFromCloudflareApi(
   apiToken: string,
   text: string
 ): Promise<number[] | null> {
-  try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${EMBEDDING_MODEL}`,
-      {
+  const url = `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${EMBEDDING_MODEL}`
+  // One retry on transient failure (throw/timeout, 429, 5xx) with a 5s
+  // timeout per attempt, mirroring the MAIN-repo getEmbedding contract.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 5000)
+    try {
+      const response = await fetch(url, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${apiToken}`,
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ text: [text.slice(0, 2048)] }),
+        signal: controller.signal,
+      })
+      if (response.ok) {
+        const payload = (await response.json()) as { result?: { data?: number[][] } }
+        const vec = payload?.result?.data?.[0]
+        if (Array.isArray(vec) && vec.length > 0) {
+          return vec
+        }
+        return null
       }
-    )
-    if (response.ok) {
-      const payload = (await response.json()) as { result?: { data?: number[][] } }
-      const vec = payload?.result?.data?.[0]
-      if (Array.isArray(vec) && vec.length > 0) {
-        return vec
-      }
+      const retryable = response.status === 429 || response.status >= 500
+      if (!retryable || attempt === 1) return null
+    } catch {
+      if (attempt === 1) return null
+    } finally {
+      clearTimeout(timer)
     }
-  } catch {
   }
   return null
 }
 
-export async function getEmbedding(env: Env | undefined, text: string): Promise<number[]> {
+/**
+ * Embedding with provenance: a configured AI source that fails returns null
+ * (callers must NOT launder the failure into a deterministic stand-in —
+ * indexing would overwrite good model vectors with character hashes, and
+ * querying the index with a hash would score as noise). The deterministic
+ * vector is returned ONLY when no AI source is configured at all.
+ */
+export async function getEmbedding(
+  env: Env | undefined,
+  text: string
+): Promise<number[] | null> {
   const aiBinding = (env as unknown as { AI?: AiBindingRun })?.AI
   if (aiBinding && typeof aiBinding.run === 'function') {
-    const vec = await embeddingFromAiBinding(aiBinding, text)
-    if (vec) return vec
+    return embeddingFromAiBinding(aiBinding, text)
   }
 
   if (env?.CF_API_TOKEN && env?.CLOUDFLARE_ACCOUNT_ID) {
-    const vec = await embeddingFromCloudflareApi(env, env.CLOUDFLARE_ACCOUNT_ID, env.CF_API_TOKEN, text)
-    if (vec) return vec
+    return embeddingFromCloudflareApi(env, env.CLOUDFLARE_ACCOUNT_ID, env.CF_API_TOKEN, text)
   }
 
   return createDeterministicEmbedding(text)
+}
+
+/**
+ * True only when a real model embedding source is configured. A
+ * deterministic stand-in must never be written to (or queried against) the
+ * shared live index: provenance mixing makes hash vectors rank as confident
+ * noise once model vectors exist alongside them.
+ */
+export function hasModelEmbeddingSource(env: Env | undefined): boolean {
+  const aiBinding = (env as unknown as { AI?: AiBindingRun })?.AI
+  if (aiBinding && typeof aiBinding.run === 'function') return true
+  return Boolean(env?.CF_API_TOKEN && env?.CLOUDFLARE_ACCOUNT_ID)
 }
 
 export function computeReciprocalRankFusion<T extends { entryId: string }>(
@@ -159,14 +246,124 @@ export function computeReciprocalRankFusion<T extends { entryId: string }>(
     .sort((a, b) => b.rrfScore - a.rrfScore)
 }
 
+function clampRagLimit(limit: number | undefined): number {
+  if (limit === undefined || !Number.isFinite(limit)) return 5
+  return Math.min(20, Math.max(1, Math.floor(limit)))
+}
+
+function isWithinPublishWindow(
+  row: { publishAt?: string | null; unpublishAt?: string | null },
+  now: number
+): boolean {
+  // Unparsable non-empty timestamps fail closed (ticket 5): garbage window
+  // values must not read as "inside the window" and keep serving content.
+  if (row.publishAt) {
+    const publishMs = Date.parse(row.publishAt)
+    if (Number.isNaN(publishMs) || publishMs > now) return false
+  }
+  if (row.unpublishAt) {
+    const unpublishMs = Date.parse(row.unpublishAt)
+    if (Number.isNaN(unpublishMs) || unpublishMs <= now) return false
+  }
+  return true
+}
+
+/**
+ * Defense in depth: Vectorize is an async projection of D1 and can lag
+ * reality. Re-read candidates under the tenant scope and keep only rows
+ * still published inside their publish/unpublish windows. Any failure to
+ * verify (read error, missing findByIds) fails closed to "nothing visible"
+ * so the caller falls through to the authoritative DB ranking.
+ */
+async function retainStillPublished(
+  db: Database,
+  matches: RagSearchResult[],
+  tenantScope: string
+): Promise<RagSearchResult[]> {
+  const ids = [
+    ...new Set(
+      matches
+        .map((match) => match.entryId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ),
+  ].slice(0, 100)
+  if (ids.length === 0) return []
+
+  if (typeof entriesRepository?.findByIds !== 'function') {
+    logger.warn('rag_visibility_recheck_unavailable', { candidates: ids.length })
+    return []
+  }
+
+  let rows: Array<{
+    id: string
+    status: string
+    slug?: string | null
+    collectionId?: string | null
+    data?: Record<string, unknown> | null
+    publishAt?: string | null
+    unpublishAt?: string | null
+  }>
+  try {
+    rows = await entriesRepository.findByIds(db, ids, tenantScope)
+  } catch (err) {
+    logger.warn('rag_visibility_recheck_failed', {
+      error: err instanceof Error ? err.message : String(err),
+    })
+    return []
+  }
+
+  const now = Date.now()
+  const publishedRows = rows.filter(
+    (row) => row.status === 'published' && isWithinPublishWindow(row, now)
+  )
+  const published = new Set(publishedRows.map((row) => row.id))
+
+  // Hydrate title/snippet/collectionSlug from D1 (mirrors MAIN): index
+  // metadata is a lagging projection and must not serve stale text.
+  const rowById = new Map(publishedRows.map((row) => [row.id, row]))
+  const collectionSlugById = new Map<string, string>()
+  const collectionIds = [
+    ...new Set(
+      publishedRows
+        .map((row) => row.collectionId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+    ),
+  ]
+  if (collectionIds.length > 0 && typeof collectionsRepository?.findByIds === 'function') {
+    try {
+      const collections = await collectionsRepository.findByIds(db, collectionIds, tenantScope)
+      for (const col of collections) collectionSlugById.set(col.id, col.slug)
+    } catch {
+      // Slug hydration is best-effort; metadata values remain as fallback.
+    }
+  }
+
+  return matches
+    .filter((match) => published.has(match.entryId))
+    .map((match) => {
+      const row = rowById.get(match.entryId)
+      if (!row) return match
+      const entryData = (row.data ?? {}) as Record<string, unknown>
+      const title = String(entryData.title || entryData.name || row.slug || row.id)
+      const snippet = extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET).slice(0, 300)
+      return {
+        ...match,
+        title: title || match.title,
+        snippet,
+        collectionSlug: collectionSlugById.get(row.collectionId ?? '') ?? match.collectionSlug,
+      }
+    })
+}
+
 async function searchVectorizeIndex(params: {
+  db: Database
   env: Env | undefined
   queryVector: number[]
-  tenantId?: string
+  tenantScope: string
   collectionSlug?: string
   limit: number
 }): Promise<RagSearchResult[] | null> {
-  const { env, queryVector, tenantId, collectionSlug, limit } = params
+  const { db, env, queryVector, tenantScope, collectionSlug, limit } = params
 
   const vectorize = env?.ASSET_VECTORS as unknown as {
     query?: (
@@ -177,13 +374,16 @@ async function searchVectorizeIndex(params: {
   if (!vectorize || typeof vectorize.query !== 'function') return null
 
   try {
+    // Overfetch: the visibility re-check and slug filter shrink candidates
+    // after the query; the caller backfills from D1 when still short.
     const queryRes = await vectorize.query(queryVector, {
-      topK: limit,
+      topK: Math.min(100, Math.max(limit * 3, 20)),
       returnMetadata: true,
+      filter: { tenantId: tenantScope, kind: 'content' },
     })
 
     const matches = (queryRes.matches ?? [])
-      .filter((m) => m.id.startsWith(`content:${tenantId ?? 'global'}:`))
+      .filter((m) => m.id.startsWith(`content:${tenantScope}:`))
       .map((m) => {
         const meta = (m.metadata ?? {}) as Record<string, string>
         return {
@@ -196,10 +396,11 @@ async function searchVectorizeIndex(params: {
       })
 
     if (matches.length === 0) return null
+    const visible = await retainStillPublished(db, matches, tenantScope)
     if (collectionSlug) {
-      return matches.filter((m) => m.collectionSlug === collectionSlug).slice(0, limit)
+      return visible.filter((m) => m.collectionSlug === collectionSlug)
     }
-    return matches.slice(0, limit)
+    return visible
   } catch (err) {
     logger.warn('vectorize_query_failed_falling_back', {
       error: err instanceof Error ? err.message : String(err),
@@ -243,27 +444,34 @@ async function resolveFilterCollectionId(
       return targetCol.id
     }
   } catch {
+    // Ticket 42: a lookup FAILURE must fail closed. Returning undefined made
+    // the caller fetch ALL collections unfiltered and serve cross-collection
+    // rows for a slug-scoped query. Only a capability-less repository
+    // (findBySlug absent, test stubs) keeps the undefined passthrough.
+    return null
   }
   return undefined
 }
 
 async function searchDatabaseFallback(params: {
   db: Database
-  queryVector: number[]
-  tenantId?: string
+  cleanQuery: string
+  tenantScope: string
   collectionSlug?: string
   limit: number
 }): Promise<RagSearchResult[]> {
-  const { db, tenantId, collectionSlug, limit, queryVector } = params
+  const { db, cleanQuery, tenantScope, collectionSlug, limit } = params
   try {
-    const filterCollectionId = await resolveFilterCollectionId(db, collectionSlug, tenantId)
+    const filterCollectionId = await resolveFilterCollectionId(db, collectionSlug, tenantScope)
     if (filterCollectionId === null) return []
 
     const entriesResult = await entriesRepository.findAll(db, {
-      tenantId,
+      tenantId: tenantScope,
       collectionId: filterCollectionId,
       status: 'published',
       perPage: Math.max(limit * 3, 20),
+      // Fallback pool reads rows only; a full count per search is waste (W4-03).
+      skipCount: true,
     })
 
     const rows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
@@ -272,20 +480,31 @@ async function searchDatabaseFallback(params: {
       slugMap.set(filterCollectionId, collectionSlug)
     }
 
+    // Hash-vs-hash: DB ranking always compares deterministic vectors,
+    // whatever provenance the query embedding had.
+    const dbQueryVector = createDeterministicEmbedding(cleanQuery)
     const scored: RagSearchResult[] = []
     for (const entry of rows) {
       const entryData = (entry.data ?? {}) as Record<string, unknown>
       const title = String(entryData.title || entryData.name || entry.slug || entry.id)
-      const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
+      const fullText = `${title} ${extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET)}`.trim()
       if (!fullText) continue
 
       let entryColSlug = slugMap.get(entry.collectionId)
       if (!entryColSlug) {
-        entryColSlug = await resolveEntryCollectionSlug(db, entry, tenantId, slugMap)
+        entryColSlug = await resolveEntryCollectionSlug(db, entry, tenantScope, slugMap)
       }
 
+      // Ticket 42: defense in depth — when the repository cannot resolve
+      // the slug (capability-less passthrough), the resolved per-entry
+      // slug is the only filter left; a fake-slug cache entry (collection
+      // id) never matches a real slug, so unresolved rows drop out.
+      if (collectionSlug && entryColSlug !== collectionSlug) continue
+
+      if (!isWithinPublishWindow(entry, Date.now())) continue
+
       const entryVector = createDeterministicEmbedding(fullText)
-      const score = cosineSimilarity(queryVector, entryVector)
+      const score = cosineSimilarity(dbQueryVector, entryVector)
 
       scored.push({
         entryId: entry.id,
@@ -314,22 +533,40 @@ export const ragService = {
       if (!(await isTenantAiEnabled({ db, workerEnv: env, tenantId }))) {
         return false
       }
-      const entry = await entriesRepository.findById(db, entryId, tenantId)
+      const tenantScope = tenantId?.trim() || 'global'
+      const entry = await entriesRepository.findById(db, entryId, tenantScope)
       if (!entry || entry.status !== 'published') {
         return false
       }
+      if (!isWithinPublishWindow(entry, Date.now())) {
+        // Future-window or expired rows must not be indexed: the embedding
+        // spend is wasted and a stale vector can outlive the window.
+        return false
+      }
 
-      const collection = await collectionsRepository.findById(db, entry.collectionId, tenantId)
+      const collection = await collectionsRepository.findById(db, entry.collectionId, tenantScope)
       const collectionSlug = collection?.slug ?? entry.collectionId
 
       const entryData = (entry.data ?? {}) as Record<string, unknown>
       const title = String(entryData.title || entryData.name || entry.slug || entry.id)
-      const fullText = `${title} ${extractTextFromContent(entryData)}`.trim()
+      const fullText = `${title} ${extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET)}`.trim()
 
       if (!fullText) return false
 
       const vector = await getEmbedding(env, fullText)
-      const vectorId = `content:${tenantId ?? 'global'}:${entryId}`
+      if (!vector) {
+        logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
+        return false
+      }
+      if (!hasModelEmbeddingSource(env)) {
+        // Deterministic stand-in (no AI source configured): never write hash
+        // vectors into the shared live index — provenance mixing makes them
+        // rank as confident noise once model vectors exist. DB hash-vs-hash
+        // search still covers retrieval. (Asset path refuses this too.)
+        logger.warn('rag_index_skipped_deterministic_embedding', { entryId })
+        return false
+      }
+      const vectorId = `content:${tenantScope}:${entryId}`
 
       const vectorize = env?.ASSET_VECTORS as unknown as {
         upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
@@ -341,11 +578,15 @@ export const ragService = {
             id: vectorId,
             values: vector,
             metadata: {
+              // Kind stamp: this index is shared with asset vectors, which
+              // also carry tenantId — without `kind`, neither query filter
+              // can keep the other namespace out of its topK server-side.
+              kind: 'content',
               entryId,
               collectionSlug,
               title: title.slice(0, 100),
               snippet: fullText.slice(0, 300),
-              tenantId: tenantId ?? 'global',
+              tenantId: tenantScope,
             },
           },
         ])
@@ -366,7 +607,7 @@ export const ragService = {
     entryId: string,
     tenantId?: string
   ): Promise<boolean> {
-    const vectorId = `content:${tenantId ?? 'global'}:${entryId}`
+    const vectorId = `content:${tenantId?.trim() || 'global'}:${entryId}`
     const vectorize = env?.ASSET_VECTORS as unknown as {
       deleteByIds?: (ids: string[]) => Promise<unknown>
     } | undefined
@@ -393,22 +634,55 @@ export const ragService = {
     collectionSlug?: string
     limit?: number
   }): Promise<RagSearchResult[]> {
-    const { db, env, query, tenantId, collectionSlug, limit = 5 } = params
+    const { db, env, query, tenantId, collectionSlug } = params
+    const limit = clampRagLimit(params.limit)
+    const tenantScope = tenantId?.trim() || 'global'
     const cleanQuery = query.trim()
     if (!cleanQuery) return []
     if (!(await isTenantAiEnabled({ db, workerEnv: env, tenantId }))) return []
 
     const queryVector = await getEmbedding(env, cleanQuery)
 
-    const vectorResults = await searchVectorizeIndex({
-      env,
-      queryVector,
-      tenantId,
+    let partialIndexHits: RagSearchResult[] | null = null
+    // Provenance gate: never query the live index with a deterministic
+    // stand-in vector (no model source configured) — it scores as noise
+    // against model vectors and noise hits would suppress DB ranking.
+    if (queryVector && hasModelEmbeddingSource(env)) {
+      const vectorResults = await searchVectorizeIndex({
+        db,
+        env,
+        queryVector,
+        tenantScope,
+        collectionSlug,
+        limit,
+      })
+      if (vectorResults && vectorResults.length >= limit) {
+        return vectorResults.slice(0, limit)
+      }
+      if (vectorResults && vectorResults.length > 0) {
+        partialIndexHits = vectorResults
+      }
+    } else if (!queryVector) {
+      logger.warn('rag_query_embedding_unavailable_falling_back', { tenantScope })
+    }
+
+    const dbResults = await searchDatabaseFallback({
+      db,
+      cleanQuery,
+      tenantScope,
       collectionSlug,
       limit,
     })
-    if (vectorResults) return vectorResults
-
-    return searchDatabaseFallback({ db, queryVector, tenantId, collectionSlug, limit })
+    if (!partialIndexHits || partialIndexHits.length === 0) return dbResults
+    const merged = [...partialIndexHits]
+    const seen = new Set(merged.map((m) => m.entryId))
+    for (const row of dbResults) {
+      if (merged.length >= limit) break
+      if (!seen.has(row.entryId)) {
+        merged.push(row)
+        seen.add(row.entryId)
+      }
+    }
+    return merged.slice(0, limit)
   },
 }

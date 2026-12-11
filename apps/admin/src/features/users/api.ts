@@ -15,9 +15,9 @@ const usersKeys = {
 export function useUsers(tenantSlug?: string) {
   return useQuery({
     queryKey: usersKeys.byTenant(tenantSlug),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const suffix = tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : ''
-      const users = await edenGet<unknown>(`/admin/users${suffix}`)
+      const users = await edenGet<unknown>(`/admin/users${suffix}`, { signal })
       return usersQuerySchema.parse({ users }).users
     },
     staleTime: 5 * 60 * 1000,

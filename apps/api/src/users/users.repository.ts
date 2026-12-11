@@ -19,7 +19,7 @@ export const usersRepository = {
     options: { limit?: number; offset?: number } = {}
   ): Promise<AdminUserListingRow[]> {
     const limit = Math.min(100, Math.max(1, options.limit ?? 100))
-    const offset = Math.max(0, options.offset ?? 0)
+    const offset = Math.max(0, Math.floor(options.offset ?? 0) || 0)
     const selection = {
       id: user.id,
       name: user.name,

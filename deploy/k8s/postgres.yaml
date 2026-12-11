@@ -4,9 +4,12 @@ metadata:
   name: edgecms-postgres
   namespace: edgecms
 type: Opaque
+# POSTGRES_PASSWORD must be supplied per-cluster (ExternalSecrets, kustomize
+# secret generator, or sealed secret). The empty placeholder fails closed:
+# the postgres image refuses to boot without a password.
 stringData:
   POSTGRES_USER: edgecms
-  POSTGRES_PASSWORD: edgecms
+  POSTGRES_PASSWORD: ""
   POSTGRES_DB: edgecms
 ---
 apiVersion: v1
@@ -37,9 +40,16 @@ spec:
       labels:
         app.kubernetes.io/name: postgres
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
           ports:
             - containerPort: 5432
           envFrom:

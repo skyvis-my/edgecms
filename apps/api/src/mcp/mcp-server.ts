@@ -169,7 +169,7 @@ function errorToolResult(text: string): McpToolCallResult {
 }
 
 function jsonToolResult(value: unknown): McpToolCallResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] }
+  return { content: [{ type: 'text', text: JSON.stringify(value) }] }
 }
 
 function failedCommandResult(
@@ -177,7 +177,7 @@ function failedCommandResult(
   results: CommandResult[]
 ): McpToolCallResult {
   return {
-    content: [{ type: 'text', text: JSON.stringify({ status: 'failed', error: result.error, commandId: result.commandId, results }, null, 2) }],
+    content: [{ type: 'text', text: JSON.stringify({ status: 'failed', error: result.error, commandId: result.commandId, results }) }],
     isError: true,
   }
 }
@@ -453,8 +453,16 @@ async function handleMcpToolCall(
   args: Record<string, unknown> = {}
 ): Promise<McpToolCallResult> {
   const requestedTenant = typeof args.tenantId === 'string' ? args.tenantId : undefined
-  if (ctx.tenantScope && requestedTenant && requestedTenant !== ctx.tenantScope) {
-    return errorToolResult('Error: tenantId override is not allowed on a tenant-scoped MCP endpoint')
+  if (requestedTenant && requestedTenant !== ctx.tenantScope) {
+    // Tenant-scoped endpoints never allow overrides. On the global mount only a
+    // deployment API-key actor or a super-admin actor may name another tenant;
+    // any other authenticated caller stays pinned to their context scope.
+    const privileged = ctx.actorKind === 'api-key' || ctx.isSuperAdminActor === true
+    if (ctx.tenantScope || !privileged) {
+      return errorToolResult(
+        'Error: tenantId override is not allowed for this actor (deployment API key or super admin required)'
+      )
+    }
   }
   const effectiveTenant = ctx.tenantScope ?? requestedTenant
   if (!(await isTenantAiEnabled({ db: ctx.db, workerEnv: ctx.env, tenantId: effectiveTenant }))) {

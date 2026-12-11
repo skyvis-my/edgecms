@@ -1,4 +1,5 @@
 import { and, desc, eq, sql } from 'drizzle-orm'
+import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 import type { Database } from '@/database/db'
 import {
   aiImportBatches,
@@ -164,8 +165,8 @@ export const aiImportsRepository = {
     tenantId: string | undefined,
     input: { page?: number; perPage?: number; status?: string } = {}
   ): Promise<{ rows: AiSuggestion[]; total: number }> {
-    const page = input.page ?? 1
-    const perPage = Math.min(input.perPage ?? 20, 100)
+    const perPage = clampPerPage(input.perPage, 20, 100)
+    const page = clampPage(input.page, perPage)
     const filters = [
       eq(aiSuggestions.suggestionSetId, suggestionSetId),
       eq(aiSuggestions.tenantId, tenantScope(tenantId)),

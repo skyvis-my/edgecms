@@ -16,6 +16,9 @@ vi.mock('./local-db', () => ({
     syncState: { get: vi.fn(), put: vi.fn() },
     transaction: vi.fn(),
   },
+  countCommandsForCurrentTenant: vi.fn().mockResolvedValue(0),
+  listConflictsForCurrentTenant: vi.fn().mockResolvedValue([]),
+  countUnassignedCommands: vi.fn().mockResolvedValue(0),
 }))
 
 const { useSyncStore } = await import(`./sync-store?bypass=${Date.now()}`)
@@ -113,39 +116,29 @@ describe('SyncStore', () => {
 
   describe('refreshCounts', () => {
     it('queries Dexie and updates pending and conflict counts', async () => {
-      const { db } = await import('./local-db')
+      const { countCommandsForCurrentTenant, db, listConflictsForCurrentTenant } =
+        await import('./local-db')
 
-      const pendingCountMock = vi.fn().mockResolvedValue(3)
-      const conflictCountMock = vi.fn().mockResolvedValue(2)
       db.schemaSnapshots.count.mockResolvedValue(1)
-
-      db.commandQueue.where.mockImplementation((field: string) => {
-        return {
-          equals: (value: string) => {
-            if (field === 'status' && value === 'pending') {
-              return { count: pendingCountMock }
-            }
-            if (field === 'status' && value === 'conflicted') {
-              return { count: conflictCountMock }
-            }
-            return { count: vi.fn().mockResolvedValue(0) }
-          },
-        } as never
-      })
+      countCommandsForCurrentTenant.mockResolvedValue(3)
+      listConflictsForCurrentTenant.mockResolvedValue([{}, {}])
 
       await useSyncStore.getState().refreshCounts()
 
+      expect(countCommandsForCurrentTenant).toHaveBeenCalledWith('pending')
+      expect(countCommandsForCurrentTenant).toHaveBeenCalledWith('conflicted')
       expect(useSyncStore.getState().pendingCount).toBe(3)
-      expect(useSyncStore.getState().conflictCount).toBe(2)
+      // Ticket 7: conflictCount now comes from the scoped count query (MAIN
+      // port), not from listConflictsForCurrentTenant().length.
+      expect(useSyncStore.getState().conflictCount).toBe(3)
       expect(useSyncStore.getState().schemaSnapshotCount).toBe(1)
+      expect(useSyncStore.getState().unassignedCount).toBe(0)
     })
 
     it('handles errors gracefully without throwing', async () => {
-      const { db } = await import('./local-db')
+      const { countCommandsForCurrentTenant } = await import('./local-db')
 
-      db.commandQueue.where.mockImplementation(() => {
-        throw new Error('DB error')
-      })
+      countCommandsForCurrentTenant.mockRejectedValueOnce(new Error('DB error'))
 
       await useSyncStore.getState().refreshCounts()
 

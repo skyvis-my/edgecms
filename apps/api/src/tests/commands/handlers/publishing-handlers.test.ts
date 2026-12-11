@@ -17,12 +17,24 @@ vi.mock('@/scheduling/lifecycle.service', () => ({
   validateTransition: vi.fn(),
 }))
 
+vi.mock('@/ai/rag.service', () => ({
+  ragService: {
+    indexPublishedEntry: vi.fn().mockResolvedValue(true),
+    removePublishedEntry: vi.fn().mockResolvedValue(true),
+  },
+}))
+
 import { entriesService } from '@/entries/entries.service'
+import { ragService } from '@/ai/rag.service'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 
 const mockService = entriesService as unknown as {
   findById: ReturnType<typeof vi.fn>
   update: ReturnType<typeof vi.fn>
+}
+const mockRag = ragService as unknown as {
+  indexPublishedEntry: ReturnType<typeof vi.fn>
+  removePublishedEntry: ReturnType<typeof vi.fn>
 }
 const mockLifecycleService = lifecycleService as unknown as {
   validateTransition: ReturnType<typeof vi.fn>
@@ -161,5 +173,53 @@ describe('publishing-handlers', () => {
     expect(result.success).toBe(false)
     expect(mockService.findById).toHaveBeenCalledWith(ctx.db, 'tenant-b-entry', 'tenant-a')
     expect(mockService.update).not.toHaveBeenCalled()
+  })
+})
+
+describe('ticket 5c: unpublish RAG teardown', () => {
+  let ctx: CommandContext
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ctx = {
+      db: {} as unknown as Database,
+      actor: { userId: 'user1', source: 'admin' },
+    }
+    mockRag.indexPublishedEntry.mockResolvedValue(true)
+    mockRag.removePublishedEntry.mockResolvedValue(true)
+  })
+
+  it('schedules vector teardown after a successful unpublish', async () => {
+    mockService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published' } as unknown,
+    })
+    mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
+    mockService.update.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'draft' } as unknown,
+    })
+
+    const result = await handleUnpublishNow(ctx, { entryId: 'e1' })
+
+    expect(result.success).toBe(true)
+    expect(mockRag.removePublishedEntry).toHaveBeenCalledWith(ctx.env, 'e1', undefined)
+  })
+
+  it('does not tear down vectors when the unpublish update fails', async () => {
+    mockService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published' } as unknown,
+    })
+    mockLifecycleService.validateTransition.mockReturnValue({ valid: true })
+    mockService.update.mockResolvedValue({
+      success: false,
+      error: { code: 'UPDATE_FAILED', message: 'nope' },
+    })
+
+    const result = await handleUnpublishNow(ctx, { entryId: 'e1' })
+
+    expect(result.success).toBe(false)
+    expect(mockRag.removePublishedEntry).not.toHaveBeenCalled()
   })
 })

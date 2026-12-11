@@ -48,7 +48,14 @@ export async function resolveFastPathActor(input: {
         getAuthRevision(kv, claims.sub, claims.tid),
         getPermissionRevision(kv, claims.tid),
       ])
-      if (!isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv })) {
+      // Fail closed: an aged token whose revision store cannot answer
+      // (absent KV, missing keys, read error) is treated as revoked
+      // rather than silently accepted until expiry.
+      if (
+        storedRv === undefined ||
+        storedPv === undefined ||
+        !isRevisionFresh({ tokenRv: claims.rv, tokenPv: claims.pv, storedRv, storedPv })
+      ) {
         return { kind: 'stale' }
       }
     }
@@ -73,6 +80,16 @@ export async function resolveFastPathActor(input: {
   }
 
   if (!isTokenFresh(claims.iat)) {
+    // Global tokens carry the global-scope auth revision (minted rv).
+    // Same fail-closed rule as the tenant path: aged + unanswerable store
+    // (or a bumped revision) means the token is revoked.
+    const storedRv = await getAuthRevision(kv, claims.sub, 'global')
+    if (
+      storedRv === undefined ||
+      !isRevisionFresh({ tokenRv: claims.rv, storedRv })
+    ) {
+      return { kind: 'stale' }
+    }
   }
   return {
     kind: 'hit',

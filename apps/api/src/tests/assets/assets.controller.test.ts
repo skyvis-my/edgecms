@@ -24,6 +24,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia(),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: hasTenantContextStub,
   getTenantContext: getTenantContextStub,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: mockR2 }),
@@ -80,16 +81,21 @@ describe('assetsController', () => {
       variants: [{ id: 'v1' }, { id: 'v2' }, { id: 'v3' }, { id: 'v4' }, { id: 'v5' }],
     })
 
+    const payload = JSON.stringify({
+      filename: 'image.jpg',
+      mimeType: 'image/jpeg',
+      contentBase64: btoa('hello'),
+      variants: [{ variant: 'thumb', format: 'webp' }],
+    })
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: 'image.jpg',
-          mimeType: 'image/jpeg',
-          contentBase64: btoa('hello'),
-          variants: [{ variant: 'thumb', format: 'webp' }],
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          // The upload gate fails closed (411) without a declared length.
+          'Content-Length': String(new TextEncoder().encode(payload).byteLength),
+        },
+        body: payload,
       })
     )
 
@@ -109,15 +115,19 @@ describe('assetsController', () => {
       new Error('Asset upload exceeds maximum size of 5242880 bytes')
     )
 
+    const payload = JSON.stringify({
+      filename: 'too-large.jpg',
+      mimeType: 'image/jpeg',
+      contentBase64: btoa('small'),
+    })
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: 'too-large.jpg',
-          mimeType: 'image/jpeg',
-          contentBase64: btoa('small'),
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(new TextEncoder().encode(payload).byteLength),
+        },
+        body: payload,
       })
     )
 
@@ -140,9 +150,11 @@ describe('assetsController', () => {
     )
     formData.set('filename', 'marketing/hero.jpg')
 
+    const formBytes = await new Response(formData).arrayBuffer()
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
+        headers: { 'Content-Length': String(formBytes.byteLength) },
         body: formData,
       })
     )
@@ -186,15 +198,19 @@ describe('assetsController', () => {
   it('POST /api/admin/assets/upload returns 415 when file type is blocked', async () => {
     mockService.upload.mockRejectedValueOnce(new Error('Asset upload type is not allowed: text/html'))
 
+    const payload = JSON.stringify({
+      filename: 'payload.html',
+      mimeType: 'text/html',
+      contentBase64: btoa('<script>alert(1)</script>'),
+    })
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: 'payload.html',
-          mimeType: 'text/html',
-          contentBase64: btoa('<script>alert(1)</script>'),
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(new TextEncoder().encode(payload).byteLength),
+        },
+        body: payload,
       })
     )
 
@@ -207,15 +223,19 @@ describe('assetsController', () => {
   it('POST /api/admin/assets/upload returns image processing details when codec fails', async () => {
     mockService.upload.mockRejectedValueOnce(new Error('Unsupported image format'))
 
+    const payload = JSON.stringify({
+      filename: 'broken.jpg',
+      mimeType: 'image/jpeg',
+      contentBase64: btoa('not-an-image'),
+    })
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          filename: 'broken.jpg',
-          mimeType: 'image/jpeg',
-          contentBase64: btoa('not-an-image'),
-        }),
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(new TextEncoder().encode(payload).byteLength),
+        },
+        body: payload,
       })
     )
 

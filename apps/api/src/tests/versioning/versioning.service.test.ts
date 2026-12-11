@@ -103,6 +103,16 @@ describe('versioningService', () => {
       expectNotFound(result)
     })
 
+    it('scopes entry lookup to the requesting tenant', async () => {
+      mockRepo.findEntryById.mockResolvedValue(undefined)
+      mockRepo.findVersions.mockResolvedValue([])
+
+      const result = await versioningService.listVersions(db, 'entry1', {}, 'tenant-2')
+
+      expectNotFound(result)
+      expect(mockRepo.findEntryById).toHaveBeenCalledWith(db, 'entry1', 'tenant-2')
+    })
+
     it('uses default pagination when not specified', async () => {
       mockEntryVersions(makeEntry({ id: 'entry1' }), [])
 
@@ -258,7 +268,8 @@ describe('versioningService', () => {
         expect.objectContaining({
           data: { title: 'Original' },
           version: 4,
-        })
+        }),
+        undefined
       )
     })
 

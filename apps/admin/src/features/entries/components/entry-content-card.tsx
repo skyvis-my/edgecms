@@ -1,5 +1,6 @@
+import { useMemo } from 'react'
 import type { Control } from 'react-hook-form'
-import { Controller } from 'react-hook-form'
+import { Controller, useWatch } from 'react-hook-form'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -9,7 +10,7 @@ import type {
   FieldDefinition,
 } from '@/features/collections/api/collections-api'
 import { getFieldErrorMessage } from './entry-form-schema'
-import { ENTRY_STATUS_LABELS, ENTRY_STATUSES } from './entry-form-utils'
+import { computeMissingLocales, ENTRY_STATUS_LABELS, ENTRY_STATUSES } from './entry-form-utils'
 import { FieldRenderer } from './field-renderer'
 import { LocaleSwitcher } from './locale-switcher'
 import type { EntryFormValues } from './entry-form-schema'
@@ -126,7 +127,6 @@ export function EntryContentCard({
   hasLocalizableFields,
   activeLocale,
   onLocaleChange,
-  missingLocales,
 }: {
   collection: CollectionDefinition
   fields: FieldDefinition[]
@@ -137,8 +137,20 @@ export function EntryContentCard({
   hasLocalizableFields: boolean
   activeLocale: string
   onLocaleChange: (locale: string) => void
-  missingLocales: Record<string, string[]>
 }) {
+  // Missing-translation scan lives here (W4-05R parity): this card owns the
+  // `data` watch so keystrokes re-render the switcher subtree, not EntryForm.
+  const data = useWatch({ control, name: 'data' })
+  const missingLocales = useMemo(
+    () =>
+      computeMissingLocales({
+        data,
+        fields,
+        supportedLocales: collection.supportedLocales,
+        hasLocalizableFields,
+      }),
+    [data, fields, collection.supportedLocales, hasLocalizableFields]
+  )
   return (
     <Card>
       <CardContent className='space-y-6 p-5 sm:p-6'>

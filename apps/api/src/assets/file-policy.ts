@@ -146,3 +146,6 @@ export function isAllowedAssetMimeType(mimeType: string, allowedMimeTypes: strin
     return allowed === normalized
   })
 }
+
+/** Server hard ceiling for a single decoded upload, regardless of tenant config. */
+export const MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING = 25 * 1024 * 1024

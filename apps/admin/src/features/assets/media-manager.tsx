@@ -648,14 +648,7 @@ export function MediaManager({
     [assets, sortedAssets, currentPath, normalizedSearchTerm, customFolders]
   )
 
-  const visibleAssetIds = entries
-    .filter((entry): entry is AssetEntry => entry.type === 'asset')
-    .map((entry) => entry.asset.id)
-
   const closeContextMenu = useCallback(() => setContextMenu({ open: false, x: 0, y: 0 }), [])
-  const visibleAssets = entries
-    .filter((entry): entry is AssetEntry => entry.type === 'asset')
-    .map((entry) => entry.asset)
   const folderEntries = useMemo(
     () => entries.filter((entry): entry is FolderEntry => entry.type === 'folder'),
     [entries]
@@ -664,11 +657,18 @@ export function MediaManager({
     () => entries.filter((entry): entry is AssetEntry => entry.type === 'asset'),
     [entries]
   )
+  const visibleAssets = useMemo(() => assetEntries.map((entry) => entry.asset), [assetEntries])
+  const visibleAssetIds = useMemo(() => visibleAssets.map((asset) => asset.id), [visibleAssets])
+  const visibleIndexById = useMemo(
+    () => new Map(visibleAssetIds.map((id, index) => [id, index] as const)),
+    [visibleAssetIds]
+  )
+  const selectedAssetIdSet = useMemo(() => new Set(selectedAssetIds), [selectedAssetIds])
   const librarySummary = useMemo(() => summarizeAssets(assets), [assets])
   const visibleSummary = useMemo(() => summarizeAssets(visibleAssets), [visibleAssets])
   const selectedAssets = useMemo(
-    () => assets.filter((asset) => selectedAssetIds.includes(asset.id)),
-    [assets, selectedAssetIds]
+    () => assets.filter((asset) => selectedAssetIdSet.has(asset.id)),
+    [assets, selectedAssetIdSet]
   )
   const selectedDownloadAsset = pickSingleAsset(selectedAssets)
   const selectedSummary = useMemo(() => summarizeAssets(selectedAssets), [selectedAssets])
@@ -1543,7 +1543,8 @@ export function MediaManager({
                 }}
                 onFolderDrop={onFolderDrop}
                 selectedAssetIds={selectedAssetIds}
-                visibleAssetIds={visibleAssetIds}
+                selectedAssetIdSet={selectedAssetIdSet}
+                visibleIndexById={visibleIndexById}
                 handleAssetClick={handleAssetClick}
                 openPreviewAt={openPreviewAt}
                 onContextMenuAsset={(event, entry, assetIndex) => {
@@ -1595,7 +1596,8 @@ export function MediaManager({
                 }}
                 onFolderDrop={onFolderDrop}
                 selectedAssetIds={selectedAssetIds}
-                visibleAssetIds={visibleAssetIds}
+                selectedAssetIdSet={selectedAssetIdSet}
+                visibleIndexById={visibleIndexById}
                 handleAssetClick={handleAssetClick}
                 openPreviewAt={openPreviewAt}
                 onContextMenuAsset={(event, entry, assetIndex) => {

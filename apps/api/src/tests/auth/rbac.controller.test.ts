@@ -21,7 +21,8 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
     auth: {
       derive() {
-        return { user: { id: 'u1' } }
+        // Global admin passes the role-definition gate (requireRoleAdminRole).
+        return { user: { id: 'u1', role: 'admin' } }
       },
     },
   }),

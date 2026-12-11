@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, inArray, isNull, like, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNull, like, lt, lte, or, sql } from 'drizzle-orm'
+import { clampCount, clampPage, clampPerPage, MAX_PAGE_WINDOW } from '@/shared/utils/pagination'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
@@ -60,8 +61,8 @@ export const entriesRepository = {
       extraConditions = [],
       orderByClause,
     } = filters
-    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
-    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+    const safePerPage = clampPerPage(perPage, 20, 100)
+    const safePage = clampPage(page, safePerPage)
     const tenantScope = resolveTenantScope(tenantId)
     const conditions = [eq(collections.tenantId, tenantScope)]
 
@@ -119,8 +120,8 @@ export const entriesRepository = {
       orderByClause,
     } = filters
 
-    const safePage = Math.max(1, Number.isFinite(page) ? Math.floor(page) : 1)
-    const safePerPage = Math.min(100, Math.max(1, Number.isFinite(perPage) ? Math.floor(perPage) : 20))
+    const safePerPage = clampPerPage(perPage, 20, 100)
+    const safePage = clampPage(page, safePerPage)
 
     const baseConditions = [
       eq(entries.collectionId, collectionId),
@@ -217,7 +218,8 @@ export const entriesRepository = {
     db: Database,
     id: string,
     data: Partial<Omit<EntryInsert, 'id'>>,
-    tenantId?: string
+    tenantId?: string,
+    expectedStatus?: string
   ): Promise<EntryRow | undefined> {
     if (tenantId) {
       const rows = await db
@@ -226,31 +228,7 @@ export const entriesRepository = {
         .where(
           and(
             eq(entries.id, id),
-            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-          )
-        )
-        .returning()
-      return rows[0]
-    }
-    const rows = await db.update(entries).set(data).where(eq(entries.id, id)).returning()
-    return rows[0]
-  },
-
-  async updateWithVersion(
-    db: Database,
-    id: string,
-    expectedVersion: number,
-    data: Partial<Omit<EntryInsert, 'id'>>,
-    tenantId?: string
-  ): Promise<EntryRow | undefined> {
-    if (tenantId) {
-      const rows = await db
-        .update(entries)
-        .set(data)
-        .where(
-          and(
-            eq(entries.id, id),
-            eq(entries.version, expectedVersion),
+            ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : []),
             sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
           )
         )
@@ -260,7 +238,46 @@ export const entriesRepository = {
     const rows = await db
       .update(entries)
       .set(data)
-      .where(and(eq(entries.id, id), eq(entries.version, expectedVersion)))
+      .where(
+        and(eq(entries.id, id), ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : []))
+      )
+      .returning()
+    return rows[0]
+  },
+
+  async updateWithVersion(
+    db: Database,
+    id: string,
+    expectedVersion: number,
+    data: Partial<Omit<EntryInsert, 'id'>>,
+    tenantId?: string,
+    expectedStatus?: string
+  ): Promise<EntryRow | undefined> {
+    if (tenantId) {
+      const rows = await db
+        .update(entries)
+        .set(data)
+        .where(
+          and(
+            eq(entries.id, id),
+            eq(entries.version, expectedVersion),
+            ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : []),
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
+          )
+        )
+        .returning()
+      return rows[0]
+    }
+    const rows = await db
+      .update(entries)
+      .set(data)
+      .where(
+        and(
+          eq(entries.id, id),
+          eq(entries.version, expectedVersion),
+          ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : [])
+        )
+      )
       .returning()
     return rows[0]
   },
@@ -296,8 +313,12 @@ export const entriesRepository = {
     entryId: string,
     options: { limit?: number; offset?: number } = {}
   ): Promise<EntryVersionRow[]> {
-    const limit = Math.min(100, Math.max(1, options.limit ?? 50))
-    const offset = Math.max(0, options.offset ?? 0)
+    // NaN-safe bounds (ticket 6a): Math.min/Math.max propagate NaN, and
+    // Drizzle omits LIMIT for NaN — a full scan. Offset is window-capped.
+    const limit = clampCount(options.limit, 50, 100)
+    const offset = Number.isFinite(options.offset)
+      ? Math.min(MAX_PAGE_WINDOW, Math.max(0, Math.floor(options.offset as number)))
+      : 0
     return db
       .select()
       .from(entryVersions)
@@ -310,9 +331,13 @@ export const entriesRepository = {
   async findVersionMetadata(
     db: Database,
     entryId: string,
-    options: { limit?: number } = {}
+    options: { limit?: number; beforeVersion?: number } = {}
   ): Promise<Array<Pick<EntryVersionRow, 'id' | 'entryId' | 'version' | 'createdBy' | 'createdAt'>>> {
-    const limit = Math.min(500, Math.max(1, options.limit ?? 200))
+    const limit = clampCount(options.limit, 200, 500)
+    const conditions = [eq(entryVersions.entryId, entryId)]
+    if (options.beforeVersion !== undefined) {
+      conditions.push(lt(entryVersions.version, options.beforeVersion))
+    }
     return db
       .select({
         id: entryVersions.id,
@@ -322,7 +347,7 @@ export const entriesRepository = {
         createdAt: entryVersions.createdAt,
       })
       .from(entryVersions)
-      .where(eq(entryVersions.entryId, entryId))
+      .where(and(...conditions))
       .orderBy(desc(entryVersions.version))
       .limit(limit)
   },
@@ -334,7 +359,7 @@ export const entriesRepository = {
     tenantId?: string
   ): Promise<string[]> {
     const escaped = slugPrefix.replace(/[%_\\]/g, (c) => `\\${c}`)
-    const conds = [eq(entries.collectionId, collectionId), like(entries.slug, `${escaped}%`)]
+    const conds = [eq(entries.collectionId, collectionId), sql`${entries.slug} LIKE ${`${escaped}%`} ESCAPE '\\'`]
     if (tenantId) {
       const rows = await db
         .select({ slug: entries.slug })

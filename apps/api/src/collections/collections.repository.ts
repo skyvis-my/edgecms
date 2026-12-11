@@ -1,4 +1,5 @@
 import { and, eq, inArray, like, or } from 'drizzle-orm'
+import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import { collections, entries, entryVersions, relations } from '@/database/schema'
 
@@ -53,12 +54,24 @@ export const collectionsRepository = {
   },
 
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<CollectionRow[]> {
-    const uniqueIds = [...new Set(ids)].slice(0, 100)
+    const uniqueIds = [...new Set(ids)]
     if (uniqueIds.length === 0) return []
-    const { inArray, and } = await import('drizzle-orm')
-    const conditions = [inArray(collections.id, uniqueIds)]
-    if (tenantId) conditions.push(eq(collections.tenantId, resolveTenantScope(tenantId)))
-    return db.select().from(collections).where(and(...conditions)).limit(100).all()
+    // Ticket 49 (W6-08 P1): scope UNCONDITIONALLY. Omitting tenantId used to
+    // skip the predicate entirely, returning rows across every tenant; now an
+    // omitted scope resolves to 'global' like every sibling method here.
+    const tenantScope = resolveTenantScope(tenantId)
+    if (uniqueIds.length > 100) {
+      // Chunked instead of silently truncated (W4-03): callers passing
+      // >100 ids previously lost every row past the first slice, silently.
+      logger.warn('collections_findbyids_chunked', { requested: uniqueIds.length })
+    }
+    const rows: CollectionRow[] = []
+    for (let offset = 0; offset < uniqueIds.length; offset += 100) {
+      const chunk = uniqueIds.slice(offset, offset + 100)
+      const conditions = [inArray(collections.id, chunk), eq(collections.tenantId, tenantScope)]
+      rows.push(...(await db.select().from(collections).where(and(...conditions)).limit(100).all()))
+    }
+    return rows
   },
 
   async create(db: Database, data: CollectionInsert): Promise<CollectionRow> {
@@ -86,34 +99,12 @@ export const collectionsRepository = {
     const tenantScope = resolveTenantScope(tenantId)
     const condition = and(eq(collections.id, id), eq(collections.tenantId, tenantScope))
 
-    try {
-      const entryRows = await db
-        .select({ id: entries.id })
-        .from(entries)
-        .where(eq(entries.collectionId, id))
-      const entryIds = entryRows.map((r) => r.id)
-
-      const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
-
-      if (entryIds.length > 0) {
-        if (hasBatch) {
-          const batchOps = [
-            db.delete(entryVersions).where(inArray(entryVersions.entryId, entryIds)),
-            db.delete(relations).where(or(inArray(relations.sourceEntryId, entryIds), inArray(relations.targetEntryId, entryIds))),
-            db.delete(entries).where(eq(entries.collectionId, id)),
-            db.delete(collections).where(condition),
-          ]
-          await (db as unknown as { batch: (ops: unknown[]) => Promise<unknown> }).batch(batchOps)
-          return true
-        } else {
-          await db.delete(entryVersions).where(inArray(entryVersions.entryId, entryIds))
-          await db.delete(relations).where(or(inArray(relations.sourceEntryId, entryIds), inArray(relations.targetEntryId, entryIds)))
-          await db.delete(entries).where(eq(entries.collectionId, id))
-        }
-      }
-    } catch {
-    }
-
+    // Ticket 6b: children (entries, entry_versions, relations) all carry
+    // ON DELETE CASCADE from collections/entries, so one indexed delete
+    // removes the whole graph. The previous implementation first loaded
+    // EVERY entry id of the collection into memory and issued IN(...)
+    // deletes sized by collection cardinality — unbounded memory and
+    // statements past D1 bind limits on large collections.
     const rows = await db
       .delete(collections)
       .where(condition)

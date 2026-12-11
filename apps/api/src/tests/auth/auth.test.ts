@@ -35,6 +35,7 @@ describe('createAuth', () => {
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',
       secret: 'test-secret-at-least-32-characters',
+      environment: 'development',
     })
 
     expect(betterAuthMock).toHaveBeenCalledTimes(1)
@@ -58,6 +59,21 @@ describe('createAuth', () => {
         'http://localhost:8787',
       ])
     )
+  })
+
+  it('excludes localhost trusted origins outside development', async () => {
+    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+
+    createAuth({} as D1Database, {
+      baseURL: 'https://cms.example.com',
+      secret: 'test-secret-at-least-32-characters',
+      environment: 'production',
+    })
+
+    const firstCall = betterAuthMock.mock.calls[0] as [unknown] | undefined
+    if (!firstCall) throw new Error('Expected betterAuth call')
+    const config = firstCall[0] as { trustedOrigins?: string[] }
+    expect(config.trustedOrigins).toEqual(['https://cms.example.com'])
   })
 
   it('configures a persisted global user role field', async () => {

@@ -10,7 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { CANONICAL_LOCALES } from '@/lib/locales'
 import { slugify } from '@/lib/slugify'
 import { useCurrentTenantSlug, useTenant } from '@/features/tenants/api'
@@ -135,7 +135,7 @@ export function CollectionForm({ collection, mode, createSingleton = false }: Co
         toast.success('Collection updated successfully')
       }
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after collection submit:', syncError)
         })
       }

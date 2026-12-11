@@ -386,7 +386,7 @@ describe('entriesService', () => {
       }
     })
 
-    it.each([...entryStatuses])('accepts valid create status %s', async (status: EntryStatus) => {
+    it.each(['draft', 'scheduled', 'published'] as const)('accepts valid create status %s', async (status: EntryStatus) => {
       const collection = makeCollectionRow({ id: 'c1' })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
       mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(undefined)
@@ -398,12 +398,35 @@ describe('entriesService', () => {
         data: { title: 'Test' },
       })
 
+      // P2-3: create has no publishAt, so 'scheduled' can never be armed.
+      if (status === 'scheduled') {
+        expect(result.success).toBe(false)
+        if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+        expect(mockEntriesRepo.create).not.toHaveBeenCalled()
+        return
+      }
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data.status).toBe(status)
       }
     })
 
+it('rejects create status archived (draft -> archived is not a legal transition)', async () => {
+      const collection = makeCollectionRow({ id: 'c1' })
+      mockCollectionsRepo.findById.mockResolvedValue(collection)
+
+      const result = await entriesService.create(db, {
+        collectionId: 'c1',
+        status: 'archived',
+        data: { title: 'Test' },
+      })
+
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('INVALID_TRANSITION')
+      }
+      expect(mockEntriesRepo.create).not.toHaveBeenCalled()
+    })
     it('derives slug from title field', async () => {
       const collection = makeCollectionRow({ id: 'c1' })
       mockCollectionsRepo.findById.mockResolvedValue(collection)
@@ -652,6 +675,7 @@ describe('entriesService', () => {
         db,
         'e1',
         expect.objectContaining({ version: 2 }),
+        undefined,
         undefined
       )
     })
@@ -689,7 +713,7 @@ describe('entriesService', () => {
       expectServiceFailure(result, 'VALIDATION_ERROR')
     })
 
-    it.each([...entryStatuses])('accepts valid update status %s', async (status: EntryStatus) => {
+    it.each(['draft', 'scheduled', 'published'] as const)('accepts valid update status %s', async (status: EntryStatus) => {
       const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1 })
       mockEntriesRepo.findById.mockResolvedValue(existing)
       mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
@@ -697,11 +721,161 @@ describe('entriesService', () => {
       const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status })
       mockEntriesRepo.update.mockResolvedValue(updated)
 
-      const result = await entriesService.update(db, 'e1', { status })
+      // P2-3: moving to 'scheduled' requires a resulting publishAt.
+      const result = await entriesService.update(db, 'e1', {
+        status,
+        ...(status === 'scheduled' ? { publishAt: '2099-01-01T00:00:00.000Z' } : {}),
+      })
       expect(result.success).toBe(true)
       if (result.success) {
         expect(result.data.status).toBe(status)
       }
+    })
+
+it('rejects draft -> archived update with INVALID_TRANSITION', async () => {
+      const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1 })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+
+      const result = await entriesService.update(db, 'e1', { status: 'archived' })
+      expect(result.success).toBe(false)
+      if (!result.success) {
+        expect(result.error.code).toBe('INVALID_TRANSITION')
+      }
+      expect(mockEntriesRepo.update).not.toHaveBeenCalled()
+    })
+
+    it('allows published -> archived update (legal lifecycle transition)', async () => {
+      const existing = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 1, status: 'published' })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+      const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status: 'archived' })
+      mockEntriesRepo.update.mockResolvedValue(updated)
+
+      const result = await entriesService.update(db, 'e1', { status: 'archived' })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.status).toBe('archived')
+      }
+    })
+    it('clears publishAt/unpublishAt and flags scheduleSuperseded on status change', async () => {
+      const existing = makeEntryRow({
+        id: 'e1',
+        collectionId: 'c1',
+        version: 1,
+        status: 'published',
+        publishAt: '2026-01-01T00:00:00.000Z',
+        unpublishAt: '2026-12-31T00:00:00.000Z',
+      })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+      mockEntriesRepo.update.mockResolvedValue(
+        makeEntryRow({
+          id: 'e1',
+          collectionId: 'c1',
+          version: 2,
+          status: 'draft',
+          publishAt: null,
+          unpublishAt: null,
+        })
+      )
+
+      const result = await entriesService.update(db, 'e1', { status: 'draft' })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.scheduleSuperseded).toBe(true)
+      }
+      expect(mockEntriesRepo.update).toHaveBeenCalledWith(
+        db,
+        'e1',
+        expect.objectContaining({ publishAt: null, unpublishAt: null }),
+        undefined,
+        'published'
+      )
+    })
+
+    it('reports INVALID_TRANSITION when a concurrent writer changed status first (P2-4)', async () => {
+      const existing = makeEntryRow({
+        id: 'e1',
+        collectionId: 'c1',
+        version: 1,
+        status: 'scheduled',
+        publishAt: '2099-01-01T00:00:00.000Z',
+      })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.update.mockResolvedValue(undefined)
+
+      const result = await entriesService.update(db, 'e1', { status: 'published' })
+      expect(result.success).toBe(false)
+      if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+      expect(mockEntriesRepo.update).toHaveBeenCalledWith(
+        db,
+        'e1',
+        expect.objectContaining({ status: 'published' }),
+        undefined,
+        'scheduled'
+      )
+      expect(mockEntriesRepo.createVersion).not.toHaveBeenCalled()
+    })
+
+    it('flags scheduleSuperseded when leaving scheduled status even without timestamps', async () => {
+      const existing = makeEntryRow({
+        id: 'e1',
+        collectionId: 'c1',
+        version: 1,
+        status: 'scheduled',
+        publishAt: null,
+        unpublishAt: null,
+      })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+      mockEntriesRepo.update.mockResolvedValue(
+        makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status: 'draft' })
+      )
+
+      const result = await entriesService.update(db, 'e1', { status: 'draft' })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.scheduleSuperseded).toBe(true)
+      }
+    })
+
+    it('preserves unpublishAt on a same-status data edit', async () => {
+      const existing = makeEntryRow({
+        id: 'e1',
+        collectionId: 'c1',
+        version: 1,
+        status: 'published',
+        publishAt: '2026-01-01T00:00:00.000Z',
+        unpublishAt: '2026-12-31T00:00:00.000Z',
+      })
+      mockEntriesRepo.findById.mockResolvedValue(existing)
+      mockCollectionsRepo.findById.mockResolvedValue(makeCollectionRow({ id: 'c1' }))
+      mockEntriesRepo.createVersion.mockResolvedValue({} as unknown)
+      mockEntriesRepo.update.mockResolvedValue(
+        makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status: 'published' })
+      )
+
+      const result = await entriesService.update(db, 'e1', {
+        status: 'published',
+        data: { title: 'New' },
+      })
+      expect(result.success).toBe(true)
+      if (result.success) {
+        expect(result.data.scheduleSuperseded).toBeUndefined()
+      }
+      const call = mockEntriesRepo.update.mock.calls[0] as unknown as [
+        unknown,
+        string,
+        Record<string, unknown>,
+        unknown,
+      ]
+      expect(call[2].publishAt).toBeUndefined()
+      expect(call[2].unpublishAt).toBeUndefined()
     })
 
     it('rejects duplicate slug on update', async () => {
@@ -752,6 +926,7 @@ describe('entriesService', () => {
         db,
         'e1',
         expect.objectContaining({ slug: 'new-slug' }),
+        undefined,
         undefined
       )
     })

@@ -11,7 +11,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { useCurrentTenantSlug } from '@/features/tenants/api'
 import { logger } from '@/lib/logger'
 import {
@@ -47,8 +47,8 @@ const webhookFormSchema = z.object({
     })
   ),
   retryConfig: z.object({
-    maxRetries: z.number().int().min(0).max(10),
-    timeout: z.number().int().min(1000).max(60000),
+    maxRetries: z.number().int().min(1).max(5),
+    timeout: z.number().int().min(5000).max(60000),
   }),
   status: z.enum(['enabled', 'disabled']),
 })
@@ -147,7 +147,7 @@ export function WebhookForm({ webhook, mode }: WebhookFormProps) {
         toast.success('Webhook updated successfully')
       }
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after webhook submit:', syncError)
         })
       }

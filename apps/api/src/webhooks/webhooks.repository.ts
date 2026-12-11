@@ -1,4 +1,4 @@
-import { and, count, desc, eq, sql } from 'drizzle-orm'
+import { and, count, desc, eq, sql, type SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { webhookDeliveries, webhooks } from '@/database/schema/webhooks.schema'
 
@@ -22,6 +22,27 @@ function resolveTenantScope(tenantId?: string): string {
   return tenantId ?? 'global'
 }
 
+/** Ceiling for per-event fanout: one event enqueues at most this many deliveries. */
+export const WEBHOOK_FANOUT_CEILING = 100
+
+/**
+ * SQL form of the producer's canDeliver tenant normalization: trim, with
+ * empty/NULL collapsing to 'global' (legacy rows may carry either).
+ */
+export function normalizedTenantScopeSql(): SQL {
+  return sql`coalesce(nullif(trim(${webhooks.tenantId}), ''), 'global')`
+}
+
+export async function countEnabledByTenant(db: Database, tenantScope: string): Promise<number> {
+  const rows = await db
+    .select({ value: count() })
+    .from(webhooks)
+    .where(and(eq(normalizedTenantScopeSql(), tenantScope), eq(webhooks.enabled, true)))
+    .all()
+  const value = rows[0]?.value
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
 async function fetchSummaryRows(
   query: { all?: () => Promise<SummaryRows> } & PromiseLike<SummaryRows>
 ): Promise<SummaryRows> {
@@ -34,6 +55,14 @@ function summaryCount(value: unknown): number {
 }
 
 type SummaryRows = Array<Partial<WebhookStatusSummary> & { value?: number }>
+
+/**
+ * Per-tenant webhook registration cap (mirrors MAIN). Without it N is
+ * caller-controlled and every row becomes a queue message per event,
+ * silently truncated at the producer fan-out ceiling instead of refused
+ * at creation.
+ */
+export const WEBHOOK_MAX_PER_TENANT = 100
 
 export const webhooksRepository = {
   async findAll(db: Database, tenantId?: string, options: { limit?: number } = {}): Promise<WebhookRow[]> {
@@ -151,7 +180,7 @@ export const webhooksRepository = {
     options?: { limit?: number; offset?: number; tenantId?: string }
   ): Promise<WebhookDeliveryRow[]> {
     const limit = Math.min(100, Math.max(1, options?.limit ?? 50))
-    const offset = Math.max(0, options?.offset ?? 0)
+    const offset = Math.max(0, Math.floor(options?.offset ?? 0) || 0)
 
     if (options?.tenantId) {
       const tenantScope = resolveTenantScope(options.tenantId)

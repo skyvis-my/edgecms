@@ -63,6 +63,107 @@ type CreateWebhookInput = {
 
 type UpdateWebhookInput = Partial<CreateWebhookInput>
 
+/**
+ * Wire shapes vs admin shapes.
+ *
+ * The server speaks {headers, enabled, retryMaxRetries, retryTimeout(seconds)}
+ * and redacts `secret` outside create responses; the admin UI historically
+ * sent {customHeaders, status, retryConfig{maxRetries, timeout(ms)}} — which
+ * the server schema strips field-by-field, so user-set headers/retry policy
+ * silently never applied and a webhook disabled in the UI stayed enabled.
+ * These mappers are the single boundary translation in both directions.
+ * Server bounds mirrored here: retryMaxRetries 1..5, retryTimeout 5..120s.
+ */
+type ServerWebhookRow = {
+  id: string
+  url: string
+  events?: WebhookEventType[]
+  headers?: Record<string, string> | null
+  secret?: string
+  enabled?: boolean
+  retryMaxRetries?: number
+  retryTimeout?: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+type ServerWebhookInput = {
+  url?: string
+  events?: WebhookEventType[]
+  headers?: Record<string, string>
+  enabled?: boolean
+  retryMaxRetries?: number
+  retryTimeout?: number
+}
+
+export function toWebhookDefinition(row: ServerWebhookRow): WebhookDefinition {
+  return {
+    id: row.id,
+    url: row.url,
+    events: row.events ?? [],
+    customHeaders: row.headers ?? {},
+    // Redacted by the server outside create responses; '' keeps the form's
+    // controlled input and copy guard (`if (webhook?.secret)`) honest.
+    secret: row.secret ?? '',
+    retryConfig: {
+      maxRetries: row.retryMaxRetries ?? 3,
+      timeout: (row.retryTimeout ?? 30) * 1000,
+    },
+    status: row.enabled === false ? 'disabled' : 'enabled',
+    createdAt: row.createdAt ?? '',
+    updatedAt: row.updatedAt ?? '',
+  }
+}
+
+export function toServerWebhookInput(
+  input: CreateWebhookInput | UpdateWebhookInput
+): ServerWebhookInput {
+  const body: ServerWebhookInput = {}
+  if (input.url !== undefined) body.url = input.url
+  if (input.events !== undefined) body.events = input.events
+  if (input.customHeaders !== undefined) body.headers = input.customHeaders
+  if (input.status !== undefined) body.enabled = input.status === 'enabled'
+  if (input.retryConfig !== undefined) {
+    body.retryMaxRetries = Math.min(5, Math.max(1, Math.trunc(input.retryConfig.maxRetries)))
+    body.retryTimeout = Math.min(120, Math.max(5, Math.round(input.retryConfig.timeout / 1000)))
+  }
+  return body
+}
+
+type ServerWebhookDeliveryRow = {
+  id: string
+  webhookId: string
+  eventType: string
+  status?: string
+  attempts?: number
+  responseStatus?: number | null
+  responseBody?: string | null
+  lastAttemptAt?: string | null
+  createdAt?: string
+}
+
+export function toWebhookDelivery(row: ServerWebhookDeliveryRow): WebhookDelivery {
+  return {
+    id: row.id,
+    webhookId: row.webhookId,
+    eventType: row.eventType as WebhookEventType,
+    status:
+      row.status === 'delivered' || row.status === 'failed' ? row.status : 'pending',
+    responseStatusCode: row.responseStatus ?? undefined,
+    responseBody: row.responseBody ?? undefined,
+    retryCount: row.attempts ?? 0,
+    createdAt: row.createdAt ?? '',
+    deliveredAt:
+      row.status === 'delivered' ? (row.lastAttemptAt ?? undefined) : undefined,
+  }
+}
+
+type ServerTestWebhookResponse = {
+  status: number
+  body: string
+  success: boolean
+}
+
 export type WebhookDelivery = {
   id: string
   webhookId: string
@@ -99,7 +200,7 @@ function buildOptimisticWebhook(input: CreateWebhookInput): WebhookDefinition {
 const createWebhookDescriptor: OfflineMutationDescriptor<CreateWebhookInput> = {
   method: 'POST',
   path: () => '/admin/webhooks',
-  body: (input) => input,
+  body: (input) => toServerWebhookInput(input),
 }
 
 const updateWebhookDescriptor: OfflineMutationDescriptor<{
@@ -108,7 +209,7 @@ const updateWebhookDescriptor: OfflineMutationDescriptor<{
 }> = {
   method: 'PUT',
   path: ({ id }) => `/admin/webhooks/${id}`,
-  body: ({ input }) => input,
+  body: ({ input }) => toServerWebhookInput(input),
 }
 
 const deleteWebhookDescriptor: OfflineMutationDescriptor<string> = {
@@ -119,8 +220,9 @@ const deleteWebhookDescriptor: OfflineMutationDescriptor<string> = {
 export function useWebhooks() {
   return useQuery({
     queryKey: webhooksKeys.all,
-    queryFn: async () => {
-      return edenGet<WebhookDefinition[]>('/admin/webhooks')
+    queryFn: async ({ signal }) => {
+      const rows = await edenGet<ServerWebhookRow[]>('/admin/webhooks', { signal })
+      return rows.map(toWebhookDefinition)
     },
     staleTime: 5 * 60 * 1000,
   })
@@ -129,8 +231,9 @@ export function useWebhooks() {
 export function useWebhook(id: string) {
   return useQuery({
     queryKey: webhooksKeys.detail(id),
-    queryFn: async () => {
-      return edenGet<WebhookDefinition>(`/admin/webhooks/${id}`)
+    queryFn: async ({ signal }) => {
+      const row = await edenGet<ServerWebhookRow>(`/admin/webhooks/${id}`, { signal })
+      return toWebhookDefinition(row)
     },
     enabled: !!id,
     staleTime: 5 * 60 * 1000,
@@ -144,7 +247,10 @@ export function useCreateWebhook() {
     { previousWebhooks: WebhookDefinition[] }
   >({
     descriptor: createWebhookDescriptor,
-    runOnline: (input) => edenPost<WebhookDefinition>('/admin/webhooks', input),
+    runOnline: async (input) =>
+      toWebhookDefinition(
+        await edenPost<ServerWebhookRow>('/admin/webhooks', toServerWebhookInput(input))
+      ),
     buildOfflineResult: (_queryClient, input) => buildOptimisticWebhook(input),
     onMutateOptimistic: async (queryClient, input) => {
       const previousWebhooks = await snapshotListQuery<WebhookDefinition>(
@@ -172,7 +278,10 @@ export function useUpdateWebhook() {
     { previousWebhooks: WebhookDefinition[]; previousDetail: WebhookDefinition | null; id: string }
   >({
     descriptor: updateWebhookDescriptor,
-    runOnline: ({ id, input }) => edenPut<WebhookDefinition>(`/admin/webhooks/${id}`, input),
+    runOnline: async ({ id, input }) =>
+      toWebhookDefinition(
+        await edenPut<ServerWebhookRow>(`/admin/webhooks/${id}`, toServerWebhookInput(input))
+      ),
     buildOfflineResult: (queryClient, { id, input }) => {
       const cached = queryClient.getQueryData<WebhookDefinition>(webhooksKeys.detail(id))
       return {
@@ -248,8 +357,9 @@ export function useDeleteWebhook() {
 
 export function useTestWebhook() {
   return useMutation({
-    mutationFn: async (id: string) => {
-      return edenPost<TestWebhookResponse>(`/admin/webhooks/${id}/test`, {})
+    mutationFn: async (id: string): Promise<TestWebhookResponse> => {
+      const result = await edenPost<ServerTestWebhookResponse>(`/admin/webhooks/${id}/test`, {})
+      return { statusCode: result.status, body: result.body, success: result.success }
     },
   })
 }
@@ -257,8 +367,14 @@ export function useTestWebhook() {
 export function useWebhookDeliveries(webhookId: string) {
   return useQuery({
     queryKey: webhooksKeys.deliveries(webhookId),
-    queryFn: async () => {
-      return edenGet<WebhookDelivery[]>(`/admin/webhooks/${webhookId}/deliveries`)
+    queryFn: async ({ signal }) => {
+      // Ticket 9: the API returns a paginated object ({ deliveries, total }),
+      // not a bare array — mapping the envelope itself crashed the log view.
+      const payload = await edenGet<{ deliveries: ServerWebhookDeliveryRow[]; total: number }>(
+        `/admin/webhooks/${webhookId}/deliveries`,
+        { signal }
+      )
+      return payload.deliveries.map(toWebhookDelivery)
     },
     enabled: !!webhookId,
     staleTime: 60 * 1000,

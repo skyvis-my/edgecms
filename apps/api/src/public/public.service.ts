@@ -419,6 +419,7 @@ async function finalizeSnapshotMiss<T extends object>(params: {
   db: Database
   kv: KVNamespace
   versionedKey: string
+  baseKey: string
   tracker: CacheMetadataTracker
   cacheTag: string
   snapshot: T
@@ -433,6 +434,7 @@ async function finalizeSnapshotMiss<T extends object>(params: {
     db,
     kv,
     versionedKey,
+    baseKey,
     tracker,
     cacheTag,
     snapshot,
@@ -470,7 +472,12 @@ async function finalizeSnapshotMiss<T extends object>(params: {
   )
   scheduleDeferredWork(
     waitUntil,
-    Promise.resolve(snapshotService.storeCacheTags(db, versionedKey, tags)),
+    // Stable index key replaces existing rows regardless of snapshot version.
+    // Storing under versionedKey made every row sweep-eligible legacy noise
+    // (sweepCacheTags deletes v-prefixed keys), so purges silently missed.
+    Promise.resolve(
+      snapshotService.storeCacheTags(db, tenantId ? `${tenantId}:${baseKey}` : baseKey, tags)
+    ),
     'public_store_cache_tags'
   )
 
@@ -610,7 +617,7 @@ export const publicService = {
       resolveCollection,
       waitUntil,
     } = params
-    const filterHash = hashFilterParams(filters, sort ?? [])
+    const filterHash = await hashFilterParams(filters, sort ?? [])
     const tracker = new CacheMetadataTracker()
     const baseKey = `snapshot:${collectionSlug}:${locale}:list:${page}:${perPage}:${filterHash}`
     const probe = await probeSnapshotCache({ kv, tracker, baseKey, collectionSlug, locale, tenantId })
@@ -659,6 +666,7 @@ export const publicService = {
         db,
         kv,
         versionedKey,
+        baseKey,
         tracker,
         cacheTag,
         snapshot: generatedSnapshot,
@@ -749,6 +757,7 @@ export const publicService = {
         db,
         kv,
         versionedKey,
+        baseKey,
         tracker,
         cacheTag,
         snapshot: generatedSnapshot,
@@ -831,6 +840,7 @@ export const publicService = {
         db,
         kv,
         versionedKey,
+        baseKey,
         tracker,
         cacheTag,
         snapshot: generatedSnapshot,

@@ -52,8 +52,8 @@ const rollbackDescriptor: OfflineMutationDescriptor<{ entryId: string; versionId
 export function useVersions(entryId: string, page = 1) {
   return useQuery({
     queryKey: versionsKeys.list(entryId, page),
-    queryFn: async () => {
-      return edenGet<VersionsListResponse>(`/admin/entries/${entryId}/versions?page=${page}`)
+    queryFn: async ({ signal }) => {
+      return edenGet<VersionsListResponse>(`/admin/entries/${entryId}/versions?page=${page}`, { signal })
     },
     enabled: !!entryId,
     staleTime: 5 * 60 * 1000,
@@ -63,8 +63,8 @@ export function useVersions(entryId: string, page = 1) {
 export function useVersion(entryId: string, versionId: string) {
   return useQuery({
     queryKey: versionsKeys.detail(entryId, versionId),
-    queryFn: async () => {
-      return edenGet<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}`)
+    queryFn: async ({ signal }) => {
+      return edenGet<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}`, { signal })
     },
     enabled: !!entryId && !!versionId,
     staleTime: 5 * 60 * 1000,
@@ -74,10 +74,10 @@ export function useVersion(entryId: string, versionId: string) {
 export function useVersionDiff(entryId: string, v1: string, v2: string) {
   return useQuery({
     queryKey: versionsKeys.diff(entryId, v1, v2),
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const response = await edenGet<{ diffs: VersionDiff[] }>(
         `/admin/entries/${entryId}/versions/${v1}/diff/${v2}`
-      )
+      , { signal })
       return response.diffs
     },
     enabled: !!entryId && !!v1 && !!v2,

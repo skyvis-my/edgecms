@@ -197,6 +197,44 @@ describe('rbacService', () => {
       expect(result.data[1]).toMatchObject({ subject: 'entry:*', action: 'read' })
     })
 
+    it('shares the cache across drizzle wrappers over the same D1 client (W4-02)', async () => {
+      mockRbacRepository.findRoleByTenantAndName.mockResolvedValue({
+        id: 'r-shared',
+        tenantId: 't-shared',
+        name: 'custom-role',
+      })
+      mockRbacRepository.findPermissionsByRole.mockResolvedValue([
+        { id: 'p1', roleId: 'r-shared', subject: 'collection:blog', action: 'update' },
+      ])
+      const sharedClient = {}
+      const dbA = { $client: sharedClient } as unknown as Database
+      const dbB = { $client: sharedClient } as unknown as Database
+
+      const first = await rbacService.getEffectivePermissions(dbA, 't-shared', 'custom-role')
+      const second = await rbacService.getEffectivePermissions(dbB, 't-shared', 'custom-role')
+
+      expect(first.success).toBe(true)
+      expect(second.success).toBe(true)
+      expect(mockRbacRepository.findRoleByTenantAndName).toHaveBeenCalledTimes(1)
+      expect(mockRbacRepository.findPermissionsByRole).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not share the cache across different D1 clients', async () => {
+      mockRbacRepository.findRoleByTenantAndName.mockResolvedValue({
+        id: 'r-split',
+        tenantId: 't-split',
+        name: 'custom-role',
+      })
+      mockRbacRepository.findPermissionsByRole.mockResolvedValue([])
+      const dbA = { $client: {} } as unknown as Database
+      const dbB = { $client: {} } as unknown as Database
+
+      await rbacService.getEffectivePermissions(dbA, 't-split', 'custom-role')
+      await rbacService.getEffectivePermissions(dbB, 't-split', 'custom-role')
+
+      expect(mockRbacRepository.findRoleByTenantAndName).toHaveBeenCalledTimes(2)
+    })
+
     it('returns error when role not found', async () => {
       mockRbacRepository.findRoleByTenantAndName.mockResolvedValue(undefined)
 

@@ -38,7 +38,10 @@ export function parseSeedOptions(
     allowProduction: args.includes('--allow-production'),
     ...(skipMigrations ? { skipMigrations: true } : {}),
     email: getArg(args, '--email') ?? env.E2E_ADMIN_EMAIL ?? 'smoke.admin@example.com',
-    password: getArg(args, '--password') ?? env.E2E_ADMIN_PASSWORD ?? 'SmokePassw0rd!',
+    // No shipped default password: generate per-seed and print it below so
+    // the operator can pass it to the smoke run explicitly.
+    password:
+      getArg(args, '--password') ?? env.E2E_ADMIN_PASSWORD ?? `Smoke-${crypto.randomUUID().slice(0, 12)}!`,
     tenantSlug: getArg(args, '--tenant-slug') ?? env.E2E_TENANT_SLUG ?? 'smoke',
     tenantName: getArg(args, '--tenant-name') ?? env.E2E_TENANT_NAME ?? 'Smoke Tenant',
     collectionSlug: getArg(args, '--collection-slug') ?? env.E2E_COLLECTION_SLUG ?? 'smoke-posts',
@@ -220,11 +223,11 @@ export async function main(args = Bun.argv.slice(2)) {
 
   console.log('Smoke seed applied.')
   console.log(`E2E_ADMIN_EMAIL=${options.email}`)
-  console.log('E2E_ADMIN_PASSWORD=<seed password>')
+  console.log(`E2E_ADMIN_PASSWORD=${options.password}`)
   console.log(`E2E_TENANT_SLUG=${options.tenantSlug}`)
   console.log(`E2E_COLLECTION_SLUG=${options.collectionSlug}`)
   console.log(
-    `Run: E2E_ADMIN_EMAIL=${options.email} E2E_ADMIN_PASSWORD=<seed password> E2E_TENANT_SLUG=${options.tenantSlug} E2E_COLLECTION_SLUG=${options.collectionSlug} bun run smoke:e2e:${options.env === 'local' ? 'local-live' : 'remote'} -- --live-persisted`
+    `Run: E2E_ADMIN_EMAIL=${options.email} E2E_ADMIN_PASSWORD=${options.password} E2E_TENANT_SLUG=${options.tenantSlug} E2E_COLLECTION_SLUG=${options.collectionSlug} bun run smoke:e2e:${options.env === 'local' ? 'local-live' : 'remote'} -- --live-persisted`
   )
 }
 

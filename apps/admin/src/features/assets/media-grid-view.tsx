@@ -1,10 +1,56 @@
 import { Download, FolderOpen, Image as ImageIcon } from 'lucide-react'
-import type { RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import type { Asset } from './api'
 import type { AssetEntry, FolderEntry } from './media-manager-types'
 import { formatBytes, splitAssetFilename } from './media-utils'
+
+const VIRTUALIZE_MIN_ASSETS = 48
+const GRID_GAP_PX = 12
+const OVERSCAN_ROWS = 2
+
+export interface GridWindow {
+  virtualized: boolean
+  totalRows: number
+  startRow: number
+  endRow: number
+  startIndex: number
+  endIndex: number
+}
+
+/**
+ * Pure windowing math for the asset grid. Virtualization engages only with a
+ * measured row pitch and more than VIRTUALIZE_MIN_ASSETS entries; otherwise
+ * the window covers everything (the unmeasured/jsdom fallback).
+ */
+export function computeGridWindow(args: {
+  count: number
+  columns: number
+  rowPitch: number
+  viewportTop: number
+  viewportHeight: number
+}): GridWindow {
+  const { count, columns, rowPitch, viewportTop, viewportHeight } = args
+  const totalRows = Math.ceil(count / Math.max(1, columns))
+  const virtualized = rowPitch > 0 && count > VIRTUALIZE_MIN_ASSETS
+  if (!virtualized) {
+    return { virtualized, totalRows, startRow: 0, endRow: totalRows, startIndex: 0, endIndex: count }
+  }
+  const startRow = Math.max(0, Math.floor(viewportTop / rowPitch) - OVERSCAN_ROWS)
+  const endRow = Math.min(
+    totalRows,
+    Math.ceil((viewportTop + viewportHeight) / rowPitch) + OVERSCAN_ROWS
+  )
+  return {
+    virtualized,
+    totalRows,
+    startRow,
+    endRow,
+    startIndex: startRow * columns,
+    endIndex: Math.min(count, endRow * columns),
+  }
+}
 
 const DRAG_ASSETS_DATA_TYPE = 'application/x-edgecms-assets'
 const DRAG_FOLDER_DATA_TYPE = 'application/x-edgecms-folder'
@@ -29,7 +75,8 @@ export interface MediaGridViewProps {
   onContextMenuFolder: (event: React.MouseEvent, entry: FolderEntry) => void
   onFolderDrop: (targetPath: string, event: React.DragEvent) => Promise<void> | void
   selectedAssetIds: string[]
-  visibleAssetIds: string[]
+  selectedAssetIdSet: ReadonlySet<string>
+  visibleIndexById: ReadonlyMap<string, number>
   handleAssetClick: (id: string, index: number, event: React.MouseEvent) => void
   openPreviewAt: (id: string) => void
   onContextMenuAsset: (event: React.MouseEvent, entry: AssetEntry, index: number) => void
@@ -67,7 +114,8 @@ export function MediaGridView({
   onContextMenuFolder,
   onFolderDrop,
   selectedAssetIds,
-  visibleAssetIds,
+  selectedAssetIdSet,
+  visibleIndexById,
   handleAssetClick,
   openPreviewAt,
   onContextMenuAsset,
@@ -77,6 +125,98 @@ export function MediaGridView({
   clearHoverPreview,
   formatUpdatedDate,
 }: MediaGridViewProps) {
+  // Windowed rendering: past VIRTUALIZE_MIN_ASSETS the grid renders only the
+  // rows intersecting the viewport (plus overscan), with spacer divs keeping
+  // the scroll height honest. Unmeasured environments (jsdom, width 0) fall
+  // back to rendering everything.
+  const gridWrapRef = useRef<HTMLDivElement>(null)
+  const [rowPitch, setRowPitch] = useState(0)
+  const [viewportTop, setViewportTop] = useState(0)
+  const [viewportWidth, setViewportWidth] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 0
+  )
+
+  const scrollRafRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const wrap = gridWrapRef.current
+    if (!wrap) return
+    const measurePitch = () => {
+      const firstCard = wrap.querySelector('[data-asset-card]')
+      if (firstCard) {
+        const height = firstCard.getBoundingClientRect().height
+        if (height > 0) {
+          setRowPitch((prev) => {
+            const next = height + GRID_GAP_PX
+            return prev === next ? prev : next
+          })
+        }
+      }
+    }
+    const updateViewportTop = () => {
+      scrollRafRef.current = null
+      const next = -wrap.getBoundingClientRect().top
+      setViewportTop((prev) => (Math.abs(prev - next) < 1 ? prev : next))
+    }
+    // rAF-throttle: coalesce a burst of scroll events into one layout read +
+    // state update per frame instead of one per event (W4-05R F4 parity).
+    const onScroll = () => {
+      if (scrollRafRef.current !== null) return
+      if (typeof window.requestAnimationFrame === 'function') {
+        scrollRafRef.current = window.requestAnimationFrame(updateViewportTop)
+      } else {
+        updateViewportTop()
+      }
+    }
+    const onResize = () => {
+      setViewportWidth(window.innerWidth)
+      measurePitch()
+      onScroll()
+    }
+    measurePitch()
+    updateViewportTop()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onResize)
+      if (scrollRafRef.current !== null) window.cancelAnimationFrame(scrollRafRef.current)
+    }
+  }, [])
+
+  // Re-measure once cards exist: the mount pass runs against the loading
+  // skeleton (no [data-asset-card] yet), which left rowPitch at 0 and the
+  // virtualization permanently disengaged until a window resize (W4-05R parity).
+  const assetCount = assetEntries.length
+  useEffect(() => {
+    if (assetCount === 0) return
+    const wrap = gridWrapRef.current
+    const firstCard = wrap?.querySelector('[data-asset-card]')
+    if (firstCard) {
+      const height = firstCard.getBoundingClientRect().height
+      if (height > 0) {
+        setRowPitch((prev) => {
+          const next = height + GRID_GAP_PX
+          return prev === next ? prev : next
+        })
+      }
+    }
+  }, [assetCount])
+
+  const columns = viewportWidth >= 1024 ? 4 : viewportWidth >= 640 ? 2 : 1
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 768
+  const gridWindow = computeGridWindow({
+    count: assetEntries.length,
+    columns,
+    rowPitch,
+    viewportTop,
+    viewportHeight,
+  })
+  const { virtualized, totalRows, startRow, endRow, startIndex, endIndex } = gridWindow
+  const visibleEntries = virtualized
+    ? assetEntries.slice(startIndex, endIndex)
+    : assetEntries
+
   return (
     <div className='space-y-3'>
       {(newFolderDraft !== null || folderEntries.length > 0) && (
@@ -157,18 +297,22 @@ export function MediaGridView({
         </div>
       )}
 
-      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-        {assetEntries.map((entry, idx) => {
+      <div ref={gridWrapRef}>
+        {virtualized && <div style={{ height: startRow * rowPitch }} />}
+        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+        {visibleEntries.map((entry, localIdx) => {
+          const idx = startIndex + localIdx
           const asset = entry.asset
-          const previewPath = getPreviewPath(asset, ['medium', 'small'])
-          const isSelected = selectedAssetIds.includes(asset.id)
-          const assetIndex = visibleAssetIds.indexOf(asset.id)
+          const previewPath = getPreviewPath(asset, ['thumbnail', 'small'])
+          const isSelected = selectedAssetIdSet.has(asset.id)
+          const assetIndex = visibleIndexById.get(asset.id) ?? idx
           const dragIds = isSelected ? selectedAssetIds : [asset.id]
           const { basename, folder } = splitAssetFilename(asset.filename)
 
           return (
             <div
               key={`asset:${asset.id}`}
+              data-asset-card='true'
               className={cn(
                 'group relative flex h-full cursor-pointer flex-col rounded-lg border bg-card',
                 'border-border'
@@ -224,6 +368,7 @@ export function MediaGridView({
                     alt={asset.filename}
                     className='h-full w-full object-cover'
                     loading='lazy'
+                    decoding='async'
                   />
                 ) : (
                   <div className='flex h-full items-center justify-center text-muted-foreground'>
@@ -241,6 +386,8 @@ export function MediaGridView({
             </div>
           )
         })}
+        </div>
+        {virtualized && <div style={{ height: (totalRows - endRow) * rowPitch }} />}
       </div>
     </div>
   )

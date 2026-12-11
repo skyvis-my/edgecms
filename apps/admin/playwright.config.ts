@@ -16,7 +16,7 @@ const frontendWebServer = {
 
 const apiWebServer = {
   command:
-    `bun run dev --port 8787 --var BETTER_AUTH_SECRET:test-secret-at-least-32-characters --var SUPER_ADMIN_EMAILS:${superAdminEmails}`,
+    `bun run dev --port 8787 --var BETTER_AUTH_SECRET:${process.env.PLAYWRIGHT_BETTER_AUTH_SECRET ?? 'test-secret-at-least-32-characters'} --var SUPER_ADMIN_EMAILS:${superAdminEmails}`,
   cwd: '../api',
   url: 'http://127.0.0.1:8787',
   reuseExistingServer: !process.env.CI,

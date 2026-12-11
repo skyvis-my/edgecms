@@ -35,9 +35,15 @@ function chainableSelect(rows: unknown[]) {
   const all = vi.fn(async () => rows)
   const limit = vi.fn(() => ({ all }))
   const orderBy = vi.fn(() => ({ limit, all }))
-  const where = vi.fn(() => ({ orderBy, limit, all }))
+  // .get() backs the sweeper's cancelled-branch re-read (ticket 39): the
+  // first row's status stands in for the stored intent row.
+  const get = vi.fn(async () => {
+    const row = rows[0] as { status?: unknown } | undefined
+    return row ? { status: row.status } : undefined
+  })
+  const where = vi.fn(() => ({ orderBy, limit, all, get }))
   const from = vi.fn(() => ({ where }))
-  return { select: vi.fn(() => ({ from })), all, limit, orderBy, where }
+  return { select: vi.fn(() => ({ from })), all, limit, orderBy, where, get }
 }
 
 function chainableUpdate(returningRows: unknown[] = [{ id: 'x' }]) {
@@ -182,7 +188,9 @@ describe('sweepScheduleIntents', () => {
 
     expect(result.stale).toBe(1)
     expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
-    expect(mockSchedulerService.cancelSchedule).not.toHaveBeenCalled()
+    // Cancel-first (ticket 39): the superseded arm is disarmed before the
+    // intent settles, mirroring the MAIN sweeper.
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledWith(env, 'e1', 'publish')
   })
 
   it('marks intents for deleted entries stale', async () => {

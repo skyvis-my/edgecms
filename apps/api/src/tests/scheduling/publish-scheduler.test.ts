@@ -110,11 +110,14 @@ describe('PublishScheduler Durable Object', () => {
 
       const queue = mockState.getStorageValue<PendingTransition[]>('pending_transitions')
       expect(queue).toHaveLength(1)
-      expect(queue?.[0]).toEqual({
-        entryId,
-        transitionType: 'publish',
-        scheduledAt,
-      })
+      expect(queue?.[0]).toEqual(
+        expect.objectContaining({
+          entryId,
+          transitionType: 'publish',
+          scheduledAt,
+          dueMs: Date.parse(scheduledAt),
+        })
+      )
     })
 
     it('should maintain sorted order by scheduledAt', async () => {
@@ -258,6 +261,42 @@ describe('PublishScheduler Durable Object', () => {
         expect.stringContaining('version:posts:en'),
         expect.any(String)
       )
+    })
+
+    it('awaits deferred work registered during a transition before alarm returns (ticket 42)', async () => {
+      const { executeCommand } = await import('@/commands/engine')
+      const mockExecuteCommand = executeCommand as unknown as ReturnType<typeof vi.fn>
+
+      let deferredSettled = false
+      const deferred = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          deferredSettled = true
+          resolve()
+        }, 10)
+      })
+      mockExecuteCommand.mockImplementationOnce(
+        async (ctx: { executionCtx?: { waitUntil: (p: Promise<unknown>) => void } }) => {
+          ctx.executionCtx?.waitUntil(deferred)
+          return {
+            commandId: 'test-command-id',
+            type: 'publishNow',
+            status: 'success',
+            executedAt: new Date().toISOString(),
+          }
+        }
+      )
+
+      const now = Date.now()
+      await scheduler.addPendingTransition(
+        'entry-drain',
+        'publish',
+        new Date(now - 60000).toISOString(),
+        { collectionSlug: 'posts', locales: ['en'] }
+      )
+
+      await scheduler.alarm()
+
+      expect(deferredSettled).toBe(true)
     })
 
     it('should process all due transitions', async () => {

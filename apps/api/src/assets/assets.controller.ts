@@ -11,10 +11,35 @@ import {
   type UploadAssetInput,
 } from './assets.service'
 import { estimateUploadBytes, storedAssetBytes } from './storage-bytes'
+import { MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING } from './file-policy'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 import { getHostRuntime } from '@/host/host-context'
 import { respondLimitExceeded, toLimitTenant } from '@/host/limits'
 import type { TenantContext } from '@/tenants/tenant-context'
+
+/** Boundary/part-header bytes a multipart body carries on top of the file. */
+const UPLOAD_ENVELOPE_HEADROOM_BYTES = 8 * 1024
+
+/**
+ * Wire budget for a decoded-size cap: base64 inflates by 4/3 and multipart adds
+ * envelope bytes, so a declared length must be compared against the ENCODED
+ * budget or an upload sitting exactly at the cap gets refused.
+ */
+function encodedUploadBudget(maxBytes: number): number {
+  return Math.ceil(maxBytes / 3) * 4 + UPLOAD_ENVELOPE_HEADROOM_BYTES
+}
+
+function declaredLengthExceeds(request: Request, budgetBytes: number): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared > budgetBytes ? declared : null
+}
+
+function buildDeclaredSizeMessage(declared: number, budgetBytes: number) {
+  return `Upload body declares ${declared} bytes, over the ${budgetBytes} byte request budget`
+}
 
 function buildUploadTooLargeMessage(maxUploadBytes: number) {
   return `Asset upload exceeds maximum size of ${maxUploadBytes} bytes`
@@ -270,16 +295,57 @@ function recordDeletedBytes(
   })
 }
 
+/**
+ * Pre-parse size gate for /upload. Elysia's parse stage buffers the whole body
+ * (and for multipart hands it to `formData()`), so the request lifecycle is the
+ * only place an oversized upload can be refused before it is read. The tenant
+ * cap is not resolved yet at this point, so this gate uses the server hard
+ * ceiling and the exact per-tenant check stays in the handler.
+ * A request with no (or an invalid) declared length is refused outright
+ * (411): failing open lets chunked bodies bypass this pre-parse gate and
+ * buffer unbounded before any handler-side size check runs.
+ */
+const UPLOAD_PATH_SUFFIX = '/assets/upload'
+const HARD_UPLOAD_REQUEST_BUDGET = encodedUploadBudget(MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING)
+
+export function rejectOversizedUploadRequest(ctx: { request: Request; set: { status?: unknown } }) {
+  const url = new URL(ctx.request.url)
+  if (ctx.request.method !== 'POST' || !url.pathname.endsWith(UPLOAD_PATH_SUFFIX)) return
+  const rawDeclared = ctx.request.headers.get('content-length')
+  const declaredValue = rawDeclared === null ? Number.NaN : Number(rawDeclared)
+  if (!Number.isFinite(declaredValue) || declaredValue < 0) {
+    logger.warn('asset_upload_length_required', { stage: 'on_request' })
+    ctx.set.status = 411
+    return createErrorEnvelope(
+      'LENGTH_REQUIRED',
+      'Upload requests must declare a Content-Length'
+    )
+  }
+  const declared = declaredLengthExceeds(ctx.request, HARD_UPLOAD_REQUEST_BUDGET)
+  if (declared === null) return
+  logger.warn('asset_upload_declared_size_rejected', {
+    declaredBytes: declared,
+    budgetBytes: HARD_UPLOAD_REQUEST_BUDGET,
+    stage: 'on_request',
+  })
+  ctx.set.status = 413
+  return createErrorEnvelope('PAYLOAD_TOO_LARGE', buildDeclaredSizeMessage(declared, HARD_UPLOAD_REQUEST_BUDGET))
+}
+
 export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
+  .onRequest(rejectOversizedUploadRequest)
   .post('/upload', {
     auth: true,
     body: t.Any(),
   }, async (ctx) => {
     const { db, r2, tenantCtx, workerEnv } = ctx
-    const maxUploadBytes =
-      tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES
+    // Tenant settings may only lower the cap; the server hard ceiling always applies.
+    const maxUploadBytes = Math.min(
+      tenantCtx?.tenant.mediaUploadMaxBytes ?? DEFAULT_ASSET_UPLOAD_MAX_BYTES,
+      MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING
+    )
     const maxUploadDimension =
       tenantCtx?.tenant.mediaUploadMaxDimension ?? DEFAULT_ASSET_UPLOAD_MAX_DIMENSION
     const allowedMimeTypes = normalizeAllowedAssetMimeTypes(
@@ -346,7 +412,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           filename: t.String(),
           mimeType: t.String(),
           size: t.Number(),
-        }),
+        }, { additionalProperties: false } ),
       }, async ({ body, tenantCtx }) => {
         const intent = await assetsService.createDirectUploadIntent(
           body,
@@ -362,7 +428,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           mimeType: t.String(),
           size: t.Number(),
           objectKey: t.String(),
-        }),
+        }, { additionalProperties: false } ),
       }, async ({ db, body, set, tenantCtx }) => {
         const asset = await assetsService.confirmDirectUpload(
           db,
@@ -418,7 +484,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
         auth: true,
         body: t.Object({
           filename: t.String(),
-        }),
+        }, { additionalProperties: false } ),
       }, async (ctx) => {
         const { db, params, body, set, tenantCtx, workerEnv } = ctx
         const updated = await assetsService.updateFilename(
@@ -459,8 +525,11 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
       .post('/delete', {
         auth: true,
         body: t.Object({
-          ids: t.Array(t.String()),
-        }),
+          ids: t.Array(t.String({ minLength: 1 }), {
+            maxItems: 100,
+            error: () => 'Maximum 100 IDs per delete request',
+          }),
+        }, { additionalProperties: false } ),
       }, async (ctx) => {
         const { db, r2, body, set, tenantCtx, workerEnv } = ctx
         if (!tenantCtx?.tenant) {
@@ -481,11 +550,12 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
       .post('/search', {
         auth: true,
         body: t.Object({
-          query: t.String(),
+          // Bounded at the edge: the query is embedded (billed).
+          query: t.String({ maxLength: 512 }),
           limit: t.Optional(t.Number()),
           folder: t.Optional(t.String()),
           mimeTypePrefix: t.Optional(t.String()),
-        }),
+        }, { additionalProperties: false } ),
       }, async ({ db, body, set, tenantCtx, workerEnv }) => {
         if (!tenantCtx?.tenant) {
           set.status = 400
@@ -505,7 +575,7 @@ export const assetsController = new Elysia({ prefix: '/api/admin/assets' })
           olderThanDays: t.Optional(t.Number()),
           limit: t.Optional(t.Number()),
           tenantId: t.Optional(t.String()),
-        }),
+        }, { additionalProperties: false } ),
       }, async (ctx) => {
         const { db, r2, body, set, tenantCtx, workerEnv } = ctx
         if (!tenantCtx?.tenant) {

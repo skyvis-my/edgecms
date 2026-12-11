@@ -1,29 +1,88 @@
-import { desc, eq, inArray } from 'drizzle-orm'
+import { and, desc, eq, inArray, lt } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entryVersions } from '@/database/schema'
 import { type EntryVersionRow, entriesRepository } from '@/entries/entries.repository'
 
 type VersionMetadata = Pick<EntryVersionRow, 'id' | 'version' | 'createdAt'>
 
+/**
+ * Metadata scan bounds for one entry's retention pass. The scan must see the
+ * WHOLE history: a single newest-first page silently exempted every version
+ * past the page from pruning (W4-03), so the loader pages by keyset until the
+ * history is exhausted. Past the cap the loader throws; callers map that to a
+ * no-op result instead of pruning on a partial history view.
+ */
+const RETENTION_METADATA_PAGE_SIZE = 500
+const RETENTION_METADATA_SCAN_CAP = 25_000
+
+function assertScanWithinCap(scanned: number, entryId: string): void {
+  if (scanned > RETENTION_METADATA_SCAN_CAP) {
+    throw new Error(
+      `version metadata scan exceeded ${RETENTION_METADATA_SCAN_CAP} rows for entry ${entryId}; refusing to prune on a partial history view`
+    )
+  }
+}
+
 async function loadVersionMetadataForRetention(
   db: Database,
   entryId: string
 ): Promise<VersionMetadata[]> {
   if (typeof (entriesRepository as { findVersionMetadata?: unknown }).findVersionMetadata === 'function') {
-    return entriesRepository.findVersionMetadata(db, entryId)
+    const out: VersionMetadata[] = []
+    let beforeVersion: number | undefined
+    for (;;) {
+      const page = await entriesRepository.findVersionMetadata(db, entryId, {
+        limit: RETENTION_METADATA_PAGE_SIZE,
+        beforeVersion,
+      })
+      out.push(...page)
+      assertScanWithinCap(out.length, entryId)
+      if (page.length < RETENTION_METADATA_PAGE_SIZE) break
+      const last = page[page.length - 1]
+      if (!last || last.version === beforeVersion) break
+      beforeVersion = last.version
+    }
+    return out
   }
   if (typeof (db as unknown as { select?: unknown }).select === 'function') {
-    return db
-      .select({
-        id: entryVersions.id,
-        version: entryVersions.version,
-        createdAt: entryVersions.createdAt,
-      })
-      .from(entryVersions)
-      .where(eq(entryVersions.entryId, entryId))
-      .orderBy(desc(entryVersions.version))
+    const out: VersionMetadata[] = []
+    let beforeVersion: number | undefined
+    for (;;) {
+      const conditions = [eq(entryVersions.entryId, entryId)]
+      if (beforeVersion !== undefined) conditions.push(lt(entryVersions.version, beforeVersion))
+      const page: VersionMetadata[] = await db
+        .select({
+          id: entryVersions.id,
+          version: entryVersions.version,
+          createdAt: entryVersions.createdAt,
+        })
+        .from(entryVersions)
+        .where(and(...conditions))
+        .orderBy(desc(entryVersions.version))
+        .limit(RETENTION_METADATA_PAGE_SIZE)
+      out.push(...page)
+      assertScanWithinCap(out.length, entryId)
+      if (page.length < RETENTION_METADATA_PAGE_SIZE) break
+      const last = page[page.length - 1]
+      if (!last || last.version === beforeVersion) break
+      beforeVersion = last.version
+    }
+    return out
   }
-  return entriesRepository.findVersions(db, entryId)
+  const PAGE = 100
+  const out: VersionMetadata[] = []
+  for (let offset = 0; ; offset += PAGE) {
+    const page = await entriesRepository.findVersions(db, entryId, { limit: PAGE, offset })
+    out.push(...page.map((v) => ({ id: v.id, version: v.version, createdAt: v.createdAt })))
+    assertScanWithinCap(out.length, entryId)
+    if (page.length < PAGE) break
+    if (offset + PAGE > 10_000) {
+      throw new Error(
+        `version metadata scan exceeded the 10000-row page window for entry ${entryId}; refusing to prune on a partial history view`
+      )
+    }
+  }
+  return out
 }
 
 interface RetentionConfig {
@@ -109,7 +168,7 @@ export const retentionService = {
     db: Database,
     entryId: string,
     config: Partial<RetentionConfig> = {}
-  ): Promise<{ toDelete: EntryVersionRow[]; toKeep: EntryVersionRow[] }> {
+  ): Promise<{ toDelete: VersionMetadata[]; toKeep: VersionMetadata[] }> {
     const { maxVersions, maxAgeDays } = { ...DEFAULT_RETENTION_CONFIG, ...config }
 
     const entry = await entriesRepository.findById(db, entryId)
@@ -117,7 +176,9 @@ export const retentionService = {
       return { toDelete: [], toKeep: [] }
     }
 
-    const allVersions = await entriesRepository.findVersions(db, entryId)
+    // Decide on metadata only (W4-03): the preview never needs `data` blobs,
+    // and the old single full-row page silently ignored versions past 100.
+    const allVersions = await loadVersionMetadataForRetention(db, entryId)
     if (allVersions.length === 0) {
       return { toDelete: [], toKeep: [] }
     }

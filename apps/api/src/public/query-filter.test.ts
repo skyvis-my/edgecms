@@ -145,24 +145,24 @@ describe('parsePublicFilters', () => {
 })
 
 describe('hashFilterParams', () => {
-  it('returns stable hash for same filters', () => {
+  it('returns stable hash for same filters', async () => {
     const filters = [{ field: 'data.status', operator: 'eq' as const, value: 'active' }]
     const sort = [{ field: 'createdAt', order: 'desc' as const }]
-    const hash1 = hashFilterParams(filters, sort)
-    const hash2 = hashFilterParams(filters, sort)
+    const hash1 = await hashFilterParams(filters, sort)
+    const hash2 = await hashFilterParams(filters, sort)
     expect(hash1).toBe(hash2)
   })
 
-  it('returns "none" for empty filters and no sort', () => {
-    expect(hashFilterParams([], [])).toBe('none')
+  it('returns "none" for empty filters and no sort', async () => {
+    expect(await hashFilterParams([], [])).toBe('none')
   })
 
-  it('returns different hashes for different filters', () => {
-    const hash1 = hashFilterParams(
+  it('returns different hashes for different filters', async () => {
+    const hash1 = await hashFilterParams(
       [{ field: 'data.a', operator: 'eq' as const, value: 'x' }],
       []
     )
-    const hash2 = hashFilterParams(
+    const hash2 = await hashFilterParams(
       [{ field: 'data.b', operator: 'eq' as const, value: 'y' }],
       []
     )
@@ -270,13 +270,16 @@ describe('buildDrizzleConditions', () => {
 })
 
 describe('enforceSearchAllowlist', () => {
-  it('passes everything through when searchFields is null (compat)', () => {
+  it('denies expensive shapes when searchFields is null (default-deny)', () => {
     const filters = [{ field: 'data.body', operator: 'contains' as const, value: 'hello' }]
     const sort = [{ field: 'data.title', order: 'desc' as const }]
     const result = enforceSearchAllowlist(filters, sort, null)
-    expect(result.errors).toEqual([])
-    expect(result.filters).toEqual(filters)
-    expect(result.sort).toEqual(sort)
+    expect(result.filters).toEqual([])
+    expect(result.sort).toEqual([])
+    expect(result.errors).toEqual([
+      'Filter "data.body" with operator "contains" is not searchable on this collection',
+      'Field "data.title" is not sortable on this collection',
+    ])
   })
 
   it('rejects contains on non-allowlisted data fields', () => {
@@ -325,5 +328,36 @@ describe('enforceSearchAllowlist', () => {
     expect(result.filters).toEqual([])
     expect(result.sort).toEqual([])
     expect(result.errors).toHaveLength(2)
+  })
+})
+
+describe('parsePublicFilters bounds (ticket 6a)', () => {
+  it('caps sort fields at 10 with an error', () => {
+    const many = Array.from({ length: 25 }, (_, i) => `data.f${i}`).join(',')
+    const r = parsePublicFilters({ sort: many })
+    expect(r.sort).toHaveLength(10)
+    expect(r.errors.some((e: string) => e.includes('Too many sort fields'))).toBe(true)
+  })
+
+  it('rejects over-long sort field names without echoing them', () => {
+    const long = 'x'.repeat(5000)
+    const r = parsePublicFilters({ sort: `data.${long}` })
+    expect(r.sort).toEqual([])
+    expect(r.errors.join(' ')).not.toContain(long)
+  })
+
+  it('caps filter values for every operator, not just contains', () => {
+    const long = 'y'.repeat(100_000)
+    expect(parsePublicFilters({ 'filter[slug]': long }).filters).toEqual([])
+    expect(parsePublicFilters({ 'filter[slug][eq]': long }).filters).toEqual([])
+    expect(parsePublicFilters({ 'filter[slug][gt]': long }).filters).toEqual([])
+    expect(parsePublicFilters({ 'filter[slug][in]': `a,${long}` }).filters).toEqual([])
+  })
+
+  it('admin option lifts the value cap', () => {
+    const long = 'y'.repeat(500)
+    const r = parsePublicFilters({ 'filter[slug][eq]': long }, { valueMaxLen: null })
+    expect(r.errors).toEqual([])
+    expect(r.filters).toHaveLength(1)
   })
 })

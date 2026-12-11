@@ -32,6 +32,7 @@ describe('entries api hooks', () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(edenGet).toHaveBeenCalledWith(
       '/admin/entries?collectionId=c1&status=draft&page=2&perPage=20',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     )
   })
 
@@ -46,7 +47,7 @@ describe('entries api hooks', () => {
 
     const enabled = renderHook(() => useEntry('e1'), { wrapper })
     await waitFor(() => expect(enabled.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/entries/e1')
+    expect(edenGet).toHaveBeenCalledWith('/admin/entries/e1', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('create/update/delete use command system and invalidate relevant keys', async () => {

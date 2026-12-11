@@ -174,7 +174,7 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     const res415 = await app.handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: { 'Content-Type': 'text/plain', 'content-length': '4' },
         body: 'data',
       })
     )

@@ -2,6 +2,7 @@ import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository, type OutboxRow } from './outbox.repository'
+import { sendQueueMessages } from './queue-payload-budget'
 import type { WebhookQueueMessage } from './queue-producer'
 
 
@@ -13,7 +14,6 @@ export type ResolveOutboxMessages = (
   cachedWebhooks?: unknown[]
 ) => Promise<WebhookQueueMessage[]>
 
-const RELAY_SEND_BATCH_SIZE = 100
 const RELAY_RETRY_DELAY_MS = 60_000
 
 function toWebhookEvent(row: OutboxRow): WebhookEvent {
@@ -56,29 +56,18 @@ export async function relayOutbox(
   }
   if (claimed.length === 0) return { relayed: 0, pending: 0 }
 
-  let enabledWebhooks: unknown[] | undefined
-  if (resolveMessages) {
-    try {
-      const chain = db
-        .select()
-        .from(webhooks)
-        .where(eq(webhooks.enabled, true)) as unknown as {
-        all?: () => Promise<unknown[]>
-      } & PromiseLike<unknown[]>
-      enabledWebhooks = typeof chain.all === 'function' ? await chain.all() : await chain
-    } catch {
-    }
-  }
-
   let relayed = 0
   for (const row of claimed) {
     const event = toWebhookEvent(row)
     try {
-      const messages = resolveMessages ? await resolveMessages(event, enabledWebhooks) : []
-      for (let i = 0; i < messages.length; i += RELAY_SEND_BATCH_SIZE) {
-        const chunk = messages.slice(i, i + RELAY_SEND_BATCH_SIZE)
-        await queue.sendBatch(chunk.map((body) => ({ body })))
-      }
+      const messages = resolveMessages ? await resolveMessages(event) : []
+      // Byte-bounded batches; a throw means NOTHING was proven queued, so
+      // the row stays pending for the next sweep (markFailed below).
+      await sendQueueMessages(queue, messages, {
+        eventId: row.eventId,
+        eventType: row.eventType,
+        source: 'outbox_relay',
+      })
       await outboxRepository.markSent(db, row.eventId)
       relayed++
     } catch (err) {
@@ -109,10 +98,11 @@ export async function relayOutboxForCommand(
   if (!queue || !event) return 0
   try {
     const messages = resolveMessages ? await resolveMessages(event) : []
-    for (let i = 0; i < messages.length; i += RELAY_SEND_BATCH_SIZE) {
-      const chunk = messages.slice(i, i + RELAY_SEND_BATCH_SIZE)
-      await queue.sendBatch(chunk.map((body) => ({ body })))
-    }
+    await sendQueueMessages(queue, messages, {
+      eventId: event.id,
+      eventType: event.event,
+      source: 'outbox_relay_command',
+    })
     await outboxRepository.markSent(db, event.id)
     return messages.length
   } catch (err) {

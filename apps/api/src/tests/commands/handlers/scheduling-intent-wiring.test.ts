@@ -45,8 +45,11 @@ import * as schedulerService from '@/scheduling/scheduler.service'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 import { scheduleIntentsRepository } from '@/scheduling/schedule-intents.repository'
 
-const { handleSchedulePublish, handleCancelSchedule } = await import(
+const { handleSchedulePublish, handleCancelSchedule, cancelDurableSchedule } = await import(
   `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
+)
+const { handleUpdateEntry } = await import(
+  `../../../commands/handlers/entry-handlers?bypass=${Date.now() + 1}`
 )
 
 const mockEntriesService = entriesService as unknown as {
@@ -93,6 +96,140 @@ describe('Scheduling handlers schedule-intent wiring', () => {
 
   afterEach(() => {
     vi.clearAllMocks()
+  })
+
+it('writes the publish intent BEFORE the entry update', async () => {
+    const result = await handleSchedulePublish(ctx, {
+      entryId: 'e1',
+      publishAt: '2026-10-20T00:00:00.000Z',
+    })
+
+    expect(result.success).toBe(true)
+    expect(mockIntents.upsertIntent.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockEntriesService.update.mock.invocationCallOrder[0]!
+    )
+  })
+
+  it('aborts before the entry update when the publish intent cannot be recorded', async () => {
+    mockIntents.upsertIntent.mockResolvedValue(false)
+
+    const result = await handleSchedulePublish(ctx, {
+      entryId: 'e1',
+      publishAt: '2026-10-20T00:00:00.000Z',
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error?.code).toBe('INTERNAL_ERROR')
+      expect(result.error?.message).toContain('publish schedule intent')
+    }
+    expect(mockEntriesService.update).not.toHaveBeenCalled()
+    expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
+  })
+
+  it('cancelDurableSchedule records cancelled intents, cancels both DO arms, marks done', async () => {
+    const syncRequired = await cancelDurableSchedule(
+      { db: mockDb, env: ctx.env, tenantScope: 't1' },
+      'e1'
+    )
+
+    expect(syncRequired).toBe(false)
+    expect(mockIntents.upsertIntent).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({ entryId: 'e1', transitionType: 'publish', status: 'cancelled' })
+    )
+    expect(mockIntents.upsertIntent).toHaveBeenCalledWith(
+      mockDb,
+      expect.objectContaining({ entryId: 'e1', transitionType: 'unpublish', status: 'cancelled' })
+    )
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledTimes(2)
+    expect(mockIntents.markDone).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancelDurableSchedule returns sync-required when the DO cancel fails', async () => {
+    mockSchedulerService.cancelSchedule.mockRejectedValueOnce(new Error('DO down'))
+
+    const syncRequired = await cancelDurableSchedule(
+      { db: mockDb, env: ctx.env, tenantScope: 't1' },
+      'e1'
+    )
+
+    expect(syncRequired).toBe(true)
+    expect(mockIntents.markDone).not.toHaveBeenCalled()
+  })
+
+  it('cancelDurableSchedule returns sync-required when an intent cannot be recorded', async () => {
+    mockIntents.upsertIntent.mockResolvedValue(false)
+
+    const syncRequired = await cancelDurableSchedule(
+      { db: mockDb, env: ctx.env, tenantScope: 't1' },
+      'e1'
+    )
+
+    expect(syncRequired).toBe(true)
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledTimes(2)
+  })
+
+  it('updateEntry de-arms the schedule when the service flags scheduleSuperseded', async () => {
+    mockEntriesService.findById.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'e1',
+        collectionId: 'c1',
+        status: 'draft',
+        publishAt: '2026-10-20T00:00:00.000Z',
+        unpublishAt: null,
+      },
+    })
+    mockEntriesService.update.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'e1',
+        status: 'archived',
+        publishAt: null,
+        unpublishAt: null,
+        scheduleSuperseded: true,
+      },
+    })
+
+    const result = await handleUpdateEntry(ctx, { entryId: 'e1', status: 'archived' })
+
+    expect(result.success).toBe(true)
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledTimes(2)
+    if (result.success) {
+      expect((result.data as Record<string, unknown>).schedulerSyncRequired).toBeUndefined()
+    }
+  })
+
+  it('updateEntry flags schedulerSyncRequired when the supersede de-arm fails', async () => {
+    mockEntriesService.findById.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'e1',
+        collectionId: 'c1',
+        status: 'draft',
+        publishAt: '2026-10-20T00:00:00.000Z',
+        unpublishAt: null,
+      },
+    })
+    mockEntriesService.update.mockResolvedValue({
+      success: true,
+      data: {
+        id: 'e1',
+        status: 'archived',
+        publishAt: null,
+        unpublishAt: null,
+        scheduleSuperseded: true,
+      },
+    })
+    mockSchedulerService.cancelSchedule.mockRejectedValueOnce(new Error('DO down'))
+
+    const result = await handleUpdateEntry(ctx, { entryId: 'e1', status: 'archived' })
+
+    expect(result.success).toBe(true)
+    if (result.success) {
+      expect((result.data as Record<string, unknown>).schedulerSyncRequired).toBe(true)
+    }
   })
 
   it('records a pending publish intent and marks it done after notify', async () => {

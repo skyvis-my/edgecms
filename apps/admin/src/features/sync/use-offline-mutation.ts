@@ -1,8 +1,12 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
-import { db } from './local-db'
-import { canQueueOfflineMutation, type OfflineHttpMethod } from './offline-http-queue'
-import { useSyncStore } from './sync-store'
+import { commandScopeForTenant } from './command-scope'
+import type { OfflineHttpMethod } from './offline-http-queue'
+
+// The sync engine (Dexie/local-db) is loaded lazily inside the mutation
+// paths below: this hook is imported by feature api modules that route
+// shells pull into the entry chunk, and a static import here puts the
+// whole Dexie stack into the initial preload.
 
 export type OfflineMutationDescriptor<TVariables> = {
   method: OfflineHttpMethod
@@ -25,11 +29,21 @@ function buildOfflineMutationRequest<TVariables>(
   }
 }
 
-async function enqueueHttpMutationCommand(request: {
-  method: string
-  path: string
-  body?: unknown
-}): Promise<void> {
+async function enqueueHttpMutationCommand(
+  request: {
+    method: string
+    path: string
+    body?: unknown
+  },
+  // Ticket 7: scope captured when the mutation STARTED, not when its failure
+  // lands — a tenant switch during the in-flight request must not re-home
+  // the queued replay under the new tenant.
+  capturedScope?: string
+): Promise<void> {
+  const [{ db }, { useSyncStore }] = await Promise.all([
+    import('./local-db'),
+    import('./sync-store'),
+  ])
   await db.commandQueue.add({
     envelope: {
       type: 'httpMutation',
@@ -41,7 +55,7 @@ async function enqueueHttpMutationCommand(request: {
       actor: { userId: 'local', source: 'admin' },
       timestamp: new Date().toISOString(),
     },
-    tenantSlug: getCurrentTenantSlug(),
+    tenantSlug: capturedScope ?? commandScopeForTenant(getCurrentTenantSlug()),
     status: 'pending',
     createdAt: new Date().toISOString(),
   })
@@ -78,20 +92,22 @@ export function useOfflineMutation<TData, TVariables, TContext = unknown>(
 
   return useMutation<TData, Error, TVariables, TContext | undefined>({
     mutationFn: async (variables) => {
+      const capturedScope = commandScopeForTenant(getCurrentTenantSlug())
       const request = buildOfflineMutationRequest(config.descriptor, variables)
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-        await enqueueHttpMutationCommand(request)
+        await enqueueHttpMutationCommand(request, capturedScope)
         return config.buildOfflineResult(queryClient, variables)
       }
 
       try {
         return await config.runOnline(variables)
       } catch (error) {
+        const { canQueueOfflineMutation } = await import('./offline-http-queue')
         if (!canQueueOfflineMutation(error)) {
           throw error
         }
-        await enqueueHttpMutationCommand(request)
+        await enqueueHttpMutationCommand(request, capturedScope)
         return config.buildOfflineResult(queryClient, variables)
       }
     },

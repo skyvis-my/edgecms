@@ -393,6 +393,57 @@ describe('handleQueue', () => {
     expect(mockFetch).not.toHaveBeenCalled()
   })
 
+  it('processing-error retry carries a jittered delay below the budget (ticket 4b)', async () => {
+    const insertChain = {
+      values: vi.fn().mockRejectedValue(new Error('Database error')),
+    }
+    mockOrm.insert.mockReturnValue(insertChain)
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const mockMessage = queueMessage(buildMessage(), { attempts: 1 })
+    await consume(mockMessage)
+
+    expect(mockMessage.ack).not.toHaveBeenCalled()
+    expect(retryDelaySeconds(mockMessage)).toBeGreaterThanOrEqual(1)
+  })
+
+  it('processing error at the code-side budget persists a failed row before acking (ticket 4b)', async () => {
+    let insertCalls = 0
+    mockOrm.insert.mockImplementation(() => ({
+      values: vi.fn(async (value: Record<string, unknown>) => {
+        insertCalls += 1
+        if (insertCalls === 1) throw new Error('Database error')
+        mockOrm.insertValues.push(value)
+      }),
+    }))
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const mockMessage = queueMessage(buildMessage(), { attempts: 5 })
+    await consume(mockMessage)
+
+    expectAckedWithoutRetry(mockMessage)
+    expect(mockOrm.insertValues[0]).toMatchObject({ status: 'failed', attempts: 5, responseStatus: 0 })
+  })
+
+  it('processing error at the budget with the terminal write also failing neither retries nor acks (ticket 4b)', async () => {
+    const insertChain = {
+      values: vi.fn().mockRejectedValue(new Error('Database error')),
+    }
+    mockOrm.insert.mockReturnValue(insertChain)
+    ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(mockOrm)
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+
+    const mockMessage = queueMessage(buildMessage(), { attempts: 5 })
+    await consume(mockMessage)
+
+    // retry() would strand the payload in the unconsumed DLQ and ack() would
+    // certify a ledger row that does not exist: the loss is logged instead.
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+    expect(mockMessage.ack).not.toHaveBeenCalled()
+  })
+
   it('handles unexpected errors during processing', async () => {
     const insertChain = {
       values: vi.fn().mockRejectedValue(new Error('Database error')),
@@ -412,6 +463,33 @@ describe('handleQueue', () => {
 
     consoleErrorSpy.mockRestore()
   })
+
+  it('aborts a slow-drip response body at the delivery timeout instead of holding the slot (W4-07)', async () => {
+    useWebhookRow({ id: 'webhook-1', tenantId: 'global', retryTimeout: 5 })
+    mockFetch.mockImplementation(async (_url: unknown, init?: { signal?: AbortSignal }) => {
+      let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          streamController = controller
+          controller.enqueue(new TextEncoder().encode('partial'))
+        },
+      })
+      init?.signal?.addEventListener('abort', () => {
+        try {
+          streamController?.error(new DOMException('Aborted', 'AbortError'))
+        } catch {
+          // stream already closed/errored
+        }
+      })
+      return new Response(stream, { status: 200 })
+    })
+
+    const mockMessage = queueMessage(buildMessage(), { attempts: 1 })
+    await consume(mockMessage)
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expectRetriedWithoutAck(mockMessage)
+  }, 20000)
 
   it('drops tenant mismatch and logs warning', async () => {
     useWebhookRow({ id: 'webhook-1', tenantId: 'global' })
@@ -744,6 +822,7 @@ describe('handleQueue', () => {
 
 function createMockDrizzleDb(opts?: { webhookRows?: MockWebhookRow[] }) {
   const insertValues: Record<string, unknown>[] = []
+  const setCalls: Record<string, unknown>[] = []
   const webhookRows = (opts?.webhookRows ?? [{ id: 'webhook-1', tenantId: 'global' }]).map((row) => ({
     id: row.id,
     tenantId: row.tenantId,
@@ -769,7 +848,18 @@ function createMockDrizzleDb(opts?: { webhookRows?: MockWebhookRow[] }) {
         return Promise.resolve(undefined)
       }),
     })),
+    update: vi.fn().mockImplementation(() => ({
+      set: vi.fn((v: Record<string, unknown>) => {
+        setCalls.push(v)
+        const target = insertValues.find(
+          (row) => row.eventId === v.eventId && row.webhookId === v.webhookId
+        )
+        if (target) Object.assign(target, v)
+        return { where: vi.fn().mockResolvedValue({ meta: { changes: 1 } }) }
+      }),
+    })),
     insertValues,
+    setCalls,
   }
 }
 

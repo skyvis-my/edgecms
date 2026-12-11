@@ -80,6 +80,9 @@ export function isTokenFresh(
   thresholdSeconds: number = AUTH_REVISION_CHECK_AFTER_SECONDS
 ): boolean {
   if (typeof iat !== 'number' || !Number.isFinite(iat)) return false
+  // A far-future iat is not "young" — it would skip the revocation check
+  // indefinitely. 60s of clock skew is tolerated; beyond that, recheck.
+  if (iat > nowSeconds + 60) return false
   return nowSeconds - iat < thresholdSeconds
 }
 

@@ -208,6 +208,52 @@ describe('relationsRepository', () => {
     })
   })
 
+  it('chunks source ids instead of silently truncating at 100 sources', async () => {
+    const sourceIds = Array.from({ length: 150 }, (_, i) => `e${i}`)
+    const mockDb = createChainableDb({
+      selectResults: [
+        [makeRelationRow({ id: 'ra', sourceEntryId: 'e0' })],
+        [makeRelationRow({ id: 'rb', sourceEntryId: 'e149' })],
+      ],
+    })
+
+    const result = await relationsRepository.findBySourceEntries(
+      mockDb as unknown as Database,
+      sourceIds
+    )
+
+    expect(mockDb.whereArgs).toHaveLength(2)
+    expect(result.map((r: { id: string }) => r.id)).toEqual(['ra', 'rb'])
+  })
+
+  it('caps relations per source at RELATION_ROWS_MAX_PER_SOURCE', async () => {
+    const many = Array.from({ length: 150 }, (_, i) =>
+      makeRelationRow({ id: `r${i}`, sourceEntryId: 'e1' })
+    )
+    const mockDb = createChainableDb({ selectResults: [many] })
+
+    const result = await relationsRepository.findBySourceEntries(
+      mockDb as unknown as Database,
+      ['e1']
+    )
+
+    expect(result).toHaveLength(100)
+  })
+
+  it('does not truncate the total across many sources below per-source caps', async () => {
+    const rows = Array.from({ length: 100 }, (_, s) =>
+      makeRelationRow({ id: `r${s}`, sourceEntryId: `e${s}` })
+    )
+    const mockDb = createChainableDb({ selectResults: [rows] })
+
+    const result = await relationsRepository.findBySourceEntries(
+      mockDb as unknown as Database,
+      Array.from({ length: 100 }, (_, s) => `e${s}`)
+    )
+
+    expect(result).toHaveLength(100)
+  })
+
   describe('findBySourceEntryAndField', () => {
     it('returns relations for specific source and field', async () => {
       const relations = [makeRelationRow({ sourceEntryId: 'e1', fieldName: 'category' })]

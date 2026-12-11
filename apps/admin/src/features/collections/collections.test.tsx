@@ -30,7 +30,7 @@ describe('collections api hooks', () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
     expect(result.current.data).toEqual([{ id: 'c1', name: 'Posts', slug: 'posts' }])
-    expect(edenGet).toHaveBeenCalledWith('/admin/collections')
+    expect(edenGet).toHaveBeenCalledWith('/admin/collections', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(collectionsKeys.all).toEqual(['collections'])
   })
 

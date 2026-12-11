@@ -102,6 +102,9 @@ export async function validateCsrfToken(
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<boolean> {
+  // Empty secret fails closed (false), never via a thrown zero-length-key
+  // error leaking as a 500 on the validate path.
+  if (!secret) return false
   const headerToken = request.headers.get('x-csrf-token')?.trim()
   if (!headerToken) return false
 

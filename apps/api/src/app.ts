@@ -71,6 +71,7 @@ import { API_VERSION } from '@/version'
 import {
   buildHstsHeader,
   normalizeConfiguredOrigin,
+  adminCorsDefaultOrigins,
   parseCorsAllowedOrigins,
   resolveAllowedCorsOrigin as resolveAllowedCorsOriginBase,
   type MutableHeaders,
@@ -99,12 +100,9 @@ export {
 
 const typedStartupEnv = (env as Partial<Env> | undefined) ?? {}
 
-const startupBaseUrlOrigin = typedStartupEnv.BASE_URL
-  ? normalizeConfiguredOrigin(typedStartupEnv.BASE_URL)
-  : undefined
 export const startupAdminCorsAllowedOrigins = parseCorsAllowedOrigins(
   typedStartupEnv.ADMIN_CORS_ALLOWED_ORIGINS ?? typedStartupEnv.CORS_ALLOWED_ORIGINS,
-  ['http://localhost:5173', ...(startupBaseUrlOrigin ? [startupBaseUrlOrigin] : [])]
+  adminCorsDefaultOrigins(typedStartupEnv)
 )
 export const startupPublicCorsAllowedOrigins = parseCorsAllowedOrigins(
   typedStartupEnv.PUBLIC_CORS_ALLOWED_ORIGINS,

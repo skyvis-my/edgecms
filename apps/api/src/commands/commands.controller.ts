@@ -4,7 +4,11 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
-import type { TenantContext } from '@/tenants/tenant-context'
+import { isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
+import {
+  resolveRequestMembershipRole,
+  type TenantContext,
+} from '@/tenants/tenant-context'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
@@ -92,10 +96,19 @@ function buildCommandEnvelope(
     payload: body.payload,
     actor: {
       userId,
-      source: body.actor.source,
+      // Ticket 49 (W6-08 P1/P2, MAIN/SAAS parity): the HTTP boundary forces
+      // source 'admin'. A client-supplied source (including 'scheduler')
+      // previously flowed into the engine untouched, letting any
+      // authenticated caller pose as an internal source and bypass the
+      // executor-role gate. The wire schema still accepts the field for
+      // compatibility; its value is ignored.
+      source: 'admin',
     },
     optimisticVersion: body.optimisticVersion,
-    transactionId: body.transactionId,
+    // transactionId is engine-internal (transaction sub-command receipt
+    // exemption); never forward a caller-supplied value at the top level
+    // (MAIN parity).
+    transactionId: undefined,
     dryRun: body.dryRun,
     previewReceipt: body.previewReceipt,
     idempotencyKey,
@@ -106,13 +119,22 @@ function buildCommandEnvelope(
 function buildCommandContext(
   elysiaCtx: CommandRequestContext,
   actor: CommandEnvelope['actor'],
-  idempotencyKey: string | undefined
+  idempotencyKey: string | undefined,
+  actorTenantRole: string | undefined,
+  actorSuperAdminByEmail: boolean
 ): CommandContext {
   const tenantId = elysiaCtx.tenantCtx?.tenant.id
   return {
     db: elysiaCtx.db,
     actor,
+    actorSuperAdminByEmail,
     tenantScope: tenantId,
+    // Ticket 49: thread the boundary-verified tenant membership role so the
+    // engine agrees with the HTTP gate for tenant owner/editor personas
+    // whose global role is the default 'viewer' (MAIN/SAAS parity). Without
+    // this the engine bound no tenant role on this surface and denied them.
+    actorTenantId: tenantId,
+    actorTenantRole,
     kv: elysiaCtx.kv,
     env: elysiaCtx.workerEnv,
     executionCtx: getCommandExecutionCtx(elysiaCtx),
@@ -131,18 +153,30 @@ function buildCommandContext(
   }
 }
 
+/** Upper bound on the failed-tag ids echoed in the X-Cache-Purge-Failed-Tags header. */
+export const CACHE_PURGE_FAILED_HEADER_TAG_LIMIT = 50
+
 function applyCacheTagPurgeHeaders(
   headers: CommandRequestContext['set']['headers'],
   status: CommandResult['status'],
-  invalidatedCacheTags: string[] | undefined
+  invalidatedCacheTags: string[] | undefined,
+  failedCacheTags: string[] | undefined
 ): void {
   if (status !== 'success') return
-  if (!invalidatedCacheTags || invalidatedCacheTags.length === 0) return
-
-  const purgeHeaderValue = invalidatedCacheTags.join(',')
-  headers['Cache-Tag-Purge'] = purgeHeaderValue
-  headers['X-Cache-Tag-Purge'] = purgeHeaderValue
-  headers['CF-Cache-Purge'] = purgeHeaderValue
+  if (invalidatedCacheTags && invalidatedCacheTags.length > 0) {
+    const purgeHeaderValue = invalidatedCacheTags.join(',')
+    headers['Cache-Tag-Purge'] = purgeHeaderValue
+    headers['X-Cache-Tag-Purge'] = purgeHeaderValue
+    headers['CF-Cache-Purge'] = purgeHeaderValue
+  }
+  // Ticket 9 (MAIN parity): unconfirmed tags are announced as failures,
+  // never silently dropped or certified.
+  if (failedCacheTags && failedCacheTags.length > 0) {
+    headers['X-Cache-Purge-Failed'] = String(failedCacheTags.length)
+    headers['X-Cache-Purge-Failed-Tags'] = failedCacheTags
+      .slice(0, CACHE_PURGE_FAILED_HEADER_TAG_LIMIT)
+      .join(',')
+  }
 }
 
 function buildCommandFailureResponse(result: CommandResult) {
@@ -186,11 +220,32 @@ async function handleCommandRequest(elysiaCtx: CommandRequestContext) {
   const { set } = elysiaCtx
   const idempotencyKey = resolveIdempotencyKey(elysiaCtx)
   const envelope = buildCommandEnvelope(elysiaCtx.body, elysiaCtx.user.id, idempotencyKey)
-  const ctx = buildCommandContext(elysiaCtx, envelope.actor, idempotencyKey)
+  const actorTenantRole = await resolveRequestMembershipRole(
+    elysiaCtx.db,
+    elysiaCtx.request,
+    elysiaCtx.user.id,
+    elysiaCtx.tenantCtx
+  )
+  const userRecord = elysiaCtx.user as unknown as {
+    email?: string | null
+    emailVerified?: boolean | null
+  }
+  const actorSuperAdminByEmail = isSuperAdminEmail(
+    userRecord.email,
+    parseSuperAdminEmails(elysiaCtx.workerEnv?.SUPER_ADMIN_EMAILS),
+    userRecord.emailVerified
+  )
+  const ctx = buildCommandContext(
+    elysiaCtx,
+    envelope.actor,
+    idempotencyKey,
+    actorTenantRole,
+    actorSuperAdminByEmail
+  )
 
   const result: CommandResult = await executeCommand(ctx, envelope)
 
-  applyCacheTagPurgeHeaders(set.headers, result.status, ctx.invalidatedCacheTags)
+  applyCacheTagPurgeHeaders(set.headers, result.status, ctx.invalidatedCacheTags, ctx.cachePurgeFailedTags)
 
   const response = buildCommandResponse(result)
   set.status = response.status
@@ -235,5 +290,5 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       previewReceipt: t.Optional(t.String({ minLength: 1 })),
       idempotencyKey: t.Optional(t.String({ minLength: 1 })),
       timestamp: t.String(),
-    }),
+    }, { additionalProperties: false } ),
   }, (elysiaCtx) => handleCommandRequest(elysiaCtx as unknown as CommandRequestContext))

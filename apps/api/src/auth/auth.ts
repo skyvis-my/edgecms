@@ -13,6 +13,10 @@ import {
   resolveAuthPolicies,
 } from './auth-policies'
 import {
+  PLACEHOLDER_AUTH_SECRET_MESSAGE,
+  isPlaceholderAuthSecret,
+} from './secret-placeholders'
+import {
   enforceSignupPolicy,
   enforceSuperAdminEmailSignup,
   readInviteToken,
@@ -22,6 +26,7 @@ import {
   toBetterAuthMicrosoftProvider,
 } from './entra-auth'
 import { parseSuperAdminEmails } from './super-admin'
+import { isDevEnvironment } from '@/env'
 
 export type CreateAuthOptions = {
   secret?: string
@@ -39,6 +44,8 @@ export type CreateAuthOptions = {
   }
   policies?: AuthPolicies
   superAdminEmails?: string[]
+  /** ENVIRONMENT marker, used only to gate localhost trusted origins. */
+  environment?: string
 }
 
 const DEFAULT_POLICIES: AuthPolicies = { signupPolicy: 'open', requireMfaForSuperAdmins: false }
@@ -121,6 +128,9 @@ function assertAuthSecret(options?: CreateAuthOptions): string {
   if (!secret || secret.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
   }
+  if (isPlaceholderAuthSecret(secret)) {
+    throw new Error(`BETTER_AUTH_SECRET ${PLACEHOLDER_AUTH_SECRET_MESSAGE}`)
+  }
   return secret
 }
 
@@ -144,17 +154,25 @@ function storeCachedAuth(d1: D1Database, cacheKey: string, instance: any): void 
   d1Map.set(cacheKey, instance)
 }
 
-function buildTrustedOrigins(baseURL: string | undefined): string[] {
-  return Array.from(
-    new Set(
-      [
-        baseURL,
+function buildTrustedOrigins(baseURL: string | undefined, environment?: string): string[] {
+  // Localhost origins are dev-only: in production they would let any local
+  // process page ride a victim's session cross-origin. CORS already gates
+  // its localhost seed on dev; trusted origins must match.
+  const localhostOrigins = isDevEnvironment({ ENVIRONMENT: environment })
+    ? [
         'http://localhost:5173',
         'http://127.0.0.1:5173',
         'http://localhost:4173',
         'http://127.0.0.1:4173',
         'http://localhost:8787',
         'http://127.0.0.1:8787',
+      ]
+    : []
+  return Array.from(
+    new Set(
+      [
+        baseURL,
+        ...localhostOrigins,
       ]
         .filter((origin): origin is string => Boolean(origin))
         .map((origin) => origin.replace(/\/$/, ''))
@@ -289,7 +307,7 @@ export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
     basePath: '/api/auth',
     secret,
     baseURL: options?.baseURL,
-    trustedOrigins: buildTrustedOrigins(options?.baseURL),
+    trustedOrigins: buildTrustedOrigins(options?.baseURL, options?.environment),
     database: drizzleAdapter(db, {
       provider: 'sqlite',
       schema: {
@@ -353,6 +371,7 @@ type AuthEnv = Pick<
   Env,
   | 'DB'
   | 'BETTER_AUTH_SECRET'
+  | 'ENVIRONMENT'
   | 'ENTRA_CLIENT_ID'
   | 'ENTRA_CLIENT_SECRET'
   | 'ENTRA_TENANT_ID'
@@ -376,6 +395,7 @@ export function createAuthForEnv(env: AuthEnv, baseURL: string) {
   return createAuth(env.DB, {
     secret: env.BETTER_AUTH_SECRET,
     baseURL,
+    environment: env.ENVIRONMENT,
     entra: {
       clientId: entra.clientId,
       clientSecret: entra.clientSecret,

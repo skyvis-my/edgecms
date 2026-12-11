@@ -49,18 +49,36 @@ export type StageWordPressResult = {
   }
 }
 
-export function decodeXmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+const NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
 }
+
+const ENTITY_PATTERN = /&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/g
+
+/**
+ * Decodes standard HTML and XML entities in a single pass. The previous
+ * nine chained replaces double-decoded inputs like `&amp;lt;` (into `<`)
+ * and re-scanned the whole string nine times per text segment.
+ */
+export function decodeXmlEntities(str: string): string {
+  if (!str.includes('&')) return str
+  return str.replace(ENTITY_PATTERN, (whole, body: string) => {
+    if (body.startsWith('#')) {
+      const code =
+        body[1] === 'x' ? parseInt(body.slice(2), 16) : Number(body.slice(1))
+      return Number.isFinite(code) ? String.fromCharCode(code) : whole
+    }
+    return NAMED_ENTITIES[body] ?? whole
+  })
+}
+
+const HTML_COMMENT_PATTERN = /<!--[\s\S]*?-->/g
+const HTML_TAG_STRIP_PATTERN = /<[^>]+>/g
 
 function cleanSlug(text: string): string {
   const slug = text
@@ -123,7 +141,7 @@ function popClosingMark(activeMarks: TipTapMark[], tagName: string): void {
 export function parseInlineContent(html: string): TipTapNode[] {
   if (!html) return []
 
-  const cleanHtml = html.replace(/<!--[\s\S]*?-->/g, '')
+  const cleanHtml = html.replace(HTML_COMMENT_PATTERN, '')
   if (!cleanHtml) return []
 
   const nodes: TipTapNode[] = []
@@ -184,7 +202,7 @@ function collectListItems(html: string): TipTapNode[] {
 function parseGroupBlock(trimmedHtml: string): TipTapNode | TipTapNode[] | null {
   const nested = nestedOrClassicNodes(trimmedHtml)
   if (nested) return nested
-  const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
+  const stripped = trimmedHtml.replace(HTML_COMMENT_PATTERN, '').replace(HTML_TAG_STRIP_PATTERN, ' ').trim()
   if (!stripped) return null
   const content = parseInlineContent(trimmedHtml)
   return content.length > 0 ? { type: 'paragraph', content } : null
@@ -242,7 +260,7 @@ function parseQuoteBlock(trimmedHtml: string): TipTapNode {
     })
   }
   if (quoteParagraphs.length === 0) {
-    const content = parseInlineContent(trimmedHtml.replace(/<[^>]+>/g, ' ').trim())
+    const content = parseInlineContent(trimmedHtml.replace(HTML_TAG_STRIP_PATTERN, ' ').trim())
     quoteParagraphs.push({
       type: 'paragraph',
       ...(content.length > 0 ? { content } : {}),
@@ -289,7 +307,7 @@ function parseImageBlock(
 function parseUnknownBlock(trimmedHtml: string): TipTapNode | TipTapNode[] | null {
   const nested = nestedOrClassicNodes(trimmedHtml)
   if (nested) return nested
-  const stripped = trimmedHtml.replace(/<!--[\s\S]*?-->/g, '').replace(/<[^>]+>/g, ' ').trim()
+  const stripped = trimmedHtml.replace(HTML_COMMENT_PATTERN, '').replace(HTML_TAG_STRIP_PATTERN, ' ').trim()
   if (!stripped) return null
   const content = parseInlineContent(trimmedHtml)
   return {
@@ -365,7 +383,7 @@ function classicTextBlockNodes(rawTag: string, inner: string): TipTapNode[] {
 
 function classicLiteralBlockNodes(rawTag: string, inner: string): TipTapNode[] {
   if (rawTag === 'blockquote') {
-    const content = parseInlineContent(inner.replace(/<[^>]+>/g, ' ').trim())
+    const content = parseInlineContent(inner.replace(HTML_TAG_STRIP_PATTERN, ' ').trim())
     return [{ type: 'blockquote', content: [{ type: 'paragraph', content }] }]
   }
   const codeMatch = /<code(?:\s+[^>]*)?>([\s\S]*?)<\/code>/i.exec(inner)
@@ -467,8 +485,20 @@ export function gutenbergToTipTap(contentHtml: string): TipTapDoc {
   return { type: 'doc', content: nodes }
 }
 
+const xmlTagPatternCache = new Map<string, RegExp>()
+
+function xmlTagPattern(tagName: string): RegExp {
+  let cached = xmlTagPatternCache.get(tagName)
+  if (!cached) {
+    cached = new RegExp(`<(?:[a-zA-Z0-9]+:)?${tagName}(?:\\s+[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9]+:)?${tagName}>`, 'i')
+    if (xmlTagPatternCache.size >= 64) xmlTagPatternCache.clear()
+    xmlTagPatternCache.set(tagName, cached)
+  }
+  return cached
+}
+
 function extractXmlTagContent(xml: string, tagName: string): string {
-  const regex = new RegExp(`<(?:[a-zA-Z0-9]+:)?${tagName}(?:\\s+[^>]*)?>([\\s\\S]*?)<\\/(?:[a-zA-Z0-9]+:)?${tagName}>`, 'i')
+  const regex = xmlTagPattern(tagName)
   const match = regex.exec(xml)
   if (!match?.[1]) return ''
 

@@ -1,7 +1,7 @@
 # Optional in-cluster Redis for multi-replica shared CACHE (KV stand-in).
 # Enable by adding this file to kustomization resources and setting:
 #   CACHE_DRIVER=redis
-#   REDIS_URL=redis://redis:6379
+#   REDIS_HOST=redis REDIS_PORT=6379 (password from edgecms-api secret REDIS_PASSWORD)
 # Or point REDIS_URL at an external managed Redis and skip this manifest.
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -31,10 +31,23 @@ spec:
       labels:
         app.kubernetes.io/name: redis
     spec:
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: redis
-          image: redis:7-alpine
-          args: ["redis-server", "--appendonly", "yes"]
+          image: redis:7-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          args: ["redis-server", "--appendonly", "yes", "--requirepass", "$(REDIS_PASSWORD)"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: edgecms-api
+                  key: REDIS_PASSWORD
           ports:
             - containerPort: 6379
           volumeMounts:

@@ -483,6 +483,9 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
       const globalCtx: CommandContext = {
         ...ctx,
         tenantScope: undefined,
+        // Deployment API-key actor: the one actor class allowed to name a tenant
+        // on the global mount (then the target tenant's AI switch still gates).
+        actorKind: 'api-key',
         env: { DB: aiSwitchD1(false) } as unknown as Env,
       }
       const response = await processMcpMessage(globalCtx, {
@@ -494,6 +497,46 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
       const result = response.result as { isError?: boolean; content: Array<{ text: string }> }
       expect(result.isError).toBe(true)
       expect(result.content[0]!.text).toContain('AI features are turned off')
+    })
+
+    it('rejects a client-supplied tenantId on the global mount for session actors', async () => {
+      const globalCtx: CommandContext = {
+        ...ctx,
+        tenantScope: undefined,
+        actorKind: 'user',
+      }
+      const response = await processMcpMessage(globalCtx, {
+        jsonrpc: '2.0',
+        id: 43,
+        method: 'tools/call',
+        params: { name: 'edgecms_get_entry', arguments: { entryId: 'e1', tenantId: 'victim-tenant' } },
+      })
+      const result = response.result as { isError?: boolean; content: Array<{ text: string }> }
+      expect(result.isError).toBe(true)
+      expect(result.content[0]!.text).toContain('tenantId override is not allowed')
+      expect(entriesRepository.findById).not.toHaveBeenCalled()
+    })
+
+    it('allows a deployment API-key actor to name a tenant on the global mount', async () => {
+      ;(entriesRepository.findById as any).mockResolvedValue({ id: 'e1', slug: 'hello' })
+      const globalCtx: CommandContext = {
+        ...ctx,
+        tenantScope: undefined,
+        actorKind: 'api-key',
+      }
+      const response = await processMcpMessage(globalCtx, {
+        jsonrpc: '2.0',
+        id: 44,
+        method: 'tools/call',
+        params: { name: 'edgecms_get_entry', arguments: { entryId: 'e1', tenantId: 'victim-tenant' } },
+      })
+      const result = response.result as { isError?: boolean; content: Array<{ text: string }> }
+      expect(result.isError).toBeFalsy()
+      expect(entriesRepository.findById).toHaveBeenCalledWith(
+        expect.anything(),
+        'e1',
+        'victim-tenant'
+      )
     })
   })
 })

@@ -8,7 +8,7 @@ function getEnvOrDefault(name: string, fallback: string) {
 
 test('live quickstart: smoke admin signs in and opens the entry list by slug', async ({ page }) => {
   const email = getEnvOrDefault('E2E_ADMIN_EMAIL', 'smoke.admin@example.com')
-  const password = getEnvOrDefault('E2E_ADMIN_PASSWORD', 'SmokePassw0rd!')
+  const password = getEnvOrDefault('E2E_ADMIN_PASSWORD', '')
   const tenantSlug = getEnvOrDefault('E2E_TENANT_SLUG', 'smoke')
   const collectionSlug = getEnvOrDefault('E2E_COLLECTION_SLUG', 'smoke-posts')
 

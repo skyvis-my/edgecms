@@ -350,4 +350,19 @@ describe('check-release-readiness.sh', () => {
     expect(hosted.exitCode).toBe(1)
     expect(hosted.stdout).toContain('[FAIL] wrangler.toml Cloudflare binding placeholders removed')
   })
+
+  it('auto-selects library scope when RELEASE_SCOPE is unset and deploy workflows are absent', async () => {
+    const fixtureRoot = await createFixture()
+    const { rm, readFile, writeFile: write } = await import('node:fs/promises')
+    await rm(path.join(fixtureRoot, '.github/workflows/deploy-staging.yml'))
+    await rm(path.join(fixtureRoot, '.github/workflows/deploy-production.yml'))
+    const wranglerPath = path.join(fixtureRoot, 'apps/api/wrangler.toml')
+    await write(wranglerPath, `${await readFile(wranglerPath, 'utf8')}\n# database_id = "STAGING_DATABASE_ID"\n`)
+
+    const auto = await runReadinessCheck(fixtureRoot, { RELEASE_SCOPE: '' })
+    expect(auto.exitCode).toBe(0)
+    expect(auto.stdout).toContain('[WARN] RELEASE_SCOPE unset and no deploy workflows present')
+    expect(auto.stdout).not.toContain('placeholders removed')
+    expect(auto.stdout).not.toContain('deploy-staging.yml')
+  })
 })

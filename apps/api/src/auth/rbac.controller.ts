@@ -4,9 +4,16 @@ import { bumpPermissionRevision } from '@/auth/auth-revision'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import type { Env } from '@/env'
 import type { Database } from '@/database/db'
-import { toServiceResponse } from '@/shared/utils/service-response'
+import { createErrorEnvelope, toServiceResponse } from '@/shared/utils/service-response'
 import type { TenantContext } from '@/tenants/tenant-context'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { logger } from '@/observability/logger'
+import { getCachedMembership } from '@/tenants/tenant-cache'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+} from './super-admin'
 import { rbacService } from './rbac.service'
 
 function requireTenantContext(
@@ -61,6 +68,75 @@ async function findRoleWithPermissions(
   return { role: foundRole, permissions: permissionsResult.data }
 }
 
+/** Global actor roles allowed to define/edit/delete tenant roles. */
+const ROLE_ADMIN_GLOBAL_ROLES = new Set(['admin'])
+/** Tenant membership roles allowed to administer role definitions. */
+const ROLE_ADMIN_TENANT_ROLES = new Set(['owner', 'admin'])
+
+/**
+ * Role-definition gate for POST/PUT/DELETE on /roles: `auth:true` proves a
+ * session and the plugin grants tenant editors `mutate TenantAdminApi`, which
+ * would otherwise let a content-only editor create/delete custom roles and
+ * bump the permission revision (role DEFINITION is admin surface even though
+ * assignment is super-admin-only). Mirrors the assets destructive gate:
+ * global admin (or a super-admin grant) anywhere, or tenant owner/admin on
+ * tenant mounts. Editors are denied at every scope. Missing principal DENIES.
+ */
+async function requireRoleAdminRole(ctx: {
+  user?: { id?: unknown; email?: unknown; role?: unknown; emailVerified?: unknown }
+  request: Request
+  tenantCtx?: { tenant: { id: string; slug?: string } }
+  workerEnv?: Env
+  set: { status?: number | string | unknown }
+}) {
+  const { user, set } = ctx
+  if (!user) {
+    set.status = 403
+    logger.warn('role_admin_missing_principal', {
+      method: ctx.request.method,
+      path: new URL(ctx.request.url).pathname,
+    })
+    return createErrorEnvelope(
+      'FORBIDDEN',
+      'Authenticated principal required to administer roles'
+    )
+  }
+
+  const role = typeof user.role === 'string' ? user.role : ''
+  if (ROLE_ADMIN_GLOBAL_ROLES.has(role) || hasSuperAdminRole(role)) return
+
+  const workerEnv = ctx.workerEnv
+  if (workerEnv && isSuperAdminEmail(
+      typeof user.email === 'string' ? user.email : undefined,
+      parseSuperAdminEmails(workerEnv.SUPER_ADMIN_EMAILS),
+      user.emailVerified === true
+    )) {
+    return
+  }
+
+  // Tenant-scoped mounts: fall back to the membership role already verified
+  // and cached by tenant middleware for this request (zero extra D1 reads).
+  const tenant = ctx.tenantCtx?.tenant
+  const userId = typeof user.id === 'string' ? user.id : undefined
+  if (tenant && userId) {
+    const cachedRole =
+      getCachedMembership(ctx.request, userId, tenant.id) ??
+      (tenant.slug ? getCachedMembership(ctx.request, userId, tenant.slug) : undefined)
+    if (cachedRole) {
+      // A rejected membership promise (transient D1 error) must deny 403,
+      // not surface as a 500 from the role gate.
+      const tenantRole = await cachedRole.catch(() => null)
+      if (tenantRole && ROLE_ADMIN_TENANT_ROLES.has(tenantRole)) return
+    }
+  }
+
+  set.status = 403
+  return createErrorEnvelope(
+    'FORBIDDEN',
+    'Tenant owner or admin role required to administer roles'
+  )
+}
+
 export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
   .use(betterAuthPlugin)
   .use(withTenantBindings)
@@ -82,6 +158,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
 
   .post('/', {
     auth: true,
+    beforeHandle: requireRoleAdminRole,
     body: t.Object({
       name: t.String({ minLength: 1, maxLength: 50 }),
       description: t.Optional(t.String({ maxLength: 255 })),
@@ -93,7 +170,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
           })
         )
       ),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ body, db, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await rbacService.createCustomRole(db, tenantCtx.tenant.id, body)
@@ -105,10 +182,11 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
 
   .put('/:roleId', {
     auth: true,
+    beforeHandle: requireRoleAdminRole,
     body: t.Object({
       name: t.Optional(t.String({ minLength: 1, maxLength: 50 })),
       description: t.Optional(t.String({ maxLength: 255 })),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ body, db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await rbacService.updateRole(db, tenantCtx.tenant.id, params.roleId, body)
@@ -118,7 +196,7 @@ export const rbacController = new Elysia({ prefix: '/api/admin/roles' })
     return toServiceResponse(set, result)
   })
 
-  .delete('/:roleId', { auth: true }, async ({ db, params, set, tenantCtx }) => {
+  .delete('/:roleId', { auth: true, beforeHandle: requireRoleAdminRole }, async ({ db, params, set, tenantCtx }) => {
     if (!requireTenantContext(set, tenantCtx)) return TENANT_REQUIRED_ERROR
     const result = await rbacService.deleteCustomRole(db, tenantCtx.tenant.id, params.roleId)
     if (result.success) {

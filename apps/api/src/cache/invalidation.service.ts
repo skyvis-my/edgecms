@@ -68,9 +68,9 @@ export async function invalidateByTags(
   db: Database,
   kv: KVNamespace,
   tags: string[]
-): Promise<{ invalidatedKeys: string[] }> {
+): Promise<{ invalidatedKeys: string[]; failedKeys: string[] }> {
   if (tags.length === 0) {
-    return { invalidatedKeys: [] }
+    return { invalidatedKeys: [], failedKeys: [] }
   }
 
   const affectedKeysList =
@@ -95,13 +95,14 @@ export async function invalidateByTags(
   }
 
   const invalidatedKeys: string[] = []
+  const failedKeys: string[] = []
   await Promise.all(
     [...tuples].map((tuple) =>
-      incrementTupleVersion(kv, tuple, affectedKeys, parsedKeyCache, invalidatedKeys)
+      incrementTupleVersion(kv, tuple, affectedKeys, parsedKeyCache, invalidatedKeys, failedKeys)
     )
   )
 
-  return { invalidatedKeys }
+  return { invalidatedKeys, failedKeys }
 }
 
 async function incrementTupleVersion(
@@ -109,7 +110,8 @@ async function incrementTupleVersion(
   tuple: string,
   affectedKeys: Set<string>,
   parsedKeyCache: Map<string, ReturnType<typeof parseSnapshotKey>>,
-  invalidatedKeys: string[]
+  invalidatedKeys: string[],
+  failedKeys: string[]
 ): Promise<void> {
   const split = splitTuple(tuple)
   if (!split) return
@@ -135,6 +137,18 @@ async function incrementTupleVersion(
       tuple: logTuple,
       error: err instanceof Error ? err.message : String(err),
     })
+    // Ticket 9: keys under the failed tuple were NOT invalidated — surface
+    // them so purge callers can withhold certification (MAIN parity).
+    for (const key of affectedKeys) {
+      const parsed = parsedKeyCache.get(key)
+      if (
+        parsed?.collectionSlug === collectionSlug &&
+        parsed?.locale === locale &&
+        parsed?.tenantSlug === tenantSlug
+      ) {
+        failedKeys.push(key)
+      }
+    }
   }
 }
 

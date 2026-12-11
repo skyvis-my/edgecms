@@ -187,6 +187,20 @@ async function storeVariantsOrRollback(params: {
   }
 }
 
+function parseAssetVectorId(id: unknown, expectedTenantScope: string): string | null {
+  if (typeof id !== 'string' || id.length === 0) return null
+  if (id.startsWith('content:')) return null
+  const segments = id.split(':')
+  if (segments.length !== 2) return null
+  const tenantScope = segments[0]
+  const assetId = segments[1]
+  if (!tenantScope || !assetId) return null
+  // A vector minted under a different tenant stamp must not hand this caller
+  // another tenant's asset id even if the index filter was bypassed.
+  if (tenantScope !== expectedTenantScope) return null
+  return assetId
+}
+
 export const assetsService = {
   async upload(
     db: Database,
@@ -430,6 +444,12 @@ export const assetsService = {
   ) {
     const tenantScope = tenantId ?? 'global'
     const uniqueIds = [...new Set(ids.map((id) => id.trim()).filter(Boolean))]
+    // Ticket 6b (MAIN parity): one request can never fan out an unbounded
+    // destructive IN(...) — the controller caps at the edge, this asserts
+    // for non-HTTP callers.
+    if (uniqueIds.length > 100) {
+      throw new Error('Maximum 100 IDs per asset delete request')
+    }
     if (uniqueIds.length === 0) {
       return { deletedIds: [] as string[], deletedBytes: 0 }
     }
@@ -627,15 +647,14 @@ export const assetsService = {
           })
         : []
 
-    const matchedIds = vectorMatches.map((match) => match.id.split(':').pop() ?? '').filter(Boolean)
-    const scoreByAssetId = new Map(
-      vectorMatches
-        .map((match) => {
-          const assetId = match.id.split(':').pop() ?? ''
-          return assetId ? [assetId, match.score] : null
-        })
-        .filter((entry): entry is [string, number | undefined] => Boolean(entry))
-    )
+    const matchedIds: string[] = []
+    const scoreByAssetId = new Map<string, number | undefined>()
+    for (const match of vectorMatches) {
+      const assetId = parseAssetVectorId(match.id, tenantScope)
+      if (assetId === null) continue
+      if (!scoreByAssetId.has(assetId)) matchedIds.push(assetId)
+      scoreByAssetId.set(assetId, match.score)
+    }
 
     const vectorAssets =
       matchedIds.length > 0 ? await assetsRepository.findByIds(db, matchedIds, tenantScope) : []

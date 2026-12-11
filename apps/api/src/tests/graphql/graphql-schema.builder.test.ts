@@ -6,7 +6,7 @@ import {
   type ObjectValueNode,
   type ListValueNode,
 } from 'graphql'
-import type { Database } from '@/database/db'
+import { createDb } from '@/database/db'
 import {
   buildDynamicGraphQLSchema,
   clearGraphQLSchemaCache,
@@ -23,6 +23,7 @@ const mockEntriesRepo = {
   findAll: vi.fn(),
   findById: vi.fn(),
   findByCollectionAndSlug: vi.fn(),
+  findVisibleByCollection: vi.fn(),
 }
 
 vi.mock('@/collections/collections.repository', () => ({
@@ -33,7 +34,44 @@ vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: mockEntriesRepo,
 }))
 
-const mockDb = {} as Database
+// A real plain (non-session) drizzle handle: the builder's cache-store rule
+// keys off session-bound detection, and an arbitrary object is fail-safe
+// treated as session-bound (never cached) — see schema-cache-session-binding.
+const mockDb = createDb({
+  prepare: () => ({
+    bind() {
+      return this
+    },
+    async all() {
+      return { results: [], meta: {} }
+    },
+    async raw() {
+      return []
+    },
+    async first() {
+      return null
+    },
+    async batch() {
+      return []
+    },
+  }),
+  async batch() {
+    return []
+  },
+  async exec() {
+    return { count: 0, duration: 0 }
+  },
+  async dump() {
+    return new ArrayBuffer(0)
+  },
+  // Plain-binding shape: real D1Database declares withSession (its result would carry
+  // getBookmark instead). Without this the corrected detector fail-safes to session-bound.
+  withSession: () => ({
+    prepare: () => ({ bind: () => ({}), all: async () => ({ results: [], meta: {} }) }),
+    batch: async () => [],
+    getBookmark: () => 'bm',
+  }),
+} as unknown as D1Database)
 
 describe('graphql-schema.builder', () => {
   beforeEach(() => {
@@ -175,7 +213,7 @@ describe('graphql-schema.builder', () => {
 
     it('resolves singleton query for published entry', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
-      mockEntriesRepo.findAll.mockResolvedValue({
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({
         rows: [
           {
             id: 'e-settings',
@@ -203,7 +241,7 @@ describe('graphql-schema.builder', () => {
 
     it('returns null for singleton query if entry is missing or draft', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [] })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [] })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       const res = await execute({
@@ -224,9 +262,7 @@ describe('graphql-schema.builder', () => {
         status: 'published',
         data: { headline: 'Breaking News', body: '<p>Content</p>' },
       }
-      mockEntriesRepo.findAll.mockResolvedValue({ rows: [mockArticle] })
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue(mockArticle)
-      mockEntriesRepo.findById.mockResolvedValue(mockArticle)
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [mockArticle] })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
 
@@ -254,10 +290,7 @@ describe('graphql-schema.builder', () => {
 
     it('returns null for single entry if not published or missing', async () => {
       mockCollectionsRepo.findAll.mockResolvedValue(collections)
-      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue({
-        id: 'draft-1',
-        status: 'draft',
-      })
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [] })
 
       const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
       const res = await execute({
@@ -267,6 +300,56 @@ describe('graphql-schema.builder', () => {
 
       expect(res.errors).toBeUndefined()
       expect(res.data?.article).toBeNull()
+    })
+
+    it('routes single/list reads through the publish-window visibility query (ticket 41)', async () => {
+      mockCollectionsRepo.findAll.mockResolvedValue(collections)
+      // An out-of-window published row (past unpublishAt) is invisible to
+      // findVisibleByCollection — the resolvers must not fall back to the
+      // unwindowed findById/findByCollectionAndSlug reads.
+      mockEntriesRepo.findVisibleByCollection.mockResolvedValue({ rows: [] })
+      mockEntriesRepo.findById.mockResolvedValue({
+        id: 'art-1',
+        slug: 'first-article',
+        collectionId: 'col-articles',
+        status: 'published',
+        unpublishAt: '2020-01-01T00:00:00.000Z',
+        data: { headline: 'Expired', body: '' },
+      })
+      mockEntriesRepo.findByCollectionAndSlug.mockResolvedValue({
+        id: 'art-1',
+        slug: 'first-article',
+        collectionId: 'col-articles',
+        status: 'published',
+        unpublishAt: '2020-01-01T00:00:00.000Z',
+        data: { headline: 'Expired', body: '' },
+      })
+
+      const schema = await buildDynamicGraphQLSchema(mockDb, 'tenant-1')
+
+      const singleRes = await execute({
+        schema,
+        document: parse('{ article(slug: "first-article") { id headline } }'),
+      })
+      expect(singleRes.data?.article).toBeNull()
+      expect(mockEntriesRepo.findByCollectionAndSlug).not.toHaveBeenCalled()
+      expect(mockEntriesRepo.findById).not.toHaveBeenCalled()
+
+      const listRes = await execute({
+        schema,
+        document: parse('{ articles { id headline } }'),
+      })
+      expect(listRes.data?.articles).toEqual([])
+      const visibleCalls = mockEntriesRepo.findVisibleByCollection.mock.calls
+      const visibleCall = visibleCalls[visibleCalls.length - 1]
+      expect(visibleCall?.[1]).toEqual(
+        expect.objectContaining({
+          collectionId: 'col-articles',
+          page: 1,
+          perPage: 20,
+          skipCount: true,
+        })
+      )
     })
   })
 })

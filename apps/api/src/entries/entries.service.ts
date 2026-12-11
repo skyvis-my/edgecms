@@ -1,17 +1,39 @@
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { validateTransition } from '@/scheduling/lifecycle.service'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
-import { entries, entryVersions } from '@/database/schema'
+import { collections, entries, entryVersions } from '@/database/schema'
 import { relationsResolver } from '@/relations/relations.resolver'
 import { flattenLocaleFields } from '@/shared/locale'
 import type { ServiceResult } from '@/shared/types/result'
 import { entryStatuses, isEntryStatus } from '@/shared/schemas/entry'
 import { slugify } from '@/shared/utils/slugify'
 import { retentionService } from '@/versioning/retention.service'
+import { ftsService } from '@/search/fts.service'
 import { type EntryFilters, type EntryRow, entriesRepository } from './entries.repository'
 
 const VALID_STATUSES = entryStatuses
+
+/**
+ * Serialized-size ceiling for entry `data` (1 MiB of JSON). Entry write
+ * schemas carry unbounded records and the declared-length request gate is
+ * bypassed by chunked/internal callers; without a service cap every write
+ * also snapshots the blob into entry_versions. Measured on the JSON
+ * encoding that is actually stored.
+ */
+const ENTRY_DATA_MAX_BYTES = 1024 * 1024
+const entryDataUtf8Encoder = new TextEncoder()
+
+function entryDataExceedsLimit(data: unknown): boolean {
+  try {
+    return entryDataUtf8Encoder.encode(JSON.stringify(data ?? null)).length > ENTRY_DATA_MAX_BYTES
+  } catch {
+    // Unserializable payloads fail downstream at bind time; the size gate
+    // only bounds the serializable case.
+    return false
+  }
+}
 
 interface CreateEntryInput {
   collectionId: string
@@ -459,6 +481,31 @@ async function createEntryWithSlugRetry(
   }
 }
 
+async function updateMissResultForStatusCas(
+  db: Database,
+  id: string,
+  input: UpdateEntryInput,
+  existing: EntryRow,
+  optimisticVersion: number | undefined,
+  tenantId?: string
+): Promise<{ success: false; error: ServiceError }> {
+  // P2-4: a lifecycle write that CASed on the read status and matched 0 rows
+  // lost to a concurrent transition; report that instead of NOT_FOUND.
+  if (optimisticVersion === undefined && input.status !== undefined) {
+    const current = await entriesRepository.findById(db, id, tenantId).catch(() => undefined)
+    if (current) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_TRANSITION',
+          message: `Entry '${id}' status changed concurrently (expected '${existing.status}', found '${current.status}')`,
+        },
+      }
+    }
+  }
+  return updateMissResult(id, optimisticVersion, existing.version)
+}
+
 function updateMissResult(
   id: string,
   optimisticVersion: number | undefined,
@@ -517,19 +564,24 @@ async function updateViaBatch(
   existing: EntryRow,
   userId: string | undefined,
   optimisticVersion: number | undefined,
-  now: string
+  now: string,
+  tenantScope?: string
 ): Promise<ServiceResult<EntryRow> | null> {
   const newVersion = existing.version + 1
   try {
     const setPayload = { ...input, version: newVersion, updatedAt: now }
-    const updateBuilder =
-      optimisticVersion !== undefined
-        ? db
-            .update(entries)
-            .set(setPayload)
-            .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
-            .returning()
-        : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
+    // P2-4 status CAS + P3-7 tenant EXISTS, mirroring the repository update.
+    const writeConditions = [
+      eq(entries.id, id),
+      ...(optimisticVersion !== undefined ? [eq(entries.version, optimisticVersion)] : []),
+      ...(input.status !== undefined ? [eq(entries.status, existing.status)] : []),
+      ...(tenantScope !== undefined
+        ? [
+            sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`,
+          ]
+        : []),
+    ]
+    const updateBuilder = db.update(entries).set(setPayload).where(and(...writeConditions)).returning()
     const versionBuilder = db
       .insert(entryVersions)
       .values({
@@ -546,7 +598,7 @@ async function updateViaBatch(
     ]
     const updated = updatedRows[0]
     if (!updated) {
-      return updateMissResult(id, optimisticVersion, existing.version)
+      return updateMissResultForStatusCas(db, id, input, existing, optimisticVersion, tenantScope)
     }
     scheduleDeferredWork(undefined, retentionService.enforceRetention(db, id), 'version_retention')
     return { success: true, data: updated }
@@ -569,14 +621,15 @@ async function updateEntrySequentially(
   newVersion: number,
   now: string,
   optimisticVersion: number | undefined,
-  tenantId?: string
+  tenantId?: string,
+  expectedStatus?: string
 ): Promise<{ success: true; data: EntryRow | undefined } | { success: false; error: ServiceError }> {
   const payload = { ...input, version: newVersion, updatedAt: now }
   try {
     const updated =
       optimisticVersion !== undefined
-        ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, payload, tenantId)
-        : await entriesRepository.update(db, id, payload, tenantId)
+        ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, payload, tenantId, expectedStatus)
+        : await entriesRepository.update(db, id, payload, tenantId, expectedStatus)
     return { success: true, data: updated }
   } catch (err) {
     if (isUniqueViolation(err)) {
@@ -587,6 +640,27 @@ async function updateEntrySequentially(
 }
 
 type ServiceError = { code: string; message: string }
+
+function scheduleFtsSync(
+  db: Database,
+  row: Pick<EntryRow, 'id' | 'collectionId' | 'status' | 'data' | 'slug'>,
+  tenantScope?: string | null
+): void {
+  const promise =
+    row.status === 'published'
+      ? ftsService.syncPublishedEntry(
+          db,
+          {
+            id: row.id,
+            tenantId: tenantScope ?? undefined,
+            collectionId: row.collectionId,
+            data: row.data,
+            slug: row.slug,
+          }
+        )
+      : ftsService.removeEntry(db, row.id, tenantScope ?? undefined)
+  scheduleDeferredWork(undefined, promise, 'fts_sync')
+}
 
 export const entriesService = {
   async findAll(
@@ -864,11 +938,46 @@ export const entriesService = {
       return { success: false, error: dataValidation.error }
     }
 
+    if (entryDataExceedsLimit(input.data)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Entry data exceeds the ${ENTRY_DATA_MAX_BYTES} byte serialized limit`,
+        },
+      }
+    }
+
     const statusResult = validateEntryStatus(input.status ?? 'draft')
     if (!statusResult.valid) {
       return { success: false, error: statusResult.error }
     }
     const status = statusResult.status
+
+    // P2-3: create has no publishAt field, so a directly-scheduled row could
+    // never be armed. Route schedulers through schedulePublish instead.
+    if (status === 'scheduled') {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_TRANSITION',
+          message: 'Entries cannot be created directly in scheduled status; use schedulePublish with a publishAt',
+        },
+      }
+    }
+
+    // Ticket 9 (MAIN parity): direct creation obeys the same lifecycle
+    // matrix as commands — a new entry starts as draft, so any other status
+    // is a draft -> status transition and must be allowed.
+    if (status !== 'draft') {
+      const transition = validateTransition('draft', status)
+      if (!transition.valid) {
+        return {
+          success: false,
+          error: { code: 'INVALID_TRANSITION', message: transition.error },
+        }
+      }
+    }
 
     let slug: string | null
     if (typeof input.slug === 'string') {
@@ -883,7 +992,7 @@ export const entriesService = {
     const finalSlug = await generateUniqueSlug(db, input.collectionId, slug, tenantId)
 
     const now = new Date().toISOString()
-    return createEntryWithSlugRetry(
+    const created = await createEntryWithSlugRetry(
       db,
       {
         id: crypto.randomUUID(),
@@ -896,6 +1005,10 @@ export const entriesService = {
       finalSlug,
       slug
     )
+    if (created.success) {
+      scheduleFtsSync(db, created.data, collection.tenantId ?? tenantId)
+    }
+    return created
   },
 
   async update(
@@ -905,7 +1018,7 @@ export const entriesService = {
     userId?: string,
     optimisticVersion?: number,
     tenantId?: string
-  ): Promise<ServiceResult<EntryRow>> {
+  ): Promise<ServiceResult<EntryRow & { scheduleSuperseded?: true }>> {
     const existing = await entriesRepository.findById(db, id, tenantId)
     if (!existing) {
       return {
@@ -927,12 +1040,70 @@ export const entriesService = {
       if (!dataValidation.valid) {
         return { success: false, error: dataValidation.error }
       }
+
+      if (entryDataExceedsLimit(input.data)) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Entry data exceeds the ${ENTRY_DATA_MAX_BYTES} byte serialized limit`,
+          },
+        }
+      }
     }
 
     if (input.status) {
       const statusResult = validateEntryStatus(input.status)
       if (!statusResult.valid) {
         return { success: false, error: statusResult.error }
+      }
+    }
+
+    // Ticket 9 (MAIN parity): status changes must be matrix-allowed on the
+    // REST/service path too, not only in command handlers.
+    if (input.status && input.status !== existing.status) {
+      const transition = validateTransition(existing.status, input.status)
+      if (!transition.valid) {
+        return {
+          success: false,
+          error: { code: 'INVALID_TRANSITION', message: transition.error },
+        }
+      }
+    }
+
+    // A status change away from 'scheduled' supersedes any armed schedule:
+    // clear the timestamps here (only layer seeing existing+input) and report
+    // `scheduleSuperseded` so the caller, which owns the scheduler DO binding,
+    // can cancel the arm. Same-status edits keep timestamps (data-edit
+    // contract) — repeating status:'published' must not drop a pending
+    // unpublishAt.
+    const scheduleSuperseded =
+      input.status !== undefined &&
+      input.status !== existing.status &&
+      input.status !== 'scheduled' &&
+      (existing.status === 'scheduled' ||
+        typeof existing.publishAt === 'string' ||
+        typeof existing.unpublishAt === 'string')
+    if (scheduleSuperseded) {
+      input.publishAt = null
+      input.unpublishAt = null
+    }
+
+    // P2-3: the resulting state must not be 'scheduled' without a publishAt
+    // (nothing would ever arm it). schedulePublish always supplies one.
+    const resultingStatus = input.status ?? existing.status
+    // W5-08 P3: ENTERING 'scheduled' requires this update to supply
+    // publishAt — accepting a pre-existing one lets a generic update strand
+    // the row with no intent/DO arm. Already-scheduled rows keep the
+    // data-edit path (same-status edits stay legal; legacy stranded rows
+    // must remain editable/cancellable).
+    if (resultingStatus === 'scheduled' && existing.status !== 'scheduled' && !input.publishAt) {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_TRANSITION',
+          message: 'Scheduled entries require a publishAt; use schedulePublish',
+        },
       }
     }
 
@@ -943,8 +1114,19 @@ export const entriesService = {
     const newVersion = existing.version + 1
 
     if (typeof (db as unknown as { batch?: unknown }).batch === 'function') {
-      const batchResult = await updateViaBatch(db, id, input, existing, userId, optimisticVersion, now)
-      if (batchResult) return batchResult
+      const batchResult = await updateViaBatch(db, id, input, existing, userId, optimisticVersion, now, tenantId ?? collection.tenantId ?? undefined)
+      if (batchResult) {
+        if (batchResult.success) {
+          scheduleFtsSync(db, batchResult.data, collection.tenantId ?? tenantId)
+        }
+        if (batchResult.success && scheduleSuperseded) {
+          return {
+            success: true,
+            data: { ...batchResult.data, scheduleSuperseded: true as const },
+          }
+        }
+        return batchResult
+      }
     }
 
     const updated = await updateEntrySequentially(
@@ -954,11 +1136,12 @@ export const entriesService = {
       newVersion,
       now,
       optimisticVersion,
-      tenantId
+      tenantId,
+      input.status !== undefined ? existing.status : undefined
     )
     if (!updated.success) return updated
     if (!updated.data) {
-      return updateMissResult(id, optimisticVersion, existing.version)
+      return updateMissResultForStatusCas(db, id, input, existing, optimisticVersion, tenantId)
     }
 
     await entriesRepository.createVersion(db, {
@@ -975,8 +1158,12 @@ export const entriesService = {
       retentionService.enforceRetention(db, id),
       'version_retention'
     )
+    scheduleFtsSync(db, updated.data, collection.tenantId ?? tenantId)
 
-    return { success: true, data: updated.data }
+    return {
+      success: true,
+      data: scheduleSuperseded ? { ...updated.data, scheduleSuperseded: true as const } : updated.data,
+    }
   },
 
   async deleteById(db: Database, id: string, tenantId?: string): Promise<ServiceResult<{ id: string }>> {
@@ -994,6 +1181,7 @@ export const entriesService = {
         error: { code: 'NOT_FOUND', message: `Entry '${id}' not found` },
       }
     }
+    scheduleDeferredWork(undefined, ftsService.removeEntry(db, id, tenantId), 'fts_sync')
     return { success: true, data: { id } }
   },
 

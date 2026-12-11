@@ -29,6 +29,22 @@ describe('super-admin helpers', () => {
     expect(isSuperAdminUser({ email: 'x@example.com', role: 'superadmin' }, env)).toBe(true)
   })
 
+  it('refuses the dev-mode grant outside a dev environment', () => {
+    const user = { email: 'anyone@example.com', emailVerified: true }
+    // No allowlist + dev mode on, but a production marker: no grant.
+    expect(
+      isSuperAdminUser(user, { SUPER_ADMIN_DEV_MODE: 'true', ENVIRONMENT: 'production' })
+    ).toBe(false)
+    // Unmarked worker (absent ENVIRONMENT) fails closed too.
+    expect(isSuperAdminUser(user, { SUPER_ADMIN_DEV_MODE: 'true' })).toBe(false)
+    // Recognised dev marker + dev mode on: grant fires.
+    expect(
+      isSuperAdminUser(user, { SUPER_ADMIN_DEV_MODE: 'true', ENVIRONMENT: 'development' })
+    ).toBe(true)
+    // Dev marker without the explicit dev-mode switch: no grant.
+    expect(isSuperAdminUser(user, { ENVIRONMENT: 'development' })).toBe(false)
+  })
+
   it('accepts super-admin role variants', () => {
     expect(hasSuperAdminRole('super-admin')).toBe(true)
     expect(hasSuperAdminRole('super_admin')).toBe(true)

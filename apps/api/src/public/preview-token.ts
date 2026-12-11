@@ -55,6 +55,36 @@ export type VerifyPreviewTokenResult =
   | { valid: true; payload: PreviewTokenPayload }
   | { valid: false; error: string; payload?: undefined }
 
+/**
+ * The claims a preview CONSUMER needs: which tenant the token is bound to, which
+ * entry/collection to render, and when it stops working.
+ *
+ * Deliberately narrower than `PreviewTokenPayload`. `previewUrl` is mint-time
+ * metadata (an absolute URL chosen by the editor) and `iat` is bookkeeping;
+ * echoing them back from the anonymous verify endpoint tells a verifier nothing
+ * it can use and leaks an editor-supplied URL to whoever holds the token.
+ * (Ticket 48: ported from MAIN with the W5-27 P9 verify hardening.)
+ */
+export type PreviewTokenClaims = {
+  tenantSlug: string
+  entrySlug?: string
+  entryId?: string
+  collectionSlug?: string
+  exp: number
+}
+
+/** Project a verified payload down to `PreviewTokenClaims` (see above). */
+export function toPreviewTokenClaims(payload: PreviewTokenPayload): PreviewTokenClaims {
+  const claims: PreviewTokenClaims = {
+    tenantSlug: payload.tenantSlug,
+    exp: payload.exp,
+  }
+  if (payload.entrySlug !== undefined) claims.entrySlug = payload.entrySlug
+  if (payload.entryId !== undefined) claims.entryId = payload.entryId
+  if (payload.collectionSlug !== undefined) claims.collectionSlug = payload.collectionSlug
+  return claims
+}
+
 function base64UrlEncode(bytes: Uint8Array): string {
   let binary = ''
   for (const byte of bytes) {

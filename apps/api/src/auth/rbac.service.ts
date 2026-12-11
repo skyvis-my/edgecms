@@ -26,10 +26,23 @@ function batchCapable(db: Database) {
   }
 }
 const PERMS_CACHE_TTL_MS = 60_000
+// Per-client cache (WeakMap): scope to the underlying D1 client (`$client`),
+// NOT the drizzle wrapper — `createDb` allocates a fresh wrapper per call,
+// so keying by the wrapper missed on every cross-request read and the SaaS
+// invalidation deletes below hit empty maps (W4-02). Wrappers without
+// `$client` (test fakes) fall back to themselves.
 const permsCache = new WeakMap<
   object,
   Map<string, { expiresAt: number; perms: Array<{ subject: string; action: string; conditions?: string | null }> }>
 >()
+
+function permsCacheScope(db: Database): object {
+  const client = (db as unknown as { $client?: unknown }).$client
+  if ((typeof client === 'object' && client !== null) || typeof client === 'function') {
+    return client
+  }
+  return db as unknown as object
+}
 
 const BUILT_IN_ROLE_NAMES: BuiltInRoleName[] = ['viewer', 'editor', 'admin', 'owner']
 const BUILT_IN_ROLE_DESCRIPTIONS: Record<BuiltInRoleName, string> = {
@@ -177,7 +190,7 @@ export const rbacService = {
     roleName: string
   ): Promise<ServiceResult<Array<{ subject: string; action: string; conditions?: string | null }>>> {
     const cacheKey = `${tenantId}:${roleName}`
-    const cached = permsCache.get(db as unknown as object)?.get(cacheKey)
+    const cached = permsCache.get(permsCacheScope(db))?.get(cacheKey)
     if (cached && cached.expiresAt > Date.now()) {
       return { success: true, data: cached.perms }
     }
@@ -195,12 +208,22 @@ export const rbacService = {
       action: p.action,
       conditions: p.conditions,
     }))
-    let scoped = permsCache.get(db as unknown as object)
+    const scope = permsCacheScope(db)
+    let scoped = permsCache.get(scope)
     if (!scoped) {
       scoped = new Map()
-      permsCache.set(db as unknown as object, scoped)
+      permsCache.set(scope, scoped)
     }
     scoped.set(cacheKey, { expiresAt: Date.now() + PERMS_CACHE_TTL_MS, perms: data })
+    if (scoped.size > 2048) {
+      // Bound the per-client map: sweep expired entries on overflow, and
+      // fail open to a cold cache rather than growing without limit.
+      const now = Date.now()
+      for (const [key, entry] of scoped) {
+        if (entry.expiresAt <= now) scoped.delete(key)
+      }
+      if (scoped.size > 2048) scoped.clear()
+    }
     return { success: true, data }
   },
 

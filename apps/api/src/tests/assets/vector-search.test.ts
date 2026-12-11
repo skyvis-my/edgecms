@@ -84,6 +84,7 @@ describe('vector-search', () => {
       expect(vectors[0]!.id).toBe('tenant-1:a1')
       expect(vectors[0]!.values).toEqual([0.1, 0.2, 0.3])
       expect(vectors[0]!.metadata).toEqual({
+        kind: 'asset',
         assetId: 'a1',
         tenantId: 'tenant-1',
         filename: 'nested/folder/photo.png',
@@ -109,6 +110,7 @@ describe('vector-search', () => {
       expect(vectors[0]!.id).toBe('global:a2')
       expect(vectors[0]!.values).toEqual([0.4, 0.5, 0.6])
       expect(vectors[0]!.metadata).toEqual({
+        kind: 'asset',
         assetId: 'a2',
         tenantId: 'global',
         filename: 'single-file.jpg',
@@ -207,7 +209,7 @@ describe('vector-search', () => {
       expect(queryMock).toHaveBeenCalledWith([0.1, 0.2, 0.3], {
         topK: 2,
         returnMetadata: false,
-        filter: { tenantId: 'tenant-1' },
+        filter: { tenantId: 'tenant-1', kind: 'asset' },
       })
       expect(matches).toEqual([
         { id: 'tenant-1:a1', score: 0.95 },
@@ -226,7 +228,7 @@ describe('vector-search', () => {
       expect(queryMock).toHaveBeenCalledWith([0.7, 0.8], {
         topK: 1,
         returnMetadata: false,
-        filter: { tenantId: 'global' },
+        filter: { tenantId: 'global', kind: 'asset' },
       })
     })
 

@@ -24,6 +24,7 @@ const mockEnv = {
   MEDIA: {} as R2Bucket,
   SUPER_ADMIN_EMAILS: undefined as string | undefined,
   SUPER_ADMIN_DEV_MODE: 'true' as string | undefined,
+  ENVIRONMENT: 'development' as string | undefined,
 }
 
 let mockUser: { id: string; email: string; role?: string, emailVerified: true } = { id: 'u1', email: 'admin@example.com', emailVerified: true }
@@ -81,6 +82,8 @@ describe('tenantsController (repo-backed)', () => {
     vi.resetAllMocks()
     mockEnv.SUPER_ADMIN_EMAILS = undefined
     mockEnv.SUPER_ADMIN_DEV_MODE = 'true'
+    // Dev-mode super-admin grant requires a dev ENVIRONMENT marker.
+    mockEnv.ENVIRONMENT = 'development'
     mockUser = { id: 'u1', email: 'admin@example.com', emailVerified: true }
     mockService.findAll.mockResolvedValue(ok([]))
     createActors.length = 0

@@ -38,6 +38,8 @@ export interface Env {
   ENABLE_AI_IMPORT_REVIEW?: string
   AUDIT_RETENTION_DAYS?: string
   EDGE_PLUGINS_JSON?: string
+  /** Set to 'true' to log fingerprinted D1 queries (d1_query lines; param values never logged). */
+  EDGE_DEBUG_QUERIES?: string
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   EDGE_METRICS_KV_SINK?: string
   CF_API_TOKEN?: string
@@ -50,6 +52,7 @@ export interface Env {
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
   SUPER_ADMIN_REQUIRE_MFA?: string
+  ENVIRONMENT?: string
   SIGNUP_POLICY?: string
   AUTH_EMAIL_SENDER?: string
   PREVIEW_SECRET?: string
@@ -95,6 +98,7 @@ export const envSchema = {
   SUPER_ADMIN_EMAILS: 'string',
   SUPER_ADMIN_DEV_MODE: 'string',
   SUPER_ADMIN_REQUIRE_MFA: 'string',
+  ENVIRONMENT: 'string',
   SIGNUP_POLICY: 'string',
   AUTH_EMAIL_SENDER: 'string',
   CORS_ALLOWED_ORIGINS: 'string',
@@ -109,3 +113,17 @@ export const envSchema = {
   EDGECMS_API_KEY: 'string',
   MCP_API_KEY: 'string',
 } as const
+
+const DEV_ENVIRONMENT_MARKERS = new Set(['development', 'dev', 'local', 'test'])
+
+/**
+ * Dev/test detection for security grants (e.g. the super-admin dev bypass).
+ *
+ * FAILS CLOSED: only a recognised marker in `ENVIRONMENT` grants dev. An
+ * absent, blank or misspelled marker is treated as deployed, because
+ * granting dev on "unknown" would make the default state of a
+ * misconfigured worker the most permissive one.
+ */
+export function isDevEnvironment(env: Partial<Env> | undefined): boolean {
+  return DEV_ENVIRONMENT_MARKERS.has((env?.ENVIRONMENT ?? '').trim().toLowerCase())
+}

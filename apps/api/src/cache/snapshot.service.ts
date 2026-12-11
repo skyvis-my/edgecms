@@ -1,10 +1,46 @@
-import { eq, inArray, type SQL } from 'drizzle-orm'
+import { and, eq, gt, inArray, like, or, sql, type SQL } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import type { Database } from '@/database/db'
 import { cacheTags } from '@/database/schema'
 import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
 import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
-import { flattenLocaleFields } from '@/shared/locale'
+import { logger } from '@/observability/logger'
+import { incrementMetric } from '@/observability/metrics'
+import { buildLocaleFieldIndex, flattenLocaleFields } from '@/shared/locale'
+
+/**
+ * Ticket 6b (MAIN readPurgeIndex parity): a tag purge must never materialize
+ * an unbounded key set. Filter-hash snapshot keys are caller-mintable, so
+ * rows under one tag grow without limit; the read caps at 500 distinct keys
+ * with a limit+1 sentinel row proving overflow (loudly logged + metered).
+ */
+const CACHE_TAG_PURGE_INDEX_MAX_KEYS = 500
+const CACHE_TAG_STORE_MAX_TAGS = 64
+
+function warnPurgeReadTruncated(tagCount: number, kept: number, scanned: number): void {
+  incrementMetric('cache_tags_purge_read_truncated_total', {})
+  logger.warn('cache_tags_purge_read_truncated', {
+    tags: tagCount,
+    kept,
+    scanned,
+    limit: CACHE_TAG_PURGE_INDEX_MAX_KEYS,
+    detail:
+      'purge index read hit its cap; snapshot keys beyond it were NOT invalidated by this purge',
+  })
+}
+
+function dedupeWithinTagBudget(tags: string[], snapshotKey: string): string[] {
+  const unique = Array.from(new Set(tags.filter((tag) => typeof tag === 'string' && tag.length > 0)))
+  if (unique.length <= CACHE_TAG_STORE_MAX_TAGS) return unique
+  incrementMetric('cache_tags_truncated_total', {})
+  logger.warn('cache_tags_truncated', {
+    snapshotKey,
+    kept: CACHE_TAG_STORE_MAX_TAGS,
+    dropped: unique.length - CACHE_TAG_STORE_MAX_TAGS,
+    attempted: unique.length,
+  })
+  return unique.slice(0, CACHE_TAG_STORE_MAX_TAGS)
+}
 
 interface ListSnapshot {
   collection: {
@@ -218,12 +254,15 @@ export const snapshotService = {
             )
           )
 
+    const localeFieldIndex = buildLocaleFieldIndex(collectionData.fields)
     const processedEntries = populatedEntries.map((populated) => {
       const flattenedData = flattenLocaleFields(
         populated.data,
         collectionData.fields,
         locale,
-        collectionData.defaultLocale
+        collectionData.defaultLocale,
+        undefined,
+        localeFieldIndex
       )
 
       return {
@@ -346,7 +385,7 @@ export const snapshotService = {
   async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
     const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     const now = new Date().toISOString()
-    const rows = tags.map((tag) => ({
+    const rows = dedupeWithinTagBudget(tags, snapshotKey).map((tag) => ({
       id: crypto.randomUUID(),
       tag,
       snapshotKey,
@@ -374,22 +413,216 @@ export const snapshotService = {
       .select({ snapshotKey: cacheTags.snapshotKey })
       .from(cacheTags)
       .where(eq(cacheTags.tag, tag))
+      .limit(CACHE_TAG_PURGE_INDEX_MAX_KEYS + 1)
 
-    const uniqueKeys = new Set(rows.map((row) => row.snapshotKey))
+    if (rows.length > CACHE_TAG_PURGE_INDEX_MAX_KEYS) {
+      warnPurgeReadTruncated(1, CACHE_TAG_PURGE_INDEX_MAX_KEYS, rows.length)
+    }
+    const uniqueKeys = new Set(
+      rows.slice(0, CACHE_TAG_PURGE_INDEX_MAX_KEYS).map((row) => row.snapshotKey)
+    )
     return Array.from(uniqueKeys)
   },
 
   async getSnapshotKeysByTags(db: Database, tags: string[]): Promise<string[]> {
     if (tags.length === 0) return []
     const uniqueKeys = new Set<string>()
+    let scanned = 0
+    let truncated = false
+    const scannedBudget = CACHE_TAG_PURGE_INDEX_MAX_KEYS * 4
     for (let i = 0; i < tags.length; i += 50) {
+      const room = CACHE_TAG_PURGE_INDEX_MAX_KEYS - uniqueKeys.size
+      if (room <= 0 || scanned >= scannedBudget) {
+        truncated = true
+        break
+      }
       const chunk = tags.slice(i, i + 50)
+      // DISTINCT + ORDER BY in SQL (MAIN parity): duplicate keys shared
+      // across 50-tag chunks must not consume the room sentinel, and the
+      // truncation decision must be deterministic. The aggregate scanned
+      // budget bounds total rows read across chunks, not just per chunk.
+      const remainingBudget = scannedBudget - scanned
       const rows = await db
-        .select({ snapshotKey: cacheTags.snapshotKey })
+        .selectDistinct({ snapshotKey: cacheTags.snapshotKey })
         .from(cacheTags)
         .where(inArray(cacheTags.tag, chunk))
-      for (const row of rows) uniqueKeys.add(row.snapshotKey)
+        .orderBy(cacheTags.snapshotKey)
+        .limit(Math.min(room + 1, remainingBudget + 1))
+      scanned += rows.length
+      if (rows.length > room || scanned > scannedBudget) truncated = true
+      for (const row of rows.slice(0, room)) uniqueKeys.add(row.snapshotKey)
+      if (scanned > scannedBudget) break
     }
+    if (truncated) warnPurgeReadTruncated(tags.length, uniqueKeys.size, scanned)
     return Array.from(uniqueKeys)
   },
+}
+
+/** Matches legacy versioned keys: `v1:snapshot:...` or `tenant:v1:snapshot:...`. */
+const VERSIONED_KEY_RE = /^(?:[^:]+:)?v\d+:/
+
+/** Rows removed per DELETE statement in the tag sweep (bounded by SQLite variable limits). */
+export const CACHE_TAG_SWEEP_CHUNK_SIZE = 200
+/** Candidate rows read per scan batch while hunting legacy versioned-key rows. */
+export const CACHE_TAG_SWEEP_SCAN_BATCH_SIZE = 500
+/** Hard per-run deletion budget: the cron must never drain the table unboundedly. */
+export const CACHE_TAG_SWEEP_MAX_DELETIONS = 5000
+/** Cap on scan batches per run so a table full of near-miss keys cannot spin. */
+export const CACHE_TAG_SWEEP_MAX_SCAN_BATCHES = 10
+/** Hard per-run ceiling on raw rows stepped by the legacy scan (MAIN parity). */
+const CACHE_TAG_SWEEP_MAX_INSPECTED = 10_000
+
+function clampPositive(value: number | undefined, fallback: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return fallback
+  return Math.min(Math.floor(value), max)
+}
+
+function resultChanges(result: unknown): number | undefined {
+  const candidate = result as
+    | { meta?: { changes?: unknown }; changes?: unknown }
+    | null
+    | undefined
+  if (typeof candidate?.meta?.changes === 'number') return candidate.meta.changes
+  if (typeof candidate?.changes === 'number') return candidate.changes
+  return undefined
+}
+
+export interface CacheTagSweepOptions {
+  /** Age threshold for stale rows (floor 3600s). */
+  maxAgeSeconds?: number
+  /** Rows deleted per DELETE statement. */
+  chunkSize?: number
+  /** Candidate rows read per legacy scan batch. */
+  scanBatchSize?: number
+  /** Total rows this run may delete before it stops and reports `truncated`. */
+  maxDeletions?: number
+  /** Legacy scan batches allowed before the run stops. */
+  maxScanBatches?: number
+}
+
+export interface CacheTagSweepResult {
+  /** Rows deleted by this run (aged + legacy). */
+  deleted: number
+  agedDeleted: number
+  legacyDeleted: number
+  /** Legacy candidate rows inspected. */
+  scanned: number
+  /** True when the run stopped on a budget/cap with work possibly remaining. */
+  truncated: boolean
+}
+
+/**
+ * Prune orphaned cache_tags rows. Intended for a periodic (cron) trigger.
+ *
+ * Two classes of orphans are removed:
+ * 1. Rows older than maxAgeSeconds (default 24h). KV snapshots expire at
+ *    <= 3600s, so a tag row that has not been refreshed within the window no
+ *    longer points at a live snapshot.
+ * 2. Legacy rows stored against VERSIONED keys (`v{n}:` prefix). Tags are now
+ *    stored against stable base keys, so versioned-key rows can never be
+ *    replaced by a re-store and would accumulate forever.
+ *
+ * Bounded by construction (DEFECT 2): every DELETE carries a LIMIT-ed
+ * `id IN (SELECT … LIMIT n)` subquery or an explicit id chunk, the legacy scan
+ * pages with an `id` keyset cursor instead of materializing the whole match
+ * set, and the whole run stops once `maxDeletions` rows have gone. Remaining
+ * backlog is picked up by the next cron tick (`truncated: true` reports it).
+ * The aged DELETE and the scan ORDER BY both ride the
+ * `cache_tags_created_at_idx` / primary-key indexes added in 0035.
+ *
+ * @param db - Database instance
+ * @returns Deleted counts plus truncation state (counts are best-effort when
+ *          the driver reports no change count)
+ */
+export async function sweepCacheTags(
+  db: Database,
+  options?: CacheTagSweepOptions
+): Promise<CacheTagSweepResult> {
+  const maxAgeSeconds = Math.max(3600, options?.maxAgeSeconds ?? 86400)
+  const chunkSize = clampPositive(options?.chunkSize, CACHE_TAG_SWEEP_CHUNK_SIZE, 1000)
+  const scanBatchSize = clampPositive(
+    options?.scanBatchSize,
+    CACHE_TAG_SWEEP_SCAN_BATCH_SIZE,
+    2000
+  )
+  const maxScanBatches = clampPositive(
+    options?.maxScanBatches,
+    CACHE_TAG_SWEEP_MAX_SCAN_BATCHES,
+    500
+  )
+  const cutoff = new Date(Date.now() - maxAgeSeconds * 1000).toISOString()
+  let budget = clampPositive(options?.maxDeletions, CACHE_TAG_SWEEP_MAX_DELETIONS, 200_000)
+  let agedDeleted = 0
+  let legacyDeleted = 0
+  let scanned = 0
+  let truncated = false
+
+  // 1. Age-based prune, LIMIT-ed chunks of the created_at index range.
+  while (budget > 0) {
+    const take = Math.min(chunkSize, budget)
+    const result = await db
+      .delete(cacheTags)
+      .where(
+        sql`${cacheTags.id} IN (SELECT ${cacheTags.id} FROM ${cacheTags} WHERE ${cacheTags.createdAt} < ${cutoff} ORDER BY ${cacheTags.createdAt} ASC LIMIT ${take})`
+      )
+    const changed = resultChanges(result) ?? 0
+    agedDeleted += changed
+    budget -= changed
+    if (changed < take) break
+    if (budget === 0) truncated = true
+  }
+
+  // 2. Legacy versioned-key rows, paged by id keyset cursor. Rows INSPECTED
+  //    are budgeted (MAIN parity): the previous SQL LIKE prefilter let
+  //    SQLite step the whole PK range evaluating LIKE per non-matching row
+  //    until scanBatchSize MATCHES accumulated — inspected count was
+  //    unbounded and the per-run cursor reset re-stepped every survivor.
+  //    Paging raw rows by id bounds stepped rows to what LIMIT returns;
+  //    the orphan filter already runs in JS below.
+  if (budget > 0) {
+    let cursor = ''
+    let inspected = 0
+    for (let batch = 0; batch < maxScanBatches && budget > 0; batch++) {
+      if (inspected >= CACHE_TAG_SWEEP_MAX_INSPECTED) {
+        truncated = true
+        break
+      }
+      const rows = await db
+        .select({ id: cacheTags.id, snapshotKey: cacheTags.snapshotKey })
+        .from(cacheTags)
+        .where(gt(cacheTags.id, cursor))
+        .orderBy(cacheTags.id)
+        .limit(Math.min(scanBatchSize, CACHE_TAG_SWEEP_MAX_INSPECTED - inspected))
+      if (rows.length === 0) break
+      inspected += rows.length
+      const lastRow = rows[rows.length - 1]
+      if (lastRow) cursor = lastRow.id
+      scanned += rows.length
+
+      const orphanIds = rows
+        .filter((row) => VERSIONED_KEY_RE.test(row.snapshotKey))
+        .map((row) => row.id)
+      let deletedFromBatch = 0
+      for (let i = 0; i < orphanIds.length && budget > 0; i += chunkSize) {
+        const room = Math.min(chunkSize, budget)
+        const chunk = orphanIds.slice(i, i + room)
+        const result = await db.delete(cacheTags).where(inArray(cacheTags.id, chunk))
+        legacyDeleted += resultChanges(result) ?? chunk.length
+        budget -= chunk.length
+        deletedFromBatch += chunk.length
+      }
+      // Orphans we could not remove because the run budget ran out.
+      if (deletedFromBatch < orphanIds.length) truncated = true
+      // Scan cap reached with a full batch still outstanding.
+      if (rows.length === scanBatchSize && batch === maxScanBatches - 1) truncated = true
+    }
+  }
+
+  return {
+    deleted: agedDeleted + legacyDeleted,
+    agedDeleted,
+    legacyDeleted,
+    scanned,
+    truncated,
+  }
 }

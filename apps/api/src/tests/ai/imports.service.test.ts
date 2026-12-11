@@ -44,6 +44,14 @@ vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: mockEntriesRepo,
 }))
 
+const mockAssetsRepo = {
+  findById: vi.fn(),
+}
+
+vi.mock('@/assets/assets.repository', () => ({
+  assetsRepository: mockAssetsRepo,
+}))
+
 vi.mock('../../ai/imports.repository', () => ({
   aiImportsRepository: mockAiImportsRepo,
 }))
@@ -220,6 +228,7 @@ describe('aiImportService', () => {
     it('creates asset source', async () => {
       mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1' } as AiImportBatch)
       mockAiImportsRepo.createSource.mockImplementation(async (_db, src) => src)
+      mockAssetsRepo.findById.mockResolvedValue({ id: 'asset-123' })
 
       const src = await aiImportService.addSource(
         mockDb,
@@ -230,6 +239,18 @@ describe('aiImportService', () => {
       )
       expect(src.kind).toBe('asset')
       expect(src.existingAssetId).toBe('asset-123')
+    })
+
+    it('refuses an asset id that is not found in this tenant and stores nothing (c1 item 5 parity)', async () => {
+      mockAiImportsRepo.findBatch.mockResolvedValue({ id: 'b1' } as AiImportBatch)
+      mockAiImportsRepo.createSource.mockClear()
+      mockAssetsRepo.findById.mockResolvedValue(undefined)
+
+      await expect(
+        aiImportService.addSource(mockDb, mockEnv, 'b1', { kind: 'asset', existingAssetId: 'foreign-1' }, 'tenant-1')
+      ).rejects.toThrow('Existing asset was not found in this tenant')
+      expect(mockAiImportsRepo.createSource).not.toHaveBeenCalled()
+      expect(mockAssetsRepo.findById).toHaveBeenCalledWith(mockDb, 'foreign-1', 'tenant-1')
     })
 
     it('creates file source and checks size/type limits', async () => {

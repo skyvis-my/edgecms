@@ -12,7 +12,15 @@ vi.mock('@/entries/entries.service', () => ({
   },
 }))
 
+vi.mock('@/ai/rag.service', () => ({
+  ragService: {
+    indexPublishedEntry: vi.fn().mockResolvedValue(true),
+    removePublishedEntry: vi.fn().mockResolvedValue(true),
+  },
+}))
+
 import { entriesService } from '@/entries/entries.service'
+import { ragService } from '@/ai/rag.service'
 
 const {
   handleBulkUpdate,
@@ -21,6 +29,11 @@ const {
   handleUpdateEntry,
   handleUpdateSingleton,
 } = await import(`../../../commands/handlers/entry-handlers?bypass=${Date.now()}`)
+
+const mockRag = ragService as unknown as {
+  indexPublishedEntry: ReturnType<typeof vi.fn>
+  removePublishedEntry: ReturnType<typeof vi.fn>
+}
 
 const mockService = entriesService as unknown as {
   create: ReturnType<typeof vi.fn>
@@ -106,14 +119,72 @@ describe('entry-handlers', () => {
       expect(result.error?.code).toBe('NOT_FOUND')
     })
 
-    it('rejects direct publish lifecycle status during create', async () => {
+    // Ticket 8: create-as-published is supported end-to-end (engine emits
+    // entry.created + entry.published); only create-as-scheduled is rejected.
+    it('allows create-as-published and delegates to service', async () => {
+      mockService.create.mockResolvedValue({
+        success: true,
+        data: {
+          id: 'e1',
+          collectionId: 'c1',
+          slug: 'test',
+          status: 'published',
+          data: { title: 'Test' },
+          version: 1,
+          createdAt: '2026-01-15T10:00:00.000Z',
+          updatedAt: '2026-01-15T10:00:00.000Z',
+        } as unknown,
+      })
+
       const result = await handleCreateEntry(ctx, {
         collectionId: 'c1',
         status: 'published',
         data: { title: 'Test' },
       })
 
-      expectLifecycleRejection(result, 'publishNow', mockService.create)
+      expect(result.success).toBe(true)
+      expect(mockService.create).toHaveBeenCalled()
+      // Ticket 42 (W5-17 P2-1): create-as-published schedules RAG indexing;
+      // before this the entry stayed invisible to semantic search.
+      expect(mockRag.indexPublishedEntry).toHaveBeenCalledTimes(1)
+      expect(mockRag.indexPublishedEntry).toHaveBeenCalledWith(
+        ctx.db,
+        undefined,
+        'e1',
+        undefined
+      )
+    })
+
+    it('does not index a draft create (ticket 42)', async () => {
+      mockService.create.mockResolvedValue({
+        success: true,
+        data: {
+          id: 'e-draft',
+          collectionId: 'c1',
+          slug: 'draft',
+          status: 'draft',
+          data: { title: 'Draft' },
+          version: 1,
+        } as unknown,
+      })
+
+      const result = await handleCreateEntry(ctx, {
+        collectionId: 'c1',
+        data: { title: 'Draft' },
+      })
+
+      expect(result.success).toBe(true)
+      expect(mockRag.indexPublishedEntry).not.toHaveBeenCalled()
+    })
+
+    it('rejects create-as-scheduled during create', async () => {
+      const result = await handleCreateEntry(ctx, {
+        collectionId: 'c1',
+        status: 'scheduled',
+        data: { title: 'Test' },
+      })
+
+      expectLifecycleRejection(result, 'schedulePublish', mockService.create)
     })
   })
 
@@ -487,5 +558,67 @@ describe('entry-handlers', () => {
 
       expect(result.success).toBe(false)
     })
+  })
+})
+
+describe('ticket 5c: entry RAG sync wiring', () => {
+  let ctx: CommandContext
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    ctx = {
+      db: {} as unknown as Database,
+      actor: { userId: 'user1', source: 'admin' },
+    }
+    mockRag.indexPublishedEntry.mockResolvedValue(true)
+    mockRag.removePublishedEntry.mockResolvedValue(true)
+  })
+
+  it('schedules vector teardown after a successful delete', async () => {
+    mockService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published', collectionId: 'c1' } as unknown,
+    })
+    mockService.deleteById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published', collectionId: 'c1' } as unknown,
+    })
+
+    const result = await handleDeleteEntry(ctx, { entryId: 'e1' })
+
+    expect(result.success).toBe(true)
+    expect(mockRag.removePublishedEntry).toHaveBeenCalledWith(ctx.env, 'e1', undefined)
+  })
+
+  it('schedules a reindex after updating a still-published entry', async () => {
+    mockService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published', collectionId: 'c1', data: { title: 'Old' } } as unknown,
+    })
+    mockService.update.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'published', collectionId: 'c1', data: { title: 'New' } } as unknown,
+    })
+
+    const result = await handleUpdateEntry(ctx, { entryId: 'e1', data: { title: 'New' } })
+
+    expect(result.success).toBe(true)
+    expect(mockRag.indexPublishedEntry).toHaveBeenCalledWith(ctx.db, ctx.env, 'e1', undefined)
+  })
+
+  it('does not reindex after updating a draft entry', async () => {
+    mockService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'draft', collectionId: 'c1', data: { title: 'Old' } } as unknown,
+    })
+    mockService.update.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', status: 'draft', collectionId: 'c1', data: { title: 'New' } } as unknown,
+    })
+
+    const result = await handleUpdateEntry(ctx, { entryId: 'e1', data: { title: 'New' } })
+
+    expect(result.success).toBe(true)
+    expect(mockRag.indexPublishedEntry).not.toHaveBeenCalled()
   })
 })

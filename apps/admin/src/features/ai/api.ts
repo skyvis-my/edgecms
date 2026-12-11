@@ -154,9 +154,9 @@ export function useAnalyzeImportBatch() {
 export function useImportBatch(batchId?: string) {
   return useQuery({
     queryKey: ['ai-import-batch', batchId],
-    queryFn: async (): Promise<AiImportBatchDetail> => {
+    queryFn: async ({ signal }): Promise<AiImportBatchDetail> => {
       if (!batchId) throw new Error('Batch id is required')
-      return edenGet(`/admin/ai/import-batches/${batchId}`)
+      return edenGet(`/admin/ai/import-batches/${batchId}`, { signal })
     },
     enabled: Boolean(batchId),
   })

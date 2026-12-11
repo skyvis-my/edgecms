@@ -148,6 +148,7 @@ describe('producer outbox close-out', () => {
     const selectChainBase = {
       from: vi.fn().mockReturnThis(),
       where: vi.fn().mockReturnThis(),
+      limit: vi.fn().mockReturnThis(),
       all: vi.fn().mockResolvedValue([webhookRow]),
     }
     const selectChain = Object.assign(Promise.resolve([webhookRow]), selectChainBase)
