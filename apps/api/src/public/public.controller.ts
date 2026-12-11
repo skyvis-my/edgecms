@@ -34,15 +34,27 @@ function parseBoundedDimension(value: string | undefined): number | undefined {
   return parsed
 }
 
+/** Canonical transform sizes. Snapping bounds unique CF edge transforms billed per asset. */
+const CANONICAL_IMAGE_SIZES = [150, 320, 480, 768, 1024, 1536, 2048] as const
+
+function snapDimension(value: number | undefined): number | undefined {
+  if (!value || Number.isNaN(value) || value <= 0) return undefined
+  return CANONICAL_IMAGE_SIZES.find((size) => size >= value) ?? CANONICAL_IMAGE_SIZES[CANONICAL_IMAGE_SIZES.length - 1]
+}
+
 function parseImageTransformQuery(query: Record<string, string | undefined>): ImageTransformOptions {
   const fit = query.fit as ImageTransformOptions['fit']
   const format = (query.format || query.f) as ImageTransformOptions['format']
 
   return {
-    width: parseBoundedDimension(query.w || query.width),
-    height: parseBoundedDimension(query.h || query.height),
+    // Snap to canonical sizes: unbounded ?w= values each bill a unique CF
+    // edge transform; canonical sizes bound that per asset.
+    width: snapDimension(parseBoundedDimension(query.w || query.width)),
+    height: snapDimension(parseBoundedDimension(query.h || query.height)),
     fit: fit && IMAGE_TRANSFORM_FITS.includes(fit) ? fit : undefined,
-    format: format && IMAGE_TRANSFORM_FORMATS.includes(format) ? format : undefined,
+    // 'json' excluded: it bills an edge transform for metadata in the asset row.
+    format:
+      format && format !== 'json' && IMAGE_TRANSFORM_FORMATS.includes(format) ? format : undefined,
   }
 }
 
@@ -164,7 +176,10 @@ function setPublicCacheHeaders(
     `public, max-age=${cdnTTL}, ` +
     `stale-while-revalidate=${PUBLIC_CDN_STALE_WHILE_REVALIDATE_SECONDS}, ` +
     `stale-if-error=${PUBLIC_STALE_IF_ERROR_SECONDS}`
-  headers.Vary = 'Accept-Encoding'
+  // Origin must stay in Vary: the global CORS hook already emitted it, and
+  // overwriting it would let an edge cache serve one origin's ACAO response
+  // to every other origin. X-402-Require likewise gates the 402 challenge.
+  headers.Vary = 'Origin, Accept-Encoding, X-402-Require'
   headers['Cache-Tag'] = cacheTag
   if (etag) {
     headers.ETag = etag

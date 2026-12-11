@@ -600,9 +600,11 @@ describe('publicController', () => {
     expect(response.headers.get('content-type')).toContain('image/webp')
     expect(response.headers.get('x-image-transform')).toBe('fallback')
     const transformParams = JSON.parse(response.headers.get('x-image-transform-params') ?? '{}')
+    // w/h snap UP to canonical sizes {150,320,480,768,1024,1536,2048} so unique
+    // billed edge transforms stay bounded (800→1024, 600→768).
     expect(transformParams).toMatchObject({
-      width: 800,
-      height: 600,
+      width: 1024,
+      height: 768,
       fit: 'cover',
       format: 'webp',
     })
