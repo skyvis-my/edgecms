@@ -19,7 +19,9 @@ runtime probes; refinements are noted inline.
   SAAS #189 `58581e3`; MAIN local-only on `codex/audit-waves-15-59` —
   origin repo `NanFengCheong/edgecms` does not exist on GitHub, do not
   push/PR MAIN until the remote is corrected). The coverage-floor wave
-  below is uncommitted in PUBLIC+SAAS pending fresh authorization.
+  below merged 2026-12-11 (PUBLIC #62 `bbae409`, SAAS #190 `1ee32e9`);
+  the `edgecms-bun-testing` skill stays a local ignored file in MAIN
+  (`.agents/` is gitignored there).
 - Tests: `bun test --isolate <files>` always (bunfig isolate is ignored by
   bun 1.4.4; bare `bun test` leaks `mock.module` between files).
 - Admin code: never import `axios` or `@/lib/api-client` (gate-enforced). Use
@@ -92,7 +94,7 @@ eden-client envelope guard; SAAS AI-token quota boundary; membership-cache
 rejection → 403; PUBLIC tenant-role threading; fork `optimisticVersion`
 forwarding; fork claim CAS fail-closed; MAIN scheduler parallel shard puts.
 
-## Coverage-floor wave (2026-12-11, uncommitted)
+## Coverage-floor wave (2026-12-11, merged)
 
 **Root cause of CI coverage red:** CI pins Bun 1.4.2, which drops coverage
 attribution for `?bypass=`-imported module copies during full-suite runs
@@ -115,9 +117,11 @@ unused `@ts-expect-error` per fork.
 | SAAS (74/63) | 1.4.2 | 78.35% / 82.56% | 74.98% / 64.04% | PASS (admin thin) |
 
 `check:all` EXIT 0 both forks (pre-existing lint warnings only); API
-typechecks exit 0 both forks. CI confirmation still requires committing
-the strip (1.4.2 binary `/tmp/bun142/bun-darwin-aarch64/bun` used locally
-for the CI-faithful numbers above; floors were NOT lowered).
+typechecks exit 0 both forks. CI confirmed after merge: PUBLIC #62
+Coverage Gate PASS on the 1.4.2 pin (merged `bbae409`); SAAS #190 CI
+success (merged `1ee32e9`). Floors were NOT lowered. Local SAAS `main`
+still carries 2 pre-existing local-only commits (ahead 2, behind 54) —
+left untouched for owner decision; do not reset.
 
 **Critical tests added** (10-subagent sweep T21–T30 mapped the clusters;
 implemented the critical subset — all green standalone):
