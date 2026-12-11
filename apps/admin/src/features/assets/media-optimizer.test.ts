@@ -86,7 +86,7 @@ describe('media-optimizer', () => {
     globalThis.document = ORIGINAL_DOCUMENT
   })
 
-  it('produces PRD variant set with webp and optional avif formats', async () => {
+  it('produces PRD variant set with webp only (no avif duplicates)', async () => {
     const file = new File(['binary-image'], 'hero-banner.jpg', { type: 'image/jpeg' })
     const optimized = await optimizeImageForUpload({
       file,
@@ -98,24 +98,16 @@ describe('media-optimizer', () => {
     const webpVariants = optimized.variants.filter((variant) => variant.format === 'webp')
     const avifVariants = optimized.variants.filter((variant) => variant.format === 'avif')
 
-    expect(webpVariants.map((variant) => variant.variant)).toEqual([
-      'thumbnail',
-      'small',
-      'medium',
-      'large',
-    ])
-    expect(avifVariants.map((variant) => variant.variant)).toEqual([
-      'thumbnail',
-      'small',
-      'medium',
-      'large',
-    ])
+    // large omitted: 4096px source caps original at 2048 == large edge.
+    expect(webpVariants.map((variant) => variant.variant)).toEqual(['thumbnail', 'small', 'medium'])
+    // AVIF duplicates dropped: R2 egress free → AVIF bytes save $0, cost storage.
+    expect(avifVariants).toEqual([])
     expect(webpVariants.find((variant) => variant.variant === 'thumbnail')).toEqual(
       expect.objectContaining({ width: 150, height: 75 })
     )
-    expect(webpVariants.find((variant) => variant.variant === 'large')).toEqual(
-      expect.objectContaining({ width: 2048, height: 1024 })
-    )
+    expect(webpVariants.find((variant) => variant.variant === 'large')).toBeUndefined()
+    expect(optimized.width).toBe(2048)
+    expect(optimized.height).toBe(1024)
   })
 
   it('caps oversized original images before upload', async () => {
@@ -147,9 +139,9 @@ describe('media-optimizer', () => {
 
     expect(optimized.width).toBe(1200)
     expect(optimized.height).toBe(600)
-    expect(optimized.variants.find((variant) => variant.variant === 'large')).toEqual(
-      expect.objectContaining({ width: 1200, height: 600 })
-    )
+    // large would duplicate the capped original exactly → skipped; public
+    // variant resolution falls back to the original for missing names.
+    expect(optimized.variants.find((variant) => variant.variant === 'large')).toBeUndefined()
   })
 
   it('preserves original payload when image is already within caps', async () => {
@@ -169,6 +161,12 @@ describe('media-optimizer', () => {
     expect(optimized.width).toBe(800)
     expect(optimized.height).toBe(600)
     expect(optimized.contentBase64).toBe(btoa('small-image'))
+    // 800px source: medium caps at 800; large would re-encode identical pixels.
+    expect(optimized.variants.map((variant) => variant.variant)).toEqual([
+      'thumbnail',
+      'small',
+      'medium',
+    ])
   })
 
   it('passes common non-image files through without image variants', async () => {
@@ -205,9 +203,10 @@ describe('media-optimizer', () => {
     expect(webpVariants.find((variant) => variant.variant === 'thumbnail')).toEqual(
       expect.objectContaining({ width: 75, height: 150 })
     )
-    expect(webpVariants.find((variant) => variant.variant === 'large')).toEqual(
-      expect.objectContaining({ width: 1024, height: 2048 })
-    )
+    // large omitted: capped original already 1024x2048 (long edge 2048).
+    expect(webpVariants.find((variant) => variant.variant === 'large')).toBeUndefined()
+    expect(optimized.width).toBe(1024)
+    expect(optimized.height).toBe(2048)
     expect(optimized.variants.some((variant) => variant.format === 'avif')).toBe(false)
   })
 })

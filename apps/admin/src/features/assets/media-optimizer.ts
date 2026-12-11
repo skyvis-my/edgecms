@@ -9,7 +9,6 @@ const VARIANTS = [
   { variant: 'large', maxDimension: 2048 },
 ] as const
 
-const AVIF_QUALITY = 0.5
 const DEFAULT_UPLOAD_MAX_BYTES = 5 * 1024 * 1024
 const MIN_CAPPED_WEBP_QUALITY = 0.35
 
@@ -31,7 +30,7 @@ async function readImage(file: File): Promise<HTMLImageElement> {
 
 function canvasToBase64(
   canvas: HTMLCanvasElement,
-  format: 'webp' | 'avif',
+  format: 'webp',
   quality: number
 ): string | null {
   const mimeType = `image/${format}`
@@ -142,8 +141,21 @@ export async function optimizeImageForUpload(args: {
 
   const variants: NonNullable<UploadAssetInput['variants']> = []
 
+  // No AVIF duplicates: R2/egress are free, so AVIF bytes save $0 and cost
+  // storage + Class A puts. resolvePublicVariant chains avif→webp.
+  // Skip variants whose edge duplicates an already-emitted size (small
+  // sources, or large == capped original); fallback serves the original.
+  const emittedEdges = new Set<number>()
+  if (cappedOriginal) {
+    emittedEdges.add(Math.max(cappedOriginal.width, cappedOriginal.height))
+  }
   for (const variantDef of VARIANTS) {
     const { canvas, width, height } = resizeToCanvas(image, variantDef.maxDimension, maxDimension)
+    const edge = Math.max(width, height)
+    if (variantDef.variant !== 'thumbnail' && emittedEdges.has(edge)) {
+      continue
+    }
+    emittedEdges.add(edge)
     const webpBase64 = canvasToBase64(canvas, 'webp', quality)
     if (!webpBase64) {
       throw new Error('WebP encoder unavailable in this browser')
@@ -156,17 +168,6 @@ export async function optimizeImageForUpload(args: {
       height,
       contentBase64: webpBase64,
     })
-
-    const avifBase64 = canvasToBase64(canvas, 'avif', AVIF_QUALITY)
-    if (avifBase64) {
-      variants.push({
-        variant: variantDef.variant,
-        format: 'avif',
-        width,
-        height,
-        contentBase64: avifBase64,
-      })
-    }
   }
 
   return {
