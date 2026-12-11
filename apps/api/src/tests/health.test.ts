@@ -65,7 +65,7 @@ mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
 
-const { buildHealthStatus } = await import(`../health?bypass=${Date.now()}`)
+const { buildHealthStatus } = (await import(`../health`)) as any
 
 afterAll(() => {
   mock.restore()
@@ -233,7 +233,7 @@ describe('buildHealthStatus', () => {
   describe('active probes with latency', () => {
     it('includes latency measurements for database probe', async () => {
       const mockDb = createMockDB()
-      const { buildHealthStatus } = await import(`../health?bypass=${Date.now() + 1}`)
+      const { buildHealthStatus } = (await import(`../health`)) as any
       const status = await buildHealthStatus({ db: mockDb as unknown as D1Database })
       expect(status.subsystems.database).toEqual(
         expect.objectContaining({
@@ -249,7 +249,7 @@ describe('buildHealthStatus', () => {
           first: vi.fn().mockRejectedValue(new Error('DB down')),
         }),
       }
-      const { buildHealthStatus } = await import(`../health?bypass=${Date.now() + 2}`)
+      const { buildHealthStatus } = (await import(`../health`)) as any
       const status = await buildHealthStatus({ db: mockDb as unknown as D1Database })
       expect(status.subsystems.database.status).toBe('error')
     })

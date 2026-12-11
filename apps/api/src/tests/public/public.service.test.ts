@@ -38,7 +38,7 @@ mock.module('../../cache/snapshot.service', () => ({ snapshotService: mockSnapsh
 mock.module('../../public/public.repository', () => ({ publicRepository: mockPublicRepository }))
 mock.module('../../scheduling/ttl.service', () => ({ computeDynamicTTL: mockComputeDynamicTTL }))
 
-const { publicService } = await import(`../../public/public.service?bypass=${Date.now()}`)
+const { publicService } = (await import(`../../public/public.service`)) as any
 
 describe('publicService', () => {
   const db = {} as Database

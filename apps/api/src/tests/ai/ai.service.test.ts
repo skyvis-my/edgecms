@@ -92,11 +92,9 @@ vi.mock('../../ai/context/context-builder', () => ({
   })),
 }))
 
-const { executeGeneratedCommands, generateCommands } = await import(
-  `../../ai/ai.service?bypass=${Date.now()}`
-)
-const { executeCommand } = await import('@/commands/engine')
-const { pluginRegistry } = await import('@/plugins/plugin-registry')
+const { executeGeneratedCommands, generateCommands } = (await import(`../../ai/ai.service`)) as any
+const { executeCommand } = ((await import('@/commands/engine')) as any) as any
+const { pluginRegistry } = ((await import('@/plugins/plugin-registry')) as any) as any
 
 describe('AI Service', () => {
   let mockEnv: Env
@@ -118,7 +116,7 @@ describe('AI Service', () => {
 
   describe('generateCommands', () => {
     it('generates valid command envelopes from AI tool calls', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'I will create a new blog post about AI.',
@@ -166,7 +164,7 @@ describe('AI Service', () => {
     })
 
     it('handles multiple tool calls across steps', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'I will create two blog posts.',
@@ -227,8 +225,8 @@ describe('AI Service', () => {
     })
 
     it('validates tool arguments against ArkType schema', async () => {
-      const { generateText } = await import('ai')
-      const { AI_TOOLS } = await import('../../ai/prompts/tools')
+      const { generateText } = ((await import('ai')) as any) as any
+      const { AI_TOOLS } = ((await import('../../ai/prompts/tools')) as any) as any
 
       const originalCreateEntryTool = AI_TOOLS.createEntry
       // oxlint-disable-next-line lint/suspicious/noExplicitAny: Testing mock
@@ -277,12 +275,11 @@ describe('AI Service', () => {
         })
       ).rejects.toThrow(/Invalid tool arguments/)
 
-      // @ts-expect-error - Restoring readonly property
       AI_TOOLS.createEntry = originalCreateEntryTool
     })
 
     it('rejects unknown tool calls', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: '',
@@ -318,8 +315,8 @@ describe('AI Service', () => {
     })
 
     it('builds context pack with collection and entry context', async () => {
-      const { generateText } = await import('ai')
-      const { buildContextPackFromDb } = await import('../../ai/context/context-builder')
+      const { generateText } = ((await import('ai')) as any) as any
+      const { buildContextPackFromDb } = ((await import('../../ai/context/context-builder')) as any) as any
 
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -368,8 +365,8 @@ describe('AI Service', () => {
     })
 
     it('uses inferred model tier for command generation', async () => {
-      const { generateText } = await import('ai')
-      const { getModel } = await import('../../ai/providers/registry')
+      const { generateText } = ((await import('ai')) as any) as any
+      const { getModel } = ((await import('../../ai/providers/registry')) as any) as any
 
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -390,8 +387,8 @@ describe('AI Service', () => {
     })
 
     it('passes tenant and route metadata to model registry', async () => {
-      const { generateText } = await import('ai')
-      const { getModel } = await import('../../ai/providers/registry')
+      const { generateText } = ((await import('ai')) as any) as any
+      const { getModel } = ((await import('../../ai/providers/registry')) as any) as any
 
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -423,7 +420,7 @@ describe('AI Service', () => {
     })
 
     it('converts ArkType schemas to Zod for AI SDK', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
 
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -449,8 +446,8 @@ describe('AI Service', () => {
     })
 
     it('supports plugin-provided AI tools mapped to command envelopes', async () => {
-      const { generateText } = await import('ai')
-      const { AI_TOOLS } = await import('../../ai/prompts/tools')
+      const { generateText } = ((await import('ai')) as any) as any
+      const { AI_TOOLS } = ((await import('../../ai/prompts/tools')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
 
       mockGetLoadedPluginAiTools.mockReturnValue([
@@ -515,7 +512,7 @@ describe('AI Service', () => {
     })
 
     it('returns empty commands array when AI returns no tool calls', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
 
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
@@ -547,7 +544,7 @@ describe('AI Service', () => {
     })
 
     it('runs beforeAiCommand plugin hook with request context metadata', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'Done.',
@@ -586,7 +583,7 @@ describe('AI Service', () => {
 
   describe('executeGeneratedCommands', () => {
     it('executes generated commands and forwards request metadata to command engine', async () => {
-      const { generateText } = await import('ai')
+      const { generateText } = ((await import('ai')) as any) as any
       const mockGenerateText = generateText as unknown as ReturnType<typeof vi.fn>
       mockGenerateText.mockResolvedValue({
         text: 'Done.',

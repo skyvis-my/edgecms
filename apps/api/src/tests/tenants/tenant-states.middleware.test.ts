@@ -21,13 +21,13 @@ mock.module('@/auth/auth', () => ({
   createAuthForEnv: () => ({ api: { getSession: mockGetSession } }),
 }))
 
-const { Elysia: MockElysia } = await import('elysia')
+const { Elysia: MockElysia } = (await import('elysia')) as any
 mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new MockElysia({ name: 'better-auth' }),
 }))
 
 const { tenantMiddleware, isPublicReadRequest, tenantStateAccess } = await import(
-  `../../tenants/tenant.middleware?bypass=${Date.now()}`
+  `../../tenants/tenant.middleware`
 )
 
 const app = new Elysia()

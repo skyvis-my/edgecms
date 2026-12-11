@@ -17,7 +17,7 @@ vi.mock('../../auth/rbac.repository', () => ({
   rbacRepository: mockRbacRepository,
 }))
 
-const { rbacService } = await import(`../../auth/rbac.service?bypass=${Date.now()}`)
+const { rbacService } = (await import(`../../auth/rbac.service`)) as any
 
 describe('rbacService', () => {
   beforeEach(() => {

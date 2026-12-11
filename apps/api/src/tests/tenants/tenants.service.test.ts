@@ -33,7 +33,7 @@ import type { Database } from '@/database/db'
 import { tenantsRepository } from '../../tenants/tenants.repository'
 import { rbacService } from '../../auth/rbac.service'
 
-const { tenantsService } = await import(`../../tenants/tenants.service?bypass=${Date.now()}`)
+const { tenantsService } = (await import(`../../tenants/tenants.service`)) as any
 
 const mockRepo = tenantsRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>

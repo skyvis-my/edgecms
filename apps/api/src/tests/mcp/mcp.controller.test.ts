@@ -40,7 +40,7 @@ mock.module('cloudflare:workers', () => ({
 
 import { createAccessToken } from '@/auth/jwt'
 
-const { mcpController } = await import(`@/mcp/mcp.controller?bypass=${Date.now()}`)
+const { mcpController } = (await import(`@/mcp/mcp.controller`)) as any
 
 describe('MCP Controller Authentication & API Key Enforcement (C-21)', () => {
   beforeEach(() => {

@@ -45,14 +45,14 @@ mock.module('@/auth/auth', () => {
   }
 })
 
-const { Elysia: MockElysia } = await import('elysia')
+const { Elysia: MockElysia } = (await import('elysia')) as any
 
 mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new MockElysia({ name: 'better-auth' }),
 }))
 
-const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
-const { clearTenantIsolateCache, setCachedFastActor, setTenantIsolateCacheEnabled } = await import('../../tenants/tenant-cache')
+const { tenantMiddleware } = (await import(`../../tenants/tenant.middleware`)) as any
+const { clearTenantIsolateCache, setCachedFastActor, setTenantIsolateCacheEnabled } = (await import('../../tenants/tenant-cache')) as any
 
 const TENANT_TIMESTAMP = '2026-02-07T00:00:00Z'
 

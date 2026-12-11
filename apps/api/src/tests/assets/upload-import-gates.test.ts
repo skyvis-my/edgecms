@@ -14,9 +14,9 @@ vi.mock('../../ai/imports.service', () => ({
   aiImportService: {},
 }))
 
-const { rejectOversizedUploadRequest } = await import(`../../assets/assets.controller?bypass=${Date.now()}`)
+const { rejectOversizedUploadRequest } = (await import(`../../assets/assets.controller`)) as any
 const { rejectOversizedImportSourceRequest } = await import(
-  `../../ai/ai-imports.controller?bypass=${Date.now()}`
+  `../../ai/ai-imports.controller`
 )
 
 function ctxFor(url: string, headers: Record<string, string> = {}, method = 'POST') {

@@ -30,7 +30,7 @@ describe('createAuth Entra integration', () => {
   })
 
   it('exposes Entra ID auth provider config', async () => {
-    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth } = (await import(`../../auth/auth`)) as any
 
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',

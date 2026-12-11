@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
-const { runWorkflow } = await import(`../../ai/workflows/workflow-engine?bypass=${Date.now()}`)
+const { runWorkflow } = (await import(`../../ai/workflows/workflow-engine`)) as any
 
 describe('workflow-engine', () => {
   it('executes multi-step AI workflow and returns command set', async () => {

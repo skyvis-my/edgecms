@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { computeDynamicTTL } = await import(`../../scheduling/ttl.service?bypass=${Date.now()}`)
+const { computeDynamicTTL } = (await import(`../../scheduling/ttl.service`)) as any
 
 describe('TTL Service', () => {
   const testCollectionId = 'test-collection-id'

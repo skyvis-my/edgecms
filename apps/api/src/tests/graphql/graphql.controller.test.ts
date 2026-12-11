@@ -33,7 +33,7 @@ vi.mock('cloudflare:workers', () => ({
 }))
 
 const { graphqlController } = await import(
-  `../../graphql/graphql.controller?bypass=${Date.now()}`
+  `../../graphql/graphql.controller`
 )
 const { clearGraphQLSchemaCache } = await import(
   '../../graphql/graphql-schema.builder'
@@ -66,7 +66,7 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
     )
     expect(anon.status).toBe(401)
 
-    const { createAccessToken } = await import('../../auth/jwt')
+    const { createAccessToken } = (await import('../../auth/jwt')) as any
     const token = await createAccessToken({ sub: 'u-1', role: 'admin' }, TEST_JWT_SECRET)
     const response = await app.handle(
       new Request('http://localhost/api/graphql', {
@@ -83,7 +83,7 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
   })
 
   it('renders GraphiQL HTML for authenticated tenant-scoped GET endpoint', async () => {
-    const { createAccessToken } = await import('../../auth/jwt')
+    const { createAccessToken } = (await import('../../auth/jwt')) as any
     const token = await createAccessToken({ sub: 'u-1', role: 'admin' }, TEST_JWT_SECRET)
     const response = await app.handle(
       new Request('http://localhost/api/tenants/acme/api/graphql', {

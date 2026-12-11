@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-const { generateWeakETag } = await import(`./etag?bypass=${Date.now()}`)
+const { generateWeakETag } = (await import(`./etag`)) as any
 
 describe('generateWeakETag', () => {
   it('uses generatedAt as the marker when present', () => {

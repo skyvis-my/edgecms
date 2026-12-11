@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { collectionsRepository } = await import(
-  `../../collections/collections.repository?bypass=${Date.now()}`
-)
+const { collectionsRepository } = (await import(`../../collections/collections.repository`)) as any
 
 
 vi.mock('@/database/db', () => ({

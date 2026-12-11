@@ -69,7 +69,7 @@ import {
 import { handlePublishNow } from '../../commands/handlers/publishing-handlers'
 import { handleLinkRelation } from '../../commands/handlers/relation-handlers'
 
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = (await import(`../../commands/engine`)) as any
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof mock>
 const mockUpdateEntry = handleUpdateEntry as unknown as ReturnType<typeof mock>
@@ -157,13 +157,13 @@ function committedRecord(
 }
 
 async function stubCommittedCommand(record: ReturnType<typeof committedRecord>) {
-  const { commandsRepository } = await import('../../commands/commands.repository')
+  const { commandsRepository } = (await import('../../commands/commands.repository')) as any
   return vi.spyOn(commandsRepository, 'findById').mockResolvedValue(record)
 }
 
 // Models a duplicate arriving first, missing the row, then finding it on retry.
 async function stubCommittedCommandAfterMiss(record: ReturnType<typeof committedRecord>) {
-  const { commandsRepository } = await import('../../commands/commands.repository')
+  const { commandsRepository } = (await import('../../commands/commands.repository')) as any
   let findCount = 0
   return vi.spyOn(commandsRepository, 'findById').mockImplementation(async () => {
     findCount += 1
@@ -172,7 +172,7 @@ async function stubCommittedCommandAfterMiss(record: ReturnType<typeof committed
 }
 
 async function stubProcessedCommandCollision() {
-  const { commandsRepository } = await import('../../commands/commands.repository')
+  const { commandsRepository } = (await import('../../commands/commands.repository')) as any
   return vi
     .spyOn(commandsRepository, 'insertProcessedCommand')
     .mockRejectedValue(new Error('UNIQUE constraint failed: processed_commands.id'))
@@ -182,7 +182,7 @@ async function stubReceiptVerificationFailure(
   error: NonNullable<VerifyReceiptResult['error']> = 'RECEIPT_ALREADY_USED',
   message = 'Preview receipt already executed'
 ) {
-  const receiptModule = await import('@/ai/preview-receipt.service')
+  const receiptModule = (await import('@/ai/preview-receipt.service')) as any
   return vi
     .spyOn(receiptModule, 'verifyPreviewReceipt')
     .mockResolvedValue({ valid: false, error, message })
@@ -814,7 +814,7 @@ describe('executeCommand', () => {
 
   describe('preview receipt consumption (C-10)', () => {
     it('consumes preview receipt directly inside executeCommand upon mutation success', async () => {
-      const receiptModule = await import('@/ai/preview-receipt.service')
+      const receiptModule = (await import('@/ai/preview-receipt.service')) as any
       const markConsumedSpy = vi
         .spyOn(receiptModule, 'markPreviewReceiptConsumed')
         .mockResolvedValue(true)
@@ -859,7 +859,7 @@ describe('executeCommand', () => {
     })
 
     it('verifies a receipt bound to the request tenant scope (MCP/AI on tenant routes)', async () => {
-      const receiptModule = await import('@/ai/preview-receipt.service')
+      const receiptModule = (await import('@/ai/preview-receipt.service')) as any
       receiptModule.__resetPreviewReceiptStoreForTests()
       const command = envelope(
         'createEntry',
@@ -886,7 +886,7 @@ describe('executeCommand', () => {
     })
 
     it('still refuses a receipt minted for another tenant', async () => {
-      const receiptModule = await import('@/ai/preview-receipt.service')
+      const receiptModule = (await import('@/ai/preview-receipt.service')) as any
       receiptModule.__resetPreviewReceiptStoreForTests()
       const command = envelope(
         'createEntry',
@@ -1091,6 +1091,227 @@ describe('executeCommand', () => {
       expect(result.previewReceipt).toBe('rcpt-preview-1')
 
       findByIdSpy.mockRestore()
+    })
+  })
+
+  describe('failed and pending idempotency replay', () => {
+    const PAYLOAD = { collectionId: 'c1', data: { title: 'First' } }
+
+    it('replays the stored error for a failed prior execution without re-running the handler', async () => {
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_fail-key', 'createEntry', {
+          payload: PAYLOAD,
+          result: { error: { code: 'UPSTREAM_REJECTED', message: 'provider said no' } },
+          status: 'failed',
+        })
+      )
+
+      const result = await run(envelope('createEntry', PAYLOAD, { idempotencyKey: 'fail-key' }))
+
+      expect(result.status).toBe('failed')
+      expect(result.commandId).toBe('idem_fail-key')
+      expect(result.error).toEqual({ code: 'UPSTREAM_REJECTED', message: 'provider said no' })
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('falls back to COMMAND_FAILED when the failed record carries no stored error', async () => {
+      const findByIdSpy = await stubCommittedCommand(
+        committedRecord('idem_fail-bare', 'createEntry', {
+          payload: PAYLOAD,
+          result: {},
+          status: 'failed',
+        })
+      )
+
+      const result = await run(envelope('createEntry', PAYLOAD, { idempotencyKey: 'fail-bare' }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error).toEqual({
+        code: 'COMMAND_FAILED',
+        message: 'Prior command execution failed',
+      })
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('returns CONCURRENT_REQUEST while the prior execution is still pending', async () => {
+      const pending = {
+        ...committedRecord('idem_pend-key', 'createEntry', { payload: PAYLOAD }),
+        status: 'pending',
+      }
+      const findByIdSpy = await stubCommittedCommand(
+        pending as unknown as ReturnType<typeof committedRecord>
+      )
+
+      const result = await run(envelope('createEntry', PAYLOAD, { idempotencyKey: 'pend-key' }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('CONCURRENT_REQUEST')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+
+      findByIdSpy.mockRestore()
+    })
+
+    it('executes normally when the idempotency lookup itself fails', async () => {
+      const { commandsRepository } = (await import('../../commands/commands.repository')) as any
+      vi.spyOn(commandsRepository, 'findById').mockRejectedValue(new Error('db unavailable'))
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await run(envelope('createEntry', PAYLOAD, { idempotencyKey: 'throws-key' }))
+
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalled()
+    })
+  })
+
+  describe('executor gate role resolution', () => {
+    async function stubUserRole(role: string | null) {
+      const { usersRepository } = (await import('@/users/users.repository')) as any
+      return vi.spyOn(usersRepository, 'findRoleById').mockResolvedValue(role)
+    }
+
+    it('admits editor, superadmin, and owner boundary roles', async () => {
+      for (const actorRole of ['editor', 'superadmin', 'owner']) {
+        mockSuccess(mockCreateEntry, { id: 'e1' })
+        ctx.actorRole = actorRole
+
+        const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+        expect(result.status).toBe('success')
+      }
+      expect(mockCreateEntry).toHaveBeenCalledTimes(3)
+    })
+
+    it('denies member, viewer, and unknown roles', async () => {
+      for (const actorRole of ['member', 'viewer', 'unknown']) {
+        ctx.actorRole = actorRole
+
+        const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+        expect(result.status).toBe('failed')
+        expect(result.error?.code).toBe('FORBIDDEN')
+        expect(result.error?.message).toContain(`Role '${actorRole}' is not allowed`)
+      }
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('resolves the persisted role from the DB when no boundary role is set', async () => {
+      delete (ctx as Partial<CommandContext>).actorRole
+      await stubUserRole('editor')
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalled()
+    })
+
+    it('falls back to bootstrap admin for the first user when the DB role is missing', async () => {
+      delete (ctx as Partial<CommandContext>).actorRole
+      await stubUserRole(null)
+      const { usersRepository } = (await import('@/users/users.repository')) as any
+      vi.spyOn(usersRepository, 'findFirstUserId').mockResolvedValue('user1')
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+      expect(result.status).toBe('success')
+    })
+
+    it('denies fail-closed when role resolution throws', async () => {
+      delete (ctx as Partial<CommandContext>).actorRole
+      const { usersRepository } = (await import('@/users/users.repository')) as any
+      vi.spyOn(usersRepository, 'findRoleById').mockRejectedValue(new Error('db unavailable'))
+
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(result.error?.message).toBe(
+        'Actor role could not be resolved; command execution denied'
+      )
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('honours trustedInternal without consulting the DB', async () => {
+      delete (ctx as Partial<CommandContext>).actorRole
+      ctx.trustedInternal = true
+      const { usersRepository } = (await import('@/users/users.repository')) as any
+      const roleSpy = vi
+        .spyOn(usersRepository, 'findRoleById')
+        .mockRejectedValue(new Error('must not be called'))
+      mockSuccess(mockCreateEntry, { id: 'e1' })
+
+      const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
+
+      expect(result.status).toBe('success')
+      expect(roleSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('transaction aggregate budget and sub-envelope hardening', () => {
+    const bulkSub = (ids: string[]) => ({
+      type: 'bulkUpdate',
+      payload: { collectionId: 'c1', entryIds: ids },
+    })
+    const ids = (n: number, prefix: string) => Array.from({ length: n }, (_, i) => `${prefix}-${i}`)
+
+    it('rejects a transaction whose bulk subs aggregate past 500 targets', async () => {
+      const commands = Array.from({ length: 6 }, (_, s) => bulkSub(ids(100, `sub${s}`)))
+
+      const result = await run(envelope('transaction', { commands }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(result.error?.message).toBe(
+        'Transaction aggregate targets exceeds maximum of 500'
+      )
+      expect(mockBulkUpdate).not.toHaveBeenCalled()
+    })
+
+    it('counts the ids alias toward the aggregate budget', async () => {
+      const commands = [
+        { type: 'bulkUpdate', payload: { collectionId: 'c1', ids: ids(501, 'alias') } },
+      ]
+
+      const result = await run(envelope('transaction', { commands }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(result.error?.message).toBe(
+        'Transaction aggregate targets exceeds maximum of 500'
+      )
+      expect(mockBulkUpdate).not.toHaveBeenCalled()
+    })
+
+    it('allows a transaction at exactly 500 aggregate targets', async () => {
+      mockSuccess(mockBulkUpdate, { updated: 100 })
+      const commands = Array.from({ length: 5 }, (_, s) => bulkSub(ids(100, `sub${s}`)))
+
+      const result = await run(envelope('transaction', { commands }))
+
+      expect(result.status).toBe('success')
+      expect(mockBulkUpdate).toHaveBeenCalledTimes(5)
+    })
+
+    it('rejects a sub-envelope whose actor shape is malformed', async () => {
+      const commands = [
+        {
+          type: 'createEntry',
+          payload: { collectionId: 'c1', data: {} },
+          actor: { userId: 42, source: 'admin' },
+        },
+      ]
+
+      const result = await run(envelope('transaction', { commands }))
+
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('VALIDATION_ERROR')
+      expect(result.error?.message).toBe('Invalid actor on command envelope at index 0')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
     })
   })
 })

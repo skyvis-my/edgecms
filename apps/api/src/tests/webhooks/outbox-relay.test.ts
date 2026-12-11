@@ -4,10 +4,10 @@ import { createMockQueue } from '../../../test-utils'
 import { eventBus } from '../../webhooks/event-bus'
 
 const { relayOutbox, relayOutboxForCommand } = await import(
-  `../../webhooks/outbox-relay?bypass=${Date.now()}`
+  `../../webhooks/outbox-relay`
 )
 const { initWebhookProducer } = await import(
-  `../../webhooks/queue-producer?bypass=${Date.now()}`
+  `../../webhooks/queue-producer`
 )
 
 vi.mock('drizzle-orm/d1', () => ({

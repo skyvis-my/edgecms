@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+const { kvService } = (await import(`../../cache/kv.service`)) as any
 
 const mockGetSnapshotKeysByTag = vi.fn().mockResolvedValue([])
 mock.module('../../cache/snapshot.service', () => ({
@@ -43,7 +43,7 @@ mock.module('../../cache/kv.service', () => ({
   },
 }))
 
-const { invalidateByTags } = await import(`../../cache/invalidation.service?bypass=${Date.now()}`)
+const { invalidateByTags } = (await import(`../../cache/invalidation.service`)) as any
 
 
 function createMockKV(): KVNamespace {

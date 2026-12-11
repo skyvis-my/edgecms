@@ -9,7 +9,7 @@ vi.mock('../../tenants/tenants.repository', () => ({
 }))
 
 const { hasTenantContext, getTenantContext, resolveTenantBindings, verifyTenantMembership } =
-  await import(`../../tenants/tenant-context?bypass=${Date.now()}`)
+  (await import(`../../tenants/tenant-context`)) as any
 
 describe('tenant-context', () => {
   it('hasTenantContext validates structure', () => {

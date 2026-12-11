@@ -55,7 +55,7 @@ vi.mock('../../assets/assets.service', () => ({
 
 import { assetsService } from '../../assets/assets.service'
 
-const { assetsController } = await import(`../../assets/assets.controller?bypass=${Date.now()}`)
+const { assetsController } = (await import(`../../assets/assets.controller`)) as any
 
 describe('assetsController', () => {
   const app = new Elysia().use(assetsController)

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'bun:test'
 const {
   signPayload,
   calculateJitteredBackoffDelay,
-} = await import(`../../webhooks/webhook-delivery.service?bypass=${Date.now()}`)
+} = (await import(`../../webhooks/webhook-delivery.service`)) as any
 
 describe('webhook delivery service', () => {
   describe('signPayload', () => {

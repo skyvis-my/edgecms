@@ -46,10 +46,10 @@ import * as lifecycleService from '@/scheduling/lifecycle.service'
 import { scheduleIntentsRepository } from '@/scheduling/schedule-intents.repository'
 
 const { handleSchedulePublish, handleCancelSchedule, cancelDurableSchedule } = await import(
-  `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
+  `../../../commands/handlers/scheduling-handlers`
 )
 const { handleUpdateEntry } = await import(
-  `../../../commands/handlers/entry-handlers?bypass=${Date.now() + 1}`
+  `../../../commands/handlers/entry-handlers`
 )
 
 const mockEntriesService = entriesService as unknown as {

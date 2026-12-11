@@ -4,7 +4,7 @@ import type { EntryRow } from '@/entries/entries.repository'
 import type { RelationRow } from '../../relations/relations.repository'
 
 const { relationsResolver } = await import(
-  `../../relations/relations.resolver?bypass=${Date.now()}`
+  `../../relations/relations.resolver`
 )
 
 vi.mock('@/entries/entries.repository', () => ({

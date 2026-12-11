@@ -3,7 +3,7 @@ import { expectNotFound, expectServiceFailure, expectValidationError } from '../
 import type { Database } from '@/database/db'
 import { webhooksRepository } from '../../webhooks/webhooks.repository'
 
-const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
+const { webhooksService } = (await import(`../../webhooks/webhooks.service`)) as any
 
 vi.mock('../../webhooks/webhooks.repository', () => ({
   WEBHOOK_MAX_PER_TENANT: 100,

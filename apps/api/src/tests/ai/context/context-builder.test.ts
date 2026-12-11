@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Collection, Entry } from '../../../ai/context/context-builder'
 
-const { buildContextPack, formatContextPack } = await import(
-  `../../../ai/context/context-builder?bypass=${Date.now()}`
-)
+const { buildContextPack, formatContextPack } = (await import(`../../../ai/context/context-builder`)) as any
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
@@ -16,11 +14,9 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
-const { buildContextPackFromDb } = await import(
-  `../../../ai/context/context-builder?bypass=db-${Date.now()}`
-)
-const { collectionsRepository } = await import('@/collections/collections.repository')
-const { entriesRepository } = await import('@/entries/entries.repository')
+const { buildContextPackFromDb } = (await import(`../../../ai/context/context-builder?bypass=db-${Date.now()}`)) as any
+const { collectionsRepository } = ((await import('@/collections/collections.repository')) as any) as any
+const { entriesRepository } = ((await import('@/entries/entries.repository')) as any) as any
 const mockedCollectionsRepository = collectionsRepository as unknown as {
   findAll: ReturnType<typeof vi.fn>
 }

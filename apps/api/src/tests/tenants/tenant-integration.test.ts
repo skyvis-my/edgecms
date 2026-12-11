@@ -9,7 +9,7 @@ vi.mock('../../tenants/tenants.repository', () => ({
 }))
 
 const { hasTenantContext, resolveTenantBindings, verifyTenantMembership } = await import(
-  `../../tenants/tenant-context?bypass=${Date.now()}`
+  `../../tenants/tenant-context`
 )
 
 import { tenantsRepository } from '../../tenants/tenants.repository'

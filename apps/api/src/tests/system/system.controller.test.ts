@@ -54,8 +54,8 @@ vi.mock('@/tenants/with-tenant-bindings', () => ({
   })),
 }))
 
-const { systemController } = await import(`../../system/system.controller?bypass=${Date.now()}`)
-const { systemService } = await import('../../system/system.service')
+const { systemController } = (await import(`../../system/system.controller`)) as any
+const { systemService } = (await import('../../system/system.service')) as any
 
 const statsResult = { collections: 1, entries: 2, publishedEntries: 3 }
 const sweepResult = { claimed: 0, notified: 0, cancelled: 0, stale: 0, failed: 0 }
