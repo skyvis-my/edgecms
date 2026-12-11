@@ -75,17 +75,75 @@ function parseRevision(raw: string | null | undefined): number | undefined {
   return value
 }
 
+/**
+ * Isolate-local revision L1 (60s, bounded 1024 FIFO). Aged bearer tokens
+ * otherwise pay up to 3 KV reads per request for the token's whole
+ * 600s-after-the-first-60s life. `error` results are never cached (an
+ * outage must fail closed on the next request, not for a minute), and
+ * writeRevision seeds the cache so an own-isolate bump is visible
+ * immediately. Cost: cross-isolate revocation lag grows by ≤60s on top
+ * of the existing 60s young-token grace — bounded well under token TTL.
+ */
+const REVISION_L1_TTL_MS = 60_000
+const REVISION_L1_MAX = 1024
+type RevisionL1Entry = { state: RevisionRead<RevisionValue>; expiresAt: number }
+// Keyed by KV binding identity: one CACHE binding per isolate in prod, while
+// tests mint a fresh mock KV per case — a flat Map would leak revisions
+// across test cases that reuse user/tenant ids.
+const revisionL1ByKv = new WeakMap<object, Map<string, RevisionL1Entry>>()
+
+function revisionL1For(kv: object): Map<string, RevisionL1Entry> {
+  let map = revisionL1ByKv.get(kv)
+  if (!map) {
+    map = new Map()
+    revisionL1ByKv.set(kv, map)
+  }
+  return map
+}
+
+function revisionL1Get(kv: object, key: string): RevisionRead<RevisionValue> | undefined {
+  const map = revisionL1ByKv.get(kv)
+  const hit = map?.get(key)
+  if (!hit) return undefined
+  if (hit.expiresAt <= Date.now()) {
+    map?.delete(key)
+    return undefined
+  }
+  return hit.state
+}
+
+function revisionL1Set(kv: object, key: string, state: RevisionRead<RevisionValue>): void {
+  const map = revisionL1For(kv)
+  if (map.size >= REVISION_L1_MAX) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, { state, expiresAt: Date.now() + REVISION_L1_TTL_MS })
+}
+
 async function readRevision(
   kv: Pick<KVNamespace, 'get'> | undefined,
   key: string
 ): Promise<RevisionRead<RevisionValue>> {
   if (!kv) return { status: 'unconfigured' }
+  const cached = revisionL1Get(kv, key)
+  if (cached) return cached
   try {
     const raw = await kv.get(key)
-    if (raw === null || raw === undefined) return { status: 'missing' }
+    if (raw === null || raw === undefined) {
+      const state: RevisionRead<RevisionValue> = { status: 'missing' }
+      revisionL1Set(kv, key, state)
+      return state
+    }
     const value = parseRevision(raw)
-    if (value === undefined) return { status: 'missing' }
-    return { status: 'value', value }
+    if (value === undefined) {
+      const state: RevisionRead<RevisionValue> = { status: 'missing' }
+      revisionL1Set(kv, key, state)
+      return state
+    }
+    const state: RevisionRead<RevisionValue> = { status: 'value', value }
+    revisionL1Set(kv, key, state)
+    return state
   } catch (err) {
     incrementMetric('auth_revision_read_failed_total', { key: key.startsWith('permrev') ? 'permission' : 'auth' })
     logger.warn('auth_revision_read_failed', {
@@ -104,6 +162,7 @@ async function writeRevision(
   if (!kv?.put) return value
   try {
     await kv.put(key, String(value), { expirationTtl: AUTH_REVISION_KV_TTL_SECONDS })
+    revisionL1Set(kv, key, { status: 'value', value })
     return value
   } catch (err) {
     incrementMetric('auth_revision_bump_failed_total', {

@@ -47,7 +47,10 @@ describe('request observability plugin', () => {
   })
 
   it('response x-request-id matches the requestId in structured logs (success path)', async () => {
-    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    // Success logs are debug-gated (log-volume cost): enable DEBUG for this test.
+    const prevDebug = process.env.DEBUG
+    process.env.DEBUG = '1'
+    const spy = vi.spyOn(console, 'debug').mockImplementation(() => {})
     const { app } = buildTestApp()
     const res = await app.handle(new Request('http://localhost/probe'))
     const headerId = res.headers.get('x-request-id')
@@ -57,7 +60,23 @@ describe('request observability plugin', () => {
       .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
       .find((entry) => entry.message === 'request_completed')
     spy.mockRestore()
+    if (prevDebug === undefined) delete process.env.DEBUG
+    else process.env.DEBUG = prevDebug
     expect(logged?.requestId).toBe(headerId)
+  })
+
+  it('emits no per-request success log at info level by default', async () => {
+    const prevDebug = process.env.DEBUG
+    delete process.env.DEBUG
+    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const { app } = buildTestApp()
+    await app.handle(new Request('http://localhost/probe'))
+    const logged = spy.mock.calls
+      .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
+      .find((entry) => entry.message === 'request_completed')
+    spy.mockRestore()
+    if (prevDebug !== undefined) process.env.DEBUG = prevDebug
+    expect(logged).toBeUndefined()
   })
 
   it('response x-request-id matches the requestId in structured logs (error path)', async () => {
@@ -105,13 +124,17 @@ describe('request observability plugin', () => {
   })
 
   it('includes durationMs in request_completed logs', async () => {
-    const spy = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const prevDebug = process.env.DEBUG
+    process.env.DEBUG = '1'
+    const spy = vi.spyOn(console, 'debug').mockImplementation(() => {})
     const { app } = buildTestApp()
     await app.handle(new Request('http://localhost/probe'))
     const logged = spy.mock.calls
       .map((call) => JSON.parse(call[0] as string) as Record<string, unknown>)
       .find((entry) => entry.message === 'request_completed')
     spy.mockRestore()
+    if (prevDebug === undefined) delete process.env.DEBUG
+    else process.env.DEBUG = prevDebug
     expect(typeof logged?.durationMs).toBe('number')
     expect(logged?.durationMs as number).toBeGreaterThanOrEqual(0)
   })

@@ -18,10 +18,11 @@ const KV_RATE_LIMIT_PREFIX = 'rate-limit:'
 
 /**
  * Cloudflare KV enforces roughly one write per second per key. Persisted
- * increments are coalesced to that cadence; the local bucket keeps counting
- * every decision so enforcement never waits on a write.
+ * increments are coalesced to a 5s cadence (Class A writes cost 10x reads);
+ * the local bucket keeps counting every decision so enforcement never waits
+ * on a write, and the monotonic merge tolerates the extra cross-isolate lag.
  */
-const KV_WRITE_MIN_INTERVAL_MS = 1000
+const KV_WRITE_MIN_INTERVAL_MS = 5000
 /** Bounded read-merge-CAS attempts for one coalesced persist before giving up. */
 const MAX_CAS_ATTEMPTS = 3
 /** Auth-sensitive keys degrade to a tighter in-isolate ceiling, not the full one. */

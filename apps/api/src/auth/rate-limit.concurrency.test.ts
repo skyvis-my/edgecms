@@ -143,10 +143,11 @@ describe('distributed rate limit: persisted count never regresses (defect 2 regr
     // Let A get past its read and into the held write.
     await new Promise((resolve) => setTimeout(resolve, 0))
 
+    // (KV write coalescing is 5s: B/C are spaced 6s apart so each persists.)
     // Requests B and C observe A's decision via the merged local bucket even
     // though A's distributed write has not landed, and persist 7 and 8.
-    const b = await consumeRateLimitDistributed(key, { kv, now: 3000, windowMs, limit: 10 })
-    const c = await consumeRateLimitDistributed(key, { kv, now: 5000, windowMs, limit: 10 })
+    const b = await consumeRateLimitDistributed(key, { kv, now: 7000, windowMs, limit: 10 })
+    const c = await consumeRateLimitDistributed(key, { kv, now: 13000, windowMs, limit: 10 })
     expect(b.allowed).toBe(true)
     expect(b.remaining).toBe(3) // count 7 of 10
     expect(c.allowed).toBe(true)
@@ -171,7 +172,7 @@ describe('distributed rate limit: persisted count never regresses (defect 2 regr
 
     // Behavioral consequence: D must see the true count (8/10), not a
     // regressed one. remaining=1 proves no stale write lowered the ledger.
-    const d = await consumeRateLimitDistributed(key, { kv, now: 7000, windowMs, limit: 10 })
+    const d = await consumeRateLimitDistributed(key, { kv, now: 19000, windowMs, limit: 10 })
     expect(d.allowed).toBe(true)
     expect(d.remaining).toBe(1)
   })

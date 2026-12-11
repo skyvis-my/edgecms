@@ -17,6 +17,8 @@ import {
   getCachedMembership,
   setCachedMembership,
   getCachedFastActor,
+  getIsolateTenant,
+  setIsolateTenant,
 } from './tenant-cache'
 
 /**
@@ -86,13 +88,20 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // Get global database binding
   const db = createDb((env as unknown as Env).DB)
 
-  // Lookup tenant by slug with request cache
-  let tenantPromise = getCachedTenant(request, tenantSlug)
-  if (!tenantPromise) {
-    tenantPromise = tenantsRepository.findBySlug(db, tenantSlug)
-    setCachedTenant(request, tenantSlug, tenantPromise)
+  // Lookup tenant by slug: isolate L1 (30s, positive-only) → per-request
+  // cache → D1. Without the L1 this read ran on every tenant-scoped
+  // request, including zero-D1 public cache hits.
+  const dbBinding = (env as unknown as Env).DB as unknown as object
+  let tenant = getIsolateTenant(dbBinding, tenantSlug)
+  if (!tenant) {
+    let tenantPromise = getCachedTenant(request, tenantSlug)
+    if (!tenantPromise) {
+      tenantPromise = tenantsRepository.findBySlug(db, tenantSlug)
+      setCachedTenant(request, tenantSlug, tenantPromise)
+    }
+    tenant = await tenantPromise
+    if (tenant) setIsolateTenant(dbBinding, tenantSlug, tenant)
   }
-  const tenant = await tenantPromise
 
   // Tenant not found. The slug is deliberately not echoed: reflecting it would
   // make an invalid-grammar probe and a well-formed unknown one differ.
@@ -184,8 +193,16 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     }
   }
 
-  const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
-  const session = await getSessionForRequest(auth, request)
+  // Anonymous requests (public tenant routes) have no session to resolve:
+  // skip auth construction + getSession entirely when no credential headers
+  // are present (same presence check as app.ts hasAuthCredentials).
+  const hasCredentials = request.headers.has('authorization') || request.headers.has('cookie')
+  const session = hasCredentials
+    ? await getSessionForRequest(
+        createAuthForEnv(typedEnv, getRequestUrl(request).origin),
+        request
+      )
+    : null
 
   if (session?.user) {
     const sessionUserRole = (session.user as { role?: unknown }).role

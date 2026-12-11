@@ -106,7 +106,7 @@ describe('d2: cache warming aggregate budget', () => {
 
     const waitUntil = vi.fn((p: Promise<unknown>) => p)
     warmPublicCacheInBackground(
-      { DB: mockDb, CACHE: mockKv, MEDIA: {} } as unknown as Env,
+      { DB: mockDb, CACHE: mockKv, MEDIA: {}, EDGE_CACHE_WARMING: '1' } as unknown as Env,
       { waitUntil } as unknown as ExecutionContext
     )
     const pending = waitUntil.mock.calls[0]?.[0] as Promise<unknown> | undefined
@@ -129,7 +129,7 @@ describe('d2: cache warming aggregate budget', () => {
 
     const waitUntil = vi.fn((p: Promise<unknown>) => p)
     warmPublicCacheInBackground(
-      { DB: mockDb, CACHE: mockKv, MEDIA: {} } as unknown as Env,
+      { DB: mockDb, CACHE: mockKv, MEDIA: {}, EDGE_CACHE_WARMING: '1' } as unknown as Env,
       { waitUntil } as unknown as ExecutionContext
     )
     const pending = waitUntil.mock.calls[0]?.[0] as Promise<unknown> | undefined

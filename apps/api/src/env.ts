@@ -35,6 +35,8 @@ export interface Env {
   EDGE_PLUGINS_JSON?: string
   /** Set to 'true' to log fingerprinted D1 queries (d1_query lines; param values never logged). */
   EDGE_DEBUG_QUERIES?: string
+  /** Set to '1' to enable per-isolate public-cache warming on first request. Off by default (warming burst per isolate birth costs D1 reads + KV puts for latency only). */
+  EDGE_CACHE_WARMING?: string
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string

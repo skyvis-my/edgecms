@@ -506,7 +506,7 @@ describe('API contract export & core bootstrapper', () => {
       // Same isolate, now with usable bindings: the rejected attempt must not have
       // latched `hasWarmedCache`, or this isolate would never warm.
       warmPublicCacheInBackground(
-        { DB: mockDb, CACHE: mockKv } as unknown as Env,
+        { DB: mockDb, CACHE: mockKv, EDGE_CACHE_WARMING: '1' } as unknown as Env,
         { waitUntil: skipped } as unknown as ExecutionContext
       )
 
@@ -519,6 +519,7 @@ describe('API contract export & core bootstrapper', () => {
         {
           DB: mockDb,
           CACHE: mockKv,
+          EDGE_CACHE_WARMING: '1',
         } as unknown as Env,
         { waitUntil } as unknown as ExecutionContext
       )
@@ -531,6 +532,7 @@ describe('API contract export & core bootstrapper', () => {
         {
           DB: mockDb,
           CACHE: mockKv,
+          EDGE_CACHE_WARMING: '1',
         } as unknown as Env,
         { waitUntil } as unknown as ExecutionContext
       )

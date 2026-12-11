@@ -173,7 +173,10 @@ function finalizeObservability(
       ...(durationMs !== undefined ? { durationMs } : {}),
     })
   } else {
-    logger.info('request_completed', {
+    // Debug, not info: a success line per request is ~100% of steady-state
+    // Workers Logs ingest volume. Failures stay at error; counts/latency
+    // remain available via the metrics registry + Server-Timing.
+    logger.debug('request_completed', {
       method: ctx.request.method,
       path: pathname,
       status: statusLabel,

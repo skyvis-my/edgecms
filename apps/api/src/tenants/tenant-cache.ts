@@ -1,6 +1,51 @@
 import type { TenantRow } from './tenants.repository'
 import type { FastPathActor } from '@/auth/access-token-guard'
 
+/**
+ * Isolate-local tenant-by-slug L1 (positive entries only, 30s TTL).
+ * findBySlug otherwise costs a D1 read on EVERY tenant-scoped request —
+ * including public KV-hit requests that are otherwise zero-D1. Bounded
+ * FIFO at 512 entries. Stale window: status/rename lag ≤30s; the
+ * slug-reuse guard still fails closed (stale row id ≠ token tenant id).
+ * Negative results are never cached (unknown slugs must stay 404-live
+ * and must not allocate bounded-map space per probe).
+ */
+const TENANT_L1_TTL_MS = 30_000
+const TENANT_L1_MAX = 512
+type TenantL1Entry = { tenant: TenantRow; expiresAt: number }
+// Keyed by D1 binding identity (one binding per isolate in prod; fresh
+// mocks per test case) so entries never leak across databases.
+let tenantL1ByDb = new WeakMap<object, Map<string, TenantL1Entry>>()
+
+/** Test-only reset (suites that reuse one mock binding across cases). */
+export function resetIsolateTenantCache(): void {
+  tenantL1ByDb = new WeakMap()
+}
+
+export function getIsolateTenant(binding: object, slug: string): TenantRow | undefined {
+  const map = tenantL1ByDb.get(binding)
+  const hit = map?.get(slug)
+  if (!hit) return undefined
+  if (hit.expiresAt <= Date.now()) {
+    map?.delete(slug)
+    return undefined
+  }
+  return hit.tenant
+}
+
+export function setIsolateTenant(binding: object, slug: string, tenant: TenantRow): void {
+  let map = tenantL1ByDb.get(binding)
+  if (!map) {
+    map = new Map()
+    tenantL1ByDb.set(binding, map)
+  }
+  if (map.size >= TENANT_L1_MAX) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(slug, { tenant, expiresAt: Date.now() + TENANT_L1_TTL_MS })
+}
+
 const requestTenantCache = new WeakMap<Request, Map<string, Promise<TenantRow | undefined>>>()
 const requestMembershipCache = new WeakMap<Request, Map<string, Promise<string | null>>>()
 export type CachedFastPath = { actor: FastPathActor; tenantSlug: string | undefined }

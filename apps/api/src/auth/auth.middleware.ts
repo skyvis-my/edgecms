@@ -3,7 +3,7 @@ import { Elysia } from 'elysia'
 import type { Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { createAuthForEnv } from './auth'
-import { getSessionForRequest } from './session-cache'
+import { getSessionForRequest, getSessionResponseHeaders } from './session-cache'
 import { getCachedFastActor } from '@/tenants/tenant-cache'
 
 /**
@@ -43,6 +43,21 @@ export const handleBetterAuth = (request: Request) => {
 }
 
 export const betterAuthPlugin = new Elysia({ name: 'better-auth' })
+  // Propagate the cookie-cache refresh `set-cookie` queued by
+  // getSessionForRequest (see session-cache.ts). Elysia appends array-valued
+  // set-cookie headers as separate lines; existing cookies are preserved.
+  .onAfterHandle(({ request, set }) => {
+    const headers = getSessionResponseHeaders(request)
+    if (!headers) return
+    const cookies =
+      typeof headers.getSetCookie === 'function'
+        ? headers.getSetCookie()
+        : [headers.get('set-cookie')].filter((v): v is string => typeof v === 'string' && v.length > 0)
+    if (cookies.length === 0) return
+    const existing = set.headers['set-cookie']
+    const prior = existing === undefined ? [] : Array.isArray(existing) ? existing : [existing]
+    set.headers['set-cookie'] = [...prior, ...cookies]
+  })
   .macro({
     auth: {
       async derive({ status, request }) {

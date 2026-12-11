@@ -633,6 +633,11 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
   if (hasWarmedCache) return
 
   const targetEnv = (workerEnv ?? env) as Env
+  // Default OFF: every isolate birth paid up to 150 collections of D1 reads
+  // + KV puts (duplicated per isolate, regenerated after each version bump)
+  // to save first-hit latency that CDN + singleflight already absorb.
+  // Opt back in per-env with EDGE_CACHE_WARMING=1.
+  if (targetEnv.EDGE_CACHE_WARMING !== '1') return
   const hasWarmableBindings =
     !!targetEnv.CACHE &&
     typeof targetEnv.CACHE.get === 'function' &&

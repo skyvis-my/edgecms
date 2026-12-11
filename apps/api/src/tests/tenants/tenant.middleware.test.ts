@@ -50,11 +50,14 @@ mock.module('@/auth/auth.middleware', () => ({
 // Cache-busted import: @/app (loaded by app/main tests) binds the real
 // tenant.middleware; a plain import would reuse that copy with real deps.
 const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
-const { setCachedFastActor } = await import('../../tenants/tenant-cache')
+const { setCachedFastActor, resetIsolateTenantCache } = await import('../../tenants/tenant-cache')
 
 describe('Tenant Middleware', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    // One mockEnv.DB binding for the whole file: drop isolate-L1 tenant rows
+    // cached by earlier cases (same slug, different tenant ids).
+    resetIsolateTenantCache()
   })
 
   it('should resolve valid tenant slug to context', async () => {
@@ -261,6 +264,7 @@ describe('Tenant Middleware', () => {
       const response = await app.handle(
         new Request('http://localhost/test/acme', {
           method: 'GET',
+          headers: { cookie: 'better-auth.session_token=abc' },
         })
       )
 
@@ -294,6 +298,7 @@ describe('Tenant Middleware', () => {
       const response = await app.handle(
         new Request('http://localhost/test/restricted', {
           method: 'GET',
+          headers: { cookie: 'better-auth.session_token=abc' },
         })
       )
 
