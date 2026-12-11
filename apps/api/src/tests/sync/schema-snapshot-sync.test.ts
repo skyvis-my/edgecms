@@ -20,7 +20,7 @@ mock.module('../../sync/sync.repository', () => ({
   },
 }))
 
-const { pullSyncChanges } = await import(`../../sync/sync.service?bypass=${Date.now()}`)
+const { pullSyncChanges } = (await import(`../../sync/sync.service`)) as any
 
 describe('schema snapshot sync', () => {
   beforeEach(() => {

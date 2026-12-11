@@ -1,8 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-const { parsePublicFilters, hashFilterParams, enforceSearchAllowlist } = await import(
-  `../public/query-filter?bypass=${Date.now()}`
-)
+const { parsePublicFilters, hashFilterParams, enforceSearchAllowlist } = (await import(`../public/query-filter`)) as any
 
 describe('parsePublicFilters', () => {
   it('returns empty filters when no query params', () => {
@@ -170,9 +168,7 @@ describe('hashFilterParams', () => {
   })
 })
 
-const { buildDrizzleConditions } = await import(
-  `../public/query-filter?bypass=${Date.now() + 1}`
-)
+const { buildDrizzleConditions } = (await import(`../public/query-filter`)) as any
 
 describe('buildDrizzleConditions', () => {
   it('builds NOT IN condition for not_in operator', () => {
@@ -184,7 +180,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('rejects not_in status filter from query string', () => {
-    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 2}`)
+    const { parsePublicFilters } = require(`../public/query-filter`)
     const result = parsePublicFilters({
       'filter[status][not_in]': 'draft,archived',
     })
@@ -209,7 +205,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('parses exists filter from query string', () => {
-    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 3}`)
+    const { parsePublicFilters } = require(`../public/query-filter`)
     const result = parsePublicFilters({
       'filter[data.subtitle][exists]': 'true',
     })
@@ -219,7 +215,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('parses comma-separated multi-field sort', () => {
-    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 4}`)
+    const { parsePublicFilters } = require(`../public/query-filter`)
     const result = parsePublicFilters({ sort: '-createdAt,slug' })
     expect(result.sort).toEqual([
       { field: 'createdAt', order: 'desc' },
@@ -228,7 +224,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('builds multi-field ORDER BY clause', () => {
-    const { buildSortClause } = require(`../public/query-filter?bypass=${Date.now() + 5}`)
+    const { buildSortClause } = require(`../public/query-filter`)
     const sort = [
       { field: 'createdAt', order: 'desc' as const },
       { field: 'slug', order: 'asc' as const },
@@ -238,7 +234,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('hashes multi-sort for cache key', () => {
-    const { hashFilterParams } = require(`../public/query-filter?bypass=${Date.now() + 6}`)
+    const { hashFilterParams } = require(`../public/query-filter`)
     const sort = [
       { field: 'createdAt', order: 'desc' as const },
       { field: 'slug', order: 'asc' as const },
@@ -248,7 +244,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('returns validation errors for invalid filter operator', () => {
-    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 7}`)
+    const { parsePublicFilters } = require(`../public/query-filter`)
     const result = parsePublicFilters({
       'filter[status][invalid_op]': 'draft',
     })
@@ -259,7 +255,7 @@ describe('buildDrizzleConditions', () => {
   })
 
   it('returns validation errors for disallowed filter field', () => {
-    const { parsePublicFilters } = require(`../public/query-filter?bypass=${Date.now() + 8}`)
+    const { parsePublicFilters } = require(`../public/query-filter`)
     const result = parsePublicFilters({
       'filter[id][eq]': 'abc',
     })

@@ -31,7 +31,7 @@ vi.mock('../../versioning/versioning.service', () => ({
 }))
 
 const { versioningController } = await import(
-  `../../versioning/versioning.controller?bypass=${Date.now()}`
+  `../../versioning/versioning.controller`
 )
 
 describe('versioningController', () => {

@@ -10,7 +10,7 @@ mock.module('../../users/users.repository', () => ({
 }))
 
 async function loadUsersService() {
-  const module = await import(`../../users/users.service?bypass=${Date.now()}`)
+  const module = (await import(`../../users/users.service`)) as any
   return module.usersService
 }
 

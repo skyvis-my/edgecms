@@ -2,9 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandContext } from '../../../commands/engine'
 
-const { handlePublishNow, handleUnpublishNow } = await import(
-  `../../../commands/handlers/publishing-handlers?bypass=${Date.now()}`
-)
+const { handlePublishNow, handleUnpublishNow } = (await import(`../../../commands/handlers/publishing-handlers`)) as any
 
 vi.mock('@/entries/entries.service', () => ({
   entriesService: {

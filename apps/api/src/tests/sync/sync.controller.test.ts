@@ -76,8 +76,8 @@ vi.mock('@/tenants/tenant-context', () => ({
   verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 
-const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
-const { publishSyncEvent } = await import('../../sync/sync-events')
+const { syncController } = (await import(`../../sync/sync.controller`)) as any
+const { publishSyncEvent } = (await import('../../sync/sync-events')) as any
 
 describe('syncController', () => {
   const app = new Elysia().use(syncController)

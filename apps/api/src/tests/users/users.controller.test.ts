@@ -29,7 +29,7 @@ mock.module('../../users/users.service', () => ({
 }))
 
 async function loadUsersController() {
-  const module = await import(`../../users/users.controller?bypass=${Date.now()}`)
+  const module = (await import(`../../users/users.controller`)) as any
   return module.usersController
 }
 

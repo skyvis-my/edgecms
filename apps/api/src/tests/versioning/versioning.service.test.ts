@@ -18,7 +18,7 @@ mock.module('../../commands/commands.repository', () => ({
 }))
 
 const { versioningService } = (await import(
-  `../../versioning/versioning.service?bypass=${Date.now()}`
+  `../../versioning/versioning.service`
 )) as typeof import('../../versioning/versioning.service')
 
 import type { Database } from '@/database/db'

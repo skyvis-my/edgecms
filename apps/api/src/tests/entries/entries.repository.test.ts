@@ -80,7 +80,7 @@ vi.mock('drizzle-orm', () => {
   }
 })
 
-const { entriesRepository } = await import(`../../entries/entries.repository?bypass=${Date.now()}`)
+const { entriesRepository } = (await import(`../../entries/entries.repository`)) as any
 
 describe('entriesRepository', () => {
   beforeEach(() => {

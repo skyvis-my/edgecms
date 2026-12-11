@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
 
-const { computeDiff } = await import(`../../commands/diff.service?bypass=${Date.now()}`)
+const { computeDiff } = (await import(`../../commands/diff.service`)) as any
 
 import type { CommandContext } from '../../commands/engine'
 

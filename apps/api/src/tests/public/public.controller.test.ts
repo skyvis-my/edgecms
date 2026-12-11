@@ -99,7 +99,7 @@ vi.mock('@/entries/entries.repository', () => ({ entriesRepository }))
 vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 
-const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)
+const { publicController } = (await import(`../../public/public.controller`)) as any
 
 describe('publicController', () => {
   const app = applyPublicAssetFormatAliases(new Elysia().use(publicController))

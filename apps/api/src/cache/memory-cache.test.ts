@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 
-const { LRUMemoryCache } = await import(`../cache/memory-cache?bypass=${Date.now()}`)
+const { LRUMemoryCache } = (await import(`../cache/memory-cache`)) as any
 
 describe('LRUMemoryCache', () => {
   beforeEach(() => {

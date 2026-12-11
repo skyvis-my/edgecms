@@ -23,7 +23,7 @@ import { rbacService } from '../../auth/rbac.service'
 import { resolveHostPolicies, type TenantCreationActor } from '../../host/host-policies'
 import type { TenantEventPublisher } from '../../host/tenant-events'
 
-const { tenantsService } = await import(`../../tenants/tenants.service?bypass=${Date.now()}`)
+const { tenantsService } = (await import(`../../tenants/tenants.service`)) as any
 
 type MockFn = ReturnType<typeof vi.fn>
 const repo = tenantsRepository as unknown as Record<

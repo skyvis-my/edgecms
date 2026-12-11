@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { createMockKV } from '../../../test-utils/mock-env'
 import { asMockedObj } from '../../../test-utils/typed-mock'
 
-const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+const { kvService } = (await import(`../../cache/kv.service`)) as any
 
 describe('kvService', () => {
   let kv: KVNamespace
@@ -141,7 +141,7 @@ describe('kvService', () => {
 
   describe('per-namespace TTL', () => {
     it('accepts namespace parameter for getSnapshot', async () => {
-      const { CACHE_NAMESPACE } = await import(`../../cache/cache-config?bypass=${Date.now() + 1}`)
+      const { CACHE_NAMESPACE } = (await import(`../../cache/cache-config`)) as any
       const data = { entries: [] }
       await kv.put('v1:snapshot:articles:en:list', JSON.stringify(data))
 
@@ -155,7 +155,7 @@ describe('kvService', () => {
     })
 
     it('accepts namespace parameter for putSnapshot', async () => {
-      const { CACHE_NAMESPACE } = await import(`../../cache/cache-config?bypass=${Date.now() + 2}`)
+      const { CACHE_NAMESPACE } = (await import(`../../cache/cache-config`)) as any
       const data = { test: 'data' }
 
       await kvService.putSnapshot(

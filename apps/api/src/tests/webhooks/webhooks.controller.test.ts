@@ -31,7 +31,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 vi.mock('../../webhooks/webhooks.service', () => ({ webhooksService: mockWebhooksService }))
 
 const { webhooksController } = await import(
-  `../../webhooks/webhooks.controller?bypass=${Date.now()}`
+  `../../webhooks/webhooks.controller`
 )
 
 describe('webhooksController', () => {

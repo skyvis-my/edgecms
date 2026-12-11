@@ -14,7 +14,7 @@ vi.mock('../assets/assets.repository', () => ({
   },
 }))
 
-const { systemService } = await import(`./system.service?bypass=${Date.now()}`)
+const { systemService } = (await import(`./system.service`)) as any
 
 import { webhooksRepository } from '../webhooks/webhooks.repository'
 import { assetsRepository } from '../assets/assets.repository'

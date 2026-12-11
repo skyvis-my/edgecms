@@ -37,11 +37,11 @@ mock.module('@/users/users.repository', () => ({
 
 const cacheBuster = Date.now()
 const { createApiSecurityGuardPlugin } = await import(
-  `../../auth/api-security.plugin?bypass=${cacheBuster}`
+  `../../auth/api-security.plugin`
 )
-const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${cacheBuster}`)
-const { betterAuthPlugin } = await import(`../../auth/auth.middleware?bypass=${cacheBuster}`)
-const { createAccessToken } = await import(`../../auth/jwt?bypass=${cacheBuster}`)
+const { tenantMiddleware } = (await import(`../../tenants/tenant.middleware`)) as any
+const { betterAuthPlugin } = (await import(`../../auth/auth.middleware`)) as any
+const { createAccessToken } = (await import(`../../auth/jwt`)) as any
 
 function buildApp() {
   return new Elysia()

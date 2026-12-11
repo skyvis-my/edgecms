@@ -4,7 +4,7 @@ import { createMockQueue } from '../../../test-utils'
 import { eventBus, type EventType } from '../../webhooks/event-bus'
 
 const { initWebhookProducer, invalidateWebhookSubscriptionCache } = await import(
-  `../../webhooks/queue-producer?bypass=${Date.now()}`
+  `../../webhooks/queue-producer`
 )
 
 vi.mock('drizzle-orm/d1', () => ({

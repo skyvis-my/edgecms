@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { Database } from '@/database/db'
 import { createDbMock } from '../helpers/db-mock'
 
-const { rbacRepository } = await import(`../../auth/rbac.repository?bypass=${Date.now()}`)
+const { rbacRepository } = (await import(`../../auth/rbac.repository`)) as any
 
 describe('rbacRepository', () => {
   it('covers role and permission CRUD operations', async () => {

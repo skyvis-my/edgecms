@@ -15,7 +15,7 @@ mock.module('../../entries/entries.repository', () => ({
   entriesRepository: mockEntriesRepository,
 }))
 
-const { publicRepository } = await import(`../../public/public.repository?bypass=${Date.now()}`)
+const { publicRepository } = (await import(`../../public/public.repository`)) as any
 
 describe('publicRepository', () => {
   const db = {} as Database

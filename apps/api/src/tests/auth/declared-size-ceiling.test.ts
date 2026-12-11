@@ -19,7 +19,7 @@ mock.module('cloudflare:workers', () => ({
 }))
 
 const { createApiSecurityGuardPlugin, MAX_DECLARED_REQUEST_BYTES } = await import(
-  `../../auth/api-security.plugin?bypass=${Date.now()}`
+  `../../auth/api-security.plugin`
 )
 
 const handler = vi.fn(() => ({ ok: true }))

@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 import { asMockedObj } from '../../../test-utils/typed-mock'
 
 const { extractCacheTagsFromCommand, invalidateByTags } = await import(
-  `../../cache/invalidation.service?bypass=${Date.now()}`
+  `../../cache/invalidation.service`
 )
 
 vi.mock('../../cache/kv.service', () => ({

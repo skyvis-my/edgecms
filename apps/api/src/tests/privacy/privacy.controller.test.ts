@@ -27,7 +27,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 
-const { privacyController } = await import(`../../privacy/privacy.controller?bypass=${Date.now()}`)
+const { privacyController } = (await import(`../../privacy/privacy.controller`)) as any
 const app = new Elysia().use(privacyController)
 
 function call(user: string, method: string, path: string, body?: unknown) {

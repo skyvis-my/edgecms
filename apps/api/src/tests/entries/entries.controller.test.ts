@@ -39,7 +39,7 @@ mock.module('@/tenants/tenant-context', () => ({
   getTenantContext: getTenantContextStub,
   resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: {} as R2Bucket }),
   verifyTenantMembership: async (db: unknown, userId: string, tenantId: string) => {
-    const { tenantsRepository } = await import('../../tenants/tenants.repository')
+    const { tenantsRepository } = (await import('../../tenants/tenants.repository')) as any
     const membership = await tenantsRepository.findTenantUser(db as never, tenantId, userId)
     return membership?.role ?? null
   },
@@ -47,7 +47,7 @@ mock.module('@/tenants/tenant-context', () => ({
 
 vi.mock('../../entries/entries.service', () => ({ entriesService: mockEntriesService }))
 
-const { entriesController } = await import(`../../entries/entries.controller?bypass=${Date.now()}`)
+const { entriesController } = (await import(`../../entries/entries.controller`)) as any
 const mockedEntriesService = asMockedObj(mockEntriesService)
 
 describe('entriesController', () => {

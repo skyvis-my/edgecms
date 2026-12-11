@@ -4,7 +4,7 @@ import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils'
 import { webhooks } from '../../database/schema/webhooks.schema'
 
-const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = (await import(`../../webhooks/queue-consumer`)) as any
 
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 

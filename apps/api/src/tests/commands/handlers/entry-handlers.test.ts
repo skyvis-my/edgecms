@@ -28,7 +28,7 @@ const {
   handleDeleteEntry,
   handleUpdateEntry,
   handleUpdateSingleton,
-} = await import(`../../../commands/handlers/entry-handlers?bypass=${Date.now()}`)
+} = (await import(`../../../commands/handlers/entry-handlers`)) as any
 
 const mockRag = ragService as unknown as {
   indexPublishedEntry: ReturnType<typeof vi.fn>

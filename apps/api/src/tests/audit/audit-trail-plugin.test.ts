@@ -35,10 +35,8 @@ vi.mock('@/tenants/tenants.service', () => ({
   },
 }))
 
-const { auditTrailPlugin, classifyAdminAuditRequest, extractRouteParams } = await import(
-  `../../audit/audit-trail.plugin?bypass=${Date.now()}`
-)
-const { auditRepository } = await import('@/audit/audit.repository')
+const { auditTrailPlugin, classifyAdminAuditRequest, extractRouteParams } = (await import(`../../audit/audit-trail.plugin`)) as any
+const { auditRepository } = ((await import('@/audit/audit.repository')) as any) as any
 
 const app = new Elysia()
   .use(auditTrailPlugin)
@@ -151,13 +149,13 @@ describe('auditTrailPlugin scope + actor resolution', () => {
     expect(events).toHaveLength(1)
     expect(events[0]).toMatchObject({ action: 'admin.roles.post', actorId: 'fast-9' })
     // the session resolver was never consulted (no x-actor-error and cached actor wins)
-    expect((await eventsIn('id-scope-acme')).find((e) => e.actorId === 'fast-9')).toBeUndefined()
+    expect((await eventsIn('id-scope-acme')).find((e: any) => e.actorId === 'fast-9')).toBeUndefined()
   })
 
   it('falls back to the global scope when the tenant cannot be resolved', async () => {
-    const before = (await eventsIn('global')).filter((e) => e.action === 'admin.roles.post').length
+    const before = (await eventsIn('global')).filter((e: any) => e.action === 'admin.roles.post').length
     await call('POST', '/api/tenants/missing/api/admin/roles')
-    const after = (await eventsIn('global')).filter((e) => e.action === 'admin.roles.post')
+    const after = (await eventsIn('global')).filter((e: any) => e.action === 'admin.roles.post')
     expect(after).toHaveLength(before + 1)
     expect(after[after.length - 1]).toMatchObject({ scope: 'global', outcome: 'success' })
   })
@@ -172,7 +170,7 @@ describe('auditTrailPlugin scope + actor resolution', () => {
   it('uses :userId as the target and keeps it out of metadata', async () => {
     await call('POST', '/api/tenants/scope-acme/api/admin/users/u5/roles')
     const [event] = await eventsIn('id-scope-acme')
-    const membership = (await eventsIn('id-scope-acme')).find((e) => e.action === 'admin.users.post')!
+    const membership = (await eventsIn('id-scope-acme')).find((e: any) => e.action === 'admin.users.post')!
     expect(event).toBeDefined()
     expect(membership).toMatchObject({ category: 'rbac', targetType: 'user', targetId: 'u5' })
     expect(membership.metadata).toMatchObject({ tenantSlug: 'scope-acme' })
@@ -193,15 +191,15 @@ describe('auditTrailPlugin error status mapping', () => {
 
     const globalEvents = await eventsIn('global')
     // onError has no matched route template, so :id is not extracted -> target falls back to the area
-    const notFound = globalEvents.find((e) => e.action === 'admin.users.delete')!
+    const notFound = globalEvents.find((e: any) => e.action === 'admin.users.delete')!
     expect(notFound).toMatchObject({ category: 'rbac', outcome: 'failure', targetType: 'users', targetId: null })
     expect(notFound.metadata).toMatchObject({ status: 404, route: '/api/admin/users/gone' })
 
-    const conflict = globalEvents.find((e) => e.action === 'admin.settings.put')!
+    const conflict = globalEvents.find((e: any) => e.action === 'admin.settings.put')!
     expect(conflict.outcome).toBe('failure')
     expect(conflict.metadata.status).toBe(409)
 
-    const thrown = globalEvents.find((e) => e.action === 'admin.tenants.post')!
+    const thrown = globalEvents.find((e: any) => e.action === 'admin.tenants.post')!
     expect(thrown).toMatchObject({ category: 'super_admin', outcome: 'failure' })
     expect(thrown.metadata.status).toBe(500)
   })

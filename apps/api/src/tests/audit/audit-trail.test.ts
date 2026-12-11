@@ -18,17 +18,15 @@ vi.mock('@/tenants/tenants.service', () => ({
   },
 }))
 
-const { auditTrailPlugin, classifyAdminAuditRequest, extractRouteParams } = await import(
-  `../../audit/audit-trail.plugin?bypass=${Date.now()}`
-)
-const { auditRepository } = await import('@/audit/audit.repository')
-const { auditService } = await import('@/audit/audit.service')
+const { auditTrailPlugin, classifyAdminAuditRequest, extractRouteParams } = (await import(`../../audit/audit-trail.plugin`)) as any
+const { auditRepository } = ((await import('@/audit/audit.repository')) as any) as any
+const { auditService } = ((await import('@/audit/audit.service')) as any) as any
 const {
   classifyAuthAuditAction,
   cookieHeaderFromResponse,
   recordAuthAuditEvent,
   recordCommandAuditEvent,
-} = await import('@/audit/audit-recorders')
+} = ((await import('@/audit/audit-recorders')) as any) as any
 
 const app = new Elysia()
   .use(auditTrailPlugin)
@@ -91,7 +89,7 @@ describe('auditTrailPlugin', () => {
     await call('POST', '/api/tenants/acme/api/admin/commands')
 
     const events = await auditRepository.listPage(db, 'id-acme', 0, 10)
-    expect(events.map((e) => [e.action, e.outcome, e.actorId])).toEqual([
+    expect(events.map((e: any) => [e.action, e.outcome, e.actorId])).toEqual([
       ['admin.roles.post', 'success', 'admin-1'],
       ['admin.roles.delete', 'failure', 'admin-1'],
     ])
@@ -103,13 +101,13 @@ describe('auditTrailPlugin', () => {
     await call('POST', '/api/admin/tenants')
 
     const events = await auditRepository.listPage(db, 'global', 0, 10)
-    const membership = events.find((e) => e.action === 'admin.tenants.put')!
+    const membership = events.find((e: any) => e.action === 'admin.tenants.put')!
     expect(membership.category).toBe('rbac')
     expect(membership.targetType).toBe('user')
     expect(membership.targetId).toBe('user-9')
     expect(JSON.stringify(membership.metadata)).not.toContain('user-9')
 
-    const failed = events.find((e) => e.action === 'admin.tenants.post')!
+    const failed = events.find((e: any) => e.action === 'admin.tenants.post')!
     expect(failed).toMatchObject({ category: 'super_admin', outcome: 'failure' })
     expect((await auditService.verify(db, 'global')).valid).toBe(true)
   })
@@ -158,7 +156,7 @@ describe('auth audit recorders', () => {
       userId: 'user-1',
     })
     const events = await auditRepository.listPage(authDb, 'global', 0, 10)
-    expect(events.map((e) => [e.outcome, e.actorId])).toEqual([
+    expect(events.map((e: any) => [e.outcome, e.actorId])).toEqual([
       ['success', 'user-1'],
       ['failure', null],
       ['failure', null],
@@ -189,7 +187,7 @@ describe('auth audit recorders', () => {
       })
     }
     const events = await auditRepository.listPage(cmdDb, 'tenant-a', 0, 10)
-    expect(events.map((e) => [e.outcome, e.targetId])).toEqual([
+    expect(events.map((e: any) => [e.outcome, e.targetId])).toEqual([
       ['success', 'c-success'],
       ['failure', 'c-failed'],
     ])

@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 
 describe('usersRepository', () => {
   it('uses leftJoin for global listing', async () => {
-    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
+    const { usersRepository } = (await import(`../../users/users.repository`)) as any
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))
@@ -21,7 +21,7 @@ describe('usersRepository', () => {
   })
 
   it('uses innerJoin for tenant-scoped listing', async () => {
-    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
+    const { usersRepository } = (await import(`../../users/users.repository`)) as any
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))

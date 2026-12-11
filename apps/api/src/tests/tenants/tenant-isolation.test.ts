@@ -3,11 +3,11 @@ import { Database as BunSqlite } from 'bun:sqlite'
 import { drizzle as drizzleBunSqlite } from 'drizzle-orm/bun-sqlite'
 import type { Database } from '@/database/db'
 
-const { entriesRepository } = await import(`../../entries/entries.repository?bypass=${Date.now()}`)
+const { entriesRepository } = (await import(`../../entries/entries.repository`)) as any
 const { collectionsRepository } = await import(
-  `../../collections/collections.repository?bypass=${Date.now()}`
+  `../../collections/collections.repository`
 )
-const { assetsRepository } = await import(`../../assets/assets.repository?bypass=${Date.now()}`)
+const { assetsRepository } = (await import(`../../assets/assets.repository`)) as any
 
 function createSelectOnlyDb(selectResult: unknown[] = []) {
   const chainBase = {

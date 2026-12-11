@@ -49,12 +49,12 @@ vi.mock('../../ai/imports.service', () => ({
 vi.mock('../../mcp/mcp-server', () => ({ processMcpMessage: mockProcessMcpMessage }))
 
 const bust = Date.now()
-const { aiController } = await import(`../../ai/ai.controller?bypass=${bust}`)
-const { aiSettingsController } = await import(`../../ai/ai-settings.controller?bypass=${bust}`)
-const { mcpController } = await import(`../../mcp/mcp.controller?bypass=${bust}`)
-const { isTenantAiEnabled } = await import('@/ai/ai-access')
-const { tenantsRepository } = await import('@/tenants/tenants.repository')
-const { auditRepository } = await import('@/audit/audit.repository')
+const { aiController } = ((await import(`../../ai/ai.controller`)) as any) as any
+const { aiSettingsController } = ((await import(`../../ai/ai-settings.controller`)) as any) as any
+const { mcpController } = ((await import(`../../mcp/mcp.controller`)) as any) as any
+const { isTenantAiEnabled } = ((await import('@/ai/ai-access')) as any) as any
+const { tenantsRepository } = ((await import('@/tenants/tenants.repository')) as any) as any
+const { auditRepository } = ((await import('@/audit/audit.repository')) as any) as any
 
 function tenantCtx(id: string) {
   return {
@@ -217,7 +217,7 @@ describe('tenant AI settings endpoint', () => {
     expect(await isTenantAiEnabled({ db: fixture.db, tenantId: 'off' })).toBe(true)
 
     const events = await auditRepository.listPage(fixture.db, 'off', 0, 10)
-    expect(events.map((e) => [e.action, e.actorId])).toEqual([['settings.ai_enabled', 'owner']])
+    expect(events.map((e: any) => [e.action, e.actorId])).toEqual([['settings.ai_enabled', 'owner']])
     expect(events[0]!.metadata).toMatchObject({ previous: false })
 
     expect((await call('off', 'POST', '/api/admin/ai/command', { prompt: 'x', dryRun: true })).status).toBe(200)

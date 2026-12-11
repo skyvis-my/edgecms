@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { getMetric, resetMetrics } from '../../observability/metrics'
 
-const { pluginRegistry } = await import(`../../plugins/plugin-registry?bypass=${Date.now()}`)
+const { pluginRegistry } = (await import(`../../plugins/plugin-registry`)) as any
 
 describe('pluginRegistry', () => {
   beforeEach(() => resetMetrics())

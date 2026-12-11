@@ -11,7 +11,7 @@ vi.mock('../../../ai/providers/registry', () => ({
 }))
 
 const { COMMAND_TIER_MAP, getModelForCommand, getTierForCommand, inferTierForPrompt } =
-  await import(`../../../ai/router/model-router?bypass=${Date.now()}`)
+  (await import(`../../../ai/router/model-router`)) as any
 
 describe('Model Router', () => {
   describe('COMMAND_TIER_MAP', () => {

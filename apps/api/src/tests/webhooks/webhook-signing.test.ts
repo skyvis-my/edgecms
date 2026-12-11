@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-const { signPayload } = await import(`../../webhooks/webhook-delivery.service?bypass=${Date.now()}`)
+const { signPayload } = (await import(`../../webhooks/webhook-delivery.service`)) as any
 
 describe('webhook signing', () => {
   it('signs webhook payload with HMAC header', async () => {

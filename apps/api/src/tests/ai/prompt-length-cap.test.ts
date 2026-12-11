@@ -13,7 +13,7 @@ import { MAX_AI_PROMPT_CHARS } from '../../ai/prompt-limits'
 
 mock.module('cloudflare:workers', () => ({ env: {} }))
 
-const { generateCommands } = await import(`../../ai/ai.service?bypass=${Date.now()}`)
+const { generateCommands } = (await import(`../../ai/ai.service`)) as any
 
 describe('AI prompt length cap', () => {
   it('refuses a prompt over the cap before touching db/env', async () => {

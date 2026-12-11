@@ -3,7 +3,7 @@ import { describe, expect, it } from 'bun:test'
 
 describe('AI Provider Registry', () => {
   it('throws error when no provider is configured', async () => {
-    const { getModel } = await import(`../../ai/providers/registry?bypass=${Date.now()}`)
+    const { getModel } = (await import(`../../ai/providers/registry`)) as any
     
     expect(() => {
       getModel('mid', {
@@ -14,7 +14,7 @@ describe('AI Provider Registry', () => {
   })
 
   it('exports hasAIProvider utility function', async () => {
-    const { hasAIProvider } = await import(`../../ai/providers/registry?bypass=${Date.now()}`)
+    const { hasAIProvider } = (await import(`../../ai/providers/registry`)) as any
     
     expect(hasAIProvider({ QWEN_API_KEY: 'key' })).toBe(true)
     expect(hasAIProvider({ GEMINI_API_KEY: 'key' })).toBe(true)
@@ -22,7 +22,7 @@ describe('AI Provider Registry', () => {
   })
 
   it('exports getPrimaryProvider utility function', async () => {
-    const { getPrimaryProvider } = await import(`../../ai/providers/registry?bypass=${Date.now()}`)
+    const { getPrimaryProvider } = (await import(`../../ai/providers/registry`)) as any
     
     expect(getPrimaryProvider({ QWEN_API_KEY: 'key' })).toBe('qwen')
     expect(getPrimaryProvider({ GEMINI_API_KEY: 'key' })).toBe('gemini')
@@ -30,7 +30,7 @@ describe('AI Provider Registry', () => {
   })
 
   it('exports ModelTier type variants', async () => {
-    const registry = await import(`../../ai/providers/registry?bypass=${Date.now()}`)
+    const registry = (await import(`../../ai/providers/registry`)) as any
     
     expect(registry.getModel).toBeDefined()
     expect(registry.hasAIProvider).toBeDefined()

@@ -1,9 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { outboxRepository, outboxInsertValues, isUniqueConstraintViolation } = await import(
-  `../../webhooks/outbox.repository?bypass=${Date.now()}`
-)
+const { outboxRepository, outboxInsertValues, isUniqueConstraintViolation } = (await import(`../../webhooks/outbox.repository`)) as any
 
 const ENTRY = {
   eventId: 'evt-1',

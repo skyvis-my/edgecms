@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 
-const { retentionService } = await import(`../../versioning/retention.service?bypass=${Date.now()}`)
+const { retentionService } = (await import(`../../versioning/retention.service`)) as any
 
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {

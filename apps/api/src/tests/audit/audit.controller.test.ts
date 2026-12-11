@@ -29,8 +29,8 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 
-const { auditController } = await import(`../../audit/audit.controller?bypass=${Date.now()}`)
-const { auditService } = await import('@/audit/audit.service')
+const { auditController } = (await import(`../../audit/audit.controller`)) as any
+const { auditService } = (await import('@/audit/audit.service')) as any
 
 function tenantCtx(id: string) {
   return {

@@ -25,7 +25,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 vi.mock('../../relations/relations.service', () => ({ relationsService: mockRelationsService }))
 
 const { relationsController } = await import(
-  `../../relations/relations.controller?bypass=${Date.now()}`
+  `../../relations/relations.controller`
 )
 
 describe('relationsController', () => {

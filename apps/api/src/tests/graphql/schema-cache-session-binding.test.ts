@@ -28,9 +28,9 @@ vi.mock('@/entries/entries.repository', () => ({
 }))
 
 const { buildDynamicGraphQLSchema, clearGraphQLSchemaCache, isSessionBoundDb } =
-  await import(`../../graphql/graphql-schema.builder?bypass=${Date.now()}`)
-const { getMetric } = await import('@/observability/metrics')
-const { createDb } = await import('../../database/db')
+  (await import(`../../graphql/graphql-schema.builder`)) as any
+const { getMetric } = (await import('@/observability/metrics')) as any
+const { createDb } = (await import('../../database/db')) as any
 import { collectionsRepository } from '@/collections/collections.repository'
 import { entriesRepository } from '@/entries/entries.repository'
 

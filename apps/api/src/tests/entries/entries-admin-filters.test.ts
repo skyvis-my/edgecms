@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'bun:test'
 
 const { parsePublicFilters, buildDrizzleConditions, buildSortClause } = await import(
-  `@/public/query-filter?bypass=${Date.now()}`
+  `@/public/query-filter`
 )
 
 describe('Admin entry filtering via query-filter module', () => {

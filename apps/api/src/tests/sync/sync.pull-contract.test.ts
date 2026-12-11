@@ -92,7 +92,7 @@ vi.mock('@/commands/handlers/relation-handlers', () => ({
   handleUnlinkRelation: vi.fn(),
 }))
 
-const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
+const { syncController } = (await import(`../../sync/sync.controller`)) as any
 
 describe('sync pull contract', () => {
   const app = new Elysia().use(syncController)

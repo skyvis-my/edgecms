@@ -60,7 +60,7 @@ vi.mock('../../ai/imports.service', () => ({
   aiImportService: mockAiImportService,
 }))
 
-const { aiController } = await import(`../../ai/ai.controller?bypass=${Date.now()}`)
+const { aiController } = (await import(`../../ai/ai.controller`)) as any
 
 describe('aiController', () => {
   const app = new Elysia().use(aiController)

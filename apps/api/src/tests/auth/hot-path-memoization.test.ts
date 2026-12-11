@@ -11,9 +11,9 @@ import { describe, expect, it, mock } from 'bun:test'
 mock.module('cloudflare:workers', () => ({ env: {} }))
 
 const { adminCorsDefaultOrigins, buildHstsHeader } = await import(
-  `../../auth/cors?bypass=${Date.now()}`
+  `../../auth/cors`
 )
-const { parseSuperAdminEmails } = await import(`../../auth/super-admin?bypass=${Date.now() + 1}`)
+const { parseSuperAdminEmails } = (await import(`../../auth/super-admin`)) as any
 
 describe('parseSuperAdminEmails memoization', () => {
   it('parses, dedupes, and normalizes case/whitespace', () => {
