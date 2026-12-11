@@ -77,6 +77,9 @@ async function fetchTenant(slug: string) {
   return app.handle(
     new Request(`http://localhost/test/${slug}`, {
       method: 'GET',
+      // Credential header present so session-mocked cases resolve a session
+      // (header-less requests skip session resolution as anonymous).
+      headers: { cookie: 'better-auth.session_token=abc' },
     })
   )
 }

@@ -16,13 +16,48 @@ function parseRevision(raw: string | null | undefined): number | undefined {
   return Number.isInteger(value) && value >= 0 ? value : undefined
 }
 
+/**
+ * Isolate-local revision L1 (60s, bounded 1024 FIFO), keyed by KV binding
+ * identity. Aged bearer tokens otherwise pay up to 3 KV reads per request
+ * for most of their TTL. Read failures are never cached; kvPut seeds the
+ * cache so an own-isolate bump is visible immediately. Cross-isolate
+ * revocation lag grows by ≤60s over the existing young-token grace.
+ */
+const REVISION_L1_TTL_MS = 60_000
+const REVISION_L1_MAX = 1024
+const revisionL1ByKv = new WeakMap<object, Map<string, { value: string | null; expiresAt: number }>>()
+
+function revisionL1Get(kv: object, key: string): { hit: boolean; value?: string | null } {
+  const hit = revisionL1ByKv.get(kv)?.get(key)
+  if (!hit) return { hit: false }
+  if (hit.expiresAt <= Date.now()) return { hit: false }
+  return { hit: true, value: hit.value }
+}
+
+function revisionL1Set(kv: object, key: string, value: string | null): void {
+  let map = revisionL1ByKv.get(kv)
+  if (!map) {
+    map = new Map()
+    revisionL1ByKv.set(kv, map)
+  }
+  if (map.size >= REVISION_L1_MAX) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, { value, expiresAt: Date.now() + REVISION_L1_TTL_MS })
+}
+
 async function kvGet(
   kv: Pick<KVNamespace, 'get'> | undefined,
   key: string
 ): Promise<string | null | undefined> {
   if (!kv) return undefined
+  const cached = revisionL1Get(kv, key)
+  if (cached.hit) return cached.value
   try {
-    return await kv.get(key)
+    const value = await kv.get(key)
+    revisionL1Set(kv, key, value)
+    return value
   } catch {
     return undefined
   }
@@ -51,6 +86,7 @@ async function kvPut(
   if (kv?.put) {
     try {
       await kv.put(key, String(value), { expirationTtl: AUTH_REVISION_KV_TTL_SECONDS })
+      revisionL1Set(kv, key, String(value))
     } catch {
     }
   }

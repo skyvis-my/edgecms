@@ -292,11 +292,17 @@ export async function generateCommands(
   const tier = inferTierForPrompt(prompt)
   const model = getModel(tier, env, metadata)
 
+  // Bound spend: per-tier output caps, no SDK retries under the failover
+  // proxy, temperature 0 so gateway exact-match caching can hit on repeats.
+  const maxOutputTokens = tier === 'heavy' ? 4096 : tier === 'mid' ? 2048 : 1024
   const result = await generateText({
     model,
     system: systemPrompt,
     prompt,
     tools,
+    temperature: 0,
+    maxOutputTokens,
+    maxRetries: 0,
   })
 
   if (metadata?.onUsage) {
@@ -306,6 +312,9 @@ export async function generateCommands(
   logAIRequest({
     promptHash: hashPrompt(prompt),
     modelName: 'tier-selected',
+    promptTokens: result.usage?.inputTokens,
+    completionTokens: result.usage?.outputTokens,
+    totalTokens: result.usage?.totalTokens,
     tenantId: metadata?.tenantId,
     tenantSlug: metadata?.tenantSlug,
     requestIntent: metadata?.requestIntent,

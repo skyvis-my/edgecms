@@ -95,7 +95,9 @@ function logRequestOutcome(
   if (level === 'failed') {
     logger.error('request_failed', details)
   } else {
-    logger.info('request_completed', details)
+    // Debug, not info: a success line per request dominates Workers Logs
+    // ingest. Failures stay at error; metrics/Server-Timing retained.
+    logger.debug('request_completed', details)
   }
 }
 

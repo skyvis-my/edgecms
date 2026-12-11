@@ -10,8 +10,8 @@ describe('cache-config', () => {
       expect(getMemoryTTL(CACHE_NAMESPACE.COLLECTION)).toBe(300)
     })
 
-    it('returns 60s for content namespace', () => {
-      expect(getMemoryTTL(CACHE_NAMESPACE.CONTENT)).toBe(60)
+    it('returns 300s for content namespace', () => {
+      expect(getMemoryTTL(CACHE_NAMESPACE.CONTENT)).toBe(300)
     })
 
     it('returns 300s for cors namespace', () => {

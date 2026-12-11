@@ -488,6 +488,7 @@ describe('API contract export & core bootstrapper', () => {
         {
           DB: mockDb,
           CACHE: mockKv,
+          EDGE_CACHE_WARMING: '1',
         } as unknown as Env,
         { waitUntil } as unknown as ExecutionContext
       )
@@ -499,6 +500,7 @@ describe('API contract export & core bootstrapper', () => {
         {
           DB: mockDb,
           CACHE: mockKv,
+          EDGE_CACHE_WARMING: '1',
         } as unknown as Env,
         { waitUntil } as unknown as ExecutionContext
       )

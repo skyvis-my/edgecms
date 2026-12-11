@@ -62,12 +62,24 @@ export const systemService = {
 
   async getDashboardSummary(
     db: Database,
-    tenantId?: string
+    tenantId?: string,
+    kv?: KVNamespace
   ): Promise<{
     stats: { collections: number; entries: number; publishedEntries: number }
     webhooks: WebhookStatusSummary
     assets: AssetUsageSummary
   }> {
+    // KV-cached 60s: the admin dashboard polls this every minute per open
+    // tab, and each uncached poll pays full-table aggregates. Key = verbatim
+    // scope (undefined super-admin gets its own 'all-tenants' key). Fail-open.
+    const cacheKey = `dashboard:${tenantId === undefined ? 'all-tenants' : tenantId || 'global'}`
+    if (kv) {
+      try {
+        const hit = await kv.get(cacheKey, 'json')
+        if (hit) return hit as Awaited<ReturnType<typeof systemService.getDashboardSummary>>
+      } catch {
+      }
+    }
     const summarizeWebhooks =
       typeof (webhooksRepository as { summarizeByTenant?: unknown }).summarizeByTenant === 'function'
         ? webhooksRepository.summarizeByTenant(db, tenantId)
@@ -86,6 +98,13 @@ export const systemService = {
       // repository: the all-tenants super-admin view maps to 'global'.
       assetsRepository.summarizeUsage(db, tenantId || 'global'),
     ])
-    return { stats, webhooks, assets: assetUsage }
+    const result = { stats, webhooks, assets: assetUsage }
+    if (kv) {
+      try {
+        await kv.put(cacheKey, JSON.stringify(result), { expirationTtl: 60 })
+      } catch {
+      }
+    }
+    return result
   },
 }

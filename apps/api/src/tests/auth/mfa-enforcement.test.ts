@@ -61,7 +61,11 @@ function sessionFor(email: string, mfaVerified: boolean, role = 'viewer', emailV
 }
 
 async function get(path: string, headers: Record<string, string> = {}) {
-  const response = await buildApp().handle(new Request(`http://localhost${path}`, { headers }))
+  const response = await buildApp().handle(
+    new Request(`http://localhost${path}`, {
+      headers: { cookie: 'better-auth.session_token=abc', ...headers },
+    })
+  )
   const body = (await response.json().catch(() => null)) as { error?: { code?: string } } | null
   return { status: response.status, code: body?.error?.code }
 }

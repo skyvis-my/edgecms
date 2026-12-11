@@ -162,7 +162,7 @@ describe('initWebhookProducer', () => {
     expectSingleEnqueuedBody({
       webhookId: 'webhook-1',
       webhookUrl: 'https://example.com/webhook1',
-      maxRetries: 5,
+      maxRetries: 3,
       timeout: 30,
     })
     // Secrets/auth headers must not persist in queue bodies (consumer re-reads D1).
@@ -190,7 +190,7 @@ describe('initWebhookProducer', () => {
 
     await emitEvent('entry.created', scopedEvent('global'))
 
-    expectSingleEnqueuedBody({ webhookId: 'webhook-1', maxRetries: 5 })
+    expectSingleEnqueuedBody({ webhookId: 'webhook-1', maxRetries: 3 })
   })
 
   it('queries tenant-predicated subscriptions per event (no shared all-tenants cache)', async () => {

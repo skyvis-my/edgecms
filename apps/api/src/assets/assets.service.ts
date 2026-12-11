@@ -406,6 +406,13 @@ export const assetsService = {
       return null
     }
 
+    // No-op rename guard: skip the write AND the vector re-embed when the
+    // normalized name equals the current filename.
+    const current = await assetsRepository.findById(db, id, tenantScope)
+    if (current && current.filename === normalized) {
+      return current
+    }
+
     const updatedAsset = await assetsRepository.updateFilename(db, id, normalized, tenantScope)
     if (updatedAsset && workerEnv) {
       scheduleAssetVectorWork(

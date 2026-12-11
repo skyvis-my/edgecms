@@ -22,7 +22,9 @@ import {
 } from './webhook-delivery.service'
 import { stripReservedWebhookHeaders } from './webhooks.service'
 
-const QUEUE_MAX_RETRIES = 5
+// 3 attempts (was 5): each failed delivery costs queue ops + D1 writes per
+// attempt; dead-letter + redrive recovers longer outages.
+const QUEUE_MAX_RETRIES = 3
 // Platform ceiling (wrangler max_retries=5 in every env): attempts start at
 // 1 and max_retries counts deliveries AFTER the first, so the final platform
 // delivery is attempts=6. retry() there routes to the unconsumed
@@ -186,8 +188,8 @@ async function updateDeliveryRow(
     // them keeps the SET self-describing for chain-style drivers.
     eventId: values.eventId,
     webhookId: values.webhookId,
-    eventType: values.eventType,
-    payload: values.payload,
+    // payload/eventType omitted: stored at claim time, immutable across
+    // attempts — rewriting them billed full-JSON row writes per attempt.
     status: values.status,
     attempts: values.attempts,
     lastAttemptAt: values.lastAttemptAt,

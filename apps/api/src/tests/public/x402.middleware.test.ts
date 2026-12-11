@@ -72,18 +72,11 @@ describe('HTTP 402 / x402 Agent Micropayments Protocol Adapter (C-16)', () => {
       expect(verification.reason).toBe('resource_mismatch')
     })
 
-    it('resolves settlement token from KV cache', async () => {
-      const mockKv = {
-        get: async (key: string) => {
-          if (key === 'x402:settled:preimage-xyz') return 'chal-kv-settled'
-          return null
-        },
-      } as unknown as KVNamespace
-
-      const verification = await verifyL402Token(TEST_SECRET, 'preimage-xyz', '/api/public/data', mockKv)
-      expect(verification.valid).toBe(true)
-      expect(verification.settled).toBe(true)
-      expect(verification.challengeId).toBe('chal-kv-settled')
+    it('does not trust a bare preimage token (no KV settlement cache reads)', async () => {
+      // Nothing ever writes `x402:settled:*`; the KV pre-check was removed.
+      const verification = await verifyL402Token(TEST_SECRET, 'preimage-xyz', '/api/public/data')
+      expect(verification.valid).toBe(false)
+      expect(verification.reason).toBe('malformed_token')
     })
   })
 

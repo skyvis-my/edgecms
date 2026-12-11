@@ -67,7 +67,8 @@ export const systemController = new Elysia({ prefix: '/api/admin/system' })
   .get('/dashboard', { auth: true }, ({ db, user, workerEnv, tenantCtx }) =>
     systemService.getDashboardSummary(
       db,
-      resolveAdminTenantScope({ user, workerEnv: workerEnv as unknown as Env, tenantCtx })
+      resolveAdminTenantScope({ user, workerEnv: workerEnv as unknown as Env, tenantCtx }),
+      (workerEnv as unknown as Env).CACHE
     )
   )
   .post('/sweep-schedules', { auth: true }, async ({ db, workerEnv, set, user, tenantCtx }) => {
