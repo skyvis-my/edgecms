@@ -99,7 +99,7 @@ describe('initWebhookProducer', () => {
       expect.objectContaining({
         webhookId: 'webhook-1',
         webhookUrl: 'https://example.com/webhook1',
-        maxRetries: 5,
+        maxRetries: 3,
         timeout: 30,
         tenantId: 'global',
       })
@@ -183,7 +183,7 @@ describe('initWebhookProducer', () => {
       {
         body: expect.objectContaining({
           webhookId: 'webhook-1',
-          maxRetries: 5,
+          maxRetries: 3,
         }),
       },
     ])

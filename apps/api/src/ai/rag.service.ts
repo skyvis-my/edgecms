@@ -23,6 +23,11 @@ export type RagSearchResult = {
   score: number
 }
 
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
 /**
  * Recursively extracts plain text from entry data values, including
  * TipTap / ProseMirror JSON AST and nested fields.
@@ -422,6 +427,30 @@ export const ragService = {
 
       if (!fullText) return false
 
+      const vectorId = `content:${tenantScope}:${entryId}`
+
+      // Vectorize binding resolves BEFORE any embedding spend: with no index
+      // bound, the paid embedding was computed and discarded.
+      const vectorize = env?.ASSET_VECTORS as unknown as {
+        upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
+        getByIds?: (ids: string[]) => Promise<Array<{ id: string; metadata?: Record<string, unknown> }>>
+      } | undefined
+      if (!vectorize || typeof vectorize.upsert !== 'function') {
+        logger.warn('rag_index_skipped_vectorize_unbound', { entryId })
+        return false
+      }
+
+      // Unchanged-content guard: status-only edits and re-publish of the same
+      // content re-embedded identical text on every save. Fail-open: any
+      // getByIds error embeds exactly as before.
+      const contentHash = await sha256Hex(`${tenantScope}|${collectionSlug}|${fullText}`)
+      try {
+        const existing = await vectorize.getByIds?.([vectorId])
+        if (existing?.[0]?.metadata?.contentHash === contentHash) return true
+      } catch {
+        // Fall through to embedding.
+      }
+
       const vector = await getEmbedding(env, fullText)
       if (!vector) {
         // Configured AI that did not answer. Writing the deterministic stand-in
@@ -440,32 +469,24 @@ export const ragService = {
         logger.warn('rag_index_skipped_deterministic_embedding', { entryId })
         return false
       }
-      const vectorId = `content:${tenantScope}:${entryId}`
-
-      // If Vectorize binding is available, upsert vector with metadata
-      const vectorize = env?.ASSET_VECTORS as unknown as {
-        upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
-      } | undefined
-
-      if (vectorize && typeof vectorize.upsert === 'function') {
-        await vectorize.upsert([
-          {
-            id: vectorId,
-            values: vector,
-            metadata: {
-              // Kind stamp: this index is shared with asset vectors, which
-              // also carry tenantId — without `kind`, neither query filter
-              // can keep the other namespace out of its topK server-side.
-              kind: 'content',
-              entryId,
-              collectionSlug,
-              title: title.slice(0, 100),
-              snippet: fullText.slice(0, 300),
-              tenantId: tenantScope,
-            },
+      await vectorize.upsert([
+        {
+          id: vectorId,
+          values: vector,
+          metadata: {
+            // Kind stamp: this index is shared with asset vectors, which
+            // also carry tenantId — without `kind`, neither query filter
+            // can keep the other namespace out of its topK server-side.
+            kind: 'content',
+            contentHash,
+            entryId,
+            collectionSlug,
+            title: title.slice(0, 100),
+            snippet: fullText.slice(0, 300),
+            tenantId: tenantScope,
           },
-        ])
-      }
+        },
+      ])
 
       return true
     } catch (err) {

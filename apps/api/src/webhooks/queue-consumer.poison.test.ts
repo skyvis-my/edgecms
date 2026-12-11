@@ -145,22 +145,22 @@ describe('queue consumer poison-message handling', () => {
   it('escalates backoff with the attempt count', async () => {
     const orm = createOrm({ failSelect: true })
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
-    const msg = createMessage(3)
+    const msg = createMessage(2)
 
     await handleQueue(createBatch([msg]), mockEnv)
 
-    // attempt 3 -> 10 * 3^2 = 90s base, jittered +/-15%
+    // attempt 2 -> 10 * 3^1 = 30s base, jittered +/-15% (attempt 3 = budget, dead-letters)
     expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
     const poisonRetryDelay = (msg.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
-    expect(poisonRetryDelay).toBeGreaterThanOrEqual(76)
-    expect(poisonRetryDelay).toBeLessThanOrEqual(104)
+    expect(poisonRetryDelay).toBeGreaterThanOrEqual(25)
+    expect(poisonRetryDelay).toBeLessThanOrEqual(35)
     expect(msg.ack).not.toHaveBeenCalled()
   })
 
   it('persists poison messages to dead_deliveries after the retry budget and acks', async () => {
     const orm = createOrm({ failSelect: true })
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(orm)
-    const msg = createMessage(5) // 5th attempt = QUEUE_MAX_RETRIES
+    const msg = createMessage(3) // 3rd attempt = QUEUE_MAX_RETRIES budget
 
     await handleQueue(createBatch([msg]), mockEnv)
 
@@ -174,7 +174,7 @@ describe('queue consumer poison-message handling', () => {
     expect(call.args[1]).toBe('webhook-delivery')
     expect(JSON.parse(call.args[2] as string)).toMatchObject({ webhookId: 'webhook-1' })
     expect(call.args[3]).toContain('D1 exploded')
-    expect(call.args[4]).toBe(5)
+    expect(call.args[4]).toBe(3)
     expect(typeof call.args[5]).toBe('number')
   })
 

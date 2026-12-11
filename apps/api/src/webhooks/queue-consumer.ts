@@ -57,7 +57,10 @@ function jitteredBackoffDelay(attempt: number, retryAfterSeconds?: number): numb
  * webhook by clampRetryMaxRetries) while the platform ceiling is deploy
  * config. The drift test pins QUEUE_MAX_RETRIES <= PLATFORM_QUEUE_MAX_RETRIES.
  */
-export const QUEUE_MAX_RETRIES = 5
+// 3 attempts (was 5): each failed delivery costs queue ops + D1 writes per
+// attempt; 5 spanned ~400s of backoff, 3 spans ~40s. Dead-letter + redrive
+// recovers longer outages. Platform ceiling (5) stays as backstop.
+export const QUEUE_MAX_RETRIES = 3
 
 /**
  * Platform retry ceiling: the `max_retries` value configured in EVERY
@@ -179,9 +182,12 @@ async function updateDeliveryRow(
 ): Promise<boolean> {
   const result = await orm
     .update(webhookDeliveries)
+    // payload/eventType omitted: every insert path stores them at claim time
+    // and they are immutable across attempts — rewriting them per attempt
+    // billed full-JSON row writes for zero change. Identity columns stay.
     .set({
-      eventType: values.eventType,
-      payload: values.payload,
+      eventId: values.eventId,
+      webhookId: values.webhookId,
       status: values.status,
       attempts: values.attempts,
       lastAttemptAt: values.lastAttemptAt,

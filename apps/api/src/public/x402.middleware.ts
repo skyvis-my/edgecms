@@ -1,3 +1,5 @@
+import { getRequestUrl } from '@/shared/utils/request-url'
+
 export type X402Options = {
   price?: number
   currency?: string
@@ -148,8 +150,7 @@ export async function createSettlementToken(
 export async function verifyL402Token(
   secret: string,
   token: string,
-  expectedResource: string,
-  kv?: KVNamespace
+  expectedResource: string
 ): Promise<VerificationResult> {
   assertX402Secret(secret)
   if (!token) {
@@ -159,17 +160,9 @@ export async function verifyL402Token(
   // Handle "L402 <token>" format if full header string was passed
   const cleanToken = token.startsWith('L402 ') ? token.slice(5).trim() : token.trim()
 
-  // First check if token is stored in KV settlement cache
-  if (kv) {
-    try {
-      const kvSettlement = await kv.get(`x402:settled:${cleanToken}`)
-      if (kvSettlement) {
-        return { valid: true, settled: true, challengeId: kvSettlement }
-      }
-    } catch {
-      // Fall through to cryptographic verification
-    }
-  }
+  // No KV settlement pre-check: nothing in this codebase ever writes
+  // `x402:settled:*`, so the read was a guaranteed miss billed per gated
+  // request. Cryptographic verification below is authoritative.
 
   const parts = cleanToken.split('.')
   if (parts.length !== 2) {
@@ -225,7 +218,7 @@ export type X402Context = {
  * Determines whether a request targets a monetized collection or resource.
  */
 export function isMonetizedRequest(request: Request, collectionSlug?: string): boolean {
-  const url = new URL(request.url)
+  const url = getRequestUrl(request)
 
   // Explicit opt-in via header or query parameter
   if (request.headers.get('x-402-require') === 'true') return true
@@ -278,11 +271,11 @@ export async function handleX402Gate(
     incomingToken = x402TokenHeader.trim()
   }
 
-  const url = new URL(request.url)
+  const url = getRequestUrl(request)
   const resource = url.pathname
 
   if (incomingToken) {
-    const verification = await verifyL402Token(options.secret, incomingToken, resource, options.kv)
+    const verification = await verifyL402Token(options.secret, incomingToken, resource)
     if (verification.valid && verification.settled) {
       set.headers['X-402-Settled'] = 'true'
       if (verification.challengeId) {

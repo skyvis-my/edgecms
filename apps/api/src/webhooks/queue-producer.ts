@@ -71,7 +71,7 @@ export interface WebhookQueueMessage {
   originRequestId?: string
 }
 
-const QUEUE_MAX_RETRIES = 5
+const QUEUE_MAX_RETRIES = 3
 
 /**
  * Resolve event delivery scope from event metadata.

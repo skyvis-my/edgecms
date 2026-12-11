@@ -363,7 +363,7 @@ export const webhooksRepository = {
    *
    * It deliberately does NOT use the `WebhookTenantScope` selector the aggregate
    * reads above require: its only production callers are the cron retention
-   * sweeps in `src/main.ts` (`drainRetentionPrune`, `retention_prune_light`),
+   * sweeps in `src/main.ts` (`drainRetentionPrune`),
    * which reach it through `relayOutbox(db, …, { prune })`, no tenant-facing
    * route passes `prune`, and the widened scope is both documented here and
    * logged on every sweep (`tenantId: opts.tenantId ?? 'all'`). A read that can

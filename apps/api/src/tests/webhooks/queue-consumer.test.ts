@@ -230,7 +230,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 3, // 3rd attempt
+      attempts: 2, // 2nd attempt (< budget 3)
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -274,7 +274,7 @@ describe('handleQueue', () => {
       id: 'msg-1',
       timestamp: new Date(),
       body: message,
-      attempts: 5, // 5th attempt (last one)
+      attempts: 3, // 3rd attempt = exhausted budget
       ack: vi.fn(),
       retry: vi.fn(),
     }
@@ -899,20 +899,7 @@ describe('handleQueue', () => {
       expect(secondRetryDelay).toBeGreaterThanOrEqual(25)
       expect(secondRetryDelay).toBeLessThanOrEqual(35)
 
-      // attempt = 3 (msg.attempts = 2), currentAttempt = 3, delay = 10 * 3^2 = 90s
-      const mockMessage3 = {
-        id: 'msg-retry-3',
-        timestamp: new Date(),
-        body: message,
-        attempts: 3,
-        ack: vi.fn(),
-        retry: vi.fn(),
-      }
-      await handleQueue(createMessageBatch([mockMessage3]), mockEnv)
-      expect(mockMessage3.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
-      const thirdRetryDelay = (mockMessage3.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
-      expect(thirdRetryDelay).toBeGreaterThanOrEqual(76)
-      expect(thirdRetryDelay).toBeLessThanOrEqual(104)
+      // Attempt 3 exhausts the budget (3) and dead-letters instead of retrying.
     })
 
     it('exhausts retries and commits dead-letter terminal failure with msg.ack() when attempts >= maxRetries', async () => {
@@ -933,12 +920,12 @@ describe('handleQueue', () => {
         tenantId: 'global',
       }
 
-      // 5th attempt on maxRetries=5 -> exhausted!
+      // 3rd attempt on budget=3 -> exhausted!
       const mockMessage = {
         id: 'msg-dead-1',
         timestamp: new Date(),
         body: message,
-        attempts: 5, // attempt 5 (>= maxRetries)
+        attempts: 3, // attempt 3 (>= budget)
         ack: vi.fn(),
         retry: vi.fn(),
       }
@@ -955,7 +942,7 @@ describe('handleQueue', () => {
       expect(failedDelivery).toBeDefined()
       expect(failedDelivery?.status).toBe('failed')
       expect(failedDelivery?.nextRetryAt).toBeNull()
-      expect(failedDelivery?.attempts).toBe(5)
+      expect(failedDelivery?.attempts).toBe(3)
     })
 
     it('re-enqueues message with msg.retry() on unexpected uncaught runtime exception', async () => {
@@ -1183,7 +1170,7 @@ function createMockDrizzleDb(opts?: {
       set: (value: Record<string, unknown>) => ({
         where: async () => {
           const delivery = insertValues.find((row) =>
-            row.payload === value.payload && row.status === 'in_flight'
+            row.eventId === value.eventId && row.webhookId === value.webhookId && row.status === 'in_flight'
           )
           Object.assign(delivery!, value)
           return { meta: { changes: 1 } }

@@ -227,19 +227,27 @@ export async function generateCommands(
   const model = getModel(tier, env, metadata)
 
   // Step 5: Call Vercel AI SDK generateText() with tools.
-  // Bound cost/latency: cap output tokens and abort runaway generations.
+  // Bound cost/latency: per-tier output caps (nano extraction never needs
+  // 4096), no SDK retries stacked under the failover proxy, temperature 0 so
+  // the gateway exact-match cache can actually hit on agent-loop repeats.
+  const maxOutputTokens = tier === 'heavy' ? 4096 : tier === 'mid' ? 2048 : 1024
   const result = await generateText({
     model,
     system: systemPrompt,
     prompt,
     tools,
-    maxOutputTokens: 4096,
+    temperature: 0,
+    maxOutputTokens,
+    maxRetries: 0,
     abortSignal: AbortSignal.timeout(30_000),
   })
 
   logAIRequest({
     promptHash: hashPrompt(prompt),
     modelName: 'tier-selected',
+    promptTokens: result.usage?.inputTokens,
+    completionTokens: result.usage?.outputTokens,
+    totalTokens: result.usage?.totalTokens,
     tenantId: metadata?.tenantId,
     tenantSlug: metadata?.tenantSlug,
     requestIntent: metadata?.requestIntent,
