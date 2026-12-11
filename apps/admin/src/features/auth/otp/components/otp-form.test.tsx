@@ -40,7 +40,7 @@ describe('OtpForm', () => {
 
   it('verifies the authenticator code and continues to the requested page', async () => {
     const user = userEvent.setup()
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     render(<OtpForm mode='totp' redirectTo='/tenants/acme' />)
 
     await user.type(screen.getByLabelText('Authentication code'), '123456')
@@ -53,7 +53,7 @@ describe('OtpForm', () => {
 
   it('uses a recovery code in recovery mode', async () => {
     const user = userEvent.setup()
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     render(<OtpForm mode='recovery' />)
 
     await user.type(screen.getByLabelText('Recovery code'), ' abcde-12345 ')
@@ -66,7 +66,7 @@ describe('OtpForm', () => {
   it('stays on the page when the code is wrong', async () => {
     mockVerifyTotp.mockResolvedValue({ error: { code: 'INVALID_CODE', message: 'Invalid code' } })
     const user = userEvent.setup()
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     render(<OtpForm mode='totp' />)
 
     await user.type(screen.getByLabelText('Authentication code'), '000000')
@@ -78,7 +78,7 @@ describe('OtpForm', () => {
   })
 
   it('only redirects to same-origin paths', async () => {
-    const { safeRedirectPath } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { safeRedirectPath } = await import(`./otp-form`)
     expect(safeRedirectPath('/entries')).toBe('/entries')
     expect(safeRedirectPath('//evil.example')).toBe('/')
     expect(safeRedirectPath('https://evil.example')).toBe('/')

@@ -102,7 +102,7 @@ vi.mock('./local-db', () => ({
 }))
 
 const { buildPushIdempotencyKey, pullChanges, pushPendingCommands, sync } = await import(
-  `./sync-engine?bypass=${Date.now()}`
+  `./sync-engine`
 )
 
 type QueuedCommand = (typeof mockCommandQueueItems)[number]

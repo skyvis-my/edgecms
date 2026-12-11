@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { render } from '@testing-library/react'
 
 async function importMain() {
-  const module = await import(`./main?bypass=${Date.now()}`)
+  const module = await import(`./main`)
   return module.Main
 }
 

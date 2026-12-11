@@ -156,12 +156,14 @@ describe('sync-events', () => {
       publishSyncEvent(makeEvent())
 
       expect(healthyListener).toHaveBeenCalled()
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'sync_event_listener_failed',
-        expect.objectContaining({
+      {
+        const entry = consoleSpy.mock.calls
+          .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+          .find((e: any) => e?.message === 'sync_event_listener_failed')
+        expect(entry).toMatchObject({
           error: 'Listener error',
         })
-      )
+      }
 
       consoleSpy.mockRestore()
     })
@@ -177,12 +179,14 @@ describe('sync-events', () => {
 
       publishSyncEvent(makeEvent())
 
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'sync_event_listener_failed',
-        expect.objectContaining({
+      {
+        const entry = consoleSpy.mock.calls
+          .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+          .find((e: any) => e?.message === 'sync_event_listener_failed')
+        expect(entry).toMatchObject({
           error: 'string error',
         })
-      )
+      }
 
       consoleSpy.mockRestore()
     })

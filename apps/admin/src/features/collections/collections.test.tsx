@@ -22,7 +22,7 @@ describe('collections api hooks', () => {
 
   it('fetches collections with the same route and query key', async () => {
     const { collectionsKeys, useCollections } = await import(
-      `./api/collections-api?bypass=${Date.now()}`
+      `./api/collections-api`
     )
     edenGet.mockResolvedValueOnce([{ id: 'c1', name: 'Posts', slug: 'posts' }])
     const { wrapper } = createQueryWrapper()
@@ -42,7 +42,7 @@ describe('collections api hooks', () => {
   })
 
   it('renders the collection empty state as a next modeling action', async () => {
-    const { CollectionsTable } = await import(`./components/collections-table?bypass=${Date.now()}`)
+    const { CollectionsTable } = await import(`./components/collections-table`)
 
     const { getByText } = render(<CollectionsTable data={[]} />)
 
@@ -51,7 +51,7 @@ describe('collections api hooks', () => {
 
   it('creates collection and invalidates list query key', async () => {
     const { collectionsKeys, useCreateCollection } = await import(
-      `./api/collections-api?bypass=${Date.now()}`
+      `./api/collections-api`
     )
     edenPost.mockResolvedValueOnce({ id: 'c2', name: 'Products', slug: 'products' })
     const { wrapper, invalidateSpy } = createQueryWrapper()
@@ -71,7 +71,7 @@ describe('collections api hooks', () => {
 
   it('updates and deletes collection with expected invalidations', async () => {
     const { collectionsKeys, useUpdateCollection, useDeleteCollection } = await import(
-      `./api/collections-api?bypass=${Date.now()}`
+      `./api/collections-api`
     )
 
     edenPut.mockResolvedValueOnce({ id: 'c1', name: 'Posts 2', slug: 'posts' })
@@ -92,7 +92,7 @@ describe('collections api hooks', () => {
   })
 
   it('queues create mutation offline for sync replay', async () => {
-    const { useCreateCollection } = await import(`./api/collections-api?bypass=${Date.now()}`)
+    const { useCreateCollection } = await import(`./api/collections-api`)
     const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useCreateCollection(), { wrapper })
 

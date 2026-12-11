@@ -19,7 +19,7 @@ describe('versioning api hooks', () => {
   })
 
   it('fetches versions list and respects disabled state for missing entry id', async () => {
-    const { useVersions } = await import(`./api?bypass=${Date.now()}`)
+    const { useVersions } = await import(`./api`)
     edenGet.mockResolvedValueOnce({
       data: [],
       meta: { pagination: { total: 0, page: 2, perPage: 10, hasMore: false } },
@@ -37,7 +37,7 @@ describe('versioning api hooks', () => {
   })
 
   it('fetches single version and version diff with enabled guards', async () => {
-    const { useVersion, useVersionDiff } = await import(`./api?bypass=${Date.now()}`)
+    const { useVersion, useVersionDiff } = await import(`./api`)
     edenGet
       .mockResolvedValueOnce({
         id: 'version_1',
@@ -74,7 +74,7 @@ describe('versioning api hooks', () => {
   })
 
   it('rolls back a version and invalidates related caches', async () => {
-    const { versionsKeys, useRollback } = await import(`./api?bypass=${Date.now()}`)
+    const { versionsKeys, useRollback } = await import(`./api`)
     edenPost.mockResolvedValueOnce({
       id: 'version_2',
       entryId: 'entry_1',
@@ -97,7 +97,7 @@ describe('versioning api hooks', () => {
   })
 
   it('queues rollback mutation offline for sync replay', async () => {
-    const { useRollback } = await import(`./api?bypass=${Date.now()}`)
+    const { useRollback } = await import(`./api`)
     const { wrapper } = createQueryWrapper()
     const { result } = renderHook(() => useRollback(), { wrapper })
 

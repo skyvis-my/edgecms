@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -8,6 +8,10 @@ import {
   parseLcov,
   runCoverageGate,
   warnMissingCounters,
+  applySourceDenominator,
+  findMissingSourceFiles,
+  isProductionSourceFile,
+  parseLcovFiles,
 } from './coverage-gate'
 
 const SAMPLE_LCOV = [
@@ -70,6 +74,7 @@ describe('coverage-gate option parser', () => {
     ).toEqual({
       targets: [{ label: 'api', path: 'coverage/api/lcov.info' }],
       minimums: { lines: 90, functions: 91, branches: 92 },
+      requiredSourceDirs: [],
     })
   })
 
@@ -106,5 +111,90 @@ describe('coverage-gate option parser', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('coverage-gate source denominator (ticket 47)', () => {
+  it('classifies production source files, excluding tests and type-only files', () => {
+    expect(isProductionSourceFile('page.tsx')).toBe(true)
+    expect(isProductionSourceFile('service.ts')).toBe(true)
+    expect(isProductionSourceFile('service.test.ts')).toBe(false)
+    expect(isProductionSourceFile('page.spec.tsx')).toBe(false)
+    expect(isProductionSourceFile('api-hot-paths.bench.test.ts')).toBe(false)
+    expect(isProductionSourceFile('types.d.ts')).toBe(false)
+    expect(isProductionSourceFile('routeTree.gen.ts')).toBe(false)
+    expect(isProductionSourceFile('styles.css')).toBe(false)
+  })
+
+  it('finds production files missing from the lcov SF set by suffix match', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coverage-src-'))
+    try {
+      mkdirSync(join(dir, 'features'), { recursive: true })
+      writeFileSync(join(dir, 'features', 'present.ts'), 'export const a = 1\n')
+      writeFileSync(join(dir, 'features', 'missing.ts'), 'export const b = 2\n')
+      writeFileSync(join(dir, 'features', 'missing.test.ts'), 'export const c = 3\n')
+
+      const lcovFiles = parseLcovFiles('SF:src/features/present.ts\nend_of_record\n')
+      expect(findMissingSourceFiles(dir, lcovFiles)).toEqual([
+        join(dir, 'features', 'missing.ts'),
+      ])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('counts missing files as uncovered lines and functions in the denominator', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coverage-denom-'))
+    try {
+      const missingPath = join(dir, 'missing.ts')
+      writeFileSync(
+        missingPath,
+        'export function alpha() { return 1 }\n\nexport const beta = () => 2\n'
+      )
+
+      const summary = parseLcov(SAMPLE_LCOV)
+      const { addedLines, addedFunctions } = applySourceDenominator(summary, [missingPath])
+
+      expect(addedLines).toBe(2)
+      expect(addedFunctions).toBe(2)
+      expect(summary.lines).toEqual({ covered: 1, found: 4, percent: 25 })
+      expect(summary.functions).toEqual({ covered: 1, found: 4, percent: 25 })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('fails the gate when a required source file is missing from lcov below the floor', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'coverage-gate-src-'))
+    try {
+      const srcDir = join(dir, 'src')
+      mkdirSync(srcDir, { recursive: true })
+      writeFileSync(join(srcDir, 'never-imported.ts'), 'export function never() { return 0 }\n')
+      const lcovPath = join(dir, 'lcov.info')
+      writeFileSync(lcovPath, ['SF:src/example.ts', 'LF:2', 'LH:2', 'FNF:1', 'FNH:1', 'BRF:1', 'BRH:1'].join('\n'))
+
+      expect(
+        runCoverageGate([
+          '--target',
+          `api:${lcovPath}`,
+          '--require-files-from',
+          `api:${srcDir}`,
+          '--min-lines=100',
+          '--min-functions=100',
+          '--min-branches=0',
+        ])
+      ).toBe(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects --require-files-from without a matching target label', () => {
+    expect(() =>
+      parseCoverageOptions([
+        '--target=api:coverage/api/lcov.info',
+        '--require-files-from=admin:apps/admin/src',
+      ])
+    ).toThrow('has no matching --target')
   })
 })

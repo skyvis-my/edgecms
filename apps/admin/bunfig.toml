@@ -1,2 +1,6 @@
 [test]
 preload = ["./test-utils/setup.ts"]
+# Playwright e2e specs (*.spec.ts under e2e/) are driven by `playwright test`,
+# not `bun test`. Without this, `bun test` in apps/admin collects them and they
+# throw "Playwright Test did not expect test.beforeEach() to be called here".
+pathIgnorePatterns = ["e2e/**"]

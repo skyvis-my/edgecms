@@ -176,7 +176,7 @@ describe('sync-scheduler SSE integration', () => {
 
   it('opens tenant-scoped SSE stream when scheduler starts', async () => {
     const { startSyncScheduler, stopSyncScheduler } = await import(
-      `./sync-scheduler?bypass=${Date.now()}`
+      `./sync-scheduler`
     )
 
     startSyncScheduler(60_000)
@@ -190,7 +190,7 @@ describe('sync-scheduler SSE integration', () => {
 
   it('triggers sync quickly when SSE change event arrives', async () => {
     const { startSyncScheduler, stopSyncScheduler } = await import(
-      `./sync-scheduler?bypass=${Date.now()}`
+      `./sync-scheduler`
     )
 
     startSyncScheduler(60_000)
@@ -208,7 +208,7 @@ describe('sync-scheduler SSE integration', () => {
 
   it('does not double-run initial sync across rapid stop/start cycles', async () => {
     const { startSyncScheduler, stopSyncScheduler } = await import(
-      `./sync-scheduler?bypass=${Date.now()}`
+      `./sync-scheduler`
     )
 
     startSyncScheduler(60_000)

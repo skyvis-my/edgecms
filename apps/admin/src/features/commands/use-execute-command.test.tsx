@@ -44,7 +44,7 @@ const mockedTriggerSync = triggerSyncLazy as unknown as ReturnType<typeof mock>
 const mockedCanQueueOfflineMutation = canQueueOfflineMutation as unknown as ReturnType<typeof mock>
 
 const { useDryRunCommand, useExecuteCommand } = await import(
-  `./use-execute-command?bypass=${Date.now()}`
+  `./use-execute-command`
 )
 type CommandStatus = Awaited<
   ReturnType<ReturnType<typeof useExecuteCommand>['mutateAsync']>

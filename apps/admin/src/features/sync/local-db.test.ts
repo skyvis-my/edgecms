@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import '../../../test-utils/setup'
 
-const { db } = await import(`./local-db?bypass=${Date.now()}`)
+const { db } = await import(`./local-db`)
 
 describe('local-db schema snapshots', () => {
   beforeEach(async () => {

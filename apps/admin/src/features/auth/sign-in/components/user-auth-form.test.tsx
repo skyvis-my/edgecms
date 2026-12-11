@@ -22,7 +22,7 @@ vi.mock('sonner', () => ({
 
 async function submit() {
   const user = userEvent.setup()
-  const { UserAuthForm } = await import(`./user-auth-form?bypass=${Date.now()}`)
+  const { UserAuthForm } = await import(`./user-auth-form`)
   render(<UserAuthForm redirectTo='/entries' />)
   await user.type(screen.getByLabelText('Email'), 'me@example.com')
   await user.type(screen.getByLabelText('Password'), 'Password1')

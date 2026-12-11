@@ -70,7 +70,7 @@ vi.mock('@/components/ui/select', () => ({
   SelectValue: ({ placeholder }: { placeholder?: string }) => <span>{placeholder}</span>,
 }))
 
-const { EntryForm } = await import(`./entry-form?bypass=${Date.now()}`)
+const { EntryForm } = await import(`./entry-form`)
 
 type Fixture = Record<string, unknown>
 type RenderedForm = ReturnType<typeof render>

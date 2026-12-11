@@ -41,7 +41,7 @@ describe('TwoFactorSettings', () => {
 
   it('enrols: password, QR + key, code, then recovery codes', async () => {
     const user = userEvent.setup()
-    const { TwoFactorSettings } = await import(`./two-factor-settings?bypass=${Date.now()}`)
+    const { TwoFactorSettings } = await import(`./two-factor-settings`)
     render(<TwoFactorSettings />)
 
     expect(screen.getByText('Off')).toBeTruthy()
@@ -64,7 +64,7 @@ describe('TwoFactorSettings', () => {
   it('disables with the password', async () => {
     mockSession = { user: { twoFactorEnabled: true } }
     const user = userEvent.setup()
-    const { TwoFactorSettings } = await import(`./two-factor-settings?bypass=${Date.now()}`)
+    const { TwoFactorSettings } = await import(`./two-factor-settings`)
     render(<TwoFactorSettings />)
 
     expect(screen.getByText('On')).toBeTruthy()
@@ -77,7 +77,7 @@ describe('TwoFactorSettings', () => {
   })
 
   it('reads the manual-entry key from the otpauth URI', async () => {
-    const { totpSecretFromUri } = await import(`./two-factor-settings?bypass=${Date.now()}`)
+    const { totpSecretFromUri } = await import(`./two-factor-settings`)
     expect(totpSecretFromUri(TOTP_URI)).toBe('JBSWY3DPEHPK3PXP')
     expect(totpSecretFromUri('not a uri')).toBe('')
   })

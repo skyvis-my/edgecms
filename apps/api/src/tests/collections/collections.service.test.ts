@@ -538,12 +538,14 @@ describe('collectionsService', () => {
       const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'collection_changelog_write_failed',
-        expect.objectContaining({
+      {
+        const entry = consoleSpy.mock.calls
+          .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+          .find((e: any) => e?.message === 'collection_changelog_write_failed')
+        expect(entry).toMatchObject({
           error: 'DB write failed',
         })
-      )
+      }
 
       consoleSpy.mockRestore()
     })
@@ -603,12 +605,14 @@ describe('collectionsService', () => {
       const result = await createBlogCollection()
 
       expect(result.success).toBe(true)
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'schema_snapshot_write_failed',
-        expect.objectContaining({
+      {
+        const entry = consoleSpy.mock.calls
+          .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+          .find((e: any) => e?.message === 'schema_snapshot_write_failed')
+        expect(entry).toMatchObject({
           error: 'snapshot insert failed',
         })
-      )
+      }
       consoleSpy.mockRestore()
     })
   })

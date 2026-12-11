@@ -35,7 +35,7 @@ vi.mock('@/features/sync/command-scope', () => ({
 }))
 
 const { enqueueMediaUpload, enqueueMediaMove, enqueueMediaDelete, processMediaQueue } =
-  await import(`./offline-media-queue?bypass=${Date.now()}`)
+  await import(`./offline-media-queue`)
 
 describe('offline-media-queue', () => {
   beforeEach(() => {

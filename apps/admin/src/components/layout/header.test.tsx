@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import { render, screen } from '@testing-library/react'
 
-const { Header } = await import(`./header?bypass=${Date.now()}`)
+const { Header } = await import(`./header`)
 
 vi.mock('@/components/ui/sidebar', () => ({
   SidebarTrigger: ({ className }: { className?: string }) => (

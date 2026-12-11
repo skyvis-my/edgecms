@@ -6,7 +6,7 @@ vi.mock('./sync-scheduler', () => ({
   triggerSync: mockTriggerSync,
 }))
 
-const { triggerSyncLazy } = await import(`./trigger-sync-lazy?bypass=${Date.now()}`)
+const { triggerSyncLazy } = await import(`./trigger-sync-lazy`)
 
 describe('triggerSyncLazy', () => {
   it('delegates to the scheduler triggerSync', async () => {

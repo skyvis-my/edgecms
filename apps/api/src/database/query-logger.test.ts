@@ -42,11 +42,11 @@ describe('createD1QueryLogger', () => {
       'super-secret-token-value',
     ])
     expect(spy).toHaveBeenCalledTimes(1)
-    const [message, context] = spy.mock.calls[0] as [string, Record<string, unknown>]
-    expect(message).toBe('d1_query')
-    expect(context.paramCount).toBe(2)
-    expect(String(context.fingerprint)).toContain('from users where email = ?')
-    const serialized = JSON.stringify(context)
+    const entry = JSON.parse(String(spy.mock.calls[0]![0])) as Record<string, unknown>
+    expect(entry.message).toBe('d1_query')
+    expect(entry.paramCount).toBe(2)
+    expect(String(entry.fingerprint)).toContain('from users where email = ?')
+    const serialized = JSON.stringify(entry)
     expect(serialized).not.toContain('victim@example.com')
     expect(serialized).not.toContain('super-secret-token-value')
   })

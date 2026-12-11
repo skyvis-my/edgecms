@@ -300,13 +300,15 @@ describe('executeCommand', () => {
       const result = await run(envelope('createEntry', { collectionId: 'c1', data: {} }))
 
       expect(result.status).toBe('success')
-      expect(consoleSpy).toHaveBeenCalledWith(
-        'plugin_hook_failed',
-        expect.objectContaining({
+      {
+        const entry = consoleSpy.mock.calls
+          .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+          .find((e: any) => e?.message === 'plugin_hook_failed')
+        expect(entry).toMatchObject({
           hook: 'beforeCommand',
           error: 'Plugin failed',
         })
-      )
+      }
       consoleSpy.mockRestore()
     })
   })

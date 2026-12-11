@@ -13,8 +13,8 @@ vi.mock('@/lib/eden-client', () => ({
   edenDelete: vi.fn(),
 }))
 
-const { VersionDiff } = await import(`./components/version-diff?bypass=${Date.now()}`)
-const { VersionHistory } = await import(`./components/version-history?bypass=${Date.now()}`)
+const { VersionDiff } = await import(`./components/version-diff`)
+const { VersionHistory } = await import(`./components/version-history`)
 
 const createTestQueryClient = () =>
   new QueryClient({

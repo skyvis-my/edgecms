@@ -513,14 +513,16 @@ describe('handleQueue', () => {
 
     expectAckedWithoutRetry(mockMessage)
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_scope_mismatch_dropped',
-      expect.objectContaining({
+    {
+      const entry = consoleWarnSpy.mock.calls
+        .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+        .find((e: any) => e?.message === 'webhook_delivery_scope_mismatch_dropped')
+      expect(entry).toMatchObject({
         webhookId: 'webhook-1',
         eventId: 'event-tenant-1',
         resolvedEventScope: 'tenant-acme',
       })
-    )
+    }
 
     consoleWarnSpy.mockRestore()
   })
@@ -565,10 +567,12 @@ describe('handleQueue', () => {
 
     expectAckedWithoutRetry(mockMessage)
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_malformed_scope_dropped',
-      expect.objectContaining({ eventId: 'event-malformed-1' })
-    )
+    {
+      const entry = consoleWarnSpy.mock.calls
+        .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+        .find((e: any) => e?.message === 'webhook_delivery_malformed_scope_dropped')
+      expect(entry).toMatchObject({ eventId: 'event-malformed-1' })
+    }
     consoleWarnSpy.mockRestore()
   })
 
@@ -590,10 +594,12 @@ describe('handleQueue', () => {
 
     expectAckedWithoutRetry(mockMessage)
     expect(mockFetch).not.toHaveBeenCalled()
-    expect(consoleWarnSpy).toHaveBeenCalledWith(
-      'webhook_delivery_malformed_scope_dropped',
-      expect.objectContaining({ eventId: 'event-malformed-2' })
-    )
+    {
+      const entry = consoleWarnSpy.mock.calls
+        .map((c: any[]) => { try { return JSON.parse(String(c[0])) } catch { return null } })
+        .find((e: any) => e?.message === 'webhook_delivery_malformed_scope_dropped')
+      expect(entry).toMatchObject({ eventId: 'event-malformed-2' })
+    }
     consoleWarnSpy.mockRestore()
   })
 

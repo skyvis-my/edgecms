@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
 
 type MetricName = 'lines' | 'functions' | 'branches'
 
@@ -22,6 +23,12 @@ interface CoverageTarget {
 interface CoverageOptions {
   targets: CoverageTarget[]
   minimums: Record<MetricName, number>
+  requiredSourceDirs: CoverageSourceDir[]
+}
+
+interface CoverageSourceDir {
+  label: string
+  dir: string
 }
 
 const DEFAULT_MINIMUMS: Record<MetricName, number> = {
@@ -80,6 +87,88 @@ export function parseLcov(content: string): CoverageSummary {
   return summary
 }
 
+// Ticket 47 (W5-10 P2): bun coverage only emits SF records for files the
+// tests import, so unimported production modules never entered the
+// denominator and the gate passed while they contributed nothing.
+// --require-files-from extends the denominator: every production source
+// file under the given dir that is absent from lcov counts as fully
+// uncovered. Lines use the non-empty-line count (an upper bound on
+// executable lines; type-only files are penalized slightly, which is
+// the safe direction). Functions use a definition heuristic that
+// overcounts ~14% against real FNF totals on present files — again
+// conservative. Floors are reset from measured adjusted actuals.
+const FUNCTION_DEFINITION = /\bfunction\s*[A-Za-z_$][\w$]*\s*\(|=>/g
+
+export function parseLcovFiles(content: string): Set<string> {
+  const files = new Set<string>()
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line.startsWith('SF:')) {
+      const path = line.slice(3).trim().replace(/^\.\//, '')
+      if (path) files.add(path)
+    }
+  }
+  return files
+}
+
+export function isProductionSourceFile(name: string): boolean {
+  if (!name.endsWith('.ts') && !name.endsWith('.tsx')) return false
+  if (name.endsWith('.d.ts') || name.endsWith('.gen.ts')) return false
+  if (
+    name.includes('.test.') ||
+    name.includes('.spec.') ||
+    name.includes('.bench.')
+  ) {
+    return false
+  }
+  return true
+}
+
+function collectProductionFiles(dir: string): string[] {
+  const found: string[] = []
+  const walk = (current: string) => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === 'node_modules') continue
+      const path = join(current, entry.name)
+      if (entry.isDirectory()) walk(path)
+      else if (entry.isFile() && isProductionSourceFile(entry.name)) found.push(path)
+    }
+  }
+  walk(dir)
+  return found
+}
+
+export function findMissingSourceFiles(dir: string, lcovFiles: Set<string>): string[] {
+  const missing: string[] = []
+  for (const file of collectProductionFiles(dir)) {
+    const rel = relative(dir, file).split('\\').join('/')
+    let present = false
+    for (const sf of lcovFiles) {
+      if (sf === rel || sf.endsWith('/' + rel)) {
+        present = true
+        break
+      }
+    }
+    if (!present) missing.push(file)
+  }
+  return missing
+}
+
+export function applySourceDenominator(summary: CoverageSummary, missingFiles: string[]) {
+  let addedLines = 0
+  let addedFunctions = 0
+  for (const file of missingFiles) {
+    const text = readFileSync(file, 'utf8')
+    addedLines += text.split(/\r?\n/).filter((line) => line.trim().length > 0).length
+    addedFunctions += text.match(FUNCTION_DEFINITION)?.length ?? 0
+  }
+  summary.lines.found += addedLines
+  summary.functions.found += addedFunctions
+  summary.lines.percent = percent(summary.lines.covered, summary.lines.found)
+  summary.functions.percent = percent(summary.functions.covered, summary.functions.found)
+  return { addedLines, addedFunctions }
+}
+
 function parseTarget(value: string): CoverageTarget {
   const separator = value.indexOf(':')
   if (separator <= 0 || separator === value.length - 1) {
@@ -90,6 +179,14 @@ function parseTarget(value: string): CoverageTarget {
     label: value.slice(0, separator),
     path: value.slice(separator + 1),
   }
+}
+
+function parseSourceDir(value: string): CoverageSourceDir {
+  const separator = value.indexOf(':')
+  if (separator <= 0 || separator === value.length - 1) {
+    throw new Error(`Invalid --require-files-from value: ${value}. Use label:path/to/src`)
+  }
+  return { label: value.slice(0, separator), dir: value.slice(separator + 1) }
 }
 
 interface FlagHandler {
@@ -108,6 +205,7 @@ const FLAG_HANDLERS: FlagHandler[] = [
     flag: '--min-branches',
     apply: (options, value) => { options.minimums.branches = Number(value) },
   },
+  { flag: '--require-files-from', apply: (options, value) => { options.requiredSourceDirs.push(parseSourceDir(value)) } },
 ]
 
 // Returns how many argv entries the option at `index` consumed, or 0 when unrecognized.
@@ -135,6 +233,13 @@ function assertOptions(options: CoverageOptions) {
     throw new Error('Coverage gate requires at least one --target label:path/to/lcov.info')
   }
 
+  const targetLabels = new Set(options.targets.map((target) => target.label))
+  for (const sourceDir of options.requiredSourceDirs) {
+    if (!targetLabels.has(sourceDir.label)) {
+      throw new Error(`--require-files-from label "${sourceDir.label}" has no matching --target`)
+    }
+  }
+
   for (const [metric, minimum] of Object.entries(options.minimums)) {
     if (!Number.isFinite(minimum) || minimum < 0 || minimum > 100) {
       throw new Error(`Invalid ${metric} minimum: ${minimum}`)
@@ -146,6 +251,7 @@ export function parseCoverageOptions(args: string[]): CoverageOptions {
   const options: CoverageOptions = {
     targets: [],
     minimums: { ...DEFAULT_MINIMUMS },
+    requiredSourceDirs: [],
   }
 
   let index = 0
@@ -209,7 +315,19 @@ export function runCoverageGate(args: string[]) {
   const failures: string[] = []
 
   for (const target of options.targets) {
-    const summary = parseLcov(readFileSync(target.path, 'utf8'))
+    const lcov = readFileSync(target.path, 'utf8')
+    const summary = parseLcov(lcov)
+    for (const sourceDir of options.requiredSourceDirs) {
+      if (sourceDir.label !== target.label) continue
+      const missing = findMissingSourceFiles(sourceDir.dir, parseLcovFiles(lcov))
+      if (missing.length > 0) {
+        const { addedLines, addedFunctions } = applySourceDenominator(summary, missing)
+        console.log(
+          `${target.label}: source denominator +${addedLines} lines/+${addedFunctions} functions from ${missing.length} production file(s) missing from lcov:`
+        )
+        for (const file of missing) console.log(`  missing: ${file}`)
+      }
+    }
     console.log(formatCoverageSummary(target.label, summary))
     warnMissingCounters(target.label, summary, options.minimums)
     failures.push(...assertMinimums(target.label, summary, options.minimums))

@@ -16,4 +16,8 @@ apps/admin/e2e
 **/*.key
 **/*.p12
 **/*.pfx
+**/*.crt
+**/*.log
+.npmrc
+**/.npmrc
 !.env.example

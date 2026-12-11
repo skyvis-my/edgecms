@@ -63,7 +63,7 @@ describe('SignUpForm', () => {
 
   it('uses first and last name fields and submits full name', async () => {
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm />)
 
@@ -80,7 +80,7 @@ describe('SignUpForm', () => {
 
   it('provisions a tenant during onboarding and stores active tenant slug', async () => {
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm onboarding />)
 
@@ -98,7 +98,7 @@ describe('SignUpForm', () => {
 
   it('sends the invite token as a header', async () => {
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm inviteToken='invite-123' />)
     await fillAndSubmit(user)
@@ -115,7 +115,7 @@ describe('SignUpForm', () => {
   it('asks the user to verify their email when no session was created', async () => {
     mockSignUpEmail.mockResolvedValue({ data: { token: null, user: {} }, error: null })
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm onboarding />)
     await fillAndSubmit(user, 'verify@example.com')
@@ -131,7 +131,7 @@ describe('SignUpForm', () => {
       error: { code: 'SIGNUP_DISABLED', message: 'Sign-up is disabled on this deployment' },
     })
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm />)
     await fillAndSubmit(user)
