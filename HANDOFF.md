@@ -14,8 +14,12 @@ runtime probes; refinements are noted inline.
 
 ## Hard constraints (do not violate)
 
-- **No commits/pushes/PRs** — commit authorization was never given. Leave all
-  work uncommitted in the three working trees.
+- **Commits/PRs need explicit authorization per wave.** The backlog was
+  authorized and merged 2026-12-11 (PUBLIC #60 `5c91951`, #61 `54d8756`;
+  SAAS #189 `58581e3`; MAIN local-only on `codex/audit-waves-15-59` —
+  origin repo `NanFengCheong/edgecms` does not exist on GitHub, do not
+  push/PR MAIN until the remote is corrected). The coverage-floor wave
+  below is uncommitted in PUBLIC+SAAS pending fresh authorization.
 - Tests: `bun test --isolate <files>` always (bunfig isolate is ignored by
   bun 1.4.4; bare `bun test` leaks `mock.module` between files).
 - Admin code: never import `axios` or `@/lib/api-client` (gate-enforced). Use
@@ -87,6 +91,75 @@ email sender refuses non-dev + never logs body; MCP null-body `-32600`;
 eden-client envelope guard; SAAS AI-token quota boundary; membership-cache
 rejection → 403; PUBLIC tenant-role threading; fork `optimisticVersion`
 forwarding; fork claim CAS fail-closed; MAIN scheduler parallel shard puts.
+
+## Coverage-floor wave (2026-12-11, uncommitted)
+
+**Root cause of CI coverage red:** CI pins Bun 1.4.2, which drops coverage
+attribution for `?bypass=`-imported module copies during full-suite runs
+(local 1.4.4 attributes them, which is why local runs passed while CI
+failed at PUBLIC 74.5% / SAAS 70.86%). Fix in both forks: stripped
+`?bypass=` import suffixes (PUBLIC 110→108 files, SAAS 126→123; the two
+env-sensitive files `main.test.ts` + `plugins.controller.test.ts` keep the
+suffix in each fork because module-load-time env config needs fresh
+instances), relying on `--isolate` for mock isolation; added
+`(await import(...)) as any` casts, fixed implicit-any params and one
+unused `@ts-expect-error` per fork.
+
+**Measured (`bun run check:coverage`, api+admin, both Bun versions):**
+
+| Fork | Bun | API lines/fns | Admin lines/fns | Verdict |
+|---|---|---|---|---|
+| PUBLIC (80/72) | 1.4.4 | 87.12% / 86.97% | 84.19% / 75.76% | PASS |
+| PUBLIC (80/72) | 1.4.2 | 86.74% / 88.55% | 80.06% / 73.18% | PASS (admin lines +0.06 thin) |
+| SAAS (74/63) | 1.4.4 | 80.53% / 81.69% | 77.95% / 66.10% | PASS |
+| SAAS (74/63) | 1.4.2 | 78.35% / 82.56% | 74.98% / 64.04% | PASS (admin thin) |
+
+`check:all` EXIT 0 both forks (pre-existing lint warnings only); API
+typechecks exit 0 both forks. CI confirmation still requires committing
+the strip (1.4.2 binary `/tmp/bun142/bun-darwin-aarch64/bun` used locally
+for the CI-faithful numbers above; floors were NOT lowered).
+
+**Critical tests added** (10-subagent sweep T21–T30 mapped the clusters;
+implemented the critical subset — all green standalone):
+
+- PUBLIC `jwt.test.ts` +21 its (33 pass): `parseAccessClaims` sanitization
+  matrix (string `"true"`/`"1"` never elevates `sa`/`mfa`/`ev`),
+  `validateRegisteredClaims` gates (exp/iat/nbf/iss/aud), transport gates
+  (alg pin none/HS384/missing, weak+placeholder secret on verify, >8192
+  chars, part counts, 43-char non-base64 signature catch),
+  `createAccessToken` mint guards (non-finite iat, ttl ∈ (0,600],
+  reserved subs, role case).
+- PUBLIC `engine.test.ts` +14 its (68 pass): failed replay (stored error +
+  `COMMAND_FAILED` fallback), pending → `CONCURRENT_REQUEST`, findById-throws
+  still executes, role sweep (editor/superadmin/owner admit;
+  member/viewer/unknown FORBIDDEN), DB role resolution + first-user
+  bootstrap + fail-closed throw + `trustedInternal` bypass, transaction
+  aggregate budget (>500 via `entryIds` and `ids` denied, exactly 500
+  allowed), malformed sub-actor shape.
+- PUBLIC `imports-purge.test.ts` (new, 12 its, real bun-sqlite drizzle):
+  `purgeExpiredSources` file R2 delete+stamp, text clear, retention
+  window, already-purged, delete-failure audit, missing MEDIA binding,
+  attempt increment, tenant scope incl. `tenantId:''`, limit/`remaining`,
+  wedged census, retry-window reopen, inconclusive no-select read.
+- SAAS `image-dimensions.test.ts` (new, 17 its): PNG/GIF/JPEG (SOF
+  variants, APP skip, FF00 stuffing, SOS/EOI stop, corrupt lengths) /
+  WebP (VP8 14-bit mask, VP8L packing, VP8X 24-bit), short/unknown inputs.
+- SAAS `sso.controller.test.ts` (new, 11 its): ACS disabled 404, metadata
+  404/200, 415 content-type, missing `SAMLResponse` 400, NameID-less 400,
+  no-verifier 503 fail-closed, verifier reject 401, verified role mapping
+  via `SSO_ROLE_MAP`, JSON transport, `SAML_ALLOW_UNSIGNED` lab path.
+- SAAS `billing.service.test.ts` +3 its: `invoice.payment_failed` grace
+  (subscription `past_due`, tenant stays `active`), unknown subscription
+  no-op, recovery via `payment_succeeded`.
+- SAAS `plan-limits.test.ts` +6 its: DB-undefined fail-closed, `commands`
+  and tenant-less permissive without DB, factory provider form, canceled
+  paid-through retained, lapsed-period → free, trialing retained.
+
+**Mapped but deferred** (floors pass without them): PUBLIC entry-handlers
+bulk batch leg, assets `semanticSearch`/`searchByTerm`, tenants
+deprovision/validators; SAAS demo-routes (683 uncovered lines),
+releases.controller HTTP layer, entry bulk batch leg, media
+`replaceInPlace`/`semanticSearch`. MAIN untouched this wave.
 
 ## Ticket 59 (IN PROGRESS — fork gates RED, resume here)
 
