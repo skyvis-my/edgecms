@@ -44,6 +44,8 @@ describe('ConflictResolver', () => {
         onClose={onClose}
         conflict={{
           status: 'conflicted',
+          // Ticket 7: stamped global-view row (writers always stamp scope).
+          tenantSlug: GLOBAL_TENANT_SCOPE,
           createdAt: new Date().toISOString(),
           envelope: {
             type: 'updateEntry',

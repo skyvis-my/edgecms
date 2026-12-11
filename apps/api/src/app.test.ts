@@ -38,6 +38,12 @@ mock.module('@/auth/auth', () => ({
       getSession: vi.fn(async () => mockSession),
     },
   })),
+  createAuthForEnv: vi.fn(() => ({
+    handler: vi.fn(() => new Response('Not Found', { status: 404 })),
+    api: {
+      getSession: vi.fn(async () => mockSession),
+    },
+  })),
 }))
 
 mock.module('@/users/users.repository', () => ({

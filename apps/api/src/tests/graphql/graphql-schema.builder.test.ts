@@ -150,11 +150,17 @@ describe('graphql-schema.builder', () => {
     ]
 
     it('caches a session-free schema and re-fetches after invalidation', async () => {
-      // mockDb is `{}`, i.e. a handle with no identifiable D1 client. The builder treats an
-      // unrecognisable handle as plain here because this suite proves TTL/clear behaviour, not
-      // session safety; the session-bound case has its own suite
+      // The builder treats an unrecognisable handle as session-bound (never cached), so this
+      // TTL suite installs a PLAIN-shaped client: real D1Database has withSession, no
+      // getBookmark. The session-bound case has its own suite
       // (tests/graphql/schema-cache-session-binding.test.ts) where the distinction matters.
-      const d1 = { prepare: () => ({}), batch: async () => [], exec: async () => ({}), dump: async () => new ArrayBuffer(0) }
+      const d1 = {
+        prepare: () => ({}),
+        batch: async () => [],
+        exec: async () => ({}),
+        dump: async () => new ArrayBuffer(0),
+        withSession: () => ({ prepare: () => ({}), batch: async () => [], getBookmark: () => 'bm' }),
+      }
       ;(mockDb as unknown as { $client: unknown }).$client = d1
 
       mockCollectionsRepo.findAll.mockResolvedValue(collections)

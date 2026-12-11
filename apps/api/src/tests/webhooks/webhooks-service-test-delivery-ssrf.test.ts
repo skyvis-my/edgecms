@@ -17,6 +17,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import { webhooksRepository } from '../../webhooks/webhooks.repository'
 import { resolveWebhookDestinationPolicy } from '../../webhooks/webhook-destination-policy'
+import { signSerializedPayload } from '../../webhooks/webhook-delivery.service'
 
 const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
 
@@ -171,4 +172,36 @@ describe('testDelivery redirect refusal', () => {
       expect(String(row.responseBody)).toContain('redirect')
     })
   }
+})
+
+describe('testDelivery signing (ticket 4a)', () => {
+  const mockDb = {} as Database
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockFetch.mockReset()
+    mockRepo.createDelivery.mockResolvedValue({ id: 'delivery-1' })
+    mockRepo.findById.mockResolvedValue({
+      ...webhookWithUrl('https://hooks.example.com/hook'),
+      secret: 'secret123',
+      headers: {
+        'x-edgecms-signature': 'forged-static-signature',
+        'Content-Type': 'text/plain',
+        'X-Custom': 'keep',
+      },
+    })
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+  })
+
+  it('sends a computed HMAC over the exact body, owned content-type, and stripped forged signature', async () => {
+    const result = await webhooksService.testDelivery(mockDb, 'wh-1')
+
+    expect(result.success).toBe(true)
+    const init = mockFetch.mock.calls[0]?.[1] as { headers: Record<string, string>; body: string }
+    expect(init.headers['Content-Type']).toBe('application/json')
+    expect(init.headers['X-Custom']).toBe('keep')
+    const expected = await signSerializedPayload('secret123', init.body)
+    expect(init.headers['x-edgecms-signature']).toBe(expected['x-edgecms-signature'])
+    expect(init.headers['x-edgecms-signature']).not.toBe('forged-static-signature')
+  })
 })

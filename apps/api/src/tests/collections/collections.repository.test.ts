@@ -46,6 +46,36 @@ describe('collectionsRepository', () => {
     })
   })
 
+  describe('findByIds', () => {
+    it('chunks more than 100 ids instead of silently truncating (W4-03)', async () => {
+      const mockRows = [makeCollectionRow({ id: 'c1', name: 'Blog' })]
+      const mockDb = createChainableDb({ allResult: mockRows })
+      const ids = Array.from({ length: 250 }, (_, i) => `c${i}`)
+
+      const result = await collectionsRepository.findByIds(
+        mockDb as unknown as Database,
+        ids,
+        'global'
+      )
+
+      // 250 ids -> three 100-id statements; fake returns the same row per
+      // statement, so the concatenation proves no slice was dropped.
+      expect(mockDb.select.mock.calls.length).toBe(3)
+      expect(result).toHaveLength(3)
+    })
+
+    it('returns [] for no ids without querying', async () => {
+      const mockDb = createChainableDb({ allResult: [] })
+      const result = await collectionsRepository.findByIds(
+        mockDb as unknown as Database,
+        [],
+        'global'
+      )
+      expect(result).toEqual([])
+      expect(mockDb.select.mock.calls.length).toBe(0)
+    })
+  })
+
   describe('findById', () => {
     it('returns a collection when found', async () => {
       const mockRow = makeCollectionRow({ id: 'c1', name: 'Blog' })

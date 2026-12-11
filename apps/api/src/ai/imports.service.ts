@@ -1,4 +1,5 @@
 import type { CommandContext } from '@/commands/engine'
+import type { WaitUntilContext } from '@/commands/deferred-work'
 import { executeCommand } from '@/commands/engine'
 import { assetsRepository } from '@/assets/assets.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -528,7 +529,7 @@ export const aiImportService = {
       // Tenant-scoped existence check: the id is echoed back through
       // GET /import-batches/:batchId, so an unvalidated write would turn the batch
       // detail into a cross-tenant asset-existence oracle.
-      const asset = await assetsRepository.findById(db, existingAssetId, tenantId)
+      const asset = await assetsRepository.findById(db, existingAssetId, tenantScope(tenantId))
       if (!asset) throw new Error('Existing asset was not found in this tenant')
       return aiImportsRepository.createSource(db, {
         id: crypto.randomUUID(),
@@ -1040,7 +1041,8 @@ export const aiImportService = {
     suggestionSetId: string,
     userId: string,
     tenantId?: string,
-    requestMeta?: CommandContext['requestMeta']
+    requestMeta?: CommandContext['requestMeta'],
+    actorTenantRole?: string
   ) {
     const suggestionSet = await aiImportsRepository.findSuggestionSet(db, suggestionSetId, tenantId)
     if (!suggestionSet) throw new Error('Suggestion set was not found')
@@ -1056,6 +1058,8 @@ export const aiImportService = {
       kv,
       actor: { userId, source: 'ai' },
       tenantScope: tenantId,
+      actorTenantId: tenantId,
+      actorTenantRole,
       requestMeta,
     }
     const results: CommandResult[] = []
@@ -1081,7 +1085,13 @@ export const aiImportService = {
     dryRunHash: string,
     userId: string,
     tenantId?: string,
-    requestMeta?: CommandContext['requestMeta']
+    requestMeta?: CommandContext['requestMeta'],
+    // Ticket 42: without env/executionCtx the applied commands run blind —
+    // `update_entry` on a published row calls `indexPublishedEntry(ctx.db,
+    // ctx.env, …)` and silently skips the Vectorize upsert, and deferred
+    // work detaches onto a bare promise the runtime may kill.
+    execution?: { env?: Env; executionCtx?: WaitUntilContext },
+    actorTenantRole?: string
   ) {
     const suggestionSet = await aiImportsRepository.findSuggestionSet(db, suggestionSetId, tenantId)
     if (!suggestionSet) throw new Error('Suggestion set was not found')
@@ -1162,8 +1172,12 @@ export const aiImportService = {
     const context: CommandContext = {
       db,
       kv,
+      env: execution?.env,
+      executionCtx: execution?.executionCtx,
       actor: { userId, source: 'ai' },
       tenantScope: tenantId,
+      actorTenantId: tenantId,
+      actorTenantRole,
       requestMeta,
     }
     // AI-originated executions require a verified preview receipt (engine

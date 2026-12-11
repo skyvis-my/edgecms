@@ -34,8 +34,21 @@ vi.mock('@/collections/collections.repository', () => ({
 
 const mockDb = {} as Database
 
+const MODEL_VECTOR_768 = Array.from({ length: 768 }, (_, i) => Number(((i % 97) / 97).toFixed(6)))
+
+function stubModelEmbeddingFetch(): void {
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ result: { data: [MODEL_VECTOR_768] } }),
+  })) as unknown as typeof fetch
+}
+
+
 function vectorEnv(matches: Array<{ id: string; score: number; metadata: Record<string, unknown> }>) {
+  stubModelEmbeddingFetch()
   return {
+    CF_API_TOKEN: 'cf-token',
+    CLOUDFLARE_ACCOUNT_ID: 'cf-account',
     ASSET_VECTORS: { query: vi.fn().mockResolvedValue({ matches }) },
   } as unknown as Env
 }
@@ -103,6 +116,8 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
     await ragService.searchRag({
       db: mockDb,
       env: {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
         ASSET_VECTORS: {
           query: vi.fn().mockResolvedValue({
             matches: [{ ...STALE, id: 'content:global:e1' }],
@@ -114,7 +129,7 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
     expect(entriesRepository.findByIds).toHaveBeenCalledWith(mockDb, ['e1'], 'global')
   })
 
-  it('keeps the Vectorize ranking and metadata for a match D1 still confirms as published', async () => {
+  it('keeps the Vectorize ranking but hydrates title/snippet from D1 (P3-5)', async () => {
     const results = await ragService.searchRag({
       db: mockDb,
       env: vectorEnv([STALE]),
@@ -123,7 +138,24 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
     })
 
     expect(results).toHaveLength(1)
-    expect(results[0]).toMatchObject({ entryId: 'e1', title: 'Secret launch plan', score: 0.95 })
+    // Index metadata title is stale ('Secret launch plan'); D1 row wins.
+    expect(results[0]).toMatchObject({ entryId: 'e1', title: 'ok', snippet: 'ok', score: 0.95 })
+  })
+
+  it('serves an empty snippet — not the index metadata — when D1 text is cleared (ticket 42)', async () => {
+    ;(entriesRepository.findByIds as any).mockResolvedValue([
+      { id: 'e1', collectionId: 'c1', status: 'published', slug: 'launch-post', data: {} },
+    ])
+
+    const results = await ragService.searchRag({
+      db: mockDb,
+      env: vectorEnv([STALE]),
+      query: 'launch',
+      tenantId: 'tenant-a',
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]?.snippet).toBe('')
   })
 
   it('falls through to the authoritative DB ranking when every vectorize match is stale', async () => {

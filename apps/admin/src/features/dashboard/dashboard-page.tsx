@@ -155,8 +155,8 @@ function useHealth() {
   return useQuery<HealthStatus>({
     // Global worker health: intentionally NOT tenant-scoped.
     queryKey: ['health'],
-    queryFn: async () => {
-      const res = await fetch('/api/health')
+    queryFn: async ({ signal }) => {
+      const res = await fetch('/api/health', { signal })
       if (!res.ok) {
         throw new Error('Failed to fetch health status')
       }
@@ -170,7 +170,7 @@ function useHealth() {
 function useDashboardSummary() {
   return useQuery<DashboardSummary>({
     queryKey: currentTenantQueryKey('dashboard', 'summary'),
-    queryFn: () => edenGet<DashboardSummary>('/admin/system/dashboard'),
+    queryFn: ({ signal }) => edenGet<DashboardSummary>('/admin/system/dashboard', { signal }),
     staleTime: 60 * 1000,
     refetchInterval: 60 * 1000,
   })

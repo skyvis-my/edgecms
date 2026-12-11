@@ -2,7 +2,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router'
 import { z } from 'zod'
 import { SignUp } from '@/features/auth/sign-up'
 import { getSessionIfNeeded } from '@/lib/auth-client'
-import { redirectSearchSchema } from '@/lib/redirect'
+import { redirectSearchSchema } from '@/lib/redirect-search-schema'
 
 const searchSchema = z.object({
   onboarding: z.coerce.boolean().optional(),

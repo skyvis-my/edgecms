@@ -73,6 +73,8 @@ export interface TenantReclamationScope {
   collectionsRead: number
   collectionsTruncated: boolean
   assetHandlesRead: number
+  /** Proven by the limit+1 sentinel read (not inferred from counts). */
+  assetsTruncated: boolean
   assetCount: number
   assetBytes: number
   /** Upper bound of `{tenantId}:version:{collection}:{locale}` keys for this tenant. */
@@ -117,6 +119,7 @@ export async function collectTenantReclamationScope(
     collectionsRead: 0,
     collectionsTruncated: false,
     assetHandlesRead: 0,
+    assetsTruncated: false,
     assetCount: 0,
     assetBytes: 0,
     versionKeys: 0,
@@ -165,9 +168,11 @@ export async function collectTenantReclamationScope(
   }
 
   try {
-    const handles = await assetsRepository.findAll(db, tenant.id, {
-      limit: TENANT_DELETE_ASSET_HANDLE_CAP,
-    })
+    const { rows: handles, truncated: assetsTruncated } =
+      await assetsRepository.findAllWithTruncation(db, tenant.id, {
+        limit: TENANT_DELETE_ASSET_HANDLE_CAP,
+      })
+    scope.assetsTruncated = assetsTruncated
     scope.assetHandlesRead = handles.length
     for (const asset of handles) {
       // Spelled by the helper that writes the response header: a purge that
@@ -337,7 +342,7 @@ export async function reclaimDeletedTenant(params: {
       assetBytes: scope.assetBytes,
       r2Prefix: `tenants/${tenant.id}/assets/`,
       purgeHandles: scope.assetHandlesRead,
-      handlesTruncated: scope.assetCount > scope.assetHandlesRead,
+      handlesTruncated: scope.assetsTruncated || scope.assetCount > scope.assetHandlesRead,
       detail: 'asset rows still have deleted_at NULL after the tenant is gone, so gcSoftDeleted never selects them and no r2_gc_outbox row exists: the R2 objects stay billed with no reclaim path',
     })
   }

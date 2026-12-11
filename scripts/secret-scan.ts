@@ -338,6 +338,9 @@ export async function main(argv: string[]): Promise<number> {
   let scanned = 0
   let skippedBinary = 0
   let skippedTooLarge = 0
+  // Ticket 47: unreadable and oversized candidates are NOT skipped clean —
+  // a credential in either would pass unseen. Collect and fail closed.
+  const unscannable: string[] = []
   for (const rel of candidates) {
     const file = Bun.file(root + "/" + rel)
     let size = -1
@@ -349,12 +352,14 @@ export async function main(argv: string[]): Promise<number> {
     if (size <= 0) continue // empty or deleted-but-tracked
     if (size > MAX_FILE_BYTES) {
       skippedTooLarge += 1
+      unscannable.push(rel)
       continue
     }
     let bytes: Uint8Array
     try {
       bytes = await file.bytes()
     } catch {
+      unscannable.push(rel)
       continue
     }
     if (bytes.includes(0)) {
@@ -364,6 +369,15 @@ export async function main(argv: string[]): Promise<number> {
     scanned += 1
     for (const hit of scanText(rel, new TextDecoder().decode(bytes))) hits.push(hit)
     if (hits.length > 4096) break // runaway guard; the verdict is FAIL regardless
+  }
+
+  if (unscannable.length > 0) {
+    const shown = unscannable.slice(0, 10).join(", ")
+    const more = unscannable.length > 10 ? ` (+${unscannable.length - 10} more)` : ""
+    console.log(
+      `SUMMARY|fail|secret scan could not scan ${unscannable.length} candidate(s) (${mode}): ${shown}${more}; a credential there would pass unseen, fail closed`,
+    )
+    return 2
   }
 
   if (scanned === 0 && skippedBinary === 0 && skippedTooLarge === 0) {

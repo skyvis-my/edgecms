@@ -179,7 +179,8 @@ describe('optimistic CAS (sequential path)', () => {
       'e1',
       2,
       expect.objectContaining({ version: 4 }),
-      't1'
+      't1',
+      undefined
     )
     expect(repo.createVersion).not.toHaveBeenCalled()
   })

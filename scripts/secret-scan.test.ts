@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { main, mask, scanText } from "./secret-scan"
@@ -69,6 +69,56 @@ describe("secret-scan", () => {
 
       expect(logs.some((l) => l === "MODE|explicit-list")).toBe(true)
       expect(logs.some((l) => l.startsWith("SUMMARY|fail|"))).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("fails closed on an oversized candidate even when other files scan clean (ticket 47)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "secret-scan-oversized-"))
+    try {
+      writeFileSync(join(dir, "clean.txt"), "nothing to see here\n")
+      // 2 MiB + change: over MAX_FILE_BYTES, so it cannot be scanned.
+      writeFileSync(join(dir, "big-blob.txt"), "x".repeat(2 * 1024 * 1024 + 1))
+
+      const logs: string[] = []
+      const origLog = console.log
+      console.log = (...args: unknown[]) => logs.push(args.join(" "))
+      try {
+        const code = await main([dir])
+        expect(code).toBe(2)
+      } finally {
+        console.log = origLog
+      }
+
+      expect(logs.some((l) => l.includes("SUMMARY|fail|") && l.includes("big-blob.txt"))).toBe(true)
+      expect(logs.some((l) => l.startsWith("SUMMARY|pass|"))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("fails closed on an unreadable candidate even when other files scan clean (ticket 47)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "secret-scan-unreadable-"))
+    try {
+      writeFileSync(join(dir, "clean.txt"), "nothing to see here\n")
+      const locked = join(dir, "locked.txt")
+      writeFileSync(locked, "cannot read this\n")
+      chmodSync(locked, 0o000)
+
+      const logs: string[] = []
+      const origLog = console.log
+      console.log = (...args: unknown[]) => logs.push(args.join(" "))
+      let code = -1
+      try {
+        code = await main([dir])
+      } finally {
+        console.log = origLog
+        chmodSync(locked, 0o644)
+      }
+
+      expect(code).toBe(2)
+      expect(logs.some((l) => l.includes("SUMMARY|fail|") && l.includes("locked.txt"))).toBe(true)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

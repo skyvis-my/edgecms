@@ -202,15 +202,21 @@ describe('webhook delivery trace propagation', () => {
     expect(headers['x-webhook-delivery-id']).toBe(headers['x-request-id'])
   })
 
-  it('webhook-configured headers keep precedence over trace headers', async () => {
+  it('owned trace headers win over webhook-configured headers (ticket 4a)', async () => {
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(
       createOrm({ 'x-request-id': 'custom-id' })
     )
 
     await handleQueue(createBatch(), { DB: {} } as unknown as Env)
 
+    // x-request-id is an owned trace header: a configured value is stripped
+    // at send (and denied at write), so receiver dedup identity can never be
+    // spoofed by webhook config.
     const headers = capturedHeaders()
-    expect(headers['x-request-id']).toBe('custom-id')
+    expect(headers['x-request-id']).not.toBe('custom-id')
+    expect(headers['x-request-id']).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+    )
     expect(headers.traceparent).toMatch(TRACEPARENT_REGEX)
   })
 })

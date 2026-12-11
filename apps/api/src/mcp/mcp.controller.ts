@@ -1,12 +1,13 @@
 import { Elysia } from 'elysia'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
-import { createAuth } from '@/auth/auth'
+import { createAuthForEnv } from '@/auth/auth'
 import { getSessionForRequest } from '@/auth/session-cache'
 import type { CommandContext } from '@/commands/engine'
+import { getCommandExecutionCtx } from '@/commands/commands.controller'
 import type { Database } from '@/database/db'
-import { isDevEnvironment, type Env } from '@/env'
+import type { Env } from '@/env'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
-import type { TenantContext } from '@/tenants/tenant-context'
+import { resolveRequestMembershipRole, type TenantContext } from '@/tenants/tenant-context'
 import { getRequestPathname, getRequestUrl } from '@/shared/utils/request-url'
 import { resolveActorSessionDetails } from '@/auth/rbac'
 import {
@@ -51,6 +52,25 @@ function asMcpRole(role: unknown): McpActorRole | undefined {
   return undefined
 }
 
+/**
+ * Non-cryptographic fingerprint of a machine API key, used only as a stable,
+ * non-sensitive actor label. The key prefix itself must never be persisted
+ * (actor ids land in command envelopes and audit rows), and two keys sharing
+ * a prefix must not collide as one principal.
+ */
+function mcpKeyFingerprint(key: string): string {
+  let h1 = 0xdeadbeef
+  let h2 = 0x41c6ce57
+  for (let i = 0; i < key.length; i += 1) {
+    const ch = key.charCodeAt(i)
+    h1 = Math.imul(h1 ^ ch, 2654435761)
+    h2 = Math.imul(h2 ^ ch, 1597334677)
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${(h2 >>> 0).toString(16).padStart(8, '0')}${(h1 >>> 0).toString(16).padStart(8, '0')}`
+}
+
 async function resolveMcpAuth(
   request: Request,
   headers: Record<string, string | undefined>,
@@ -84,7 +104,7 @@ async function resolveMcpAuth(
       // rights, but still scoped to the resolved tenant by the command ctx.
       return {
         authenticated: true,
-        actorId: `mcp-key-${cleanKey.slice(0, 8)}`,
+        actorId: `mcp-key-${mcpKeyFingerprint(cleanKey)}`,
         actorRole: 'admin',
       }
     }
@@ -94,20 +114,7 @@ async function resolveMcpAuth(
   // 3. Fallback check for session cookie if not pre-populated
   try {
     const baseURL = getRequestUrl(request).origin
-    const auth = createAuth(workerEnv.DB, {
-      secret: workerEnv.BETTER_AUTH_SECRET,
-      baseURL,
-      allowDevOrigins: isDevEnvironment(workerEnv),
-      entra: {
-        clientId: workerEnv.ENTRA_CLIENT_ID,
-        clientSecret: workerEnv.ENTRA_CLIENT_SECRET,
-        tenantId: workerEnv.ENTRA_TENANT_ID,
-      },
-      google: {
-        clientId: workerEnv.GOOGLE_CLIENT_ID,
-        clientSecret: workerEnv.GOOGLE_CLIENT_SECRET,
-      },
-    })
+    const auth = createAuthForEnv(workerEnv, baseURL)
     const session = await getSessionForRequest(auth, request)
     if (session?.user?.id) {
       // Prefer the role carried on the session/user; fall back to the shared
@@ -169,16 +176,30 @@ async function handleMcpRequest(ctx: McpRequestContext) {
     }
   }
 
+  // W4-02: session/fast actors may be tenant owner/editor personas whose
+  // global role is 'viewer'; thread the scope-bound membership role so the
+  // engine and the MCP mutation gate agree with the HTTP boundary. Static
+  // API keys (mcp-key-*) are operator machine secrets with their own
+  // actorRole and no membership row to resolve.
+  const actorTenantRole =
+    tenantCtx && auth.actorId && !auth.actorId.startsWith('mcp-key-')
+      ? await resolveRequestMembershipRole(db, request, auth.actorId, tenantCtx)
+      : undefined
+
   const commandContext: CommandContext = {
     db,
     kv,
     env: workerEnv,
+    // Ticket 42: anchor deferred work (RAG index/teardown) to the request.
+    executionCtx: getCommandExecutionCtx(ctx),
     actor: {
       userId: auth.actorId,
       source: 'ai',
     },
     actorRole: auth.actorRole ?? 'viewer',
     tenantScope: tenantCtx?.tenant.id,
+    actorTenantId: tenantCtx?.tenant.id,
+    actorTenantRole,
     requestMeta: {
       requestId: ctx.requestId ?? crypto.randomUUID(),
       pathname: requestPathname,

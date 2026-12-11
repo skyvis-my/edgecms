@@ -84,6 +84,32 @@ describe('retentionService', () => {
       expect(mockDelete).toHaveBeenCalledTimes(1)
     })
 
+    it('pages the full history instead of one blob page (W4-03)', async () => {
+      const now = new Date()
+      const entry = makeEntry({ id: 'entry1', version: 250 })
+      const all: EntryVersionRow[] = []
+      for (let i = 250; i >= 1; i--) {
+        all.push(makeVersion({ id: `v${i}`, version: i, createdAt: now.toISOString() }))
+      }
+      mockRepo.findById.mockResolvedValue(entry)
+      // Fallback seam pages by offset (repo caps one page at 100 rows).
+      mockRepo.findVersions.mockImplementation(
+        async (_db: unknown, _entryId: string, opts?: { limit?: number; offset?: number }) => {
+          const limit = opts?.limit ?? 100
+          const offset = opts?.offset ?? 0
+          return all.slice(offset, offset + limit)
+        }
+      )
+
+      const result = await retentionService.enforceRetention(mockDb, 'entry1', { maxVersions: 50 })
+
+      // 249 non-current versions, keep newest 50 -> 199 pruned across
+      // multiple DELETE chunks (100 per statement).
+      expect(result.deleted).toBe(199)
+      expect(result.kept).toBe(51)
+      expect(mockDelete).toHaveBeenCalledTimes(2)
+    })
+
     it('deletes versions older than 90 days', async () => {
       const now = new Date()
       const oldDate = new Date(now.getTime() - 100 * 24 * 60 * 60 * 1000) // 100 days ago

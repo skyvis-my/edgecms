@@ -20,8 +20,8 @@ import { systemService } from './system.service'
  * super-admin reading globally. A caller who is merely authenticated but has no
  * resolved tenant gets the `'global'` PARTITION instead — a truthy string, so all
  * three dashboard summarizers take their scoped branch, including
- * `assetsRepository.summarizeUsage`, whose own `resolveTenantScope` would otherwise
- * be the only thing standing between it and a cross-tenant sum.
+ * `assetsRepository.summarizeUsage` (the service maps its `undefined` input to
+ * the explicit `'global'` partition; the repository itself is fail-closed).
  *
  * Hoisted because the previous shape duplicated this expression per route and one
  * of the three copies drifted: `/dashboard` passed `tenantCtx?.tenant.id` straight
@@ -90,7 +90,7 @@ export const systemController = new Elysia({ prefix: '/api/admin/system' })
 
     if (!env || !env.PUBLISH_SCHEDULER) {
       set.status = 500
-      return { success: false as const, error: 'Scheduler binding unavailable' }
+      return createErrorEnvelope('INTERNAL_ERROR', 'Scheduler binding unavailable')
     }
 
     // Tenant scoping comes from the same resolver as the read routes, so a sweep

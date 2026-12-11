@@ -20,9 +20,10 @@ vi.mock('@/commands/engine', () => ({
   executeCommand: mockExecuteCommand,
 }))
 
+const mockIncrementVersion = vi.fn().mockResolvedValue(1)
 vi.mock('@/cache/kv.service', () => ({
   kvService: {
-    incrementVersion: vi.fn().mockResolvedValue(1),
+    incrementVersion: (...args: unknown[]) => mockIncrementVersion(...args),
   },
 }))
 
@@ -186,5 +187,32 @@ describe('PublishScheduler: command-level failure re-queue (c4 item 1)', () => {
       'scheduler_transition_exhausted',
       expect.objectContaining({ entryId: 'entry-1', retryCount: 10 })
     )
+  })
+
+  it('does not requeue when the post-success KV version bump fails (P3-8)', async () => {
+    mockExecuteCommand.mockResolvedValue(successResult)
+    mockIncrementVersion.mockRejectedValueOnce(new Error('kv unavailable'))
+    const pastTime = new Date(Date.now() - 60_000).toISOString()
+    await scheduler.addPendingTransition('entry-1', 'publish', pastTime, {
+      collectionSlug: 'articles',
+    })
+
+    await scheduler.alarm()
+
+    // The command committed; the failed bump is logged, not retried.
+    expect(state.getQueue()).toHaveLength(0)
+    expect(mockExecuteCommand).toHaveBeenCalledTimes(1)
+  })
+
+  it('executes scopeless transitions under the global tenant scope (P2-6)', async () => {
+    mockExecuteCommand.mockResolvedValue(successResult)
+    const pastTime = new Date(Date.now() - 60_000).toISOString()
+    await scheduler.addPendingTransition('entry-1', 'publish', pastTime)
+
+    await scheduler.alarm()
+
+    const ctx = mockExecuteCommand.mock.calls[0]?.[0] as { tenantScope?: string }
+    expect(ctx.tenantScope).toBe('global')
+    expect(state.getQueue()).toHaveLength(0)
   })
 })

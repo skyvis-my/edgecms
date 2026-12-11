@@ -75,7 +75,7 @@ describe('useEntriesByIds canonical batch key', () => {
 
     // The canonical id list is what reaches the server, so duplicates must not
     // be forwarded as extra ids either.
-    expect(edenGet).toHaveBeenCalledWith('/admin/entries/batch?ids=e-1,e-2')
+    expect(edenGet).toHaveBeenCalledWith('/admin/entries/batch?ids=e-1,e-2', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('scopes the batch cache key to the active tenant', async () => {

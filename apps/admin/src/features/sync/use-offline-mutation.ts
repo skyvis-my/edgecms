@@ -1,9 +1,12 @@
 import { type QueryClient, useMutation, useQueryClient } from '@tanstack/react-query'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
 import { commandScopeForTenant } from './command-scope'
-import { db } from './local-db'
-import { canQueueOfflineMutation, type OfflineHttpMethod } from './offline-http-queue'
-import { useSyncStore } from './sync-store'
+import type { OfflineHttpMethod } from './offline-http-queue'
+
+// The sync engine (Dexie/local-db) is loaded lazily inside the mutation
+// paths below: this hook is imported by feature api modules that route
+// shells pull into the entry chunk, and a static import here puts the
+// whole Dexie stack into the initial preload.
 
 export type OfflineMutationDescriptor<TVariables> = {
   method: OfflineHttpMethod
@@ -31,6 +34,10 @@ async function enqueueHttpMutationCommand(request: {
   path: string
   body?: unknown
 }): Promise<void> {
+  const [{ db }, { useSyncStore }] = await Promise.all([
+    import('./local-db'),
+    import('./sync-store'),
+  ])
   await db.commandQueue.add({
     envelope: {
       type: 'httpMutation',
@@ -90,6 +97,7 @@ export function useOfflineMutation<TData, TVariables, TContext = unknown>(
       try {
         return await config.runOnline(variables)
       } catch (error) {
+        const { canQueueOfflineMutation } = await import('./offline-http-queue')
         if (!canQueueOfflineMutation(error)) {
           throw error
         }

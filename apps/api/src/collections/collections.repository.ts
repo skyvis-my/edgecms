@@ -1,4 +1,5 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm'
+import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import { collections, entries } from '@/database/schema'
 
@@ -26,16 +27,49 @@ function resolveTenantScope(tenantId?: string): string {
  * (dependency injection) so callers can pass in the request-scoped
  * database connection created from the D1 binding.
  */
+export const COLLECTIONS_BATCH_MAX_IDS = 1000
+
 export const collectionsRepository = {
-  /** List all collections ordered by creation date (newest first). */
+  /**
+   * List all collections ordered by creation date (newest first).
+   *
+   * The 100-row cap is a hard ceiling with NO truncation signal in this
+   * shape — callers that must not silently lose collections (schema
+   * snapshots, cache warming, MCP) use `findAllWithTruncation` instead.
+   * The ORDER BY is load-bearing: without it the surviving 100 of >100
+   * rows are nondeterministic between calls (W5-03 P2).
+   */
   async findAll(db: Database, tenantId?: string): Promise<CollectionRow[]> {
     const tenantScope = resolveTenantScope(tenantId)
     return db
       .select()
       .from(collections)
       .where(eq(collections.tenantId, tenantScope))
+      .orderBy(desc(collections.createdAt), desc(collections.id))
       .limit(100)
       .all()
+  },
+
+  /**
+   * `findAll` variant that PROVES truncation with a limit+1 sentinel row:
+   * reads one extra row and drops it, so `truncated` is observed fact, not
+   * inferred from `rows.length === limit` at an exact-fit boundary.
+   */
+  async findAllWithTruncation(
+    db: Database,
+    tenantId?: string,
+    limit = 100
+  ): Promise<{ rows: CollectionRow[]; truncated: boolean }> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const capped = Number.isFinite(limit) ? Math.min(1000, Math.max(1, Math.floor(limit))) : 100
+    const rows = await db
+      .select()
+      .from(collections)
+      .where(eq(collections.tenantId, tenantScope))
+      .orderBy(desc(collections.createdAt), desc(collections.id))
+      .limit(capped + 1)
+      .all()
+    return { rows: rows.slice(0, capped), truncated: rows.length > capped }
   },
 
   /** Find a single collection by its primary key. */
@@ -78,12 +112,27 @@ export const collectionsRepository = {
 
   /** Find multiple collections by ID in a single query (batch loader for N+1 avoidance). */
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<CollectionRow[]> {
-    const uniqueIds = [...new Set(ids)].slice(0, 100)
+    const uniqueIds = [...new Set(ids)]
+    // Hard cap (W5-03 P3): chunking made the call unbounded — a future caller
+    // with a large id set would fan out into unbounded sequential queries
+    // and accumulate every row in memory. Legit callers hold <=100 ids.
+    if (uniqueIds.length > COLLECTIONS_BATCH_MAX_IDS) {
+      throw new Error(`Maximum ${COLLECTIONS_BATCH_MAX_IDS} IDs per batch request`)
+    }
     if (uniqueIds.length === 0) return []
-    const { inArray, and } = await import('drizzle-orm')
     const tenantScope = resolveTenantScope(tenantId)
-    const conditions = [inArray(collections.id, uniqueIds), eq(collections.tenantId, tenantScope)]
-    return db.select().from(collections).where(and(...conditions)).limit(100).all()
+    if (uniqueIds.length > 100) {
+      // Chunked instead of silently truncated (W4-03): callers passing
+      // >100 ids previously lost every row past the first slice, silently.
+      logger.warn('collections_findbyids_chunked', { requested: uniqueIds.length })
+    }
+    const rows: CollectionRow[] = []
+    for (let offset = 0; offset < uniqueIds.length; offset += 100) {
+      const chunk = uniqueIds.slice(offset, offset + 100)
+      const conditions = [inArray(collections.id, chunk), eq(collections.tenantId, tenantScope)]
+      rows.push(...(await db.select().from(collections).where(and(...conditions)).limit(100).all()))
+    }
+    return rows
   },
 
   /** Insert a new collection row. */
@@ -131,12 +180,20 @@ export const collectionsRepository = {
    * collection grew. Callers ask for `cap + 1` and treat the extra row as "there
    * were more" without paying for a second COUNT.
    */
-  async findEntryIds(db: Database, collectionId: string, limit: number): Promise<string[]> {
+  async findEntryIds(
+    db: Database,
+    collectionId: string,
+    limit: number,
+    afterId?: string
+  ): Promise<string[]> {
     if (limit <= 0) return []
+    const condition = afterId
+      ? and(eq(entries.collectionId, collectionId), gt(entries.id, afterId))
+      : eq(entries.collectionId, collectionId)
     const rows = await db
       .select({ id: entries.id })
       .from(entries)
-      .where(eq(entries.collectionId, collectionId))
+      .where(condition)
       .orderBy(entries.id)
       .limit(limit)
       .all()

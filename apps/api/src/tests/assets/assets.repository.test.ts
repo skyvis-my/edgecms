@@ -38,25 +38,27 @@ describe('assetsRepository', () => {
       },
     ])
 
-    const byId = await assetsRepository.findById(db as unknown as Database, 'a1')
+    const byId = await assetsRepository.findById(db as unknown as Database, 'a1', 'global')
     expect(byId).toBeDefined()
 
     const matchedVariant = await assetsRepository.findVariant(
       db as unknown as Database,
       'a1',
       'md',
-      'webp'
+      'webp',
+      'global'
     )
     expect(matchedVariant).toEqual(variant)
 
     const updated = await assetsRepository.updateFilename(
       db as unknown as Database,
       'a1',
-      'folder/x.png'
+      'folder/x.png',
+      'global'
     )
     expect(updated).toBeDefined()
 
-    const deletedIds = await assetsRepository.deleteByIds(db as unknown as Database, ['a1'])
+    const deletedIds = await assetsRepository.deleteByIds(db as unknown as Database, ['a1'], 'global')
     expect(deletedIds).toEqual(['a1'])
   })
 
@@ -65,7 +67,7 @@ describe('assetsRepository', () => {
       selectResults: [[{ id: 'a1' }]],
     })
 
-    const deletedIds = await assetsRepository.softDeleteByIds(db as unknown as Database, ['a1'])
+    const deletedIds = await assetsRepository.softDeleteByIds(db as unknown as Database, ['a1'], 'global')
 
     expect(deletedIds).toEqual(['a1'])
     expect((db.update as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0)
@@ -76,7 +78,7 @@ describe('assetsRepository', () => {
       selectResults: [[]],
     })
 
-    const result = await assetsRepository.findById(db as unknown as Database, 'soft-deleted')
+    const result = await assetsRepository.findById(db as unknown as Database, 'soft-deleted', 'global')
     expect(result).toBeUndefined()
   })
 
@@ -143,3 +145,40 @@ function createChainableDb(opts: { selectResults?: unknown[][]; returningResult?
     delete: vi.fn().mockReturnValue(mutationChain),
   }
 }
+
+describe('assetsRepository tenant scope and batch caps (W4-03)', () => {
+  it('throws fail-closed when tenant scope is omitted', async () => {
+    const db = createChainableDb({ selectResults: [[]] })
+    await expect(assetsRepository.findById(db as unknown as Database, 'a1')).rejects.toThrow(
+      'Tenant scope is required'
+    )
+    await expect(
+      assetsRepository.findByIds(db as unknown as Database, ['a1'])
+    ).rejects.toThrow('Tenant scope is required')
+  })
+
+  it('throws when a batch exceeds 100 ids (repository backstop)', async () => {
+    const db = createChainableDb({ selectResults: [[]] })
+    const ids = Array.from({ length: 101 }, (_, i) => `a${i}`)
+    await expect(
+      assetsRepository.findByIds(db as unknown as Database, ids, 'global')
+    ).rejects.toThrow('Maximum 100 IDs per batch request')
+    await expect(
+      assetsRepository.deleteByIds(db as unknown as Database, ids, 'global')
+    ).rejects.toThrow('Maximum 100 IDs per batch request')
+    await expect(
+      assetsRepository.softDeleteByIds(db as unknown as Database, ids, 'global')
+    ).rejects.toThrow('Maximum 100 IDs per batch request')
+    await expect(
+      assetsRepository.findByIdsIncludingDeleted(db as unknown as Database, ids, 'global')
+    ).rejects.toThrow('Maximum 100 IDs per batch request')
+  })
+
+  it('caps duplicate-heavy batches by unique count, not raw length', async () => {
+    const db = createChainableDb({ selectResults: [[], []] })
+    const ids = Array.from({ length: 250 }, () => 'a1')
+    await expect(
+      assetsRepository.findByIds(db as unknown as Database, ids, 'global')
+    ).resolves.toEqual([])
+  })
+})

@@ -230,23 +230,30 @@ dispatch the workflow with `allow_destructive_migrations=true`. The environment
 approval gate (`production` / `staging`) still has to be approved by a reviewer,
 so the override is a two-person action, not a self-service bypass.
 
-### Schema Hotfix Without `db:generate`
+### Schema Changes: `db:generate` and the Hotfix Path
 
-`bun run --filter edgecms-api db:generate` is **still intentionally blocked** by
-`apps/api/drizzle/check-migration-journal.mjs` until an owner reconciles the
-snapshot chain (snapshots stop at `0025`) and decides what to do about the
-duplicate `0006_*` / `0033_*` numeric prefixes. The journal itself is now
-re-baselined to describe every file on disk in filename order
-(`bun scripts/rebase-migration-journal.ts`, idempotent), so drift is no longer
-the blocker — the snapshot gap is. Ship urgent schema changes as a hand-written
+`bun run --filter edgecms-api db:generate` is available: the journal guard
+(`apps/api/drizzle/check-migration-journal.mjs`) exits 0. The snapshot chain
+was reconciled on 2026-12-11 — a bridge `0038_snapshot.json` (chained to the
+0025 snapshot) describes the current TS schema, derived with drizzle-kit and
+cross-checked against a DB built from all 43 migrations plus read-only live
+staging/production dumps. The duplicate `0006_*` / `0033_*` numeric prefixes
+are frozen exact sets (production `d1_migrations` records them by filename —
+never rename them); the guard warns on those sets and hard-fails any new
+duplicate prefix. Residual live drift deliberately not encoded in the
+snapshot (legacy column defaults, two DB-only indexes, live-only auth objects
+such as `session.mfaVerified`) is tracked separately in the guard header.
+The journal describes every file on disk in filename order
+(`bun scripts/rebase-migration-journal.ts`, idempotent).
+
+For reverse or emergency changes, still ship a hand-written
 `drizzle/migrations/00NN_<name>.sql` plus a journal entry appended by
 `rebase-migration-journal.ts`; the deploy workflows apply by filename and never
-read the journal.
-
-The journal entry must carry `breakpoints: true` and keep tag order equal to
-filename sort order, otherwise `scripts/migration-journal-parity.test.ts` (run by
-`bun run check:tests`) fails. The full procedure, including the SQLite
-conditional-DDL trap, is the **EMERGENCY HOTFIX PATH** at the top of
+read the journal. The journal entry must carry `breakpoints: true` and keep tag
+order equal to filename sort order, otherwise
+`scripts/migration-journal-parity.test.ts` (run by `bun run check:tests`) fails.
+The full procedure, including the SQLite conditional-DDL trap, is the
+**EMERGENCY HOTFIX PATH** at the top of
 `apps/api/drizzle/check-migration-journal.mjs`.
 
 ### Migration Rollback Semantics

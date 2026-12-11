@@ -655,9 +655,9 @@ describe('publicController', () => {
       new Request('http://localhost/api/public/preview-token/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        // Ticket 48: body schema is closed; tenantSlug is mount-derived only.
         body: JSON.stringify({
           token: json.token,
-          tenantSlug: 'acme-corp',
         }),
       })
     )

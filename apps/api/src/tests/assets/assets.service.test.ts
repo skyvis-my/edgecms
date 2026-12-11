@@ -12,6 +12,7 @@ vi.mock('../../assets/assets.repository', () => ({
     findByIds: vi.fn(),
     findByIdsIncludingDeleted: vi.fn(),
     findSoftDeletedBefore: vi.fn(),
+    findSoftDeletedTenantIds: vi.fn().mockResolvedValue([]),
     softDeleteByIds: vi.fn(),
     deleteByIds: vi.fn(),
   },
@@ -39,6 +40,7 @@ const mockRepo = assetsRepository as unknown as {
   findByIds: ReturnType<typeof vi.fn>
   findByIdsIncludingDeleted: ReturnType<typeof vi.fn>
   findSoftDeletedBefore: ReturnType<typeof vi.fn>
+  findSoftDeletedTenantIds: ReturnType<typeof vi.fn>
   softDeleteByIds: ReturnType<typeof vi.fn>
   deleteByIds: ReturnType<typeof vi.fn>
 }

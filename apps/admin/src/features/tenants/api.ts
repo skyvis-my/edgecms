@@ -178,7 +178,7 @@ export function useCurrentTenantSlug() {
 export function useTenants(enabled = true) {
   return useQuery({
     queryKey: tenantsKeys.all,
-    queryFn: async () => edenGet<Tenant[]>('/admin/tenants'),
+    queryFn: async ({ signal }) => edenGet<Tenant[]>('/admin/tenants', { signal }),
     enabled,
     staleTime: 10 * 60 * 1000,
   })
@@ -189,7 +189,7 @@ export function useTenantWorkspaces(userId: unknown) {
   const workspaceUserId = typeof userId === 'string' ? userId : null
   return useQuery({
     queryKey: ['tenant-workspaces', workspaceUserId],
-    queryFn: () => edenGet<TenantWorkspace[]>('/me/tenants'),
+    queryFn: ({ signal }) => edenGet<TenantWorkspace[]>('/me/tenants', { signal }),
     enabled: !!workspaceUserId,
   })
 }
@@ -200,7 +200,7 @@ export function useTenantWorkspaces(userId: unknown) {
 export function useTenant(slug: string) {
   return useQuery({
     queryKey: tenantsKeys.detail(slug),
-    queryFn: async () => edenGet<TenantDetail>(`/admin/tenants/${slug}`),
+    queryFn: async ({ signal }) => edenGet<TenantDetail>(`/admin/tenants/${slug}`, { signal }),
     enabled: !!slug,
     staleTime: 10 * 60 * 1000,
   })

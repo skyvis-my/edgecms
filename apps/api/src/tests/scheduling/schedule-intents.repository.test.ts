@@ -35,9 +35,15 @@ function chainableSelect(rows: unknown[]) {
   const all = vi.fn(async () => rows)
   const limit = vi.fn(() => ({ all }))
   const orderBy = vi.fn(() => ({ limit, all }))
-  const where = vi.fn(() => ({ orderBy, limit, all }))
+  // .get() backs the sweeper's cancelled-branch re-read (W5-08): the first
+  // row's status/nextAttemptAt stand in for the stored intent row.
+  const get = vi.fn(async () => {
+    const row = rows[0] as { status?: unknown; nextAttemptAt?: unknown } | undefined
+    return row ? { status: row.status, nextAttemptAt: row.nextAttemptAt ?? null } : undefined
+  })
+  const where = vi.fn(() => ({ orderBy, limit, all, get }))
   const from = vi.fn(() => ({ where }))
-  return { select: vi.fn(() => ({ from })), all, limit, orderBy, where }
+  return { select: vi.fn(() => ({ from })), all, limit, orderBy, where, get }
 }
 
 function chainableUpdate(returningRows: unknown[] = [{ id: 'x' }]) {
@@ -86,7 +92,13 @@ describe('scheduleIntentsRepository', () => {
 
     expect(update).toHaveBeenCalledTimes(1)
     expect(set).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'pending', scheduledAt: '2026-10-20T00:00:00.000Z' })
+      expect.objectContaining({
+        status: 'pending',
+        scheduledAt: '2026-10-20T00:00:00.000Z',
+        // W5-08: a fresh write resets the exhaustion counter so a reschedule
+        // after MAX_ATTEMPTS is claimable again.
+        attempts: 0,
+      })
     )
     expect(where).toHaveBeenCalledTimes(1)
     expect(returning).toHaveBeenCalledTimes(1)
@@ -107,6 +119,12 @@ describe('scheduleIntentsRepository', () => {
     expect(insert).toHaveBeenCalledTimes(1)
     expect(values).toHaveBeenCalledTimes(1)
     expect(onConflictDoUpdate).toHaveBeenCalledTimes(1)
+    // W5-08: the on-conflict overwrite path also resets attempts.
+    expect(onConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        set: expect.objectContaining({ attempts: 0, status: 'pending' }),
+      })
+    )
   })
 
   it('upsertIntent is a safe no-op on drivers without update/insert', async () => {
@@ -170,19 +188,24 @@ describe('sweepScheduleIntents', () => {
     )
   })
 
-  it('marks rescheduled intents stale without touching the DO', async () => {
+  it('marks rescheduled intents stale after disarming the DO arm (W5-08)', async () => {
     mockEntriesRepository.findById.mockResolvedValue({
       id: 'e1',
       status: 'scheduled',
       publishAt: '2026-10-21T00:00:00.000Z',
       unpublishAt: null,
     })
+    mockSchedulerService.cancelSchedule.mockResolvedValue(undefined)
 
     const result = await sweepScheduleIntents(sweepDb([INTENT]), env)
 
     expect(result.stale).toBe(1)
     expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
-    expect(mockSchedulerService.cancelSchedule).not.toHaveBeenCalled()
+    // Cancel-first: the superseded arm is disarmed before the intent settles,
+    // so no zombie transition remains queued in the DO.
+    expect(mockSchedulerService.cancelSchedule).toHaveBeenCalledWith(env, 'e1', 'publish', {
+      tenantScope: 't1',
+    })
   })
 
   it('marks intents for deleted entries stale', async () => {

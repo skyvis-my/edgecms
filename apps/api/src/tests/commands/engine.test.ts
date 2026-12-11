@@ -1125,6 +1125,34 @@ describe('executeCommand', () => {
       reserveSpy.mockRestore()
     })
 
+    it('reports success when the ledger write fails after the handler committed (W5-08)', async () => {
+      const { commandsRepository } = await import('../../commands/commands.repository')
+      const insertSpy = vi
+        .spyOn(commandsRepository, 'insertProcessedCommand')
+        .mockRejectedValue(new Error('D1 unavailable'))
+
+      mockCreateEntry.mockResolvedValue({
+        success: true,
+        data: { id: 'e1', title: 'Committed' },
+        auditEntries: [],
+      })
+
+      const result = await executeCommand(ctx, {
+        type: 'createEntry',
+        payload: { collectionId: 'c1', data: { title: 'Committed' } },
+        actor: { userId: 'user1', source: 'admin' },
+        timestamp: new Date().toISOString(),
+      })
+
+      // The mutation committed, so the outcome is success — never a false
+      // INTERNAL_ERROR that would make callers retry a committed command.
+      expect(result.status).toBe('success')
+      expect(result.data).toEqual({ id: 'e1', title: 'Committed' })
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+
+      insertSpy.mockRestore()
+    })
+
     it('returns IDEMPOTENCY_CONFLICT when concurrent collision occurs with different payload', async () => {
       const { commandsRepository } = await import('../../commands/commands.repository')
       let findCount = 0

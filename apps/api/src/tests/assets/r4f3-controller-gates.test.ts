@@ -154,6 +154,30 @@ describe('POST /upload declared-size gate', () => {
     expect(body.error?.code).toBe('PAYLOAD_TOO_LARGE')
   })
 
+  it('refuses an undeclared (chunked) upload with 411 before any buffering', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"file":"chunked"}'))
+        controller.close()
+      },
+    })
+    const request = new Request(`http://localhost${UPLOAD_PATH}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: stream,
+      duplex: 'half',
+    })
+    expect(request.headers.get('content-length')).toBeNull()
+
+    const response = await makeTenantApp('admin').handle(request)
+
+    expect(response.status).toBe(411)
+    expect(mockService.upload).not.toHaveBeenCalled()
+    const body = (await response.json()) as { success: boolean; error?: { code?: string } }
+    expect(body.success).toBe(false)
+    expect(body.error?.code).toBe('LENGTH_REQUIRED')
+  })
+
   it('refuses a body over the tenant cap before the upload payload is handled', async () => {
     const app = new Elysia()
       .derive(() => ({
@@ -196,7 +220,18 @@ describe('POST /upload declared-size gate', () => {
     const response = await makeTenantApp('admin').handle(
       new Request(`http://localhost${UPLOAD_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(
+            new TextEncoder().encode(
+              JSON.stringify({
+                filename: 'image.jpg',
+                mimeType: 'image/jpeg',
+                contentBase64: btoa('hello'),
+              })
+            ).byteLength
+          ),
+        },
         body: JSON.stringify({
           filename: 'image.jpg',
           mimeType: 'image/jpeg',
@@ -214,7 +249,18 @@ describe('POST /upload filename requirement', () => {
       const response = await makeTenantApp('admin').handle(
         new Request(`http://localhost${UPLOAD_PATH}`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': String(
+              new TextEncoder().encode(
+                JSON.stringify({
+                  filename,
+                  mimeType: 'image/jpeg',
+                  contentBase64: btoa('hello'),
+                })
+              ).byteLength
+            ),
+          },
           body: JSON.stringify({
             filename,
             mimeType: 'image/jpeg',

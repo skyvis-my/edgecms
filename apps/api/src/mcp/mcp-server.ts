@@ -1,6 +1,8 @@
 import type { CommandContext } from '@/commands/engine'
 import { executeCommand } from '@/commands/engine'
 import { collectionsRepository } from '@/collections/collections.repository'
+import { incrementMetric } from '@/observability/metrics'
+import { logger } from '@/observability/logger'
 import { entriesRepository } from '@/entries/entries.repository'
 import {
   createPreviewReceipt,
@@ -56,7 +58,19 @@ function mcpRoleCanMutate(role: string): boolean {
  * trusted callers (e.g. the command engine itself) and are not role-gated here.
  */
 function mcpMutationAllowed(ctx: CommandContext): boolean {
-  return ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)
+  if (ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)) return true
+  // W4-02: a tenant owner/editor persona can carry only the global viewer
+  // role; the boundary-resolved membership role bound to this tenantScope
+  // grants the same mutation rights the HTTP gate sees. The engine
+  // re-checks authoritatively before executing.
+  return !!(
+    ctx.tenantScope &&
+    ctx.actorTenantId === ctx.tenantScope &&
+    ctx.actorTenantRole &&
+    (ctx.actorTenantRole === 'owner' ||
+      ctx.actorTenantRole === 'admin' ||
+      ctx.actorTenantRole === 'editor')
+  )
 }
 
 /**
@@ -275,7 +289,12 @@ export async function handleMcpToolCall(
     switch (name) {
       case 'edgecms_list_collections': {
         const tenantId = ctx.tenantScope ?? 'global'
-        const collections = await collectionsRepository.findAll(ctx.db, tenantId)
+        const { rows: collections, truncated } =
+          await collectionsRepository.findAllWithTruncation(ctx.db, tenantId)
+        if (truncated) {
+          incrementMetric('collections_findall_truncated_total', { surface: 'mcp' })
+          logger.warn('mcp_list_collections_truncated', { tenantId })
+        }
         const sanitized = collections.map((col) => ({
           id: col.id,
           name: col.name,
@@ -287,7 +306,7 @@ export async function handleMcpToolCall(
           fieldsSummary: col.fields.map((f) => ({ name: f.name, type: f.type, required: f.required })),
         }))
         return {
-          content: [{ type: 'text', text: JSON.stringify(sanitized, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(sanitized) }],
         }
       }
 
@@ -305,7 +324,7 @@ export async function handleMcpToolCall(
           }
         }
         return {
-          content: [{ type: 'text', text: JSON.stringify(collection, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(collection) }],
         }
       }
 
@@ -334,7 +353,7 @@ export async function handleMcpToolCall(
           status,
         })
         return {
-          content: [{ type: 'text', text: JSON.stringify(entriesResult, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(entriesResult) }],
         }
       }
 
@@ -352,7 +371,7 @@ export async function handleMcpToolCall(
           }
         }
         return {
-          content: [{ type: 'text', text: JSON.stringify(entry, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(entry) }],
         }
       }
 
@@ -576,7 +595,7 @@ export async function handleMcpToolCall(
           content: [
             {
               type: 'text',
-              text: JSON.stringify(finalData, null, 2),
+              text: JSON.stringify(finalData),
             },
           ],
         }
@@ -604,7 +623,7 @@ export async function handleMcpToolCall(
         })
 
         return {
-          content: [{ type: 'text', text: JSON.stringify(results, null, 2) }],
+          content: [{ type: 'text', text: JSON.stringify(results) }],
         }
       }
 
@@ -630,7 +649,23 @@ export async function processMcpMessage(
   ctx: CommandContext,
   request: McpJsonRpcRequest
 ): Promise<McpJsonRpcResponse> {
-  const { id = null, method, params = {} } = request
+  // Ticket 48 (W1 F5): a JSON `null`/non-object body from an authenticated
+  // caller must surface as JSON-RPC -32600, not a destructure TypeError 500.
+  if (!request || typeof request !== 'object') {
+    return {
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32600,
+        message: 'Invalid Request: body must be a JSON-RPC object',
+      },
+    }
+  }
+  const { id = null, method, params: rawParams = {} } = request
+  const params: Record<string, unknown> =
+    rawParams && typeof rawParams === 'object'
+      ? (rawParams as Record<string, unknown>)
+      : {}
 
   switch (method) {
     case 'initialize': {

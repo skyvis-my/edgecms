@@ -1,5 +1,6 @@
 import { entriesRepository, ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import type { EntryRow } from '@/entries/entries.repository'
+import { deepEqualJson } from '@/shared/utils/deep-equal'
 import type { CommandContext } from './engine'
 
 /**
@@ -165,8 +166,7 @@ function buildUpdateDiffs(
     for (const [fieldName, newValue] of Object.entries(proposed.data)) {
       const oldValue = existing.data[fieldName]
 
-      // Simple equality check (deep equality would be more robust but adds complexity)
-      if (JSON.stringify(oldValue) !== JSON.stringify(newValue)) {
+      if (!deepEqualJson(oldValue, newValue)) {
         const action = oldValue === undefined ? 'add' : 'update'
         diffs.push({
           field: fieldName,
@@ -320,6 +320,8 @@ async function computeUpdateSingletonDiff(
     tenantId: ctx.tenantScope,
     page: 1,
     perPage: 1,
+    // Singleton probe reads one row; the exact count is pure waste (W4-03).
+    skipCount: true,
   })
 
   const existing = listResult.rows[0]

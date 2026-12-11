@@ -96,7 +96,7 @@ async function suggestionsFor(query: string): Promise<{ rows: unknown[]; total: 
   const body = (await response.json().catch(() => null)) as {
     success?: boolean
     data?: { suggestions: { rows: unknown[]; total: number } }
-    err?: { code?: string; msg?: string }
+    error?: { code?: string; message?: string }
   } | null
   if (response.status !== 200) {
     throw new Error(`route returned ${response.status}: ${JSON.stringify(body)}`)

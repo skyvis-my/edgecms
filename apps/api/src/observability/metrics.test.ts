@@ -74,7 +74,7 @@ describe('registry add() and histograms', () => {
     registry.add('batched_total', { layer: 'kv' }, 3)
     expect(registry.get('batched_total', { layer: 'kv' })).toBe(8)
     expect(sink).toHaveBeenCalledTimes(2)
-    expect(sink).toHaveBeenLastCalledWith('batched_total', { layer: 'kv' }, 8)
+    expect(sink).toHaveBeenLastCalledWith('batched_total', { layer: 'kv' }, 8, 'batched_total|layer=kv')
   })
 
   it('observe records cumulative buckets, count and sum', () => {

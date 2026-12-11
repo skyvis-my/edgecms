@@ -46,7 +46,7 @@ import {
 } from '@/components/ui/table'
 import { Textarea } from '@/components/ui/textarea'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/features/assets/file-policy'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { CANONICAL_LOCALES } from '@/lib/locales'
 import { slugify } from '@/lib/slugify'
 import { cn } from '@/lib/utils'
@@ -210,7 +210,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         toast.success('Tenant updated successfully')
       }
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after tenant submit:', syncError)
         })
       }
@@ -230,7 +230,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         input: data,
       })
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after tenant user add:', syncError)
         })
       }
@@ -252,7 +252,7 @@ export function TenantForm({ tenant, mode }: TenantFormProps) {
         userId,
       })
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after tenant user removal:', syncError)
         })
       }

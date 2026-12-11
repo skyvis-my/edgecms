@@ -35,6 +35,15 @@ mock.module('@/auth/auth', () => ({
       })),
     },
   })),
+  createAuthForEnv: vi.fn(() => ({
+    handler: vi.fn(() => new Response('Not Found', { status: 404 })),
+    api: {
+      getSession: vi.fn(async () => ({
+        user: { id: 'admin-1', role: 'admin' },
+        session: { id: 'sess-1' },
+      })),
+    },
+  })),
 }))
 
 const { createApp } = await import('@/app')
@@ -177,7 +186,7 @@ describe('F07 — Move bootstrap work behind the application boundary', () => {
     const res415 = await app.handle(
       new Request('http://localhost/api/admin/collections', {
         method: 'POST',
-        headers: { 'Content-Type': 'text/plain' },
+        headers: { 'Content-Type': 'text/plain', 'content-length': '4' },
         body: 'data',
       })
     )

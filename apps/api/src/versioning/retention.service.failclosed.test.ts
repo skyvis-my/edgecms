@@ -140,6 +140,29 @@ describe('enforceRetention with no version row matching entry.version', () => {
   })
 })
 
+describe('enforceRetention scans the whole history by keyset (W4-03)', () => {
+  it('prunes versions past the first metadata page', async () => {
+    await seedEntry('e600', 600)
+    await seedSnapshots(
+      'e600',
+      Array.from({ length: 600 }, (_, i) => ({ version: i + 1, ageDays: 0 }))
+    )
+
+    const result = await retentionService.enforceRetention(
+      db,
+      'e600',
+      { maxVersions: 50, maxAgeDays: 90 },
+      TENANT
+    )
+
+    expect(result.deleted).toBe(549)
+    expect(result.kept).toBe(51)
+    const remaining = await snapshotVersions('e600')
+    expect(remaining).toHaveLength(51)
+    expect(remaining).toContain(600)
+  })
+})
+
 describe('previewRetention with no version row matching entry.version', () => {
   it('never lists the newest history as prunable', async () => {
     await seedEntry('e8', 5)

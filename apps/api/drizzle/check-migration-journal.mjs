@@ -21,20 +21,30 @@
  * not rename or reorder files, and it cannot change what
  * `d1 migrations apply` considers pending.
  *
- * DOCUMENTED, UNRESOLVED (owner-gated):
- *  1. duplicate numeric prefix 0006 — 0006_blue_manta.sql AND
- *     0006_stormy_warbird.sql are both recorded by name in the real
- *     production/staging `d1_migrations` tables. Renaming or merging either
- *     file would make the deploy path treat it as a new pending migration and
- *     re-run it (data-loss risk), so the duplicate is documented, not
- *     resolved. Until an owner decides otherwise this error intentionally
- *     keeps `drizzle-kit generate` blocked for it.
- *  2. SNAPSHOT RECONCILIATION — snapshots exist only through 0025
- *     (0025_snapshot.json). Everything after it has no snapshot, so
- *     `drizzle-kit generate` would diff the schema against stale 0025 state
- *     and re-emit already-applied DDL. Regenerating the snapshot chain
- *     requires the true production/staging D1 schema state — OWNER-GATED, not
- *     guessed here.
+ * RESOLVED DECISIONS (2026-12-11 snapshot reconciliation):
+ *  1. Duplicate numeric prefixes are FROZEN, exact-set allowlisted:
+ *     0006 (0006_blue_manta.sql + 0006_stormy_warbird.sql) and the 0033 batch
+ *     (0033_01/02/03 + 0033_tenant_columns_backfill.sql). Every file is
+ *     recorded by name in production/staging `d1_migrations`; renaming or
+ *     merging any of them would make the deploy path treat it as a new
+ *     pending migration and re-run it (data-loss risk). The exact allowlisted
+ *     sets pass as WARNINGS; any other duplicate prefix remains a hard error.
+ *     Never add a new file to an allowlisted prefix set.
+ *  2. SNAPSHOT RECONCILIATION — `0038_snapshot.json` is installed as a bridge
+ *     snapshot (prevId chained to 0025_snapshot.json) describing the current
+ *     TS schema state. It was derived with drizzle-kit from
+ *     `src/database/schema/index.ts` — the exact state `generate` diffs
+ *     against — and cross-checked against (a) a local DB built by applying
+ *     all 43 migrations in filename order and (b) read-only live
+ *     staging/production schema dumps. Known residuals, deliberately NOT
+ *     encoded in the snapshot: legacy column defaults the TS schema dropped
+ *     in the fail-closed pass, two DB-only indexes, and live-only auth
+ *     objects (e.g. `session.mfaVerified`, `user.twoFactorEnabled`) that
+ *     exist in no MAIN migration or schema file. Live staging/production
+ *     `d1_migrations` currently record through 0031 only; 0032–0038 apply by
+ *     filename on next deploy, independent of this snapshot. Intermediate
+ *     per-prefix snapshots (0026–0037) remain absent by design: drizzle-kit
+ *     reads only the newest snapshot.
  *
  * EMERGENCY HOTFIX PATH (schema change without db:generate):
  *   1. hand-write `drizzle/migrations/00NN_<name>.sql` with a numeric prefix
@@ -83,20 +93,45 @@ export function checkMigrationJournal(migrationsDir) {
   }
   const entries = Array.isArray(journal.entries) ? journal.entries : []
 
-  // Duplicate numeric prefixes among SQL files (wrangler applies both, but
-  // drizzle-kit cannot represent them and generate would collide). Kept a
-  // hard error: see DOCUMENTED, UNRESOLVED item 1 in this file header.
-  const seenPrefix = new Map()
+  // Duplicate numeric prefixes among SQL files (wrangler applies every file
+  // by name, but drizzle-kit keyed snapshots by prefix cannot represent a
+  // new duplicate). The two historical sets in header item 1 are frozen and
+  // pass as warnings; any other duplicate stays a hard error.
+  const DOCUMENTED_DUPLICATE_PREFIXES = new Map([
+    ['0006', ['0006_blue_manta.sql', '0006_stormy_warbird.sql']],
+    [
+      '0033',
+      [
+        '0033_01_tenant_column_entries.sql',
+        '0033_02_tenant_column_entry_versions.sql',
+        '0033_03_tenant_column_cache_tags.sql',
+        '0033_tenant_columns_backfill.sql',
+      ],
+    ],
+  ])
+  const filesByPrefix = new Map()
   for (const f of files) {
     const prefix = f.slice(0, 4)
-    if (seenPrefix.has(prefix)) {
-      errors.push(
-        `duplicate migration prefix ${prefix}: ${seenPrefix.get(prefix)} and ${f} ` +
-          `(intentional duplicate applied by name in production d1_migrations — see ` +
-          `check-migration-journal.mjs header item 1; do NOT rename either file)`
+    if (!filesByPrefix.has(prefix)) filesByPrefix.set(prefix, [])
+    filesByPrefix.get(prefix).push(f)
+  }
+  for (const [prefix, group] of filesByPrefix) {
+    if (group.length < 2) continue
+    const allowlisted = DOCUMENTED_DUPLICATE_PREFIXES.get(prefix)
+    if (allowlisted && allowlisted.length === group.length && allowlisted.every((f) => group.includes(f))) {
+      warnings.push(
+        `documented duplicate migration prefix ${prefix}: ${group.join(', ')} ` +
+          `(frozen exact set applied by filename in production d1_migrations — see ` +
+          `check-migration-journal.mjs header item 1; do NOT rename any of these files)`
       )
-    } else {
-      seenPrefix.set(prefix, f)
+      continue
+    }
+    for (const f of group.slice(1)) {
+      errors.push(
+        `duplicate migration prefix ${prefix}: ${group[0]} and ${f} ` +
+          `(not a documented frozen duplicate set — see check-migration-journal.mjs ` +
+          `header item 1; do NOT reuse a numeric prefix for a new migration)`
+      )
     }
   }
 
@@ -175,13 +210,13 @@ export function checkMigrationJournal(migrationsDir) {
         .slice(0, 3)
         .map((e) => e.tag)
       errors.push(
-        `SNAPSHOT RECONCILIATION OUTSTANDING (owner-gated, header item 2): newest snapshot covers ` +
+        `SNAPSHOT RECONCILIATION OUTSTANDING (header item 2): newest snapshot covers ` +
           `prefix ${maxCovered}, but journal entries after it have no snapshot: ${gap.join(', ')} — ` +
           `e.g. ${exampleTags.join(', ')}. ` +
           `drizzle-kit generate would diff against a stale snapshot and re-emit already-applied DDL. ` +
-          `Reconcile by regenerating a snapshot for the CURRENT production/staging D1 schema state ` +
-          `(owner action — requires the live DB); ship schema hotfixes via the EMERGENCY HOTFIX PATH ` +
-          `in this file header instead of db:generate.`
+          `Reconcile by installing a bridge snapshot for the CURRENT schema state (see header ` +
+          `item 2 for how the 0038 bridge was derived and verified); ship schema hotfixes via the ` +
+          `EMERGENCY HOTFIX PATH in this file header instead of db:generate.`
       )
     }
   }
@@ -200,8 +235,8 @@ if (isMain) {
     console.error('[check-migration-journal] FAILED — db:generate is blocked:')
     for (const e of errors) console.error(`  - ${e}`)
     console.error(
-      'Journal drift is fatal; a snapshot gap (if listed) needs owner-gated reconciliation with the ' +
-        'live D1 state. See the header of this file for the hotfix path.'
+      'Journal drift is fatal; a snapshot gap (if listed) needs a bridge snapshot for the ' +
+        'current schema state. See the header of this file for the hotfix path.'
     )
     process.exit(1)
   }

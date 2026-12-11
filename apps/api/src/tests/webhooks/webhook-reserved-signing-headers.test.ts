@@ -149,3 +149,81 @@ describe('reserved-header helpers (W1)', () => {
     ).toEqual({ Authorization: 'Bearer keep-me' })
   })
 })
+
+describe('expanded owned-header denylist (ticket 4a)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockRepo.create.mockImplementation(async (_db: unknown, row: Record<string, unknown>) => row)
+    mockRepo.update.mockImplementation(async (_db: unknown, _id: string, patch: Record<string, unknown>) => ({
+      ...EXISTING,
+      ...patch,
+    }))
+    mockRepo.findById.mockResolvedValue({ ...EXISTING })
+  })
+
+  it('create() rejects owned content/trace headers case-insensitively', async () => {
+    for (const name of [
+      'Content-Type',
+      'content-length',
+      'Host',
+      'User-Agent',
+      'x-request-id',
+      'traceparent',
+      'X-Webhook-Delivery-Id',
+    ]) {
+      const result = await webhooksService.create(
+        {} as Database,
+        {
+          url: 'https://example.com/hook',
+          events: ['entry.created'],
+          headers: { [name]: 'x' },
+        },
+        'global'
+      )
+      expect(result.success).toBe(false)
+    }
+    expect(mockRepo.create).not.toHaveBeenCalled()
+  })
+
+  it('create() rejects invalid header names and CRLF-bearing values', async () => {
+    const badName = await webhooksService.create(
+      {} as Database,
+      {
+        url: 'https://example.com/hook',
+        events: ['entry.created'],
+        headers: { 'Bad Name': 'x' },
+      },
+      'global'
+    )
+    expect(badName.success).toBe(false)
+
+    const crlf = await webhooksService.create(
+      {} as Database,
+      {
+        url: 'https://example.com/hook',
+        events: ['entry.created'],
+        headers: { 'X-Test': 'a\r\nInjected: 1' },
+      },
+      'global'
+    )
+    expect(crlf.success).toBe(false)
+    if (!crlf.success) expect(crlf.error.code).toBe('VALIDATION_ERROR')
+    expect(mockRepo.create).not.toHaveBeenCalled()
+  })
+
+  it('stripReservedWebhookHeaders drops owned and invalid entries, keeps ordinary ones', async () => {
+    const svc = outboxModule as unknown as {
+      stripReservedWebhookHeaders?: (h: Record<string, string> | null | undefined) => Record<string, string>
+    }
+    expect(typeof svc.stripReservedWebhookHeaders).toBe('function')
+    expect(
+      svc.stripReservedWebhookHeaders!({
+        'Content-Type': 'text/plain',
+        'Bad Name': 'x',
+        'X-Ok': '1',
+        'X-Crlf': 'a\nb',
+        Authorization: 'Bearer [REDACTED]',
+      })
+    ).toEqual({ 'X-Ok': '1', Authorization: 'Bearer [REDACTED]' })
+  })
+})

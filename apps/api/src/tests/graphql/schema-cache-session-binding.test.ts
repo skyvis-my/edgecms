@@ -58,9 +58,10 @@ function makeCollection(i: number) {
 }
 
 /**
- * Minimal D1 surface. `label` undefined models the raw worker binding (no withSession);
- * a defined label models the object Cloudflare's withSession() returned, which still exposes
- * withSession and is a distinct object identity from the binding.
+ * Minimal D1 surface modeling the REAL Cloudflare shapes (workers-types): the raw worker
+ * binding (label undefined) declares `withSession()`; the object `withSession()` returns
+ * (label defined) is a `D1DatabaseSession` exposing `getBookmark()` and NO `withSession`.
+ * (Earlier fakes inverted this and pinned the inverted detector green.)
  */
 function d1Surface(label: string | undefined): D1Database {
   const stmt: Record<string, unknown> = {
@@ -95,8 +96,10 @@ function d1Surface(label: string | undefined): D1Database {
       return new ArrayBuffer(0)
     },
   }
-  if (label !== undefined) {
+  if (label === undefined) {
     surface.withSession = (bm: string) => d1Surface(bm)
+  } else {
+    surface.getBookmark = () => label
   }
   return surface as unknown as D1Database
 }
@@ -132,11 +135,14 @@ function fakeD1(sessionBound: boolean) {
       return new ArrayBuffer(0)
     },
   }
-  if (sessionBound) {
-    ;(surface as Record<string, unknown>).withSession = (_bookmark: string) => {
-      state.sessionApplied = true
-      return surface
-    }
+  // Real shapes: every plain binding has withSession(); its result is a session surface
+  // with getBookmark() and no withSession. `sessionBound` fakes additionally record the call
+  // so tests can prove createDb applied the bookmark.
+  ;(surface as Record<string, unknown>).withSession = (bookmark: string) => {
+    if (sessionBound) state.sessionApplied = true
+    const sessionSurface: Record<string, unknown> = { ...surface, getBookmark: () => bookmark }
+    delete sessionSurface.withSession
+    return sessionSurface
   }
   return { surface, state }
 }
@@ -234,6 +240,52 @@ describe('2a — session-bound db must never be cached into a shared schema', ()
 
     expect(s2).toBe(s1)
     expect(repo.findAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('session-bound caller reuses the plain-built cached schema instead of rebuilding', async () => {
+    const plain = fakeD1(false)
+    const session = fakeD1(true)
+    const dbPlain = createDb(plain.surface as unknown as D1Database)
+    const dbSession = createDb(session.surface as unknown as D1Database, {
+      sessionBookmark: 'bm-B',
+    })
+    repo.findAll.mockResolvedValue([makeCollection(1)])
+
+    const built = (await buildDynamicGraphQLSchema(dbPlain, 'tenant-reuse')) as GraphQLSchema
+    const reused = (await buildDynamicGraphQLSchema(dbSession, 'tenant-reuse')) as GraphQLSchema
+
+    expect(reused).toBe(built)
+    expect(repo.findAll).toHaveBeenCalledTimes(1)
+  })
+
+  it('execution context db wins over the builder closure at resolve time', async () => {
+    const { entriesRepository } = await import('@/entries/entries.repository')
+    const visible = entriesRepository.findVisibleByCollection as unknown as ReturnType<typeof vi.fn>
+    const plain = fakeD1(false)
+    const session = fakeD1(true)
+    const dbPlain = createDb(plain.surface as unknown as D1Database)
+    const dbSession = createDb(session.surface as unknown as D1Database, {
+      sessionBookmark: 'bm-C',
+    })
+    repo.findAll.mockResolvedValue([makeCollection(1)])
+    const schema = (await buildDynamicGraphQLSchema(dbPlain, 'tenant-ctx')) as GraphQLSchema
+    const listField = Object.keys(schema.getQueryType()!.getFields()).find(
+      (name) => !name.startsWith('_')
+    )!
+    visible.mockClear()
+
+    const withContext = await graphql({
+      schema,
+      source: `{ ${listField} { id } }`,
+      contextValue: { db: dbSession },
+    })
+    expect(withContext.errors).toBeUndefined()
+    expect(visible.mock.calls[0]?.[0]).toBe(dbSession)
+
+    visible.mockClear()
+    const withoutContext = await graphql({ schema, source: `{ ${listField} { id } }` })
+    expect(withoutContext.errors).toBeUndefined()
+    expect(visible.mock.calls[0]?.[0]).toBe(dbPlain)
   })
 
   it('counts a skipped cache write instead of failing the request', async () => {

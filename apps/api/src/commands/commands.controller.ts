@@ -12,6 +12,7 @@ import {
 import { eventBus } from '@/webhooks/event-bus'
 import { initWebhookProducer } from '@/webhooks/queue-producer'
 import { type CommandContext, executeCommand } from './engine'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import type { WaitUntilContext } from './deferred-work'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
@@ -127,7 +128,7 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
         t.String({ minLength: 1, maxLength: IDEMPOTENCY_KEY_MAX_LENGTH })
       ),
       timestamp: t.String(),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { body, user, set, db, kv, workerEnv, tenantCtx } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
@@ -183,12 +184,24 @@ export const commandsController = new Elysia({ prefix: '/api/admin/commands', no
       timestamp: body.timestamp,
     }
   
+    // W4-02: thread the boundary-verified tenant membership role so the
+    // engine agrees with the HTTP gate for tenant owner/editor personas
+    // whose global role is the default 'viewer'.
+    const actorTenantRole = await resolveRequestMembershipRole(
+      db,
+      elysiaCtx.request,
+      user.id,
+      tenantCtx
+    )
+
     // Construct command context with KV namespace for cache invalidation
     const ctx: CommandContext = {
       db,
       actor: envelope.actor,
       actorSuperAdminByEmail,
       tenantScope: tenantCtx?.tenant.id,
+      actorTenantId: tenantCtx?.tenant.id,
+      actorTenantRole,
       kv,
       env: workerEnv,
       executionCtx: getCommandExecutionCtx(elysiaCtx),

@@ -84,7 +84,7 @@ export function createPluginsController(runtime?: PluginRuntime) {
       ...instanceOwnerRoute,
       body: t.Object({
         enabled: t.Boolean(),
-      }),
+      }, { additionalProperties: false } ),
     }, async ({ params, body }) => {
       const { pluginName } = params
       const { enabled } = body

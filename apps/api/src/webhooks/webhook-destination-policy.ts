@@ -12,7 +12,10 @@ function normalizeHost(hostname: string): string {
   if (lowered.startsWith('[') && lowered.endsWith(']')) {
     return lowered.slice(1, -1)
   }
-  return lowered
+  // Ticket 46: a single trailing root dot is the same host ("localhost.",
+  // "foo.local.", "example.com."). Stripping it here keeps local-name
+  // checks un-bypassable and lets dotted FQDNs match allowlist entries.
+  return lowered.endsWith('.') ? lowered.slice(0, -1) : lowered
 }
 
 function normalizeAllowedHost(hostname: string): string | null {
@@ -173,6 +176,23 @@ function isBlockedIpv6(groups: number[]): boolean {
   if (((g[0] as number) & 0xffc0) === 0xfe80) return true // fe80::/10 link-local
   if (((g[0] as number) & 0xffc0) === 0xfec0) return true // fec0::/10 site-local (deprecated)
   if (g[0] === 0x2001 && g[1] === 0x0db8) return true // 2001:db8::/32 documentation
+  if (((g[0] as number) & 0xff00) === 0xff00) return true // ff00::/8 multicast
+  if (g[0] === 0x0100 && g[1] === 0) return true // 100::/64 discard-only
+  if (g[0] === 0x2001 && g[1] === 0) return true // 2001:0::/32 Teredo (embeds an IPv4)
+  if (g[0] === 0x2002) return true // 2002::/16 6to4 (embeds an IPv4)
+  // 64:ff9b::/96 NAT64 well-known prefix: refuse when the embedded IPv4 is
+  // itself blocked; 64:ff9b:1::/48 local-use NAT64 refused wholesale.
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 1) return true
+  if (
+    g[0] === 0x0064 &&
+    g[1] === 0xff9b &&
+    g[2] === 0 &&
+    g[3] === 0 &&
+    g[4] === 0 &&
+    g[5] === 0 &&
+    isBlockedIpv4(embeddedIpv4)
+  )
+    return true
   return false
 }
 
@@ -181,8 +201,13 @@ function isPrivateOrLocalHost(hostname: string): boolean {
   const isLocalHost =
     normalizedHost === 'localhost' ||
     normalizedHost.endsWith('.localhost') ||
+    normalizedHost === 'localhost.localdomain' ||
+    normalizedHost.endsWith('.localdomain') ||
+    normalizedHost === 'broadcasthost' ||
     normalizedHost.endsWith('.local') ||
-    normalizedHost.endsWith('.internal')
+    normalizedHost.endsWith('.internal') ||
+    normalizedHost === 'lan' ||
+    normalizedHost.endsWith('.lan')
 
   if (isLocalHost) return true
 
@@ -255,6 +280,20 @@ export function validateWebhookDestination(
     }
 
     if (isPrivateOrLocalHost(parsed.hostname)) {
+      return { valid: false, error: 'Webhook URL must not target local or private network hosts' }
+    }
+
+    // Non-standard IPv4 encodings (single-integer, hex/octal parts, short
+    // forms) are refused wholesale, even when they decode to a public
+    // address. Legitimate webhook URLs use dotted quads or names. WHATWG URL
+    // parsing normalises integer/hex IPv4 hosts to dotted quad, so the
+    // encoding check must run on the raw authority, not parsed.hostname.
+    const rawHost = url.match(/^https:\/\/(?:[^\/@]*@)?(\[[^\]]+\]|[^\/:?#]+)/i)?.[1] ?? ''
+    const normalizedRawHost = normalizeHost(rawHost)
+    if (
+      parseIpv4Literal(normalizedRawHost) !== null &&
+      !/^\d+\.\d+\.\d+\.\d+$/.test(normalizedRawHost)
+    ) {
       return { valid: false, error: 'Webhook URL must not target local or private network hosts' }
     }
 

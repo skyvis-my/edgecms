@@ -109,7 +109,7 @@ describe('users feature tenant scoping (backend-filtered)', () => {
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?tenant=acme&page=1&perPage=100')
+    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?tenant=acme&page=1&perPage=100', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('parses the real server envelope instead of discarding it', async () => {
@@ -131,7 +131,7 @@ describe('users feature tenant scoping (backend-filtered)', () => {
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?tenant=acme&page=3&perPage=10')
+    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?tenant=acme&page=3&perPage=10', expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(result.current.data?.pagination).toEqual({
       page: 3,
       perPage: 10,
@@ -174,7 +174,7 @@ describe('users feature tenant scoping (backend-filtered)', () => {
     })
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?page=1&perPage=100')
+    expect(mockEdenGet).toHaveBeenCalledWith('/admin/users?page=1&perPage=100', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('renders every backend-returned user row without filtering', async () => {

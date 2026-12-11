@@ -12,9 +12,19 @@ import { collectionsRepository } from '@/collections/collections.repository'
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
+    findByIds: vi.fn(),
     findAll: vi.fn(),
   },
 }))
+
+const MODEL_VECTOR_768 = Array.from({ length: 768 }, (_, i) => Number(((i % 97) / 97).toFixed(6)))
+
+function stubModelEmbeddingFetch(): void {
+  globalThis.fetch = vi.fn(async () => ({
+    ok: true,
+    json: async () => ({ result: { data: [MODEL_VECTOR_768] } }),
+  })) as unknown as typeof fetch
+}
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
@@ -62,6 +72,33 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(extracted).toContain('First paragraph with')
       expect(extracted).toContain('bold content.')
       expect(extracted).toContain('Section Title')
+    })
+
+    it('bounds the walk by maxChars without changing under-cap output', () => {
+      const doc = {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'alpha beta ' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: 'gamma delta epsilon zeta' }] },
+        ],
+      }
+      expect(extractTextFromContent(doc)).toBe('alpha beta  gamma delta epsilon zeta')
+      // Budget stops traversal: later siblings contribute nothing once spent.
+      expect(extractTextFromContent(doc, 10)).toBe('alpha beta')
+      expect(extractTextFromContent(['one', 'two', 'three'], 3)).toBe('one')
+      expect(extractTextFromContent('1234567890', 4)).toBe('1234')
+    })
+
+    it('bounds deeply nested payloads instead of overflowing the stack (ticket 42)', () => {
+      let deep: unknown = 'leaf'
+      for (let i = 0; i < 50000; i++) deep = { content: [deep] }
+      expect(() => extractTextFromContent(deep, 2048)).not.toThrow()
+      // Depth cap stops the walk long before the leaf; partial text, no throw.
+      expect(extractTextFromContent(deep, 2048)).toBe('')
+
+      const wide = Array.from({ length: 20000 }, () => ({}))
+      expect(() => extractTextFromContent(wide, 2048)).not.toThrow()
+      expect(extractTextFromContent(wide, 2048)).toBe('')
     })
 
     it('handles empty or nullish values safely', () => {
@@ -126,7 +163,12 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       })
 
       const mockUpsert = vi.fn().mockResolvedValue({})
+      // Ticket 5: index writes require a model embedding source; an
+      // unconfigured env's deterministic stand-in is refused (see r10u).
+      stubModelEmbeddingFetch()
       const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
         ASSET_VECTORS: {
           upsert: mockUpsert,
         },
@@ -170,11 +212,19 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
         ],
       })
 
+      stubModelEmbeddingFetch()
       const mockEnv = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
         ASSET_VECTORS: {
           query: mockQuery,
         },
       } as unknown as Env
+
+      // Visibility re-check: the matched row is still published in D1.
+      ;(entriesRepository.findByIds as any).mockResolvedValue([
+        { id: 'post-1', status: 'published', publishAt: null, unpublishAt: null },
+      ])
 
       const results = await ragService.searchRag({
         db: mockDb,
@@ -224,6 +274,85 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(results[0]?.score).toBeGreaterThanOrEqual(results[1]?.score ?? 0)
       expect(results.some((r) => r.entryId === 'post-alpha')).toBe(true)
       expect(results.some((r) => r.entryId === 'post-beta')).toBe(true)
+    })
+
+    it('never queries the index with a deterministic vector when AI is unconfigured (ticket 5)', async () => {
+      const mockQuery = vi.fn().mockResolvedValue({ matches: [] })
+      const mockEnv = { ASSET_VECTORS: { query: mockQuery } } as unknown as Env
+      ;(entriesRepository.findAll as any).mockResolvedValue({
+        rows: [
+          {
+            id: 'post-alpha',
+            collectionId: 'articles',
+            status: 'published',
+            publishAt: null,
+            unpublishAt: null,
+            data: { title: 'Edge Performance', body: 'sub-millisecond cold starts' },
+          },
+        ],
+      })
+
+      const results = await ragService.searchRag({
+        db: mockDb,
+        env: mockEnv,
+        query: 'edge performance',
+        tenantId: 'tenant-1',
+        limit: 3,
+      })
+
+      expect(mockQuery).not.toHaveBeenCalled()
+      expect(results.map((r) => r.entryId)).toEqual(['post-alpha'])
+    })
+
+    it('database fallback excludes rows outside the publish window (ticket 5)', async () => {
+      const now = Date.now()
+      const iso = (ms: number) => new Date(ms).toISOString()
+      ;(entriesRepository.findAll as any).mockResolvedValue({
+        rows: [
+          {
+            id: 'post-live',
+            collectionId: 'articles',
+            status: 'published',
+            publishAt: iso(now - 60_000),
+            unpublishAt: iso(now + 60_000),
+            data: { title: 'Edge Live', body: 'edge content currently public' },
+          },
+          {
+            id: 'post-expired',
+            collectionId: 'articles',
+            status: 'published',
+            publishAt: iso(now - 120_000),
+            unpublishAt: iso(now - 60_000),
+            data: { title: 'Edge Expired', body: 'edge content past unpublish' },
+          },
+          {
+            id: 'post-future',
+            collectionId: 'articles',
+            status: 'published',
+            publishAt: iso(now + 60_000),
+            unpublishAt: null,
+            data: { title: 'Edge Future', body: 'edge content not yet public' },
+          },
+          {
+            id: 'post-garbage-window',
+            collectionId: 'articles',
+            status: 'published',
+            publishAt: 'not-a-date',
+            unpublishAt: null,
+            data: { title: 'Edge Garbage', body: 'edge content malformed window' },
+          },
+        ],
+      })
+
+      const results = await ragService.searchRag({
+        db: mockDb,
+        env: undefined,
+        query: 'edge content',
+        tenantId: 'tenant-1',
+        limit: 10,
+      })
+
+      expect(results.map((r) => r.entryId)).toEqual(['post-live'])
     })
 
     it('filters database search by collectionSlug and resolves collectionSlug on results', async () => {

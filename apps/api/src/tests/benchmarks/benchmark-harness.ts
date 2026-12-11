@@ -1,4 +1,4 @@
-export type BenchmarkRequestFactory = (iteration: number) => Request
+export type BenchmarkRequestFactory = (iteration: number) => Request | Promise<Request>
 
 export type BenchmarkCase = {
   name: string
@@ -194,7 +194,7 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
   }
 
   for (let i = 0; i < warmup; i++) {
-    const result = await timedHandle(app, testCase.request(i), timeoutMs)
+    const result = await timedHandle(app, await testCase.request(i), timeoutMs)
     if (result.status !== testCase.expectedStatus) {
       throw new Error(
         `${testCase.name} warmup returned ${result.status}, expected ${testCase.expectedStatus}: ${result.body.slice(0, 300)}`
@@ -209,7 +209,7 @@ export async function runBenchmarkCase(app: AppLike, testCase: BenchmarkCase): P
 
   for (let i = 0; i < samples; i++) {
     try {
-      const result = await timedHandle(app, testCase.request(i + warmup), timeoutMs)
+      const result = await timedHandle(app, await testCase.request(i + warmup), timeoutMs)
       completed++
       if (result.status !== testCase.expectedStatus) {
         throw new Error(

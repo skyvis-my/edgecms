@@ -16,7 +16,7 @@ export type AuthorizationSubject =
   | 'settings'
   | 'webhooks'
 
-export type AuthorizationAbility = ReturnType<typeof createAuthorizationAbility>
+export type AuthorizationAbility = ReturnType<typeof buildAuthorizationAbilityUncached>
 
 export type AuthorizationPrincipal = {
   actorId?: string
@@ -151,7 +151,53 @@ export function requiresAuthorizationCheck(pathname: string, method: string): bo
   return resolveRequirement(pathname, method) !== undefined
 }
 
+const MAX_CACHED_ABILITIES = 256
+const authorizationAbilityCache = new Map<string, AuthorizationAbility>()
+
+function authorizationAbilityCacheKey(
+  principal: AuthorizationPrincipal,
+  customPermissions?: DbPermission[]
+): string {
+  const perms =
+    customPermissions && customPermissions.length > 0
+      ? JSON.stringify(customPermissions.map((perm) => [perm.subject, perm.action, perm.conditions ?? '']))
+      : ''
+  // JSON keying: a role string containing NUL/JSON metacharacters must
+  // never shift segment boundaries and collide with another principal's
+  // cached ability.
+  return JSON.stringify([
+    principal.isSuperAdmin ? '1' : '0',
+    principal.isSuperAdminByEmail ? '1' : '0',
+    principal.actorRole ?? '',
+    principal.tenantRole ?? '',
+    perms,
+  ])
+}
+
+/**
+ * Ability construction runs on every authorized request (the security plugin
+ * and the command engine each build one). The built ability depends only on
+ * the principal's role/super-admin flags and the custom permission rows, so
+ * it is memoized on exactly those inputs; `actorId` deliberately does not
+ * bust the cache. Built abilities are immutable for read checks.
+ */
 export function createAuthorizationAbility(
+  principal: AuthorizationPrincipal,
+  customPermissions?: DbPermission[]
+): AuthorizationAbility {
+  const key = authorizationAbilityCacheKey(principal, customPermissions)
+  const cached = authorizationAbilityCache.get(key)
+  if (cached) return cached
+  const ability = buildAuthorizationAbilityUncached(principal, customPermissions)
+  if (authorizationAbilityCache.size >= MAX_CACHED_ABILITIES) {
+    const oldest = authorizationAbilityCache.keys().next().value
+    if (oldest !== undefined) authorizationAbilityCache.delete(oldest)
+  }
+  authorizationAbilityCache.set(key, ability)
+  return ability
+}
+
+function buildAuthorizationAbilityUncached(
   principal: AuthorizationPrincipal,
   customPermissions?: DbPermission[]
 ) {

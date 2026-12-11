@@ -24,10 +24,15 @@ let editorCookie: string
 let unassignedCookie: string
 
 async function signIn(email: string): Promise<string> {
+  const payload = JSON.stringify({ email, password })
   const response = await app.handle(new Request(`${apiOrigin}/api/auth/sign-in/email`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Origin: apiOrigin },
-    body: JSON.stringify({ email, password }),
+    headers: {
+      'Content-Type': 'application/json',
+      Origin: apiOrigin,
+      'content-length': String(new TextEncoder().encode(payload).byteLength),
+    },
+    body: payload,
   }))
   expect(response.status).toBe(200)
   const cookie = response.headers.getSetCookie().map((value) => value.split(';')[0]).join('; ')

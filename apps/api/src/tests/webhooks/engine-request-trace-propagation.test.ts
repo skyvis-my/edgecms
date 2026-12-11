@@ -140,12 +140,13 @@ describe('engine propagates the inbound request trace into webhook metadata', ()
     expect((emitted?.metadata as Record<string, unknown> | undefined)?.requestId).toBe(TRACE)
   })
 
-  it('ends at a queue message whose correlationId is that request trace', async () => {
+  it('ends at a queue message carrying the request trace as originRequestId under an event-anchored correlationId', async () => {
     await runCommand({ requestMeta: { requestId: TRACE } })
     const ev = emittedEvent(emitSpy.mock.calls[0])
     const messages = toQueueMessages([SUBSCRIBER], ev)
     expect(messages).not.toBeNull()
-    expect(messages![0]!.correlationId).toBe(TRACE)
+    expect(messages![0]!.correlationId).toBe(ev.id)
+    expect(messages![0]!.originRequestId).toBe(TRACE)
   })
 
   it('omits the field when there is no inbound request, leaving the event-id anchor', async () => {

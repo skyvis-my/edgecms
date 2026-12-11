@@ -1,5 +1,6 @@
 import { schemaSnapshotsRepository } from '@/collections/schema-snapshots.repository'
 import type { CommandContext } from '@/commands/engine'
+import type { WaitUntilContext } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import type { Env } from '@/env'
@@ -210,8 +211,23 @@ export async function executeSyncPushCommands(params: {
    * outbox relay to run for synced commands (engine reads ctx.env).
    */
   env?: Env
+  /**
+   * Ticket 42: request execution context so deferred work scheduled by
+   * synced commands (RAG indexing/teardown, CDN purge) stays anchored to
+   * the push request instead of detaching onto a bare promise.
+   */
+  executionCtx?: WaitUntilContext
   /** Tenant scope for tenant-scoped reads (conflict serverState lookups). */
   tenantScope?: string
+  /**
+   * W4-02: tenant the boundary resolved the actor's membership role FOR,
+   * and that raw membership role. Forwarded onto every per-command
+   * CommandContext; the engine applies the role only when it matches the
+   * effective tenantScope, so a channel-derived scope can never inherit a
+   * role resolved for a different tenant.
+   */
+  actorTenantId?: string
+  actorTenantRole?: string
   /** Batch-level `Idempotency-Key` header, expanded to `<key>:<index>` per command. */
   batchIdempotencyKey?: string
 }): Promise<SyncPushResult[]> {
@@ -247,7 +263,10 @@ export async function executeSyncPushCommands(params: {
           actor: enrichedCommand.actor,
           kv,
           env,
+          executionCtx: params.executionCtx,
           tenantScope,
+          actorTenantId: params.actorTenantId,
+          actorTenantRole: params.actorTenantRole,
           syncChannel,
         },
         enrichedCommand

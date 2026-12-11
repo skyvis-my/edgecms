@@ -134,7 +134,10 @@ describe('queue consumer poison-message handling', () => {
     await handleQueue(createBatch([msg]), mockEnv)
 
     expect(msg.retry).toHaveBeenCalledTimes(1)
-    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 10 })
+    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+    const poisonRetryDelay = (msg.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+    expect(poisonRetryDelay).toBeGreaterThanOrEqual(8)
+    expect(poisonRetryDelay).toBeLessThanOrEqual(12)
     expect(msg.ack).not.toHaveBeenCalled()
     expect(prepareCalls).toHaveLength(0)
   })
@@ -146,8 +149,11 @@ describe('queue consumer poison-message handling', () => {
 
     await handleQueue(createBatch([msg]), mockEnv)
 
-    // attempt 3 -> 10 * 3^2 = 90s
-    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 90 })
+    // attempt 3 -> 10 * 3^2 = 90s base, jittered +/-15%
+    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+    const poisonRetryDelay = (msg.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+    expect(poisonRetryDelay).toBeGreaterThanOrEqual(76)
+    expect(poisonRetryDelay).toBeLessThanOrEqual(104)
     expect(msg.ack).not.toHaveBeenCalled()
   })
 
@@ -210,13 +216,20 @@ describe('queue consumer redirect refusal', () => {
       'https://example.com/webhook',
       expect.objectContaining({ redirect: 'manual' })
     )
-    // Not delivered: recorded as a failed attempt and retried with backoff.
-    expect(msg.ack).not.toHaveBeenCalled()
-    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 10 })
-    const recorded = orm.insertValues[0] as Record<string, unknown>
-    expect(recorded.status).toBe('pending')
-    expect(recorded.responseStatus).toBe(302)
-    expect(String(recorded.responseBody)).toContain('redirect')
+    // Not delivered: redirect refusal is permanent (we never follow
+    // redirects), so the delivery finalizes immediately — failed ledger
+    // row + dead_deliveries insert + ack — instead of burning retries.
+    expect(msg.retry).not.toHaveBeenCalled()
+    expect(msg.ack).toHaveBeenCalledTimes(1)
+    const recorded = orm.insertValues.find((v) => v.status === 'failed') as
+      | Record<string, unknown>
+      | undefined
+    expect(recorded).toBeDefined()
+    expect(recorded!.responseStatus).toBe(302)
+    expect(String(recorded!.responseBody)).toContain('redirect')
+    expect(
+      deadLetterDb.prepareCalls.some((c) => String(c.sql).includes('INSERT INTO dead_deliveries'))
+    ).toBe(true)
   })
 })
 

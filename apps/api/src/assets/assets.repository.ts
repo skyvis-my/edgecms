@@ -1,6 +1,8 @@
 import { and, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { clampCount } from '@/shared/utils/pagination'
+import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
+import { logger } from '@/observability/logger'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
 
 export type AssetRow = typeof assets.$inferSelect
@@ -13,7 +15,21 @@ export type AssetUsageSummary = {
 }
 
 function resolveTenantScope(tenantId?: string): string {
-  return tenantId ?? 'global'
+  if (!tenantId) {
+    throw new Error('Tenant scope is required: pass an explicit tenantId (or "global")')
+  }
+  return tenantId
+}
+
+/**
+ * One batch never carries an unbounded IN list into D1 (W4-03). Service-layer
+ * callers already cap at ASSET_BATCH_MAX_IDS; this is the repository backstop
+ * for internal callers, mirroring entries.findByIds.
+ */
+function assertBatchWithinCap(uniqueIds: string[]) {
+  if (uniqueIds.length > ENTRY_BATCH_MAX_IDS) {
+    throw new Error(`Maximum ${ENTRY_BATCH_MAX_IDS} IDs per batch request`)
+  }
 }
 
 function groupVariantsByAssetId(variants: AssetVariantRow[]): Map<string, AssetVariantRow[]> {
@@ -43,6 +59,37 @@ function escapeLikeLiteral(value: string): string {
 
 function likeLiteral(column: typeof assets.filename | typeof assets.mimeType, pattern: string) {
   return sql`${column} LIKE ${pattern} ESCAPE ${LIKE_ESCAPE_CHAR}`
+}
+
+async function fetchAssetsWithVariants(
+  db: Database,
+  tenantScope: string,
+  limit: number
+): Promise<AssetWithVariants[]> {
+  const assetRows = await db
+    .select()
+    .from(assets)
+    .where(and(eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+    .orderBy(desc(assets.createdAt))
+    .limit(limit)
+    .all()
+  if (assetRows.length === 0) return []
+
+  const variants = await db
+    .select()
+    .from(assetVariants)
+    .where(
+      inArray(
+        assetVariants.assetId,
+        assetRows.map((asset) => asset.id)
+      )
+    )
+    .all()
+  const variantsByAssetId = groupVariantsByAssetId(variants)
+  return assetRows.map((asset) => ({
+    ...asset,
+    variants: variantsByAssetId.get(asset.id) ?? [],
+  }))
 }
 
 export const assetsRepository = {
@@ -85,6 +132,10 @@ export const assetsRepository = {
   },
 
   async summarizeUsageByTenant(db: Database): Promise<AssetUsageSummary[]> {
+    // System/admin aggregate only (assetsService.usage without a tenant). The
+    // GROUP BY scan is inherent to the question, but the result set is bounded
+    // and a capped read is loud instead of silent (W4-03).
+    const USAGE_TENANT_LIMIT = 1000
     const rows = await db
       .select({
         tenantId: assets.tenantId,
@@ -94,7 +145,11 @@ export const assetsRepository = {
       .from(assets)
       .where(isNull(assets.deletedAt))
       .groupBy(assets.tenantId)
+      .limit(USAGE_TENANT_LIMIT)
       .all()
+    if (rows.length >= USAGE_TENANT_LIMIT) {
+      logger.warn('assets_usage_by_tenant_capped', { limit: USAGE_TENANT_LIMIT })
+    }
     return rows.map((row) => ({
       tenantId: row.tenantId,
       assetCount: Number(row.assetCount),
@@ -109,30 +164,27 @@ export const assetsRepository = {
   ): Promise<AssetWithVariants[]> {
     const tenantScope = resolveTenantScope(tenantId)
     const limit = clampCount(options.limit, 100, 100)
-    const assetRows = await db
-      .select()
-      .from(assets)
-      .where(and(eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
-      .orderBy(desc(assets.createdAt))
-      .limit(limit)
-      .all()
-    if (assetRows.length === 0) return []
+    return fetchAssetsWithVariants(db, tenantScope, limit)
+  },
 
-    const variants = await db
-      .select()
-      .from(assetVariants)
-      .where(
-        inArray(
-          assetVariants.assetId,
-          assetRows.map((asset) => asset.id)
-        )
-      )
-      .all()
-    const variantsByAssetId = groupVariantsByAssetId(variants)
-    return assetRows.map((asset) => ({
-      ...asset,
-      variants: variantsByAssetId.get(asset.id) ?? [],
-    }))
+  /**
+   * `findAll` variant proving truncation with a limit+1 sentinel (W5-03 P3):
+   * tenants past 100 assets previously lost the tail silently (admin list,
+   * tenant-reclamation purge handles). Reads one extra asset row, drops it,
+   * and reports `truncated` as observed fact.
+   */
+  async findAllWithTruncation(
+    db: Database,
+    tenantId?: string,
+    options: { limit?: number } = {}
+  ): Promise<{ rows: AssetWithVariants[]; truncated: boolean }> {
+    const tenantScope = resolveTenantScope(tenantId)
+    const limit = clampCount(options.limit, 100, 100)
+    const fetched = await fetchAssetsWithVariants(db, tenantScope, limit + 1)
+    return {
+      rows: fetched.slice(0, limit),
+      truncated: fetched.length > limit,
+    }
   },
 
   async findById(db: Database, id: string, tenantId?: string): Promise<AssetWithVariants | undefined> {
@@ -233,11 +285,13 @@ export const assetsRepository = {
 
   async softDeleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
+    const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
+      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope), isNull(assets.deletedAt)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
@@ -252,13 +306,15 @@ export const assetsRepository = {
 
   async deleteByIds(db: Database, ids: string[], tenantId?: string): Promise<string[]> {
     if (ids.length === 0) return []
+    const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     // Intentionally matches live AND soft-deleted rows: hard-delete/GC paths
     // must remove rows already marked deletedAt. Tenant scoping still applies.
     const existing = await db
       .select({ id: assets.id })
       .from(assets)
-      .where(and(inArray(assets.id, ids), eq(assets.tenantId, tenantScope)))
+      .where(and(inArray(assets.id, uniqueIds), eq(assets.tenantId, tenantScope)))
       .all()
     const existingIds = existing.map((row) => row.id)
     if (existingIds.length === 0) return []
@@ -269,6 +325,7 @@ export const assetsRepository = {
   async findByIds(db: Database, ids: string[], tenantId?: string): Promise<AssetWithVariants[]> {
     if (ids.length === 0) return []
     const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const assetRows = await db
       .select()
@@ -303,6 +360,7 @@ export const assetsRepository = {
   ): Promise<AssetWithVariants[]> {
     if (ids.length === 0) return []
     const uniqueIds = [...new Set(ids)]
+    assertBatchWithinCap(uniqueIds)
     const tenantScope = resolveTenantScope(tenantId)
     const assetRows = await db
       .select()
@@ -330,6 +388,31 @@ export const assetsRepository = {
       .filter((asset): asset is AssetWithVariants => Boolean(asset))
   },
 
+  /**
+   * Distinct tenants holding soft-deleted rows past the cutoff (W5-03 P2).
+   *
+   * The unscoped GC query cannot range-seek `deletedAt`: every assets index
+   * is tenant-leftmost, so the planner scans/sorts the whole table per cron
+   * tick even when nothing is stale. DISTINCT on the leading index column
+   * lets SQLite skip-scan the (tenant_id, deleted_at) index instead. Bounded
+   * by `limit` tenants; callers must treat a full page as "more tenants
+   * pending" (they drain on later ticks as earlier tenants clear).
+   */
+  async findSoftDeletedTenantIds(
+    db: Database,
+    cutoffIso: string,
+    limit: number
+  ): Promise<string[]> {
+    const cappedLimit = clampCount(limit, 100, 1000)
+    const rows = await db
+      .selectDistinct({ tenantId: assets.tenantId })
+      .from(assets)
+      .where(and(isNotNull(assets.deletedAt), lt(assets.deletedAt, cutoffIso)))
+      .limit(cappedLimit)
+      .all()
+    return rows.map((row) => row.tenantId)
+  },
+
   async findSoftDeletedBefore(
     db: Database,
     input: { cutoffIso: string; limit?: number; tenantId?: string }
@@ -354,13 +437,21 @@ export const assetsRepository = {
     db: Database,
     input: { term: string; limit: number; folder?: string; mimeTypePrefix?: string; tenantId?: string }
   ): Promise<AssetWithVariants[]> {
+    // Term bounds at the repository (W5-03 P3): the lexical fallback runs a
+    // leading-wildcard LIKE scan per call, so an empty term pays the full
+    // tenant scan for every row and a multi-KB term bloats the pattern/CASE
+    // sort. Callers (context-gateway AI input) pass raw text — bound here
+    // once. (1-char terms stay legal: literal `%`/`_` searches are pinned
+    // by the LIKE-escape tests and bounded by the tenant scope + LIMIT.)
+    const term = input.term.trim().slice(0, 100)
+    if (term.length < 1) return []
     const limit = Math.min(Math.max(Math.floor(input.limit) || 20, 1), 50)
     // Every pattern below is built from user input, so wildcards are escaped and
     // the escape character is declared. The values stay bound parameters (never
     // interpolated into the SQL text).
-    const likeTerm = `%${escapeLikeLiteral(input.term)}%`
+    const likeTerm = `%${escapeLikeLiteral(term)}%`
     const tenantScope = resolveTenantScope(input.tenantId)
-    const prefixPattern = `${escapeLikeLiteral(input.term)}%`
+    const prefixPattern = `${escapeLikeLiteral(term)}%`
     const filters = [
       eq(assets.tenantId, tenantScope),
       isNull(assets.deletedAt),

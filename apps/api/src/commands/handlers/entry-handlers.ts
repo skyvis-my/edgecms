@@ -1,7 +1,7 @@
 import { and, eq, sql } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { ragService } from '@/ai/rag.service'
-import { entries, entryVersions } from '@/database/schema'
+import { collections, entries, entryVersions } from '@/database/schema'
 import type { Database } from '@/database/db'
 import {
   entriesService,
@@ -74,6 +74,10 @@ function scheduleRagReindexIfPublished(
   requestedStatus?: string
 ): void {
   if (committedEntryStatus(after, before, requestedStatus) !== 'published') return
+  // Transaction-wide dedupe: subs sharing this ctx must not re-embed the
+  // same entry per sub.
+  if (ctx.ragReindexScheduledIds?.has(entryId)) return
+  ;(ctx.ragReindexScheduledIds ??= new Set()).add(entryId)
   scheduleDeferredWork(
     ctx,
     ragService.indexPublishedEntry(ctx.db, ctx.env, entryId, ctx.tenantScope),
@@ -91,7 +95,9 @@ function scheduleRagReindexIfPublished(
  * swallows its own rejection so one dead entry cannot abandon the rows behind it.
  */
 function scheduleBulkRagReindex(ctx: CommandContext, publishedEntryIds: Iterable<string>): void {
-  const unique = [...new Set(publishedEntryIds)]
+  const scheduled = (ctx.ragReindexScheduledIds ??= new Set())
+  const unique = [...new Set(publishedEntryIds)].filter((id) => !scheduled.has(id))
+  for (const id of unique) scheduled.add(id)
   if (unique.length === 0) return
   const targets = unique.slice(0, RAG_BULK_REINDEX_MAX)
   if (targets.length < unique.length) {
@@ -236,6 +242,15 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
     return { success: false, error: result.error }
   }
 
+  // A status-changing update superseded an armed schedule (service cleared
+  // the timestamps). The DO arm must be cancelled here too — the REST
+  // controller does, and leaving the command path without it orphaned the
+  // flag (stale intent + armed DO until authority check aborts it).
+  let schedulerSyncRequired = false
+  if ((result.data as { scheduleSuperseded?: boolean }).scheduleSuperseded) {
+    schedulerSyncRequired = await cancelDurableSchedule(ctx, entryId)
+  }
+
   // QRY-05: refresh the context cache with the updated row.
   ctx.cachedEntry = result.data as EntryRow
   scheduleDeferredWork(
@@ -253,7 +268,10 @@ export const handleUpdateEntry: CommandHandler = async (ctx, payload, optimistic
 
   return {
     success: true,
-    data: result.data as unknown as Record<string, unknown>,
+    data: {
+      ...(result.data as unknown as Record<string, unknown>),
+      ...(schedulerSyncRequired ? { schedulerSyncRequired: true as const } : {}),
+    },
     before,
     auditEntries: [
       {
@@ -355,9 +373,18 @@ async function deleteSnapshotByIdQuietly(db: Database, id: string): Promise<void
  * Produces one audit entry per updated entry.
  */
 export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
-  const { entryIds, updates } = payload as {
+  const { entryIds, updates: rawUpdates } = payload as {
     entryIds: string[]
     updates: { status?: string; data?: Record<string, unknown> }
+  }
+  // Whitelist once (W5-08 P3): the payload is an unbounded Record at the
+  // command boundary, and the sequential leg below spreads `updates` into
+  // entriesService.update — extra publishAt/unpublishAt would be stored
+  // with no intent/DO arm. Only status/data may ride a bulk update; the
+  // batched leg already writes exactly these two fields.
+  const updates: { status?: string; data?: Record<string, unknown> } = {
+    ...(rawUpdates?.status !== undefined ? { status: rawUpdates.status } : {}),
+    ...(rawUpdates?.data !== undefined ? { data: rawUpdates.data } : {}),
   }
 
   if (!Array.isArray(entryIds) || entryIds.length === 0) {
@@ -539,7 +566,16 @@ export const handleBulkUpdate: CommandHandler = async (ctx, payload) => {
               version: sql`${entries.version} + 1`,
               updatedAt: now,
             })
-            .where(and(eq(entries.id, row.id), eq(entries.version, row.version)))
+            .where(
+              and(
+                eq(entries.id, row.id),
+                eq(entries.version, row.version),
+                // P3-7: same single-statement tenant predicate as the
+                // repository update (version CAS above already prevents
+                // double lifecycle transitions on this leg).
+                sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${ctx.tenantScope ?? 'global'})`
+              )
+            )
             .returning(),
           ctx.db
             .insert(entryVersions)
@@ -783,7 +819,7 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
     ctx.cachedEntry = result.data as EntryRow
     scheduleDeferredWork(
       ctx,
-      retentionService.enforceRetention(ctx.db, existingEntry.id),
+      retentionService.enforceRetention(ctx.db, existingEntry.id, {}, ctx.tenantScope ?? 'global'),
       'version_retention'
     )
     // r10u-F2: singletons are the most-read published rows there are, and this
@@ -839,7 +875,7 @@ export const handleUpdateSingleton: CommandHandler = async (ctx, payload) => {
         ctx.cachedEntry = updateResult.data as EntryRow
         scheduleDeferredWork(
           ctx,
-          retentionService.enforceRetention(ctx.db, winner.id),
+          retentionService.enforceRetention(ctx.db, winner.id, {}, ctx.tenantScope ?? 'global'),
           'version_retention'
         )
         scheduleRagReindexIfPublished(

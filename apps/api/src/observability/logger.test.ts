@@ -147,6 +147,24 @@ describe('logger message/string redaction', () => {
     expect(entry.message as string).toContain('[REDACTED]')
   })
 
+  it('leaves clean strings with separators untouched (ticket 44 precheck)', () => {
+    const spy = captureConsole('log')
+    logger.info('time: 12:00 path=/api/health status=200 method=GET')
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    expect(entry.message as string).toBe('time: 12:00 path=/api/health status=200 method=GET')
+  })
+
+  it('still redacts credential assignments after the precheck (ticket 44)', () => {
+    const spy = captureConsole('log')
+    logger.info('deploy note: token=abc123 rotated')
+    const entry = parseSingleLineJson(spy)
+    spy.mockRestore()
+    const message = entry.message as string
+    expect(message).not.toContain('abc123')
+    expect(message).toContain('[REDACTED]')
+  })
+
   it('redacts sensitive patterns inside string field values and Error messages', () => {
     const spy = captureConsole('error')
     logger.error('request_failed', {

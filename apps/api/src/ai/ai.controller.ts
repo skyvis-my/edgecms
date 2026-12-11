@@ -3,9 +3,11 @@ import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
 import { getCommandExecutionCtx } from '@/commands/commands.controller'
 import { executeGeneratedCommands, runAiWorkflow } from './ai.service'
+import { MAX_AI_PROMPT_CHARS } from './prompt-limits'
 import { aiImportsController, isAiImportReviewEnabled, aiImportReviewDisabled } from './ai-imports.controller'
 import { getRequestPathname } from '@/shared/utils/request-url'
 import { createErrorEnvelope } from '@/shared/utils/service-response'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 
 export { isAiImportReviewEnabled, aiImportReviewDisabled }
 
@@ -40,7 +42,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
   .post('/command', {
     auth: true,
     body: t.Object({
-      prompt: t.Optional(t.String({ minLength: 1 })),
+      prompt: t.Optional(t.String({ minLength: 1, maxLength: MAX_AI_PROMPT_CHARS })),
       previewReceipt: t.Optional(t.String()),
       context: t.Optional(
         t.Object({
@@ -49,7 +51,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         })
       ),
       dryRun: t.Optional(t.Boolean()),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { body, user, set, workerEnv, tenantCtx, db, kv } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
@@ -60,6 +62,11 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
       set.status = 400
       return createErrorEnvelope('INVALID_INPUT', 'Either prompt or previewReceipt is required')
     }
+
+    // Thread the boundary-verified tenant membership role so the engine
+    // agrees with the HTTP gate for tenant owner/editor personas whose
+    // global role is the default 'viewer' (t14 producer parity).
+    const actorTenantRole = await resolveRequestMembershipRole(db, elysiaCtx.request, user.id, tenantCtx)
 
     try {
       const result = await executeGeneratedCommands({
@@ -77,6 +84,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         context: body.context,
         metadata: {
           tenantId: tenantCtx?.tenant.id,
+          actorTenantRole,
           tenantSlug: tenantCtx?.tenant.slug,
           requestIntent: 'command_generation',
           routeClass: 'admin_ai',
@@ -145,17 +153,21 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         t.Literal('bulk_localization'),
         t.Literal('transaction_builder'),
       ]),
-      prompt: t.String({ minLength: 1 }),
+      // 2,000 chars of headroom: workflow templates embed this prompt, and
+      // the built prompt must stay under the service cap (prompt-limits.ts).
+      prompt: t.String({ minLength: 1, maxLength: MAX_AI_PROMPT_CHARS - 2_000 }),
       context: t.Optional(
         t.Object({
           collectionSlug: t.Optional(t.String()),
           entryId: t.Optional(t.String()),
         })
       ),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
-    const { body, set, workerEnv, tenantCtx, db } = elysiaCtx
+    const { body, user, set, workerEnv, tenantCtx, db } = elysiaCtx
     const requestPathname = getRequestPathname(elysiaCtx.request)
+
+    const actorTenantRole = await resolveRequestMembershipRole(db, elysiaCtx.request, user.id, tenantCtx)
 
     try {
       const result = await runAiWorkflow({
@@ -166,6 +178,7 @@ export const aiController = new Elysia({ prefix: '/api/admin/ai' })
         env: workerEnv,
         metadata: {
           tenantId: tenantCtx?.tenant.id,
+          actorTenantRole,
           tenantSlug: tenantCtx?.tenant.slug,
           requestIntent: `workflow:${body.workflow}`,
           routeClass: 'admin_ai_workflow',

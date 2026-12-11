@@ -29,6 +29,10 @@ import {
 
 describe('vector-search', () => {
   const originalFetch = globalThis.fetch
+  // 768-dim fake (the production dimension assert now rejects other widths).
+  const FAKE_EMBEDDING: number[] = Array.from({ length: 768 }, (_, i) =>
+    i === 0 ? 0.1 : i === 1 ? 0.2 : i === 2 ? 0.3 : 0
+  )
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -95,7 +99,7 @@ describe('vector-search', () => {
         ok: true,
         json: async () => ({
           result: {
-            data: [[0.1, 0.2, 0.3]],
+            data: [FAKE_EMBEDDING],
           },
         }),
       } as unknown as Response) as unknown) as typeof fetch
@@ -109,8 +113,9 @@ describe('vector-search', () => {
       expect(upsertMock).toHaveBeenCalledTimes(1)
       const [vectors] = upsertMock.mock.calls[0] as [Array<Record<string, unknown>>]
       expect(vectors[0]!.id).toBe('tenant-1:a1')
-      expect(vectors[0]!.values).toEqual([0.1, 0.2, 0.3])
+      expect(vectors[0]!.values).toEqual(FAKE_EMBEDDING)
       expect(vectors[0]!.metadata).toEqual({
+        kind: 'asset',
         assetId: 'a1',
         tenantId: 'tenant-1',
         filename: 'nested/folder/photo.png',
@@ -130,7 +135,7 @@ describe('vector-search', () => {
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => [0.4, 0.5, 0.6],
+        json: async () => FAKE_EMBEDDING,
       } as unknown as Response) as unknown) as typeof fetch
 
       await indexAssetVector(
@@ -141,8 +146,9 @@ describe('vector-search', () => {
       expect(upsertMock).toHaveBeenCalledTimes(1)
       const [vectors] = upsertMock.mock.calls[0] as [Array<Record<string, unknown>>]
       expect(vectors[0]!.id).toBe('global:a2')
-      expect(vectors[0]!.values).toEqual([0.4, 0.5, 0.6])
+      expect(vectors[0]!.values).toEqual(FAKE_EMBEDDING)
       expect(vectors[0]!.metadata).toEqual({
+        kind: 'asset',
         assetId: 'a2',
         tenantId: 'global',
         filename: 'single-file.jpg',
@@ -283,7 +289,7 @@ describe('vector-search', () => {
         ok: true,
         json: async () => ({
           result: {
-            embedding: [0.1, 0.2, 0.3],
+            embedding: FAKE_EMBEDDING,
           },
         }),
       } as unknown as Response) as unknown) as typeof fetch
@@ -294,10 +300,10 @@ describe('vector-search', () => {
         'tenant-1'
       )
 
-      expect(queryMock).toHaveBeenCalledWith([0.1, 0.2, 0.3], {
+      expect(queryMock).toHaveBeenCalledWith(FAKE_EMBEDDING, {
         topK: 2,
         returnMetadata: false,
-        filter: { tenantId: 'tenant-1' },
+        filter: { tenantId: 'tenant-1', kind: 'asset' },
       })
       expect(matches).toEqual([
         { id: 'tenant-1:a1', score: 0.95 },
@@ -316,16 +322,16 @@ describe('vector-search', () => {
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          result: [[0.7, 0.8]],
+          result: [FAKE_EMBEDDING],
         }),
       } as unknown as Response) as unknown) as typeof fetch
 
       const matches = await searchAssetVectorIds(env, { query: 'query', topK: 1 })
       expect(matches).toEqual([])
-      expect(queryMock).toHaveBeenCalledWith([0.7, 0.8], {
+      expect(queryMock).toHaveBeenCalledWith(FAKE_EMBEDDING, {
         topK: 1,
         returnMetadata: false,
-        filter: { tenantId: 'global' },
+        filter: { tenantId: 'global', kind: 'asset' },
       })
     })
 
@@ -355,7 +361,7 @@ describe('vector-search', () => {
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          result: { data: [[0.1, 0.2]] },
+          result: { data: [FAKE_EMBEDDING] },
         }),
       } as unknown as Response) as unknown) as typeof fetch
 
@@ -383,7 +389,7 @@ describe('vector-search', () => {
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
         json: async () => ({
-          result: { data: [[0.1, 0.2]] },
+          result: { data: [FAKE_EMBEDDING] },
         }),
       } as unknown as Response) as unknown) as typeof fetch
 
@@ -408,7 +414,7 @@ describe('vector-search', () => {
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+        json: async () => ({ result: { data: [FAKE_EMBEDDING] } }),
       } as unknown as Response) as unknown) as typeof fetch
 
       const matches = await searchAssetVectorIds(
@@ -442,7 +448,7 @@ describe('vector-search', () => {
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+        json: async () => ({ result: { data: [FAKE_EMBEDDING] } }),
       } as unknown as Response) as unknown) as typeof fetch
 
       const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 2 })
@@ -471,7 +477,7 @@ describe('vector-search', () => {
 
       globalThis.fetch = (vi.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ result: { data: [[0.1, 0.2]] } }),
+        json: async () => ({ result: { data: [FAKE_EMBEDDING] } }),
       } as unknown as Response) as unknown) as typeof fetch
 
       const matches = await searchAssetVectorIds(env, { query: 'logo', topK: 2 }, 'tenant-1')

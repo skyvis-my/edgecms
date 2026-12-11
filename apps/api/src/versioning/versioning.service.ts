@@ -6,11 +6,13 @@ import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
 import { entries, entryVersions, collections } from '@/database/schema'
 import type { Env } from '@/env'
+import { deepEqualJson } from '@/shared/utils/deep-equal'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import type { EntryRow, EntryVersionRow } from '@/entries/entries.repository'
 import type { ServiceResult } from '@/shared/types/result'
 import { retentionService } from './retention.service'
+import { ragService } from '@/ai/rag.service'
 import { versioningRepository } from './versioning.repository'
 import { clampPage, clampPerPage } from '@/shared/utils/pagination'
 
@@ -56,7 +58,7 @@ function computeFieldDiff(
     const beforeValue = beforeData[key]
     const afterValue = afterData[key]
 
-    if (JSON.stringify(beforeValue) === JSON.stringify(afterValue)) {
+    if (deepEqualJson(beforeValue, afterValue)) {
       continue
     }
 
@@ -161,6 +163,38 @@ async function invalidateAfterRollback(
       deferredSource,
       cdnPurgeService.purgeCloudflareCacheTags(ctx.env, cacheTags),
       'rollback_cdn_purge'
+    )
+  }
+}
+
+/**
+ * Refresh the rolled-back entry's Vectorize state (W5-06 P2).
+ *
+ * Rollback rewrites `data` in place, so a still-published row keeps ranking
+ * on its PRE-rollback embedding (and hydration can resurrect the old snippet
+ * when the restored text extracts empty). Published rows reindex from the
+ * restored data; non-published rows tear down any lingering vector.
+ * Best-effort deferred work — never fails the committed rollback.
+ */
+function scheduleRollbackVectorRefresh(
+  db: Database,
+  cacheCtx: RollbackCacheContext | undefined,
+  entry: Pick<EntryRow, 'id' | 'status'>,
+  tenantId?: string
+): void {
+  const env = cacheCtx?.env as Env | undefined
+  if (!env) return
+  if (entry.status === 'published') {
+    scheduleDeferredWork(
+      cacheCtx?.deferredSource,
+      ragService.indexPublishedEntry(db, env, entry.id, tenantId),
+      'rag_indexing'
+    )
+  } else {
+    scheduleDeferredWork(
+      cacheCtx?.deferredSource,
+      ragService.removeEntryVectors(db, env, entry.id, tenantId),
+      'rag_teardown'
     )
   }
 }
@@ -491,10 +525,11 @@ export const versioningService = {
             tenantId
           )
           scheduleDeferredWork(
-            undefined,
+            cacheCtx?.deferredSource,
             retentionService.enforceRetention(db, entryId, {}, tenantId),
             'version_retention'
           )
+          scheduleRollbackVectorRefresh(db, cacheCtx, batchUpdated, tenantId)
           return { success: true, data: { entry: batchUpdated, newVersion: batchVersion } }
         }
         // Batch driver returned no rows (mock) — fall through to sequential path.
@@ -575,10 +610,11 @@ export const versioningService = {
     await invalidateAfterRollback(db, cacheCtx, updated, entryId, cacheCtx?.deferredSource, tenantId)
 
     scheduleDeferredWork(
-      undefined,
+      cacheCtx?.deferredSource,
       retentionService.enforceRetention(db, entryId, {}, tenantId),
       'version_retention'
     )
+    scheduleRollbackVectorRefresh(db, cacheCtx, updated, tenantId)
 
     return {
       success: true,

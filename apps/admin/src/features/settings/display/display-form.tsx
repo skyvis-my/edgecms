@@ -15,7 +15,7 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { useCurrentTenantSlug, useTenant, useUpdateTenant } from '@/features/tenants/api'
 
 const displayFormSchema = z.object({
@@ -61,7 +61,7 @@ export function DisplayForm() {
         input: { localeCatalog: data.localeCatalog },
       })
       if (navigator.onLine) {
-        void triggerSync().catch((syncError) => {
+        void triggerSyncLazy().catch((syncError) => {
           logger.error('Failed to trigger sync after display settings submit:', syncError)
         })
       }

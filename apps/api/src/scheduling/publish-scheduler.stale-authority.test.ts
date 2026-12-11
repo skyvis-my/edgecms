@@ -313,17 +313,22 @@ describe('PublishScheduler: schedule row is authoritative at execution time', ()
     expect(store.get('ok2')?.status).toBe('draft')
   })
 
-  it('FAIL-OPEN: an unreadable DB or a missing entry row never aborts (engine path unchanged)', async () => {
-    // Missing row: entry deleted after arming — must still reach executeCommand
-    // (today it fails as ENTRY_NOT_FOUND and retries/exhausts; the sweeper owns
-    // the teardown — this is also what every existing DO test runs on).
+  it('FAIL-CLOSED (W5-08): a D1 read failure never executes blind; a missing row passes through to the engine', async () => {
+    // Missing row: entry deleted after arming — no row exists to publish
+    // over, so the transition passes through to the engine exactly as
+    // before (real engine: ENTRY_NOT_FOUND → bounded retry/exhaust; the
+    // sweeper owns intent teardown). The stub records the execution and
+    // finds no row to mutate.
     const due = new Date(Date.now() - 60_000).toISOString()
     await scheduler.addPendingTransition('ghost', 'publish', due, { tenantScope: 'global' })
     await scheduler.alarm()
     expect(executedIds).toEqual(['ghost'])
     expect(mockLoggerWarn.mock.calls.filter((c) => c[0] === 'scheduler_transition_stale_aborted')).toHaveLength(0)
+    expect(mockLoggerWarn.mock.calls.filter((c) => c[0] === 'scheduler_transition_authority_unknown')).toHaveLength(0)
 
-    // Broken DB: every execution path must behave exactly as before the check.
+    // Broken DB (capable shape, query throws): read failure degrades to
+    // 'unknown' → fail-closed: no blind execute, alarm requeues with backoff.
+    executedIds.length = 0
     const brokenState = new LockedState()
     const brokenScheduler = new PublishScheduler(brokenState as unknown as DurableObjectState, {
       DB: { prepare: () => { throw new Error('D1 unavailable') } } as unknown as D1Database,
@@ -332,6 +337,11 @@ describe('PublishScheduler: schedule row is authoritative at execution time', ()
     const due2 = new Date(Date.now() - 30_000).toISOString()
     brokenState.setQueue([publishTransition('any', due2)])
     await brokenScheduler.alarm()
-    expect(executedIds).toContain('any')
+    expect(executedIds).toEqual([])
+    expect(mockLoggerWarn.mock.calls.filter((c) => c[0] === 'scheduler_transition_authority_unknown')).toHaveLength(1)
+    const queued = brokenState.getQueue()
+    expect(queued).toHaveLength(1)
+    expect(queued[0]?.entryId).toBe('any')
+    expect(queued[0]?.retryCount ?? 0).toBeGreaterThanOrEqual(1)
   })
 })

@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Controller, useForm, useWatch } from 'react-hook-form'
+import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Controller, type Control, type FieldValues, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
 import { edenGet } from '@/lib/eden-client'
@@ -117,6 +117,163 @@ const ENTRY_STATUS_LABELS = {
   archived: 'Archived',
 } satisfies Record<EntryStatus, string>
 
+/**
+ * Owns the whole-form subscription for live-preview streaming so the
+ * EntryForm root does not re-render on every keystroke. Mounted only
+ * while the preview pane is open; streams are debounced (150ms) so a
+ * burst of keystrokes collapses into one postMessage with the latest
+ * values (streamDraftUpdate reads via getValues() at fire time).
+ */
+function PreviewStreamEffect<TValues extends FieldValues>({
+  control,
+  onStream,
+}: {
+  control: Control<TValues>
+  onStream: () => void
+}) {
+  const watchedFormValues = useWatch({ control })
+  const onStreamRef = useRef(onStream)
+  onStreamRef.current = onStream
+
+  useEffect(() => {
+    const timer = setTimeout(() => onStreamRef.current(), 150)
+    return () => clearTimeout(timer)
+  }, [watchedFormValues])
+
+  return null
+}
+
+// Same inferred shape the component-local schema produced (built from the
+// collection fields); hoisted so extracted watch components can share it.
+type EntryFormValues = z.infer<ReturnType<typeof buildEntryFormSchema>>
+
+/** Create-mode slug autogen: owns the title/name/first-text watches so the
+ *  form root does not subscribe to them in edit mode (where the effect no-ops). */
+function SlugAutogenEffect({
+  control,
+  currentSlug,
+  defaultLocale,
+  firstTextFieldName,
+  setValue,
+}: {
+  control: Control<EntryFormValues>
+  currentSlug?: string
+  defaultLocale: string
+  firstTextFieldName?: string
+  setValue: ReturnType<typeof useForm<EntryFormValues>>['setValue']
+}) {
+  const titleCandidate = useWatch({ control, name: 'data.title' })
+  const nameCandidate = useWatch({ control, name: 'data.name' })
+  const firstTextFieldValue = useWatch({
+    control,
+    name: firstTextFieldName ? (`data.${firstTextFieldName}` as const) : ('data' as const),
+  })
+
+  useEffect(() => {
+    if (!currentSlug?.trim()) {
+      const titleField = titleCandidate ?? nameCandidate
+      if (titleField && typeof titleField === 'string') {
+        setValue('slug', slugify(titleField))
+      } else if (titleField && typeof titleField === 'object') {
+        const titleValue = (titleField as Record<string, unknown>)[defaultLocale]
+        if (titleValue && typeof titleValue === 'string') {
+          setValue('slug', slugify(titleValue))
+        }
+      } else {
+        const fieldValue = firstTextFieldValue
+        if (typeof fieldValue === 'string') {
+          setValue('slug', slugify(fieldValue))
+        } else if (typeof fieldValue === 'object' && fieldValue !== null) {
+          const localizedValue = (fieldValue as Record<string, unknown>)[defaultLocale]
+          if (localizedValue && typeof localizedValue === 'string') {
+            setValue('slug', slugify(localizedValue))
+          }
+        }
+      }
+    }
+  }, [currentSlug, titleCandidate, nameCandidate, firstTextFieldValue, setValue, defaultLocale])
+
+  return null
+}
+
+/** Locale switcher owning the missing-translation scan: subscribes to `data`
+ *  here so keystrokes re-render only this subtree, not the whole form. */
+function LocaleSwitcherWithMissing({
+  control,
+  fields,
+  locales,
+  defaultLocale,
+  activeLocale,
+  onLocaleChange,
+}: {
+  control: Control<EntryFormValues>
+  fields: EntryFormProps['collection']['fields']
+  locales: string[]
+  defaultLocale: string
+  activeLocale: string
+  onLocaleChange: (locale: string) => void
+}) {
+  const data = useWatch({ control, name: 'data' })
+  const missingLocales = useMemo(() => {
+    if (!data) return {}
+    const missing: Record<string, string[]> = {}
+    for (const locale of locales) {
+      const missingFields: string[] = []
+      for (const field of fields) {
+        if (field.localizable && field.required) {
+          const fieldValue = data[field.name]
+          if (
+            !fieldValue ||
+            typeof fieldValue !== 'object' ||
+            !(fieldValue as Record<string, unknown>)[locale]
+          ) {
+            missingFields.push(field.name)
+          }
+        }
+      }
+      if (missingFields.length > 0) {
+        missing[locale] = missingFields
+      }
+    }
+    return missing
+  }, [data, fields, locales])
+
+  return (
+    <LocaleSwitcher
+      locales={locales}
+      defaultLocale={defaultLocale}
+      activeLocale={activeLocale}
+      onLocaleChange={onLocaleChange}
+      missingLocales={missingLocales}
+    />
+  )
+}
+
+type LivePreviewPaneProps = Omit<
+  ComponentProps<typeof EntryPreviewPanel>,
+  'entryData' | 'status'
+> & {
+  control: Control<EntryFormValues>
+  onStream: () => void
+}
+
+/** Preview pane owning the `data`/`status` watches: mounted only while the
+ *  preview is open, so closed-preview typing never reaches these subscriptions. */
+function LivePreviewPane({ control, onStream, ...panelProps }: LivePreviewPaneProps) {
+  const data = useWatch({ control, name: 'data' })
+  const currentStatus = useWatch({ control, name: 'status' })
+  return (
+    <div data-testid='live-preview-pane' className='sticky top-4 space-y-3'>
+      <PreviewStreamEffect control={control} onStream={onStream} />
+      <EntryPreviewPanel
+        {...panelProps}
+        status={currentStatus || 'draft'}
+        entryData={data as Record<string, unknown> | undefined}
+      />
+    </div>
+  )
+}
+
 export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) {
   const createMutation = useCreateEntry()
   const updateMutation = useUpdateEntry()
@@ -192,7 +349,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
     [collection.fields]
   )
 
-  type EntryFormValues = z.infer<typeof entryFormSchema>
 
   const form = useForm<EntryFormValues>({
     resolver: zodResolver(entryFormSchema),
@@ -209,7 +365,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         },
   })
 
-  const { control, handleSubmit, watch, setValue, getValues, formState } = form
+  const { control, handleSubmit, setValue, getValues, formState } = form
   const { errors, isSubmitting } = formState
 
   // Live Draft Preview & Real-Time PostMessage Streaming State
@@ -222,14 +378,14 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const [previewView, setPreviewView] = useState<'iframe' | 'inspector'>('iframe')
   const [iframeReady, setIframeReady] = useState(false)
   const iframeRef = useRef<HTMLIFrameElement>(null)
-  const watchedFormValues = useWatch({ control })
+  const currentSlug = useWatch({ control, name: 'slug' })
 
   // The preview target must be the tenant's own front-end, not whatever is typed
   // into the target box. Loaded only while the preview pane is open.
   const tenantPreviewConfig = useQuery({
     queryKey: ['tenant-preview-config', tenantSlug],
-    queryFn: () =>
-      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}`),
+    queryFn: ({ signal }) =>
+      edenGet<TenantPreviewConfig>(`/admin/tenants/${encodeURIComponent(tenantSlug)}`, { signal }),
     enabled: showLivePreview && !!tenantSlug && tenantSlug !== 'default',
     staleTime: 5 * 60 * 1000,
     retry: false,
@@ -310,13 +466,13 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       )
       if (previewToken) url.searchParams.set('previewToken', previewToken)
       if (tenantSlug) url.searchParams.set('tenant', tenantSlug)
-      const currentSlugVal = (watchedFormValues as { slug?: string } | undefined)?.slug || entry?.slug
+      const currentSlugVal = currentSlug || entry?.slug
       if (currentSlugVal) url.searchParams.set('slug', currentSlugVal)
       return url.toString()
     } catch {
       return ''
     }
-  }, [previewTargetUrl, previewOrigin, previewToken, tenantSlug, watchedFormValues, entry?.slug])
+  }, [previewTargetUrl, previewOrigin, previewToken, tenantSlug, currentSlug, entry?.slug])
 
   const streamDraftUpdate = useCallback(() => {
     if (!previewOrigin || !iframeRef.current?.contentWindow) return
@@ -336,13 +492,6 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
       targetOrigin: previewOrigin,
     })
   }, [getValues, activeLocale, collection.slug, previewToken, previewOrigin])
-
-  // Stream draft JSON AST immediately whenever form inputs or TipTap rich text change
-  useEffect(() => {
-    if (showLivePreview) {
-      streamDraftUpdate()
-    }
-  }, [watchedFormValues, showLivePreview, streamDraftUpdate])
 
   // Bi-directional postMessage listener for iframe handshake.
   // Only accept the ready signal from the pinned preview origin AND the exact
@@ -364,81 +513,10 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   }, [streamDraftUpdate, previewOrigin])
 
   const collectionFields = useMemo(() => collection.fields, [collection.fields])
-  const data = useWatch({ control, name: 'data' })
-  const currentSlug = useWatch({ control, name: 'slug' })
-  const titleCandidate = useWatch({ control, name: 'data.title' })
-  const nameCandidate = useWatch({ control, name: 'data.name' })
   const firstTextFieldName = useMemo(
     () => collectionFields.find((field) => field.type === 'text')?.name,
     [collectionFields]
   )
-  const firstTextFieldValue = useWatch({
-    control,
-    name: firstTextFieldName ? (`data.${firstTextFieldName}` as const) : ('data' as const),
-  })
-
-  // Auto-generate slug from watched title/name/first text field only.
-  useEffect(() => {
-    if (mode === 'create' && !currentSlug?.trim()) {
-      const titleField = titleCandidate ?? nameCandidate
-      if (titleField && typeof titleField === 'string') {
-        setValue('slug', slugify(titleField))
-      } else if (titleField && typeof titleField === 'object') {
-        const titleValue = (titleField as Record<string, unknown>)[collection.defaultLocale]
-        if (titleValue && typeof titleValue === 'string') {
-          setValue('slug', slugify(titleValue))
-        }
-      } else {
-        const fieldValue = firstTextFieldValue
-        if (typeof fieldValue === 'string') {
-          setValue('slug', slugify(fieldValue))
-        } else if (typeof fieldValue === 'object' && fieldValue !== null) {
-          const localizedValue = (fieldValue as Record<string, unknown>)[collection.defaultLocale]
-          if (localizedValue && typeof localizedValue === 'string') {
-            setValue('slug', slugify(localizedValue))
-          }
-        }
-      }
-    }
-  }, [
-    mode,
-    currentSlug,
-    titleCandidate,
-    nameCandidate,
-    firstTextFieldValue,
-    setValue,
-    collection.defaultLocale,
-  ])
-
-  // Detect missing translations
-  const missingLocales = useMemo(() => {
-    if (!data || !hasLocalizableFields) return {}
-
-    const missing: Record<string, string[]> = {}
-
-    for (const locale of collection.supportedLocales) {
-      const missingFields: string[] = []
-
-      for (const field of collection.fields) {
-        if (field.localizable && field.required) {
-          const fieldValue = data[field.name]
-          if (
-            !fieldValue ||
-            typeof fieldValue !== 'object' ||
-            !(fieldValue as Record<string, unknown>)[locale]
-          ) {
-            missingFields.push(field.name)
-          }
-        }
-      }
-
-      if (missingFields.length > 0) {
-        missing[locale] = missingFields
-      }
-    }
-
-    return missing
-  }, [data, collectionFields, collection.supportedLocales, hasLocalizableFields])
 
   const onSubmit = async (formData: EntryFormValues) => {
     try {
@@ -644,8 +722,17 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
 
   return (
     <form onSubmit={handleSubmit(onSubmit)} className='space-y-6' data-mode={mode}>
+      {mode === 'create' && (
+        <SlugAutogenEffect
+          control={control}
+          currentSlug={currentSlug}
+          defaultLocale={collection.defaultLocale}
+          firstTextFieldName={firstTextFieldName}
+          setValue={setValue}
+        />
+      )}
       <div className='flex items-center gap-3'>
-        <p className='text-sm font-medium'>{watch('slug') || entry?.slug || 'New entry'}</p>
+        <p className='text-sm font-medium'>{currentSlug || entry?.slug || 'New entry'}</p>
         {mode === 'edit' && entry && <p className='text-xs text-muted-foreground'>v{entry.version}</p>}
 
         {/* Auto-save indicator (C-06) */}
@@ -814,12 +901,13 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
               <Card>
                 <CardContent className='space-y-6 p-5 sm:p-6'>
                   {hasLocalizableFields && (
-                    <LocaleSwitcher
+                    <LocaleSwitcherWithMissing
+                      control={control}
+                      fields={collectionFields}
                       locales={collection.supportedLocales}
                       defaultLocale={collection.defaultLocale}
                       activeLocale={activeLocale}
                       onLocaleChange={setActiveLocale}
-                      missingLocales={missingLocales}
                     />
                   )}
 
@@ -957,31 +1045,29 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
         </div>
 
         {showLivePreview && (
-          <div data-testid='live-preview-pane' className='sticky top-4 space-y-3'>
-            <EntryPreviewPanel
-              iframeReady={iframeReady}
-              previewView={previewView}
-              setPreviewView={setPreviewView}
-              previewDevice={previewDevice}
-              setPreviewDevice={setPreviewDevice}
-              computedPreviewUrl={computedPreviewUrl}
-              iframeRef={iframeRef}
-              onClosePreview={() => setShowLivePreview(false)}
-              previewTargetUrl={previewTargetUrl}
-              setPreviewTargetUrl={handlePreviewTargetUrlChange}
-              previewToken={previewToken}
-              onFetchPreviewToken={fetchPreviewToken}
-              onIframeLoad={() => {
-                setIframeReady(true)
-                streamDraftUpdate()
-              }}
-              slug={watch('slug') || entry?.slug || ''}
-              status={watch('status') || 'draft'}
-              activeLocale={activeLocale}
-              collection={collection}
-              entryData={watch('data') as Record<string, unknown> | undefined}
-            />
-          </div>
+          <LivePreviewPane
+            control={control}
+            onStream={streamDraftUpdate}
+            iframeReady={iframeReady}
+            previewView={previewView}
+            setPreviewView={setPreviewView}
+            previewDevice={previewDevice}
+            setPreviewDevice={setPreviewDevice}
+            computedPreviewUrl={computedPreviewUrl}
+            iframeRef={iframeRef}
+            onClosePreview={() => setShowLivePreview(false)}
+            previewTargetUrl={previewTargetUrl}
+            setPreviewTargetUrl={handlePreviewTargetUrlChange}
+            previewToken={previewToken}
+            onFetchPreviewToken={fetchPreviewToken}
+            onIframeLoad={() => {
+              setIframeReady(true)
+              streamDraftUpdate()
+            }}
+            slug={currentSlug || entry?.slug || ''}
+            activeLocale={activeLocale}
+            collection={collection}
+          />
         )}
       </div>
 

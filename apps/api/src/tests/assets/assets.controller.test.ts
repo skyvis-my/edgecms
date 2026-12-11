@@ -101,7 +101,19 @@ describe('assetsController', () => {
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(
+            new TextEncoder().encode(
+              JSON.stringify({
+          filename: 'image.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: btoa('hello'),
+          variants: [{ variant: 'thumb', format: 'webp' }],
+              })
+            ).byteLength
+          ),
+        },
         body: JSON.stringify({
           filename: 'image.jpg',
           mimeType: 'image/jpeg',
@@ -130,7 +142,18 @@ describe('assetsController', () => {
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(
+            new TextEncoder().encode(
+              JSON.stringify({
+          filename: 'too-large.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: btoa('small'),
+              })
+            ).byteLength
+          ),
+        },
         body: JSON.stringify({
           filename: 'too-large.jpg',
           mimeType: 'image/jpeg',
@@ -158,9 +181,11 @@ describe('assetsController', () => {
     )
     formData.set('filename', 'marketing/hero.jpg')
 
+    const formBytes = await new Response(formData).arrayBuffer()
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
+        headers: { 'content-length': String(formBytes.byteLength) },
         body: formData,
       })
     )
@@ -207,7 +232,18 @@ describe('assetsController', () => {
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(
+            new TextEncoder().encode(
+              JSON.stringify({
+          filename: 'payload.html',
+          mimeType: 'text/html',
+          contentBase64: btoa('<script>alert(1)</script>'),
+              })
+            ).byteLength
+          ),
+        },
         body: JSON.stringify({
           filename: 'payload.html',
           mimeType: 'text/html',
@@ -228,7 +264,18 @@ describe('assetsController', () => {
     const response = await app.handle(
       new Request('http://localhost/api/admin/assets/upload', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(
+            new TextEncoder().encode(
+              JSON.stringify({
+          filename: 'broken.jpg',
+          mimeType: 'image/jpeg',
+          contentBase64: btoa('not-an-image'),
+              })
+            ).byteLength
+          ),
+        },
         body: JSON.stringify({
           filename: 'broken.jpg',
           mimeType: 'image/jpeg',

@@ -41,6 +41,7 @@ const mockCreateAuth = vi.fn((..._args: unknown[]) => ({
 }))
 mock.module('@/auth/auth', () => ({
   createAuth: (...args: unknown[]) => mockCreateAuth(...args),
+  createAuthForEnv: (...args: unknown[]) => mockCreateAuth(...args),
 }))
 
 const mockTenantRow = {

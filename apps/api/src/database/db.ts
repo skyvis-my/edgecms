@@ -1,4 +1,5 @@
 import { drizzle } from 'drizzle-orm/d1'
+import { createD1QueryLogger, isD1QueryLoggingEnabled } from '@/database/query-logger'
 
 /**
  * Creates a typed Drizzle ORM instance configured for Cloudflare D1.
@@ -25,7 +26,11 @@ export function createDb(d1: D1Database, options?: CreateDbOptions) {
   if (options?.sessionBookmark && typeof (d1 as unknown as { withSession?: (s: string) => D1Database }).withSession === 'function') {
     targetD1 = (d1 as unknown as { withSession: (s: string) => D1Database }).withSession(options.sessionBookmark)
   }
-  return drizzle(targetD1)
+  // Opt-in query logging (EDGE_DEBUG_QUERIES; set at bootstrap). The logger
+  // object is only attached when enabled so the default path is untouched.
+  return drizzle(targetD1, {
+    logger: isD1QueryLoggingEnabled() ? createD1QueryLogger() : undefined,
+  })
 }
 
 /** The Drizzle D1 instance type, for use in repositories and service layers. */

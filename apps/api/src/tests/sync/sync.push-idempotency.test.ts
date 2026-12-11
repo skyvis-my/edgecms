@@ -55,6 +55,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: Record<string, unknown> | null) => {
     if (!ctx || typeof ctx !== 'object') return false
     ctx.tenant = { tenant: { id: TENANT, slug: 'e4', name: 'E4', status: 'active' } }

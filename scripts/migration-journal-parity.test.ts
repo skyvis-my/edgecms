@@ -13,7 +13,7 @@
  * (apps/api/drizzle/check-migration-journal.mjs).
  */
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { checkMigrationJournal } from '../apps/api/drizzle/check-migration-journal.mjs'
@@ -115,14 +115,46 @@ describe('checkMigrationJournal enforces order, not just membership', () => {
     expect(ok).toBe(true)
   })
 
-  test('repo state fails closed with actionable errors (duplicate prefixes + snapshot gap)', () => {
-    const { ok, errors } = checkMigrationJournal(MIGRATIONS_DIR)
-    expect(ok).toBe(false)
-    expect(errors.some((e: string) => e.includes('duplicate migration prefix 0006'))).toBe(true)
-    expect(errors.some((e: string) => e.includes('SNAPSHOT RECONCILIATION OUTSTANDING'))).toBe(true)
-    expect(errors.some((e: string) => e.includes('0026_perf_index_fixes'))).toBe(true)
-    // After the re-baseline there must be NO unregistered-file errors.
-    expect(errors.some((e: string) => e.includes('is not registered in meta/_journal.json'))).toBe(false)
+  test('repo state passes after the 2026-12-11 snapshot reconciliation', () => {
+    const { ok, errors, warnings } = checkMigrationJournal(MIGRATIONS_DIR)
+    expect(ok).toBe(true)
+    expect(errors).toEqual([])
+    // The frozen historical duplicate sets are warnings, not errors; they can
+    // never be renamed (production d1_migrations records them by filename).
+    expect(warnings.some((w: string) => w.includes('documented duplicate migration prefix 0006'))).toBe(true)
+    expect(warnings.some((w: string) => w.includes('documented duplicate migration prefix 0033'))).toBe(true)
+    // Bridge snapshot covers the last journal prefix, so generate diffs clean.
+    expect(existsSync(join(MIGRATIONS_DIR, 'meta', '0038_snapshot.json'))).toBe(true)
+  })
+
+  test('exact documented duplicate set passes as a warning; an intruder file under the same prefix fails', () => {
+    const files = [
+      '0006_blue_manta.sql',
+      '0006_stormy_warbird.sql',
+      '0007_giant_loa.sql',
+    ]
+    const journalFor = (tags: string[]) => ({
+      version: '7',
+      dialect: 'sqlite',
+      entries: tags.map((tag, idx) => ({
+        idx,
+        version: '6',
+        when: 1700000000000 + idx,
+        tag,
+        breakpoints: true,
+      })),
+    })
+    const tags = files.map((f) => f.replace(/\.sql$/, ''))
+    const okDir = freshFixture(files, journalFor(tags))
+    const okResult = checkMigrationJournal(okDir)
+    expect(okResult.ok).toBe(true)
+    expect(okResult.warnings.some((w) => w.includes('documented duplicate migration prefix 0006'))).toBe(true)
+
+    const intruder = [...files, '0006_intruder.sql']
+    const badDir = freshFixture(intruder, journalFor(intruder.map((f) => f.replace(/\.sql$/, ''))))
+    const badResult = checkMigrationJournal(badDir)
+    expect(badResult.ok).toBe(false)
+    expect(badResult.errors.some((e: string) => e.includes('duplicate migration prefix 0006'))).toBe(true)
   })
 })
 

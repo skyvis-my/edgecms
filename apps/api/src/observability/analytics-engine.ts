@@ -80,12 +80,17 @@ export function createAnalyticsEngineSink(
   const binding = dataset ?? getAnalyticsEngineBinding()
   if (!binding) return undefined
   const lastValues = new Map<string, number>()
-  return (name: string, labels: Record<string, string>, value: number) => {
+  return (name: string, labels: Record<string, string>, value: number, precomputedKey?: string) => {
     if (!Number.isFinite(value)) return
-    const key = `${name}|${Object.entries(labels)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([k, v]) => `${k}=${v}`)
-      .join(',')}`
+    // Ticket 44: the registry already computed the codepoint-ordered series
+    // key; reuse it instead of re-sorting with localeCompare per emission
+    // (the fallback covers direct sink callers without a key).
+    const key =
+      precomputedKey ??
+      `${name}|${Object.entries(labels)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, v]) => `${k}=${v}`)
+        .join(',')}`
     const previous = lastValues.get(key)
     if (previous === undefined || value < previous) {
       // New, evicted, or re-baselined series: record the baseline only.

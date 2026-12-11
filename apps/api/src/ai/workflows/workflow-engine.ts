@@ -22,6 +22,7 @@ export interface WorkflowExecutionContext {
   db: Database
   metadata?: {
     tenantId?: string
+    actorTenantRole?: string
     tenantSlug?: string
     requestIntent?: string
     routeClass?: string

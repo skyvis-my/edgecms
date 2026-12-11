@@ -165,7 +165,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       mediaUploadMaxBytes: t.Optional(t.Number({ minimum: 1 })),
       mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
       mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set }) => {
     const result = await tenantsService.create(db, body)
     return toServiceResponse(set, result, { successStatus: 201 })
@@ -191,7 +191,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
       mediaUploadMaxBytes: t.Optional(t.Number({ minimum: 1 })),
       mediaUploadMaxDimension: t.Optional(t.Number({ minimum: 1 })),
       mediaAllowedMimeTypes: t.Optional(t.Array(t.String({ minLength: 1 }))),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ db, params, body, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
@@ -248,7 +248,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     body: t.Object({
       userId: t.String({ minLength: 1 }),
       role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, params, body, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error
@@ -289,7 +289,7 @@ export const tenantsController = new Elysia({ prefix: '/api/admin/tenants' })
     }),
     body: t.Object({
       role: t.Union([t.Literal('owner'), t.Literal('admin'), t.Literal('member')]),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, params, body, set }) => {
     const resolved = await resolveTenantOr404(db, params.tenantSlug, set)
     if ('error' in resolved) return resolved.error

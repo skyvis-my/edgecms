@@ -100,7 +100,7 @@ const MAX_VECTOR_ID_LOG_LENGTH = 96
  * segments and is not content-namespaced. `noUncheckedIndexedAccess` on ES2021 lib:
  * the indexed read is narrowed explicitly.
  */
-function parseAssetVectorId(id: unknown): string | null {
+function parseAssetVectorId(id: unknown, expectedTenantScope?: string): string | null {
   if (typeof id !== 'string' || id.length === 0) return null
   if (id.startsWith(ASSET_VECTOR_CONTENT_PREFIX)) return null
   const segments = id.split(ASSET_VECTOR_ID_SEPARATOR)
@@ -108,6 +108,10 @@ function parseAssetVectorId(id: unknown): string | null {
   const tenantScope = segments[0]
   const assetId = segments[1]
   if (!tenantScope || !assetId) return null
+  // The index filter should already scope to this tenant, but a vector
+  // minted under a different tenant stamp must not hand this caller another
+  // tenant's asset id even if the filter was bypassed or misconfigured.
+  if (expectedTenantScope !== undefined && tenantScope !== expectedTenantScope) return null
   return assetId
 }
 
@@ -731,7 +735,14 @@ export const assetsService = {
   },
 
   async list(db: Database, tenantId?: string) {
-    return assetsRepository.findAll(db, tenantId)
+    const { rows, truncated } = await assetsRepository.findAllWithTruncation(db, tenantId)
+    if (truncated) {
+      // Bare-array list contract stays; truncation is loud, not silent
+      // (assets past 100 were invisible in the admin list, W5-03 P3).
+      incrementMetric('assets_list_truncated_total', {})
+      logger.warn('assets_list_truncated', { tenantId })
+    }
+    return rows
   },
 
   async usage(db: Database, tenantId?: string) {
@@ -1030,11 +1041,38 @@ export const assetsService = {
     const limit = Math.min(100, Math.max(1, Math.floor(input.limit ?? 50) || 50))
     const cutoffIso = new Date(Date.now() - olderThanDays * 24 * 60 * 60 * 1000).toISOString()
 
-    const stale = await assetsRepository.findSoftDeletedBefore(db, {
-      cutoffIso,
-      limit,
-      tenantId: input.tenantId,
-    })
+    // Tenant-partitioned GC (W5-03 P2): an unscoped soft-delete scan cannot
+    // use any assets index (all are tenant-leftmost) and rescans the whole
+    // table every cron tick. Partition by the distinct tenants that
+    // actually hold stale rows; each per-tenant query range-seeks
+    // (tenant_id, deleted_at). The shared `limit` budget spans tenants.
+    let stale: Awaited<ReturnType<typeof assetsRepository.findSoftDeletedBefore>>
+    if (input.tenantId) {
+      stale = await assetsRepository.findSoftDeletedBefore(db, {
+        cutoffIso,
+        limit,
+        tenantId: input.tenantId,
+      })
+    } else {
+      stale = []
+      const tenantIds = await assetsRepository.findSoftDeletedTenantIds(db, cutoffIso, 100)
+      if (tenantIds.length >= 100) {
+        incrementMetric('asset_gc_tenant_partition_truncated_total', {})
+        logger.warn('asset_gc_tenant_partition_truncated', {
+          detail: 'over 100 tenants hold stale soft-deleted rows; later tenants drain on subsequent ticks',
+        })
+      }
+      for (const tenantId of tenantIds) {
+        const remaining = limit - stale.length
+        if (remaining <= 0) break
+        const rows = await assetsRepository.findSoftDeletedBefore(db, {
+          cutoffIso,
+          limit: remaining,
+          tenantId,
+        })
+        stale.push(...rows)
+      }
+    }
     // NOTE: there is deliberately no `stale.length === 0` early return here. The
     // outbox drain below is the ONLY replay path for owed R2 deletes, and a tenant
     // whose soft-deleted rows were already hard-deleted (or aged out of the cutoff)
@@ -1136,7 +1174,7 @@ export const assetsService = {
     let unparsable = 0
     const unparsableSample: string[] = []
     for (const match of vectorMatches) {
-      const assetId = parseAssetVectorId(match.id)
+      const assetId = parseAssetVectorId(match.id, tenantScope)
       if (assetId === null) {
         unparsable += 1
         if (unparsableSample.length < ASSET_VECTOR_LOG_SAMPLE) {

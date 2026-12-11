@@ -45,7 +45,7 @@ import * as schedulerService from '@/scheduling/scheduler.service'
 import * as lifecycleService from '@/scheduling/lifecycle.service'
 import { scheduleIntentsRepository } from '@/scheduling/schedule-intents.repository'
 
-const { handleSchedulePublish, handleCancelSchedule } = await import(
+const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = await import(
   `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
 )
 
@@ -124,6 +124,56 @@ describe('Scheduling handlers schedule-intent wiring', () => {
     expect(result.success).toBe(true)
     expect(mockIntents.upsertIntent).toHaveBeenCalledTimes(1)
     expect(mockIntents.markDone).not.toHaveBeenCalled()
+  })
+
+  it('writes the publish intent BEFORE the entry update', async () => {
+    const result = await handleSchedulePublish(ctx, {
+      entryId: 'e1',
+      publishAt: '2026-10-20T00:00:00.000Z',
+    })
+
+    expect(result.success).toBe(true)
+    expect(mockIntents.upsertIntent.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockEntriesService.update.mock.invocationCallOrder[0]!
+    )
+  })
+
+  it('aborts before the entry update when the publish intent cannot be recorded', async () => {
+    mockIntents.upsertIntent.mockResolvedValue(false)
+
+    const result = await handleSchedulePublish(ctx, {
+      entryId: 'e1',
+      publishAt: '2026-10-20T00:00:00.000Z',
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error?.code).toBe('INTERNAL_ERROR')
+      expect(result.error?.message).toContain('publish schedule intent')
+    }
+    expect(mockEntriesService.update).not.toHaveBeenCalled()
+    expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
+  })
+
+  it('aborts before the entry update when the unpublish intent cannot be recorded', async () => {
+    mockEntriesService.findById.mockResolvedValue({
+      success: true,
+      data: { id: 'e1', collectionId: 'c1', status: 'published' },
+    })
+    mockIntents.upsertIntent.mockResolvedValue(false)
+
+    const result = await handleScheduleUnpublish(ctx, {
+      entryId: 'e1',
+      unpublishAt: '2026-11-01T00:00:00.000Z',
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error?.code).toBe('INTERNAL_ERROR')
+      expect(result.error?.message).toContain('unpublish schedule intent')
+    }
+    expect(mockEntriesService.update).not.toHaveBeenCalled()
+    expect(mockSchedulerService.notifySchedule).not.toHaveBeenCalled()
   })
 
   it('records cancelled intents and clears them after DO cancel', async () => {

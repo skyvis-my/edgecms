@@ -1,9 +1,8 @@
 import { createDb } from '@/database/db'
-import { isDevEnvironment } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { tenantsRepository } from '@/tenants/tenants.repository'
 import { usersRepository } from '@/users/users.repository'
-import { createAuth } from './auth'
+import { createAuthForEnv } from './auth'
 import { getSessionForRequest } from './session-cache'
 
 export type ActorRole = 'viewer' | 'editor' | 'admin'
@@ -129,20 +128,7 @@ export async function resolveActorSessionDetails(request: Request): Promise<Acto
       GOOGLE_CLIENT_ID?: string
       GOOGLE_CLIENT_SECRET?: string
     }
-    const auth = createAuth(typedEnv.DB, {
-      secret: typedEnv.BETTER_AUTH_SECRET,
-      baseURL: getRequestUrl(request).origin,
-      allowDevOrigins: isDevEnvironment(typedEnv),
-      entra: {
-        clientId: typedEnv.ENTRA_CLIENT_ID,
-        clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
-        tenantId: typedEnv.ENTRA_TENANT_ID,
-      },
-      google: {
-        clientId: typedEnv.GOOGLE_CLIENT_ID,
-        clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
-      },
-    })
+    const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
     const session = await getSessionForRequest(auth, request)
     if (!session?.user) return {}
     const actorUserRoleRaw =

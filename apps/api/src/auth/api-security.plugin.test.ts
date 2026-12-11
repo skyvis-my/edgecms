@@ -61,6 +61,7 @@ describe('api-security plugin: CSRF on credentialed non-admin unsafe paths (regr
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          'content-length': '2',
           cookie: 'better-auth.session_token=session-abc',
         },
         body: '{}',
@@ -81,6 +82,7 @@ describe('api-security plugin: CSRF on credentialed non-admin unsafe paths (regr
           'content-type': 'application/json',
           cookie: `better-auth.session_token=session-abc; csrf_token=${token}`,
           'x-csrf-token': token,
+          'content-length': '2',
         },
         body: '{}',
       })
@@ -93,7 +95,7 @@ describe('api-security plugin: CSRF on credentialed non-admin unsafe paths (regr
     const response = await app.handle(
       new Request('http://localhost/api/sync/pull', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'content-length': '2' },
         body: '{}',
       })
     )
@@ -116,7 +118,7 @@ describe('api-security plugin: L1 rate-limit bucket for safe public GETs (regres
     const unsafe = await app.handle(
       new Request('http://localhost/api/sync/pull', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', 'content-length': '2' },
         body: '{}',
       })
     )

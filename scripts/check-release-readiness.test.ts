@@ -91,6 +91,12 @@ type CfArtifactOverrides = {
   /** Override config.json keys; `mode: null` deletes buildContext.mode. */
   account?: string
   mode?: string | null
+  /** Override the artifact queue trigger's deadLetterQueue; `null` drops it. */
+  dlq?: string | null
+  /** Override the artifact ENVIRONMENT binding value; `null` drops the binding. */
+  environment?: string | null
+  /** Emit artifact exports without the PublishScheduler lifecycle declaration. */
+  dropDoExport?: boolean
   /** Do not create the artifact directories at all. */
   skipArtifact?: boolean
 }
@@ -179,6 +185,8 @@ let accountId = '';
 let dbId = '';
 let kvId = '';
 let cronsRaw = '';
+let dlqName = '';
+let environmentValue = '';
 let section = '';
 for (const line of toml.split('\\n')) {
   const header = line.match(/^\\s*(\\[\\[[^\\]]*\\]\\]|\\[[^\\]]*\\])(?:\\s+#.*)?$/);
@@ -186,11 +194,13 @@ for (const line of toml.split('\\n')) {
     section = header[1].replace(/\\s+/g, '');
     continue;
   }
+  const isVars = section === '[env.' + mode + '.vars]';
+  const isConsumer = section === '[[env.' + mode + '.queues.consumers]]';
   const isEnv = section === '[env.' + mode + ']';
   const isTrig = section === '[env.' + mode + '.triggers]';
   const isD1 = section === '[[env.' + mode + '.d1_databases]]';
   const isKv = section === '[[env.' + mode + '.kv_namespaces]]';
-  if (!isEnv && !isTrig && !isD1 && !isKv) continue;
+  if (!isEnv && !isTrig && !isD1 && !isKv && !isVars && !isConsumer) continue;
   if (isEnv) {
     const n = line.match(/^\\s*name\\s*=\\s*"([^"]*)"/);
     if (n) name = n[1];
@@ -208,6 +218,14 @@ for (const line of toml.split('\\n')) {
   if (isTrig) {
     const c = line.match(/^\\s*crons\\s*=\\s*\\[(.*)\\]/);
     if (c) cronsRaw = c[1];
+  }
+  if (isVars) {
+    const e = line.match(/^\\s*ENVIRONMENT\\s*=\\s*"([^"]*)"/);
+    if (e) environmentValue = e[1];
+  }
+  if (isConsumer) {
+    const d = line.match(/^\\s*dead_letter_queue\\s*=\\s*"([^"]*)"/);
+    if (d) dlqName = d[1];
   }
 }
 const declaredCrons = [...cronsRaw.matchAll(/"([^"]*)"/g)].map((m) => m[1]);
@@ -230,6 +248,7 @@ const envBlock = {
     exportName: 'PublishScheduler',
   },
   ASSETS: { type: 'assets' },
+  ENVIRONMENT: { type: 'text', value: environmentValue },
 };
 const REQUIRED_BINDINGS = ${JSON.stringify([...GENERATED_BINDINGS])};
 for (const required of REQUIRED_BINDINGS) {
@@ -240,11 +259,15 @@ for (const required of REQUIRED_BINDINGS) {
 }
 for (const dropped of OVERRIDES.omitBindings ?? []) delete envBlock[dropped];
 
+const artifactDlq = OVERRIDES.dlq === null ? '' : typeof OVERRIDES.dlq === 'string' ? OVERRIDES.dlq : dlqName;
+if (OVERRIDES.environment === null) delete envBlock.ENVIRONMENT;
+else if (typeof OVERRIDES.environment === 'string') envBlock.ENVIRONMENT = { type: 'text', value: OVERRIDES.environment };
+
 const workerConfig = {
   name,
   compatibilityDate: '2026-01-01',
   triggers: [
-    { type: 'queue', name: queueName, maxBatchSize: 10, maxBatchTimeout: 5, maxRetries: 5 },
+    { type: 'queue', name: queueName, maxBatchSize: 10, maxBatchTimeout: 5, maxRetries: 5, ...(artifactDlq ? { deadLetterQueue: artifactDlq } : {}) },
     ...artifactCrons.map((schedule) => ({ type: 'scheduled', schedule })),
   ],
   env: envBlock,
@@ -253,7 +276,7 @@ const workerConfig = {
   // (exports.lifecycle.PublishScheduler), which is why the real repo prints
   // [WARN] here. Nesting it keeps the fake honest: it can only ever match what
   // the real tool emits, never invent a PASS the toolchain would not give.
-  exports: { lifecycle: { durableObject: { PublishScheduler: { state: 'created', storage: 'sqlite' } } } },
+  exports: OVERRIDES.dropDoExport ? {} : { lifecycle: { durableObject: { PublishScheduler: { state: 'created', storage: 'sqlite' } } } },
 };
 const rootConfig = {
   accountId,
@@ -399,6 +422,11 @@ async function createFixture(options?: {
         'new_sqlite_classes = ["PublishScheduler"]',
         '[env.staging.triggers]',
         'crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]',
+        '[[env.staging.queues.consumers]]',
+        'queue = "edgecms-webhook-queue-staging"',
+        'dead_letter_queue = "edgecms-webhook-dlq-staging"',
+        '[env.staging.vars]',
+        'ENVIRONMENT = "staging"',
         '',
         '[env.production]',
         'name = "edgecms-api-production"',
@@ -416,6 +444,11 @@ async function createFixture(options?: {
         'new_sqlite_classes = ["PublishScheduler"]',
         '[env.production.triggers]',
         'crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "0 3 * * *"]',
+        '[[env.production.queues.consumers]]',
+        'queue = "edgecms-webhook-queue-production"',
+        'dead_letter_queue = "edgecms-webhook-dlq-production"',
+        '[env.production.vars]',
+        'ENVIRONMENT = "production"',
         '',
       ].join('\n')
   )
@@ -1390,11 +1423,11 @@ describe('check-release-readiness.sh cf resolved-artifact gate', () => {
     return `${path.dirname(process.execPath)}:/usr/bin:/bin`
   }
 
-  // Mirror direction. Note the verifier's documented severity here (script lines
-  // 521-523): an undeclared schedule is a WARN, not a FAIL, because sweepsForCron
-  // treats an unknown cron as "run every sweep" — extra work, not dead work. So
-  // this case asserts the drift is SURFACED for the environment whose artifact is
-  // on disk, and is never silently accepted as a PASS.
+  // Mirror direction. An undeclared schedule is a hard FAIL: an artifact-only
+  // cron ships unseen by the toml contract, and sweepsForCron() treats an
+  // unknown cron as "run every sweep" — multiplied background work and
+  // double-fired sweeps. This case asserts the drift FAILS for the environment
+  // whose artifact is on disk, never a silent PASS (and no longer a WARN).
   it('surfaces artifact crons that wrangler.toml does not declare and never passes them silently', async () => {
     // The gate loops staging then production against ONE shared output path, so
     // the file on disk when production is judged is production's own artifact.
@@ -1412,21 +1445,25 @@ describe('check-release-readiness.sh cf resolved-artifact gate', () => {
       env: { ...process.env, PATH: `${cfShimPath}:${process.env.PATH ?? ''}` },
     })
 
-    expect(stdout).toContain('[WARN] cf deploy --mode production resolved artifact: cron triggers')
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: cron triggers')
     expect(stdout).toContain('undeclared schedule(s) in artifact: 0 0 * * 6')
     expect(stdout).toContain('sweepsForCron() treats an unknown cron')
-    // Never silently accepted, and never escalated to a hard failure either.
+    // Never silently accepted: an artifact-only cron is a hard failure.
     expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: cron triggers')
-    expect(stdout).not.toContain('[FAIL] cf deploy --mode production resolved artifact: cron triggers')
-    // Every other production verdict genuinely passed, so the WARN is the only
-    // thing this scenario reports about the production artifact.
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: cron triggers')
+    // Every other production verdict genuinely passed, so the cron FAIL is the
+    // only failure this scenario reports about the production artifact.
     for (const label of [
       'worker.config.json exists and parses',
       'worker name',
       'queue consumer trigger',
+      'queue dead-letter queue',
       'required bindings present',
+      'ENVIRONMENT var',
       'D1 database id',
       'build account id',
+      'buildContext.mode',
+      'Durable Object migrations',
     ]) {
       expect(stdout).toContain(`[PASS] cf deploy --mode production resolved artifact: ${label}`)
     }
@@ -1448,6 +1485,85 @@ describe('check-release-readiness.sh cf resolved-artifact gate', () => {
     // this scenario only proves the production-side detection.
     expect(stdout).toContain('[PASS] cf deploy --mode production --dry-run succeeds')
   })
+
+  // Ticket 47 (W5-10 P2): the DLQ, ENVIRONMENT, build-account, buildContext.mode
+  // and Durable Object verdicts shipped without failing-test proof — deleting
+  // any of those assertions in the .sh kept this suite green. Each case below
+  // drives exactly one knob wrong and proves its own FAIL label fires.
+  it('fails when the artifact queue trigger carries the wrong dead-letter queue', async () => {
+    const { exitCode, stdout } = await runCfGate({ dlq: 'edgecms-webhook-dlq-wrong' })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: queue dead-letter queue')
+    expect(stdout).toContain('expected edgecms-webhook-dlq-production, got edgecms-webhook-dlq-wrong')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: queue dead-letter queue')
+    // The consumer trigger itself is intact, so this is the DLQ check firing.
+    expect(stdout).toContain('[PASS] cf deploy --mode production resolved artifact: queue consumer trigger')
+  }, 20_000)
+
+  it('fails when the artifact queue trigger has no dead-letter queue at all', async () => {
+    const { exitCode, stdout } = await runCfGate({ dlq: null })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: queue dead-letter queue')
+    expect(stdout).toContain('expected edgecms-webhook-dlq-production, got <missing>')
+  }, 20_000)
+
+  it('fails when the artifact ENVIRONMENT var resolves to the wrong environment', async () => {
+    const { exitCode, stdout } = await runCfGate({ environment: 'development' })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: ENVIRONMENT var')
+    expect(stdout).toContain('expected production, got development')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: ENVIRONMENT var')
+  }, 20_000)
+
+  it('fails when the artifact ENVIRONMENT binding is missing entirely', async () => {
+    const { exitCode, stdout } = await runCfGate({ environment: null })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: ENVIRONMENT var')
+    expect(stdout).toContain('expected production, got <missing>')
+  }, 20_000)
+
+  it('fails when the artifact resolves under the wrong build account', async () => {
+    const { exitCode, stdout } = await runCfGate({ account: 'wrong-account-id' })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: build account id')
+    expect(stdout).toContain('artifact account wrong-account-id')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: build account id')
+  }, 20_000)
+
+  it('fails when buildContext.mode names a different environment than the judged one', async () => {
+    const { exitCode, stdout } = await runCfGate({ mode: 'staging' })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: buildContext.mode')
+    expect(stdout).toContain('expected production, got staging')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: buildContext.mode')
+  }, 20_000)
+
+  it('fails when buildContext.mode is absent from the artifact config', async () => {
+    const { exitCode, stdout } = await runCfGate({ mode: null })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: buildContext.mode')
+    expect(stdout).toContain('expected production, got undefined')
+  }, 20_000)
+
+  it('fails when the artifact drops the PublishScheduler lifecycle declaration', async () => {
+    const { exitCode, stdout } = await runCfGate({ dropDoExport: true })
+
+    expect(exitCode).toBe(1)
+    expect(stdout).toContain('Release readiness: NO-GO')
+    expect(stdout).toContain('[FAIL] cf deploy --mode production resolved artifact: Durable Object migrations')
+    expect(stdout).toContain('no PublishScheduler lifecycle declaration in the artifact exports')
+    expect(stdout).not.toContain('[PASS] cf deploy --mode production resolved artifact: Durable Object migrations')
+  }, 20_000)
 
   it('fails when a required binding is absent from the artifact env block', async () => {
     // Two representative bindings, one at each end of the verifier's `required`
@@ -1526,9 +1642,13 @@ describe('check-release-readiness.sh cf resolved-artifact gate', () => {
       'worker name',
       'cron triggers',
       'queue consumer trigger',
+      'queue dead-letter queue',
       'required bindings present',
+      'ENVIRONMENT var',
       'D1 database id',
       'build account id',
+      'buildContext.mode',
+      'Durable Object migrations',
     ]) {
       expect(stdout).toContain(`[PASS] cf deploy --mode production resolved artifact: ${label}`)
     }

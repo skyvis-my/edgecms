@@ -49,7 +49,7 @@ The project uses `bun` for all lifecycle scripts.
 
 Commands must be run from `apps/api` or via filter:
 
-*   **Generate Migrations:** `bun run --filter edgecms-api db:generate` — **currently blocked (owner-gated):** the script runs `node drizzle/check-migration-journal.mjs` first, which exits 1 with `SNAPSHOT RECONCILIATION OUTSTANDING` (snapshots stop at prefix 0025 while 0026-0038 are applied). Do not "fix" this by editing the journal or hand-writing numbered `.sql` files as a workaround; for an genuine emergency see the EMERGENCY HOTFIX PATH documented in `apps/api/drizzle/check-migration-journal.mjs` and `docs/deployment-runbook.md` → *Database Rollback*.
+*   **Generate Migrations:** `bun run --filter edgecms-api db:generate` — **available** (reconciled 2026-12-11): the script runs `node drizzle/check-migration-journal.mjs` first, which exits 0 (warnings only for the frozen duplicate-prefixed sets `0006_*` and `0033_*`, recorded by filename in production `d1_migrations` — never rename those files). A bridge `0038_snapshot.json` covers the journal tail; do not edit the journal by hand to force a generate. For an emergency or reverse change see the EMERGENCY HOTFIX PATH in `apps/api/drizzle/check-migration-journal.mjs` and `docs/deployment-runbook.md` → *Database Rollback*.
 *   **Migrate (Local):** `bun run --filter edgecms-api db:migrate:local`
 *   **Studio (Local):** `bun run --filter edgecms-api db:studio:local`
 

@@ -353,8 +353,8 @@ describe('entriesService', () => {
       }
     })
 
-    // New entries start as draft; only draft -> scheduled/published transitions
-    // (and same-status draft) are legal at create time.
+    // New entries start as draft; create-as-published is legal, but
+    // create-as-scheduled is not (no publishAt field; use schedulePublish).
     it.each(['draft', 'scheduled', 'published'] as const)(
       'accepts valid create status %s',
       async (status: EntryStatus) => {
@@ -369,6 +369,12 @@ describe('entriesService', () => {
           data: { title: 'Test' },
         })
 
+        if (status === 'scheduled') {
+          expect(result.success).toBe(false)
+          if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+          expect(mockEntriesRepo.create).not.toHaveBeenCalled()
+          return
+        }
         expect(result.success).toBe(true)
         if (result.success) {
           expect(result.data.status).toBe(status)
@@ -711,6 +717,7 @@ describe('entriesService', () => {
         db,
         'e1',
         expect.objectContaining({ version: 2 }),
+        undefined,
         undefined
       )
     })
@@ -769,7 +776,10 @@ describe('entriesService', () => {
         const updated = makeEntryRow({ id: 'e1', collectionId: 'c1', version: 2, status })
         mockEntriesRepo.update.mockResolvedValue(updated)
 
-        const result = await entriesService.update(db, 'e1', { status })
+        const result = await entriesService.update(db, 'e1', {
+          status,
+          ...(status === 'scheduled' ? { publishAt: '2099-01-01T00:00:00.000Z' } : {}),
+        })
         expect(result.success).toBe(true)
         if (result.success) {
           expect(result.data.status).toBe(status)
@@ -863,6 +873,7 @@ describe('entriesService', () => {
         db,
         'e1',
         expect.objectContaining({ slug: 'new-slug' }),
+        undefined,
         undefined
       )
     })

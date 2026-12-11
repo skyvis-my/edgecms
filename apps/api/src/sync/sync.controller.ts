@@ -7,6 +7,8 @@ import {
   superAdminEmailSubject,
 } from '@/auth/super-admin'
 import { executeCommand } from '@/commands/engine'
+import { getCommandExecutionCtx } from '@/commands/commands.controller'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import type { Env } from '@/env'
 import { incrementMetric } from '@/observability/metrics'
 import {
@@ -381,11 +383,20 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
           ),
         })
       ),
-    }),
+    }, { additionalProperties: false } ),
   }, async (elysiaCtx) => {
     const { body, user, set, db, kv, tenantCtx, workerEnv } = elysiaCtx
     const syncChannel = tenantCtx?.tenant.id ?? 'global'
     const { commands } = body
+
+    // W4-02: resolve the boundary-verified membership role once for the
+    // batch; the engine binds it to the effective tenantScope per command.
+    const actorTenantRole = await resolveRequestMembershipRole(
+      db,
+      elysiaCtx.request,
+      user.id,
+      tenantCtx
+    )
 
     // Batch-level guard, resolved in the same order as POST /api/admin/commands
     // (derived headers, then the raw request header). A per-command body key is
@@ -417,7 +428,11 @@ export const syncController = new Elysia({ prefix: '/api/admin/sync' })
       // Thread env so CDN revalidation + webhook outbox relay run for
       // synced commands, and tenant scope for conflict-state reads.
       env: workerEnv,
+      // Ticket 42: anchor deferred work (RAG index/teardown) to the request.
+      executionCtx: getCommandExecutionCtx(elysiaCtx),
       tenantScope: tenantCtx?.tenant.id,
+      actorTenantId: tenantCtx?.tenant.id,
+      actorTenantRole,
       executeCommandFn: executeCommand,
     })
   

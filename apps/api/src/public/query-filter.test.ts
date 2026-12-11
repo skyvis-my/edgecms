@@ -258,13 +258,16 @@ describe('buildDrizzleConditions', () => {
 })
 
 describe('enforceSearchAllowlist', () => {
-  it('passes everything through when searchFields is null (compat)', () => {
+  it('denies expensive shapes when searchFields is null (default-deny)', () => {
     const filters = [{ field: 'data.body', operator: 'contains' as const, value: 'hello' }]
     const sort = [{ field: 'data.title', order: 'desc' as const }]
     const result = enforceSearchAllowlist(filters, sort, null)
-    expect(result.errors).toEqual([])
-    expect(result.filters).toEqual(filters)
-    expect(result.sort).toEqual(sort)
+    expect(result.filters).toEqual([])
+    expect(result.sort).toEqual([])
+    expect(result.errors).toEqual([
+      'Filter "data.body" with operator "contains" is not searchable on this collection',
+      'Field "data.title" is not sortable on this collection',
+    ])
   })
 
   it('rejects contains on non-allowlisted data fields', () => {

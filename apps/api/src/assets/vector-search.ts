@@ -1,8 +1,13 @@
 import type { Env } from '@/env'
+import {
+  EMBEDDING_MODEL,
+  extractEmbedding, EMBEDDING_DIMENSION,
+  fetchModelEmbedding,
+  isEmbeddingConfigured,
+  type EmbeddingOutcome,
+} from '@/ai/embedding'
 import { logger } from '@/observability/logger'
 import type { AssetRow } from './assets.repository'
-
-const EMBEDDING_MODEL = '@cf/baai/bge-base-en-v1.5'
 
 /**
  * Namespace discriminator for the ONE Vectorize index both writers share.
@@ -40,94 +45,22 @@ function buildVectorId(assetId: string, tenantId?: string): string {
   return `${tenantId ?? 'global'}:${assetId}`
 }
 
-function toNumberArray(value: unknown): number[] | null {
-  if (!Array.isArray(value)) return null
-
-  if (value.every((entry) => typeof entry === 'number')) {
-    return value as number[]
-  }
-
-  if (
-    value.length > 0 &&
-    Array.isArray(value[0]) &&
-    (value[0] as unknown[]).every((v) => typeof v === 'number')
-  ) {
-    return value[0] as number[]
-  }
-
-  return null
-}
-
-function extractEmbedding(payload: unknown): number[] | null {
-  const candidates: unknown[] = []
-
-  if (payload && typeof payload === 'object') {
-    const top = payload as Record<string, unknown>
-    candidates.push(top.result)
-    if (top.result && typeof top.result === 'object') {
-      const nested = top.result as Record<string, unknown>
-      candidates.push(nested.data)
-      candidates.push(nested.embedding)
-      candidates.push(nested[0])
-    }
-    candidates.push(top.data)
-  }
-
-  candidates.push(payload)
-
-  for (const candidate of candidates) {
-    const vector = toNumberArray(candidate)
-    if (vector && vector.length > 0) {
-      return vector
-    }
-  }
-
-  return null
-}
-
-/**
- * Embedding outcome, told apart by provenance rather than collapsed to `null`.
- *
- * `createEmbedding` used to return `null` for BOTH "this deployment has no AI
- * credentials" (a normal configuration) and "credentials exist and the call
- * failed" (a transient outage). `indexAssetVector` could not distinguish them, so
- * it returned normally on the outage: `assets.service.ts`'s
- * `.catch(() => logger.warn('asset_vector_index_failed'))` never ran, and an
- * upload during a Cloudflare AI outage stayed permanently invisible to semantic
- * search with no log anywhere — no reconciliation sweep exists to reclaim it.
- */
-type EmbeddingOutcome =
-  | { status: 'ok'; vector: number[] }
-  | { status: 'unconfigured' }
-  | { status: 'failed' }
+const ASSET_EMBEDDING_MAX_INPUT_CHARS = 512
 
 async function createEmbedding(workerEnv: Env, input: string): Promise<EmbeddingOutcome> {
-  if (!workerEnv.CF_API_TOKEN || !workerEnv.CLOUDFLARE_ACCOUNT_ID) {
+  if (!isEmbeddingConfigured(workerEnv)) {
     return { status: 'unconfigured' }
   }
-
-  try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${workerEnv.CLOUDFLARE_ACCOUNT_ID}/ai/run/${EMBEDDING_MODEL}`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${workerEnv.CF_API_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ text: [input] }),
-      }
-    )
-
-    if (!response.ok) {
-      return { status: 'failed' }
-    }
-
-    const vector = extractEmbedding((await response.json()) as unknown)
-    return vector ? { status: 'ok', vector } : { status: 'failed' }
-  } catch {
-    return { status: 'failed' }
-  }
+  // Slice before spend inside fetchModelEmbedding (512-char cap here, vs
+  // RAG's 2048): the search query is caller-supplied and the model
+  // truncates internally anyway.
+  return fetchModelEmbedding(workerEnv, input, {
+    maxInputChars: ASSET_EMBEDDING_MAX_INPUT_CHARS,
+    extract: extractEmbedding,
+    // Dimension assert (W5-06 P3): a wrong-dim model response must fail as
+    // an embedding outcome here, not later as a Vectorize upsert/query error.
+    expectedDimension: EMBEDDING_DIMENSION,
+  })
 }
 
 function buildSearchText(asset: Pick<AssetRow, 'filename' | 'mimeType'>): string {
@@ -171,6 +104,9 @@ export async function indexAssetVector(
       id: buildVectorId(asset.id, tenantId),
       values: embedding.vector,
       metadata: {
+        // Kind stamp (see rag.service.ts): keeps content vectors — which
+        // share the tenantId stamp — out of asset topK at the index layer.
+        kind: 'asset',
         assetId: asset.id,
         tenantId: tenantId ?? 'global',
         filename: asset.filename,
@@ -231,7 +167,7 @@ export async function searchAssetVectorIds(
     const result = await index.query(embedding.vector, {
       topK: input.topK,
       returnMetadata: false,
-      filter: { tenantId: tenantId ?? 'global' },
+      filter: { tenantId: tenantId ?? 'global', kind: 'asset' },
     })
 
     const matches = (result?.matches ?? []).filter((match) => typeof match?.id === 'string')
@@ -256,7 +192,14 @@ export async function searchAssetVectorIds(
       })
     }
     return assetMatches
-  } catch {
+  } catch (err) {
+    // The caller also logs its lexical fallback; this records that the
+    // INDEX query itself failed (vs. the embedding call above), so the two
+    // failure stages stay distinguishable in logs.
+    logger.warn('asset_vector_search_query_failed', {
+      tenantId: tenantId ?? 'global',
+      error: err instanceof Error ? err.message : String(err),
+    })
     return []
   }
 }

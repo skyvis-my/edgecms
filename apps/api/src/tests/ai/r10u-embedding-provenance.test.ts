@@ -162,15 +162,18 @@ describe('getEmbedding provenance (r10u F3)', () => {
       expect(written[0]!.values).toEqual(MODEL_VECTOR)
     })
 
-    it('still indexes the deterministic vector when AI is simply not configured', async () => {
+    it('refuses to index the deterministic vector when AI is simply not configured (ticket 5)', async () => {
       publishedEntry()
       const upsert = vi.fn().mockResolvedValue({})
       const env = { ASSET_VECTORS: { upsert } } as unknown as Env
 
       const indexed = await ragService.indexPublishedEntry(mockDb, env, 'entry-published', 'tenant-1')
 
-      expect(indexed).toBe(true)
-      expect(upsert).toHaveBeenCalledTimes(1)
+      // Provenance: a hash stand-in must never enter the shared live index,
+      // even when it is the only embedding an unconfigured env can produce.
+      // DB hash-vs-hash search (searchRag fallback) still covers retrieval.
+      expect(indexed).toBe(false)
+      expect(upsert).not.toHaveBeenCalled()
     })
   })
 

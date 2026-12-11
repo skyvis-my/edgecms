@@ -15,48 +15,47 @@ export type { WebhookStatusSummary }
 
 export const systemService = {
   async getStats(db: Database, tenantId?: string) {
+    // Single conditional aggregation (W5-03 P3): total + published in ONE
+    // entries scan instead of two count(*) passes (the tenant variant paid
+    // the correlated EXISTS probe twice). Collections count is a separate
+    // table, so it stays its own query.
     const collectionQuery = db.select({ count: count() }).from(collections)
-    const entryQuery = db.select({ count: count() }).from(entries)
+    const entryAggregate = db
+      .select({
+        total: count(),
+        published: sql<number>`COALESCE(SUM(CASE WHEN ${entries.status} = 'published' THEN 1 ELSE 0 END), 0)`,
+      })
+      .from(entries)
 
     if (tenantId) {
       const tenantEntryExists = sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-      const [collectionCount, entryCount, publishedCount] = await Promise.all([
+      const [collectionCount, aggregate] = await Promise.all([
         (typeof (collectionQuery as unknown as { where?: unknown }).where === 'function'
           ? collectionQuery.where(eq(collections.tenantId, tenantId))
           : collectionQuery
         ).then((r) => r[0]?.count ?? 0),
-        (typeof (entryQuery as unknown as { where?: unknown }).where === 'function'
-          ? entryQuery.where(tenantEntryExists)
-          : entryQuery
-        ).then((r) => r[0]?.count ?? 0),
-        db
-          .select({ count: count() })
-          .from(entries)
-          .where(and(eq(entries.status, 'published'), tenantEntryExists))
-          .then((r) => r[0]?.count ?? 0),
+        (typeof (entryAggregate as unknown as { where?: unknown }).where === 'function'
+          ? entryAggregate.where(tenantEntryExists)
+          : entryAggregate
+        ).then((r) => r[0]),
       ])
 
       return {
         collections: collectionCount,
-        entries: entryCount,
-        publishedEntries: publishedCount,
+        entries: Number(aggregate?.total ?? 0),
+        publishedEntries: Number(aggregate?.published ?? 0),
       }
     }
 
-    const [collectionCount, entryCount, publishedCount] = await Promise.all([
+    const [collectionCount, aggregate] = await Promise.all([
       collectionQuery.then((r) => r[0]?.count ?? 0),
-      entryQuery.then((r) => r[0]?.count ?? 0),
-      db
-        .select({ count: count() })
-        .from(entries)
-        .where(eq(entries.status, 'published'))
-        .then((r) => r[0]?.count ?? 0),
+      entryAggregate.then((r) => r[0]),
     ])
 
     return {
       collections: collectionCount,
-      entries: entryCount,
-      publishedEntries: publishedCount,
+      entries: Number(aggregate?.total ?? 0),
+      publishedEntries: Number(aggregate?.published ?? 0),
     }
   },
 
@@ -113,7 +112,10 @@ export const systemService = {
     const [stats, webhooks, assetUsage] = await Promise.all([
       this.getStats(db, tenantId),
       summarizeWebhooks,
-      assetsRepository.summarizeUsage(db, tenantId),
+      // summarizeUsage is single-tenant shaped and now fail-closed in the
+      // repository: the all-tenants super-admin view maps to the explicit
+      // 'global' partition (same vocabulary mapping as webhookScope above).
+      assetsRepository.summarizeUsage(db, tenantId || 'global'),
     ])
     return { stats, webhooks, assets: assetUsage }
   },

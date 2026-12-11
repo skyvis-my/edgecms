@@ -376,16 +376,17 @@ Consequences you must accept before running the restore:
 When you cannot afford the Time Travel data loss, the supported way to produce a
 reverse change is the **EMERGENCY HOTFIX PATH** documented in the header of
 `apps/api/drizzle/check-migration-journal.mjs`: hand-write the SQL, hand-number it,
-and register it in the journal. Do **not** reach for `bun run db:generate` here.
+and register it in the journal. A reverse change is not a forward schema diff, so
+do not use `bun run db:generate` to produce one.
 
-> **`db:generate` is currently blocked (owner-gated item OG-I).**
+> **`db:generate` is available again (reconciled 2026-12-11).**
 > `apps/api/package.json` defines `db:generate` as
-> `node drizzle/check-migration-journal.mjs && drizzle-kit generate`, and that
-> guard exits non-zero today: snapshots stop at `0025` while the journal runs to
-> `0038`, so `drizzle-kit generate` would diff against a stale snapshot and re-emit
-> already-applied DDL. Reconciling the snapshot chain needs the live production or
-> staging D1 schema, so it is an owner action, not something to do mid-incident.
-> The hotfix path below deliberately does not need it.
+> `node drizzle/check-migration-journal.mjs && drizzle-kit generate`, and the
+> guard exits 0: the bridge snapshot `meta/0038_snapshot.json` covers the
+> journal tail and the historical duplicate prefixes (`0006`, `0033`) are
+> frozen exact sets recorded by filename in `d1_migrations` — never rename
+> those files. The hotfix path below remains the supported route for reverse
+> and emergency changes.
 
 ```bash
 cd apps/api

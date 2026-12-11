@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { Elysia } from 'elysia'
+import { MAX_AI_PROMPT_CHARS } from '../../ai/prompt-limits'
 
 type AiCommandResponseBody = {
   success: boolean
@@ -103,6 +104,38 @@ describe('aiController', () => {
           userId: 'u1',
         })
       )
+    })
+
+    it('refuses an over-cap prompt at the schema with 422 before the service runs', async () => {
+      const response = await app.handle(
+        new Request('http://localhost/api/admin/ai/command', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'x'.repeat(MAX_AI_PROMPT_CHARS + 1), dryRun: true }),
+        })
+      )
+
+      expect(response.status).toBe(422)
+      expect(mockExecuteGeneratedCommands).not.toHaveBeenCalled()
+    })
+
+    it('accepts a prompt exactly at the cap', async () => {
+      mockExecuteGeneratedCommands.mockResolvedValue({
+        commands: [],
+        explanation: 'ok',
+        status: 'dry_run',
+      })
+
+      const response = await app.handle(
+        new Request('http://localhost/api/admin/ai/command', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'x'.repeat(MAX_AI_PROMPT_CHARS), dryRun: true }),
+        })
+      )
+
+      expect(response.status).toBe(200)
+      expect(mockExecuteGeneratedCommands).toHaveBeenCalledTimes(1)
     })
 
     it('rejects request when neither prompt nor previewReceipt is provided', async () => {
@@ -256,7 +289,7 @@ describe('aiController', () => {
       expect(response.status).toBe(404)
       const body = (await response.json()) as AiCommandResponseBody
       expect(body.success).toBe(false)
-      expect(body.err?.code).toBe('AI_IMPORT_REVIEW_DISABLED')
+      expect(body.error?.code).toBe('AI_IMPORT_REVIEW_DISABLED')
     })
 
     describe('when ENABLE_AI_IMPORT_REVIEW is true', () => {
@@ -294,28 +327,36 @@ describe('aiController', () => {
 
         expect(response.status).toBe(400)
         const body = (await response.json()) as AiCommandResponseBody
-        expect(body.err?.code).toBe('AI_IMPORT_BATCH_FAILED')
+        expect(body.error?.code).toBe('AI_IMPORT_BATCH_FAILED')
       })
 
       it('adds text and asset sources to an import batch', async () => {
         mockAiImportService.addSource.mockResolvedValue({ id: 'src-1' })
 
         // Text source
+        const textBody = JSON.stringify({ kind: 'text', text: 'some content' })
         const resText = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: 'text', text: 'some content' }),
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(new TextEncoder().encode(textBody).byteLength),
+            },
+            body: textBody,
           })
         )
         expect(resText.status).toBe(201)
 
         // Asset source
+        const assetBody = JSON.stringify({ kind: 'asset', existingAssetId: 'a1' })
         const resAsset = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ kind: 'asset', existingAssetId: 'a1' }),
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(new TextEncoder().encode(assetBody).byteLength),
+            },
+            body: assetBody,
           })
         )
         expect(resAsset.status).toBe(201)
@@ -327,9 +368,11 @@ describe('aiController', () => {
         const formData = new FormData()
         formData.append('file', new File(['hello'], 'test.txt', { type: 'text/plain' }))
 
+        const formBytes = await new Response(formData).arrayBuffer()
         const response = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',
+            headers: { 'content-length': String(formBytes.byteLength) },
             body: formData,
           })
         )
@@ -340,16 +383,18 @@ describe('aiController', () => {
       it('handles multipart error when file is missing', async () => {
         const formData = new FormData()
 
+        const formBytes = await new Response(formData).arrayBuffer()
         const response = await app.handle(
           new Request('http://localhost/api/admin/ai/import-batches/b1/sources', {
             method: 'POST',
+            headers: { 'content-length': String(formBytes.byteLength) },
             body: formData,
           })
         )
 
         expect(response.status).toBe(400)
         const body = (await response.json()) as AiCommandResponseBody
-        expect(body.err?.code).toBe('AI_IMPORT_SOURCE_FAILED')
+        expect(body.error?.code).toBe('AI_IMPORT_SOURCE_FAILED')
       })
 
       it('analyzes an import batch', async () => {
@@ -413,7 +458,7 @@ describe('aiController', () => {
         expect(response.status).toBe(400)
         const body = (await response.json()) as AiCommandResponseBody
         expect(body.success).toBe(false)
-        expect(body.err?.code).toBe('AI_IMPORT_ANALYZE_FAILED')
+        expect(body.error?.code).toBe('AI_IMPORT_ANALYZE_FAILED')
       })
 
       it('handles getBatchDetail error when batch is not found', async () => {
@@ -426,7 +471,7 @@ describe('aiController', () => {
         expect(response.status).toBe(404)
         const body = (await response.json()) as AiCommandResponseBody
         expect(body.success).toBe(false)
-        expect(body.err?.code).toBe('AI_IMPORT_BATCH_NOT_FOUND')
+        expect(body.error?.code).toBe('AI_IMPORT_BATCH_NOT_FOUND')
       })
 
       it('performs dry-run and apply on suggestion sets', async () => {
@@ -446,7 +491,7 @@ describe('aiController', () => {
         )
         expect(resDryRunFail.status).toBe(400)
         const dryRunFailBody = (await resDryRunFail.json()) as AiCommandResponseBody
-        expect(dryRunFailBody.err?.code).toBe('AI_IMPORT_DRY_RUN_FAILED')
+        expect(dryRunFailBody.error?.code).toBe('AI_IMPORT_DRY_RUN_FAILED')
 
         mockAiImportService.applySuggestionSet.mockResolvedValueOnce({ applied: true })
         const resApply = await app.handle(

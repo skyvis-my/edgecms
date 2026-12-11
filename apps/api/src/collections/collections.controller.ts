@@ -82,7 +82,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       searchFields: t.Optional(t.Array(t.String())),
       defaultSort: t.Optional(t.String()),
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set, tenantCtx }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
@@ -125,7 +125,7 @@ export const collectionsController = new Elysia({ prefix: '/api/admin/collection
       defaultSort: t.Optional(t.String()),
       defaultSortOrder: t.Optional(t.Union([t.Literal('asc'), t.Literal('desc')])),
       bypassManagedLock: t.Optional(t.Boolean()),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ db, params, body, set, tenantCtx, kv, workerEnv }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400

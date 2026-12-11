@@ -250,4 +250,68 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
     expect(json.errors).toBeDefined()
     expect(json.errors[0].message).toContain('Missing "query" parameter')
   })
+  it('does not size-reject a near-cap multibyte query with tiny variables (Content-Length tiers)', async () => {
+    mockCollectionsRepository.findAll.mockResolvedValue([
+      {
+        id: 'col-posts',
+        name: 'Posts',
+        slug: 'posts',
+        singleton: false,
+        fields: [{ name: 'title', type: 'text', required: true, localizable: false }],
+        supportedLocales: ['en'],
+        defaultLocale: 'en',
+      },
+    ])
+    // ~32K UTF-16 units of CJK comment (~96K raw bytes): valid per the
+    // schema maxLength, but a byte threshold scaled from UTF-16 units
+    // without the x6 escape allowance falsely rejects it as
+    // definitely-too-large before the exact serialized check can run.
+    const query = `#${'界'.repeat(32000)}\n{ __typename }`
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query, variables: {} }),
+      })
+    )
+
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as any
+    expect(json.data?.__typename).toBe('Query')
+    expect(JSON.stringify(json)).not.toContain('Variables payload exceeds')
+  })
+
+  it('rejects oversized variables in the middle Content-Length band', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: '{ __typename }',
+          variables: { blob: 'a'.repeat(17_000) },
+        }),
+      })
+    )
+
+    expect(response.status).toBe(400)
+    const json = (await response.json()) as any
+    expect(json.errors[0].message).toContain('Variables payload exceeds')
+  })
+
+  it('rejects oversized variables in the definitely-too-large band without executing', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/tenants/acme/api/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: '{ __typename }',
+          variables: { blob: 'a'.repeat(220_000) },
+        }),
+      })
+    )
+
+    expect(response.status).toBe(400)
+    const json = (await response.json()) as any
+    expect(json.errors[0].message).toContain('Variables payload exceeds')
+  })
 })

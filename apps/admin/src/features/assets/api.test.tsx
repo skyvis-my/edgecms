@@ -95,7 +95,7 @@ describe('assets api hooks', () => {
       query: 'hero',
       folder: 'banners',
       mimeTypePrefix: 'image/',
-    })
+    }, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     expect(
       queryClient.getQueryData(assetsKeys.search('hero', 'banners', 'image/'))
     ).toEqual([{ id: 'asset-1', filename: 'hero.png', mimeType: 'image/png' }])

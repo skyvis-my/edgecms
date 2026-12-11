@@ -1,0 +1,51 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  assertOptionalJwtHs256Secret,
+  isPlaceholderAuthSecret,
+} from '@/auth/secret-placeholders'
+
+const SHIPPED_EXAMPLES = [
+  'change-me-to-a-long-random-string-at-least-32-chars',
+  'replace-with-local-dev-secret',
+  'REPLACE_WITH_32+_CHAR_SECRET',
+  'change-me-please-use-a-real-secret-value',
+  'your-secret-here-for-production-use',
+]
+
+describe('isPlaceholderAuthSecret', () => {
+  it('flags every shipped example/placeholder value', () => {
+    for (const value of SHIPPED_EXAMPLES) {
+      expect(isPlaceholderAuthSecret(value)).toBe(true)
+    }
+  })
+
+  it('is case-insensitive and trims whitespace', () => {
+    expect(isPlaceholderAuthSecret('  CHANGE-ME-TO-A-LONG-RANDOM-STRING-AT-LEAST-32-CHARS ')).toBe(
+      true
+    )
+  })
+
+  it('accepts generated secrets and existing test fixtures', () => {
+    expect(isPlaceholderAuthSecret('9f2c41ab8e77d0135f6a92bd47c0e815a3f64d29b70c5')).toBe(false)
+    expect(isPlaceholderAuthSecret('test-secret-at-least-32-characters')).toBe(false)
+    expect(isPlaceholderAuthSecret('x'.repeat(32))).toBe(false)
+  })
+})
+
+describe('assertOptionalJwtHs256Secret', () => {
+  const STRONG_SECRET = '9f2c41ab8e77d0135f6a92bd47c0e815a3f64d29b70c5'
+
+  it('allows unset and strong distinct secrets', () => {
+    expect(() => assertOptionalJwtHs256Secret(undefined)).not.toThrow()
+    expect(() => assertOptionalJwtHs256Secret('   ')).not.toThrow()
+    expect(() => assertOptionalJwtHs256Secret(STRONG_SECRET, 'another-strong-secret-value-0123456789')).not.toThrow()
+  })
+
+  it('rejects short, placeholder, and BETTER_AUTH-equal secrets', () => {
+    expect(() => assertOptionalJwtHs256Secret('s3cret')).toThrow('32')
+    expect(() =>
+      assertOptionalJwtHs256Secret('change-me-to-a-long-random-string-at-least-32-chars')
+    ).toThrow('placeholder')
+    expect(() => assertOptionalJwtHs256Secret(STRONG_SECRET, STRONG_SECRET)).toThrow('differ')
+  })
+})

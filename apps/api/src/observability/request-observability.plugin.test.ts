@@ -177,6 +177,29 @@ describe('request observability plugin', () => {
   })
 })
 
+describe('Server-Timing header', () => {
+  it('emits total;dur on success and error responses', async () => {
+    const { app } = buildTestApp()
+    const ok = await app.handle(new Request('http://localhost/probe'))
+    expect(ok.headers.get('server-timing')).toMatch(/^total;dur=\d+$/)
+    const err = await app.handle(new Request('http://localhost/upload'))
+    expect(err.status).toBe(500)
+    expect(err.headers.get('server-timing')).toMatch(/^total;dur=\d+$/)
+  })
+
+  it('merges total;dur into a handler-set cache breakdown instead of replacing it', async () => {
+    const registry = createMetricsRegistry()
+    const app = new Elysia()
+      .use(createRequestObservabilityPlugin({ metricsRegistry: registry }))
+      .get('/cached', ({ set }) => {
+        set.headers['Server-Timing'] = 'cache;desc="kv";dur=3'
+        return { ok: true }
+      })
+    const res = await app.handle(new Request('http://localhost/cached'))
+    expect(res.headers.get('server-timing')).toMatch(/^cache;desc="kv";dur=3, total;dur=\d+$/)
+  })
+})
+
 describe('normalizePathLabel cardinality bounds', () => {
   it('keeps known static segments and collapses unknown ones', () => {
     expect(normalizePathLabel('/api/health')).toBe('/api/health')

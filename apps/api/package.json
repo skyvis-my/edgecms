@@ -16,7 +16,7 @@
     "./observability/metrics": "./src/observability/metrics.ts"
   },
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "wrangler dev --var ENVIRONMENT:development",
     "build:worker": "bun scripts/build-worker.ts",
     "build": "tsc --noEmit && bun run build:worker",
     "test": "bun test --isolate",

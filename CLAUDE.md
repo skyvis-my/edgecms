@@ -26,9 +26,9 @@ bun run typecheck        # TypeScript check all workspaces
 
 # Database (run from apps/api/)
 cd apps/api
-bun run db:generate      # BLOCKED (owner-gated): check-migration-journal.mjs exits 1 with
-                         # SNAPSHOT RECONCILIATION OUTSTANDING. Do not hand-write numbered
-                         # .sql files or edit the journal to get around it — see AGENTS.md.
+bun run db:generate      # available: check-migration-journal.mjs exits 0 (bridge
+                         # 0038 snapshot; frozen 0006/0033 duplicate sets warn only).
+                         # Never rename migration files — see AGENTS.md.
 bun run db:migrate:local # Apply migrations to local D1
 bun run db:migrate:remote # Apply migrations to remote D1 (add `--env staging|production`)
 bun run db:studio        # Drizzle Studio GUI

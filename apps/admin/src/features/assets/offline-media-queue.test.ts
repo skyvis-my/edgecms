@@ -19,12 +19,27 @@ vi.mock('@/features/sync/local-db', () => ({
   },
 }))
 
+// Mutable tenant scope for the v7 drain tests. Default '__unassigned__' keeps
+// the pre-v7 fixtures (rows without tenantSlug) processing as before.
+let mockScope = '__unassigned__'
+
+vi.mock('@/features/sync/command-scope', () => ({
+  currentCommandScope: () => mockScope,
+  commandScopeForTenant: (slug?: string | null) =>
+    typeof slug === 'string' && slug.trim().length > 0 ? slug.trim() : '__global__',
+  commandScopeOf: (item: { tenantSlug?: string | null }) =>
+    item.tenantSlug === undefined || item.tenantSlug === null || item.tenantSlug === ''
+      ? '__unassigned__'
+      : item.tenantSlug,
+}))
+
 const { enqueueMediaUpload, enqueueMediaMove, enqueueMediaDelete, processMediaQueue } =
   await import(`./offline-media-queue?bypass=${Date.now()}`)
 
 describe('offline-media-queue', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockScope = '__unassigned__'
     mockWhereEquals.mockReturnValue({ toArray: mockToArray })
   })
 
@@ -154,5 +169,59 @@ describe('offline-media-queue', () => {
         status: 'pending',
       })
     )
+  })
+
+  it('stamps the current tenant scope at enqueue (v7)', async () => {
+    mockScope = 'tenant-a'
+    await enqueueMediaUpload({
+      filename: 'hero.jpg',
+      mimeType: 'image/jpeg',
+      contentBase64: 'abc',
+      variants: [],
+    })
+
+    expect(mockAdd).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'upload', status: 'pending', tenantSlug: 'tenant-a' })
+    )
+  })
+
+  it('drains only the current tenant scope, leaving foreign and unassigned tasks pending (v7)', async () => {
+    mockScope = 'tenant-a'
+    const moved: string[] = []
+    mockToArray.mockResolvedValue([
+      { id: 1, type: 'move', payload: { assetId: 'a1', filename: 'x/1.png' }, status: 'pending', createdAt: '2026-01-01', tenantSlug: 'tenant-a' },
+      { id: 2, type: 'move', payload: { assetId: 'a2', filename: 'x/2.png' }, status: 'pending', createdAt: '2026-01-01', tenantSlug: 'tenant-b' },
+      { id: 3, type: 'move', payload: { assetId: 'a3', filename: 'x/3.png' }, status: 'pending', createdAt: '2026-01-01' },
+    ])
+
+    await processMediaQueue({
+      upload: async () => {},
+      move: async (payload) => {
+        moved.push(payload.assetId)
+      },
+      deleteAssets: async () => {},
+    })
+
+    expect(moved).toEqual(['a1'])
+  })
+
+  it('stops the drain when the tenant switches mid-flight (v7)', async () => {
+    mockScope = 'tenant-a'
+    const moved: string[] = []
+    mockToArray.mockResolvedValue([
+      { id: 1, type: 'move', payload: { assetId: 'a1', filename: 'x/1.png' }, status: 'pending', createdAt: '2026-01-01', tenantSlug: 'tenant-a' },
+      { id: 2, type: 'move', payload: { assetId: 'a2', filename: 'x/2.png' }, status: 'pending', createdAt: '2026-01-01', tenantSlug: 'tenant-a' },
+    ])
+
+    await processMediaQueue({
+      upload: async () => {},
+      move: async (payload) => {
+        moved.push(payload.assetId)
+        mockScope = 'tenant-b'
+      },
+      deleteAssets: async () => {},
+    })
+
+    expect(moved).toEqual(['a1'])
   })
 })

@@ -56,6 +56,12 @@ mock.module('@/auth/auth', () => ({
       getSession: mockGetSession,
     },
   })),
+  createAuthForEnv: vi.fn(() => ({
+    handler: vi.fn(() => new Response('Not Found', { status: 404 })),
+    api: {
+      getSession: mockGetSession,
+    },
+  })),
 }))
 
 const mockEnsureUserHasOnboardingTenant = vi.fn().mockResolvedValue({
@@ -213,6 +219,7 @@ describe('API contract export & core bootstrapper', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'text/plain',
+            'content-length': '11',
           },
           body: 'hello world',
         })
@@ -235,6 +242,7 @@ describe('API contract export & core bootstrapper', () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'content-length': String(new TextEncoder().encode(JSON.stringify({ invalidField: 123 })).byteLength),
           },
           body: JSON.stringify({ invalidField: 123 }),
         })

@@ -1,4 +1,4 @@
-import { bindings, defineConfig, triggers } from "cf/config";
+import { bindings, defineConfig, exports, triggers } from "cf/config";
 
 /**
  * Wrangler environments are selected through ctx.mode and the cf --mode flag.
@@ -33,25 +33,48 @@ const CRON_SCHEDULES = [
 /**
  * Queue consumer + cron triggers, built identically for every environment.
  *
- * KNOWN UN_PORTED FIELD (not fixed here, needs account verification):
- * wrangler.toml's `[[*.queues.consumers]]` also declares
- * `dead_letter_queue = "edgecms-webhook-dlq[-<env>]"`, which `triggers.queue`
- * supports as `deadLetterQueue` but this config has never set. Because cf
- * replaces rather than merges, cf deploys have no DLQ on the consumer. Adding it
- * makes the deploy fail if that queue is not provisioned on the account, so it
- * must be confirmed live before being set here.
+ * `deadLetterQueue` mirrors wrangler.toml's `dead_letter_queue` per
+ * environment. cf replaces rather than merges triggers, so omitting it here
+ * shipped cf deploys with no DLQ on the consumer and exhausted webhook
+ * messages vanished instead of landing in the DLQ. The named queues must
+ * exist on the account ("edgecms-webhook-dlq[-<env>]"); the release gate
+ * asserts the resolved artifact carries the same DLQ name as wrangler.toml.
  */
-function buildTriggers(queueName: string) {
+function buildTriggers(queueName: string, deadLetterQueue: string) {
 	return [
 		triggers.queue({
 			maxBatchSize: 10,
 			maxBatchTimeout: 5,
 			maxRetries: 5,
 			name: queueName,
+			deadLetterQueue,
 		}),
 		...CRON_SCHEDULES.map((schedule) => triggers.scheduled({ schedule })),
 	];
 }
+
+/**
+ * Plain-text vars mirror wrangler.toml's `[vars]` / `[env.X.vars]`. cf does
+ * not merge wrangler vars, so without ENVIRONMENT here a cf deploy ships
+ * with no environment marker: dev-detection fails closed and the webhook
+ * destination policy treats the worker as undeclared-environment.
+ */
+function buildEnvBase(environment: string) {
+	return {
+		ENVIRONMENT: bindings.text(environment),
+		SIGNUP_POLICY: bindings.text("invite-only"),
+	};
+}
+
+/**
+ * Durable Object class lifecycle declaration. wrangler.toml declares the
+ * class via `[[migrations]] new_sqlite_classes = ["PublishScheduler"]`;
+ * cf has no migrations concept, so the class must be declared as an export
+ * or the PUBLISH_SCHEDULER binding cannot resolve its namespace.
+ */
+const PUBLISH_SCHEDULER_EXPORTS = {
+	PublishScheduler: exports.durableObject({ storage: "sqlite" }),
+};
 
 export default defineConfig((ctx) => {
 	switch (ctx.mode) {
@@ -65,6 +88,7 @@ export default defineConfig((ctx) => {
 						"nodejs_compat",
 					],
 					entrypoint: "dist/worker.js",
+					exports: PUBLISH_SCHEDULER_EXPORTS,
 					assets: {
 						notFoundHandling: "single-page-application",
 						runWorkerFirst: [
@@ -72,8 +96,9 @@ export default defineConfig((ctx) => {
 							"/api/*",
 						],
 					},
-					triggers: buildTriggers("edgecms-webhook-queue-staging"),
+					triggers: buildTriggers("edgecms-webhook-queue-staging", "edgecms-webhook-dlq-staging"),
 					env: {
+						...buildEnvBase("staging"),
 						DB: bindings.d1({
 							name: "edgecms-db-staging",
 							id: "0c56034e-97bf-4695-9244-16ab9bb6c5bd",
@@ -99,14 +124,6 @@ export default defineConfig((ctx) => {
 					/**
 					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `env.staging.d1_databases.0` require manual migration.
 					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
 				},
 			};
 		}
@@ -120,6 +137,7 @@ export default defineConfig((ctx) => {
 						"nodejs_compat",
 					],
 					entrypoint: "dist/worker.js",
+					exports: PUBLISH_SCHEDULER_EXPORTS,
 					assets: {
 						notFoundHandling: "single-page-application",
 						runWorkerFirst: [
@@ -127,8 +145,9 @@ export default defineConfig((ctx) => {
 							"/api/*",
 						],
 					},
-					triggers: buildTriggers("edgecms-webhook-queue-production"),
+					triggers: buildTriggers("edgecms-webhook-queue-production", "edgecms-webhook-dlq-production"),
 					env: {
+						...buildEnvBase("production"),
 						DB: bindings.d1({
 							name: "edgecms-db-production",
 							id: "6f838a8d-0446-4fbc-b45c-cdfdc9cfed4a",
@@ -154,14 +173,6 @@ export default defineConfig((ctx) => {
 					/**
 					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `env.production.d1_databases.0` require manual migration.
 					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
 				},
 			};
 		}
@@ -174,6 +185,7 @@ export default defineConfig((ctx) => {
 						"nodejs_compat",
 					],
 					entrypoint: "dist/worker.js",
+					exports: PUBLISH_SCHEDULER_EXPORTS,
 					assets: {
 						notFoundHandling: "single-page-application",
 						runWorkerFirst: [
@@ -187,8 +199,9 @@ export default defineConfig((ctx) => {
 					// here, and the placeholder binding IDs below mean that path is
 					// local/emulator use only; carrying the crons keeps scheduled-event
 					// behaviour exercisable against the same code path that ships.
-					triggers: buildTriggers("edgecms-webhook-queue"),
+					triggers: buildTriggers("edgecms-webhook-queue", "edgecms-webhook-dlq"),
 					env: {
+						...buildEnvBase("development"),
 						DB: bindings.d1({
 							name: "edgecms-db",
 							id: "LOCAL_DATABASE_ID",
@@ -213,14 +226,6 @@ export default defineConfig((ctx) => {
 					},
 					/**
 					 * TODO(@cloudflare): cf migrate: The options `migrations_dir` at `d1_databases.0` require manual migration.
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Durable Object bindings require manual review after migration.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
-					 */
-					/**
-					 * TODO(@cloudflare): cf migrate: Wrangler Durable Object migrations are unsupported. Replace them with an exports lifecycle declaration, for example `exports: { MyDurableObject: exports.durableObject({ storage: "sqlite" }) }`.
-					 * @see https://developers.cloudflare.com/workers/runtime-apis/context/#exports
 					 */
 				},
 			};

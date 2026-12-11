@@ -86,10 +86,12 @@ export default defineConfig({
           if (packageName.startsWith('prosemirror-') || packageName.startsWith('@tiptap/')) {
             return 'editor-vendor'
           }
+          if (packageName === 'zod') {
+            return 'zod-vendor'
+          }
           if (
             packageName === 'react-hook-form' ||
             packageName.startsWith('@hookform/') ||
-            packageName === 'zod' ||
             packageName === '@sinclair/typebox'
           ) {
             return 'form-vendor'
@@ -111,13 +113,17 @@ export default defineConfig({
           ) {
             return 'css-vendor'
           }
-          if (
-            packageName === 'lucide-react' ||
-            packageName === 'sonner' ||
-            packageName === 'cmdk' ||
-            packageName === 'input-otp'
-          ) {
-            return 'ui-vendor'
+          if (packageName === 'sonner') {
+            return 'sonner-vendor'
+          }
+          if (packageName === 'lucide-react') {
+            return 'icons-vendor'
+          }
+          if (packageName === 'cmdk') {
+            return 'command-vendor'
+          }
+          if (packageName === 'input-otp') {
+            return 'otp-vendor'
           }
           if (packageName.startsWith('@better-auth/') || packageName === 'better-auth') {
             return 'auth-vendor'

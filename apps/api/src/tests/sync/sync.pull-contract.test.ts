@@ -41,6 +41,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: unknown) =>
     typeof ctx === 'object' &&
     ctx !== null &&

@@ -135,6 +135,14 @@ export interface MediaQueueItem {
   createdAt: string
   syncedAt?: string
   error?: string
+  /**
+   * Ticket 49 (W6-08 P6, v7 reverse-port from forks): storage scope the task
+   * was queued under (active tenant slug or the GLOBAL/UNASSIGNED sentinels).
+   * The drain only touches the current scope's rows — ops are ambient-tenant,
+   * so replaying another tenant's queued upload/move/delete under the active
+   * tenant would act on the wrong tenant's assets.
+   */
+  tenantSlug?: string
 }
 
 /**
@@ -306,6 +314,34 @@ class EdgeCMSDatabase extends Dexie {
               : tenantSlug
           if (scope === tenantSlug) continue
           await commandQueue.update(record.id, { tenantSlug: scope })
+        }
+      })
+    // Version 7 namespaces the media queue by tenant, mirroring v6: tasks
+    // queued under tenant A must never replay under whichever tenant is
+    // active when the queue drains. Pre-v7 rows have no proven tenant and
+    // become UNASSIGNED (visible, never auto-replayed). Normalization matches
+    // the writers: non-string or trim-empty -> UNASSIGNED, else trimmed.
+    this.version(7)
+      .stores({
+        collections: 'id, slug',
+        entries: 'id, collectionId, slug, status, [collectionId+status]',
+        assets: 'id, filename, mimeType, createdAt',
+        schemaSnapshots: 'id, tenantId, schemaVersion, createdAt',
+        relations: 'id, sourceEntryId, targetEntryId, [sourceEntryId+fieldName]',
+        commandQueue: '++id, status, createdAt, tenantSlug, [tenantSlug+status]',
+        syncState: 'id',
+        mediaQueue: '++id, status, createdAt, type, tenantSlug, [tenantSlug+status]',
+      })
+      .upgrade(async (trans) => {
+        const mediaQueue = trans.table('mediaQueue')
+        const records = (await mediaQueue.toArray()) as MediaQueueItem[]
+        for (const record of records) {
+          if (record.id === undefined) continue
+          const raw = record.tenantSlug
+          const scope =
+            typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : UNASSIGNED_TENANT_SCOPE
+          if (scope === raw) continue
+          await mediaQueue.update(record.id, { tenantSlug: scope })
         }
       })
   }

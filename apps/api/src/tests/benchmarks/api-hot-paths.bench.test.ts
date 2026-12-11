@@ -491,6 +491,12 @@ function installBenchmarkModuleMocks(): void {
         getSession: mockGetSession,
       },
     })),
+    createAuthForEnv: vi.fn(() => ({
+      handler: mockAuthHandler,
+      api: {
+        getSession: mockGetSession,
+      },
+    })),
   }))
 
   mock.module('@/public/public.service', () => ({
@@ -518,6 +524,7 @@ function installBenchmarkModuleMocks(): void {
   }))
 
   mock.module('@/tenants/tenant-context', () => ({
+    resolveRequestMembershipRole: async () => undefined,
     hasTenantContext: (ctx: unknown) => {
       return (
         typeof ctx === 'object' &&
@@ -1348,9 +1355,13 @@ describe('API in-process benchmark contract', () => {
       benchActorId = `bench-user-${idx + 1}`
       const isolatedCase: BenchmarkCase = {
         ...testCase,
-        request: (iteration: number) => {
-          const original = testCase.request(iteration)
+        request: async (iteration: number) => {
+          const original = await testCase.request(iteration)
           const headers = new Headers(original.headers)
+          if (original.body !== null && !headers.has('content-length')) {
+            const text = await original.clone().text()
+            headers.set('content-length', String(new TextEncoder().encode(text).byteLength))
+          }
           headers.set('cf-connecting-ip', `198.18.${idx % 256}.${(iteration % 250) + 1}`)
           return new Request(original, { headers })
         },

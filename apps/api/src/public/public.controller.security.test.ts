@@ -236,15 +236,15 @@ describe('POST /api/public/preview-token/verify response surface', () => {
     state.tenantCtx = undefined
     const minted = await generatePreviewToken({ tenantSlug: 'acme', secret: 'test-preview-secret' })
 
-    // The claim cannot rewrite what the response reports: the token's OWN binding
-    // comes back, not the asserted one.
+    // Ticket 48: the verify body schema is closed, so a caller-supplied
+    // tenantSlug is refused at the edge (422) — it can neither rewrite the
+    // reported binding nor serve as the expectation. (Previously the field
+    // was stripped and the token's OWN binding came back with 200.)
     const res = await post('/api/public/preview-token/verify', {
       token: minted.token,
       tenantSlug: 'victim-tenant',
     })
-    expect(res.status).toBe(200)
-    const body = (await res.json()) as { payload: { tenantSlug: string } }
-    expect(body.payload.tenantSlug).toBe('acme')
+    expect(res.status).toBe(422)
   })
 
   it('still rejects a foreign token when the tenant comes from the path', async () => {
@@ -255,9 +255,11 @@ describe('POST /api/public/preview-token/verify response surface', () => {
       secret: 'test-preview-secret',
     })
 
+    // No tenantSlug in the body (ticket 48 closed the schema): the mount's
+    // `acme` is the expectation, so the foreign token is rejected on the
+    // path-derived binding alone.
     const res = await post('/api/public/preview-token/verify', {
       token: minted.token,
-      tenantSlug: 'other-tenant',
     })
     expect(res.status).toBe(401)
   })

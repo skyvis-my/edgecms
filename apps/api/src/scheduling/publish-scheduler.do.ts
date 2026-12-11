@@ -29,6 +29,27 @@ export type PendingTransition = {
   retryCount?: number
   /** Earliest time a failed transition may be retried (backoff gate). */
   nextRetryAt?: string
+  /**
+   * Epoch millis of scheduledAt, stamped at enqueue/sort time so alarm
+   * paths never re-parse dates per comparison. Additive stored field;
+   * absent on legacy rows (computed + stamped on first use).
+   */
+  dueMs?: number
+  /**
+   * The scheduledAt string `dueMs` was derived from. The stamp is trusted
+   * only when this still equals the row's scheduledAt — a rewritten
+   * scheduledAt (restore/re-arm paths) invalidates the stamp instead of
+   * silently keeping the row due at the old time. String compare is free;
+   * no date parse is needed to validate.
+   */
+  dueMsFor?: string
+  /**
+   * JSON byte length measured when first packed, reused by later
+   * saveQueue calls instead of re-serializing per save. Approximate after
+   * retry mutations (drift is tens of bytes; the 64KB shard budget sits
+   * far under the 128KB platform cap). Absent on legacy rows.
+   */
+  serializedBytes?: number
 }
 
 /**
@@ -171,7 +192,12 @@ function packQueueShards(queue: PendingTransition[]): PendingTransition[][] {
   let currentBytes = 2 // "[]"
 
   for (const transition of queue) {
-    const entryBytes = byteLength(transition) + 1 // + JSON array separator
+    // Reuse the byte length measured at first pack instead of
+    // re-serializing every transition on every save.
+    if (typeof transition.serializedBytes !== 'number' || transition.serializedBytes <= 0) {
+      transition.serializedBytes = byteLength(transition)
+    }
+    const entryBytes = transition.serializedBytes + 1 // + JSON array separator
     if (entryBytes > QUEUE_SHARD_BYTE_BUDGET) {
       // Indivisible: the write will be rejected by the platform. Surface it
       // rather than silently dropping the scheduled transition.
@@ -215,8 +241,20 @@ export function parseScheduledAtMs(value: unknown): number | null {
 }
 
 /** Effective due time: a failed transition is gated by its retry backoff. */
+function stampedDueMs(transition: PendingTransition): number | null {
+  return typeof transition.dueMs === 'number' &&
+    Number.isFinite(transition.dueMs) &&
+    transition.dueMsFor === transition.scheduledAt
+    ? transition.dueMs
+    : null
+}
+
 function effectiveDueTime(transition: PendingTransition): number {
-  const scheduled = parseScheduledAtMs(transition.scheduledAt)
+  // The dueMs stamp is trusted only while its source string still matches
+  // scheduledAt (see dueMsFor); otherwise parse once and restamp. nextRetryAt
+  // is REWRITTEN at requeue time, so no stamp is kept for it — retry-gated
+  // rows (a minority) parse it directly.
+  const scheduled = stampedDueMs(transition) ?? parseScheduledAtMs(transition.scheduledAt)
   if (scheduled === null) return Number.NaN
   if (!transition.nextRetryAt) return scheduled
   const retry = parseScheduledAtMs(transition.nextRetryAt)
@@ -258,11 +296,15 @@ function effectiveDueTime(transition: PendingTransition): number {
  * new Date(...).toISOString()). A format-sensitive comparison would silently
  * abort every publish — strictly worse than the bug this closes.
  *
- * Fail-open contract: an unreadable DB or a MISSING entry row yields
- * 'unknown', not 'aborted'. That preserves the pre-existing behavior the
- * command engine and sweeper already own (ENTRY_NOT_FOUND retries/exhausts;
- * deleted entries are torn down by the reconcile sweep) and keeps every
- * existing DO test — which runs against null-object DB bindings — honest.
+ * Fail-closed contract (W5-08, supersedes the blanket fail-open rule): a
+ * capable DB binding whose authority query THROWS yields 'unknown', and
+ * executeTransition throws on 'unknown' so the alarm requeues with bounded
+ * backoff instead of firing blind — a transient D1 outage recovers on retry
+ * rather than publishing over a concurrent cancel. Two pass-throughs remain
+ * (both pre-existing end-states): a structurally incapable binding (no
+ * prepare — the engine fails on the same binding, so no blind success is
+ * possible) and a missing entry row (engine ENTRY_NOT_FOUND retries to
+ * exhaustion; the sweeper owns intent teardown).
  */
 type ScheduleAuthority = {
   decision: 'authorized' | 'aborted' | 'unknown'
@@ -290,10 +332,25 @@ function entryAuthorizesTransition(
  * Uses DO alarms to process transitions at their exact scheduled time.
  */
 export class PublishScheduler {
+  /**
+   * Ticket 42: deferred work registered through the shim executionCtx
+   * during `executeTransition` (RAG indexing/teardown scheduled by the
+   * publish/unpublish handlers). DurableObjectState exposes no `waitUntil`,
+   * so without this drain the work detached onto a bare promise the
+   * runtime may kill when the alarm invocation returns.
+   */
+  private pendingDeferredWork: Promise<unknown>[] = []
+
   constructor(
     private state: DurableObjectState,
     private env: Env
   ) {}
+
+  private async drainDeferredWork(): Promise<void> {
+    const pending = this.pendingDeferredWork.splice(0)
+    if (pending.length === 0) return
+    await Promise.allSettled(pending)
+  }
 
   /**
    * Get the current pending transitions queue from storage, reassembling
@@ -333,11 +390,9 @@ export class PublishScheduler {
     const chunked = shards.length > 1
 
     if (chunked) {
-      let index = 0
-      for (const shard of shards) {
-        await this.state.storage.put(shardKey(index), shard)
-        index++
-      }
+      await Promise.all(
+        shards.map((shard, index) => this.state.storage.put(shardKey(index), shard))
+      )
       await this.state.storage.put(QUEUE_META_KEY, { shards: shards.length })
       await this.state.storage.delete(QUEUE_STORAGE_KEY)
     } else {
@@ -346,20 +401,33 @@ export class PublishScheduler {
     }
 
     const retainedShards = chunked ? shards.length : 0
+    const surplusDeletes: Promise<unknown>[] = []
     for (let index = retainedShards; index < previousShards; index++) {
-      await this.state.storage.delete(shardKey(index))
+      surplusDeletes.push(this.state.storage.delete(shardKey(index)))
     }
+    if (surplusDeletes.length > 0) await Promise.all(surplusDeletes)
   }
 
   /**
    * Sort the queue by scheduledAt timestamp (earliest first).
    */
   private sortQueue(queue: PendingTransition[]): PendingTransition[] {
-    return queue.sort((a, b) => {
-      const timeA = new Date(a.scheduledAt).getTime()
-      const timeB = new Date(b.scheduledAt).getTime()
-      return timeA - timeB
+    // Decorate-sort-undecorate: parse each scheduledAt once (or reuse the
+    // stamped dueMs) instead of two Date parses per comparison. Unparsable
+    // rows sort last (they are dropped by the alarm paths, never armed).
+    const decorated = queue.map((transition) => {
+      let dueMs = stampedDueMs(transition)
+      if (dueMs === null) {
+        dueMs = parseScheduledAtMs(transition.scheduledAt)
+        if (dueMs !== null) {
+          transition.dueMs = dueMs
+          transition.dueMsFor = transition.scheduledAt
+        }
+      }
+      return { transition, dueMs: dueMs ?? Number.POSITIVE_INFINITY }
     })
+    decorated.sort((a, b) => a.dueMs - b.dueMs)
+    return decorated.map((entry) => entry.transition)
   }
 
   /**
@@ -418,7 +486,8 @@ export class PublishScheduler {
       // mirror alarm()'s drop-with-log and persist the pruned queue: the
       // stored layout converges to empty-or-armed.
       if (invalidRows.length > 0) {
-        await this.saveQueue(queue.filter((t) => !invalidRows.includes(t)))
+        const invalidSet = new Set(invalidRows)
+        await this.saveQueue(queue.filter((t) => !invalidSet.has(t)))
       }
       await this.state.storage.deleteAlarm()
       return null
@@ -477,7 +546,8 @@ export class PublishScheduler {
   ): Promise<void> {
     // Validate BEFORE touching storage: a NaN scheduledAt would poison the
     // sorted queue and silence the partition's alarm chain.
-    if (parseScheduledAtMs(scheduledAt) === null) {
+    const dueMs = parseScheduledAtMs(scheduledAt)
+    if (dueMs === null) {
       logger.error('scheduler_add_invalid_scheduled_at', {
         entryId,
         transitionType,
@@ -503,6 +573,8 @@ export class PublishScheduler {
         collectionSlug: metadata?.collectionSlug,
         locales: metadata?.locales,
         tenantScope: metadata?.tenantScope,
+        dueMs,
+        dueMsFor: scheduledAt,
       })
 
       // Sort by scheduled time
@@ -794,6 +866,11 @@ export class PublishScheduler {
               nextRetryAt: new Date(now.getTime() + delayMs).toISOString(),
             })
           }
+          // Ticket 42: await deferred work (RAG index/teardown) registered
+          // during this transition before the alarm invocation can return
+          // and the runtime drops the isolate. allSettled — a deferred
+          // failure must not fail or requeue the committed transition.
+          await this.drainDeferredWork()
         }
 
         // Save the still-pending queue plus re-queued failed transitions plus
@@ -842,7 +919,8 @@ export class PublishScheduler {
   /**
    * Re-read the entry row and decide whether it still authorizes this
    * transition (see the ScheduleAuthority contract above). Never throws:
-   * any read failure degrades to 'unknown' (fail-open, pre-fix behavior).
+   * any read failure degrades to 'unknown', which executeTransition treats
+   * as fail-closed (throw → bounded alarm requeue).
    */
   private async readScheduleAuthority(
     db: ReturnType<typeof drizzle>,
@@ -852,6 +930,16 @@ export class PublishScheduler {
       decision: 'unknown',
       entryStatus: null,
       entryTimestamp: null,
+    }
+    // Structurally incapable binding (no prepare — unit-test doubles, broken
+    // env config): authority cannot be read by construction. Pass through
+    // as 'authorized': in production the engine runs against the same
+    // binding and fails there (bounded retry/exhaust), so no blind SUCCESSFUL
+    // publish is possible; in tests the engine is stubbed and queue mechanics
+    // stay exercisable. A capable binding whose query THROWS is 'unknown'
+    // below and fails closed in executeTransition (W5-08).
+    if (typeof (this.env.DB as unknown as { prepare?: unknown })?.prepare !== 'function') {
+      return { decision: 'authorized', entryStatus: null, entryTimestamp: null }
     }
     try {
       const row = await db
@@ -863,7 +951,13 @@ export class PublishScheduler {
         .from(entries)
         .where(eq(entries.id, transition.entryId))
         .get()
-      if (!row) return unknown
+      if (!row) {
+        // Deleted entry: no row can authorize, but none can be published
+        // over either — the engine fails ENTRY_NOT_FOUND and retries to
+        // bounded exhaustion while the sweeper tears the intent down.
+        // Pass through (pre-existing end-state, unchanged).
+        return { decision: 'authorized', entryStatus: null, entryTimestamp: null }
+      }
       const entryTimestamp =
         transition.transitionType === 'publish' ? row.publishAt : row.unpublishAt
       return {
@@ -915,6 +1009,26 @@ export class PublishScheduler {
       return
     }
 
+    if (authority.decision === 'unknown') {
+      // Fail-closed (W5-08): authority could not be established (the D1 read
+      // failed on a capable binding). Executing here would fire a possibly
+      // cancelled/rescheduled transition blind. Throwing routes through the
+      // alarm's bounded requeue (backoff, then exhausted-drop with metric);
+      // a transient D1 outage recovers on retry instead of publishing over
+      // a cancel that committed while the read was failing.
+      logger.warn('scheduler_transition_authority_unknown', {
+        entryId: transition.entryId,
+        transitionType: transition.transitionType,
+        scheduledAt: transition.scheduledAt,
+        tenantScope: transition.tenantScope,
+        collectionSlug: transition.collectionSlug,
+      })
+      incrementMetric('scheduler_transition_authority_unknown_total', {
+        transition_type: transition.transitionType,
+      })
+      throw new Error('schedule_authority_unknown')
+    }
+
     // Build the command based on transition type
     const commandType = transition.transitionType === 'publish' ? 'publishNow' : 'unpublishNow'
 
@@ -936,9 +1050,20 @@ export class PublishScheduler {
         },
         kv: this.env.CACHE,
         env: this.env,
+        // Ticket 42: collect deferred work so the alarm can await it before
+        // returning instead of leaving it on a killable detached promise.
+        executionCtx: {
+          waitUntil: (promise: Promise<unknown>) => {
+            this.pendingDeferredWork.push(promise)
+          },
+        },
         // Thread tenant scope + sync channel from the queued transition.
-        tenantScope: transition.tenantScope,
-        syncChannel: transition.tenantScope ?? 'global',
+        // Normalize scoreless rows to 'global' (the partition they were
+        // queued in): handlers fail closed on undefined scope, so a scoped
+        // 'global' here is what lets legacy/scopeless arms ever execute
+        // instead of retrying to exhaustion (slice-14 P2-6).
+        tenantScope: transition.tenantScope?.trim() || 'global',
+        syncChannel: transition.tenantScope?.trim() || 'global',
       },
       {
         type: commandType,
@@ -964,16 +1089,33 @@ export class PublishScheduler {
 
     if (transition.collectionSlug) {
       const locales = transition.locales && transition.locales.length > 0 ? transition.locales : ['en']
-      await Promise.all(
-        locales.map((locale) =>
-          kvService.incrementVersion(
-            this.env.CACHE,
-            transition.collectionSlug as string,
-            locale,
-            transition.tenantScope
+      // Best-effort (P3-8): the transition already committed. A failed KV
+      // version bump must never convert success into a retry loop that
+      // re-executes publishNow against an already-published entry.
+      try {
+        await Promise.all(
+          locales.map((locale) =>
+            kvService.incrementVersion(
+              this.env.CACHE,
+              transition.collectionSlug as string,
+              locale,
+              // Same normalization as the command ctx above: scopeless rows
+              // live in the 'global' partition, so the version counter must
+              // bump that bucket, not an undefined-scoped one (W5-08 P3).
+              transition.tenantScope?.trim() || 'global'
+            )
           )
         )
-      )
+      } catch (err) {
+        logger.warn('scheduler_version_bump_failed', {
+          entryId: transition.entryId,
+          collectionSlug: transition.collectionSlug,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        incrementMetric('scheduler_version_bump_failed_total', {
+          transition_type: transition.transitionType,
+        })
+      }
     }
   }
 

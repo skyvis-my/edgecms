@@ -27,7 +27,7 @@ vi.mock('@/observability/logger', () => ({
 }))
 
 import { scheduleIntentsRepository } from './schedule-intents.repository'
-import { cancelArmedSchedule } from '@/commands/handlers/scheduling-handlers'
+import { cancelArmedSchedule, cancelDurableSchedule } from '@/commands/handlers/scheduling-handlers'
 
 type DOCall = { doName: string; path: string; body: Record<string, unknown> }
 
@@ -170,5 +170,43 @@ describe('cancelArmedSchedule partition resolution (real D1 + recording DO env)'
       (c) => c.path === '/remove' && c.body.transitionType === 'publish'
     )
     expect(publishRemove?.doName).toBe('tenant-acme')
+  })
+
+  it('scheduler-fired cancels settle intents without a DO /remove self-fetch (W5-08 P1)', async () => {
+    await seedArm('entry-fired', 'publish', 'tenant-acme')
+    await seedArm('entry-fired', 'unpublish', 'tenant-acme')
+    const calls: DOCall[] = []
+
+    const schedulerSyncRequired = await cancelDurableSchedule(
+      {
+        db,
+        env: fakeSchedulerEnv(calls),
+        tenantScope: 'tenant-acme',
+        actor: { userId: 'system', source: 'scheduler' },
+      } as Parameters<typeof cancelDurableSchedule>[0],
+      'entry-fired'
+    )
+
+    expect(schedulerSyncRequired).toBe(false)
+    expect(calls.filter((c) => c.path === '/remove')).toHaveLength(0)
+    expect(await readRow('entry-fired', 'publish')).toEqual({ tenant_scope: 'tenant-acme', status: 'done' })
+    expect(await readRow('entry-fired', 'unpublish')).toEqual({ tenant_scope: 'tenant-acme', status: 'done' })
+  })
+
+  it('non-scheduler cancels still fetch /remove through the wrapper (positive control)', async () => {
+    await seedArm('entry-admin', 'publish', 'tenant-acme')
+    const calls: DOCall[] = []
+
+    await cancelDurableSchedule(
+      {
+        db,
+        env: fakeSchedulerEnv(calls),
+        tenantScope: 'tenant-acme',
+        actor: { userId: 'user-1', source: 'admin' },
+      } as Parameters<typeof cancelDurableSchedule>[0],
+      'entry-admin'
+    )
+
+    expect(calls.filter((c) => c.path === '/remove')).toHaveLength(2)
   })
 })

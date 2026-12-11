@@ -1,11 +1,11 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, status } from 'elysia'
-import { createAuth } from '@/auth/auth'
+import { createAuthForEnv } from '@/auth/auth'
 import { betterAuthPlugin } from '@/auth/auth.middleware'
 import { getSessionForRequest } from '@/auth/session-cache'
 import { hasSuperAdminRole, isSuperAdminEmail, parseSuperAdminEmails } from '@/auth/super-admin'
 import { createDb } from '@/database/db'
-import { isDevEnvironment, type Env } from '@/env'
+import type { Env } from '@/env'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { extractTenantSlug, isValidTenantSlug } from './tenant-path'
 import type { TenantContext } from './tenant-context'
@@ -112,6 +112,22 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
   // Stateless fast path: api-security already verified this tenant membership
   // from token claims. Reuse it with zero D1 (no createAuth/getSession/verify).
   const cachedFast = getCachedFastActor(request)
+  // Slug-reuse guard (W5-02): a fast-path token bound to a different tenant
+  // id than the row currently owning this slug must not fall through to the
+  // session path or the unauthenticated context return — the security plugin
+  // grafts the token's tenant role, so both would mis-authorize.
+  if (
+    cachedFast &&
+    cachedFast.tenantSlug === tenantSlug &&
+    cachedFast.actor.tenantId &&
+    cachedFast.actor.tenantId !== tenant.id &&
+    cachedFast.actor.isSuperAdminByToken !== true
+  ) {
+    throw status(403, {
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Token tenant does not match this tenant' },
+    })
+  }
   if (
     cachedFast &&
     cachedFast.tenantSlug === tenantSlug &&
@@ -168,20 +184,7 @@ export const tenantMiddleware = new Elysia({ name: 'tenant-middleware' })
     }
   }
 
-  const auth = createAuth(typedEnv.DB, {
-    secret: typedEnv.BETTER_AUTH_SECRET,
-    baseURL: getRequestUrl(request).origin,
-    allowDevOrigins: isDevEnvironment(typedEnv),
-    entra: {
-      clientId: typedEnv.ENTRA_CLIENT_ID,
-      clientSecret: typedEnv.ENTRA_CLIENT_SECRET,
-      tenantId: typedEnv.ENTRA_TENANT_ID,
-    },
-    google: {
-      clientId: typedEnv.GOOGLE_CLIENT_ID,
-      clientSecret: typedEnv.GOOGLE_CLIENT_SECRET,
-    },
-  })
+  const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
   const session = await getSessionForRequest(auth, request)
 
   if (session?.user) {

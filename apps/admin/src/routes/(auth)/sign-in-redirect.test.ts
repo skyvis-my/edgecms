@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
-import { redirectSearchSchema } from '@/lib/redirect'
+import { redirectSearchSchema } from '@/lib/redirect-search-schema'
 import { Route, buildRelativeRedirect } from './sign-in'
 
 type SearchValidator = { safeParse: (input: unknown) => { success: boolean; data?: { redirect?: string } } }

@@ -119,6 +119,14 @@ describe('repository limit bounds reject non-finite input', () => {
     }
   })
 
+  it('entriesRepository.findVersions bounds a hostile OFFSET at the page window (W4-03)', async () => {
+    const { emitted, db } = createRecordingDb()
+    await entriesRepository.findVersions(db, 'e1', { limit: 10, offset: 1_000_000_000 })
+    const offset = paramFor(firstStatement(emitted), 'offset')
+    // Literal mirrors MAX_PAGE_WINDOW in shared/utils/pagination.ts.
+    expect(offset).toBeLessThanOrEqual(10000)
+  })
+
   it('entriesRepository.findVersionMetadata keeps its LIMIT at its 500 cap', async () => {
     for (const limit of HOSTILE) {
       const { emitted, db } = createRecordingDb()

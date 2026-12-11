@@ -17,6 +17,7 @@ vi.mock('cloudflare:workers', () => ({
 
 vi.mock('../../auth/auth', () => ({
   createAuth: mockCreateAuth,
+  createAuthForEnv: mockCreateAuth,
 }))
 
 vi.mock('@/database/db', () => ({

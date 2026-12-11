@@ -22,6 +22,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 
 vi.mock('@/auth/auth', () => ({
   createAuth: vi.fn(() => ({})),
+  createAuthForEnv: vi.fn(() => ({})),
 }))
 
 const mockGetSessionForRequest = vi.fn(async () => null as unknown)

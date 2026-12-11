@@ -60,6 +60,70 @@ function makeCollection(fields: Array<Record<string, unknown>> = []) {
   }
 }
 
+describe('scheduled-status arming guard (P2-3)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    colRepo.findById!.mockResolvedValue(makeCollection())
+  })
+
+  it('rejects create directly in scheduled status (no publishAt possible)', async () => {
+    const result = await entriesService.create(db, {
+      collectionId: 'c1',
+      status: 'scheduled',
+      data: { title: 'Post' },
+    })
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+    expect(repo.create).not.toHaveBeenCalled()
+  })
+
+  it('rejects draft -> scheduled update without a resulting publishAt', async () => {
+    repo.findById!.mockResolvedValue(makeEntry({ status: 'draft', publishAt: null }))
+    const result = await entriesService.update(db, 'e1', { status: 'scheduled' }, 'u1', undefined, 't1')
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+    expect(repo.update).not.toHaveBeenCalled()
+  })
+
+  it('reports INVALID_TRANSITION when a concurrent writer changed status first (P2-4 sequential)', async () => {
+    repo.findById!.mockResolvedValueOnce(
+      makeEntry({ status: 'scheduled', publishAt: '2099-01-01T00:00:00.000Z' })
+    )
+    repo.findById!.mockResolvedValue(makeEntry({ status: 'published', version: 2 }))
+    repo.update!.mockResolvedValue(undefined)
+    repo.createVersion!.mockResolvedValue({ id: 'v1' })
+
+    const result = await entriesService.update(db, 'e1', { status: 'published' }, 'u1', undefined, 't1')
+    expect(result.success).toBe(false)
+    if (!result.success) expect(result.error.code).toBe('INVALID_TRANSITION')
+    // The write CASed on the status read at entry start.
+    expect(repo.update).toHaveBeenCalledWith(
+      db,
+      'e1',
+      expect.objectContaining({ status: 'published' }),
+      't1',
+      'scheduled'
+    )
+    expect(repo.createVersion).not.toHaveBeenCalled()
+  })
+
+  it('allows draft -> scheduled update when publishAt is supplied (schedulePublish path)', async () => {
+    repo.findById!.mockResolvedValue(makeEntry({ status: 'draft', publishAt: null }))
+    repo.update!.mockResolvedValue(
+      makeEntry({ status: 'scheduled', publishAt: '2099-01-01T00:00:00.000Z', version: 2 })
+    )
+    const result = await entriesService.update(
+      db,
+      'e1',
+      { status: 'scheduled', publishAt: '2099-01-01T00:00:00.000Z' },
+      'u1',
+      undefined,
+      't1'
+    )
+    expect(result.success).toBe(true)
+  })
+})
+
 describe('entriesService REST publish lifecycle', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -94,6 +158,43 @@ describe('entriesService REST publish lifecycle', () => {
     repo.update!.mockResolvedValue(makeEntry({ status: 'published', version: 2 }))
     const result = await entriesService.update(db, 'e1', { status: 'published', data: {} }, 'u1', undefined, 't1')
     expect(result.success).toBe(true)
+  })
+
+  it('same-status edit preserves a scheduled unpublish (does not supersede)', async () => {
+    const future = '2099-01-01T00:00:00.000Z'
+    repo.findById!.mockResolvedValue(makeEntry({ status: 'published', unpublishAt: future }))
+    repo.update!.mockResolvedValue(makeEntry({ status: 'published', version: 2, unpublishAt: future }))
+
+    const result = await entriesService.update(
+      db,
+      'e1',
+      { status: 'published', data: { title: 'Edit' } },
+      'u1',
+      undefined,
+      't1'
+    )
+
+    expect(result.success).toBe(true)
+    const updateInput = repo.update!.mock.calls[0]?.[2] as Record<string, unknown>
+    expect(updateInput.publishAt).toBeUndefined()
+    expect(updateInput.unpublishAt).toBeUndefined()
+    if (result.success) {
+      expect((result.data as { scheduleSuperseded?: boolean }).scheduleSuperseded).toBeUndefined()
+    }
+  })
+
+  it('status-changing edit away from scheduled still supersedes the schedule', async () => {
+    repo.findById!.mockResolvedValue(
+      makeEntry({ status: 'scheduled', publishAt: '2099-01-01T00:00:00.000Z' })
+    )
+    repo.update!.mockResolvedValue(makeEntry({ status: 'draft', version: 2 }))
+
+    const result = await entriesService.update(db, 'e1', { status: 'draft' }, 'u1', undefined, 't1')
+
+    expect(result.success).toBe(true)
+    const updateInput = repo.update!.mock.calls[0]?.[2] as Record<string, unknown>
+    expect(updateInput.publishAt).toBeNull()
+    expect(updateInput.unpublishAt).toBeNull()
   })
 
   it('rejects creating an entry directly as archived', async () => {

@@ -33,6 +33,25 @@ describe('metrics', () => {
     logSpy.mockRestore()
   })
 
+  it('reads back through the same single store past the series cap (ticket 44)', () => {
+    // Fill the shared 2000-series budget: before ticket 44 the module
+    // mirror map kept its own count and froze getMetric at odds with the
+    // registry past the cap.
+    for (let i = 0; i < 2000; i++) {
+      incrementMetric('ticket44_fill_total', { shard: String(i) })
+    }
+    expect(getMetric('ticket44_fill_total', { shard: '0' })).toBe(1)
+    expect(getMetric('ticket44_fill_total', { shard: '1999' })).toBe(1)
+
+    incrementMetric('ticket44_fill_total', { shard: 'overflow' })
+    expect(getMetric('ticket44_fill_total', { shard: 'overflow' })).toBe(0)
+    expect(getMetric(DROPPED_SERIES_METRIC)).toBe(1)
+
+    // Existing series still accumulate in the one store.
+    incrementMetric('ticket44_fill_total', { shard: '0' })
+    expect(getMetric('ticket44_fill_total', { shard: '0' })).toBe(2)
+  })
+
   it('increments counters per metric+label key', () => {
     incrementMetric('http_requests_total', { path: '/api/health', method: 'GET' })
     incrementMetric('http_requests_total', { method: 'GET', path: '/api/health' })
@@ -153,8 +172,13 @@ describe('per-request metrics', () => {
     collector.flush(sink)
 
     expect(sink).toHaveBeenCalledTimes(2)
-    expect(sink).toHaveBeenCalledWith('http_requests_total', { method: 'GET', path: '/api/health' }, 1)
-    expect(sink).toHaveBeenCalledWith('cache_hits_total', { layer: 'kv' }, 1)
+    expect(sink).toHaveBeenCalledWith(
+      'http_requests_total',
+      { method: 'GET', path: '/api/health' },
+      1,
+      'http_requests_total|method=GET,path=/api/health'
+    )
+    expect(sink).toHaveBeenCalledWith('cache_hits_total', { layer: 'kv' }, 1, 'cache_hits_total|layer=kv')
   })
 
   it('flush resets the collector', () => {

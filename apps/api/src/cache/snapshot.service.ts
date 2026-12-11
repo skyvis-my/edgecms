@@ -6,7 +6,7 @@ import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 import { relationsResolver, type PopulatedEntry } from '@/relations/relations.resolver'
-import { flattenLocaleFields } from '@/shared/locale'
+import { buildLocaleFieldIndex, flattenLocaleFields } from '@/shared/locale'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
 
 /**
@@ -122,6 +122,11 @@ async function readPurgeIndex(
 
   const tenantPredicate = purgeTenantPredicate(options?.tenantScope)
   const uniqueKeys = new Set<string>()
+  // Aggregate scanned-row budget (W5-03): DISTINCT collapses duplicates within
+  // one chunk, but the same keys repeated across MANY chunks would otherwise
+  // stream chunk-after-chunk without ever shrinking `room`. The budget stops
+  // the read and reports truncation instead of scanning unbounded rows.
+  const scannedBudget = limit * 4
   let scanned = 0
   let truncated = false
 
@@ -132,16 +137,32 @@ async function readPurgeIndex(
       truncated = true
       break
     }
+    const scanRoom = scannedBudget - scanned
+    if (scanRoom <= 0) {
+      truncated = true
+      break
+    }
     const chunk = tags.slice(i, i + CACHE_TAG_PURGE_TAG_CHUNK_SIZE)
     const tagPredicate = inArray(cacheTags.tag, chunk)
+    // SELECT DISTINCT + ORDER BY snapshotKey (W5-03): the sentinel must fire
+    // on DISTINCT overflow, not raw row count — the same key stamped under
+    // several tags in one chunk previously tripped `truncated` on a complete
+    // set. Ordering makes the kept subset deterministic across chunks.
+    // limit + 1: the sentinel row is the PROOF of overflow, dropped after reading.
+    const chunkLimit = Math.min(room + 1, scanRoom)
     const rows = await db
-      .select({ snapshotKey: cacheTags.snapshotKey })
+      .selectDistinct({ snapshotKey: cacheTags.snapshotKey })
       .from(cacheTags)
       .where(tenantPredicate ? and(tagPredicate, tenantPredicate) : tagPredicate)
-      // limit + 1: the sentinel row is the PROOF of overflow, dropped after reading.
-      .limit(room + 1)
+      .orderBy(cacheTags.snapshotKey)
+      .limit(chunkLimit)
     scanned += rows.length
     if (rows.length > room) truncated = true
+    else if (rows.length === chunkLimit && chunkLimit < room + 1) {
+      // Stopped on the scanned-row budget mid-chunk: more distinct keys may
+      // exist beyond what was read — that is truncation, not completeness.
+      truncated = true
+    }
     const kept = rows.length > room ? rows.slice(0, room) : rows
     for (const row of kept) uniqueKeys.add(row.snapshotKey)
   }
@@ -446,13 +467,15 @@ export const snapshotService = {
             )
           )
 
-    // Flatten localized fields to the target locale
+    // Flatten localized fields to the target locale (index built once per collection)
+    const localeFieldIndex = buildLocaleFieldIndex(collectionData.fields)
     const processedEntries = populatedEntries.map((populated) => {
       const flattenedData = flattenLocaleFields(
         populated.data,
         collectionData.fields,
         locale,
-        collectionData.defaultLocale
+        collectionData.defaultLocale,
+        localeFieldIndex
       )
 
       return {
@@ -771,6 +794,7 @@ export const CACHE_TAG_SWEEP_SCAN_BATCH_SIZE = 500
 export const CACHE_TAG_SWEEP_MAX_DELETIONS = 5000
 /** Cap on scan batches per run so a table full of near-miss keys cannot spin. */
 export const CACHE_TAG_SWEEP_MAX_SCAN_BATCHES = 10
+const CACHE_TAG_SWEEP_MAX_INSPECTED = 10_000
 
 function clampPositive(value: number | undefined, fallback: number, max: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 1) return fallback
@@ -872,24 +896,29 @@ export async function sweepCacheTags(
     if (budget === 0) truncated = true
   }
 
-  // 2. Legacy versioned-key rows, paged by id keyset cursor with a bounded
-  //    number of scan batches. Non-matching candidates stay in place; the
-  //    cursor moves past them so each run makes forward progress.
+  // 2. Legacy versioned-key rows, paged by id keyset cursor. Rows INSPECTED
+  //    are budgeted (W5-03 P3): the previous SQL LIKE prefilter let SQLite
+  //    step the whole PK range evaluating LIKE per non-matching row until
+  //    `scanBatchSize` MATCHES accumulated — inspected count was unbounded
+  //    and the cursor reset each run re-stepped every survivor. Paging raw
+  //    rows by id bounds stepped rows to exactly what LIMIT returns; the
+  //    orphan filter already runs in JS below.
   if (budget > 0) {
     let cursor = ''
+    let inspected = 0
     for (let batch = 0; batch < maxScanBatches && budget > 0; batch++) {
+      if (inspected >= CACHE_TAG_SWEEP_MAX_INSPECTED) {
+        truncated = true
+        break
+      }
       const rows = await db
         .select({ id: cacheTags.id, snapshotKey: cacheTags.snapshotKey })
         .from(cacheTags)
-        .where(
-          and(
-            gt(cacheTags.id, cursor),
-            or(like(cacheTags.snapshotKey, 'v%'), like(cacheTags.snapshotKey, '%:v%'))
-          )
-        )
+        .where(gt(cacheTags.id, cursor))
         .orderBy(cacheTags.id)
-        .limit(scanBatchSize)
+        .limit(Math.min(scanBatchSize, CACHE_TAG_SWEEP_MAX_INSPECTED - inspected))
       if (rows.length === 0) break
+      inspected += rows.length
       const lastRow = rows[rows.length - 1]
       if (lastRow) cursor = lastRow.id
       scanned += rows.length

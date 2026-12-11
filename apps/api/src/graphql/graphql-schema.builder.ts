@@ -22,7 +22,7 @@ import { entries } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { incrementMetric } from '@/observability/metrics'
-import { flattenLocaleFields } from '@/shared/locale'
+import { buildLocaleFieldIndex, flattenLocaleFields } from '@/shared/locale'
 import { API_VERSION } from '@/version'
 
 /**
@@ -141,11 +141,12 @@ export const GRAPHQL_COLLECTION_SCAN_LIMIT = 100
  * x-d1-session / x-session-bookmark headers in with-tenant-bindings.ts:87-98).
  *
  * Detection is structural, not by a marker field, because this lane must not edit
- * `database/db.ts`. Verified against the installed drizzle: the D1 session driver stores the
- * binding it drives as `session.client` (also reachable as `$client`), and `createDb` hands it
- * the object returned by `withSession()`. Cloudflare's `withSession()` returns a NEW
- * D1Database — a different object from the raw binding — so only a session-bound handle's
- * client exposes `withSession`. The raw binding never does.
+ * `database/db.ts`. Verified against the installed `@cloudflare/workers-types` and the
+ * drizzle D1 driver (which stores the driven binding unchanged as `session.client` /
+ * `$client`): the PLAIN `D1Database` binding declares `withSession()`, and `withSession()`
+ * returns a `D1DatabaseSession` surface exposing `getBookmark()` and NO `withSession`. So a
+ * session-bound handle's client has `getBookmark`; a plain handle's client has `withSession`.
+ * (Earlier revisions inverted this — the test fakes encoded the false premise and pinned it.)
  *
  * Anything unrecognisable is treated as UNSAFE (never cached): losing 60s of schema reuse is
  * cheap, handing one request's session to another is not.
@@ -156,11 +157,28 @@ export function isSessionBoundDb(db: unknown): boolean {
     $client?: unknown
   } | null
   const client = (holder?.session?.client ?? holder?.$client) as
-    | { withSession?: unknown }
+    | { withSession?: unknown; getBookmark?: unknown }
     | null
     | undefined
   if (!client || typeof client !== 'object') return true
-  return typeof client.withSession === 'function'
+  if (typeof client.getBookmark === 'function') return true
+  if (typeof client.withSession === 'function') return false
+  return true
+}
+
+/**
+ * Per-execution context: the CALLER's db handle. Resolvers prefer it over the
+ * builder closure so a schema cached from a plain handle can serve a
+ * session-bound request without rebuilding — the session never enters the
+ * cached object. Callers that execute without a context keep closure
+ * semantics (plain-built schemas only, since session-bound builds are never
+ * stored).
+ */
+export type GraphQLExecutionContext = { db?: Database }
+
+function executionDb(context: unknown, fallback: Database): Database {
+  const fromContext = (context as GraphQLExecutionContext | null | undefined)?.db
+  return fromContext ?? fallback
 }
 
 export function clearGraphQLSchemaCache(tenantId?: string): void {
@@ -196,7 +214,10 @@ export function noIntrospectionRule(context: ValidationContext): ASTVisitor {
  * Because that handle may be session-bound, a cached schema would serve one request's
  * read-your-writes session to other requests on the same isolate for up to SCHEMA_CACHE_TTL_MS.
  * A session-bound build is therefore executed but NEVER stored; only session-free handles
- * (the plain binding path) populate the cache.
+ * (the plain binding path) populate the cache. Entry resolvers additionally read the
+ * caller's db from the execution context (GraphQLExecutionContext) when present, so a
+ * session-bound request reuses the plain-built cached schema instead of rebuilding it
+ * per request.
  */
 export async function buildDynamicGraphQLSchema(
   db: Database,
@@ -206,13 +227,11 @@ export async function buildDynamicGraphQLSchema(
 
   const cached = schemaCache.get(tenantId)
   if (cached && Date.now() - cached.cachedAt < SCHEMA_CACHE_TTL_MS) {
-    // Belt and braces: never hand a previous request's schema to a session-bound caller, even
-    // if a future builder change ever stores one. The caller gets its own build instead.
-    if (!sessionBound) {
-      return cached.schema
-    }
-    schemaCache.delete(tenantId)
-    incrementMetric('graphql_schema_cache_bypassed_total', { reason: 'session_bound_db' })
+    // Cached schemas are only ever built from session-free handles (the store
+    // rule below), and resolvers take the caller's db from the execution
+    // context — so a session-bound request may reuse the cached schema and
+    // still read through its own session. Nothing request-scoped is captured.
+    return cached.schema
   }
 
   const collections = await collectionsRepository.findAll(db, tenantId)
@@ -309,8 +328,14 @@ export async function buildDynamicGraphQLSchema(
         args: {
           locale: { type: GraphQLString },
         },
-        resolve: async (_: unknown, args: { locale?: string }) => {
-          const { rows } = await entriesRepository.findVisibleByCollection(db, {
+        resolve: async (
+          _: unknown,
+          args: { locale?: string },
+          context?: unknown
+        ) => {
+          const { rows } = await entriesRepository.findVisibleByCollection(
+            executionDb(context, db),
+            {
             collectionId: col.id,
             page: 1,
             perPage: 1,
@@ -352,20 +377,24 @@ export async function buildDynamicGraphQLSchema(
         },
         resolve: async (
           _: unknown,
-          args: { locale?: string; page?: number; perPage?: number }
+          args: { locale?: string; page?: number; perPage?: number },
+          context?: unknown
         ) => {
           const locale = args.locale || col.defaultLocale || 'en'
-          const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(db, {
+          const { rows: visibleEntries } = await entriesRepository.findVisibleByCollection(
+            executionDb(context, db),
+            {
             collectionId: col.id,
             page: args.page || 1,
             perPage: args.perPage || 20,
             skipCount: true,
           })
 
+          const localeFieldIndex = buildLocaleFieldIndex(col.fields)
           return visibleEntries.map((entry) => ({
             ...entry,
             locale,
-            data: flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale),
+            data: flattenLocaleFields(entry.data, col.fields, locale, col.defaultLocale, localeFieldIndex),
           }))
         },
       })
@@ -378,7 +407,11 @@ export async function buildDynamicGraphQLSchema(
           slug: { type: GraphQLString },
           locale: { type: GraphQLString },
         },
-        resolve: async (_: unknown, args: { id?: string; slug?: string; locale?: string }) => {
+        resolve: async (
+          _: unknown,
+          args: { id?: string; slug?: string; locale?: string },
+          context?: unknown
+        ) => {
           let entry: Awaited<ReturnType<typeof entriesRepository.findById>> = undefined
           const identityCondition = args.id
             ? eq(entries.id, args.id)
@@ -390,13 +423,16 @@ export async function buildDynamicGraphQLSchema(
             // The window predicate and the identity predicate are ANDed by the
             // repository, so an out-of-window row cannot be read back through
             // either lookup shape.
-            const { rows } = await entriesRepository.findVisibleByCollection(db, {
-              collectionId: col.id,
-              page: 1,
-              perPage: 1,
-              skipCount: true,
-              extraConditions: [identityCondition],
-            })
+            const { rows } = await entriesRepository.findVisibleByCollection(
+              executionDb(context, db),
+              {
+                collectionId: col.id,
+                page: 1,
+                perPage: 1,
+                skipCount: true,
+                extraConditions: [identityCondition],
+              }
+            )
             entry = rows[0]
           }
 

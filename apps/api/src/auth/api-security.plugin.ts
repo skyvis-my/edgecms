@@ -42,8 +42,29 @@ import {
 import { createErrorEnvelope } from '@/shared/utils/service-response'
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+// Builtin tenant-role names (mirror access-token-guard.asFastPathTenantRole):
+// deny-recheck parity treats these as final-deny on both credential paths.
+const BUILTIN_ROLE_NAMES = new Set(['viewer', 'member', 'editor', 'admin', 'owner'])
 /** Freshness window for the L1 memory rate-limit bucket on safe public paths. */
 const PUBLIC_SAFE_L1_TTL_MS = 5_000
+
+/**
+ * Global ceiling for DECLARED request sizes on mutating API routes, refused
+ * in `onRequest` before Elysia parses (buffers) the body. It must stay above
+ * the asset upload wire budget (encoded 25 MiB hard ceiling ≈ 34.96 MB) so
+ * legitimate uploads pass; the upload/import route gates enforce their
+ * tighter budgets and fail closed when no length is declared at all.
+ */
+export const MAX_DECLARED_REQUEST_BYTES = 40 * 1024 * 1024
+
+function declaredContentLength(request: Request): number | null {
+  const raw = request.headers.get('content-length')
+  if (raw === null) return null
+  const declared = Number(raw)
+  if (!Number.isFinite(declared) || declared < 0) return null
+  return declared
+}
 
 /**
  * Requests that Elysia rejects before `onBeforeHandle` — a body that fails the
@@ -54,18 +75,35 @@ const PUBLIC_SAFE_L1_TTL_MS = 5_000
  * `onRequest`, on exactly the key and policy the limiter would have used for
  * them, and `onBeforeHandle` skips its own charge so a request still pays once.
  *
- * `isActorlessPath` is the whole safety argument: only where no actor can be
- * resolved is the bucket key provably IP-based, so moving the charge earlier
- * cannot merge two identities. On actor-resolvable paths (`/api/me`, every
- * admin surface) the key depends on the actor, which is unknowable before the
- * body is even parsed — charging there would replace per-user ledgers with one
- * shared IP ledger. Those paths keep the `onBeforeHandle` charge, and are also
- * covered on the rejection that happens inside the hook (the JWT branch below).
+ * `isActorlessPath` is the whole safety argument for the SKIP: only where no
+ * actor can be resolved is the bucket key provably IP-based, so marking the
+ * request pre-charged (skip the `onBeforeHandle` charge entirely) cannot merge
+ * two identities. On actor-resolvable paths (`/api/me`, every admin surface)
+ * the authoritative key depends on the actor, which is unknowable before the
+ * body is even parsed — charging ONLY there would replace per-user ledgers
+ * with one shared IP ledger, so those paths keep their `onBeforeHandle`
+ * actor-keyed charge.
+ *
+ * Credentialed actor-path requests additionally pay the anonymous bucket in
+ * `onRequest` (W4-01): a forged-cookie/bearer flood otherwise pays session
+ * resolution (and JWT verification downstream) on EVERY request before any
+ * 429 can fire. The anonymous charge is an ADDITIONAL flood gate, never a
+ * substitute: `preChargedAnonymous` only suppresses the two later charges
+ * that would address the identical anonymous key (the JWT-failure branch and
+ * the unresolved-actor limiter charge), so each bucket still pays exactly
+ * once per request and honest clients keep their full actor-keyed budget.
  *
  * OPTIONS is exempt: the preflight is answered from env-derived config with no
  * I/O and no body.
  */
 const preValidationCharged = new WeakMap<Request, true>()
+
+/**
+ * Requests already charged on the ANONYMOUS key by `onRequest` while their
+ * actor key is not yet knowable (credentialed actor-path requests, W4-01).
+ * Suppresses only the later charges that would hit that identical key.
+ */
+const preChargedAnonymous = new WeakMap<Request, true>()
 
 /** True when no code path can attach an actor to this request. */
 function isActorlessPath(pathname: string, method: string): boolean {
@@ -110,7 +148,9 @@ async function consumeAnonymousBucket(options: {
 }
 
 function hasRequestPayload(request: Request): boolean {
-  if (!['POST', 'PUT', 'PATCH'].includes(request.method.toUpperCase())) {
+  // DELETE can carry a body too (sync/REST clients may send one); excluding it
+  // skipped both the 411 and the 413 gates below (W5-01 P1).
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method.toUpperCase())) {
     return false
   }
   const contentLength = request.headers.get('content-length')
@@ -221,10 +261,17 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
       }
       // Charged before the content-type gate below and before Elysia parses or
       // validates anything: those rejections are the cheapest abuse surface.
+      const actorlessPath = isActorlessPath(pathname, request.method)
+      // Credential presence is what makes session resolution (and, on
+      // authorized paths, JWT verification) expensive; credential-free
+      // actor-path requests resolve to no actor cheaply and are charged
+      // once, later, on the unresolved-actor key as before.
+      const credentialedRequest =
+        request.headers.has('authorization') || request.headers.has('cookie')
       if (
         shouldRateLimitRequest(pathname) &&
         request.method !== 'OPTIONS' &&
-        isActorlessPath(pathname, request.method)
+        (actorlessPath || credentialedRequest)
       ) {
         const rate = await consumeAnonymousBucket({
           request,
@@ -237,7 +284,58 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           set.status = 429
           return createErrorEnvelope('RATE_LIMITED', 'Too many requests')
         }
-        preValidationCharged.set(request, true)
+        if (actorlessPath) {
+          preValidationCharged.set(request, true)
+        } else {
+          preChargedAnonymous.set(request, true)
+        }
+      }
+      // Undeclared-length bodies fail closed with 411: Elysia buffers the
+      // full body before handler caps apply, so a chunked request of unbounded
+      // size is an isolate-memory amplifier and the declared-size ceiling
+      // below never sees it. Every first-party client (browser fetch sets
+      // Content-Length for string/FormData bodies) declares its length; the
+      // upload/import routes already 411 on their own — this extends the same
+      // rule to every mutating API route, including /api/auth/* (whose
+      // content-type gate further down deliberately does not apply).
+      if (isApiRequestPath(pathname) && hasRequestPayload(request)) {
+        const transferEncoding = request.headers.get('transfer-encoding')
+        // W5-01 P1: a streamed body carrying NEITHER Content-Length NOR
+        // Transfer-Encoding also has no declared length and must fail closed;
+        // gating on header presence let it buffer unbounded past both gates.
+        if (declaredContentLength(request) === null) {
+          logger.warn('request_undeclared_length_rejected', {
+            stage: 'on_request',
+            hasTransferEncoding: transferEncoding !== null,
+          })
+          set.status = 411
+          return createErrorEnvelope(
+            'LENGTH_REQUIRED',
+            'Requests must declare Content-Length; chunked request bodies are not accepted on this API'
+          )
+        }
+      }
+      // Global declared-size ceiling: refuse absurd declared bodies before
+      // Elysia parses (buffers) them. Payload requests without a declared
+      // length were already refused with 411 above, so reaching here with a
+      // payload implies a parseable declared length.
+      const declaredRequestBytes = declaredContentLength(request)
+      if (
+        isApiRequestPath(pathname) &&
+        hasRequestPayload(request) &&
+        declaredRequestBytes !== null &&
+        declaredRequestBytes > MAX_DECLARED_REQUEST_BYTES
+      ) {
+        logger.warn('request_declared_size_rejected', {
+          declaredBytes: declaredRequestBytes,
+          budgetBytes: MAX_DECLARED_REQUEST_BYTES,
+          stage: 'on_request',
+        })
+        set.status = 413
+        return createErrorEnvelope(
+          'PAYLOAD_TOO_LARGE',
+          `Request body declares ${declaredRequestBytes} bytes, over the ${MAX_DECLARED_REQUEST_BYTES} byte request budget`
+        )
       }
       if (isApiRequestPath(pathname) && !isAuthPath(pathname) && hasRequestPayload(request)) {
         const contentType = request.headers.get('content-type')
@@ -292,16 +390,20 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           // A forged or expired token is credential-free traffic wearing a
           // header. Charge the same anonymous bucket before the rejection, or
           // the 401 path stays free no matter how many tokens are tried.
-          const rate = await consumeAnonymousBucket({
-            request: ctx.request,
-            pathname,
-            method,
-            workerEnv: typedEnv,
-            source: ctx,
-          })
-          if (!rate.allowed) {
-            ctx.set.status = 429
-            return createErrorEnvelope('RATE_LIMITED', 'Too many requests')
+          // Requests pre-charged in `onRequest` (W4-01) already paid this
+          // identical key — charging again would halve the honest budget.
+          if (!preChargedAnonymous.has(ctx.request)) {
+            const rate = await consumeAnonymousBucket({
+              request: ctx.request,
+              pathname,
+              method,
+              workerEnv: typedEnv,
+              source: ctx,
+            })
+            if (!rate.allowed) {
+              ctx.set.status = 429
+              return createErrorEnvelope('RATE_LIMITED', 'Too many requests')
+            }
           }
           ctx.set.status = 401
           return createErrorEnvelope(jwtValidation.code, jwtValidation.message)
@@ -370,8 +472,17 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
 
       // Credential-free requests were already charged in onRequest against this
       // same key (actorId is unset by definition when no credential was sent);
-      // charging again here would halve every anonymous budget.
-      if (shouldRateLimitRequest(pathname) && !preValidationCharged.has(ctx.request)) {
+      // charging again here would halve every anonymous budget. Credentialed
+      // actor-path requests pre-charged anonymously in onRequest (W4-01) skip
+      // only while the actor stayed unresolved — the key is then identical.
+      // A resolved actor still pays the actor-keyed charge below in full.
+      const alreadyChargedAnonymousKey =
+        !actorId && preChargedAnonymous.has(ctx.request)
+      if (
+        shouldRateLimitRequest(pathname) &&
+        !preValidationCharged.has(ctx.request) &&
+        !alreadyChargedAnonymousKey
+      ) {
         const { clientIp, clientHint } = resolveRateLimitClientIdentity(ctx.request.headers)
         const rateLimitPolicy = getRateLimitPolicy(pathname, method)
         // Safe-method public paths (no authorization requirement) are often
@@ -465,7 +576,18 @@ export function createApiSecurityGuardPlugin(options: ApiSecurityGuardOptions) {
           // role claims alone may still be allowed by a custom grant, so fetch
           // once and re-evaluate. Custom role names always need this lookup;
           // the common allow case stays at zero D1 reads.
-          const roleForPerms = fastCustomRole ?? (!fastActor ? tenantRole : undefined)
+          // Parity (W5-02 P3): recheck CUSTOM roles only, on BOTH credential
+          // paths. Builtin seed permissions never grant the gate subjects,
+          // so a builtin recheck is 2 wasted D1 reads — and the old split
+          // (session rechecked builtins, fast path skipped) made the same
+          // principal's decision depend on credential type when legacy
+          // gate-subject rows existed. Legacy rows stay honored for custom
+          // roles; builtin denies are final on both paths.
+          const sessionCustomRole =
+            !fastActor && tenantRole && !BUILTIN_ROLE_NAMES.has(tenantRole)
+              ? tenantRole
+              : undefined
+          const roleForPerms = fastCustomRole ?? sessionCustomRole
           if (roleForPerms) {
             const permissionsResult = await rbacService.getEffectivePermissions(
               db,

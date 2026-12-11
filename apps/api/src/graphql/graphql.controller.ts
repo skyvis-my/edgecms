@@ -117,6 +117,9 @@ async function executeGraphQLQuery(options: {
     document,
     variableValues: options.variableValues,
     operationName: options.operationName,
+    // The caller's own db (possibly session-bound) travels per-execution, so
+    // a cached schema built from a plain handle stays reusable here.
+    contextValue: { db: options.db },
   })
 
   return {
@@ -269,7 +272,8 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
       query: t.String({ maxLength: GRAPHQL_MAX_QUERY_BYTES }),
       variables: t.Optional(t.Record(t.String(), t.Unknown(), { properties: {} })),
       operationName: t.Optional(t.String({ maxLength: GRAPHQL_MAX_OPERATION_NAME_BYTES })),
-    }),
+      extensions: t.Optional(t.Record(t.String(), t.Unknown(), { properties: {} })),
+    }, { additionalProperties: false } ),
   }, async ({ request, body, set, db, tenantCtx }) => {
     const tenantId = tenantCtx?.tenant.id || 'global'
 
@@ -284,12 +288,36 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     // bound its serialized size before it reaches the guard/execution path.
     // Only the length is logged — never the values.
     if (body.variables) {
-      const serializedVariables = JSON.stringify(body.variables)
-      if (serializedVariables.length > GRAPHQL_MAX_VARIABLES_BYTES) {
+      // Content-Length tiers avoid stringifying an oversized variables
+      // object just to measure it: a body within the variables cap cannot
+      // contain oversized variables, and a body beyond cap + the
+      // schema-bounded query/operationName ceilings must. Only the middle
+      // band pays for the exact serialized check. The ceilings count UTF-16
+      // units (Elysia maxLength) while Content-Length counts raw bytes: one
+      // unit costs up to 6 raw bytes in JSON (a \uXXXX escape; a surrogate
+      // pair escape is 12 bytes for 2 units), so the allowance scales by 6
+      // or a valid near-cap multibyte/escaped query plus tiny variables is
+      // falsely rejected (W4-18R P3).
+      const declaredLength = Number(request.headers.get('content-length') ?? NaN)
+      const maxOtherFields =
+        (GRAPHQL_MAX_QUERY_BYTES + GRAPHQL_MAX_OPERATION_NAME_BYTES) * 6 + 1024
+      const definitelyTooLarge =
+        Number.isFinite(declaredLength) &&
+        declaredLength > GRAPHQL_MAX_VARIABLES_BYTES + maxOtherFields
+      const definitelyOk =
+        Number.isFinite(declaredLength) && declaredLength <= GRAPHQL_MAX_VARIABLES_BYTES
+      const serializedVariables =
+        definitelyTooLarge || definitelyOk ? null : JSON.stringify(body.variables)
+      if (
+        definitelyTooLarge ||
+        (serializedVariables !== null &&
+          serializedVariables.length > GRAPHQL_MAX_VARIABLES_BYTES)
+      ) {
         set.status = 400
         logger.warn('graphql_request_rejected', {
           reason: 'variables_too_large',
-          length: serializedVariables.length,
+          length:
+            serializedVariables !== null ? serializedVariables.length : declaredLength,
         })
         return {
           errors: [{ message: 'Variables payload exceeds the maximum allowed size.' }],

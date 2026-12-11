@@ -1,9 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 
 // Mock the repository modules before importing the service
+const mockFindAll = mock()
+const mockFindAllWithTruncation = mock(async (...args: unknown[]) => ({
+  rows: await (mockFindAll as (...a: unknown[]) => Promise<unknown[]>)(...args),
+  truncated: false,
+}))
 mock.module('../../collections/collections.repository', () => ({
   collectionsRepository: {
-    findAll: mock(),
+    findAll: mockFindAll,
+    findAllWithTruncation: mockFindAllWithTruncation,
     findById: mock(),
     findBySlug: mock(),
     findSlugsByPrefix: mock(),
@@ -41,6 +47,7 @@ import { commandsRepository } from '../../commands/commands.repository'
 
 const mockRepo = collectionsRepository as unknown as {
   findAll: ReturnType<typeof mock>
+  findAllWithTruncation: ReturnType<typeof mock>
   findById: ReturnType<typeof mock>
   findBySlug: ReturnType<typeof mock>
   findSlugsByPrefix: ReturnType<typeof mock>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { getSafeRedirectPath, redirectSearchSchema } from './redirect'
+import { getSafeRedirectPath } from './redirect'
+import { redirectSearchSchema } from './redirect-search-schema'
 
 /** Same-origin relative paths must survive byte-for-byte (query + fragment included). */
 const SAFE_PATHS = [

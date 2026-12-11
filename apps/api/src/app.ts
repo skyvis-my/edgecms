@@ -72,9 +72,9 @@ import { tenantsController } from '@/tenants/tenants.controller'
 import { usersRepository } from '@/users/users.repository'
 import { API_VERSION } from '@/version'
 import {
-  buildAdminCorsAllowedOrigins,
   buildHstsHeader,
-  buildPublicCorsAllowedOrigins,
+  getAdminCorsAllowedOriginsCached,
+  getPublicCorsAllowedOriginsCached,
   resolveAllowedCorsOrigin as resolveAllowedCorsOriginBase,
   startupAdminCorsAllowedOrigins,
   startupHstsHeader,
@@ -114,7 +114,12 @@ export {
   startupHstsHeader,
 }
 
+let lastLoggedCorsConfigError: string | null = null
+
 export async function resolveAllowedCorsOrigin(request: Request, pathname: string): Promise<string | null> {
+  // No Origin header: the base resolver returns null — skip building the
+  // allow-lists entirely (the overwhelmingly common non-browser traffic).
+  if (!request.headers.get('origin')) return null
   // Read the live request env instead of the import-time snapshot so CORS/BASE_URL
   // configuration changes apply without an isolate restart. A malformed live value
   // must not 500 every request: fall back to the validated startup snapshot.
@@ -122,14 +127,21 @@ export async function resolveAllowedCorsOrigin(request: Request, pathname: strin
   let adminOrigins = startupAdminCorsAllowedOrigins
   let publicOrigins = startupPublicCorsAllowedOrigins
   try {
-    adminOrigins = buildAdminCorsAllowedOrigins(liveEnv)
-    publicOrigins = buildPublicCorsAllowedOrigins(liveEnv)
+    adminOrigins = getAdminCorsAllowedOriginsCached(liveEnv)
+    publicOrigins = getPublicCorsAllowedOriginsCached(liveEnv)
+    lastLoggedCorsConfigError = null
   } catch (err) {
-    logger.error('cors_live_configuration_invalid', {
-      variables: 'ADMIN_CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGINS, PUBLIC_CORS_ALLOWED_ORIGINS, BASE_URL',
-      error: err instanceof Error ? err.message : String(err),
-      fallback: 'startup allow-list snapshot',
-    })
+    const message = err instanceof Error ? err.message : String(err)
+    // Log once per distinct error: a persistently malformed live config
+    // must not become a per-request log flood.
+    if (message !== lastLoggedCorsConfigError) {
+      lastLoggedCorsConfigError = message
+      logger.error('cors_live_configuration_invalid', {
+        variables: 'ADMIN_CORS_ALLOWED_ORIGINS, CORS_ALLOWED_ORIGINS, PUBLIC_CORS_ALLOWED_ORIGINS, BASE_URL',
+        error: message,
+        fallback: 'startup allow-list snapshot',
+      })
+    }
   }
   return resolveAllowedCorsOriginBase(request, pathname, {
     adminOrigins,
@@ -366,6 +378,7 @@ export const createApp = (options: CreateAppOptions = {}) => {
               audience: typedEnv.JWT_AUDIENCE,
               ttlSeconds: ACCESS_TOKEN_DEFAULT_TTL_SECONDS,
               issuedAtSeconds: issuedAt,
+              betterAuthSecret: typedEnv.BETTER_AUTH_SECRET,
             }
           )
           return {
@@ -525,7 +538,9 @@ export const createApp = (options: CreateAppOptions = {}) => {
               jwtValidation.valid && jwtValidation.payload
                 ? parseAccessClaims(jwtValidation.payload)
                 : undefined
-            if (claims?.tid && claims.trl) {
+            // Principal mixing guard: the bearer may only contribute its
+            // tenant role when it was minted for this session principal.
+            if (claims?.tid && claims.trl && claims.sub === principal.actorId) {
               const permissionsResult = await rbacService.getEffectivePermissions(
                 createDb(typedEnv.DB),
                 claims.tid,
@@ -663,7 +678,14 @@ export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: Exec
         db,
         kv: targetEnv.CACHE,
         getCollections: async (scopedDb) => {
-          const rows = await collectionsRepository.findAll(scopedDb, tenant.id)
+          const { rows, truncated } = await collectionsRepository.findAllWithTruncation(
+            scopedDb,
+            tenant.id
+          )
+          if (truncated) {
+            incrementMetric('collections_findall_truncated_total', { surface: 'warming' })
+            logger.warn('collections_warming_truncated', { tenantId: tenant.id })
+          }
           return rows.map((c) => ({
             id: c.id,
             slug: c.slug,

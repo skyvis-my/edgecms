@@ -608,11 +608,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: () => Promise.resolve('OK'),
-      } as Response)
+      mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
       const result = await webhooksService.testDelivery(mockDb, '1')
 
@@ -669,11 +665,7 @@ describe('webhooksService', () => {
         createdAt: expect.any(String),
       })
 
-      mockFetch.mockResolvedValue({
-        ok: true,
-        status: 200,
-        text: () => Promise.resolve('OK'),
-      } as Response)
+      mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
 
       await webhooksService.testDelivery(mockDb, '1')
 

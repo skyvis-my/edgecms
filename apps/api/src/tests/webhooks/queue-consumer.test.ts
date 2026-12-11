@@ -811,6 +811,45 @@ describe('handleQueue', () => {
   })
 
   describe('dead-letter retry logic', () => {
+    it('never retries earlier than a Retry-After floor (jitter applies before the floor)', async () => {
+      // Regression (W5-07 P3): jitter multiplied AFTER the Retry-After floor
+      // was applied, so up to ~15% of retries landed *before* the receiver's
+      // requested delay (3600 -> 3060). Stub Math.random to its minimum so
+      // any post-floor jitter undershoots the floor observably.
+      const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0)
+      try {
+        mockFetch.mockResolvedValue(
+          new Response('Too Many Requests', { status: 429, headers: { 'Retry-After': '3600' } })
+        )
+        const message: WebhookQueueMessage = {
+          webhookId: 'webhook-1',
+          eventPayload: {
+            id: 'event-retry-after',
+            event: 'entry.published',
+            timestamp: '2026-01-01T00:00:00.000Z',
+            data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+          },
+          webhookUrl: 'https://example.com/webhook',
+          webhookSecret: 'test-secret',
+          maxRetries: 5,
+          timeout: 30,
+          tenantId: 'global',
+        }
+        const mockMessage = {
+          id: 'msg-retry-after',
+          timestamp: new Date(),
+          body: message,
+          attempts: 1,
+          ack: vi.fn(),
+          retry: vi.fn(),
+        }
+        await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+        expect(mockMessage.retry).toHaveBeenCalledWith({ delaySeconds: 3600 })
+      } finally {
+        randomSpy.mockRestore()
+      }
+    })
+
     it('retries failed delivery with exponential backoff delay calculation when attempts < maxRetries', async () => {
       mockFetch.mockResolvedValue(new Response('Server Error', { status: 500 }))
 
@@ -839,7 +878,10 @@ describe('handleQueue', () => {
         retry: vi.fn(),
       }
       await handleQueue(createMessageBatch([mockMessage1]), mockEnv)
-      expect(mockMessage1.retry).toHaveBeenCalledWith({ delaySeconds: 10 })
+      expect(mockMessage1.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+      const firstRetryDelay = (mockMessage1.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+      expect(firstRetryDelay).toBeGreaterThanOrEqual(8)
+      expect(firstRetryDelay).toBeLessThanOrEqual(12)
       expect(mockMessage1.ack).not.toHaveBeenCalled()
 
       // attempt = 2 (msg.attempts = 1), currentAttempt = 2, delay = 10 * 3^1 = 30s
@@ -852,7 +894,10 @@ describe('handleQueue', () => {
         retry: vi.fn(),
       }
       await handleQueue(createMessageBatch([mockMessage2]), mockEnv)
-      expect(mockMessage2.retry).toHaveBeenCalledWith({ delaySeconds: 30 })
+      expect(mockMessage2.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+      const secondRetryDelay = (mockMessage2.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+      expect(secondRetryDelay).toBeGreaterThanOrEqual(25)
+      expect(secondRetryDelay).toBeLessThanOrEqual(35)
 
       // attempt = 3 (msg.attempts = 2), currentAttempt = 3, delay = 10 * 3^2 = 90s
       const mockMessage3 = {
@@ -864,7 +909,10 @@ describe('handleQueue', () => {
         retry: vi.fn(),
       }
       await handleQueue(createMessageBatch([mockMessage3]), mockEnv)
-      expect(mockMessage3.retry).toHaveBeenCalledWith({ delaySeconds: 90 })
+      expect(mockMessage3.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+      const thirdRetryDelay = (mockMessage3.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+      expect(thirdRetryDelay).toBeGreaterThanOrEqual(76)
+      expect(thirdRetryDelay).toBeLessThanOrEqual(104)
     })
 
     it('exhausts retries and commits dead-letter terminal failure with msg.ack() when attempts >= maxRetries', async () => {
@@ -1072,8 +1120,11 @@ describe('handleQueue', () => {
       expect(msgSuccess.ack).toHaveBeenCalledTimes(1)
       expect(msgSuccess.retry).not.toHaveBeenCalled()
 
-      // msgRetry: retry with backoff -> retry({ delaySeconds: 30 })
-      expect(msgRetry.retry).toHaveBeenCalledWith({ delaySeconds: 30 })
+      // msgRetry: retry with jittered backoff around the 30s base
+      expect(msgRetry.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+      const batchRetryDelay = (msgRetry.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+      expect(batchRetryDelay).toBeGreaterThanOrEqual(25)
+      expect(batchRetryDelay).toBeLessThanOrEqual(35)
       expect(msgRetry.ack).not.toHaveBeenCalled()
 
       // msgDeadLetter: max retries reached -> ack

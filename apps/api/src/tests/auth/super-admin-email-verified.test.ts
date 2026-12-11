@@ -78,7 +78,10 @@ const mockCreateAuth = vi.fn((..._args: unknown[]) => ({
   handler: () => new Response('Not Found', { status: 404 }),
   api: { getSession: mockGetSession },
 }))
-mock.module('@/auth/auth', () => ({ createAuth: (...args: unknown[]) => mockCreateAuth(...args) }))
+mock.module('@/auth/auth', () => ({
+  createAuth: (...args: unknown[]) => mockCreateAuth(...args),
+  createAuthForEnv: (...args: unknown[]) => mockCreateAuth(...args),
+}))
 
 const mockTenantRow = {
   id: 'tenant-1',

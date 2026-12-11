@@ -1,4 +1,3 @@
-const counters = new Map<string, number>()
 const MAX_METRIC_SERIES = 2000
 
 /**
@@ -16,9 +15,14 @@ export const MAX_PROMETHEUS_RENDER_CHARS = 256 * 1024
 /** Counter tracking new metric series dropped because MAX_METRIC_SERIES was reached. */
 export const DROPPED_SERIES_METRIC = 'metrics_series_dropped_total'
 
+/** Codepoint compare: label keys are code identifiers, locale order is wasted CPU. */
+function compareLabelKeys(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function normalizeLabelKey(labels: Record<string, string>): string {
   const serialized = Object.entries(labels)
-    .sort(([a], [b]) => a.localeCompare(b))
+    .sort(([a], [b]) => compareLabelKeys(a, b))
     .map(([k, v]) => `${k}=${v}`)
     .join(',')
   return serialized || 'none'
@@ -52,8 +56,8 @@ export class RequestMetrics {
   }
 
   flush(sink: MetricSink) {
-    for (const entry of this.entries.values()) {
-      sink(entry.name, entry.labels, entry.count)
+    for (const [key, entry] of this.entries) {
+      sink(entry.name, entry.labels, entry.count, key)
     }
     if (this.dropped > 0) {
       sink(DROPPED_SERIES_METRIC, {}, this.dropped)
@@ -94,14 +98,20 @@ export function createConsoleMetricSink(): MetricSink {
 // the in-memory registry via /api/admin/metrics (Prometheus text) instead.
 
 export function createCompositeMetricSink(...sinks: Array<MetricSink | undefined>): MetricSink {
-  return (name: string, labels: Record<string, string>, value: number) => {
+  return (name: string, labels: Record<string, string>, value: number, key?: string) => {
     for (const sink of sinks) {
-      sink?.(name, labels, value)
+      sink?.(name, labels, value, key)
     }
   }
 }
 
-export type MetricSink = (name: string, labels: Record<string, string>, value: number) => void
+export type MetricSink = (
+  name: string,
+  labels: Record<string, string>,
+  value: number,
+  /** Precomputed normalized series key (`${name}|${labels}`), when the caller already computed it. */
+  key?: string
+) => void
 
 /** Default histogram buckets (seconds) for request duration observability. */
 export const HISTOGRAM_BUCKETS_SECONDS = [
@@ -168,17 +178,22 @@ export class MetricsRegistry {
   }
 
   /** Add `amount` to a counter in one step (single sink emission). */
-  add(name: string, labels: Record<string, string>, amount: number): void {
+  add(
+    name: string,
+    labels: Record<string, string>,
+    amount: number,
+    precomputedKey?: string
+  ): void {
     if (!Number.isFinite(amount) || amount <= 0) return
-    const key = normalizeKey(name, labels)
+    const key = precomputedKey ?? normalizeKey(name, labels)
     const now = Date.now()
     const existing = this.counters.get(key)
     if (existing !== undefined) {
-      // Re-insert to keep counters in LRU order alongside lastTouched.
-      this.counters.delete(key)
+      // In-place update: lastTouched (not counters) is the LRU authority,
+      // so re-inserting here only cost two extra Map ops per increment.
       this.counters.set(key, existing + amount)
       this.touch(key, now)
-      this.emitSink(name, labels, existing + amount)
+      this.emitSink(name, labels, existing + amount, key)
       return
     }
     // Bound long-lived isolates: first evict stale series, then drop new
@@ -192,7 +207,7 @@ export class MetricsRegistry {
     }
     this.counters.set(key, amount)
     this.touch(key, now)
-    this.emitSink(name, labels, amount)
+    this.emitSink(name, labels, amount, key)
   }
 
   /** Record a histogram observation (e.g. request duration in seconds). */
@@ -217,11 +232,8 @@ export class MetricsRegistry {
         buckets: HISTOGRAM_BUCKETS_SECONDS.map(() => 0),
       }
       this.histograms.set(key, series)
-    } else {
-      // Re-insert to keep histograms in LRU order alongside lastTouched.
-      this.histograms.delete(key)
-      this.histograms.set(key, series)
     }
+    // Existing series are mutated in place; lastTouched owns LRU order.
     this.touch(key, now)
     series.count += 1
     series.sum += value
@@ -234,9 +246,9 @@ export class MetricsRegistry {
     }
   }
 
-  private emitSink(name: string, labels: Record<string, string>, value: number): void {
+  private emitSink(name: string, labels: Record<string, string>, value: number, key?: string): void {
     try {
-      this.metricSink?.(name, labels, value)
+      this.metricSink?.(name, labels, value, key)
     } catch {
       // Never let telemetry failures affect runtime behavior.
     }
@@ -289,19 +301,16 @@ function normalizeKey(name: string, labels: Record<string, string>): string {
 }
 
 export function incrementMetric(name: string, labels: Record<string, string> = {}) {
-  const key = normalizeKey(name, labels)
-  const existing = counters.get(key)
-  if (existing === undefined && counters.size >= MAX_METRIC_SERIES) {
-    defaultMetricsRegistry.increment(name, labels)
-    return
-  }
-  const value = (existing ?? 0) + 1
-  counters.set(key, value)
-  defaultMetricsRegistry.increment(name, labels)
+  // Single store (ticket 44): the registry is the only counter map. A former
+  // module-level mirror map double-wrote every increment, never evicted, and
+  // froze getMetric at 0 for series the registry held past its own cap.
+  // Reuse the already-normalized key so the registry does not re-sort/re-join
+  // the same labels a second time on the request hot path.
+  defaultMetricsRegistry.add(name, labels, 1, normalizeKey(name, labels))
 }
 
 export function getMetric(name: string, labels: Record<string, string> = {}): number {
-  return counters.get(normalizeKey(name, labels)) ?? 0
+  return defaultMetricsRegistry.get(name, labels)
 }
 
 export function setMetricSink(
@@ -311,7 +320,6 @@ export function setMetricSink(
 }
 
 export function resetMetrics() {
-  counters.clear()
   defaultMetricsRegistry.clear()
 }
 
@@ -354,7 +362,7 @@ function escapeLabelValue(value: string): string {
 
 function formatLabels(labels: Record<string, string>, extra?: Record<string, string>): string {
   const merged = { ...labels, ...extra }
-  const entries = Object.entries(merged).sort(([a], [b]) => a.localeCompare(b))
+  const entries = Object.entries(merged).sort(([a], [b]) => compareLabelKeys(a, b))
   if (entries.length === 0) return ''
   return `{${entries.map(([k, v]) => `${k}="${escapeLabelValue(v)}"`).join(',')}}`
 }
@@ -384,7 +392,7 @@ export function renderPrometheusText(registry: MetricsRegistry): string {
   }
   const counterTypes = new Set<string>()
   const sortedCounters = [...registry.snapshot().entries()].sort(([a], [b]) =>
-    a.localeCompare(b)
+    compareLabelKeys(a, b)
   )
   counterLoop: for (const [key, value] of sortedCounters) {
     const { name, labels } = parseSeriesKey(key)
@@ -396,7 +404,7 @@ export function renderPrometheusText(registry: MetricsRegistry): string {
   }
   const histogramTypes = new Set<string>()
   const sortedHistograms = [...registry.histogramSnapshot().entries()].sort(([a], [b]) =>
-    a.localeCompare(b)
+    compareLabelKeys(a, b)
   )
   histogramLoop: for (const [, series] of sortedHistograms) {
     if (truncated) break histogramLoop

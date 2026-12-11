@@ -123,7 +123,22 @@ export function normalizeEdenResponse<T>(result: EdenLikeSuccess<T> | EdenLikeFa
 }
 
 function isApiEnvelope(value: unknown): value is ApiEnvelope<unknown> {
-  return typeof value === 'object' && value !== null && 'success' in value
+  if (typeof value !== 'object' || value === null || !('success' in value)) return false
+  const candidate = value as { success: unknown; error?: unknown }
+  if (candidate.success === true) return true
+  if (candidate.success === false) {
+    // Ticket 9: a failure envelope must carry error.code/message strings —
+    // a non-standard shape (e.g. legacy `{ success: false, err: {...} }`)
+    // must not reach `payload.error.code` destructuring and crash the client.
+    const error = candidate.error
+    return (
+      typeof error === 'object' &&
+      error !== null &&
+      typeof (error as { code?: unknown }).code === 'string' &&
+      typeof (error as { message?: unknown }).message === 'string'
+    )
+  }
+  return false
 }
 
 /**
@@ -219,7 +234,7 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
-  options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart' }
+  options?: { tenantSlug?: string | null; bodyType?: 'json' | 'multipart'; signal?: AbortSignal }
 ): Promise<T> {
   const headers: Record<string, string> = {}
   const tenantSlug = scopeTenantSlug(options?.tenantSlug ?? getCachedTenantSlug())
@@ -245,6 +260,7 @@ async function request<T>(
     method,
     credentials: 'include',
     headers: Object.keys(headers).length > 0 ? headers : undefined,
+    signal: options?.signal,
   }
   if (!SAFE_METHODS.has(method) && body !== undefined) {
     fetchOptions.body = bodyType === 'multipart' ? (body as FormData) : JSON.stringify(body)
@@ -295,8 +311,10 @@ async function request<T>(
   return payload as T
 }
 
-export const edenGet = <T>(path: string) => request<T>('GET', path)
-export const edenPost = <T>(path: string, body?: unknown) => request<T>('POST', path, body)
+export const edenGet = <T>(path: string, options?: { signal?: AbortSignal }) =>
+  request<T>('GET', path, undefined, options)
+export const edenPost = <T>(path: string, body?: unknown, options?: { signal?: AbortSignal }) =>
+  request<T>('POST', path, body, options)
 export const edenPostMultipart = <T>(path: string, body: FormData) =>
   request<T>('POST', path, body, { bodyType: 'multipart' })
 export const edenPut = <T>(path: string, body?: unknown) => request<T>('PUT', path, body)

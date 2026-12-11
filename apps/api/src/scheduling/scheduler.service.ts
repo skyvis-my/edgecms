@@ -58,7 +58,10 @@ function isRetryableStatus(status: number): boolean {
 }
 
 function isAbortError(err: unknown): boolean {
-  return err instanceof Error && err.name === 'AbortError'
+  // AbortSignal.timeout() rejects with name 'TimeoutError', not 'AbortError';
+  // treating it as retryable would re-issue a call the caller already gave up
+  // on (and stall a scheduler-fired cancel up to 3x the timeout).
+  return err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')
 }
 
 function backoffDelayMs(attempt: number): number {

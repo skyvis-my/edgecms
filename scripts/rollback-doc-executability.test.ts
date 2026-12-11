@@ -3,20 +3,22 @@
  *
  * WHY: `docs/deployment-runbook.md` told an incident operator to run
  * `bun run db:generate` as the database-rollback mechanism. `db:generate` is
- * `node drizzle/check-migration-journal.mjs && drizzle-kit generate`, and that
- * guard exits non-zero on this repo (owner-gated snapshot reconciliation), so the
- * documented rollback path was a guaranteed hard error at the worst possible
- * moment. A runbook is only as good as the day someone follows it under pressure,
+ * `node drizzle/check-migration-journal.mjs && drizzle-kit generate`, and for a
+ * long stretch that guard exited non-zero on this repo (snapshot reconciliation
+ * outstanding), so the documented rollback path was a guaranteed hard error at
+ * the worst possible moment. The chain was reconciled on 2026-12-11 (bridge
+ * `0038_snapshot.json` + frozen duplicate-prefix sets) and the guard now exits
+ * 0. A runbook is only as good as the day someone follows it under pressure,
  * so "the command exists somewhere" is not enough: this gate asks the repo, live,
  * whether each command the rollback section recommends can actually be executed.
  *
  * Design notes (why this is not a vacuous grep):
  *  - Availability comes from PROBES, not from a hardcoded banlist. `db:generate`
- *    is "unavailable" because `node drizzle/check-migration-journal.mjs` exits
- *    non-zero *right now*. If an owner reconciles the snapshot chain, the probe
- *    flips and a `db:generate` rollback step stops being a finding — and, in the
- *    same breath, the runbook's "db:generate is blocked (OG-I)" prose becomes a
- *    STALE claim that this gate then fails on. Both directions are covered.
+ *    availability is whatever `node drizzle/check-migration-journal.mjs` does
+ *    *right now*. While it failed, an unannotated `db:generate` rollback step
+ *    was a finding and the runbook had to explain why; now that it passes, the
+ *    reverse holds — stale "blocked/owner-gated" prose is itself a finding.
+ *    Both directions are covered by the evaluator fixtures below.
  *  - `wrangler` command paths are resolved by the installed wrangler itself
  *    (`wrangler <path> --help`), so an invented `wrangler d1 migrations rollback`
  *    fails even though it looks plausible.
@@ -655,9 +657,13 @@ describe('deployment runbook rollback section is executable today', () => {
     expect(findings).toEqual([])
   })
 
-  test('the journal guard really is what blocks db:generate right now (premise is live, not inherited)', () => {
-    expect(liveAvailability.dbGenerate.available).toBe(false)
-    expect(liveAvailability.dbGenerate.reason).toMatch(/exit 1/)
+  test('the journal guard really does pass right now (premise is live, not inherited)', () => {
+    // Flipped 2026-12-11: the snapshot chain was reconciled (bridge 0038
+    // snapshot + frozen duplicate-prefix sets), so the probe must report
+    // db:generate available. If this fails, the guard regressed — and the
+    // runbook must gain the blocked explanation again, not this test a waiver.
+    expect(liveAvailability.dbGenerate.available).toBe(true)
+    expect(liveAvailability.dbGenerate.reason).toMatch(/exits 0/)
     // The runbook mirrors this; if the probe's shape changes, revisit both.
     expect(markdown).toMatch(/check-migration-journal\.mjs/)
   })

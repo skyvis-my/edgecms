@@ -10,7 +10,16 @@ const logger = {
 vi.mock('@/observability/logger', () => ({ logger, redactSensitiveText: (t: string) => t }))
 
 const tenantsRepository = { findAll: vi.fn() }
-const collectionsRepository = { findAll: vi.fn() }
+const mockFindAllCollections = vi.fn()
+const collectionsRepository = {
+  findAll: mockFindAllCollections,
+  findAllWithTruncation: vi.fn(async (...args: unknown[]) => ({
+    rows: await (mockFindAllCollections as unknown as (...a: unknown[]) => Promise<unknown[]>)(
+      ...args
+    ),
+    truncated: false,
+  })),
+}
 const publicService = {
   getCollectionList: vi.fn(),
   getSingletonEntry: vi.fn(),
@@ -28,6 +37,10 @@ vi.mock('cloudflare:workers', () => ({
 }))
 vi.mock('@/auth/auth', () => ({
   createAuth: vi.fn(() => ({
+    handler: vi.fn(() => new Response('Not Found', { status: 404 })),
+    api: { getSession: vi.fn(async () => null) },
+  })),
+  createAuthForEnv: vi.fn(() => ({
     handler: vi.fn(() => new Response('Not Found', { status: 404 })),
     api: { getSession: vi.fn(async () => null) },
   })),
@@ -126,7 +139,7 @@ describe('d2: cache warming aggregate budget', () => {
     const tenantIds = publicService.getCollectionList.mock.calls.map(
       ([args]) => (args as { tenantId?: string }).tenantId
     )
-    expect(collectionsRepository.findAll).toHaveBeenCalledTimes(2)
+    expect(collectionsRepository.findAllWithTruncation).toHaveBeenCalledTimes(2)
     expect(tenantIds).toEqual(['t1', 't1', 't2', 't2'])
   })
 })

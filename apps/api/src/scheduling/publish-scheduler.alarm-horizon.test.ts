@@ -207,11 +207,20 @@ describe('PublishScheduler: far-future transitions never wedge the partition', (
   })
 
   it('scheduleNextAlarm clamps instead of throwing when a queue row is beyond the horizon', async () => {
+    const before = Date.now()
     state.setQueue([publish('far', FAR_FUTURE), publish('near', new Date(Date.now() + DAY_MS).toISOString())])
 
     await expect(scheduler.removePendingTransition('ghost', 'publish')).resolves.toBeUndefined()
+    const after = Date.now()
 
-    expect(state.alarmTime).toBe(Date.now() + DAY_MS)
+    // Window, not exact equality: the armed time derives from the scheduler's
+    // own Date.now() (and the near row's due time), so pinning
+    // `Date.now() + DAY_MS` here flakes whenever a millisecond ticks between
+    // arming and asserting under full-suite load. Both inputs are captured
+    // inside [before, after], so the clamp lands in [before, after] + DAY_MS.
+    expect(state.alarmTime).not.toBeNull()
+    expect(state.alarmTime as number).toBeGreaterThanOrEqual(before + DAY_MS)
+    expect(state.alarmTime as number).toBeLessThanOrEqual(after + DAY_MS)
     expect(state.rejectedAlarmTimes).toEqual([])
   })
 

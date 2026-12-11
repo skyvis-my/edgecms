@@ -11,6 +11,7 @@ import type { CommandEnvelope, CommandResult } from '@edgecms/schemas/commands'
 import { unwrapSchema, SchemaError, type TSchema } from '@/shared/schemas/typebox'
 import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
 import { aiRepository } from './ai.repository'
+import { MAX_AI_PROMPT_CHARS } from './prompt-limits'
 import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
 import { hashPrompt, logAIRequest } from './gateway/ai-gateway.service'
@@ -49,6 +50,7 @@ export interface GenerateCommandsOptions {
   }
   metadata?: {
     tenantId?: string
+    actorTenantRole?: string
     tenantSlug?: string
     requestIntent?: string
     routeClass?: string
@@ -85,6 +87,7 @@ export interface RunWorkflowOptions {
   }
   metadata?: {
     tenantId?: string
+    actorTenantRole?: string
     tenantSlug?: string
     requestIntent?: string
     routeClass?: string
@@ -183,6 +186,11 @@ export async function generateCommands(
   options: GenerateCommandsOptions
 ): Promise<GenerateCommandsResult> {
   const { prompt, context, metadata, hookContext, env, db } = options
+  // Choke-point cap: every REST/MCP/workflow prompt funnels through here.
+  // Refused before plugin hooks or context building see the oversized text.
+  if (prompt.length > MAX_AI_PROMPT_CHARS) {
+    throw new Error(`Prompt exceeds maximum length of ${MAX_AI_PROMPT_CHARS} characters`)
+  }
   await runBeforeAiHookSafely(resolveAiPluginContext({ prompt, metadata, hookContext }))
 
   // Step 1: Build context pack
@@ -486,6 +494,8 @@ export async function executeGeneratedCommands(options: {
       env,
       executionCtx,
       tenantScope: metadata?.tenantId,
+      actorTenantId: metadata?.tenantId,
+      actorTenantRole: metadata?.actorTenantRole,
       requestMeta: {
         requestId: hookContext?.requestId,
         pathname: hookContext?.pathname,
@@ -592,6 +602,8 @@ export async function executeGeneratedCommands(options: {
     env,
     executionCtx,
     tenantScope: metadata?.tenantId,
+    actorTenantId: metadata?.tenantId,
+    actorTenantRole: metadata?.actorTenantRole,
     requestMeta: {
       requestId: hookContext?.requestId,
       pathname: hookContext?.pathname,

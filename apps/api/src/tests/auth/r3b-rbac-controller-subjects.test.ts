@@ -19,7 +19,7 @@ vi.mock('cloudflare:workers', () => ({ env: { DB: {} } }))
 vi.mock('@/database/db', () => ({ createDb: () => ({}) }))
 vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia().macro({
-    auth: { derive() { return { user: { id: 'u1' } } } },
+    auth: { derive() { return { user: { id: 'u1', role: 'admin' } } } },
   }),
 }))
 vi.mock('../../auth/rbac.service', () => ({ rbacService: mockRbacService }))

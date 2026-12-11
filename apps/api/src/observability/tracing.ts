@@ -30,6 +30,12 @@ function isAllZeroId(value: string): boolean {
   return hex.length > 0 && /^0+$/.test(hex)
 }
 
+/** Captures from TRACEPARENT_REGEX are already [a-f0-9] — a plain zero-run
+ * test suffices (ticket 44: skip lowercase + strip-replace per capture). */
+function isAllZeroHexId(hex: string): boolean {
+  return /^0+$/.test(hex)
+}
+
 export function isValidInboundRequestId(value: string): boolean {
   return (
     value.length <= 64 &&
@@ -48,7 +54,7 @@ export function isValidInboundRequestId(value: string): boolean {
 export function isValidInboundTraceparent(value: string): boolean {
   const match = value.match(TRACEPARENT_REGEX)
   if (!match) return false
-  return !isAllZeroId(match[1] as string) && !isAllZeroId(match[2] as string)
+  return !isAllZeroHexId(match[1] as string) && !isAllZeroHexId(match[2] as string)
 }
 
 function deriveRequestId(request: Request): string {
@@ -56,10 +62,12 @@ function deriveRequestId(request: Request): string {
   // A conforming inbound trace must still propagate (that is the point of
   // traceparent); only invalid shapes — malformed or all-zero ids — are
   // rejected, in which case we mint a fresh ID instead.
-  if (traceparent && isValidInboundTraceparent(traceparent)) {
-    const traceId = traceparent.match(TRACEPARENT_REGEX)?.[1]
-    if (traceId) {
-      return traceId
+  if (traceparent) {
+    // Single match: validate the captured ids directly instead of matching
+    // once in isValidInboundTraceparent and again here.
+    const match = traceparent.match(TRACEPARENT_REGEX)
+    if (match && !isAllZeroHexId(match[1] as string) && !isAllZeroHexId(match[2] as string)) {
+      return match[1] as string
     }
   }
   const inbound = request.headers.get('x-request-id')
@@ -98,19 +106,55 @@ function fnv1aHex(input: string): string {
  * zero-padded, with a deterministic hash fallback so non-hex requestIds still
  * yield a valid, stable trace ID. Exported for outbound webhook propagation.
  */
-export function buildTraceparent(requestId: string): string {
+const traceIdCache = new Map<string, string>()
+const TRACE_ID_CACHE_MAX = 256
+
+function deriveTraceId(requestId: string): string {
+  // Ticket 44 fast path: minted UUIDs / 32-hex trace ids are unique per
+  // request, so the cache could never hit — and paid a get/set plus three
+  // scans per miss. Their hex is the trace id directly (dash-strip only).
+  if (UUID_SHAPE_RE.test(requestId) || TRACE_ID_SHAPE_RE.test(requestId)) {
+    const hex = requestId.toLowerCase().replace(/-/g, '')
+    if (!/^0+$/.test(hex)) return hex
+    // All-zero: fall through to the hash fallback (uncached).
+  } else {
+    const cached = traceIdCache.get(requestId)
+    if (cached) return cached
+  }
   let hex = requestId.toLowerCase().replace(/-/g, '').replace(/[^0-9a-f]/g, '')
   if (hex.length === 0) {
     hex = fnv1aHex(requestId)
   }
+  // traceId is hex-only from here on, so a plain zero-run test suffices.
   let traceId = hex.padEnd(32, '0').slice(0, 32)
-  if (isAllZeroId(traceId)) {
+  if (/^0+$/.test(traceId)) {
     const hash = fnv1aHex(requestId)
     traceId = (hash + hash + hash + hash).slice(0, 32)
-    if (isAllZeroId(traceId)) traceId = `${traceId.slice(0, 31)}1`
+    if (/^0+$/.test(traceId)) traceId = `${traceId.slice(0, 31)}1`
   }
-  let spanId = crypto.randomUUID().replace(/-/g, '').slice(0, 16)
-  if (isAllZeroId(spanId)) spanId = `${spanId.slice(0, 15)}1`
+  // Cache only exotic shapes (the fast path never reaches here with a hit
+  // candidate); evict the oldest entry instead of clear()-ing every
+  // still-live baseline at the cap.
+  if (UUID_SHAPE_RE.test(requestId) || TRACE_ID_SHAPE_RE.test(requestId)) {
+    return traceId
+  }
+  if (traceIdCache.size >= TRACE_ID_CACHE_MAX) {
+    const oldest = traceIdCache.keys().next().value
+    if (oldest !== undefined) traceIdCache.delete(oldest)
+  }
+  traceIdCache.set(requestId, traceId)
+  return traceId
+}
+
+let spanCounter = 0
+
+export function buildTraceparent(requestId: string): string {
+  const traceId = deriveTraceId(requestId)
+  // Ticket 44: span ids need only per-call uniqueness — a counter-seeded
+  // hash pair is far cheaper than a fresh crypto.randomUUID() per request.
+  const seq = spanCounter++
+  let spanId = (fnv1aHex(`${traceId}:${seq}`) + fnv1aHex(`${seq}:${traceId}`)).slice(0, 16)
+  if (/^0+$/.test(spanId)) spanId = `${spanId.slice(0, 15)}1`
   return `00-${traceId}-${spanId}-01`
 }
 

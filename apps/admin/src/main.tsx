@@ -2,7 +2,6 @@ import { QueryCache, QueryClient, QueryClientProvider } from '@tanstack/react-qu
 import { createRouter, RouterProvider } from '@tanstack/react-router'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
-import { toast } from 'sonner'
 import { AppErrorBoundary } from '@/components/app-error-boundary'
 import { GeneralError } from '@/features/errors/general-error'
 import { ApiClientError } from '@/lib/api-error'
@@ -14,7 +13,15 @@ import { enableNavigationViewTransitions } from '@/lib/navigation-transitions'
 import { registerQueryClient } from '@/lib/query-client'
 import { shouldRetryQuery } from '@/lib/query-retry'
 import { createSessionExpiryHandler } from '@/lib/session-expiry'
-import { buildRelativeRedirect } from '@/routes/(auth)/sign-in'
+import { buildRelativeRedirect } from '@/lib/redirect'
+
+// Lazy sonner: the entry chunk must not statically pull sonner-vendor for
+// error paths that may never fire (W4-05R F2). First toast pays one chunk
+// load; subsequent calls reuse the module cache.
+async function showErrorToast(message: string): Promise<void> {
+  const { toast } = await import('sonner')
+  toast.error(message)
+}
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -45,7 +52,7 @@ const queryClient = new QueryClient({
         handleServerError(error)
 
         if (isApiStatusError(error, 304)) {
-          toast.error('Content not modified!')
+          void showErrorToast('Content not modified!')
         }
       },
     },
@@ -62,14 +69,14 @@ const queryClient = new QueryClient({
         handleSessionExpiry()
       }
       if (isApiStatusError(error, 500)) {
-        toast.error('Internal Server Error!')
+        void showErrorToast('Internal Server Error!')
         // Only navigate to error page in production to avoid disrupting HMR in development
         if (import.meta.env.PROD) {
           router.navigate({ to: '/500' })
         }
       }
       if (isApiStatusError(error, 403)) {
-        toast.error('You do not have permission to access this resource.')
+        void showErrorToast('You do not have permission to access this resource.')
         // Only a query rendered in the tree may hijack navigation. Background
         // fetches (intent/viewport preloads, refetch-on-focus, post-mutation
         // invalidation) have zero observers: their 403 is scoped feedback, not
@@ -87,7 +94,7 @@ const queryClient = new QueryClient({
 // the query cache (see lib/auth-client) so the next user never sees stale data.
 const handleSessionExpiry = createSessionExpiryHandler({
   signOut,
-  notify: () => toast.error('Session expired!'),
+  notify: () => void showErrorToast('Session expired!'),
   onSignedOut: () => {
     const redirect = buildRelativeRedirect(router.history.location)
     router.navigate({ to: '/sign-in', search: { redirect } })

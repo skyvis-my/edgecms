@@ -24,8 +24,8 @@ vi.mock('sonner', () => ({
   },
 }))
 
-vi.mock('@/features/sync/sync-scheduler', () => ({
-  triggerSync: vi.fn().mockResolvedValue(undefined),
+vi.mock('@/features/sync/trigger-sync-lazy', () => ({
+  triggerSyncLazy: vi.fn().mockResolvedValue(undefined),
 }))
 
 vi.mock('@/features/tenants/api', () => ({

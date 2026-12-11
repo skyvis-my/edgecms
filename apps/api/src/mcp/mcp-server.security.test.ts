@@ -14,13 +14,20 @@ vi.mock('@/commands/engine', () => ({
   executeCommand: mockExecuteCommand,
 }))
 
-vi.mock('@/collections/collections.repository', () => ({
-  collectionsRepository: {
-    findAll: vi.fn(),
-    findBySlug: vi.fn(),
-    findById: vi.fn(),
-  },
-}))
+vi.mock('@/collections/collections.repository', () => {
+  const findAll = vi.fn()
+  return {
+    collectionsRepository: {
+      findAll,
+      findAllWithTruncation: vi.fn(async (...args: unknown[]) => ({
+        rows: await (findAll as (...a: unknown[]) => Promise<unknown[]>)(...args),
+        truncated: false,
+      })),
+      findBySlug: vi.fn(),
+      findById: vi.fn(),
+    },
+  }
+})
 
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
@@ -152,7 +159,7 @@ describe('MCP server RBAC + tenant scope hardening', () => {
           arguments: { tenantId: 'tenant-evil' },
         },
       })
-      expect(collectionsRepository.findAll).toHaveBeenCalledWith(mockDb, 'tenant-a')
+      expect(collectionsRepository.findAllWithTruncation).toHaveBeenCalledWith(mockDb, 'tenant-a')
     })
 
     it('ignores a caller-supplied args.tenantId on get_entry', async () => {

@@ -1,5 +1,6 @@
 import { extractCacheTagsFromCommand, invalidateByTags } from '@/cache/invalidation.service'
 import { cdnPurgeService } from '@/cache/cdn-purge.service'
+import { deepEqualJson } from '@/shared/utils/deep-equal'
 import { logger } from '@/observability/logger'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
@@ -65,6 +66,18 @@ export type CommandContext = {
    */
   actorRole?: string
   /**
+   * Tenant-role threading (W4-02): the tenant THIS request's boundary
+   * resolved the actor's membership role FOR, and that raw membership role
+   * name (builtin or custom). Producers must set both from the same
+   * boundary-resolved tenant context (tenantCtx + membership cache/D1);
+   * the engine applies the tenant role ONLY when actorTenantId equals
+   * ctx.tenantScope, so a mismatched pair can never launder one tenant's
+   * role into another tenant's scope. Absent for internal callers and
+   * global (non-tenant) mounts.
+   */
+  actorTenantId?: string
+  actorTenantRole?: string
+  /**
    * R2-D3: true when the request boundary resolved the principal as a
    * super admin via the configured SUPER_ADMIN_EMAILS allowlist.
    *
@@ -103,6 +116,13 @@ export type CommandContext = {
    * to detached `void` execution with caught rejections.
    */
   executionCtx?: Pick<ExecutionContext, 'waitUntil'>
+  /**
+   * Entry ids already scheduled for RAG (re)indexing under this context (one
+   * request / one transaction saga). Transaction subs share the context
+   * object, so without this set a multi-sub transaction re-embeds the same
+   * published entry once per sub. Lazily created by the entry handlers.
+   */
+  ragReindexScheduledIds?: Set<string>
   syncChannel?: string
   idempotencyKey?: string
   requestMeta?: {
@@ -207,6 +227,16 @@ const DEFAULT_PLUGIN_METHOD = 'INTERNAL'
  */
 export { TRANSACTION_MAX_COMMANDS }
 
+/**
+ * Upper bound on aggregate target entries one `transaction` may touch, counted
+ * across ALL sub-commands before any execution: a `bulkUpdate` sub counts its
+ * raw `entryIds` length, every other sub counts one target. The sub-count cap
+ * (100) and the per-bulk cap (100 ids) compose to ~10k writes + version
+ * snapshots + audit rows + embeddings from a single authenticated request
+ * without this cross-sub budget.
+ */
+export const TRANSACTION_MAX_TARGET_IDS = 500
+
 function buildPluginHookContext(
   ctx: CommandContext,
   envelope: CommandEnvelope,
@@ -283,6 +313,9 @@ function mapCommandToEvent(commandType: string): EventType | null {
 const EXECUTOR_GATED_SOURCES = new Set(['admin', 'ai', 'sync'])
 
 const BUILTIN_EXECUTOR_ROLES = new Set(['viewer', 'editor', 'admin', 'owner', 'member'])
+
+/** Tenant membership role names that map to built-in tenant abilities. */
+const TENANT_ACTOR_ROLES = new Set(['viewer', 'member', 'editor', 'admin', 'owner'])
 
 function buildExecutorPrincipal(
   actorId: string,
@@ -368,35 +401,56 @@ async function authorizeCommandExecution(
   }
 
   const principal = buildExecutorPrincipal(userId, role, ctx.actorSuperAdminByEmail === true)
+  // W4-02: a tenant owner/editor commonly holds only the default global
+  // 'viewer' role, while the HTTP boundary already granted TenantAdminApi
+  // mutate from the verified membership role. Apply that same role here —
+  // but only when it was resolved for exactly this tenantScope.
+  const boundTenantRole =
+    ctx.tenantScope && ctx.actorTenantId && ctx.tenantScope === ctx.actorTenantId
+      ? ctx.actorTenantRole
+      : undefined
+  if (boundTenantRole && !principal.isSuperAdmin && TENANT_ACTOR_ROLES.has(boundTenantRole)) {
+    principal.tenantRole = boundTenantRole as NonNullable<AuthorizationPrincipal['tenantRole']>
+  }
   let customPermissions: DbPermission[] | undefined
-  if (
-    role &&
-    ctx.actorSuperAdminByEmail !== true &&
-    !BUILTIN_EXECUTOR_ROLES.has(role) &&
-    !hasSuperAdminRole(role) &&
-    ctx.tenantScope
-  ) {
-    try {
-      const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, role)
-      if (perms.success) {
-        customPermissions = perms.data
-      } else {
-        // Denied-but-quiet would look identical to "this role has no grants"
-        // when an operator is debugging why a custom role got blocked.
-        logger.warn('executor_custom_permissions_unavailable', {
-          role,
-          reason: perms.error?.code ?? 'unknown',
+  if (ctx.tenantScope && ctx.actorSuperAdminByEmail !== true) {
+    // Custom-role grants: the persisted global role (existing path) and a
+    // scope-bound custom TENANT membership role (W4-02) resolve through the
+    // same tenant-scoped permission lookup and merge into one ability.
+    const customRoleNames: string[] = []
+    if (role && !BUILTIN_EXECUTOR_ROLES.has(role) && !hasSuperAdminRole(role)) {
+      customRoleNames.push(role)
+    }
+    if (
+      boundTenantRole &&
+      !TENANT_ACTOR_ROLES.has(boundTenantRole) &&
+      !hasSuperAdminRole(boundTenantRole)
+    ) {
+      customRoleNames.push(boundTenantRole)
+    }
+    for (const customRole of new Set(customRoleNames)) {
+      try {
+        const perms = await rbacService.getEffectivePermissions(ctx.db, ctx.tenantScope, customRole)
+        if (perms.success) {
+          customPermissions = [...(customPermissions ?? []), ...perms.data]
+        } else {
+          // Denied-but-quiet would look identical to "this role has no grants"
+          // when an operator is debugging why a custom role got blocked.
+          logger.warn('executor_custom_permissions_unavailable', {
+            role: customRole,
+            reason: perms.error?.code ?? 'unknown',
+          })
+        }
+      } catch (error) {
+        // Custom grant lookup failed: evaluate built-in abilities only. That is
+        // fail-closed for a custom role (it loses the admin abilities), so the
+        // only risk is a silent availability loss — make it visible.
+        logger.warn('executor_custom_permissions_lookup_failed', {
+          role: customRole,
+          error: error instanceof Error ? error.message : String(error),
         })
+        incrementMetric('executor_custom_permissions_lookup_failed_total')
       }
-    } catch (error) {
-      // Custom grant lookup failed: evaluate built-in abilities only. That is
-      // fail-closed for a custom role (it loses the admin abilities), so the
-      // only risk is a silent availability loss — make it visible.
-      logger.warn('executor_custom_permissions_lookup_failed', {
-        role,
-        error: error instanceof Error ? error.message : String(error),
-      })
-      incrementMetric('executor_custom_permissions_lookup_failed_total')
     }
   }
 
@@ -693,7 +747,7 @@ async function checkIdempotency(
       }
     }
 
-    if (JSON.stringify(existing.payload ?? {}) !== JSON.stringify(envelope.payload ?? {})) {
+    if (!deepEqualJson(existing.payload ?? {}, envelope.payload ?? {})) {
       return {
         commandId,
         type: envelope.type,
@@ -1595,16 +1649,32 @@ async function executeSingleCommand(
         })
       }
 
-      await recordCommand(
-        ctx.db,
-        commandId,
-        envelope,
-        'success',
-        tenantScope,
-        handlerResult.data,
-        handlerResult.auditEntries,
-        outboxEntries
-      )
+      try {
+        await recordCommand(
+          ctx.db,
+          commandId,
+          envelope,
+          'success',
+          tenantScope,
+          handlerResult.data,
+          handlerResult.auditEntries,
+          outboxEntries
+        )
+      } catch (err) {
+        // Record-after-commit (W5-08): the handler mutation is already
+        // committed, so a ledger/audit/outbox write failure must not flip
+        // the outcome to INTERNAL_ERROR — the caller would retry a
+        // committed command (duplicate effects, scheduler INVALID_TRANSITION
+        // loops). Surface loudly and still report success; post-execution
+        // direct emission below still delivers the event.
+        logger.error('command_record_failed_after_commit', {
+          commandId,
+          commandType: envelope.type,
+          tenantScope: tenantScope ?? undefined,
+          error: err instanceof Error ? err.message : String(err),
+        })
+        incrementMetric('command_record_failed_total', { type: envelope.type })
+      }
 
       await handlePostExecution(ctx, envelope, commandId, handlerResult, tenantScope, {
         cacheTags: precomputedCacheTags,
@@ -1689,6 +1759,15 @@ async function executeSingleCommand(
  * execution. Callers that do not set the flag (scheduler/Durable-Object
  * transitions, sync push) keep executing exactly as before.
  */
+function transactionSubTargetCount(sub: CommandEnvelope): number {
+  if (sub && sub.type === 'bulkUpdate') {
+    const payload = sub.payload as { entryIds?: unknown; ids?: unknown }
+    const ids = Array.isArray(payload.entryIds) ? payload.entryIds : payload.ids
+    return Array.isArray(ids) ? ids.length : 0
+  }
+  return 1
+}
+
 async function handleTransaction(
   ctx: CommandContext,
   envelope: CommandEnvelope
@@ -1859,6 +1938,20 @@ async function handleTransaction(
       }
     }
     commands.push({ ...candidate, actor: envelope.actor } as CommandEnvelope)
+  }
+
+  // Aggregate target budget, enforced before authorization/execution: subs
+  // are individually capped but fan out multiplicatively otherwise.
+  let aggregateTargets = 0
+  for (const sub of commands) {
+    aggregateTargets += transactionSubTargetCount(sub)
+    if (aggregateTargets > TRANSACTION_MAX_TARGET_IDS) break
+  }
+  if (aggregateTargets > TRANSACTION_MAX_TARGET_IDS) {
+    return failTransaction({
+      code: 'VALIDATION_ERROR',
+      message: `Transaction aggregate targets exceeds maximum of ${TRANSACTION_MAX_TARGET_IDS}`,
+    })
   }
 
   // Sub-commands execute via executeSingleCommand (bypassing the

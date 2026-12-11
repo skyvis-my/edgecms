@@ -67,6 +67,24 @@ describe('analytics engine delta sink — baseline integrity', () => {
   })
 })
 
+describe('analytics engine delta sink — precomputed series key (ticket 44)', () => {
+  it('tracks baselines under the caller-supplied key, not a recomputed one', () => {
+    const { sink, points } = fakeBinding()
+    // Registry-computed key: same labels, but the sink must key on it
+    // verbatim (no localeCompare re-sort per emission).
+    sink('m', labels('/a'), 10, 'm|method=GET,path=/a,status=200')
+    sink('m', labels('/a'), 25, 'm|method=GET,path=/a,status=200')
+    expect(points.map(emittedDelta)).toEqual([15])
+
+    // Same labels under a different precomputed key = a different series:
+    // baseline only, no delta, even though the value moved past 10/25.
+    sink('m', labels('/a'), 99, 'm|other-key')
+    expect(points).toHaveLength(1)
+    sink('m', labels('/a'), 100, 'm|other-key')
+    expect(points.map(emittedDelta)).toEqual([15, 1])
+  })
+})
+
 describe('analytics engine delta sink — bounded eviction (series cap)', () => {
   it('never writes a full cumulative counter as a delta when exceeding the series cap', () => {
     const { sink, points } = fakeBinding()

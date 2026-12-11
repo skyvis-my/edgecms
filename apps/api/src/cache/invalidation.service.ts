@@ -416,13 +416,22 @@ export const CACHE_TAG_TEARDOWN_CHUNK_SIZE = 50
  */
 async function resolveTeardownKeys(
   db: Database,
-  tags: string[]
+  tags: string[],
+  tenantScope?: string
 ): Promise<{ keys: string[]; truncated: boolean }> {
+  // Unscoped callers keep the exact historical 2-arg shape (pinned by tests);
+  // scoped callers confine the read to their tenant.
+  const options = tenantScope ? { tenantScope } : undefined
   if (typeof snapshotService.getSnapshotKeysForPurge === 'function') {
-    const result = await snapshotService.getSnapshotKeysForPurge(db, tags)
+    const result = options
+      ? await snapshotService.getSnapshotKeysForPurge(db, tags, options)
+      : await snapshotService.getSnapshotKeysForPurge(db, tags)
     return { keys: result.keys, truncated: result.truncated }
   }
-  return { keys: await snapshotService.getSnapshotKeysByTags(db, tags), truncated: false }
+  const keys = options
+    ? await snapshotService.getSnapshotKeysByTags(db, tags, options)
+    : await snapshotService.getSnapshotKeysByTags(db, tags)
+  return { keys, truncated: false }
 }
 
 function deletedRowCount(result: unknown): number {
@@ -477,8 +486,10 @@ export async function destroyCollectionCache(params: {
   env?: Partial<Env>
   collectionId: string
   collectionSlug: string
+  /** Confines both purge-index reads to this tenant (W4-03). */
+  tenantScope?: string
 }): Promise<CollectionCacheDestroyResult> {
-  const { db, kv, env, collectionId, collectionSlug } = params
+  const { db, kv, env, collectionId, collectionSlug, tenantScope } = params
   const mirrorTags = [`collection:${collectionId}`]
   let invalidatedKeys: string[] = []
   let tagRowsRemoved = 0
@@ -496,7 +507,7 @@ export async function destroyCollectionCache(params: {
     reason = 'missing_kv_binding'
   } else {
     try {
-      const result = await invalidateByTags(db, kv, mirrorTags)
+      const result = await invalidateByTags(db, kv, mirrorTags, tenantScope ? { tenantScope } : undefined)
       invalidatedKeys = result.invalidatedKeys
       // A capped read is a known-partial purge. `failedKeys` already carries the
       // marker for certification purposes; record it on the result too so a
@@ -517,7 +528,7 @@ export async function destroyCollectionCache(params: {
   // Purge-index teardown runs even without KV: the rows are D1 state and would
   // otherwise keep pointing at a collection that no longer exists.
   try {
-    const teardown = await resolveTeardownKeys(db, mirrorTags)
+    const teardown = await resolveTeardownKeys(db, mirrorTags, tenantScope)
     const snapshotKeys = teardown.keys
     if (teardown.truncated) {
       purgeIndexTruncated = true

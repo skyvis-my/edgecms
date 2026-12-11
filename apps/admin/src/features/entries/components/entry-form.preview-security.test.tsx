@@ -172,7 +172,10 @@ describe('EntryForm preview postMessage security', () => {
     // the still-valid preview origin, and that post races with mockClear() when a
     // case starts observing immediately. Settling here means a negative assertion
     // only ever observes deliveries caused by the events the case dispatches.
-    await settle()
+    // The drain must outlast the stream's 150ms trailing debounce
+    // (PreviewStreamEffect): a shorter window lets that legitimate trailing
+    // post land inside the case's own settle window under parallel load.
+    await settle(60, 4)
     postMessageMock.mockClear()
     expect(postMessageMock).not.toHaveBeenCalled()
     return { container, root, iframe, postMessageMock }

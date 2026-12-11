@@ -33,6 +33,8 @@ export interface Env {
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
   ENABLE_AI_IMPORT_REVIEW?: string
   EDGE_PLUGINS_JSON?: string
+  /** Set to 'true' to log fingerprinted D1 queries (d1_query lines; param values never logged). */
+  EDGE_DEBUG_QUERIES?: string
   EDGE_PLUGIN_HOOK_TIMEOUT_MS?: string
   CF_API_TOKEN?: string
   CLOUDFLARE_ACCOUNT_ID?: string
@@ -43,6 +45,8 @@ export interface Env {
   MCP_API_KEY?: string
   SUPER_ADMIN_EMAILS?: string
   SUPER_ADMIN_DEV_MODE?: string
+  SIGNUP_POLICY?: string
+  AUTH_EMAIL_SENDER?: string
   PREVIEW_SECRET?: string
   WEBHOOK_ALLOWED_HOSTS?: string
   CORS_ALLOWED_ORIGINS?: string

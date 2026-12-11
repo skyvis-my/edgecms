@@ -296,7 +296,10 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
     await handleQueue(createBatch([msg]), mockEnv)
 
     expect(mockFetch).toHaveBeenCalledTimes(1)
-    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: 10 })
+    expect(msg.retry).toHaveBeenCalledWith({ delaySeconds: expect.any(Number) })
+    const claimBeforeSendRetryDelay = (msg.retry as unknown as { mock: { calls: Array<Array<{ delaySeconds: number }>> } }).mock.calls[0]?.[0]?.delaySeconds
+    expect(claimBeforeSendRetryDelay).toBeGreaterThanOrEqual(8)
+    expect(claimBeforeSendRetryDelay).toBeLessThanOrEqual(12)
     expect(msg.ack).not.toHaveBeenCalled()
     expect(fake.deliveries).toHaveLength(1)
     expect(fake.deliveries[0]).toMatchObject({ status: 'pending', attempts: 1 })

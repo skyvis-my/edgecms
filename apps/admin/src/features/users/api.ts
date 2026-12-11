@@ -50,7 +50,7 @@ export function useUsers(
 
   return useQuery({
     queryKey: usersKeys.page(tenantSlug, page, perPage),
-    queryFn: async (): Promise<UsersPageResult> => {
+    queryFn: async ({ signal }): Promise<UsersPageResult> => {
       // Tenant scoping is enforced server-side: with an active tenant the
       // eden client routes this through /tenants/:slug/admin/users (tenant
       // middleware + membership checks), and the explicit `tenant` query
@@ -66,7 +66,8 @@ export function useUsers(
       params.set('perPage', String(perPage))
 
       const response = await edenGet<{ data?: unknown; pagination?: unknown }>(
-        `/admin/users?${params.toString()}`
+        `/admin/users?${params.toString()}`,
+        { signal }
       )
 
       return usersPageSchema.parse({

@@ -106,17 +106,25 @@ async function seedAsset(id: string, tenantId: string): Promise<void> {
 }
 
 async function postSource(body: unknown, init: RequestInit = {}) {
+  const serialized = JSON.stringify(body)
+  const headers = new Headers({ 'content-type': 'application/json' })
+  new Headers(init.headers as Record<string, string> | string[][] | undefined).forEach((v, k) =>
+    headers.set(k, v)
+  )
+  if (!headers.has('content-length')) {
+    headers.set('content-length', String(new TextEncoder().encode(serialized).byteLength))
+  }
   const response = await app.handle(
     new Request(`http://localhost/import-batches/${BATCH}/sources`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
       ...init,
+      method: 'POST',
+      headers,
+      body: serialized,
     })
   )
   const payload = (await response.json().catch(() => null)) as {
     success?: boolean
-    err?: { code?: string; msg?: string }
+    error?: { code?: string; message?: string }
   } | null
   return { response, payload }
 }
@@ -145,7 +153,7 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
       headers: { 'content-type': 'application/json', 'content-length': '9000000' },
     })
     expect(response.status).toBe(413)
-    expect(payload?.err?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
+    expect(payload?.error?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
     expect(await sourceCount()).toBe(0)
   })
 
@@ -161,7 +169,7 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
     expect(await sourceCount()).toBe(1)
   })
 
-  it('does not invent a length requirement: an undeclared body falls through to the handler checks', () => {
+  it('refuses an undeclared (chunked) body with 411 instead of falling through to buffered parse', () => {
     const stream = new ReadableStream({ start(controller) { controller.close() } })
     const request = new Request('http://localhost/import-batches/x/sources', {
       method: 'POST',
@@ -171,8 +179,9 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
     })
     expect(request.headers.get('content-length')).toBeNull()
     const set: { status?: unknown } = {}
-    expect(rejectOversizedImportSourceRequest({ request, set })).toBeUndefined()
-    expect(set.status).toBeUndefined()
+    const refusal = rejectOversizedImportSourceRequest({ request, set })
+    expect(set.status).toBe(411)
+    expect(refusal?.error.code).toBe('AI_IMPORT_LENGTH_REQUIRED')
   })
 
   it('refuses an over-budget multipart upload with 413 and stores neither an R2 object nor a row', async () => {
@@ -194,14 +203,20 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
     const form = new FormData()
     form.set('file', new File([new Uint8Array(6_000_001)], 'big.pdf', { type: 'application/pdf' }))
     const response = await app.handle(
-      new Request(`http://localhost/import-batches/${BATCH}/sources`, { method: 'POST', body: form })
+      new Request(`http://localhost/import-batches/${BATCH}/sources`, {
+        method: 'POST',
+        body: form,
+        // Declared under the pre-parse budget so the refusal below can only
+        // come from the handler-side file.size ceiling (see assertions).
+        headers: { 'content-length': '5000000' },
+      })
     )
-    const payload = (await response.json().catch(() => null)) as { err?: { code?: string; msg?: string } } | null
+    const payload = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
     expect(response.status).toBe(413)
-    expect(payload?.err?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
+    expect(payload?.error?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
     // Proves the handler-side `file.size` ceiling (not a declared header) refused it:
     // the pre-parse gate reports the declared byte count instead.
-    expect(payload?.err?.msg).toMatch(/file is too large/i)
+    expect(payload?.error?.message).toMatch(/file is too large/i)
     expect(await sourceCount()).toBe(0)
     expect(mockWorkerEnv.MEDIA.put).not.toHaveBeenCalled()
   })
@@ -211,8 +226,8 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
     // even though the JS string length is under it.
     const { response, payload } = await postSource({ kind: 'text', text: 'é'.repeat(60_000) })
     expect(response.status).toBe(413)
-    expect(payload?.err?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
-    expect(payload?.err?.msg).toMatch(/too large/i)
+    expect(payload?.error?.code).toBe('AI_IMPORT_SOURCE_TOO_LARGE')
+    expect(payload?.error?.message).toMatch(/too large/i)
     expect(await sourceCount()).toBe(0)
 
     const ok = await postSource({ kind: 'text', text: 'é'.repeat(40_000) })
@@ -232,7 +247,7 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
 
     const { response, payload } = await postSource({ kind: 'text', text: 'one more' })
     expect(response.status).toBe(400)
-    expect(payload?.err?.msg).toMatch(/at most 100 sources/i)
+    expect(payload?.error?.message).toMatch(/at most 100 sources/i)
     expect(await sourceCount()).toBe(0)
   })
 
@@ -255,11 +270,11 @@ describe('inbound size bound before the body is read (c1 item 4)', () => {
       new Request(`http://localhost/import-batches/${BATCH}/analyze`, { method: 'POST' })
     )
     const payload = (await response.json().catch(() => null)) as {
-      err?: { msg?: string }
+      error?: { message?: string }
     } | null
     expect(response.status).toBe(400)
-    expect(payload?.err?.msg).toMatch(/analysis window/i)
-    expect(payload?.err?.msg).toMatch(/101/)
+    expect(payload?.error?.message).toMatch(/analysis window/i)
+    expect(payload?.error?.message).toMatch(/101/)
   })
 })
 
@@ -271,7 +286,7 @@ describe('asset sources are tenant-checked (c1 item 5)', () => {
       existingAssetId: 'asset-foreign',
     })
     expect(response.status).toBe(400)
-    expect(payload?.err?.msg).toMatch(/not found in this tenant/i)
+    expect(payload?.error?.message).toMatch(/not found in this tenant/i)
     expect(await sourceCount()).toBe(0)
   })
 

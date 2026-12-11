@@ -184,7 +184,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       slug: t.Optional(t.String()),
       status: t.Optional(t.String()),
       data: t.Record(t.String(), t.Unknown()),
-    }),
+    }, { additionalProperties: false } ),
   }, async (ctx) => {
     const { db, body, user, set, tenantCtx, workerEnv, kv } = ctx
     if (!tenantCtx?.tenant) {
@@ -210,7 +210,7 @@ export const entriesController = new Elysia({ prefix: '/api/admin/entries' })
       status: t.Optional(t.String()),
       data: t.Optional(t.Record(t.String(), t.Unknown())),
       optimisticVersion: t.Optional(t.Number()),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async (ctx) => {
     const { db, params, body, user, set, tenantCtx, workerEnv, kv } = ctx
     if (!tenantCtx?.tenant) {

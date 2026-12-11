@@ -81,7 +81,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set, workerEnv, tenantCtx }) => {
     const result = await webhooksService.create(
       db,
@@ -185,7 +185,7 @@ export const webhooksController = new Elysia({ prefix: '/api/admin/webhooks' })
       retryMaxRetries: t.Optional(t.Integer({ minimum: 1, maximum: MAX_WEBHOOK_RETRIES })),
       retryBackoff: t.Optional(t.Union([t.Literal('exponential'), t.Literal('linear')])),
       retryTimeout: t.Optional(t.Integer({ minimum: 5, maximum: 120 })),
-    }),
+    }, { additionalProperties: false, minProperties: 1 } ),
   }, async ({ db, params, body, set, workerEnv, tenantCtx }) => {
     const result = await webhooksService.update(
       db,

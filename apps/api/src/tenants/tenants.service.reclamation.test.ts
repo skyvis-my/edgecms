@@ -28,9 +28,19 @@ vi.mock('./tenants.repository', () => ({
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: { findAll: vi.fn() },
 }))
-vi.mock('@/assets/assets.repository', () => ({
-  assetsRepository: { summarizeUsage: vi.fn(), findAll: vi.fn() },
-}))
+vi.mock('@/assets/assets.repository', () => {
+  const assetsRepository = {
+    summarizeUsage: vi.fn(),
+    findAll: vi.fn(),
+    // Delegates to the findAll mock so existing mockResolvedValue setups
+    // keep driving the truncation-aware reader shape.
+    findAllWithTruncation: vi.fn(async (...args: unknown[]) => ({
+      rows: await (assetsRepository.findAll as (...a: unknown[]) => Promise<unknown[]>)(...args),
+      truncated: false,
+    })),
+  }
+  return { assetsRepository }
+})
 vi.mock('@/cache/cdn-purge.service', () => ({
   cdnPurgeService: { purgeCloudflareCacheTags: vi.fn() },
 }))

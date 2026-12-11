@@ -176,6 +176,22 @@ describe('REST publishing side effects', () => {
     })
   })
 
+  it('REST create-as-published emits entry.created AND entry.published (P3-10)', async () => {
+    repo.findSlugsByPrefix!.mockResolvedValue([])
+    repo.create!.mockResolvedValue(makeEntry({ status: 'published' }))
+
+    const result = await entriesService.create(
+      db,
+      { collectionId: 'c1', status: 'published', data: { title: 't' } },
+      'u1',
+      't1',
+      effects
+    )
+    expect(result.success).toBe(true)
+    expect(emit).toHaveBeenCalledWith('entry.created', expect.anything())
+    expect(emit).toHaveBeenCalledWith('entry.published', expect.anything())
+  })
+
   it('REST unpublish emits entry.unpublished and removes vectors', async () => {
     repo.findById!.mockResolvedValue(makeEntry({ status: 'published' }))
     repo.update!.mockResolvedValue(makeEntry({ status: 'draft', version: 2 }))

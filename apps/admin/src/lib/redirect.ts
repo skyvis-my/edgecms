@@ -1,5 +1,3 @@
-import { z } from 'zod'
-
 /**
  * Single source of truth for "is this post-login redirect target same-origin?"
  *
@@ -21,15 +19,40 @@ export function getSafeRedirectPath(redirectTo?: string): string {
   return redirectTo
 }
 
+// NOTE (bundle): deliberately zod-free module. The entry chunk imports
+// `buildRelativeRedirect` from here; the zod-backed `redirectSearchSchema`
+// lives in `./redirect-search-schema` so route-only zod stays out of the
+// entry preload graph (W4-05R F2).
+
 /**
- * Zod schema for `redirect` search params on auth routes. Delegates the entire
- * decision to `getSafeRedirectPath` so the predicate exists exactly once.
- * Pair with `.optional().catch(undefined)` at the route level so a hostile
- * value falls back to the default landing page instead of failing route
- * matching; `getSafeRedirectPath(undefined)` then yields `/`.
+ * Builds the `redirect` search param — always a same-origin relative path.
+ * `location.href` is absolute and can never satisfy `redirectSearchSchema`, so
+ * callers must not pass it: that silently broke "return to the page you were on"
+ * after session expiry.
  */
-export const redirectSearchSchema = z
-  .string()
-  .refine((v) => getSafeRedirectPath(v) === v, {
-    message: 'redirect must be a same-origin relative path',
-  })
+export function buildRelativeRedirect(location: {
+  pathname?: string
+  search?: unknown
+  hash?: unknown
+  href?: string
+}): string {
+  const pathname = typeof location.pathname === 'string' ? location.pathname : ''
+  const search = typeof location.search === 'string' ? location.search : ''
+  const hash = typeof location.hash === 'string' ? location.hash : ''
+  if (pathname.startsWith('/')) {
+    return `${pathname}${search}${hash}`
+  }
+
+  const rawHref = typeof location.href === 'string' ? location.href.trim() : ''
+  // Protocol-relative already escapes the origin; there is no safe relative form.
+  if (!rawHref || rawHref.startsWith('//')) return ''
+
+  try {
+    const base = typeof window !== 'undefined' ? window.location.origin : 'http://localhost'
+    const url = new URL(rawHref, base)
+    if (!url.pathname.startsWith('/')) return ''
+    return `${url.pathname}${url.search}${url.hash}`
+  } catch {
+    return ''
+  }
+}

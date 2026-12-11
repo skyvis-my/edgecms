@@ -34,7 +34,7 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
       ]),
       fieldName: t.String({ minLength: 1 }),
       sortOrder: t.Optional(t.Integer({ minimum: 0 })),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set, tenantCtx }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400
@@ -53,7 +53,7 @@ export const relationsController = new Elysia({ prefix: '/api/admin/relations' }
       sourceEntryId: t.String({ minLength: 1 }),
       targetEntryId: t.String({ minLength: 1 }),
       fieldName: t.String({ minLength: 1 }),
-    }),
+    }, { additionalProperties: false } ),
   }, async ({ db, body, set, tenantCtx }) => {
     if (!tenantCtx?.tenant) {
       set.status = 400

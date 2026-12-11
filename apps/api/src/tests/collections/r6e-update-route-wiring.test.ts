@@ -69,14 +69,15 @@ describe('collectionsController update route hands the cache layer to the servic
     )
   })
 
-  it('strips a slug the typed contract does not declare', async () => {
-    // Verified behavior, not assumed: the PUT `t.Object` body schema drops unknown
-    // keys, so `collectionsService.update` never receives a slug and the spread
-    // into the D1 write cannot move one. This is the guard for the opposite
-    // direction — if the route ever starts passing `slug` through, this fails and
-    // the unvalidated-rename/uniqueness exposure becomes live. (The service still
-    // purges both slug tag forms defensively; see the update-invalidation tests.)
-    await app.handle(
+  it('rejects a slug the typed contract does not declare instead of stripping it', async () => {
+    // Ticket 48: the PUT body schema is closed (`additionalProperties: false`),
+    // so an undeclared `slug` is a 422 at the edge and the service is never
+    // called — strictly stronger than the previous strip-unknown-keys guard,
+    // which this test pinned. If the route ever starts accepting `slug`, this
+    // fails and the unvalidated-rename/uniqueness exposure becomes live again.
+    // (The service still purges both slug tag forms defensively; see the
+    // update-invalidation tests.)
+    const response = await app.handle(
       new Request('http://localhost/api/admin/collections/c1', {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -84,8 +85,20 @@ describe('collectionsController update route hands the cache layer to the servic
       })
     )
 
-    const body = mockCollectionsService.update.mock.calls[0]?.[2] as Record<string, unknown>
-    expect('slug' in body).toBe(false)
-    expect(body.name).toBe('Renamed')
+    expect(response.status).toBe(422)
+    expect(mockCollectionsService.update).not.toHaveBeenCalled()
+  })
+
+  it('rejects an empty PUT body instead of treating it as a no-op update (ticket 48)', async () => {
+    const response = await app.handle(
+      new Request('http://localhost/api/admin/collections/c1', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({}),
+      })
+    )
+
+    expect(response.status).toBe(422)
+    expect(mockCollectionsService.update).not.toHaveBeenCalled()
   })
 })

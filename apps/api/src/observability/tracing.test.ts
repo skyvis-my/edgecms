@@ -42,6 +42,16 @@ describe('buildTraceparent (outbound webhook contract)', () => {
     expect(a.split('-')[1]).toBe(b.split('-')[1])
   })
 
+  it('mints distinct span ids per call with stable trace ids (ticket 44)', () => {
+    const requestId = '123e4567-e89b-12d3-a456-426614174000'
+    const a = buildTraceparent(requestId)
+    const b = buildTraceparent(requestId)
+    expect(a.split('-')[1]).toBe(b.split('-')[1])
+    expect(a.split('-')[2]).not.toBe(b.split('-')[2])
+    expect(a).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/)
+    expect(b).toMatch(/^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/)
+  })
+
   it('createTraceparentHeader keeps the same contract', () => {
     const traceId = '4bf92f3577b34da6a3ce929d0e0e4736'
     const header = createTraceparentHeader(traceId)

@@ -2,7 +2,7 @@ import { useMutation } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { canQueueOfflineMutation } from '@/features/sync/offline-http-queue'
 import { queueCommand } from '@/features/sync/queue-command'
-import { triggerSync } from '@/features/sync/sync-scheduler'
+import { triggerSyncLazy } from '@/features/sync/trigger-sync-lazy'
 import { ApiClientError } from '@/lib/api-error'
 import { edenPost } from '@/lib/eden-client'
 import type { CommandEnvelope } from './command-builder'
@@ -58,7 +58,7 @@ export function useExecuteCommand() {
 
         await queueCommand(envelope)
         if (typeof navigator !== 'undefined' && navigator.onLine) {
-          void triggerSync().catch((syncError) => {
+          void triggerSyncLazy().catch((syncError) => {
             logger.error('Failed to trigger sync for queued command:', syncError)
           })
         }
@@ -74,7 +74,7 @@ export function useExecuteCommand() {
     },
     onSuccess: (result) => {
       if (result.status !== 'queued' && typeof navigator !== 'undefined' && navigator.onLine) {
-        void triggerSync().catch((error) => {
+        void triggerSyncLazy().catch((error) => {
           logger.error('Failed to trigger post-command sync:', error)
         })
       }

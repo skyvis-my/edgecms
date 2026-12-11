@@ -1,3 +1,4 @@
+import { commandScopeOf, currentCommandScope } from '@/features/sync/command-scope'
 import { db } from '@/features/sync/local-db'
 import type { UploadAssetInput } from './api'
 
@@ -14,6 +15,7 @@ type MediaTask =
       payload: UploadTaskPayload
       status: MediaTaskStatus
       createdAt: string
+      tenantSlug?: string
       syncedAt?: string
       error?: string
     }
@@ -23,6 +25,7 @@ type MediaTask =
       payload: MoveTaskPayload
       status: MediaTaskStatus
       createdAt: string
+      tenantSlug?: string
       syncedAt?: string
       error?: string
     }
@@ -32,6 +35,7 @@ type MediaTask =
       payload: DeleteTaskPayload
       status: MediaTaskStatus
       createdAt: string
+      tenantSlug?: string
       syncedAt?: string
       error?: string
     }
@@ -65,6 +69,7 @@ function getUploadFingerprint(payload: UploadTaskPayload) {
 export async function enqueueMediaUpload(payload: UploadTaskPayload): Promise<void> {
   await db.mediaQueue.add({
     type: 'upload',
+    tenantSlug: currentCommandScope(),
     payload,
     status: 'pending',
     createdAt: new Date().toISOString(),
@@ -74,6 +79,7 @@ export async function enqueueMediaUpload(payload: UploadTaskPayload): Promise<vo
 export async function enqueueMediaMove(payload: MoveTaskPayload): Promise<void> {
   await db.mediaQueue.add({
     type: 'move',
+    tenantSlug: currentCommandScope(),
     payload,
     status: 'pending',
     createdAt: new Date().toISOString(),
@@ -83,6 +89,7 @@ export async function enqueueMediaMove(payload: MoveTaskPayload): Promise<void> 
 export async function enqueueMediaDelete(payload: DeleteTaskPayload): Promise<void> {
   await db.mediaQueue.add({
     type: 'delete',
+    tenantSlug: currentCommandScope(),
     payload,
     status: 'pending',
     createdAt: new Date().toISOString(),
@@ -90,7 +97,10 @@ export async function enqueueMediaDelete(payload: DeleteTaskPayload): Promise<vo
 }
 
 export async function countPendingMediaTasks(): Promise<number> {
-  return db.mediaQueue.where('status').equals('pending').count()
+  return db.mediaQueue
+    .where('[tenantSlug+status]')
+    .equals([currentCommandScope(), 'pending'])
+    .count()
 }
 
 export async function processMediaQueue(ops: {
@@ -98,11 +108,19 @@ export async function processMediaQueue(ops: {
   move: (payload: MoveTaskPayload) => Promise<void>
   deleteAssets: (payload: DeleteTaskPayload) => Promise<void>
 }): Promise<void> {
-  const pending = (await db.mediaQueue.where('status').equals('pending').toArray()) as MediaTask[]
+  // Ticket 49 (v7): only this scope's tasks drain. Other tenants' (and
+  // unassigned) rows stay pending untouched, and a tenant switch during the
+  // drain stops it before the next task starts — ops are ambient-tenant, so
+  // starting a task after a switch would replay it under the wrong tenant.
+  const scope = currentCommandScope()
+  const pending = ((await db.mediaQueue.where('status').equals('pending').toArray()) as MediaTask[]).filter(
+    (task) => commandScopeOf(task) === scope
+  )
   let firstError: unknown = null
   const processedUploadFingerprints = new Set<string>()
 
   for (const task of pending) {
+    if (currentCommandScope() !== scope) break
     if (task.id === undefined) continue
     await db.mediaQueue.update(task.id, { status: 'syncing', error: undefined })
     try {

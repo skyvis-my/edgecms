@@ -6,9 +6,11 @@ compatibility_flags = ["nodejs_compat"]
 [build]
 command = "bun scripts/build-worker.ts"
 
-# Local dev marker — boot-time binding validation is relaxed for dev/test.
-[vars]
-ENVIRONMENT = "development"
+# No top-level ENVIRONMENT: a bare deploy must fail closed as non-dev
+# (open-signup default, localhost CORS seed, permissive webhook allowlist
+# are all dev-gated — see isDevEnvironment in src/env.ts). Local dev sets
+# the marker via .dev.vars or the dev script (--var ENVIRONMENT:development);
+# [env.staging] / [env.production] below carry their own ENVIRONMENT vars.
 
 # Optional AI Gateway policy controls
 # Set these via `wrangler secret put` or environment variables at deploy time.
@@ -75,6 +77,7 @@ queue = "edgecms-webhook-queue"
 max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 5
+max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq"
 
 # --- Environment Overrides ---
@@ -119,10 +122,12 @@ queue = "edgecms-webhook-queue-staging"
 max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 5
+max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq-staging"
 
 [env.staging.vars]
 ENVIRONMENT = "staging"
+SIGNUP_POLICY = "invite-only"
 
 # Analytics Engine metrics (OPTIONAL, owner-gated): Analytics Engine must be
 # available/enabled on the staging account before uncommenting, otherwise the
@@ -177,10 +182,12 @@ queue = "edgecms-webhook-queue-production"
 max_batch_size = 10
 max_batch_timeout = 5
 max_retries = 5
+max_concurrency = 10
 dead_letter_queue = "edgecms-webhook-dlq-production"
 
 [env.production.vars]
 ENVIRONMENT = "production"
+SIGNUP_POLICY = "invite-only"
 
 # Analytics Engine metrics (OPTIONAL, owner-gated): Analytics Engine must be
 # available/enabled on the production account before uncommenting, otherwise

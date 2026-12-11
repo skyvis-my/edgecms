@@ -5,6 +5,7 @@ import {
   validateWebhookDestination,
 } from './webhook-destination-policy'
 import { type WebhookRow, WEBHOOK_MAX_PER_TENANT, webhooksRepository } from './webhooks.repository'
+import { readResponseBodyCapped, signSerializedPayload } from './webhook-delivery.service'
 
 /** Input for creating a webhook. */
 export interface CreateWebhookInput {
@@ -45,7 +46,76 @@ const MAX_QUEUE_RETRIES = 5
  * path. Compared case-insensitively: HTTP header names are case-insensitive, and
  * a mixed-case variant would otherwise be sent alongside the real signature.
  */
-export const RESERVED_WEBHOOK_HEADER_NAMES = ['x-edgecms-signature', 'x-webhook-signature']
+/**
+ * Header names the delivery path owns outright: the computed HMAC signature
+ * names, the fixed content headers, and the trace/correlation headers the
+ * consumer stamps per delivery. A webhook row that carries any of them would
+ * override (or, by case-variant duplication, corrupt) a header the delivery
+ * relies on, so they are denied at write time and stripped on the send path.
+ * Compared case-insensitively: HTTP header names are case-insensitive, and a
+ * mixed-case variant would otherwise be sent alongside the real header.
+ */
+export const RESERVED_WEBHOOK_HEADER_NAMES = [
+  'x-edgecms-signature',
+  'x-webhook-signature',
+  'content-type',
+  'content-length',
+  'host',
+  'user-agent',
+  'x-request-id',
+  'x-webhook-delivery-id',
+  'traceparent',
+  'tracestate',
+  'x-edgecms-origin-request-id',
+  'x-b3-traceid',
+  'x-b3-spanid',
+  'x-b3-parentspanid',
+  'x-b3-sampled',
+  'x-forwarded-for',
+  'x-forwarded-host',
+  'x-forwarded-proto',
+  'x-forwarded-port',
+]
+
+const WEBHOOK_HEADER_NAME_PATTERN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const MAX_CUSTOM_WEBHOOK_HEADERS = 32
+const MAX_WEBHOOK_HEADER_NAME_LENGTH = 64
+const MAX_WEBHOOK_HEADER_VALUE_LENGTH = 1024
+
+export function isValidWebhookHeaderName(name: string): boolean {
+  return name.length <= MAX_WEBHOOK_HEADER_NAME_LENGTH && WEBHOOK_HEADER_NAME_PATTERN.test(name)
+}
+
+export function isValidWebhookHeaderValue(value: string): boolean {
+  return value.length <= MAX_WEBHOOK_HEADER_VALUE_LENGTH && !/[\r\n\x00]/.test(value)
+}
+
+/**
+ * Custom-header entries that could never be sent safely: non-token names,
+ * CR/LF/NUL-bearing or oversized values, non-string values (DB-cast rows),
+ * or an entry count above the cap. Reported by name for write-time errors;
+ * the send path strips the same entries instead of failing the delivery.
+ */
+export function findInvalidWebhookHeaderNames(
+  headers?: Record<string, string> | null,
+): string[] {
+  if (!headers) return []
+  const invalid: string[] = []
+  const entries = Object.entries(headers)
+  if (entries.length > MAX_CUSTOM_WEBHOOK_HEADERS) {
+    invalid.push(`(more than ${MAX_CUSTOM_WEBHOOK_HEADERS} headers)`)
+  }
+  for (const [name, value] of entries) {
+    if (
+      !isValidWebhookHeaderName(name) ||
+      typeof value !== 'string' ||
+      !isValidWebhookHeaderValue(value)
+    ) {
+      invalid.push(name)
+    }
+  }
+  return invalid
+}
 
 export function findReservedWebhookHeaderNames(
   headers?: Record<string, string> | null
@@ -63,6 +133,7 @@ export function stripReservedWebhookHeaders(
   const safe: Record<string, string> = {}
   for (const [name, value] of Object.entries(headers)) {
     if (RESERVED_WEBHOOK_HEADER_NAMES.includes(name.trim().toLowerCase())) continue
+    if (!isValidWebhookHeaderName(name) || typeof value !== 'string' || !isValidWebhookHeaderValue(value)) continue
     safe[name] = value
   }
   return safe
@@ -72,14 +143,31 @@ function reservedHeaderError(
   headers?: Record<string, string> | null
 ): ServiceResult<never> | null {
   const reserved = findReservedWebhookHeaderNames(headers)
-  if (reserved.length === 0) return null
-  return {
-    success: false,
-    error: {
-      code: 'VALIDATION_ERROR',
-      message: `Reserved signing headers cannot be configured on a webhook: ${reserved.join(', ')}. The signature is computed from the payload and the webhook secret.`,
-    },
+  if (reserved.length > 0) {
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Reserved signing headers cannot be configured on a webhook: ${reserved.join(', ')}. The signature is computed from the payload and the webhook secret.`,
+      },
+    }
   }
+  const invalid = findInvalidWebhookHeaderNames(headers)
+  if (invalid.length > 0) {
+    return {
+      success: false,
+      error: {
+        code: 'VALIDATION_ERROR',
+        message: `Invalid custom webhook headers: ${invalid.join(', ')}. Header names must be HTTP tokens of at most ${MAX_WEBHOOK_HEADER_NAME_LENGTH} chars, values must not contain CR/LF/NUL or exceed ${MAX_WEBHOOK_HEADER_VALUE_LENGTH} chars, and at most ${MAX_CUSTOM_WEBHOOK_HEADERS} headers may be configured.`,
+      },
+    }
+  }
+  return null
+}
+
+function clampWebhookTimeoutSeconds(value: number): number {
+  if (!Number.isFinite(value)) return 30
+  return Math.min(120, Math.max(5, Math.trunc(value)))
 }
 
 function normalizeRetryMaxRetries(value: number | undefined): number {
@@ -403,14 +491,16 @@ export const webhooksService = {
 
     // Send POST request to webhook URL
     try {
+      const serializedBody = JSON.stringify(testPayload)
+      const signingHeaders = await signSerializedPayload(webhook.secret, serializedBody)
+      // Configured headers first (reserved owned names stripped, invalid
+      // entries dropped); owned content headers override, HMAC merged last —
+      // the test ping is verifiable exactly like a real delivery.
       const headers: Record<string, string> = {
+        ...stripReservedWebhookHeaders(webhook.headers),
         'Content-Type': 'application/json',
         'User-Agent': 'EdgeCMS-Webhook/1.0',
-      }
-
-      // Add custom headers if configured
-      if (webhook.headers) {
-        Object.assign(headers, webhook.headers)
+        ...signingHeaders,
       }
 
       // Redirects are refused: following them would move the request to a
@@ -418,8 +508,8 @@ export const webhooksService = {
       const response = await fetch(webhook.url, {
         method: 'POST',
         headers,
-        body: JSON.stringify(testPayload),
-        signal: AbortSignal.timeout(webhook.retryTimeout * 1000),
+        body: serializedBody,
+        signal: AbortSignal.timeout(clampWebhookTimeoutSeconds(webhook.retryTimeout) * 1000),
         redirect: 'manual',
       })
 
@@ -432,7 +522,7 @@ export const webhooksService = {
         }
       }
 
-      const body = (await response.text()).slice(0, MAX_STORED_RESPONSE_BODY_BYTES)
+      const body = await readResponseBodyCapped(response, MAX_STORED_RESPONSE_BODY_BYTES)
 
       // Record test delivery
       const now = new Date().toISOString()

@@ -1,8 +1,8 @@
-import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { publicEntryStatuses } from '@/shared/schemas/entry'
-import { clampCount, clampPage, clampPerPage } from '@/shared/utils/pagination'
+import { clampCount, clampPage, clampPerPage, MAX_PAGE_WINDOW } from '@/shared/utils/pagination'
 import { collections, entries, entryVersions } from '@/database/schema'
 
 /** Row type inferred from the entries table. */
@@ -49,19 +49,10 @@ export interface PublicVisibilityFilters {
   skipCount?: boolean
 }
 
-function buildPublicVisibilityConditions(now: string): SQL[] {
-  return [
-    inArray(entries.status, publicEntryStatuses),
-    // 'scheduled' is a public status so a late scheduler cannot hide content that
-    // is due, but that only makes sense with a date to be due against. A row at
-    // 'scheduled' with no publishAt is producible from the admin REST PUT (which
-    // takes `status` and no date) and would otherwise go public on save. Only a
-    // 'published' row may have no publishAt, meaning publish-immediately.
-    or(eq(entries.status, 'published'), isNotNull(entries.publishAt))!,
-    or(isNull(entries.publishAt), lte(entries.publishAt, now))!,
-    or(isNull(entries.unpublishAt), gt(entries.unpublishAt, now))!,
-  ]
-}
+// Implementation lives in ./visibility (shared with the RAG fallback);
+// re-exported here for existing importers.
+import { buildPublicVisibilityConditions } from './visibility'
+export { buildPublicVisibilityConditions }
 
 /**
  * Fail-closed tenant scope: an undefined/empty tenantId is a programming
@@ -268,7 +259,8 @@ export const entriesRepository = {
     db: Database,
     id: string,
     data: Partial<Omit<EntryInsert, 'id'>>,
-    tenantId?: string
+    tenantId?: string,
+    expectedStatus?: string
   ): Promise<EntryRow | undefined> {
     // Single-statement tenant-scoped update (no read-then-write round-trip).
     // Fail-closed: a missing tenantId throws instead of an unscoped write.
@@ -279,6 +271,7 @@ export const entriesRepository = {
       .where(
         and(
           eq(entries.id, id),
+          ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : []),
           sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
         )
       )
@@ -295,7 +288,8 @@ export const entriesRepository = {
     id: string,
     expectedVersion: number,
     data: Partial<Omit<EntryInsert, 'id'>>,
-    tenantId?: string
+    tenantId?: string,
+    expectedStatus?: string
   ): Promise<EntryRow | undefined> {
     const tenantScope = resolveTenantScope(tenantId)
     const rows = await db
@@ -305,6 +299,7 @@ export const entriesRepository = {
         and(
           eq(entries.id, id),
           eq(entries.version, expectedVersion),
+          ...(expectedStatus !== undefined ? [eq(entries.status, expectedStatus)] : []),
           sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantScope})`
         )
       )
@@ -344,7 +339,12 @@ export const entriesRepository = {
     options: { limit?: number; offset?: number } = {}
   ): Promise<EntryVersionRow[]> {
     const limit = clampCount(options.limit, 50, 100)
-    const offset = Math.max(0, Number.isFinite(options.offset) ? Math.floor(options.offset as number) : 0)
+    // Offset is floored/non-negative AND ceiling-bounded by the shared
+    // page window (W4-03): a hostile offset must not force a deep scan.
+    const offset = Math.min(
+      MAX_PAGE_WINDOW,
+      Math.max(0, Number.isFinite(options.offset) ? Math.floor(options.offset as number) : 0)
+    )
     return db
       .select()
       .from(entryVersions)
@@ -354,13 +354,21 @@ export const entriesRepository = {
       .offset(offset)
   },
 
-  /** List version metadata (excluding `data` JSON payloads) for retention pruning. */
+  /**
+   * List version metadata (excluding `data` JSON payloads) for retention pruning.
+   * `beforeVersion` is the keyset cursor for retention's scan loop: rows with
+   * `version < beforeVersion`, newest first. Undefined reads the newest page.
+   */
   async findVersionMetadata(
     db: Database,
     entryId: string,
-    options: { limit?: number } = {}
+    options: { limit?: number; beforeVersion?: number } = {}
   ): Promise<Array<Pick<EntryVersionRow, 'id' | 'entryId' | 'version' | 'createdBy' | 'createdAt'>>> {
     const limit = clampCount(options.limit, 200, 500)
+    const conditions = [eq(entryVersions.entryId, entryId)]
+    if (options.beforeVersion !== undefined) {
+      conditions.push(lt(entryVersions.version, options.beforeVersion))
+    }
     return db
       .select({
         id: entryVersions.id,
@@ -370,7 +378,7 @@ export const entriesRepository = {
         createdAt: entryVersions.createdAt,
       })
       .from(entryVersions)
-      .where(eq(entryVersions.entryId, entryId))
+      .where(and(...conditions))
       .orderBy(desc(entryVersions.version))
       .limit(limit)
   },

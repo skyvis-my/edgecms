@@ -89,6 +89,99 @@ export const COLLECTION_DELETE_TOMBSTONE_MAX = 1000
  * against a real migrated D1, so a repository that stops answering this read breaks
  * a test rather than silently disabling eviction on offline clients.
  */
+/**
+ * Best-effort Vectorize teardown for every entry a collection delete is
+ * about to cascade away (W5-06 P2). Single-entry delete/unpublish already
+ * remove `content:<scope>:<id>` vectors; collection delete previously left
+ * them orphaned in the shared index (including snippet metadata), consuming
+ * topK slots until read-side retain filtered them out.
+ *
+ * Runs BEFORE the cascade while ids are still pageable by cursor — the
+ * tombstone read is capped at COLLECTION_DELETE_TOMBSTONE_MAX, so vector
+ * teardown pages past it (ids ordered by PK, `afterId` cursor) instead of
+ * reusing that capped set. Bounded: 100 pages x 1000 ids covers 100k
+ * entries per delete; anything beyond is counted and logged, never silent.
+ * Vector ids use the writer's scope normalization (`trim() || 'global'`,
+ * rag.service indexPublishedEntry). A failure here must never fail the
+ * delete: orphaned vectors are hidden by retain-on-read and reindexed on
+ * the next publish/edit, while a blocked delete strands the admin.
+ */
+const COLLECTION_DELETE_VECTOR_PAGE_SIZE = 1000
+const COLLECTION_DELETE_VECTOR_MAX_PAGES = 100
+const COLLECTION_DELETE_VECTOR_CHUNK = 500
+
+async function removeCollectionEntryVectors(
+  db: Database,
+  env: Partial<Env> | undefined,
+  collectionId: string,
+  tenantScope: string | undefined
+): Promise<void> {
+  const vectorize = env?.ASSET_VECTORS as unknown as {
+    deleteByIds?: (ids: string[]) => Promise<unknown>
+  } | undefined
+  if (!vectorize || typeof vectorize.deleteByIds !== 'function') {
+    incrementMetric('collection_delete_vectors_skipped_total', { reason: 'no_binding' })
+    return
+  }
+  const scope = tenantScope?.trim() || 'global'
+  let afterId: string | undefined
+  let removed = 0
+  let failed = 0
+  for (let page = 0; page < COLLECTION_DELETE_VECTOR_MAX_PAGES; page++) {
+    let ids: string[]
+    try {
+      ids = await collectionsRepository.findEntryIds(
+        db,
+        collectionId,
+        COLLECTION_DELETE_VECTOR_PAGE_SIZE + 1,
+        afterId
+      )
+    } catch (err) {
+      incrementMetric('collection_delete_vectors_failed_total', { reason: 'page_read' })
+      logger.error('collection_delete_vector_page_read_failed', {
+        collectionId,
+        removed,
+        error: err instanceof Error ? err.message : String(err),
+        detail: 'remaining entry vectors were NOT torn down before cascade',
+      })
+      return
+    }
+    if (ids.length === 0) break
+    const hasMore = ids.length > COLLECTION_DELETE_VECTOR_PAGE_SIZE
+    const pageIds = hasMore ? ids.slice(0, COLLECTION_DELETE_VECTOR_PAGE_SIZE) : ids
+    for (let i = 0; i < pageIds.length; i += COLLECTION_DELETE_VECTOR_CHUNK) {
+      const chunk = pageIds.slice(i, i + COLLECTION_DELETE_VECTOR_CHUNK)
+      try {
+        await vectorize.deleteByIds(chunk.map((entryId) => `content:${scope}:${entryId}`))
+        removed += chunk.length
+      } catch (err) {
+        failed += chunk.length
+        logger.warn('collection_delete_vector_chunk_failed', {
+          collectionId,
+          chunkSize: chunk.length,
+          error: err instanceof Error ? err.message : String(err),
+        })
+      }
+    }
+    if (!hasMore) break
+    afterId = pageIds[pageIds.length - 1]
+    if (page === COLLECTION_DELETE_VECTOR_MAX_PAGES - 1) {
+      incrementMetric('collection_delete_vectors_truncated_total', {})
+      logger.error('collection_delete_vectors_truncated', {
+        collectionId,
+        removed,
+        detail: 'collection exceeds the vector-teardown paging bound; remaining vectors orphaned',
+      })
+    }
+  }
+  if (failed > 0) {
+    incrementMetric('collection_delete_vectors_failed_total', { reason: 'delete_by_ids' })
+  }
+  if (removed > 0 || failed > 0) {
+    logger.info('collection_delete_vectors_torn_down', { collectionId, removed, failed })
+  }
+}
+
 async function readEntryIdsForTombstones(db: Database, collectionId: string): Promise<string[]> {
   try {
     // +1 is the cheap "there were more" sentinel — see COLLECTION_DELETE_TOMBSTONE_MAX.
@@ -204,10 +297,22 @@ function toSchemaSnapshotPayload(collections: CollectionRow[]): Record<string, u
 async function writeSchemaSnapshot(db: Database, tenantScope: string | null): Promise<void> {
   try {
     const tenantId = tenantScope ?? 'global'
-    const [latestSnapshot, collections] = await Promise.all([
+    const [latestSnapshot, collectionsRead] = await Promise.all([
       schemaSnapshotsRepository.findLatestSnapshot(db, tenantId),
-      collectionsRepository.findAll(db, tenantScope ?? 'global'),
+      collectionsRepository.findAllWithTruncation(db, tenantScope ?? 'global'),
     ])
+    // A truncated payload persisted as THE sync snapshot would strand every
+    // collection past the cap permanently (W5-03 P2): refuse and keep the
+    // last complete snapshot serving.
+    if (collectionsRead.truncated) {
+      incrementMetric('collections_schema_snapshot_skipped_total', { reason: 'truncated' })
+      logger.error('schema_snapshot_write_skipped_truncated', {
+        tenantId,
+        detail: 'tenant has more collections than one snapshot read returns; previous complete snapshot retained',
+      })
+      return
+    }
+    const collections = collectionsRead.rows
 
     const nextSchemaVersion = (latestSnapshot?.schemaVersion ?? 0) + 1
 
@@ -478,10 +583,18 @@ export interface UpdateCollectionInput {
 export const collectionsService = {
   /** List all collections. */
   async findAll(db: Database, tenantId?: string): Promise<ServiceResult<CollectionRow[]>> {
-    const data = tenantId
-      ? await collectionsRepository.findAll(db, tenantId)
-      : await collectionsRepository.findAll(db)
-    return { success: true, data }
+    if (!tenantId) {
+      const data = await collectionsRepository.findAll(db)
+      return { success: true, data }
+    }
+    const { rows, truncated } = await collectionsRepository.findAllWithTruncation(db, tenantId)
+    if (truncated) {
+      // Admin list shape stays a bare array (contract); the truncation is
+      // loud in logs/metrics instead of silent (W5-03 P2).
+      incrementMetric('collections_list_truncated_total', {})
+      logger.warn('collections_list_truncated', { tenantId })
+    }
+    return { success: true, data: rows }
   },
 
   /** Get a collection by ID or slug. */
@@ -599,6 +712,20 @@ export const collectionsService = {
         suffix++
       }
       slug = `${baseSlug}-${suffix}`
+      // The prefix window is capped (100 rows, unordered): the computed
+      // candidate can still be taken by a row outside the window, which
+      // previously surfaced as a false CONFLICT despite free suffixes
+      // existing (W5-03 P3). Probe the exact candidate and walk suffixes
+      // until a provably-free one is found (bounded).
+      let attempts = 0
+      while (
+        attempts < 1000 &&
+        (await collectionsRepository.findBySlug(db, slug, tenantId ?? 'global'))
+      ) {
+        suffix++
+        slug = `${baseSlug}-${suffix}`
+        attempts++
+      }
     }
 
     const now = new Date().toISOString()
@@ -847,6 +974,13 @@ export const collectionsService = {
       readEntryIdsForTombstones(db, id),
     ])
 
+    // Vector teardown BEFORE the cascade (ids are gone afterwards) and only
+    // when the collection exists — a 404 delete has nothing to tear down.
+    // Best-effort: never fails the delete (see helper contract).
+    if (existing) {
+      await removeCollectionEntryVectors(db, ctx?.env, id, existing.tenantId ?? tenantId)
+    }
+
     const deleted = tenantId
       ? await collectionsRepository.deleteById(db, id, tenantId)
       : await collectionsRepository.deleteById(db, id)
@@ -875,6 +1009,7 @@ export const collectionsService = {
           env: ctx?.env,
           collectionId: existing.id,
           collectionSlug: existing.slug,
+          tenantScope: existing.tenantId ?? tenantId,
         })
       } catch (err) {
         logger.error('collection_cache_destroy_failed', {

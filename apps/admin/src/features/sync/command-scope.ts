@@ -24,13 +24,14 @@ export function commandScopeForTenant(tenantSlug: string | null | undefined): st
 /**
  * Scope a persisted command belongs to.
  *
- * The version(6) upgrade gives every stored record an explicit scope, so the
- * absent case only occurs for records read before that upgrade ran; those keep
- * the pre-tenancy behaviour of the unscoped (super-admin) queue.
+ * An absent scope means provenance is UNKNOWN, so it maps to
+ * UNASSIGNED_TENANT_SCOPE (never auto-replayed), matching the version(6)
+ * upgrade. Mapping absent to GLOBAL would launder unknown-provenance rows
+ * into the super-admin queue's replay path. (Ticket 7 alignment with forks.)
  */
 export function commandScopeOf(item: { tenantSlug?: string | null }): string {
   const scope = item.tenantSlug
-  if (scope === undefined || scope === null || scope === '') return GLOBAL_TENANT_SCOPE
+  if (scope === undefined || scope === null || scope === '') return UNASSIGNED_TENANT_SCOPE
   return scope
 }
 

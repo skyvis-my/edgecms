@@ -57,7 +57,15 @@ export async function cancelDurableSchedule(
   ctx: Parameters<CommandHandler>[0],
   entryId: string
 ): Promise<boolean> {
-  return cancelArmedSchedule(ctx.db, ctx.env, ctx.tenantScope, entryId)
+  // W5-08 P1: when the scheduler itself fires the transition, the DO alarm
+  // holds `blockConcurrencyWhile` across executeCommand. A stub.fetch('/remove')
+  // back into the same partition self-deadlocks until the fetch aborts (and
+  // retries on TimeoutError), stalling every other arm on that partition.
+  // The firing transition is already being removed by the alarm; the sibling
+  // arm stays queued but its fire-time authority check aborts it because the
+  // cancel upserts below nulled its timestamp. Settle intents only.
+  const skipDoFetch = ctx.actor?.source === 'scheduler'
+  return cancelArmedSchedule(ctx.db, ctx.env, ctx.tenantScope, entryId, { skipDoFetch })
 }
 
 /**
@@ -126,7 +134,8 @@ export async function cancelArmedSchedule(
   db: Database,
   env: Env | undefined,
   tenantScope: string | undefined,
-  entryId: string
+  entryId: string,
+  options?: { skipDoFetch?: boolean }
 ): Promise<boolean> {
   // Read the armed partitions BEFORE writing (the cancel upserts below may
   // create rows; the read is what tells us where the DO arms actually are).
@@ -149,10 +158,14 @@ export async function cancelArmedSchedule(
   let schedulerSyncRequired = false
   try {
     if (env) {
-      await cancelScheduleDO(env as unknown as Env, entryId, 'publish', { tenantScope: armed.publish })
-      await cancelScheduleDO(env as unknown as Env, entryId, 'unpublish', { tenantScope: armed.unpublish })
+      if (!options?.skipDoFetch) {
+        await cancelScheduleDO(env as unknown as Env, entryId, 'publish', { tenantScope: armed.publish })
+        await cancelScheduleDO(env as unknown as Env, entryId, 'unpublish', { tenantScope: armed.unpublish })
+      }
       // Only done when the DO confirms: without env there is nothing to
-      // confirm against, so the intents stay open for the sweeper.
+      // confirm against, so the intents stay open for the sweeper. The
+      // scheduler-fired path (skipDoFetch) is issued by the DO itself, so
+      // confirmation is inherent and the intents settle without a fetch.
       await scheduleIntentsRepository.markDone(db, entryId, 'publish')
       await scheduleIntentsRepository.markDone(db, entryId, 'unpublish')
     }
@@ -236,6 +249,31 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
   // Capture before-state for webhook events
   const before = entryResult.data as unknown as Record<string, unknown>
 
+  // Durable intent FIRST: if the DO notify below is lost, the sweeper
+  // re-notifies from this row (see sweepScheduleIntents). Writing the intent
+  // before the entry update means a crash between the two writes leaves a
+  // reconcilable pending intent (the sweeper marks a timestamp-mismatched
+  // intent stale) instead of an armed entry with no intent at all — the
+  // toggle order that previously lost arms unrecoverably. If the intent
+  // write itself fails, abort before touching the entry: the command is
+  // retryable and no partial state exists.
+  const publishIntentRecorded = await scheduleIntentsRepository.upsertIntent(ctx.db, {
+    entryId,
+    transitionType: 'publish',
+    scheduledAt: publishAt,
+    tenantScope: ctx.tenantScope,
+    status: 'pending',
+  })
+  if (publishIntentRecorded === false) {
+    return {
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to record the publish schedule intent; the entry was not updated. Retry the command.',
+      },
+    }
+  }
+
   // Update entry: set status to 'scheduled' and publishAt timestamp
   const result = await entriesService.update(
     ctx.db,
@@ -249,16 +287,6 @@ export const handleSchedulePublish: CommandHandler = async (ctx, payload, optimi
   if (!result.success) {
     return { success: false, error: result.error }
   }
-
-  // Durable intent first: if the DO notify below is lost, the sweeper
-  // re-notifies from this row (see sweepScheduleIntents).
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
-    entryId,
-    transitionType: 'publish',
-    scheduledAt: publishAt,
-    tenantScope: ctx.tenantScope,
-    status: 'pending',
-  })
   // Notify DO scheduler (non-blocking — failures are logged but don't fail the command)
   // Outbox note: the DB update above is already committed; the DO notify is a
   // best-effort side effect. On notify failure the entry keeps status
@@ -345,11 +373,34 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
   // Capture before-state for webhook events
   const before = entryResult.data as unknown as Record<string, unknown>
 
-  // Update entry: set unpublishAt timestamp (status stays 'published')
+  // Durable intent FIRST (see handleSchedulePublish): abort before the entry
+  // update when the intent cannot be recorded, so a takedown arm is never
+  // silently lost while the row keeps serving.
+  const unpublishIntentRecorded = await scheduleIntentsRepository.upsertIntent(ctx.db, {
+    entryId,
+    transitionType: 'unpublish',
+    scheduledAt: unpublishAt,
+    tenantScope: ctx.tenantScope,
+    status: 'pending',
+  })
+  if (unpublishIntentRecorded === false) {
+    return {
+      success: false,
+      error: {
+        code: 'INTERNAL_ERROR',
+        message: 'Failed to record the unpublish schedule intent; the entry was not updated. Retry the command.',
+      },
+    }
+  }
+
+  // Update entry: set unpublishAt timestamp. Include status:'published'
+  // so the service applies its same-status CAS — a concurrent unpublishNow
+  // between the check above and this write must miss CAS instead of leaving
+  // unpublishAt (plus intent/arm) on a draft (W5-08 P3).
   const result = await entriesService.update(
     ctx.db,
     entryId,
-    { unpublishAt },
+    { unpublishAt, status: 'published' },
     ctx.actor.userId,
     optimisticVersion,
     ctx.tenantScope
@@ -358,15 +409,6 @@ export const handleScheduleUnpublish: CommandHandler = async (ctx, payload, opti
   if (!result.success) {
     return { success: false, error: result.error }
   }
-
-  // Durable intent first (see handleSchedulePublish).
-  await scheduleIntentsRepository.upsertIntent(ctx.db, {
-    entryId,
-    transitionType: 'unpublish',
-    scheduledAt: unpublishAt,
-    tenantScope: ctx.tenantScope,
-    status: 'pending',
-  })
   // Outbox note: DB update committed; DO notify best-effort, entry keeps its timestamps on failure (retryable).
   // Deferred via `waitUntil` when available so a slow DO never delays the response.
   if (ctx.env) {

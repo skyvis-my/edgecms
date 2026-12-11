@@ -52,6 +52,8 @@ export interface PublishingEffectsInput {
 
 /** Map a REST mutation to the same webhook event types the engine emits. */
 function resolveEventType(input: PublishingEffectsInput): EventType {
+  // Create-as-published emits BOTH events at the emit site below; this
+  // primary type stays 'entry.created' (the revalidate payload names one).
   if (input.action === 'create') return 'entry.created'
   if (input.action === 'delete') return 'entry.deleted'
   const from = input.before?.status
@@ -253,7 +255,7 @@ export async function runPublishingEffects(input: PublishingEffectsInput): Promi
           : undefined
 
       const eventType = resolveEventType(input)
-      await eventBus.emit(eventType, {
+      const eventPayload = {
         before: before ?? null,
         after: after ?? null,
         metadata: {
@@ -261,7 +263,14 @@ export async function runPublishingEffects(input: PublishingEffectsInput): Promi
           syncChannel: tenantId?.trim() || 'global',
           ...(revalidate ? { revalidate } : {}),
         },
-      })
+      }
+      await eventBus.emit(eventType, eventPayload)
+      // REST create-as-published (slice-14 P3-10): subscribers keyed on
+      // entry.published never fired for rows born published. Emit it too
+      // (created first, published second) instead of choosing one audience.
+      if (input.action === 'create' && after?.status === 'published') {
+        await eventBus.emit('entry.published', eventPayload)
+      }
 
       if (effects.env?.FRONTEND_REVALIDATE_URL && revalidate) {
         scheduleDeferredWork(

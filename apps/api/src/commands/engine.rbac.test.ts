@@ -46,6 +46,17 @@ mock.module('@/plugins/plugin-registry', () => ({
   pluginRegistry: { execute: vi.fn() },
 }))
 
+// Custom-role grant lookup: 'support-lead' holds a legacy TenantAdminApi
+// mutate row (read-honoured gate subject); every other role gets none.
+const mockGetEffectivePermissions = vi.fn(async (_db: unknown, _scope: unknown, role: string) =>
+  role === 'support-lead'
+    ? { success: true as const, data: [{ subject: 'TenantAdminApi', action: 'mutate' }] }
+    : { success: true as const, data: [] }
+)
+mock.module('@/auth/rbac.service', () => ({
+  rbacService: { getEffectivePermissions: mockGetEffectivePermissions },
+}))
+
 import {
   handleCreateEntry,
   handleDeleteEntry,
@@ -53,6 +64,7 @@ import {
 } from '@/commands/handlers/entry-handlers'
 import { handlePublishNow } from '@/commands/handlers/publishing-handlers'
 import { eventBus } from '@/webhooks/event-bus'
+import { rbacService } from '@/auth/rbac.service'
 import { __resetPreviewReceiptStoreForTests } from '@/ai/preview-receipt.service'
 
 const { executeCommand } = await import(`@/commands/engine?bypass=${Date.now()}`)
@@ -292,6 +304,90 @@ describe('executor-side RBAC in executeCommand', () => {
       )
       expect(allowed.status).toBe('success')
       expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe('boundary tenant role (ctx.actorTenantId/actorTenantRole)', () => {
+    const tenantCtx = (overrides: Partial<CommandContext> = {}): CommandContext => ({
+      db: makeRoleDb({ rolesByUser: { user1: 'viewer' } }),
+      actor: { userId: 'user1', source: 'admin' },
+      tenantScope: 'tenant-1',
+      actorTenantId: 'tenant-1',
+      actorTenantRole: 'owner',
+      ...overrides,
+    })
+
+    it('allows a persisted global viewer who is tenant owner', async () => {
+      const result = await executeCommand(tenantCtx(), envelope())
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows a boundary global viewer with tenant editor role', async () => {
+      const result = await executeCommand(
+        tenantCtx({ actorRole: 'viewer', actorTenantRole: 'editor' }),
+        envelope()
+      )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+
+    it('allows sync push for a tenant editor carrying only the global viewer role', async () => {
+      const ctx: CommandContext = {
+        db: makeRoleDb({ rolesByUser: { user1: 'viewer' } }),
+        actor: { userId: 'user1', source: 'sync' },
+        tenantScope: 'tenant-1',
+        actorTenantId: 'tenant-1',
+        actorTenantRole: 'editor',
+      }
+      const result = await executeCommand(
+        ctx,
+        envelope({ actor: { userId: 'user1', source: 'sync' } })
+      )
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+    })
+
+    it('denies when the tenant role was resolved for a different tenant', async () => {
+      const result = await executeCommand(tenantCtx({ actorTenantId: 'tenant-2' }), envelope())
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('denies tenant viewer/member membership roles', async () => {
+      for (const actorTenantRole of ['viewer', 'member']) {
+        const result = await executeCommand(tenantCtx({ actorTenantRole }), envelope())
+        expect(result.status).toBe('failed')
+        expect(result.error?.code).toBe('FORBIDDEN')
+      }
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('ignores a tenant role when no tenant scope is bound', async () => {
+      const result = await executeCommand(tenantCtx({ tenantScope: undefined }), envelope())
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
+    })
+
+    it('allows a custom tenant role holding a TenantAdminApi mutate grant', async () => {
+      const result = await executeCommand(tenantCtx({ actorTenantRole: 'support-lead' }), envelope())
+      expect(result.status).toBe('success')
+      expect(mockCreateEntry).toHaveBeenCalledTimes(1)
+      expect(rbacService.getEffectivePermissions).toHaveBeenCalledWith(
+        expect.anything(),
+        'tenant-1',
+        'support-lead'
+      )
+      expect(mockGetEffectivePermissions).toHaveBeenCalled()
+    })
+
+    it('denies a custom tenant role without grants', async () => {
+      const result = await executeCommand(tenantCtx({ actorTenantRole: 'auditor' }), envelope())
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('FORBIDDEN')
+      expect(mockCreateEntry).not.toHaveBeenCalled()
     })
   })
 

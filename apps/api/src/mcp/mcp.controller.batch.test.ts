@@ -23,6 +23,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 
 vi.mock('@/auth/auth', () => ({
   createAuth: vi.fn(() => ({})),
+  createAuthForEnv: vi.fn(() => ({})),
 }))
 
 vi.mock('@/auth/session-cache', () => ({

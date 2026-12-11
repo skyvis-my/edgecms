@@ -43,11 +43,16 @@ vi.mock('./local-db', async () => {
     commandQueue: {
       where: vi.fn().mockImplementation(() => ({
         equals: vi.fn().mockImplementation(() => ({
-          toArray: vi
-            .fn()
-            .mockImplementation(() =>
-              Promise.resolve(mockCommandQueueItems.filter((i) => i.status === 'pending'))
-            ),
+          toArray: vi.fn().mockImplementation(() => {
+            // Fixtures pushed without tenantSlug model rows queued in the
+            // global view, whose writers stamp '__global__' (ticket 7:
+            // unstamped rows are unassigned and never drain).
+            return Promise.resolve(
+              mockCommandQueueItems
+                .filter((i) => i.status === 'pending')
+                .map((i) => (i.tenantSlug === undefined ? { ...i, tenantSlug: '__global__' } : i))
+            )
+          }),
           count: vi.fn().mockResolvedValue(0),
         })),
       })),

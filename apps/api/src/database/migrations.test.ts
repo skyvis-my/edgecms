@@ -386,11 +386,12 @@ describe('journal guard (item 1)', () => {
     return dir
   }
 
-  test('fails closed on the current repo drift (blocks db:generate)', () => {
-    const { ok, errors } = checkMigrationJournal(MIGRATIONS_DIR)
-    expect(ok).toBe(false)
-    expect(errors.some((e: string) => e.includes('0026_perf_index_fixes'))).toBe(true)
-    expect(errors.some((e: string) => e.includes('duplicate migration prefix 0006'))).toBe(true)
+  test('passes on the reconciled repo state (bridge snapshot + frozen duplicate sets)', () => {
+    const { ok, errors, warnings } = checkMigrationJournal(MIGRATIONS_DIR)
+    expect(ok).toBe(true)
+    expect(errors).toEqual([])
+    expect(warnings.some((w: string) => w.includes('documented duplicate migration prefix 0006'))).toBe(true)
+    expect(warnings.some((w: string) => w.includes('documented duplicate migration prefix 0033'))).toBe(true)
   })
 
   test('passes when journal exactly matches SQL files', () => {

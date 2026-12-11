@@ -1,6 +1,5 @@
 import { Elysia } from 'elysia'
 import {
-  createRequestMetrics,
   defaultMetricsRegistry,
   type MetricsRegistry,
 } from '@/observability/metrics'
@@ -81,15 +80,26 @@ function capPathLabel(label: string): string {
 type ObservabilityCtx = {
   request: Request
   set: { status?: unknown; headers: Record<string, string | number | string[] | undefined> }
-  requestMetrics?: {
-    flush: (cb: (name: string, labels: Record<string, string>, value: number) => void) => void
-  }
   requestId?: string
   requestStartedAt?: number
   pathname?: string
   parsedUrl?: URL
   /** Elysia route template (e.g. /api/public/:collectionSlug/:entryIdOrSlug). */
   route?: string
+}
+
+/** Merge `total;dur=` into any Server-Timing the handler already set (e.g. the public cache breakdown). */
+function appendServerTiming(headers: MutableHeaders, durationMs: number) {
+  const totalTiming = `total;dur=${durationMs}`
+  const existingKey = Object.keys(headers).find((k) => k.toLowerCase() === 'server-timing')
+  const existing = existingKey ? headers[existingKey] : undefined
+  if (typeof existing === 'string' && existing.length > 0) {
+    if (!existing.includes('total;dur=')) {
+      headers[existingKey!] = `${existing}, ${totalTiming}`
+    }
+    return
+  }
+  headers[existingKey ?? 'Server-Timing'] = totalTiming
 }
 
 function finalizeObservability(
@@ -111,10 +121,6 @@ function finalizeObservability(
     typeof ctx.requestStartedAt === 'number'
       ? Math.max(0, Date.now() - ctx.requestStartedAt)
       : undefined
-
-  ctx.requestMetrics?.flush((name: string, labels: Record<string, string>, value: number) => {
-    metricsRegistry.add(name, labels, value)
-  })
 
   metricsRegistry.increment('http_requests_total', {
     method: ctx.request.method,
@@ -140,12 +146,22 @@ function finalizeObservability(
   const headers = ctx.set.headers as MutableHeaders
   headers['traceparent'] = traceparent
   headers['X-API-Version'] = API_VERSION
+  if (durationMs !== undefined) {
+    appendServerTiming(headers, durationMs)
+  }
 
-  applyApiSecurityHeaders(headers, pathname)
-  const url = ctx.parsedUrl ?? getRequestUrl(ctx.request)
-  const resolvedHstsHeader = typeof hstsHeader === 'function' ? hstsHeader() : hstsHeader
-  if (resolvedHstsHeader && url.protocol === 'https:') {
-    headers['Strict-Transport-Security'] = resolvedHstsHeader
+  // Ticket 44: the api-security plugin already applied the security
+  // headers (and HSTS) in onRequest — its X-Content-Type-Options write is
+  // the marker. Re-applying here paid a second full pass (incl. the
+  // GraphQL regexes) per request for identical values. Early-return
+  // responses (429/411/413/415) still rely on the onRequest pass.
+  if (headers['X-Content-Type-Options'] === undefined) {
+    applyApiSecurityHeaders(headers, pathname)
+    const url = ctx.parsedUrl ?? getRequestUrl(ctx.request)
+    const resolvedHstsHeader = typeof hstsHeader === 'function' ? hstsHeader() : hstsHeader
+    if (resolvedHstsHeader && url.protocol === 'https:') {
+      headers['Strict-Transport-Security'] = resolvedHstsHeader
+    }
   }
 
   if (level === 'failed') {
@@ -171,7 +187,7 @@ function finalizeObservability(
  * Elysia plugin for request observability and distributed tracing.
  *
  * Provides:
- * 1. Global context derivation: requestId, requestMetrics, metrics, parsedUrl, pathname
+ * 1. Global context derivation: requestId, metrics, parsedUrl, pathname
  * 2. Response lifecycle handling: batch metric flush, request completion logging,
  *    traceparent header, X-API-Version header, and security headers.
  */
@@ -185,7 +201,6 @@ export function createRequestObservabilityPlugin(options: RequestObservabilityOp
       return {
         requestId: getOrCreateRequestId(request),
         requestStartedAt: Date.now(),
-        requestMetrics: createRequestMetrics(),
         metrics: metricsRegistry,
         parsedUrl: url,
         pathname: url.pathname,

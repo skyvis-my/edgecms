@@ -22,8 +22,18 @@ const REDACTION_DENYLIST = [
   'apikey',
 ] as const
 
+const normalizedKeyCache = new Map<string, string>()
+const NORMALIZED_KEY_CACHE_MAX = 256
+
 function normalizeKey(key: string): string {
-  return key.toLowerCase().replace(/[^a-z0-9]/g, '')
+  // Ticket 44: field-name vocabulary is small and repeated per log call;
+  // memoize the lowercase+strip instead of recomputing per key per entry.
+  const cached = normalizedKeyCache.get(key)
+  if (cached !== undefined) return cached
+  const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (normalizedKeyCache.size >= NORMALIZED_KEY_CACHE_MAX) normalizedKeyCache.clear()
+  normalizedKeyCache.set(key, normalized)
+  return normalized
 }
 
 function isRedactedKey(key: string): boolean {
@@ -46,7 +56,22 @@ const SENSITIVE_TEXT_PATTERNS: Array<[RegExp, string]> = [
   ],
 ]
 
+// Cheap trigger scan: the three replaces below can only match when the text
+// carries a bearer/JWT marker or a `=`/`:` separator next to a credential
+// name — the overwhelmingly common log strings (method/path/status/ids)
+// skip all three passes (ticket 44).
+const SENSITIVE_HINT_RE =
+  /bearer|token|secret|password|passwd|authorization|cookie|apikey|api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token/i
+
 export function redactSensitiveText(text: string): string {
+  if (
+    !text.includes('eyJ') &&
+    !text.includes('=') &&
+    !text.includes(':') &&
+    !SENSITIVE_HINT_RE.test(text)
+  ) {
+    return text
+  }
   let out = text
   for (const [pattern, replacement] of SENSITIVE_TEXT_PATTERNS) {
     out = out.replace(pattern, replacement)

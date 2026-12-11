@@ -14,6 +14,7 @@ vi.mock('@/commands/engine', () => ({
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {
     findAll: vi.fn(),
+    findAllWithTruncation: vi.fn(),
     findBySlug: vi.fn(),
     findById: vi.fn(),
   },
@@ -43,6 +44,34 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     __resetPreviewReceiptStoreForTests()
+  })
+
+  // Ticket 48 (W1 F5): a JSON null / non-object body must return JSON-RPC
+  // -32600 Invalid Request instead of throwing on destructure (500).
+  it('returns -32600 for a null JSON-RPC body instead of throwing', async () => {
+    const response = await processMcpMessage(
+      ctx,
+      null as unknown as Parameters<typeof processMcpMessage>[1]
+    )
+
+    expect(response).toEqual({
+      jsonrpc: '2.0',
+      id: null,
+      error: {
+        code: -32600,
+        message: 'Invalid Request: body must be a JSON-RPC object',
+      },
+    })
+  })
+
+  it('returns -32600 for a non-object JSON-RPC body instead of throwing', async () => {
+    const response = await processMcpMessage(
+      ctx,
+      'ping' as unknown as Parameters<typeof processMcpMessage>[1]
+    )
+
+    expect(response.id).toBeNull()
+    expect(response.error?.code).toBe(-32600)
   })
 
   it('handles initialize handshake with MCP protocol specification', async () => {
@@ -102,7 +131,10 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
       },
     ]
 
-    ;(collectionsRepository.findAll as any).mockResolvedValue(mockCollections)
+    ;(collectionsRepository.findAllWithTruncation as any).mockResolvedValue({
+      rows: mockCollections,
+      truncated: false,
+    })
 
     const response = await processMcpMessage(ctx, {
       jsonrpc: '2.0',

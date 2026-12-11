@@ -1,293 +1,12 @@
 import { describe, expect, it, vi } from 'bun:test'
 
 const {
-  deliverWithRetry,
   signPayload,
+  signSerializedPayload,
   calculateBackoffDelay,
 } = await import(`../../webhooks/webhook-delivery.service?bypass=${Date.now()}`)
 
 describe('webhook delivery service', () => {
-  describe('deliverWithRetry', () => {
-    it('retries webhook delivery with backoff', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'temporary error' })
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'ok' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBeGreaterThan(1)
-      expect(result.success).toBe(true)
-    })
-
-    it('returns on first attempt when delivery succeeds immediately', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'ok' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(1)
-      expect(result.success).toBe(true)
-      expect(result.status).toBe(200)
-      expect(result.body).toBe('ok')
-      expect(deliver).toHaveBeenCalledTimes(1)
-    })
-
-    it('exhausts all retries when delivery always fails', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValue({ success: false, status: 503, body: 'service unavailable' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(3)
-      expect(result.success).toBe(false)
-      expect(result.status).toBe(503)
-      expect(result.body).toBe('service unavailable')
-      expect(deliver).toHaveBeenCalledTimes(3)
-    })
-
-    it('calls backoff between retries but not after last attempt', async () => {
-      const waitFn = vi.fn<(s: number) => Promise<void>>().mockResolvedValue(undefined)
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValue({ success: false, status: 500, body: 'error' })
-
-      await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: (attempt: number) => attempt * 10,
-        wait: waitFn,
-      })
-
-      // Wait should be called between attempts, not after the final one
-      expect(waitFn).toHaveBeenCalledTimes(2)
-      expect(waitFn).toHaveBeenNthCalledWith(1, 10) // attempt 1
-      expect(waitFn).toHaveBeenNthCalledWith(2, 20) // attempt 2
-    })
-
-    it('succeeds on the last retry attempt', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'error' })
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'error' })
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'finally ok' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(3)
-      expect(result.success).toBe(true)
-      expect(result.body).toBe('finally ok')
-    })
-
-    it('handles maxRetries of 1 with no retries', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'error' })
-
-      const waitFn = vi.fn<(s: number) => Promise<void>>().mockResolvedValue(undefined)
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 1,
-        backoffDelaySeconds: () => 0,
-        wait: waitFn,
-      })
-
-      expect(result.attempts).toBe(1)
-      expect(result.success).toBe(false)
-      expect(deliver).toHaveBeenCalledTimes(1)
-      expect(waitFn).not.toHaveBeenCalled()
-    })
-
-    it('clamps maxRetries of 0 to at least 1 attempt', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'ok' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 0,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(1)
-      expect(result.success).toBe(true)
-    })
-
-    it('preserves error response details from last failed attempt', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 502, body: 'bad gateway' })
-        .mockResolvedValueOnce({ success: false, status: 429, body: 'rate limited' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 2,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.success).toBe(false)
-      expect(result.status).toBe(429)
-      expect(result.body).toBe('rate limited')
-    })
-
-    it('clamps negative maxRetries to at least 1 attempt', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'ok' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: -5,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(1)
-      expect(result.success).toBe(true)
-      expect(deliver).toHaveBeenCalledTimes(1)
-    })
-
-    it('uses default backoffDelaySeconds when not provided', async () => {
-      const waitFn = vi.fn<(s: number) => Promise<void>>().mockResolvedValue(undefined)
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'error' })
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'ok' })
-
-      await deliverWithRetry(deliver, {
-        maxRetries: 2,
-        wait: waitFn,
-      })
-
-      // Default backoff for attempt 1 should be calculateBackoffDelay(1) = 10
-      expect(waitFn).toHaveBeenCalledTimes(1)
-      expect(waitFn).toHaveBeenCalledWith(10)
-    })
-
-    it('handles deliver function that throws an error', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockRejectedValueOnce(new Error('Network timeout'))
-
-      await expect(
-        deliverWithRetry(deliver, {
-          maxRetries: 3,
-          backoffDelaySeconds: () => 0,
-          wait: async () => undefined,
-        })
-      ).rejects.toThrow('Network timeout')
-    })
-
-    it('stops retrying immediately after first success even with many retries left', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: true, status: 201, body: 'created' })
-
-      const waitFn = vi.fn<(s: number) => Promise<void>>().mockResolvedValue(undefined)
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 10,
-        backoffDelaySeconds: () => 0,
-        wait: waitFn,
-      })
-
-      expect(result.attempts).toBe(1)
-      expect(result.success).toBe(true)
-      expect(result.status).toBe(201)
-      expect(deliver).toHaveBeenCalledTimes(1)
-      expect(waitFn).not.toHaveBeenCalled()
-    })
-
-    it('handles alternating success/failure (succeeds on 2nd attempt)', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 408, body: 'timeout' })
-        .mockResolvedValueOnce({ success: true, status: 200, body: 'recovered' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 5,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.attempts).toBe(2)
-      expect(result.success).toBe(true)
-      expect(result.body).toBe('recovered')
-      expect(deliver).toHaveBeenCalledTimes(2)
-    })
-
-    it('tracks status changes across retries in final result', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: false, status: 500, body: 'internal error' })
-        .mockResolvedValueOnce({ success: false, status: 503, body: 'service unavailable' })
-        .mockResolvedValueOnce({ success: false, status: 504, body: 'gateway timeout' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      // Should have the last attempt's result
-      expect(result.status).toBe(504)
-      expect(result.body).toBe('gateway timeout')
-      expect(result.attempts).toBe(3)
-    })
-
-    it('handles empty body in delivery result', async () => {
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValueOnce({ success: true, status: 204, body: '' })
-
-      const result = await deliverWithRetry(deliver, {
-        maxRetries: 3,
-        backoffDelaySeconds: () => 0,
-        wait: async () => undefined,
-      })
-
-      expect(result.success).toBe(true)
-      expect(result.status).toBe(204)
-      expect(result.body).toBe('')
-      expect(result.attempts).toBe(1)
-    })
-
-    it('passes correct attempt number to backoffDelaySeconds', async () => {
-      const backoffFn = vi.fn<(n: number) => number>().mockReturnValue(0)
-      const deliver = vi
-        .fn<() => Promise<{ success: boolean; status: number; body: string }>>()
-        .mockResolvedValue({ success: false, status: 500, body: 'error' })
-
-      await deliverWithRetry(deliver, {
-        maxRetries: 4,
-        backoffDelaySeconds: backoffFn,
-        wait: async () => undefined,
-      })
-
-      // backoff is called between attempts, not after the last one
-      expect(backoffFn).toHaveBeenCalledTimes(3)
-      expect(backoffFn).toHaveBeenNthCalledWith(1, 1)
-      expect(backoffFn).toHaveBeenNthCalledWith(2, 2)
-      expect(backoffFn).toHaveBeenNthCalledWith(3, 3)
-    })
-  })
-
   describe('calculateBackoffDelay', () => {
     it('returns 10 seconds for first attempt', () => {
       expect(calculateBackoffDelay(1)).toBe(10)
@@ -307,18 +26,27 @@ describe('webhook delivery service', () => {
       expect(calculateBackoffDelay(5)).toBe(810)
     })
 
-    it('returns 2430 seconds for sixth attempt', () => {
-      expect(calculateBackoffDelay(6)).toBe(2430)
+    it('caps the exponential component at 900 seconds', () => {
+      // 10 * 3^5 = 2430 uncapped; the ceiling keeps late attempts bounded.
+      expect(calculateBackoffDelay(6)).toBe(900)
+      expect(calculateBackoffDelay(10)).toBe(900)
     })
 
-    it('returns correct value for attempt 0', () => {
-      // 10 * 3^(-1) = 10/3 = 3.333...
-      const result = calculateBackoffDelay(0)
-      expect(result).toBeCloseTo(10 / 3, 5)
+    it('treats attempt 0 as the first attempt', () => {
+      expect(calculateBackoffDelay(0)).toBe(10)
     })
 
-    it('grows exponentially (each value is 3x the previous)', () => {
-      for (let i = 1; i <= 5; i++) {
+    it('honors a Retry-After floor above the exponential base', () => {
+      expect(calculateBackoffDelay(1, 120)).toBe(120)
+      expect(calculateBackoffDelay(3, 30)).toBe(90)
+    })
+
+    it('caps a Retry-After floor at 3600 seconds', () => {
+      expect(calculateBackoffDelay(1, 99999)).toBe(3600)
+    })
+
+    it('grows exponentially (each value is 3x the previous) below the cap', () => {
+      for (let i = 1; i <= 4; i++) {
         const current = calculateBackoffDelay(i)
         const next = calculateBackoffDelay(i + 1)
         expect(next / current).toBe(3)
@@ -346,6 +74,16 @@ describe('webhook delivery service', () => {
       const headers = await signPayload(secret, payload)
 
       expect(headers['x-edgecms-signature']).toBe(headers['x-webhook-signature'])
+    })
+
+    it('signSerializedPayload matches signPayload for the same payload', async () => {
+      const payload = { event: 'entry.published', data: { id: '42' } }
+      const secret = 'serialized-secret'
+
+      const viaObject = await signPayload(secret, payload)
+      const viaString = await signSerializedPayload(secret, JSON.stringify(payload))
+
+      expect(viaString).toEqual(viaObject)
     })
 
     it('produces different signatures for different payloads', async () => {

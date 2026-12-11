@@ -79,11 +79,11 @@ describe('tenants api hooks', () => {
     const { wrapper } = createWrapper()
     const list = renderHook(() => useTenants(), { wrapper })
     await waitFor(() => expect(list.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/tenants')
+    expect(edenGet).toHaveBeenCalledWith('/admin/tenants', expect.objectContaining({ signal: expect.any(AbortSignal) }))
 
     const detail = renderHook(() => useTenant('acme'), { wrapper })
     await waitFor(() => expect(detail.result.current.isSuccess).toBe(true))
-    expect(edenGet).toHaveBeenCalledWith('/admin/tenants/acme')
+    expect(edenGet).toHaveBeenCalledWith('/admin/tenants/acme', expect.objectContaining({ signal: expect.any(AbortSignal) }))
   })
 
   it('create/update/delete and user membership mutations invalidate proper keys', async () => {

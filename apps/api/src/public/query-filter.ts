@@ -75,8 +75,18 @@ export function parsePublicFilters(
   const sort: ParsedSort[] = []
   if (sortParam) {
     const sortFields = sortParam.split(',').map((s) => s.trim())
+    // Examined-term cap (W5-03 P3): the loop previously broke only after 10
+    // VALID sorts, so thousands of invalid terms accumulated thousands of
+    // errors (joined into the 400 body). Bound examined terms and report
+    // once.
+    const MAX_SORT_TERMS_EXAMINED = 50
+    let sortTermsExamined = 0
     for (const sortField of sortFields) {
       if (!sortField) continue
+      if (++sortTermsExamined > MAX_SORT_TERMS_EXAMINED) {
+        errors.push(`Too many sort terms. Max: ${MAX_SORT_TERMS_EXAMINED} examined`)
+        break
+      }
       if (sort.length >= MAX_SORT_FIELDS) {
         errors.push(`Too many sort fields. Max: ${MAX_SORT_FIELDS}`)
         break
@@ -114,6 +124,13 @@ export function parsePublicFilters(
 
     const field = match[1]!
     const operatorStr = match[2] ?? 'eq'
+
+    // Field-name length gate BEFORE any error message quotes the field
+    // (response amplification via a multi-KB field name, W5-03 P3).
+    if (field.length > MAX_VALUE_LEN) {
+      errors.push(`Filter field exceeds max length ${MAX_VALUE_LEN} characters`)
+      continue
+    }
 
     if (!isValidOperator(operatorStr)) {
       errors.push(
@@ -201,7 +218,8 @@ function dataRootField(field: string): string {
  * shapes: `contains` (LIKE `%…%` full scan) and `data.*` sorts (temp-btree
  * scans over json_extract).
  *
- * - `searchFields == null` (never configured): passthrough for compat.
+ * - `searchFields == null` (never configured): treated as an empty
+ *   allowlist (expensive shapes denied — default-deny).
  * - Otherwise only allowlisted root fields may use `contains` or be sorted.
  *   Rejected filters/sorts are dropped and reported in `errors`.
  * - All other operators on `data.*` (eq, in, …) stay allowed; abuse is still
@@ -212,10 +230,11 @@ export function enforceSearchAllowlist(
   sort: ParsedSort[],
   searchFields: string[] | null | undefined
 ): EnforcedPublicQuery {
-  if (searchFields == null) {
-    return { filters, sort, errors: [] }
-  }
-  const allowed = new Set(searchFields)
+  // Null (never configured) denies the expensive shapes: an unconfigured
+  // collection still gets eq/in/etc. on data.* but no LIKE scans or JSON
+  // sorts. This gate runs only on the anonymous public path (admin surfaces
+  // build conditions directly), so default-deny here cannot lock editors out.
+  const allowed = new Set(searchFields ?? [])
   const errors: string[] = []
   const keptFilters = filters.filter((filter) => {
     if (filter.field.startsWith('data.') && filter.operator === 'contains') {
@@ -243,12 +262,20 @@ export function enforceSearchAllowlist(
  * `sha256Hex` (src/ai/preview-receipt.service.ts) — kept local so this module
  * stays free of service imports on the public read hot path.
  */
+const utf8Encoder = new TextEncoder()
+
 async function sha256HexPrefix(input: string, length: number): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(input))
-  return [...new Uint8Array(digest)]
-    .map((byte) => byte.toString(16).padStart(2, '0'))
-    .join('')
-    .slice(0, length)
+  const digest = await crypto.subtle.digest('SHA-256', utf8Encoder.encode(input))
+  const bytes = new Uint8Array(digest)
+  // Hex-encode only the bytes the prefix needs (8 for a 16-char prefix).
+  const needed = Math.ceil(length / 2)
+  let hex = ''
+  for (let i = 0; i < needed; i++) {
+    const byte = bytes[i]
+    if (byte === undefined) break
+    hex += byte.toString(16).padStart(2, '0')
+  }
+  return hex.slice(0, length)
 }
 
 /** Codepoint compare: locale-aware sorting is not stable across runtimes. */
@@ -280,9 +307,11 @@ function canonicalFilterParams(filters: ParsedFilter[], sort: ParsedSort[]): str
     const key = JSON.stringify(normalized)
     if (!uniqueFilters.has(key)) uniqueFilters.set(key, normalized)
   }
-  const normalizedFilters = [...uniqueFilters.values()].sort((a, b) =>
-    compareCodepoints(JSON.stringify(a), JSON.stringify(b))
-  )
+  // Decorate-sort-undecorate: the Map key already IS the canonical string,
+  // so sorting pairs by it avoids re-stringifying per comparison.
+  const decoratedFilters = [...uniqueFilters.entries()].map(([key, value]) => ({ key, value }))
+  decoratedFilters.sort((a, b) => compareCodepoints(a.key, b.key))
+  const normalizedFilters = decoratedFilters.map((entry) => entry.value)
 
   const seenSorts = new Set<string>()
   const normalizedSorts: ParsedSort[] = []
@@ -393,18 +422,30 @@ function applyOperator(
       // MAX_VALUE_LEN while the parse was given a different (or no) ceiling would
       // silently search for a substring nobody asked for.
       const needle = valueMaxLen === null ? String(v) : String(v).slice(0, valueMaxLen)
-      return sql`${column} LIKE ${'%' + needle + '%'}`
+      // Literal substring semantics: `%`/`_`/`\` in the needle are escaped so
+      // they cannot act as wildcards (the assets search path already does this
+      // via likeLiteral + ESCAPE).
+      const escaped = needle.replace(/[\%_]/g, (char) => `\${char}`)
+      return sql`${column} LIKE ${'%' + escaped + '%'} ESCAPE ${'\\'}`
     }
     case 'in': {
       if (!Array.isArray(value) || value.length === 0) return null
-      const capped = value.slice(0, MAX_IN_VALUES)
-      const placeholders = capped.map((val) => sql`${val}`)
+      if (value.length > MAX_IN_VALUES) {
+        throw new Error(
+          `buildDrizzleConditions received ${value.length} IN values over the ${MAX_IN_VALUES} cap; filters must pass through parsePublicFilters`
+        )
+      }
+      const placeholders = value.map((val) => sql`${val}`)
       return sql`${column} IN (${sql.join(placeholders, sql`, `)})`
     }
     case 'not_in': {
       if (!Array.isArray(value) || value.length === 0) return null
-      const capped = value.slice(0, MAX_IN_VALUES)
-      const placeholders = capped.map((val) => sql`${val}`)
+      if (value.length > MAX_IN_VALUES) {
+        throw new Error(
+          `buildDrizzleConditions received ${value.length} NOT IN values over the ${MAX_IN_VALUES} cap; filters must pass through parsePublicFilters`
+        )
+      }
+      const placeholders = value.map((val) => sql`${val}`)
       return sql`${column} NOT IN (${sql.join(placeholders, sql`, `)})`
     }
     case 'exists': {

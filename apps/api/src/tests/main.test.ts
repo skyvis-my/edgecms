@@ -51,6 +51,7 @@ mock.module('cloudflare:workers', () => ({
 
 mock.module('@/auth/auth', () => ({
   createAuth: mockCreateAuth,
+  createAuthForEnv: mockCreateAuth,
 }))
 
 mock.module('@/tenants/tenants.service', () => ({
@@ -388,7 +389,10 @@ describe('Main API app (Elysia integration)', () => {
 
     const response = await app.handle(new Request('http://localhost/api/auth/sign-in/email', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'content-length': String(new TextEncoder().encode(JSON.stringify(credentials)).byteLength),
+      },
       body: JSON.stringify(credentials),
     }))
 
@@ -445,6 +449,11 @@ describe('Main API app (Elysia integration)', () => {
     const app = await importApp()
     buildMockAuth(null)
 
+    const forgedPayload = JSON.stringify({
+      type: 'entry.create',
+      payload: {},
+      actor: { userId: 'forged-user', source: 'admin' },
+    })
     const response = await app.handle(
       new Request('http://localhost/api/admin/commands', {
         method: 'POST',
@@ -453,12 +462,9 @@ describe('Main API app (Elysia integration)', () => {
           'x-edge-role': 'admin',
           'x-edge-actor-id': 'forged-user',
           'content-type': 'application/json',
+          'content-length': String(new TextEncoder().encode(forgedPayload).byteLength),
         },
-        body: JSON.stringify({
-          type: 'entry.create',
-          payload: {},
-          actor: { userId: 'forged-user', source: 'admin' },
-        }),
+        body: forgedPayload,
       })
     )
 
@@ -473,6 +479,7 @@ describe('Main API app (Elysia integration)', () => {
         method: 'POST',
         headers: {
           'content-type': 'text/plain',
+          'content-length': '28',
         },
         body: 'invalid content type payload',
       })
@@ -822,18 +829,19 @@ describe('Main API app (Elysia integration)', () => {
   it('rate-limits invalid CSRF attempts before returning CSRF errors', async () => {
     const app = await importApp()
     buildMockAuth(null)
+    const csrfPayload = JSON.stringify({
+      type: 'createEntry',
+      payload: {},
+      actor: { userId: 'invalid-csrf-user', source: 'admin' },
+      timestamp: '2026-06-01T00:00:00.000Z',
+    })
 
     for (let i = 0; i < 60; i++) {
       const response = await app.handle(
         new Request('http://localhost/api/admin/commands', {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({
-            type: 'createEntry',
-            payload: {},
-            actor: { userId: 'invalid-csrf-user', source: 'admin' },
-            timestamp: '2026-06-01T00:00:00.000Z',
-          }),
+          headers: { 'content-type': 'application/json', 'content-length': String(new TextEncoder().encode(csrfPayload).byteLength) },
+          body: csrfPayload,
         })
       )
       expect(response.status).toBe(403)
@@ -842,13 +850,8 @@ describe('Main API app (Elysia integration)', () => {
     const blocked = await app.handle(
       new Request('http://localhost/api/admin/commands', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          type: 'createEntry',
-          payload: {},
-          actor: { userId: 'invalid-csrf-user', source: 'admin' },
-          timestamp: '2026-06-01T00:00:00.000Z',
-        }),
+        headers: { 'content-type': 'application/json', 'content-length': String(new TextEncoder().encode(csrfPayload).byteLength) },
+        body: csrfPayload,
       })
     )
 

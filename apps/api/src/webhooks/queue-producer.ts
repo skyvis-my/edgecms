@@ -54,13 +54,21 @@ export interface WebhookQueueMessage {
    * Stable correlation identity for this delivery, set by the producer at
    * enqueue time. Cloudflare Queue msg.retry() redelivers the SAME body, so
    * every attempt of one delivery shares this id and receivers can correlate
-   * retries. It anchors on the originating HTTP request's id when event
-   * metadata carries one (metadata.requestId), otherwise on the stable event
-   * id (which equals the command's outboxEventId for command events).
+   * retries. It anchors on the EVENT id (unique per event): anchoring on the
+   * originating HTTP request id instead would collide across the distinct
+   * events one bulk request emits, and receivers deduping on x-request-id
+   * would drop real deliveries as duplicates. The originating request id
+   * rides separately in originRequestId for trace continuity.
    * Optional only for backward compatibility with in-flight legacy messages.
    * Never carries secrets or auth headers.
    */
   correlationId?: string
+  /**
+   * Originating HTTP request id from event metadata (metadata.requestId),
+   * when the emit site propagated one. Used only to continue the inbound
+   * trace (traceparent) — never as the dedup/correlation identity.
+   */
+  originRequestId?: string
 }
 
 const QUEUE_MAX_RETRIES = 5
@@ -106,25 +114,31 @@ function normalizeQueueMaxRetries(value: number): number {
 /**
  * Resolve the stable correlation identity for a delivery at enqueue time.
  *
- * Priority:
- * 1. metadata.requestId — the originating HTTP request's id. The command
- *    engine threads it (`deriveWebhookEvent` emits `metadata.requestId` from
- *    `ctx.requestMeta.requestId`, engine.ts:913), so a delivery can be tied to
- *    the inbound request trace. It is absent for events raised outside a
- *    request (the scheduler, backfill), which is why it is preferred rather
- *    than required.
- * 2. event.id — the stable event id (equals the command's outboxEventId for
- *    command events), which links the delivery back to the originating
- *    request's committed command/outbox row.
+ * correlationId anchors on event.id (the stable event id, equal to the
+ * command's outboxEventId for command events) because it is unique PER
+ * EVENT. The originating HTTP request id (metadata.requestId, threaded by
+ * the command engine from ctx.requestMeta.requestId) is shared by every
+ * event one request emits — bulk commands included — so anchoring on it
+ * collides distinct deliveries under one x-request-id and receiver-side
+ * dedup drops them. It is carried separately as originRequestId purely so
+ * the consumer can continue the inbound traceparent.
  *
- * Queue message bodies are immutable across msg.retry(), so a producer-set
- * id is shared by every retry of the same delivery.
+ * Queue message bodies are immutable across msg.retry(), so producer-set
+ * ids are shared by every retry of the same delivery.
  */
 function resolveCorrelationId(event: WebhookEvent): string {
+  const eventId = typeof event.id === 'string' ? event.id.trim() : ''
+  if (eventId) return eventId
   const metadata = event.data.metadata as { requestId?: unknown } | undefined
   const requestId = typeof metadata?.requestId === 'string' ? metadata.requestId.trim() : ''
-  if (requestId && requestId.length <= 64) return requestId
-  return event.id
+  return requestId || event.id
+}
+
+function resolveOriginRequestId(event: WebhookEvent): string | undefined {
+  const metadata = event.data.metadata as { requestId?: unknown } | undefined
+  const requestId = typeof metadata?.requestId === 'string' ? metadata.requestId.trim() : ''
+  if (!requestId || requestId.length > 64) return undefined
+  return requestId === resolveCorrelationId(event) ? undefined : requestId
 }
 
 type WebhookRow = typeof webhooks.$inferSelect
@@ -155,6 +169,7 @@ export function toQueueMessages(
     // them from the webhooks table (D1) before each delivery attempt.
     // correlationId carries only a non-secret trace identity.
     correlationId: resolveCorrelationId(event),
+    originRequestId: resolveOriginRequestId(event),
     maxRetries: normalizeQueueMaxRetries(webhook.retryMaxRetries),
     timeout: webhook.retryTimeout,
     tenantId: eventScope,

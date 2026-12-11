@@ -2,9 +2,22 @@ function normalizeEmail(email: string): string {
   return email.trim().toLowerCase()
 }
 
+const parsedSuperAdminEmailsCache = new Map<string, string[]>()
+
 export function parseSuperAdminEmails(raw: string | undefined): string[] {
   if (!raw) return []
-  return [...new Set(raw.split(',').map(normalizeEmail).filter(Boolean))]
+  // Called on authorized requests with the same env string; memoize by raw
+  // value (bounded: env strings are few and startup-fixed in practice).
+  // Callers only read the result (membership checks).
+  const cached = parsedSuperAdminEmailsCache.get(raw)
+  if (cached) return cached
+  const parsed = [...new Set(raw.split(',').map(normalizeEmail).filter(Boolean))]
+  if (parsedSuperAdminEmailsCache.size >= 16) {
+    const oldest = parsedSuperAdminEmailsCache.keys().next().value
+    if (oldest !== undefined) parsedSuperAdminEmailsCache.delete(oldest)
+  }
+  parsedSuperAdminEmailsCache.set(raw, parsed)
+  return parsed
 }
 
 /**

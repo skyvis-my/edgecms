@@ -207,7 +207,9 @@ describe('the cap bounds the TOTAL fan-out, not each statement (P3)', () => {
     ])
 
     expect(result.keys).toEqual([shared])
-    expect(result.scanned).toBe(2)
+    // W5-03: DISTINCT collapses the shared key inside the single chunk, so
+    // one distinct row is scanned (was 2 raw rows pre-DISTINCT).
+    expect(result.scanned).toBe(1)
     expect(result.truncated).toBe(false)
   })
 
@@ -314,10 +316,12 @@ describe('a truncated read cannot certify the purge (P5)', () => {
   it('a read failure still propagates rather than reporting an empty success', async () => {
     await seedKeys(2, TAG, 't1')
     const failingDb = {
-      select: () => ({
+      selectDistinct: () => ({
         from: () => ({
           where: () => ({
-            limit: () => Promise.reject(new Error('d1 timeout while draining the purge index')),
+            orderBy: () => ({
+              limit: () => Promise.reject(new Error('d1 timeout while draining the purge index')),
+            }),
           }),
         }),
       }),

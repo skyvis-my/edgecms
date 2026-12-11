@@ -96,9 +96,9 @@ export const scheduleIntentsRepository = {
       tenantScope?: string
       status: Extract<ScheduleIntentStatus, 'pending' | 'cancelled'>
     }
-  ): Promise<void> {
+  ): Promise<boolean> {
     try {
-      if (!hasUpdate(db) && !hasInsert(db)) return
+      if (!hasUpdate(db) && !hasInsert(db)) return true
       const now = new Date().toISOString()
       // R7 defect 4: tenant_scope records the DO partition the ARM lives in.
       // A write with NO explicit scope (scopeless cancel / relay sweep) must
@@ -115,6 +115,10 @@ export const scheduleIntentsRepository = {
             scheduledAt: input.scheduledAt,
             ...(hasScopedInput ? { tenantScope: scope } : {}),
             status: input.status,
+            // Fresh pending/cancelled write = fresh lifecycle: reset the
+            // exhaustion counter, or a reschedule after MAX_ATTEMPTS stays
+            // invisible to claimPending forever (W5-08).
+            attempts: 0,
             nextAttemptAt: null,
             updatedAt: now,
           })
@@ -126,9 +130,9 @@ export const scheduleIntentsRepository = {
           )
           .returning({ id: scheduleIntents.id })
           .catch(() => [] as Array<{ id: string }>)
-        if (updated.length > 0) return
+        if (updated.length > 0) return true
       }
-      if (!hasInsert(db)) return
+      if (!hasInsert(db)) return true
       const builder = db.insert(scheduleIntents).values({
         id: crypto.randomUUID(),
         entryId: input.entryId,
@@ -150,22 +154,25 @@ export const scheduleIntentsRepository = {
             scheduledAt: input.scheduledAt,
             ...(hasScopedInput ? { tenantScope: scope } : {}),
             status: input.status,
+            attempts: 0,
             nextAttemptAt: null,
             updatedAt: now,
           },
         })
-        return
+        return true
       }
       await builder
+      return true
     } catch (err) {
       // UNIQUE race (concurrent upsert won) is benign; anything else is logged
       // but never fails the calling command.
-      if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return
+      if (err instanceof Error && /unique|SQLITE_CONSTRAINT/i.test(err.message)) return true
       logger.error('schedule_intent_write_failed', {
         entryId: input.entryId,
         transitionType: input.transitionType,
         error: err instanceof Error ? err.message : String(err),
       })
+      return false
     }
   },
 
@@ -611,6 +618,20 @@ export type ScheduleSweepResult = {
  *   cancel keeps the row open so the next sweep re-issues it.
  * DO failures keep the intent open with a backoff. Never throws.
  */
+
+/** Epoch-millis timestamp equality for the sweeper's stale check: writers
+ * store the payload string verbatim on both entry and intent today, but
+ * ISO formats ('...Z' vs '...+00:00') for the same instant must not read
+ * as a reschedule (W5-08 P3). Identical strings always match; unparsable
+ * values fall back to string equality. */
+function scheduleTimestampsMatch(a: string | null, b: string | null): boolean {
+  if (a === b) return true
+  if (a == null || b == null) return false
+  const am = Date.parse(a)
+  const bm = Date.parse(b)
+  return Number.isFinite(am) && Number.isFinite(bm) && am === bm
+}
+
 export async function sweepScheduleIntents(
   db: Database,
   env: Env,
@@ -641,9 +662,57 @@ export async function sweepScheduleIntents(
     const transition = intent.transitionType as ScheduleTransitionType
     try {
       if (intent.status === 'cancelled') {
+        // Re-read before disarming either DO arm (W5-08): the claim snapshot
+        // can be stale — a reschedule between claim and cancel rewrites the
+        // row (pending, nextAttemptAt null) and arms a NEW transition.
+        // Cancelling both arms unconditionally would kill that live arm;
+        // the fenced markDone below cannot undo a DO cancel already sent.
+        if (hasSelect(db)) {
+          const current = await db
+            .select({
+              status: scheduleIntents.status,
+              nextAttemptAt: scheduleIntents.nextAttemptAt,
+            })
+            .from(scheduleIntents)
+            .where(
+              and(
+                eq(scheduleIntents.entryId, intent.entryId),
+                eq(scheduleIntents.transitionType, transition)
+              )
+            )
+            .get()
+            .catch(() => undefined)
+          if (
+            !current ||
+            current.status !== 'cancelled' ||
+            current.nextAttemptAt !== intent.nextAttemptAt
+          ) {
+            logger.warn('schedule_sweep_cancel_superseded', {
+              entryId: intent.entryId,
+              transitionType: transition,
+              tenantScope: intent.tenantScope,
+            })
+            result.failed++
+            continue
+          }
+        }
         await cancelScheduleDO(env, intent.entryId, 'publish', { tenantScope: intent.tenantScope })
         await cancelScheduleDO(env, intent.entryId, 'unpublish', { tenantScope: intent.tenantScope })
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition, intent.nextAttemptAt)
+        const settled = await scheduleIntentsRepository.markDone(
+          db,
+          intent.entryId,
+          transition,
+          intent.nextAttemptAt
+        )
+        if (!settled) {
+          logger.warn('schedule_sweep_cancel_settle_fenced_out', {
+            entryId: intent.entryId,
+            transitionType: transition,
+            tenantScope: intent.tenantScope,
+          })
+          result.failed++
+          continue
+        }
         result.cancelled++
         continue
       }
@@ -705,9 +774,49 @@ export async function sweepScheduleIntents(
             ? entry.publishAt
             : null
           : entry.unpublishAt
-      if (liveTimestamp !== intent.scheduledAt) {
+      if (!scheduleTimestampsMatch(liveTimestamp, intent.scheduledAt)) {
         // Rescheduled, cancelled, or fired elsewhere — intent superseded.
-        await scheduleIntentsRepository.markDone(db, intent.entryId, transition, intent.nextAttemptAt)
+        // Disarm the DO arm FIRST (W5-08, mirroring the missing-entry
+        // branch): settling the intent while the old arm stays queued
+        // leaves a zombie transition the DO must abort at fire time. A
+        // failed cancel leaves the row open with backoff for the next
+        // sweep instead of reading as done.
+        try {
+          await cancelScheduleDO(env, intent.entryId, transition, {
+            tenantScope: intent.tenantScope,
+          })
+        } catch (err) {
+          logger.warn('schedule_sweep_stale_teardown_failed', {
+            entryId: intent.entryId,
+            transitionType: transition,
+            tenantScope: intent.tenantScope,
+            error: err instanceof Error ? err.message : String(err),
+            retryable: true,
+          })
+          await scheduleIntentsRepository.markFailed(
+            db,
+            intent.entryId,
+            transition,
+            intent.nextAttemptAt
+          )
+          result.failed++
+          continue
+        }
+        const settled = await scheduleIntentsRepository.markDone(
+          db,
+          intent.entryId,
+          transition,
+          intent.nextAttemptAt
+        )
+        if (!settled) {
+          logger.warn('schedule_sweep_stale_settle_fenced_out', {
+            entryId: intent.entryId,
+            transitionType: transition,
+            tenantScope: intent.tenantScope,
+          })
+          result.failed++
+          continue
+        }
         result.stale++
         continue
       }

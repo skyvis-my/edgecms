@@ -42,7 +42,7 @@ export const pluginsKeys = {
 export function usePlugins() {
   return useQuery({
     queryKey: pluginsKeys.all,
-    queryFn: async () => edenGet<PluginStatus[]>('/admin/plugins'),
+    queryFn: async ({ signal }) => edenGet<PluginStatus[]>('/admin/plugins', { signal }),
   })
 }
 

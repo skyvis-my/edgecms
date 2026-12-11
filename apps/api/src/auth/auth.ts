@@ -1,7 +1,21 @@
 import { betterAuth } from 'better-auth'
+import { createAuthMiddleware } from 'better-auth/api'
 import { drizzleAdapter } from 'better-auth/adapters/drizzle'
 import { drizzle } from 'drizzle-orm/d1'
+import { createDb } from '@/database/db'
 import * as schema from '@/database/schema'
+import { isDevEnvironment } from '@/env'
+import {
+  resolveAuthPolicies,
+  type AuthEmailSender,
+  type AuthPolicies,
+} from './auth-policies'
+import { enforceSignupPolicy, enforceSuperAdminEmailSignup } from './signup-policy'
+import { parseSuperAdminEmails } from './super-admin'
+import {
+  PLACEHOLDER_AUTH_SECRET_MESSAGE,
+  isPlaceholderAuthSecret,
+} from '@/auth/secret-placeholders'
 import { incrementMetric } from '@/observability/metrics'
 import { logger } from '@/observability/logger'
 
@@ -117,6 +131,21 @@ async function revokeOtherSessionsAfterPasswordChange(
  * })
  * ```
  */
+const DEFAULT_POLICIES: AuthPolicies = { signupPolicy: 'open' }
+
+const senderIds = new WeakMap<AuthEmailSender, number>()
+let nextSenderId = 1
+
+function senderKey(sender: AuthEmailSender | undefined): string {
+  if (!sender) return ''
+  let id = senderIds.get(sender)
+  if (id === undefined) {
+    id = nextSenderId++
+    senderIds.set(sender, id)
+  }
+  return String(id)
+}
+
 const authCache = new WeakMap<object, Map<string, any>>()
 const activeAuthMaps = new Set<Map<string, any>>()
 
@@ -133,7 +162,10 @@ function buildOptionsKey(options?: {
     clientId?: string
     clientSecret?: string
   }
+  policies?: AuthPolicies
+  superAdminEmails?: string[]
 }): string {
+  const policies = options?.policies ?? DEFAULT_POLICIES
   return [
     options?.secret ?? '',
     options?.baseURL ?? '',
@@ -143,6 +175,9 @@ function buildOptionsKey(options?: {
     options?.entra?.tenantId ?? '',
     options?.google?.clientId ?? '',
     options?.google?.clientSecret ?? '',
+    policies.signupPolicy,
+    senderKey(policies.emailSender),
+    (options?.superAdminEmails ?? []).join(','),
   ].join('::')
 }
 
@@ -168,11 +203,16 @@ export function createAuth(
       clientId?: string
       clientSecret?: string
     }
+    policies?: AuthPolicies
+    superAdminEmails?: string[]
   }
 ) {
   const secret = options?.secret?.trim()
   if (!secret || secret.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
+  }
+  if (isPlaceholderAuthSecret(secret)) {
+    throw new Error(`BETTER_AUTH_SECRET ${PLACEHOLDER_AUTH_SECRET_MESSAGE}`)
   }
 
   const cacheKey = buildOptionsKey(options)
@@ -184,6 +224,10 @@ export function createAuth(
   }
 
   const db = drizzle(d1, { schema })
+  const gateDb = createDb(d1)
+  const policies = options?.policies ?? DEFAULT_POLICIES
+  const emailSender = policies.emailSender
+  const superAdminEmails = options?.superAdminEmails ?? []
   // Localhost origins are development conveniences. Trusting them unconditionally
   // lets any local process mint cross-site auth requests against staging and
   // production, so they are opt-in: callers pass isDevEnvironment(env).
@@ -223,11 +267,28 @@ export function createAuth(
       enabled: true,
       minPasswordLength: 8,
       maxPasswordLength: 128,
+      requireEmailVerification: Boolean(emailSender),
       // Remediation has to actually remediate: without this, a password reset leaves
       // every existing session (including the one a hijacker is holding) live for its
       // full 7-day expiry. better-auth deleteUserSessions on the reset path.
       revokeSessionsOnPasswordReset: true,
     },
+    ...(emailSender
+      ? {
+          emailVerification: {
+            sendOnSignUp: true,
+            sendOnSignIn: true,
+            autoSignInAfterVerification: false,
+            async sendVerificationEmail({ user, url }: { user: { email: string }; url: string }) {
+              await emailSender.send({
+                to: user.email,
+                subject: 'Verify your email address',
+                text: `Open this link to verify your email address and sign in:\n\n${url}\n\nIf you did not create an account, ignore this email.`,
+              })
+            },
+          },
+        }
+      : {}),
     user: {
       additionalFields: {
         role: {
@@ -249,6 +310,21 @@ export function createAuth(
       },
     },
     hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path !== '/sign-up/email') return
+        const emailRaw = (ctx.body as { email?: unknown } | undefined)?.email
+        const email = typeof emailRaw === 'string' ? emailRaw : ''
+        enforceSuperAdminEmailSignup({
+          email,
+          superAdminEmails,
+          emailVerified: false,
+          verificationEnforced: Boolean(emailSender),
+        })
+        await enforceSignupPolicy(gateDb, {
+          policy: policies.signupPolicy,
+          email,
+        })
+      }),
       // runAfterHooks (dist/api/dispatch.mjs:129) dereferences `result.headers`,
       // so an after hook has to resolve an object; undefined crashes the request.
       after: async (ctx) => {
@@ -256,6 +332,24 @@ export function createAuth(
           ctx as unknown as SessionRevocationContext
         )
         return {}
+      },
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          async before(newUser) {
+            enforceSuperAdminEmailSignup({
+              email: newUser.email,
+              superAdminEmails,
+              emailVerified: newUser.emailVerified === true,
+              verificationEnforced: Boolean(emailSender),
+            })
+            await enforceSignupPolicy(gateDb, {
+              policy: policies.signupPolicy,
+              email: newUser.email,
+            })
+          },
+        },
       },
     },
     advanced: {
@@ -295,6 +389,44 @@ export function createAuth(
   }
 
   return instance
+}
+
+export type AuthEnvInput = {
+  DB: D1Database
+  BETTER_AUTH_SECRET?: string
+  ENVIRONMENT?: string
+  SIGNUP_POLICY?: string
+  AUTH_EMAIL_SENDER?: string
+  SUPER_ADMIN_EMAILS?: string
+  ENTRA_CLIENT_ID?: string
+  ENTRA_CLIENT_SECRET?: string
+  ENTRA_TENANT_ID?: string
+  GOOGLE_CLIENT_ID?: string
+  GOOGLE_CLIENT_SECRET?: string
+}
+
+/**
+ * Production entry point: resolves env-driven auth policies (signup policy,
+ * email sender) so every caller enforces the same gate. Direct `createAuth`
+ * calls without `policies` keep the permissive default for tests/harnesses.
+ */
+export function createAuthForEnv(env: AuthEnvInput, baseURL: string) {
+  return createAuth(env.DB, {
+    secret: env.BETTER_AUTH_SECRET,
+    baseURL,
+    allowDevOrigins: isDevEnvironment(env),
+    entra: {
+      clientId: env.ENTRA_CLIENT_ID,
+      clientSecret: env.ENTRA_CLIENT_SECRET,
+      tenantId: env.ENTRA_TENANT_ID,
+    },
+    google: {
+      clientId: env.GOOGLE_CLIENT_ID,
+      clientSecret: env.GOOGLE_CLIENT_SECRET,
+    },
+    policies: resolveAuthPolicies(env),
+    superAdminEmails: parseSuperAdminEmails(env.SUPER_ADMIN_EMAILS),
+  })
 }
 
 export { getSessionForRequest } from './session-cache'

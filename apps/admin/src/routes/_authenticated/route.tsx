@@ -1,9 +1,16 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
-import { AuthenticatedLayout } from '@/components/layout/authenticated-layout'
+import { lazy, Suspense } from 'react'
+import { RoutePending } from '@/components/route-pending'
 import { getSessionIfNeeded } from '@/lib/auth-client'
 import { ensureAccessToken } from '@/lib/access-token'
 import { getCurrentTenantSlug } from '@/lib/tenant-storage'
-import { buildRelativeRedirect } from '@/routes/(auth)/sign-in'
+import { buildRelativeRedirect } from '@/lib/redirect'
+
+const AuthenticatedLayout = lazy(() =>
+  import('@/components/layout/authenticated-layout').then((module) => ({
+    default: module.AuthenticatedLayout,
+  }))
+)
 
 export const Route = createFileRoute('/_authenticated')({
   beforeLoad: async ({ location }) => {
@@ -33,6 +40,10 @@ export const Route = createFileRoute('/_authenticated')({
   },
   component: function AuthenticatedRoute() {
     const { user } = Route.useRouteContext()
-    return <AuthenticatedLayout user={user} />
+    return (
+      <Suspense fallback={<RoutePending />}>
+        <AuthenticatedLayout user={user} />
+      </Suspense>
+    )
   },
 })

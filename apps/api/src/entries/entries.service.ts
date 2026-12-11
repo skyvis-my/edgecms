@@ -2,7 +2,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { scheduleDeferredWork } from '@/commands/deferred-work'
 import type { Database } from '@/database/db'
-import { entries, entryVersions } from '@/database/schema'
+import { collections, entries, entryVersions } from '@/database/schema'
 import { logger } from '@/observability/logger'
 import {
   ADMIN_POPULATE_MAX_RELATION_ROWS,
@@ -22,6 +22,26 @@ import { type PublishingEffectsOptions, runPublishingEffects } from './publishin
 
 /** Valid entry status values. */
 const VALID_STATUSES = entryStatuses
+
+/**
+ * Serialized-size ceiling for entry `data` (1 MiB of JSON). Entry write
+ * schemas carry unbounded records and the declared-length request gate is
+ * bypassed by chunked/internal callers; without a service cap every write
+ * also snapshots the blob into entry_versions. Measured on the JSON
+ * encoding that is actually stored.
+ */
+const ENTRY_DATA_MAX_BYTES = 1024 * 1024
+const entryDataUtf8Encoder = new TextEncoder()
+
+function entryDataExceedsLimit(data: unknown): boolean {
+  try {
+    return entryDataUtf8Encoder.encode(JSON.stringify(data ?? null)).length > ENTRY_DATA_MAX_BYTES
+  } catch {
+    // Unserializable payloads fail downstream at bind time; the size gate
+    // only bounds the serializable case.
+    return false
+  }
+}
 
 /**
  * Flatten a driver error (and its `cause` chain) into one matchable string.
@@ -885,6 +905,16 @@ export const entriesService = {
       }
     }
 
+    if (entryDataExceedsLimit(input.data)) {
+      return {
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: `Entry data exceeds the ${ENTRY_DATA_MAX_BYTES} byte serialized limit`,
+        },
+      }
+    }
+
     // Validate status if provided
     const status = input.status ?? 'draft'
     if (!isEntryStatus(status)) {
@@ -893,6 +923,21 @@ export const entriesService = {
         error: {
           code: 'VALIDATION_ERROR',
           message: `Invalid status '${status}'. Valid values: ${VALID_STATUSES.join(', ')}`,
+        },
+      }
+    }
+
+    // 'scheduled' at create can never be armed: CreateEntryInput carries no
+    // publishAt and REST has no scheduler call, so the row would sit
+    // scheduled forever with no intent/DO arm (slice-14 P2-3). The state
+    // machine allows draft->scheduled, but only schedulePublish may use it.
+    if (status === 'scheduled') {
+      return {
+        success: false,
+        error: {
+          code: 'INVALID_TRANSITION',
+          message:
+            "Creating an entry directly in 'scheduled' status requires the schedulePublish command (publishAt plus scheduler arm); create as draft and schedule it instead",
         },
       }
     }
@@ -959,6 +1004,9 @@ export const entriesService = {
     try {
       const row = await entriesRepository.create(db, {
         id,
+        // Populate the denormalized tenant column at the writer (W5-03 P3;
+        // readers still JOIN until the backfill completes — owner-gated).
+        tenantId: collection.tenantId,
         collectionId: input.collectionId,
         slug: finalSlug,
         status,
@@ -990,6 +1038,7 @@ export const entriesService = {
         try {
           const row = await entriesRepository.create(db, {
             id,
+            tenantId: collection.tenantId,
             collectionId: input.collectionId,
             slug: retrySlug,
             status,
@@ -1072,6 +1121,16 @@ export const entriesService = {
           error: { code: 'VALIDATION_ERROR', message: fieldValidation.error },
         }
       }
+
+      if (entryDataExceedsLimit(input.data)) {
+        return {
+          success: false,
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: `Entry data exceeds the ${ENTRY_DATA_MAX_BYTES} byte serialized limit`,
+          },
+        }
+      }
     }
 
     // Validate status if provided
@@ -1108,6 +1167,26 @@ export const entriesService = {
           error: { code: 'INVALID_TRANSITION', message: transition.error },
         }
       }
+      // Moving INTO 'scheduled' without a resulting publishAt would strand
+      // the row armed-by-nobody (no intent, no DO): only schedulePublish
+      // (which always supplies publishAt) may land here. REST PUT bodies
+      // carry no publishAt, so REST scheduled transitions fail closed.
+      if (input.status === 'scheduled') {
+        // This update itself must supply publishAt (W5-08 P3): accepting a
+        // pre-existing publishAt would let a generic update strand the row
+        // in 'scheduled' with no intent/DO arm — only schedulePublish,
+        // which always supplies it, may land here.
+        if (!input.publishAt) {
+          return {
+            success: false,
+            error: {
+              code: 'INVALID_TRANSITION',
+              message:
+                "Transition to 'scheduled' requires a publishAt timestamp via the schedulePublish command; generic updates cannot arm a schedule",
+            },
+          }
+        }
+      }
     }
 
     // A row is "armed" the same way the publishing handlers define it
@@ -1117,6 +1196,7 @@ export const entriesService = {
     // supersedes both transitions.
     const scheduleSuperseded =
       input.status !== undefined &&
+      input.status !== existing.status &&
       input.status !== 'scheduled' &&
       (existing.status === 'scheduled' ||
         typeof existing.publishAt === 'string' ||
@@ -1175,14 +1255,22 @@ export const entriesService = {
           version: versionExpr,
           updatedAt: now,
         }
-        const updateBuilder =
-          optimisticVersion !== undefined
-            ? db
-                .update(entries)
-                .set(setPayload)
-                .where(and(eq(entries.id, id), eq(entries.version, optimisticVersion)))
-                .returning()
-            : db.update(entries).set(setPayload).where(eq(entries.id, id)).returning()
+        // P2-4: a request carrying a lifecycle status CASes on the status it
+        // read, so two interleaved publish/unpublish calls cannot both apply;
+        // the loser matches 0 rows and reports INVALID_TRANSITION below.
+        // P3-7: the batch leg carries the same tenant EXISTS predicate the
+        // repository's sequential update enforces in a single statement.
+        const writeConditions = [
+          eq(entries.id, id),
+          ...(optimisticVersion !== undefined ? [eq(entries.version, optimisticVersion)] : []),
+          ...(input.status !== undefined ? [eq(entries.status, existing.status)] : []),
+          sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId ?? collection.tenantId})`,
+        ]
+        const updateBuilder = db
+          .update(entries)
+          .set(setPayload)
+          .where(and(...writeConditions))
+          .returning()
         // Snapshot what the DATABASE wrote, not this request's in-memory values:
         // retention's never-delete-current guard and rollback provenance both match
         // entry.version against version rows, so a version row must describe the row that
@@ -1224,6 +1312,20 @@ export const entriesService = {
                 code: 'VERSION_CONFLICT',
                 message: `Expected version ${optimisticVersion} but found ${existing.version}`,
               },
+            }
+          }
+          if (input.status !== undefined) {
+            const current = await entriesRepository
+              .findById(db, id, tenantId)
+              .catch(() => undefined)
+            if (current) {
+              return {
+                success: false,
+                error: {
+                  code: 'INVALID_TRANSITION',
+                  message: `Entry '${id}' status changed concurrently (expected '${existing.status}', found '${current.status}')`,
+                },
+              }
             }
           }
           return {
@@ -1324,16 +1426,29 @@ export const entriesService = {
     try {
       updated =
         optimisticVersion !== undefined
-          ? await entriesRepository.updateWithVersion(db, id, optimisticVersion, {
-              ...input,
-              version: newVersion,
-              updatedAt: now,
-            }, tenantId)
-          : await entriesRepository.update(db, id, {
-              ...input,
-              version: newVersion,
-              updatedAt: now,
-            }, tenantId)
+          ? await entriesRepository.updateWithVersion(
+              db,
+              id,
+              optimisticVersion,
+              {
+                ...input,
+                version: newVersion,
+                updatedAt: now,
+              },
+              tenantId,
+              input.status !== undefined ? existing.status : undefined
+            )
+          : await entriesRepository.update(
+              db,
+              id,
+              {
+                ...input,
+                version: newVersion,
+                updatedAt: now,
+              },
+              tenantId,
+              input.status !== undefined ? existing.status : undefined
+            )
     } catch (err) {
       const errorText = collectErrorText(err)
       if (isSnapshotUniqueViolation(errorText)) {
@@ -1370,6 +1485,18 @@ export const entriesService = {
             code: 'VERSION_CONFLICT',
             message: `Expected version ${optimisticVersion} but found ${existing.version}`,
           },
+        }
+      }
+      if (input.status !== undefined) {
+        const current = await entriesRepository.findById(db, id, tenantId).catch(() => undefined)
+        if (current) {
+          return {
+            success: false,
+            error: {
+              code: 'INVALID_TRANSITION',
+              message: `Entry '${id}' status changed concurrently (expected '${existing.status}', found '${current.status}')`,
+            },
+          }
         }
       }
       return {
@@ -1560,6 +1687,7 @@ export const entriesService = {
     try {
       const newEntry = await entriesRepository.create(db, {
         id,
+        tenantId: snapshotTenantId(tenantId, existing),
         collectionId: existing.collectionId,
         slug,
         status: 'draft',

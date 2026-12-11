@@ -47,10 +47,15 @@ describe('webhook queue message correlation identity', () => {
     expect(messages![0]!.correlationId).toBe(ev.id)
   })
 
-  it('prefers metadata.requestId (originating request trace) when the emit site propagates one', () => {
+  it('anchors correlationId on the event id and carries metadata.requestId separately as originRequestId', () => {
+    // requestId-first anchoring collided distinct events from one bulk
+    // request under a single x-request-id (receiver dedup drops them);
+    // requestId now rides along only for traceparent continuity.
     const requestId = '4bf92f35-77b3-4da6-a3ce-929d0e0e4736'
-    const messages = toQueueMessages([SUBSCRIBER], event({ requestId }))
-    expect(messages![0]!.correlationId).toBe(requestId)
+    const ev = event({ requestId })
+    const messages = toQueueMessages([SUBSCRIBER], ev)
+    expect(messages![0]!.correlationId).toBe(ev.id)
+    expect(messages![0]!.originRequestId).toBe(requestId)
   })
 
   it('ignores oversized or blank metadata.requestId and keeps the event id anchor', () => {

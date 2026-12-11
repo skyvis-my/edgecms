@@ -486,7 +486,7 @@ check_public_read_perf_script() {
     return
   fi
 
-  if [[ "$script" == *"scripts/public-read-performance.ts"* && "$script" == *"--mode ${expected_mode}"* ]]; then
+  if [[ "$script" == *"scripts/public-read-performance.ts"* && "$script" == *"--mode ${expected_mode}"* && "$script" != *"--mode ${expected_mode}[A-Za-z0-9_-]"* ]]; then
     # The DEPLOYED proof must not tolerate an empty result set: an unseeded or
     # mis-routed production endpoint would otherwise "pass" a performance gate by
     # measuring nothing. (--allow-empty is a local-dev convenience only.)
@@ -543,7 +543,7 @@ try {
 
 // Section-scoped scan of the [env.X], [env.X.triggers] and
 // [[env.X.d1_databases]] tables only, so the default block never leaks in.
-let expName = "", expAccount = "", expDbId = "", cronsRaw = "";
+let expName = "", expAccount = "", expDbId = "", cronsRaw = "", expDlq = "", expEnvironment = "";
 let section = "";
 for (const line of toml.split("\n")) {
   const h = line.match(/^\s*(\[\[[^\]]*\]\]|\[[^\]]*\])(?:\s+#.*)?$/);
@@ -551,7 +551,17 @@ for (const line of toml.split("\n")) {
   const isEnv = section === `[env.${envName}]`;
   const isTrig = section === `[env.${envName}.triggers]`;
   const isD1 = section === `[[env.${envName}.d1_databases]]`;
-  if (!isEnv && !isTrig && !isD1) continue;
+  const isVars = section === `[env.${envName}.vars]`;
+  const isConsumer = section === `[[env.${envName}.queues.consumers]]`;
+  if (!isEnv && !isTrig && !isD1 && !isVars && !isConsumer) continue;
+  if (isVars) {
+    const e = line.match(/^\s*ENVIRONMENT\s*=\s*"([^"]*)"/);
+    if (e) expEnvironment = e[1];
+  }
+  if (isConsumer) {
+    const d = line.match(/^\s*dead_letter_queue\s*=\s*"([^"]*)"/);
+    if (d) expDlq = d[1];
+  }
   if (isEnv) {
     const n = line.match(/^\s*name\s*=\s*"([^"]*)"/);
     if (n) expName = n[1];
@@ -603,8 +613,10 @@ if (expCrons.length > 0 && missing.length === 0 && extra.length === 0) {
   P(`${L}: cron triggers`, gotCrons.join(", "));
 } else if (missing.length > 0) {
   F(`${L}: cron triggers`, `MISSING from the deployable artifact: ${missing.join(", ")} (artifact has [${gotCrons.join(", ") || "none"}]). handleScheduled will not fire, so the outbox relay, schedule reconciliation, asset GC, cache-tag prune and retention pruning all stay dead. Add triggers.scheduled({ schedule }) to cloudflare.config.ts env ${envName}.`);
+} else if (extra.length > 0) {
+  F(`${L}: cron triggers`, `undeclared schedule(s) in artifact: ${extra.join(", ")}. sweepsForCron() treats an unknown cron as "run every sweep", so each extra cron multiplies background work and can double-fire sweeps. Declare it in wrangler.toml [env.${envName}.triggers] or remove it from cloudflare.config.ts env ${envName}.`);
 } else {
-  W(`${L}: cron triggers`, `undeclared schedule(s) in artifact: ${extra.join(", ")}. sweepsForCron() treats an unknown cron as "run every sweep", so each extra one multiplies background work.`);
+  P(`${L}: cron triggers`, gotCrons.join(", ") || "none declared");
 }
 
 // 3. Queue consumer must still be there (it was the only trigger before).
@@ -615,12 +627,42 @@ if (queueTrigger && typeof queueTrigger.name === "string" && queueTrigger.name !
   F(`${L}: queue consumer trigger`, "no triggers[] entry of type queue in the artifact; webhook delivery on queue traffic would stop");
 }
 
+// 3b. Queue DLQ must survive into the artifact: cf replaces triggers, so a
+//     consumer without deadLetterQueue silently drops exhausted webhook
+//     messages instead of landing them in the DLQ wrangler.toml declares.
+if (expDlq === "") {
+  F(`${L}: queue dead-letter queue`, "no dead_letter_queue found for [env." + envName + ".queues.consumers] in wrangler.toml; cannot verify the artifact DLQ");
+} else if (queueTrigger && queueTrigger.deadLetterQueue === expDlq) {
+  P(`${L}: queue dead-letter queue`, expDlq);
+} else {
+  F(`${L}: queue dead-letter queue`, `expected ${expDlq}, got ${queueTrigger ? String(queueTrigger.deadLetterQueue ?? "<missing>") : "<no queue trigger>"} - add deadLetterQueue to triggers.queue() in cloudflare.config.ts env ${envName}; without it exhausted webhook messages vanish instead of reaching the DLQ`);
+}
+
 // 4. Every binding the worker code dereferences unconditionally.
 const envBindings = wc.env && typeof wc.env === "object" ? wc.env : {};
 const required = ["DB", "CACHE", "MEDIA", "ASSET_VECTORS", "WEBHOOK_QUEUE", "PUBLISH_SCHEDULER", "ASSETS"];
 const missingBindings = required.filter((b) => !(b in envBindings));
 if (missingBindings.length === 0) P(`${L}: required bindings present`, required.join(", "));
 else F(`${L}: required bindings present`, `missing ${missingBindings.join(", ")} in the artifact env block (has ${Object.keys(envBindings).join(", ") || "none"})`);
+
+// 4b. ENVIRONMENT plain-text var must survive: cf does not merge wrangler
+//     [env.X.vars], so a cf deploy without ENVIRONMENT ships no environment
+//     marker (dev-detection fails closed; the webhook destination policy
+//     treats the worker as undeclared-environment).
+const envVarRaw = envBindings.ENVIRONMENT;
+const gotEnvironment =
+  typeof envVarRaw === "string"
+    ? envVarRaw
+    : envVarRaw && typeof envVarRaw === "object"
+      ? String(envVarRaw.value ?? envVarRaw.text ?? "")
+      : "";
+if (expEnvironment === "") {
+  F(`${L}: ENVIRONMENT var`, "no ENVIRONMENT found in [env." + envName + ".vars] in wrangler.toml; cannot verify the artifact var");
+} else if (gotEnvironment === expEnvironment) {
+  P(`${L}: ENVIRONMENT var`, gotEnvironment);
+} else {
+  F(`${L}: ENVIRONMENT var`, `expected ${expEnvironment}, got ${gotEnvironment || "<missing>"} - add ENVIRONMENT: bindings.text("${expEnvironment}") to the env block in cloudflare.config.ts env ${envName}`);
+}
 
 // 5. D1 target must be the environment's real database, not a placeholder or
 //    another environment's. This is what catches the bogus/--mode-absent case.
@@ -677,8 +719,9 @@ if (!cfParseError) {
 }
 
 // 7. Durable Object namespace: without a lifecycle declaration the class is
-//    never provisioned on a fresh environment. Reported, not asserted, because
-//    existing environments were provisioned by wrangler migrations.
+//    never provisioned on a fresh environment. Asserted (not merely warned)
+//    because cloudflare.config.ts declares the export in every branch, so a
+//    missing declaration in the artifact means the branch dropped it.
 //    Shape-tolerant on purpose: cf nests these under exports.lifecycle.durableObject
 //    (array of {className} or a keyed map), while a hand-written wrangler block uses
 //    flat exports.<name>. Reading only the flat shape made the PASS branch
@@ -694,7 +737,7 @@ const declaredDoNames = new Set([
       : []),
 ]);
 if (!declaredDoNames.has("PublishScheduler")) {
-  W(`${L}: Durable Object migrations`, "no PublishScheduler lifecycle declaration in the artifact exports (checked flat exports.* and exports.lifecycle.durableObject). Fine for an already-provisioned namespace; a brand-new env needs exports.durableObject({ state: \"created\", storage: \"sqlite\" }).");
+  F(`${L}: Durable Object migrations`, "no PublishScheduler lifecycle declaration in the artifact exports (checked flat exports.* and exports.lifecycle.durableObject). A fresh environment would never provision the class; declare exports: { PublishScheduler: exports.durableObject({ storage: \"sqlite\" }) } in cloudflare.config.ts env " + envName + ".");
 } else {
   P(`${L}: Durable Object migrations`, "PublishScheduler declared in artifact exports");
 }

@@ -7,6 +7,14 @@ import {
 } from '@/plugins/plugin-loader'
 import { type PluginRegistry, pluginRegistry } from '@/plugins/plugin-registry'
 import { eventBus } from '@/webhooks/event-bus'
+import {
+  PLACEHOLDER_AUTH_SECRET_MESSAGE,
+  isPlaceholderAuthSecret,
+  assertOptionalJwtHs256Secret,
+} from '@/auth/secret-placeholders'
+import { setD1QueryLoggingEnabled } from '@/database/query-logger'
+import { logger } from '@/observability/logger'
+import { parseSignupPolicy, validateAuthPolicyEnv } from '@/auth/auth-policies'
 
 async function resolveEnv(explicitEnv?: Env): Promise<Env> {
   if (explicitEnv) return explicitEnv
@@ -45,9 +53,26 @@ export type BootstrapResult = {
 export async function bootstrapApp(options: BootstrapOptions = {}): Promise<BootstrapResult> {
   const targetEnv = await resolveEnv(options.env)
   validateEnvBindings(targetEnv)
+  // Opt-in D1 query logging: module-level flag read by createDb per call.
+  // Re-evaluated on every bootstrap so env flips apply without code change.
+  setD1QueryLoggingEnabled(targetEnv.EDGE_DEBUG_QUERIES === 'true')
   if (!targetEnv.BETTER_AUTH_SECRET || targetEnv.BETTER_AUTH_SECRET.trim().length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be configured and at least 32 characters long')
   }
+  if (isPlaceholderAuthSecret(targetEnv.BETTER_AUTH_SECRET)) {
+    throw new Error(`BETTER_AUTH_SECRET ${PLACEHOLDER_AUTH_SECRET_MESSAGE}`)
+  }
+  validateAuthPolicyEnv(targetEnv)
+  if (parseSignupPolicy(targetEnv.SIGNUP_POLICY, targetEnv.ENVIRONMENT) === 'invite-only') {
+    // MAIN has no invite store: after the first-user bootstrap, invite-only
+    // rejects every sign-up until an operator sets SIGNUP_POLICY=open.
+    // Operators must not learn this from rejected sign-ups (W5-01 P3).
+    logger.warn('signup_policy_invite_only_no_invite_store', {
+      detail:
+        'SIGNUP_POLICY resolves to invite-only but no invite subsystem is configured: post-bootstrap sign-ups will be rejected; set SIGNUP_POLICY=open to allow open registration',
+    })
+  }
+  assertOptionalJwtHs256Secret(targetEnv.JWT_HS256_SECRET, targetEnv.BETTER_AUTH_SECRET)
 
   const registry = options.pluginRegistry ?? options.pluginRuntime?.registry ?? pluginRegistry
   const configuredPluginHookTimeoutMs = parsePluginHookTimeoutMs(targetEnv.EDGE_PLUGIN_HOOK_TIMEOUT_MS)

@@ -259,6 +259,35 @@ describe('webhook-destination-policy', () => {
     // Local hostnames
     // -----------------------------------------------------------------------
     describe('local hostnames', () => {
+      it('rejects trailing-dot local hostnames (ticket 46)', () => {
+        for (const url of [
+          'https://localhost./webhook',
+          'https://foo.local./webhook',
+          'https://foo.internal./webhook',
+          'https://localhost.localdomain/webhook',
+          'https://nas.localdomain/webhook',
+          'https://broadcasthost/webhook',
+        ]) {
+          const result = validateWebhookDestination(url)
+          expect(result.valid).toBe(false)
+          if (!result.valid) {
+            expect(result.error).toContain('private network')
+          }
+        }
+      })
+
+      it('matches a trailing-dot FQDN against the allowlist (ticket 46)', () => {
+        const dotted = validateWebhookDestination('https://example.com./webhook', {
+          allowedHosts: ['example.com'],
+        })
+        expect(dotted).toEqual({ valid: true })
+
+        const dottedAllowed = validateWebhookDestination('https://example.com/webhook', {
+          allowedHosts: ['example.com.'],
+        })
+        expect(dottedAllowed).toEqual({ valid: true })
+      })
+
       it('rejects localhost hostname', () => {
         const result = validateWebhookDestination('https://localhost/webhook')
         expect(result.valid).toBe(false)

@@ -56,7 +56,11 @@ async function sendOnce(
   const res = await app.handle(
     new Request(`http://localhost${path}`, {
       method: 'POST',
-      headers: { 'content-type': init.contentType ?? 'application/json', ...init.headers },
+      headers: {
+        'content-type': init.contentType ?? 'application/json',
+        'content-length': String(new TextEncoder().encode(init.body).byteLength),
+        ...init.headers,
+      },
       body: init.body,
     })
   )
@@ -119,9 +123,9 @@ describe('rate-limit accounting before the first cheap rejection (round 5)', () 
       ADMIN_MUTATION_LIMIT + 5
     )
 
-    // Admin paths keep actor-keyed accounting, so they are charged where they
-    // are rejected rather than pre-validated: a forged token is a request that
-    // used to cost nothing.
+    // Credentialed admin-path requests are pre-charged on the anonymous
+    // bucket in onRequest (W4-01) and the JWT branch skips its duplicate
+    // charge: a forged token is a request that used to cost nothing.
     expect(statuses.filter((s) => s === 429).length).toBeGreaterThan(0)
   })
 
@@ -133,5 +137,58 @@ describe('rate-limit accounting before the first cheap rejection (round 5)', () 
     // Charging in onRequest and again in onBeforeHandle would halve the
     // effective limit and lock honest clients out early.
     expect(firstThrottle).toBe(DEFAULT_LIMIT)
+  })
+
+  it('pre-charges credentialed admin requests in onRequest: forged bearer verify stops once the bucket is empty (W4-01)', async () => {
+    workerEnv.JWT_HS256_SECRET = SECRET
+    const app = buildApp()
+    // Count HMAC verifications: vi.spyOn does not intercept SubtleCrypto in
+    // this runtime, so wrap the method directly and restore afterwards.
+    const subtle = globalThis.crypto.subtle as SubtleCrypto
+    const originalVerify = subtle.verify.bind(subtle) as SubtleCrypto['verify']
+    let verifyCalls = 0
+    subtle.verify = (async (...args: Parameters<SubtleCrypto['verify']>) => {
+      verifyCalls += 1
+      return originalVerify(...args)
+    }) as SubtleCrypto['verify']
+    // Well-formed but wrongly signed: reaches HMAC verification on every
+    // request the pre-auth flood gate lets through.
+    const forged = `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJmb3JnZWQifQ.${'A'.repeat(43)}`
+    let statuses: number[]
+    try {
+      statuses = await flood(
+        app,
+        '/api/admin/widgets',
+        { body: JSON.stringify({ name: 'charged' }), headers: { authorization: `Bearer ${forged}` } },
+        ADMIN_MUTATION_LIMIT + 10
+      )
+    } finally {
+      subtle.verify = originalVerify
+    }
+
+    // Exactly one anonymous charge per request: throttle lands at the full
+    // limit, and past exhaustion onRequest 429s before JWT verification runs.
+    expect(statuses[ADMIN_MUTATION_LIMIT]).toBe(429)
+    expect(verifyCalls).toBeGreaterThan(0)
+    expect(verifyCalls).toBeLessThanOrEqual(ADMIN_MUTATION_LIMIT)
+  })
+
+  it('charges a forged-cookie flood exactly once per request on admin paths (W4-01)', async () => {
+    const app = buildApp()
+    const statuses = await flood(
+      app,
+      '/api/admin/widgets',
+      {
+        body: JSON.stringify({ name: 'charged' }),
+        headers: { cookie: 'session=forged-cookie-token' },
+      },
+      ADMIN_MUTATION_LIMIT + 10
+    )
+
+    // Session resolution finds no actor, so the onBeforeHandle charge must
+    // skip the identical anonymous key — a double charge would throttle at
+    // half the limit.
+    expect(statuses[ADMIN_MUTATION_LIMIT]).toBe(429)
+    expect(statuses.filter((s) => s === 429).length).toBe(10)
   })
 })

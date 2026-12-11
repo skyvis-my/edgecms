@@ -153,7 +153,17 @@ function setPublicCacheHeaders(
     for (const [key, value] of Object.entries(debugHeaders)) {
       headers[key] = value
     }
+    const serverTiming = toServerTiming(debugHeaders)
+    if (serverTiming) headers['Server-Timing'] = serverTiming
   }
+}
+
+/** Cache breakdown for the Server-Timing header; the observability plugin appends `total;dur=`. */
+function toServerTiming(debugHeaders: Record<string, string>): string | undefined {
+  const source = debugHeaders['X-Cache-Source']
+  const duration = Number.parseFloat(debugHeaders['X-Response-Time'] ?? '')
+  if (!source || !Number.isFinite(duration)) return undefined
+  return `cache;desc="${source.replace(/[^a-z]/gi, '')}";dur=${duration}`
 }
 
 /**
@@ -460,7 +470,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       collectionSlug: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_SLUG_MAX_LENGTH })),
       previewUrl: t.Optional(t.String({ minLength: 1, maxLength: PUBLIC_URL_MAX_LENGTH })),
       ttlSeconds: t.Optional(t.Number()),
-    }),
+    }, { additionalProperties: false } ),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv, user, session } = ctx
 
@@ -527,7 +537,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
   .post('/preview-token/verify', {
     body: t.Object({
       token: t.String({ minLength: 1, maxLength: PUBLIC_TOKEN_MAX_LENGTH }),
-    }),
+    }, { additionalProperties: false } ),
   }, async (ctx) => {
     const { body, params, set, tenantCtx, workerEnv } = ctx
     // Hardening, not a vulnerability fix: anonymous verification here is

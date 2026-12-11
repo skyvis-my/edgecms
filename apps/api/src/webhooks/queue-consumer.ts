@@ -26,8 +26,28 @@ import { isUniqueConstraintViolation } from './outbox.repository'
 import { recordDeadDelivery } from './dead-letter.repository'
 import { webhooksRepository } from './webhooks.repository'
 import { incrementMetric } from '@/observability/metrics'
-import { calculateBackoffDelay, signPayload } from './webhook-delivery.service'
+import {
+  calculateBackoffDelay,
+  MAX_RETRY_AFTER_SECONDS,
+  readResponseBodyCapped,
+  signSerializedPayload,
+} from './webhook-delivery.service'
 import { stripReservedWebhookHeaders } from './webhooks.service'
+
+/**
+ * Backoff with +/-15% jitter so a fleet of failing receivers does not retry
+ * in lockstep (thundering herd against a recovering endpoint). Jitter is
+ * applied to the exponential component ONLY; the Retry-After floor is
+ * applied last (capped), so a throttling receiver is never re-hit earlier
+ * than it asked (W5-07 P3: jitter-after-floor could undershoot by 15%).
+ */
+function jitteredBackoffDelay(attempt: number, retryAfterSeconds?: number): number {
+  const jittered = Math.max(1, Math.round(calculateBackoffDelay(attempt) * (0.85 + Math.random() * 0.3)))
+  if (retryAfterSeconds === undefined || !Number.isFinite(retryAfterSeconds)) {
+    return jittered
+  }
+  return Math.min(MAX_RETRY_AFTER_SECONDS, Math.max(jittered, Math.ceil(retryAfterSeconds)))
+}
 
 /**
  * Delivery-side retry budget enforced by this consumer (the policy that decides
@@ -448,20 +468,30 @@ async function finalizeFailedDelivery(
  *   from the stable correlation identity above.
  *
  * Naming honesty: the originating HTTP request's trace id reaches the queue
- * through `event.data.metadata.requestId` (engine.ts:913) and is what
- * `correlationId` carries, so a command raised inside a request traces to that
- * request. Events raised outside one — the scheduler, a backfill — have no
- * requestId, and correlation then anchors on the event/command id instead.
+ * through `event.data.metadata.requestId` (engine.ts:913), which the producer
+ * now carries as `originRequestId` so the traceparent continues the inbound
+ * trace. `x-request-id` stays anchored on the per-event correlation id:
+ * several events from one bulk request share a request id, and anchoring
+ * dedup identity on it would collapse distinct deliveries at receivers.
  */
 function buildOutboundTraceHeaders(message: WebhookQueueMessage): Record<string, string> {
   const candidate = (message.correlationId ?? message.eventPayload?.id ?? '').trim()
   const correlationId = isValidInboundRequestId(candidate) ? candidate : undefined
   const deliveryAttemptId = crypto.randomUUID()
   const stableCorrelationId = correlationId ?? deliveryAttemptId
+  // Trace continuity anchors on the originating request id when the producer
+  // propagated one (originRequestId); x-request-id stays the per-event
+  // correlation id so receiver-side dedup never collapses distinct events
+  // from one bulk request. Legacy messages carry the request id in
+  // correlationId itself, which keeps both headers on the same value.
+  const originCandidate = (message.originRequestId ?? '').trim()
+  const originRequestId = isValidInboundRequestId(originCandidate) ? originCandidate : undefined
+  const traceSource = originRequestId ?? stableCorrelationId
   return {
     'x-request-id': stableCorrelationId,
     'x-webhook-delivery-id': deliveryAttemptId,
-    traceparent: buildTraceparent(stableCorrelationId),
+    traceparent: buildTraceparent(traceSource),
+    ...(originRequestId ? { 'x-edgecms-origin-request-id': originRequestId } : {}),
   }
 }
 
@@ -478,9 +508,14 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
   success: boolean
   status: number
   body: string
+  retryAfterSeconds?: number
 }> {
   try {
-    const signingHeaders = await signPayload(message.webhookSecret ?? '', message.eventPayload)
+    const serializedBody = JSON.stringify(message.eventPayload)
+    const signingHeaders = await signSerializedPayload(
+      message.webhookSecret ?? '',
+      serializedBody
+    )
 
     if (message.dryRun) {
       return {
@@ -490,17 +525,18 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
       }
     }
 
-    // Build headers. Trace headers propagate the delivery correlation id
-    // (stable across retries via the queue message body) and webhook-configured
-    // headers keep precedence over them — EXCEPT for reserved signing names,
-    // which are stripped from stored config and merged last from the HMAC, so a
-    // webhook row can never replace the signature it is supposed to carry.
+    // Build headers. Webhook-configured headers go first (reserved owned
+    // names stripped); the fixed content headers and the trace headers
+    // (delivery correlation id, stable across retries via the queue message
+    // body) then override anything they carried, and the computed HMAC is
+    // merged last — a webhook row can never replace a header the delivery
+    // relies on.
     const traceHeaders = buildOutboundTraceHeaders(message)
     const headers: Record<string, string> = {
+      ...stripReservedWebhookHeaders(message.webhookHeaders),
       'Content-Type': 'application/json',
       'User-Agent': 'EdgeCMS-Webhooks/1.0',
       ...traceHeaders,
-      ...stripReservedWebhookHeaders(message.webhookHeaders),
       ...signingHeaders,
     }
 
@@ -508,35 +544,49 @@ async function deliverWebhook(message: WebhookQueueMessage): Promise<{
     // them would bypass the SSRF destination validation applied to webhookUrl.
     const controller = new AbortController()
     const timeoutId = setTimeout(() => controller.abort(), message.timeout * 1000)
+    // The timeout covers the body read as well as the headers: clearing it
+    // when fetch resolves would let a slow-drip receiver hold the consumer
+    // slot indefinitely after the response started.
     let response: Response
+    let truncatedBody = ''
     try {
       response = await fetch(message.webhookUrl, {
         method: 'POST',
         headers,
-        body: JSON.stringify(message.eventPayload),
+        body: serializedBody,
         signal: controller.signal,
         redirect: 'manual',
       })
+
+      if (response.status >= 300 && response.status < 400) {
+        await response.body?.cancel().catch(() => undefined)
+        return {
+          success: false,
+          status: response.status,
+          body: `Delivery refused: webhook endpoint returned redirect (${response.status}); redirects are not followed`,
+        }
+      }
+
+      // Read response body with a hard cap: streaming stops at 10K stored
+      // chars so an oversized response cannot buffer unbounded in memory.
+      truncatedBody = await readResponseBodyCapped(response, 10240)
     } finally {
       clearTimeout(timeoutId)
     }
 
-    if (response.status >= 300 && response.status < 400) {
-      return {
-        success: false,
-        status: response.status,
-        body: `Delivery refused: webhook endpoint returned redirect (${response.status}); redirects are not followed`,
-      }
-    }
-
-    // Read response body (limit to 10KB to avoid memory issues)
-    const bodyText = await response.text()
-    const truncatedBody = bodyText.slice(0, 10240)
+    // Honor a receiver-supplied Retry-After (delta-seconds form only; the
+    // HTTP-date form is not parsed) as the floor for the next retry delay.
+    const retryAfterHeader = response.headers.get('retry-after')?.trim() ?? ''
+    const retryAfterSeconds =
+      retryAfterHeader !== '' && /^\d+$/.test(retryAfterHeader)
+        ? Number.parseInt(retryAfterHeader, 10)
+        : undefined
 
     return {
       success: response.ok,
       status: response.status,
       body: truncatedBody,
+      retryAfterSeconds,
     }
   } catch (error) {
     // Handle fetch errors (network errors, timeouts, etc.)
@@ -740,10 +790,16 @@ export async function handleQueue(
         // Acknowledge the message to remove it from the queue
         msg.ack()
       } else {
-        // Delivery failed
-        if (currentAttempt < effectiveMessage.maxRetries) {
-          // Retry with exponential backoff
-          const delaySeconds = calculateBackoffDelay(currentAttempt)
+        // Delivery failed. Permanent failures — redirects we refuse to
+        // follow and 4xx client errors other than 408/429 — will never
+        // succeed on retry, so they finalize now instead of burning the
+        // retry budget; everything else (5xx, 408, 429, network status 0)
+        // retries with jittered exponential backoff honoring Retry-After.
+        const permanentFailure =
+          (result.status >= 300 && result.status < 400) ||
+          (result.status >= 400 && result.status < 500 && result.status !== 408 && result.status !== 429)
+        if (currentAttempt < effectiveMessage.maxRetries && !permanentFailure) {
+          const delaySeconds = jitteredBackoffDelay(currentAttempt, result.retryAfterSeconds)
           const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
 
           // Record the failed attempt
@@ -816,7 +872,7 @@ export async function handleQueue(
       // platform will actually redeliver. Persist-before-ack and the honest
       // final-delivery loss log live in retryOrDeadLetter.
       await retryOrDeadLetter(env, msg, message, errorMessage, {
-        delaySeconds: calculateBackoffDelay(attempts),
+        delaySeconds: jitteredBackoffDelay(attempts),
         terminal: attempts >= QUEUE_MAX_RETRIES,
       })
     }

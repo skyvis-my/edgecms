@@ -15,7 +15,16 @@ function getCsrfHmacKey(secret: string): Promise<CryptoKey> {
       false,
       ['sign']
     )
+    // Bounded like the jwt/webhook HMAC caches: rotated secrets must not
+    // accumulate (or cache a rejection) for the isolate lifetime.
+    if (csrfHmacKeyCache.size >= 128) {
+      const oldest = csrfHmacKeyCache.keys().next().value
+      if (oldest !== undefined) csrfHmacKeyCache.delete(oldest)
+    }
     csrfHmacKeyCache.set(secret, cached)
+    cached.catch(() => {
+      if (csrfHmacKeyCache.get(secret) === cached) csrfHmacKeyCache.delete(secret)
+    })
   }
   return cached
 }
@@ -61,6 +70,12 @@ export function requiresCsrfForRequest(
   method: string
 ): boolean {
   if (SAFE_METHODS.has(method)) return false
+  // Bearer-only clients (MCP, API keys, scripts) carry no ambient cookie
+  // authority to forge with — the Authorization header itself is a custom
+  // header a cross-site form cannot set. Exempt when a bearer is present
+  // AND no session cookie rides along (W4-02 P4). Any session cookie
+  // restores the full requirement below.
+  if (request.headers.has('authorization') && !hasSessionCredentials(request)) return false
   return requiresCsrf(pathname, method) || hasSessionCredentials(request)
 }
 
@@ -141,6 +156,9 @@ export async function validateCsrfToken(
   secret: string,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<boolean> {
+  // Empty secret fails closed (false), never via a thrown zero-length-key
+  // error leaking as a 500 on the validate path.
+  if (!secret) return false
   const headerToken = request.headers.get('x-csrf-token')?.trim()
   if (!headerToken) return false
 

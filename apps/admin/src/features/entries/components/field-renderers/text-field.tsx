@@ -1,6 +1,12 @@
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import { RichTextEditor, type JSONContent } from './rich-text-editor'
+import { lazy, Suspense } from 'react'
+import { RoutePending } from '@/components/route-pending'
+import type { JSONContent } from './rich-text-editor'
+
+const RichTextEditor = lazy(() =>
+  import('./rich-text-editor').then((module) => ({ default: module.RichTextEditor }))
+)
 import type { FieldTypeProps } from './types'
 
 export function TextField({
@@ -54,6 +60,7 @@ export function RichTextField({
 }: FieldTypeProps) {
   const isJsonObject = typeof currentValue === 'object' && currentValue !== null
   return (
+    <Suspense fallback={<RoutePending />}>
     <RichTextEditor
       id={fieldId}
       value={(currentValue as string | JSONContent) ?? ''}
@@ -70,5 +77,6 @@ export function RichTextField({
       aria-invalid={!!error}
       aria-describedby={error ? errorId : undefined}
     />
+    </Suspense>
   )
 }
