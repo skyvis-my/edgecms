@@ -27,6 +27,8 @@ jobs:
   ci:
     name: CI
     uses: ./.github/workflows/ci.yml
+    with:
+      skip_release_gate: true
 
   publish:
     name: Publish Packages

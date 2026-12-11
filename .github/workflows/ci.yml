@@ -18,6 +18,11 @@ on:
         required: false
         type: string
         default: ""
+      skip_release_gate:
+        description: "Caller runs check:release itself (deploy/publish jobs); skip the duplicate here"
+        required: false
+        type: boolean
+        default: false
 
 # Least privilege for every job in this workflow (and callers inherit nothing extra).
 permissions:
@@ -147,15 +152,10 @@ jobs:
     # A direct push to main must also run it here: deploy-staging.yml triggers on
     # push to main but is narrowed by its `paths:` filter, so a push outside those
     # paths previously reached main with no release gate executed anywhere.
-    # NOTE the workflow_call path is NOT excluded and cannot be by this condition:
-    # GitHub inherits the `github` context into reusable workflows, so when
-    # deploy-staging.yml calls ci.yml on a matching push to main, event_name/ref
-    # look identical to a direct push and `bun run check:release` runs twice that
-    # day (here, and in the deploy job). Accepted deliberately — the only cost is
-    # duplicated CI minutes, whereas excluding the called path needs an input
-    # discriminator whose failure mode is silently skipping the gate on main.
-    # Prefer over-running to over-trusting.
-    if: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    # NOTE: deploy/publish callers pass skip_release_gate=true because their own
+    # jobs run `bun run check:release` as the hard deploy gate — the gate is
+    # never lost, only de-duplicated. Default (direct push/PR/dispatch) runs it.
+    if: ${{ !inputs.skip_release_gate && (github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
