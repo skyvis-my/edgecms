@@ -128,20 +128,23 @@ describe('worker.scheduled', () => {
     expect(pruneOf(outbox)).toBeUndefined()
   })
 
-  it('runs the light single-pass prune on the 30-minute trigger, without relaying', async () => {
+  it('falls back to all sweeps on the removed 30-minute trigger (legacy config)', async () => {
     const scheduled = await getScheduled()
     await scheduled({ cron: '*/30 * * * *' }, mockWorkerEnv, executionCtx)
-    expect(sweepCalls.map((call) => call.sweep)).toEqual(['cache_tags', 'webhook_outbox'])
-    const light = sweepCalls[1]
-    expect(limitOf(light)).toBe(0)
-    expect(pruneOf(light)).toEqual({ olderThanDays: 30, limit: 1000, deliveries: true })
+    expect(sweepCalls.map((call) => call.sweep)).toEqual([
+      'schedule_intents',
+      'webhook_outbox',
+      'asset_gc',
+      'cache_tags',
+      'webhook_outbox',
+    ])
   })
 
   it('passes bounded retention pruning on the daily trigger', async () => {
     const scheduled = await getScheduled()
     await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
-    expect(sweepCalls.map((call) => call.sweep)).toEqual(['webhook_outbox'])
-    expect(sweepCalls[0]?.opts).toMatchObject({
+    expect(sweepCalls.map((call) => call.sweep)).toEqual(['cache_tags', 'webhook_outbox'])
+    expect(sweepCalls[1]?.opts).toMatchObject({
       staleOnlyMs: 60_000,
       limit: 50,
       prune: { olderThanDays: 30, limit: 1000 },
@@ -152,13 +155,12 @@ describe('worker.scheduled', () => {
     failFirstSweep = true
     const scheduled = await getScheduled()
     await scheduled({ cron: '* * * * *' }, mockWorkerEnv, executionCtx)
-    // retention_prune_light and retention_prune both reuse the relay, hence 3 webhook_outbox rows.
+    // webhook_outbox sweep + retention_prune drain both reuse the relay.
     expect(sweepCalls.map((call) => call.sweep)).toEqual([
       'schedule_intents',
       'webhook_outbox',
       'asset_gc',
       'cache_tags',
-      'webhook_outbox',
       'webhook_outbox',
     ])
     expect(sweepCalls[sweepCalls.length - 1]?.opts).toMatchObject({
@@ -176,17 +178,18 @@ describe('worker.scheduled', () => {
     ]
     const scheduled = await getScheduled()
     await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
-    // One call per pass, and no extra pass after the zero-row pass.
-    expect(sweepCalls).toHaveLength(4)
+    // cache_tags sweep first, then one relay call per drain pass.
+    expect(sweepCalls).toHaveLength(5)
     expect(sweepCalls.map((call) => call.sweep)).toEqual([
+      'cache_tags',
       'webhook_outbox',
       'webhook_outbox',
       'webhook_outbox',
       'webhook_outbox',
     ])
     // H5: only the first pass relays.
-    expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0, 0])
-    expect(pruneOf(sweepCalls[1])).toEqual({ olderThanDays: 30, limit: 1000, deliveries: true })
+    expect(sweepCalls.slice(1).map(limitOf)).toEqual([50, 0, 0, 0])
+    expect(pruneOf(sweepCalls[2])).toEqual({ olderThanDays: 30, limit: 1000, deliveries: true })
   })
 
   it('continues draining when only the delivery ledger still has eligible rows', async () => {
@@ -197,14 +200,14 @@ describe('worker.scheduled', () => {
     ]
     const scheduled = await getScheduled()
     await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
-    expect(sweepCalls.map(limitOf)).toEqual([50, 0, 0])
+    expect(sweepCalls.slice(1).map(limitOf)).toEqual([50, 0, 0])
   })
 
   it('stops after one pass when the prune result is unmeasurable, and never throws', async () => {
     relayScript = [{}]
     const scheduled = await getScheduled()
     await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
-    expect(sweepCalls).toHaveLength(1)
+    expect(sweepCalls).toHaveLength(2)
   })
 
   it('bounds the drain at maxPasses even when rows never run out', async () => {
@@ -216,7 +219,7 @@ describe('worker.scheduled', () => {
     const scheduled = await getScheduled()
     await scheduled({ cron: '7 3 * * *' }, mockWorkerEnv, executionCtx)
     expect(sweepCalls.length).toBeGreaterThan(1)
-    expect(sweepCalls.length).toBeLessThanOrEqual(20)
-    expect(sweepCalls.every((call) => call.sweep === 'webhook_outbox')).toBe(true)
+    expect(sweepCalls.length).toBeLessThanOrEqual(21)
+    expect(sweepCalls.slice(1).every((call) => call.sweep === 'webhook_outbox')).toBe(true)
   })
 })

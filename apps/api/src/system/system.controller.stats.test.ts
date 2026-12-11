@@ -279,8 +279,8 @@ describe('systemController GET /dashboard tenant isolation', () => {
     expect(response.status).toBe(200)
     // Structural half: undefined is the "read everything" argument, so the route
     // must not produce it for a non-super-admin even if the SQL later changes.
-    expect(spy).toHaveBeenCalledWith(expect.anything(), 'global')
-    expect(spy.mock.calls[0]?.[1]).not.toBeUndefined()
+    // (Third arg is the optional KV cache binding — not asserted here.)
+    expect(spy.mock.calls[0]?.[1]).toBe('global')
     // Behavioural half against real SQL: cross-tenant totals must not appear.
     expect(body.stats).not.toEqual(CROSS_TENANT_TOTALS)
     expect(body.stats).toEqual(GLOBAL_PARTITION)
@@ -308,7 +308,7 @@ describe('systemController GET /dashboard tenant isolation', () => {
     const body = (await response.json()) as { stats: typeof CROSS_TENANT_TOTALS }
 
     expect(response.status).toBe(200)
-    expect(spy).toHaveBeenCalledWith(expect.anything(), undefined)
+    expect(spy.mock.calls[0]?.[1]).toBeUndefined()
     expect(body.stats).toEqual(CROSS_TENANT_TOTALS)
     spy.mockRestore()
   })

@@ -8,13 +8,7 @@
  * - H3: wrangler.toml staging/production triggers stay in sync with the plan.
  */
 import { describe, expect, it } from 'bun:test'
-import {
-  CRON_SWEEPS,
-  RETENTION_PRUNE_BUDGET,
-  RETENTION_PRUNE_LIGHT,
-  SWEEP_NAMES,
-  sweepsForCron,
-} from './cron-sweeps'
+import { CRON_SWEEPS, RETENTION_PRUNE_BUDGET, SWEEP_NAMES, sweepsForCron } from './cron-sweeps'
 
 describe('sweepsForCron', () => {
   it('dispatches the 5-minute cron to schedule intents + webhook outbox only', () => {
@@ -31,15 +25,17 @@ describe('sweepsForCron', () => {
     })
   })
 
-  it('dispatches the 30-minute cron to cache tags plus the light retention prune', () => {
-    expect(sweepsForCron('*/30 * * * *')).toEqual({
-      sweeps: ['cache_tags', 'retention_prune_light'],
-      known: true,
-    })
+  it('treats the removed 30-minute trigger as unknown (legacy fallback)', () => {
+    const result = sweepsForCron('*/30 * * * *')
+    expect(result.known).toBe(false)
+    expect([...result.sweeps]).toEqual([...SWEEP_NAMES])
   })
 
-  it('dispatches the daily retention cron to the webhook/outbox prune only', () => {
-    expect(sweepsForCron('7 3 * * *')).toEqual({ sweeps: ['retention_prune'], known: true })
+  it('dispatches the daily cron to cache tags plus the retention prune', () => {
+    expect(sweepsForCron('7 3 * * *')).toEqual({
+      sweeps: ['cache_tags', 'retention_prune'],
+      known: true,
+    })
   })
 
   it('falls back to ALL sweeps for an unknown cron and flags it', () => {
@@ -122,17 +118,12 @@ describe('retention prune budgets', () => {
     expect(RETENTION_PRUNE_BUDGET.maxPasses * RETENTION_PRUNE_BUDGET.pruneLimit).toBe(20_000)
   })
 
-  it('intra-day prune is a single unlooped pass that does not relay', () => {
-    expect(RETENTION_PRUNE_LIGHT.relayLimit).toBe(0)
-    expect(RETENTION_PRUNE_LIGHT.pruneLimit).toBeLessThanOrEqual(OUTBOX_ROW_CAP)
-    expect(RETENTION_PRUNE_LIGHT.olderThanDays).toBe(RETENTION_PRUNE_BUDGET.olderThanDays)
-  })
-
-  it('combined cadence keeps more than the old 500 rows/day per table', () => {
+  it('nightly budget alone keeps more than the old 500 rows/day per table', () => {
+    // The former intra-day light prune was deleted with the 30-minute trigger;
+    // the nightly drain (20 passes x 1000) is the only retention pass.
     const daily = RETENTION_PRUNE_BUDGET.maxPasses * RETENTION_PRUNE_BUDGET.pruneLimit
-    // */30 => 48 runs/day.
-    const light = 48 * RETENTION_PRUNE_LIGHT.pruneLimit
-    expect(daily + light).toBeGreaterThan(500)
+    expect(daily).toBeGreaterThan(500)
+    expect(SWEEP_NAMES).not.toContain('retention_prune_light')
   })
 })
 

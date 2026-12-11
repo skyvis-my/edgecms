@@ -26,7 +26,7 @@
  *    [5s, requestedTTL] — never below the 5s floor that mirrors hardMinTTL, never above
  *    what the caller asked for. It is visible in KV for >= 60s because the platform
  *    refuses less; that residual is documented in the report, not papered over.
- *  - LONG side: the namespace memory TTL (`content` 60s, `api` 30s, `collection`/`cors`
+ *  - LONG side: the namespace memory TTL (`content` 300s, `api` 30s, `collection`/`cors`
  *    300s — cache-config.ts:11-16) stays a CEILING, so a 3600s payload never lives
  *    longer in-process than the namespace allows (T5).
  */
@@ -40,7 +40,7 @@ import { CACHE_NAMESPACE } from '@/cache/cache-config'
 import { resetMetrics } from '@/observability/metrics'
 
 const KEY = 'v1:snapshot:ttlfloor:en:list'
-const CONTENT_CEILING = 60 // cache-config.ts MEMORY_TTL_SECONDS.content
+const CONTENT_CEILING = 300 // cache-config.ts MEMORY_TTL_SECONDS.content (raised 60->300 with embedded-dynamicTTL cap)
 
 let store: Map<string, string>
 let getCalls: number

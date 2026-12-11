@@ -106,7 +106,7 @@ describe('storeCacheTags tenant scope (DEFECT 3)', () => {
     expect(rows.map((row) => row.tenantId)).toEqual([null, null, null, null, null, null])
   })
 
-  it('re-store keeps tenant scoping in place (delete + insert, no orphans)', async () => {
+  it('re-store keeps tenant scoping in place (insert-or-ignore, no orphans)', async () => {
     await snapshotService.storeCacheTags(db, 't-acme:snapshot:posts:en:list:1:20:h', [
       'collection:c1',
       'locale:en',
@@ -115,9 +115,9 @@ describe('storeCacheTags tenant scope (DEFECT 3)', () => {
       'collection:c2',
     ])
     const rows = await db.select().from(cacheTags)
-    expect(rows.length).toBe(1)
-    expect(rows[0]?.tag).toBe('collection:c2')
-    expect(rows[0]?.tenantId).toBe('t-acme')
+    expect(rows.length).toBe(3)
+    expect(rows.map((row) => row.tag).sort()).toEqual(['collection:c1', 'collection:c2', 'locale:en'])
+    expect(rows.every((row) => row.tenantId === 't-acme')).toBe(true)
   })
 })
 

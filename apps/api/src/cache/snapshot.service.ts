@@ -691,7 +691,6 @@ export const snapshotService = {
     tags: string[],
     options?: { tenantId?: string | null }
   ): Promise<void> {
-    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     const now = new Date().toISOString()
     // An explicit option always wins — including an explicit "unscoped" signal
     // ('global'/''/null), which must fall to NULL instead of re-deriving a
@@ -706,23 +705,13 @@ export const snapshotService = {
       createdAt: now,
       tenantId,
     }))
-    const deleteBuilder = db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
-    if (rows.length === 0) {
-      await deleteBuilder
-      return
-    }
-    const insertBuilder = db.insert(cacheTags).values(rows)
-    // Atomic replace when the driver supports batch; else sequential delete-then-insert.
-    if (hasBatch) {
-      await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch([
-        deleteBuilder,
-        insertBuilder,
-      ])
-      return
-    }
-    // Delete existing cache tags for this snapshot key
-    await deleteBuilder
-    await insertBuilder
+    if (rows.length === 0) return
+    // Tag set is a deterministic function of the snapshot key, so the old
+    // DELETE+INSERT rewrite re-wrote identical rows on every snapshot miss
+    // (~6 rows-written billed per miss). Insert-or-ignore against the unique
+    // (tag, snapshotKey) index: steady state writes 0 rows, swept rows heal,
+    // and any stale tag can only over-purge (safe direction).
+    await db.insert(cacheTags).values(rows).onConflictDoNothing()
   },
 
   /**

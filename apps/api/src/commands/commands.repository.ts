@@ -12,6 +12,24 @@ type AuditEntry = {
 }
 
 /**
+ * audit_log has NO reader anywhere (no controller, no admin surface — see
+ * append-only-retention.service.ts), yet handlers stored the FULL entry row
+ * (data JSON included) in `changes` on every command. Trim to identity
+ * fields at insert: same row count, a fraction of the bytes. Returns null
+ * when nothing summary-shaped remains.
+ */
+export function trimAuditChanges(
+  changes: Record<string, unknown> | undefined | null
+): Record<string, unknown> | null {
+  if (!changes || typeof changes !== 'object') return null
+  const summary: Record<string, unknown> = {}
+  for (const key of ['id', 'version', 'status', 'slug']) {
+    if (changes[key] !== undefined) summary[key] = changes[key]
+  }
+  return Object.keys(summary).length > 0 ? summary : null
+}
+
+/**
  * Staleness lease for a `pending` idempotency reservation (R6-E-W).
  *
  * R6-D made `reserveCommandSlot` a plain INSERT, so mutual exclusion is real --
@@ -300,7 +318,7 @@ export const commandsRepository = {
         entityType: entry.entityType,
         entityId: entry.entityId,
         action: entry.action,
-        changes: entry.changes ?? null,
+        changes: trimAuditChanges(entry.changes),
         timestamp,
       }))
     )

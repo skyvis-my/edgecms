@@ -1,11 +1,6 @@
 import { createApp, warmPublicCacheInBackground } from './app'
 import { ensureWorkerBootstrapped } from './runtime/bootstrap'
-import {
-  RETENTION_PRUNE_BUDGET,
-  RETENTION_PRUNE_LIGHT,
-  sweepsForCron,
-  type SweepName,
-} from './runtime/cron-sweeps'
+import { RETENTION_PRUNE_BUDGET, sweepsForCron, type SweepName } from './runtime/cron-sweeps'
 import { handleQueue } from '@/webhooks/queue-consumer'
 import type { WebhookQueueMessage } from '@/webhooks/queue-producer'
 import { buildMessagesForEvent } from '@/webhooks/queue-producer'
@@ -277,16 +272,6 @@ async function handleScheduled(
       return result
     },
     cache_tags: () => sweepCacheTags(db),
-    retention_prune_light: () =>
-      relayOutbox(db, env.WEBHOOK_QUEUE, (event) => buildMessagesForEvent(db, event), {
-        limit: RETENTION_PRUNE_LIGHT.relayLimit,
-        staleOnlyMs: 60_000,
-        prune: {
-          olderThanDays: RETENTION_PRUNE_LIGHT.olderThanDays,
-          limit: RETENTION_PRUNE_LIGHT.pruneLimit,
-          deliveries: true,
-        },
-      }),
     retention_prune: () => drainRetentionPrune(db, env),
   }
 

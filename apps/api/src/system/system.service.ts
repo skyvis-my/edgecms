@@ -80,12 +80,27 @@ export const systemService = {
    */
   async getDashboardSummary(
     db: Database,
-    tenantId?: string
+    tenantId?: string,
+    kv?: KVNamespace
   ): Promise<{
     stats: { collections: number; entries: number; publishedEntries: number }
     webhooks: WebhookStatusSummary
     assets: AssetUsageSummary
   }> {
+    // KV-cached 60s: the admin dashboard polls this every minute per open tab,
+    // and each uncached poll pays full-table aggregates (entries EXISTS scan,
+    // asset count+SUM, webhook subquery). Client already tolerates 60s
+    // staleness. Key = verbatim scope vocabulary — the undefined super-admin
+    // scope gets its own 'all-tenants' key, never a tenant key. Fail-open.
+    const cacheKey = `dashboard:${tenantId === undefined ? 'all-tenants' : tenantId || 'global'}`
+    if (kv) {
+      try {
+        const hit = await kv.get(cacheKey, 'json')
+        if (hit) return hit as Awaited<ReturnType<typeof systemService.getDashboardSummary>>
+      } catch {
+        // Cache read failure falls through to live computation.
+      }
+    }
     // `tenantId` here is the value produced by `resolveAdminTenantScope`
     // (system.controller.ts): a tenant id, the literal 'global' partition, or
     // `undefined` ONLY for a proven super-admin on the un-prefixed mount. The
@@ -117,6 +132,14 @@ export const systemService = {
       // 'global' partition (same vocabulary mapping as webhookScope above).
       assetsRepository.summarizeUsage(db, tenantId || 'global'),
     ])
-    return { stats, webhooks, assets: assetUsage }
+    const result = { stats, webhooks, assets: assetUsage }
+    if (kv) {
+      try {
+        await kv.put(cacheKey, JSON.stringify(result), { expirationTtl: 60 })
+      } catch {
+        // Cache write failure is invisible to the caller.
+      }
+    }
+    return result
   },
 }

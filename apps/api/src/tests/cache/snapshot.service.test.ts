@@ -385,7 +385,9 @@ describe('snapshotService', () => {
         where: vi.fn().mockResolvedValue(undefined),
       })
       const mockInsert = vi.fn().mockReturnValue({
-        values: vi.fn().mockResolvedValue(undefined),
+        values: vi.fn().mockReturnValue({
+          onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+        }),
       })
       const mockDb = { delete: mockDelete, insert: mockInsert } as unknown as Database
 
@@ -398,7 +400,8 @@ describe('snapshotService', () => {
         'locale:en',
       ])
 
-      expect(mockDelete).toHaveBeenCalled()
+      // Insert-or-ignore only — no DELETE rewrite of identical rows.
+      expect(mockDelete).not.toHaveBeenCalled()
       expect(mockInsert).toHaveBeenCalled()
       randomUuidSpy.mockRestore()
     })
@@ -412,7 +415,7 @@ describe('snapshotService', () => {
 
       await snapshotService.storeCacheTags(mockDb, 'snapshot:key', [])
 
-      expect(mockDelete).toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
       expect(mockInsert).not.toHaveBeenCalled()
     })
   })

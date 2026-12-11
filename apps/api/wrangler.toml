@@ -137,10 +137,10 @@ SIGNUP_POLICY = "invite-only"
 # dataset = "edgecms_metrics"
 
 # Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
-#   */5  schedule intents + webhook outbox | */15 asset GC | */30 cache tags
-#   7 3  outbox + dead-letter retention prune (offset from the minute-0 sweeps)
+#   */5  schedule intents + webhook outbox | */15 asset GC + AI import purge
+#   7 3  cache-tag sweep + outbox/dead-letter/deliveries retention prune
 [env.staging.triggers]
-crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "7 3 * * *"]
+crons = ["*/5 * * * *", "*/15 * * * *", "7 3 * * *"]
 
 [env.production]
 name = "edgecms-api-production"
@@ -197,7 +197,7 @@ SIGNUP_POLICY = "invite-only"
 # dataset = "edgecms_metrics"
 
 # Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
-#   */5  schedule intents + webhook outbox | */15 asset GC | */30 cache tags
-#   7 3  outbox + dead-letter retention prune (offset from the minute-0 sweeps)
+#   */5  schedule intents + webhook outbox | */15 asset GC + AI import purge
+#   7 3  cache-tag sweep + outbox/dead-letter/deliveries retention prune
 [env.production.triggers]
-crons = ["*/5 * * * *", "*/15 * * * *", "*/30 * * * *", "7 3 * * *"]
+crons = ["*/5 * * * *", "*/15 * * * *", "7 3 * * *"]

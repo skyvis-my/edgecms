@@ -42,9 +42,12 @@ const MEMORY_SNAPSHOT_TTL_MIN_SECONDS = 5
  * read, so both paths must agree or a long key would miss forever while logging a
  * false "cache unavailable" signal.
  */
+const keyEncoder = new TextEncoder()
+
 function isKeyWithinLimit(key: string, op: 'get' | 'put'): boolean {
   // Byte length, not character count: the limit is on the UTF-8 encoded key.
-  if (new TextEncoder().encode(key).length <= MAX_KV_KEY_BYTES) return true
+  // Fast path: ≤128 chars encodes to ≤512 UTF-8 bytes, no encoder needed.
+  if (key.length <= 128 || keyEncoder.encode(key).length <= MAX_KV_KEY_BYTES) return true
   logger.warn('kv_key_exceeds_api_limit', { op, length: key.length, limit: MAX_KV_KEY_BYTES })
   incrementMetric('kv_key_too_long_total', { op })
   return false
@@ -549,9 +552,20 @@ export const kvService = {
 
     try {
       const parsed = JSON.parse(value)
+      // L1 TTL honors the snapshot's embedded dynamicTTL (capped to the next
+      // scheduled transition at put time): writing the full ceiling here
+      // pinned a snapshot in-isolate past its intended freshness.
+      const embedded =
+        typeof parsed === 'object' && parsed !== null
+          ? (parsed as { cache?: { dynamicTTL?: unknown } }).cache?.dynamicTTL
+          : undefined
+      const l1TTL =
+        typeof embedded === 'number' && Number.isFinite(embedded)
+          ? memoryTtlForSnapshot(namespace, embedded)
+          : getMemoryTTL(namespace)
       // Single stringify for size accounting: reuse the KV payload length
       // instead of re-serializing inside the LRU cache.
-      writeFrozenMemorySnapshot(key, parsed, getMemoryTTL(namespace), value.length * 2)
+      writeFrozenMemorySnapshot(key, parsed, l1TTL, value.length * 2)
       return parsed
     } catch {
       logger.error('snapshot_json_parse_failed', { key })
@@ -599,13 +613,16 @@ export const kvService = {
     )
     // Stringify once: the same payload serves KV and LRU size accounting.
     const serialized = JSON.stringify(data)
-    await kv.put(key, serialized, { expirationTtl: boundedTTL })
+    // L1 first: KV's 1-write/s/key throttle rejects bursts, and previously
+    // the throw left L1 empty so every subsequent request regenerated from
+    // D1 and retried the put. The versioned key + TTL bound any staleness.
     writeFrozenMemorySnapshot(
       key,
       data,
       memoryTtlForSnapshot(namespace, ttl),
       serialized.length * 2
     )
+    await kv.put(key, serialized, { expirationTtl: boundedTTL })
   },
 
   /**

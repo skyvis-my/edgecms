@@ -102,12 +102,14 @@ describe('exhausted intent observability', () => {
   it('sweep logs and meters rows past the bound that claimPending now skips', async () => {
     await seedIntent('entry-exhausted', 'publish', 'tenant-acme', '2020-01-01T00:00:00.000Z')
     await forceAttempts('entry-exhausted', SCHEDULE_INTENT_MAX_ATTEMPTS)
+    // The exhausted report is gated on claimed > 0 (idle sweeps skip the
+    // scan); seed one claimable intent so the sweep reports.
+    await seedIntent('entry-claimable', 'publish', 'tenant-acme', '2020-02-01T00:00:00.000Z')
     const env = { PUBLISH_SCHEDULER: {} } as unknown as Env
 
     const result = await sweepScheduleIntents(db, env)
 
-    // Not claimed (nothing to reconcile this pass) — but visible, not silent.
-    expect(result.claimed).toBe(0)
+    expect(result.claimed).toBe(1)
     const exhausted = mockLogger.error.mock.calls.filter((c) => c[0] === 'schedule_intent_exhausted')
     expect(exhausted).toHaveLength(1)
     expect(exhausted[0]?.[1]).toEqual(

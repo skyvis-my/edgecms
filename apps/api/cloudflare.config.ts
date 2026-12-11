@@ -26,8 +26,7 @@ import { bindings, defineConfig, exports, triggers } from "cf/config";
 const CRON_SCHEDULES = [
 	"*/5 * * * *", // schedule intents + webhook outbox relay
 	"*/15 * * * *", // soft-deleted asset GC + expired AI import purge
-	"*/30 * * * *", // cache-tag sweep + light retention prune
-	"7 3 * * *", // daily retention prune, drained to convergence (03:07, clear of the minute-0 sweeps)
+	"7 3 * * *", // daily cache-tag sweep + retention prune drained to convergence (03:07, clear of the minute-0 sweeps)
 ] as const;
 
 /**

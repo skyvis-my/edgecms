@@ -656,7 +656,12 @@ export async function sweepScheduleIntents(
 
   // Exhausted rows are skipped by claimPending; report them (log + meter) so
   // a permanently-failing intent is an alarm, not an invisible backlog.
-  await reportExhaustedIntents(db, opts.tenantScope)
+  // Gated on claimed > 0: idle sweeps (the steady state, 288/day) skip the
+  // otherwise-unconditional scan. Exhausted rows are permanent, so when a
+  // later sweep claims work the report still fires.
+  if (result.claimed > 0) {
+    await reportExhaustedIntents(db, opts.tenantScope)
+  }
 
   for (const intent of intents) {
     const transition = intent.transitionType as ScheduleTransitionType

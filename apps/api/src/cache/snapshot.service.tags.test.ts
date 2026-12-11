@@ -46,17 +46,21 @@ async function allRows(db: Database) {
 }
 
 describe('storeCacheTags base-key semantics', () => {
-  it('re-store against the same base key replaces prior rows', async () => {
+  it('re-store against the same base key only inserts new tags (no rewrite churn)', async () => {
+    // Tag sets are a deterministic function of the base key in prod, so the old
+    // DELETE+INSERT rewrite re-wrote identical rows on every snapshot miss.
+    // Insert-or-ignore keeps a superset across differing calls (over-purge is
+    // the safe direction); rows still heal via the aged sweep.
     const db = createDb()
     const baseKey = 't1:snapshot:posts:en:list:1:20:abc'
 
     await snapshotService.storeCacheTags(db, baseKey, ['collection:c1', 'locale:en'])
     await snapshotService.storeCacheTags(db, baseKey, ['collection:c2'])
+    await snapshotService.storeCacheTags(db, baseKey, ['collection:c1', 'locale:en'])
 
     const rows = await rowsFor(db, baseKey)
-    expect(rows.length).toBe(1)
-    expect(rows[0]?.tag).toBe('collection:c2')
-    expect((await allRows(db)).length).toBe(1)
+    expect(rows.map((row) => row.tag).sort()).toEqual(['collection:c1', 'collection:c2', 'locale:en'])
+    expect((await allRows(db)).length).toBe(3)
   })
 
   it('re-store leaves rows of other base keys untouched', async () => {
@@ -76,12 +80,12 @@ describe('storeCacheTags base-key semantics', () => {
     expect((await rowsFor(db, 't2:snapshot:posts:en:list:1:20:a')).length).toBe(1)
   })
 
-  it('empty tag list clears rows for the base key', async () => {
+  it('empty tag list is a no-op (rows age out via sweep)', async () => {
     const db = createDb()
     const baseKey = 'global:snapshot:posts:en:singleton'
     await snapshotService.storeCacheTags(db, baseKey, ['collection:c1'])
     await snapshotService.storeCacheTags(db, baseKey, [])
-    expect((await rowsFor(db, baseKey)).length).toBe(0)
+    expect((await rowsFor(db, baseKey)).length).toBe(1)
   })
 })
 

@@ -28,7 +28,11 @@ import {
 import { relayOutbox } from '@/webhooks/outbox-relay'
 import { scheduleDeferredWork } from './deferred-work'
 import { buildMessagesForEvent, type WebhookQueueMessage } from '@/webhooks/queue-producer'
-import { commandsRepository, COMMAND_IDEMPOTENCY_STALE_LEASE_MS } from './commands.repository'
+import {
+  commandsRepository,
+  COMMAND_IDEMPOTENCY_STALE_LEASE_MS,
+  trimAuditChanges,
+} from './commands.repository'
 import { computeDiff } from './diff.service'
 import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
 import {
@@ -594,7 +598,7 @@ async function recordCommand(
               entityType: entry.entityType,
               entityId: entry.entityId,
               action: entry.action,
-              changes: entry.changes ?? null,
+              changes: trimAuditChanges(entry.changes),
               timestamp: now,
             }))
           )

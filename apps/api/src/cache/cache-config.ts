@@ -8,7 +8,10 @@ export const CACHE_NAMESPACE = {
 export type CacheNamespace = (typeof CACHE_NAMESPACE)[keyof typeof CACHE_NAMESPACE]
 
 const MEMORY_TTL_SECONDS: Record<CacheNamespace, number> = {
-  content: 60,
+  // Content snapshots are version-keyed (a publish bumps the key), and the
+  // KV-hit path now caps L1 by the embedded dynamicTTL — so the ceiling can
+  // be 300s without serving past a scheduled transition.
+  content: 300,
   collection: 300,
   cors: 300,
   api: 30,
