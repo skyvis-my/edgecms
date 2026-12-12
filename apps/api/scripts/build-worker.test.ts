@@ -12,6 +12,7 @@ import {
   BUNDLE_WARN_BYTES,
   evaluateBundleSize,
   formatBundleSize,
+  workerRuntimeOptions,
 } from './build-worker'
 
 describe('evaluateBundleSize', () => {
@@ -46,4 +47,15 @@ describe('formatBundleSize', () => {
   it('always reports bytes and MiB', () => {
     expect(formatBundleSize(3_075_131)).toBe('3075131 bytes (2.93 MiB)')
   })
+})
+it('keeps native scrypt in the Better Auth bundle for nodejs_compat Workers', async () => {
+  const compiled = await Bun.build({
+    entrypoints: [Bun.resolveSync('better-auth/crypto', import.meta.dir)],
+    target: 'browser',
+    format: 'esm',
+    minify: true,
+    ...workerRuntimeOptions,
+  })
+  const code = await compiled.outputs[0]!.text()
+  expect(/import\s*\{[^}]*\bscrypt\b[^}]*\}\s*from\s*["']node:crypto["']/.test(code)).toBe(true)
 })
