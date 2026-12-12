@@ -1,3 +1,4 @@
+import { hasSlice, readAsset } from './r2-range'
 import { assetsService } from '@/assets/assets.service'
 import { CacheMetadataTracker } from '@/cache/cache-metadata'
 import { kvService } from '@/cache/kv.service'
@@ -184,15 +185,16 @@ function hasImageTransform(transform: ImageTransformOptions | undefined): boolea
 }
 
 async function fetchVariantObject(params: {
+  readRange?: string | null
   r2: R2Bucket
   resolved: { key: string; contentType: string; fallbackKey: string; fallbackContentType: string }
 }) {
   const { r2, resolved } = params
-  let object = await r2.get(resolved.key)
+  let object = await readAsset(r2, resolved.key, params.readRange)
   let contentType = resolved.contentType
   let objectKey = resolved.key
   if (!object && resolved.fallbackKey !== resolved.key) {
-    object = await r2.get(resolved.fallbackKey)
+    object = await readAsset(r2, resolved.fallbackKey, params.readRange)
     contentType = resolved.fallbackContentType
     objectKey = resolved.fallbackKey
   }
@@ -555,7 +557,10 @@ export const publicService = {
       return { success: false, error: { status: 404, message: resolved.error.message } }
     }
 
-    const fetched = await fetchVariantObject({ r2, resolved: resolved.data })
+    const readRange = hasTransform || request?.headers.has('if-range')
+      ? null
+      : rangeHeader ?? request?.headers.get('range')
+    const fetched = await fetchVariantObject({ r2, resolved: resolved.data, readRange })
     if (!fetched) {
       return { success: false, error: { status: 404, message: 'Asset variant not found' } }
     }
@@ -578,7 +583,9 @@ export const publicService = {
       rangeHeader,
       hasTransform,
       request,
-      getSlice: (offset, length) => r2.get(objectKey, { range: { offset, length } }),
+      getSlice: async (offset, length) => hasSlice(object, offset, length)
+        ? object
+        : r2.get(objectKey, { range: { offset, length } }),
     })
     if (conditionalResponse) {
       return { success: true, data: conditionalResponse }

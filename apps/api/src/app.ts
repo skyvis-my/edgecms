@@ -276,8 +276,12 @@ export const createApp = (options: CreateAppOptions = {}) => {
               set.status = 403
               return createErrorEnvelope('FORBIDDEN', 'Tenant membership required')
             }
-            rv = (await getAuthRevision(typedEnv.CACHE, actor.actorId, tid)) ?? 0
-            pv = (await getPermissionRevision(typedEnv.CACHE, tid)) ?? 0
+            const [authRevision, permissionRevision] = await Promise.all([
+              getAuthRevision(typedEnv.CACHE, actor.actorId, tid),
+              getPermissionRevision(typedEnv.CACHE, tid),
+            ])
+            rv = authRevision ?? 0
+            pv = permissionRevision ?? 0
           }
 
           const mfaVerified = actor.mfaVerified === true

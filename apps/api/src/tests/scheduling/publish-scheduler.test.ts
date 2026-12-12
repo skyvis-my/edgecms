@@ -194,6 +194,11 @@ describe('PublishScheduler Durable Object', () => {
   })
 
   describe('removePendingTransition', () => {
+    it('does not persist the pending queue when cancelling an absent transition', async () => {
+      await scheduler.removePendingTransition('absent', 'publish')
+      expect(mockState.storage.put).not.toHaveBeenCalled()
+    })
+
     it('should remove a transition from the queue', async () => {
       const entryId = 'entry-1'
       const scheduledAt = new Date(Date.now() + 60000).toISOString()

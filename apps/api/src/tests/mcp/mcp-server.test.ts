@@ -27,6 +27,7 @@ vi.mock('@/collections/collections.repository', () => ({
 
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
+    findRagCandidates: vi.fn(),
     findAll: vi.fn(),
     findById: vi.fn(),
   },
@@ -282,11 +283,12 @@ describe('Native MCP Server Adapter Gated by Command Engine (C-01)', () => {
   })
 
   it('executes edgecms_search_rag for semantic content retrieval', async () => {
-    ;(entriesRepository.findAll as any).mockResolvedValueOnce({
+    ;(entriesRepository.findRagCandidates as any).mockResolvedValueOnce({
       rows: [
         {
           id: 'entry-blog-1',
           collectionId: 'blog',
+          collectionSlug: 'blog',
           tenantId: 'tenant-smoke',
           status: 'published',
           slug: 'edge-computing-guide',

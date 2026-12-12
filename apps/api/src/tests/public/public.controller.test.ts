@@ -651,8 +651,8 @@ describe('publicController', () => {
       httpEtag: 'video-etag',
     }
     const rangedObj = {
-      body: new ReadableStream(),
-      size: 50,
+      ...fullObj,
+      range: { offset: 0, length: 50 },
     }
     mockR2.get = vi.fn().mockImplementation((key: string, opts?: { range?: { offset: number; length: number } }) => {
       if (opts?.range) return Promise.resolve(rangedObj)

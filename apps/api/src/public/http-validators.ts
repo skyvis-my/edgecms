@@ -104,15 +104,12 @@ export async function serveByteRangeRequest(params: {
   )) as { body?: unknown; size?: unknown } | null | undefined
   const body = ranged?.body
   if (!ranged || body === undefined) return null
-  const rangedSize = ranged.size
   return new Response(body as unknown as ReadableStream, {
     status: 206,
     headers: {
       ...params.baseHeaders,
       'Content-Range': `bytes ${range.start}-${range.end}/${total}`,
-      'Content-Length': String(
-        typeof rangedSize === 'number' ? rangedSize : range.end - range.start + 1
-      ),
+      'Content-Length': String(range.end - range.start + 1),
     },
   })
 }

@@ -314,7 +314,7 @@ describe('AI Service', () => {
       ).rejects.toThrow(/Unknown tool call: unknownTool/)
     })
 
-    it('builds context pack with collection and entry context', async () => {
+    it('requests only the scoped command schemas for a simple edit', async () => {
       const { generateText } = ((await import('ai')) as any) as any
       const { buildContextPackFromDb } = ((await import('../../ai/context/context-builder')) as any) as any
 
@@ -359,7 +359,7 @@ describe('AI Service', () => {
       expect(buildContextPackFromDb).toHaveBeenCalledWith({
         db: mockDb,
         collectionSlug: 'blog-posts',
-        entryId: 'entry-1',
+        commandSchemasOnly: true,
         locale: 'en',
       })
     })

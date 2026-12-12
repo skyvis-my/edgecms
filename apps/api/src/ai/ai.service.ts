@@ -15,7 +15,7 @@ import { buildSystemPrompt } from './prompts/system'
 import { AI_TOOLS } from './prompts/tools'
 import { hashPrompt, logAIRequest } from './gateway/ai-gateway.service'
 import { getModel } from './providers/registry'
-import { inferTierForPrompt } from './router/model-router'
+import { COMMAND_TIER_MAP, inferTierForPrompt } from './router/model-router'
 import {
   runWorkflow,
   type WorkflowResult,
@@ -270,9 +270,15 @@ export async function generateCommands(
   }
   await runBeforeAiHookSafely(resolveAiPluginContext({ prompt, metadata, hookContext }))
 
+  const inferredTier = inferTierForPrompt(prompt)
+  const tier = inferredTier === 'heavy' && env.AI_ALLOW_HEAVY !== '1' ? 'mid' : inferredTier
+  // Only narrow explicit, simple scoped edits. Discovery, workflows and
+  // ambiguous prompts retain the full set of schemas and tools.
+  const scopedEdit = tier === 'nano' && context?.collectionSlug &&
+    /^\s*(?:create|update|edit|delete|publish|unpublish)\b/i.test(prompt) &&
+    !/\b(?:all|multiple|every|link|unlink|across|then|and|tomorrow|later|on|at|each|batch)\b/i.test(prompt)
   const contextPack = await aiRepository.buildContextPack(db, {
-    collectionSlug: context?.collectionSlug,
-    entryId: context?.entryId,
+    collectionSlug: scopedEdit ? context.collectionSlug : undefined,
     tenantId: metadata?.tenantId,
     locale: 'en',
   })
@@ -283,13 +289,15 @@ export async function generateCommands(
     tenantContext: contextPack.tenant,
   })
 
-  const runtimeToolDefinitions = buildRuntimeAiTools()
+  const runtimeToolDefinitions = buildRuntimeAiTools().filter(({ name }) => {
+    if (!scopedEdit || !Object.prototype.hasOwnProperty.call(AI_TOOLS, name)) return true
+    return name === 'updateSingleton' || COMMAND_TIER_MAP[name as keyof typeof AI_TOOLS] === 'nano'
+  })
   const runtimeToolDefinitionByName = new Map(
     runtimeToolDefinitions.map((toolDef) => [toolDef.name, toolDef] as const)
   )
   const tools = buildRuntimeToolDefs(runtimeToolDefinitions)
 
-  const tier = inferTierForPrompt(prompt)
   const model = getModel(tier, env, metadata)
 
   // Bound spend: per-tier output caps, no SDK retries under the failover

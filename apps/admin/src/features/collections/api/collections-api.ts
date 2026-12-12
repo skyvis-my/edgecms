@@ -11,7 +11,7 @@ import {
 } from '@/features/sync/query-cache-optimistic'
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
-import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
+import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas/editor'
 
 export const collectionsKeys = {
   all: ['collections'] as const,

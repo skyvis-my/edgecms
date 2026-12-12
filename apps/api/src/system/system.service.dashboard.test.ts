@@ -45,7 +45,7 @@ describe('systemService.getDashboardSummary', () => {
       assetCount: 5,
       totalBytes: 1024,
     })
-    const selectResults = [[{ count: 2 }], [{ total: 7, published: 4 }]]
+    const selectResults = [[{ collections: 2, entries: 7, publishedEntries: 4 }]]
     let call = 0
     const db = {
       select: vi.fn(() => ({

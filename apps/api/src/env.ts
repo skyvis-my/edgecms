@@ -32,6 +32,8 @@ export interface Env {
   EDGECMS_DEPLOY_ID?: string
   QWEN_API_KEY?: string
   GEMINI_API_KEY?: string
+  /** Explicitly allow automatic routing to the most expensive model tier. */
+  AI_ALLOW_HEAVY?: string
   AI_GATEWAY_URL?: string
   AI_GATEWAY_ROUTE_ID?: string
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
@@ -88,6 +90,7 @@ export const envSchema = {
   EDGECMS_DEPLOY_ID: 'string',
   QWEN_API_KEY: 'string',
   GEMINI_API_KEY: 'string',
+  AI_ALLOW_HEAVY: 'string',
   AI_GATEWAY_URL: 'string',
   AI_GATEWAY_ROUTE_ID: 'string',
   AI_GATEWAY_GUARDRAILS_PROFILE_ID: 'string',

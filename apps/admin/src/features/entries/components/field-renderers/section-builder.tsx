@@ -10,7 +10,7 @@ import {
   type SectionBlock,
   type SectionBlockType,
   type TextBlockSectionBlock,
-} from '@edgecms/schemas'
+} from '@edgecms/schemas/editor'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'

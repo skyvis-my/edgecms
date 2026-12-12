@@ -288,7 +288,7 @@ export class PublishScheduler {
       (t) => !(t.entryId === entryId && t.transitionType === transitionType)
     )
 
-    await this.saveQueue(filteredQueue)
+    if (filteredQueue.length !== queue.length) await this.saveQueue(filteredQueue)
 
     await this.scheduleNextAlarm(filteredQueue)
   }
