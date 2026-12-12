@@ -10,6 +10,12 @@
   },
   "hosted": {
     "pr": "https://github.com/skyvis-my/edgecms-saas/pull/197",
+    "githubCi": {
+      "head": "8483b3294d28a455212a56cdd491784b6fac20af",
+      "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817",
+      "status": "success",
+      "unresolvedReviewThreadsAtHandoff": 0
+    },
     "deployment": {
       "deployment": "51213e29-39b9-4055-a39a-23833f189c49",
       "active": [

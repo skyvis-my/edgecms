@@ -12,10 +12,10 @@ uploads, AI, queue consumers, scheduled jobs or production.
 
 - Hosted [PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) remains
   a draft. Its clean revision `8483b3294d28a455212a56cdd491784b6fac20af`
-  passed local release checks, coverage and 22 benchmarks. The
-  [hosted CI run](https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817)
-  is tracked separately. The approved
-  staging deployment reported no pending migrations. Cloudflare reported
+  passed local release checks, coverage and 22 benchmarks.
+  [Hosted CI passed](https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817)
+  on the deployed revision with no unresolved review threads at handoff.
+  The staging deployment reported no pending migrations. Cloudflare reported
   `492f4ab2-9bbf-4227-bffd-fc13c07774d4` at 100%, and live health returned
   the same revision. The immediate rollback version is
   `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7`. No production change was made.
