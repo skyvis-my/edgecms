@@ -10,15 +10,35 @@ No runtime cutoff was added. A cutoff could terminate legitimate sign-ins or
 writes. This read and authentication sample cannot certify unmeasured writes,
 uploads, AI, queue consumers, scheduled jobs or production.
 
-- Hosted [PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) remains
-  a draft. Its clean revision `8483b3294d28a455212a56cdd491784b6fac20af`
+- Hosted [PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) merged as
+  [`c8e4a62`](https://github.com/skyvis-my/edgecms-saas/commit/c8e4a62eb7becfa66e3d444dfca8aaa85c17156f)
+  after the [final PR check](https://github.com/skyvis-my/edgecms-saas/actions/runs/48929053076)
+  passed. Its Git tree matches the tested head exactly.
+  [Main CI](https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690125),
+  [SBOM](https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690123) and
+  [staging and production deployment](https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690315)
+  passed. Neither environment had pending migrations. Cloudflare served the
+  merged revision at 100% on staging (`6d87d8bc-0765-4980-91f5-00f35cc478fd`)
+  and production (`fd350814-ff39-4529-922f-17747733da39`). Both passed nine
+  mocked admin flows and live revision checks without retries. UAT also
+  passed the signed-in viewer check. CPU measurements below are from UAT
+  before the merge.
+- **Duplicate deployments.** Workers Builds deployed the same revision to
+  both environments before GitHub Actions. Its production job uploaded the
+  Worker but lacked route access. GitHub Actions completed deployment and
+  verified the live revision. The three production route bindings matched
+  the configuration. The public health check, admin shell and script returned
+  HTTP 200. The preceding Worker versions already contain this merge.
+  The pre-merge production version was `de445baa-014b-458f-b61a-ab306b7ab25b`.
+  The release provider settings and permissions were left unchanged.
+- The pre-merge UAT revision `8483b3294d28a455212a56cdd491784b6fac20af`
   passed local release checks, coverage and 22 benchmarks.
   [Hosted CI passed](https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817)
   on the deployed revision with no unresolved review threads at handoff.
   The staging deployment reported no pending migrations. Cloudflare reported
   `492f4ab2-9bbf-4227-bffd-fc13c07774d4` at 100%, and live health returned
-  the same revision. The immediate rollback version is
-  `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7`. No production change was made.
+  the same revision. The previous UAT version was
+  `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7`.
   The separate website edits in the development checkout were excluded.
   Nine mocked flows, live health and live viewer sign-in and entries read
   passed without retries. The owner probes verified the real workspace role.
@@ -140,8 +160,8 @@ times below are in ms and memory is in decimal MB unless stated otherwise.
 - [Public PR 63](https://github.com/skyvis-my/edgecms/pull/63) merged as
   `6aa5d557` after six green checks. Its tree matches tested head `38e2af1e`.
   [Main CI passed](https://github.com/skyvis-my/edgecms/actions/runs/48911844804).
-- [Hosted PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) is a
-  draft on `perf/worker-query-cost`. Hosted main can promote to production.
+- [Hosted PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) was a
+  draft on `perf/worker-query-cost` during this earlier UAT run.
   [Hosted CI passed](https://github.com/skyvis-my/edgecms-saas/actions/runs/48912002563/job/150429593799)
   on the deployed revision with no unresolved review threads at handoff.
   The staging-only path deployed `3a6e1c9a581019062f882e18c7e18f22ffc64e4a`

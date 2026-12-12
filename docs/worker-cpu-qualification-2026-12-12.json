@@ -10,6 +10,86 @@
   },
   "hosted": {
     "pr": "https://github.com/skyvis-my/edgecms-saas/pull/197",
+    "afterMerge": {
+      "merge": "c8e4a62eb7becfa66e3d444dfca8aaa85c17156f",
+      "tree": "df4f496c07e847cd4f91f1200f0668d4abd0ab63",
+      "finalPrCi": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48929053076",
+      "mainChecks": [
+        {
+          "name": "SBOM and provenance",
+          "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690123",
+          "result": "success"
+        },
+        {
+          "name": "CI",
+          "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690125",
+          "result": "success"
+        },
+        {
+          "name": "Deploy Staging",
+          "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48937690315",
+          "result": "success"
+        }
+      ],
+      "environments": [
+        {
+          "name": "staging",
+          "deployment": "16a4b200-c1ce-4178-8bda-4d83aaeba188",
+          "version": "6d87d8bc-0765-4980-91f5-00f35cc478fd",
+          "trafficPercent": 100,
+          "verifiedRevision": "c8e4a62eb7becfa66e3d444dfca8aaa85c17156f",
+          "created": "2026-12-12T05:51:49.049152Z",
+          "preMergeVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+          "githubPendingMigrations": 0,
+          "smoke": {
+            "mocked": 9,
+            "liveHealth": true,
+            "liveViewer": "passed",
+            "retries": 0
+          },
+          "earlierCloudflareBuild": {
+            "id": "78257095-9536-4eb1-9940-ea8d9843ca82",
+            "version": "979d2dcd-f021-4c4e-b31f-255e33a2a59e",
+            "outcome": "success"
+          }
+        },
+        {
+          "name": "production",
+          "deployment": "8d300ff0-5547-4f60-999b-8173b9cd7988",
+          "version": "fd350814-ff39-4529-922f-17747733da39",
+          "trafficPercent": 100,
+          "verifiedRevision": "c8e4a62eb7becfa66e3d444dfca8aaa85c17156f",
+          "created": "2026-12-12T05:53:13.398611Z",
+          "preMergeVersion": "de445baa-014b-458f-b61a-ab306b7ab25b",
+          "githubPendingMigrations": 0,
+          "smoke": {
+            "mocked": 9,
+            "liveHealth": true,
+            "liveViewer": "not run",
+            "retries": 0
+          },
+          "earlierCloudflareBuild": {
+            "id": "820bc326-8ce6-427f-89cf-9da6d3a720e7",
+            "version": "b3bb0d71-4dea-43ac-97e5-de2ff418c6cc",
+            "outcome": "Worker uploaded, route update denied. The subsequent GitHub deployment succeeded."
+          }
+        }
+      ],
+      "productionRoutes": [
+        {
+          "pattern": "edgecms.skyvis.ai/cloud",
+          "script": "edgecms-api-production"
+        },
+        {
+          "pattern": "edgecms.skyvis.ai/cloud/*",
+          "script": "edgecms-api-production"
+        },
+        {
+          "pattern": "edgecms.skyvis.ai/api/*",
+          "script": "edgecms-api-production"
+        }
+      ]
+    },
     "githubCi": {
       "head": "8483b3294d28a455212a56cdd491784b6fac20af",
       "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817",
