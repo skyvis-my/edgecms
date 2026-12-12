@@ -146,6 +146,8 @@ describe('createAuth', () => {
     const auth1 = createAuth(d1, opts)
     const auth2 = createAuth(d1, opts)
 
+    const options = (drizzleMock.mock.calls[0] as unknown as [unknown, { schema: object }])[1]
+    expect(Object.keys(options.schema).sort()).toEqual(['account', 'session', 'user', 'verification'])
     expect(auth1).toBe(auth2)
     expect(betterAuthMock).toHaveBeenCalledTimes(1)
   })
@@ -210,5 +212,8 @@ describe('createAuth', () => {
 
     createAuth(d1, opts)
     expect(betterAuthMock).toHaveBeenCalledTimes(2)
+    __resetAuthCacheForTests()
+    createAuth(d1, opts)
+    expect(betterAuthMock).toHaveBeenCalledTimes(3)
   })
 })

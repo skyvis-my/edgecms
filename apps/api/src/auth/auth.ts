@@ -146,8 +146,13 @@ function senderKey(sender: AuthEmailSender | undefined): string {
   return String(id)
 }
 
-const authCache = new WeakMap<object, Map<string, any>>()
-const activeAuthMaps = new Set<Map<string, any>>()
+let authCache = new WeakMap<object, Map<string, any>>()
+const authTables = {
+  user: schema.user,
+  session: schema.session,
+  account: schema.account,
+  verification: schema.verification,
+}
 
 function buildOptionsKey(options?: {
   secret?: string
@@ -182,10 +187,7 @@ function buildOptionsKey(options?: {
 }
 
 export function __resetAuthCacheForTests(): void {
-  for (const map of activeAuthMaps) {
-    map.clear()
-  }
-  activeAuthMaps.clear()
+  authCache = new WeakMap()
 }
 
 export function createAuth(
@@ -223,7 +225,7 @@ export function createAuth(
     }
   }
 
-  const db = drizzle(d1, { schema })
+  const db = drizzle(d1, { schema: authTables })
   const gateDb = createDb(d1)
   const policies = options?.policies ?? DEFAULT_POLICIES
   const emailSender = policies.emailSender
@@ -256,12 +258,7 @@ export function createAuth(
     trustedOrigins,
     database: drizzleAdapter(db, {
       provider: 'sqlite',
-      schema: {
-        user: schema.user,
-        session: schema.session,
-        account: schema.account,
-        verification: schema.verification,
-      },
+      schema: authTables,
     }),
     emailAndPassword: {
       enabled: true,
@@ -383,7 +380,6 @@ export function createAuth(
     if (!d1Map) {
       d1Map = new Map()
       authCache.set(d1, d1Map)
-      activeAuthMaps.add(d1Map)
     }
     d1Map.set(cacheKey, instance)
   }

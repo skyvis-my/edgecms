@@ -24,6 +24,19 @@ export function formatBundleSize(bytes: number): string {
   return `${bytes} bytes (${(bytes / (1024 * 1024)).toFixed(2)} MiB)`
 }
 
+// The browser target alone selects the JS password fallback. Better Auth
+// provides the same scrypt parameters and hash format for workerd. Preserve
+// that import for nodejs_compat instead of Bun's browser crypto shim.
+export const workerRuntimeOptions = {
+  conditions: ['workerd'],
+  plugins: [{
+    name: 'workerd-native-crypto',
+    setup(build) {
+      build.onResolve({ filter: /^node:crypto$/ }, () => ({ path: 'node:crypto', external: true }))
+    },
+  } satisfies Bun.BunPlugin],
+}
+
 async function buildWorker(): Promise<void> {
   console.log('Building API Worker with Elysia AOT for Cloudflare Workers (workerd)...')
 
@@ -35,7 +48,8 @@ async function buildWorker(): Promise<void> {
     format: 'esm',
     minify: true,
     external: ['cloudflare:workers'],
-    plugins: [aot('./src/main.ts', { target: 'workerd' })],
+    conditions: workerRuntimeOptions.conditions,
+    plugins: [...workerRuntimeOptions.plugins, aot('./src/main.ts', { target: 'workerd' })],
   })
 
   if (!result.success) {

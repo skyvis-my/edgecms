@@ -1,6 +1,6 @@
 import { Database as SQLite } from 'bun:sqlite'
 import { drizzle } from 'drizzle-orm/bun-sqlite'
-import { expect, it, mock } from 'bun:test'
+import { expect, it, mock, spyOn } from 'bun:test'
 import type { Database } from '@/database/db'
 import { systemService } from './system.service'
 
@@ -17,6 +17,7 @@ it('reads exact counts with one indexed tenant query, including empty collection
     `)
     const logQuery = mock((_sql: string, _params: unknown[]) => {})
     const db = drizzle(sqlite, { logger: { logQuery } }) as unknown as Database
+    const prepare = spyOn(sqlite, 'prepare')
     expect(await systemService.getStats(db, 'a')).toEqual({ collections: 2, entries: 2, publishedEntries: 1 })
     expect(logQuery).toHaveBeenCalledTimes(1)
     const [sql, params] = logQuery.mock.calls[0]!
@@ -26,6 +27,7 @@ it('reads exact counts with one indexed tenant query, including empty collection
     expect(await systemService.getStats(db, 'b')).toEqual({ collections: 1, entries: 1, publishedEntries: 1 })
     expect(await systemService.getStats(db, '')).toEqual({ collections: 1, entries: 0, publishedEntries: 0 })
     expect(await systemService.getStats(db, 'missing')).toEqual({ collections: 0, entries: 0, publishedEntries: 0 })
+    expect(prepare).toHaveBeenCalledTimes(1)
     expect(await systemService.getStats(db)).toEqual({ collections: 4, entries: 3, publishedEntries: 2 })
   } finally {
     sqlite.close()
