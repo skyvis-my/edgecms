@@ -1,28 +1,180 @@
-# Cloud-cost optimization — handoff for the next agent
+# EdgeCMS cloud cost and performance handoff
 
-Status as of 2026-12-12 01:12 (+08). Read this first; it records what was done,
-where it lives, what was deliberately not done, and the traps that cost time.
+## Current result, 12 December 2026
+
+**Functional UAT passed. The system-wide 5% target remains unverified.**
+[Cloudflare's lowest Workers plan](https://developers.cloudflare.com/workers/platform/limits/)
+allows 10 ms of CPU per HTTP invocation, 128 MB per isolate, 100,000 requests
+per day and one second of startup time. These are ceilings. The documented
+2.2 ms average is workload-dependent. Neither these limits nor
+[Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
+provides a minimum cost, CPU, memory or network latency for a CMS operation.
+A p95 below a ceiling can still hide violations in the remaining 5%.
+
+Read-only [Worker analytics](https://developers.cloudflare.com/workers/observability/metrics-and-analytics/)
+for production on 11 December UTC recorded 53 successful fetches, zero errors,
+11.434 ms median CPU, 31.024 ms p95 CPU, 27.60 MB p95 isolate memory and
+572.096 ms p95 Worker wall time. One cron invocation was counted separately.
+This is the pre-release service. The aggregate gives no production route mix,
+payload distribution, concurrency or hit ratio. The sample already exceeds
+the Free CPU allowance. No plan change or projected bill saving is justified.
+
+[Qualification data](./cloud-cost-qualification-2026-12-12.json) contains
+revision IDs, SQL and plans, local trials, route timings, time windows,
+Cloudflare aggregates and the clean release and live revision checks. All
+times below are in ms and memory is in decimal MB unless stated otherwise.
+
+### Release state
+
+- Local lineage `3614732b` stays on local main. Its historical origin is unavailable.
+  The independent public clone was fast-forwarded to the verified public merge.
+- [Public PR 63](https://github.com/skyvis-my/edgecms/pull/63) merged as
+  `6aa5d557` after six green checks. Its tree matches tested head `38e2af1e`.
+  [Main CI passed](https://github.com/skyvis-my/edgecms/actions/runs/48911844804).
+- [Hosted PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) is a
+  draft on `perf/worker-query-cost`. Hosted main can promote to production.
+  The staging-only path deployed `3a6e1c9a581019062f882e18c7e18f22ffc64e4a`
+  to [UAT](https://edgecms-api-staging.cheongnanfeng.workers.dev/api/health).
+  Cloudflare reported version `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7` at 100%.
+  The health revision matched. The pre-work rollback version was
+  `f4a24bc2-9b21-42d6-89d7-6793fdd2e5f8`. Recovery preflight passed and
+  there were no pending migrations. No production deployment, schema, plan,
+  retention, CDN rule, purge policy or auth lifetime changes.
+
+### What changed
+
+- The stats query seeks by the tenant's collection IDs, including legacy rows
+  with a null entry tenant ID. Public and local summaries separate all-tenant
+  and tenant cache keys. Hosted `apps/api/src/system/system.repository.ts`
+  computes fresh counts, active storage and latest webhook results in one
+  statement. The first candidate's slower owner requests prompted this change.
+- In `apps/api/src/ai`, simple scoped edits use fewer schemas and tools.
+  This is a prompt heuristic. Ambiguous edits retain the broader context.
+  Command generation caps output, disables SDK retries and uses the mid tier
+  for automatic heavy requests unless `AI_ALLOW_HEAVY=1`. Cold-start cache
+  warming requires `EDGE_CACHE_WARMING=1`. Monitor output quality and
+  transient failures. No paid model evaluation was included.
+- Fallback search reads one scoped candidate pool, reuses embedding memory
+  and keeps only the top results. The code avoids embedding calls without
+  a usable index. Visibility checks and deterministic tie order remain.
+- Public media reuses verified single-range R2 responses and reports slice
+  length. The scheduler avoids identical queue writes. Hosted Worker cache
+  access is limited to eligible public GET and HEAD requests.
+- The local and public auth paths removed a stale isolate revision cache.
+  Independent reads overlap during token minting. Additional KV reads are
+  possible in exchange for cross-isolate freshness at the binding.
+- Browser-safe editor data in `packages/schemas/src/editor.ts` avoids loading
+  the dynamic compiler under CSP. Tenant routes in `apps/admin` preserve
+  active queries on same-workspace navigation and skip speculative switches.
+  Tests cover scoped offline replay. The hosted release guide link received
+  a persistent underline after the accessibility check flagged it.
+
+### Measured local work
+
+Run `bun scripts/profile-cloud-cost.ts [source-directory]` from this root.
+The same driver compared `ab58059e` and `3614732b` in five alternating
+fresh-process pairs using Bun 1.4.4 and SQLite. Each operation had 12 warm-ups.
+The table gives medians across processes of mean CPU per call, nearest-rank
+p95 elapsed time and process RSS after the operation. RSS includes previous
+operations and fixture setup. Worker memory is measured separately below.
+
+| Operation | Calls per process | Statements per call | CPU | Elapsed p95 | RSS |
+|---|---:|---:|---:|---:|---:|
+| Tenant stats | 50 | 2 → 1 | 4.870 → 0.519 | 4.995 → 0.460 | 57.51 → 61.11 |
+| Scoped system prompt | 100 | 2 → 1 | 0.454 → 0.166 | 0.263 → 0.088 | 67.96 → 66.31 |
+| Search over 500 candidates | 30 | 6 → 1 | 44.303 → 9.343 | 42.485 → 9.359 | 85.75 → 69.04 |
+
+Local Miniflare D1 executed the emitted stats SQL on 50,000 published
+entries in 100 collections. Half the entry tenant IDs were null. It read
+**100,021 → 10,082 rows (89.9% fewer)** and returned the same 20 collections
+and 10,000 entries for this tenant. The 82 extra reads are 0.82% of the
+qualifying rows. That reference only applies to this direct counting fixture.
+Dashboard and ranked search result hashes matched. Serialized prompt size
+fell from 16,505 to 3,707 bytes. Actual tokens and charges were not measured.
+
+### Hosted UAT workload and results
+
+One sequential client through Singapore (SIN), with no fixed request rate.
+The first three routes had 12 warm-ups and 40 measured GETs each. The last
+two had four warm-ups and 20 measured GETs each using a verified workspace
+owner without super-admin rights. Each version completed all 204 requests.
+Both owner response hashes matched across versions. The table shows client
+p95 through body consumption with warm-ups excluded. This is a diagnostic
+mix. The three public repeats are reported in order.
+
+| Route | Body bytes | Baseline `6b201eb` | First `4875d42` | Final `3a6e1c9` | Final repeats |
+|---|---:|---:|---:|---:|---|
+| Partner home | 1,758 | 70.19 | 52.35 | 80.40 | 49.58, 49.92, 62.56 |
+| Release article list | 274 | 23.56 | 21.15 | 28.03 | 26.31, 22.38, 29.93 |
+| Liveness | 15 | 22.89 | 19.20 | 21.41 | 17.37, 16.58, 21.46 |
+| Owner stats | 50 | 104.68 | 127.08 | 79.52 | — |
+| Owner dashboard | 223 | 71.96 | 83.05 | 47.18 | — |
+
+All 240 measured content responses in the three repeats reported
+`CF-Cache-Status: HIT`. Liveness had no cache status. The original trials did
+not capture this header. Cached application headers can describe the original
+fill, so they cannot establish the baseline hit ratio. The slower first final
+public run and variable repeats do not establish a public speedup.
+
+| Worker group, including warm-ups | Requests per window | CPU p95 | Isolate memory p95 | Worker wall p95 |
+|---|---:|---:|---:|---:|
+| Public and liveness | 156 | 1.212 → 1.266 | 27.07 → 20.78 | 4.570 → 6.728 |
+| Owner stats and dashboard | 48 | 5.065 → 4.724 | 56.43 → 63.55 | 54.807 → 35.880 |
+
+Cloudflare's adaptive aggregates count all traffic in the UTC windows. The
+first final public window and the first two repeats reported 61, 169 and
+144 requests. Only the third repeat matched 156 after spacing out the
+revision check. All windows are retained. The owner windows matched on each
+version. These observations do not isolate causality or peak memory under
+concurrency. The increase in owner memory and public Worker wall time need
+further investigation before any production performance claim.
+
+Hosted admin JavaScript fell from 2,520,308 to 2,402,688 bytes. Initial
+preload was 257 KB gzipped against a 290 KB budget. The raw Worker build
+still warns at 4.45 MiB against the repository's 3 MiB warning threshold.
+Wrangler reported a 1,045.76 KiB compressed upload and 116 ms startup.
+
+### Verification and remaining work
+
+- Local and public gates passed with `bun run check:all`, `bun run build`,
+  `bun run check:release`, `bun run check:coverage` and nine Playwright PRD
+  smoke tests each. Public packed-consumer verification used the repository's
+  TypeScript 5.9.3 in the temporary consumer parent. The ambient Bun cache
+  selected 5.5.4 and caused the earlier failure. No checks were skipped.
+- Hosted `bun run check:agent --scope release` passed on the clean deployed
+  SHA. Coverage, ten accessibility flows, nine local smoke cases, bundle
+  budget and 22 benchmarks passed during qualification. The final test-only
+  commit corrected tenant paths in the benchmark fixture. Bun coverage
+  measured lines and functions. Staging used
+  `bash scripts/deploy-hosted-local.sh staging --deploy` and
+  `bun scripts/hosted-release-preflight.ts verify staging <sha>`.
+- On the deployed build, nine mocked PRD flows, one real API check and one
+  real viewer sign-in and entries read passed on Chromium with zero retries.
+  Separate live owner reads supplied the timings above.
+- For a system-wide claim, measure a representative route and job mix,
+  concurrency, cache misses, writes, media, queues and model usage, and
+  define workload-specific lower bounds. Profile the high-CPU production
+  requests and isolate memory under load before considering a cheaper plan.
+  No change to quota, retention or production is implied by these results.
+
+---
+
+## Earlier audit and operational notes
+
+The following sections describe the previous baseline. The release state
+and measurements above supersede them.
 
 ## 0. Repo topology — read before pushing anything
 
-- This checkout (`/Users/nanfengcheong/Projects/edgecms`, branch `main`) is
-  **22 commits ahead** of its `origin`, but `origin`
-  (`NanFengCheong/edgecms`) now returns 404 — the repo moved. Do not try to
-  push/pull `origin`; it will fail with "Repository not found".
-- The live repo is `skyvis-my/edgecms` (default branch `main`, HEAD at time of
-  writing `482cda71`). Local `main` and `skyvis-my/edgecms:main` have **no
-  common ancestor** (178 vs 67 commits; upstream did its own perf waves and
-  restructured, deleting e.g. `runtime/cron-sweeps.ts`). A blind merge is
-  destructive — do not attempt it. Port changes cherry-pick-style, file by
-  file, against upstream shapes.
+- The historical local main and `skyvis-my/edgecms:main` have no common
+  ancestor. The old `NanFengCheong/edgecms` remote returned 404. Keep
+  histories separate and port against the current shapes of each repository.
 - `skyvis-my/edgecms-saas` is a separate fork/repo (`saas` remote here);
   untracked dirs `edgecms-public/` and `edgecms-saas/` are separate clones.
   Keep them out of commits (`git status` noise + lint warnings from them are
   pre-existing, ignore).
-- Port worktree used: `/tmp/edgecms-cost-merge` (branch
-  `perf/cloud-cost-minimum`). Recreate if gone:
-  `git worktree add /tmp/edgecms-cost-merge -b perf/cloud-cost-minimum FETCH_HEAD`
-  after fetching `https://github.com/skyvis-my/edgecms.git main`.
+- The port was built in `/tmp/edgecms-cost-merge`. The durable public
+  source is now in `edgecms-public/` on main.
 
 ## 1. Where the work stands
 
@@ -38,12 +190,10 @@ where it lives, what was deliberately not done, and the traps that cost time.
 
 ### Live repo (skyvis-my/edgecms)
 
-- PR #63 "perf: reduce cloud costs to minimum (20-slice audit port)":
-  https://github.com/skyvis-my/edgecms/pull/63
-  Branch `perf/cloud-cost-minimum`, head `12ca956b` + empty retrigger commit.
-- Ported there (2 commits on top of upstream `482cda71`): media slice +
+- [Public PR 63](https://github.com/skyvis-my/edgecms/pull/63) is merged.
+- Original port on top of upstream `482cda71`: media slice +
   storeCacheTags fix, queue retries/payload, x402 KV read, audit trim,
-  dashboard cache, cookie propagation, anon-session skip, revision L1,
+  dashboard cache, cookie propagation, anon-session skip, since-removed revision L1,
   request_completed debug, warming gate, rename guard, `_headers`,
   AI registry/service changes, RAG hoist+hash, KV embedded-TTL/L1-first,
   content ceiling 300s.
@@ -53,15 +203,6 @@ where it lives, what was deliberately not done, and the traps that cost time.
   CI release-gate dedupe (no deploy workflows upstream), schedule-intents
   exhausted gate (no such report upstream), rate-limit interval (upstream
   persist design differs).
-- PR checks at handoff: Build/Lint/Test/Typecheck/Coverage **pass**;
-  PRD-reference rerun failed on stale event payload (body edited after run
-  started) — fixed by adding `PRD: n/a — …` to the body + empty push to
-  retrigger. **Next agent: check PR #63, merge when green, then unwatch.**
-- Upstream `bun run check:all` is red on a **pre-existing** failure:
-  `packages/runtime` packed-consumer tsc (TS7031 in `auth.middleware.ts`
-  macro derive, TS2315 `Uint8Array` not generic in `jwt.ts`/`x402.middleware.ts`
-  under consumer tsconfig). Identical errors on clean upstream — do not chase
-  it as part of cost work; note it in PRs.
 
 ## 2. How the audit was run (repeat this pattern)
 
@@ -78,30 +219,22 @@ already-minimal verdicts and a top-1 ship-first. All slices were read-only
 (shared checkout) so 20 agents could not collide on edits; the parent then
 implemented the agreed safe wins and updated the pinning tests.
 
-Billing truth that shapes priorities (Workers Paid): most levers burn
-included-quota headroom, not dollars, until very large volume. The certain
-dollar levers are AI tokens, log ingest volume, and high-frequency
-rows-read/rows-written paths (dashboard poll, public snapshot miss,
-per-request KV/D1 taxes).
+Cost depends on included quotas, actual usage and separate service charges.
+Track operations, bytes, tokens and invoice deltas independently.
 
 ## 3. Deferred levers — continue here (ranked)
 
 Owner/ops decisions first (no code until answered):
 
-1. **Zone Cache Rule for public API** (biggest remaining lever, ops-only):
-   no `caches.default` in code and `*.workers.dev` never caches. Add a zone
-   rule matching `/api/public/*`, `/api/tenants/*/public/*`,
-   `/api/tenants/*/api/public/*`, eligible-for-cache, respect existing
-   headers, full query string in key (exclude only `utm_*`/`fbclid`/`gclid`).
-   Verify `cf-cache-status: HIT`. Pair with a zone rate-limit rule (edge hits
-   bypass the Worker limiter by design).
+1. **Public caching**. Hosted `apps/api/src/main.ts` already uses the
+   Workers Cache API. Verify the actual deployment and purge path before
+   proposing zone rules, including query keys, authorization and rate limits.
+   A Workers Cache API hit still runs the Worker.
 2. **CDN TTL 300→3600** (`DEFAULT_CDN_TTL` in public service): gated on
    confirming `cdn_purge_skipped_total = 0` in prod (purge silently skips
    when `CF_API_TOKEN`/`CLOUDFLARE_ZONE_ID` unset). One constant.
-3. **Staging account plan**: check staging CF account (`ce90920b…`) tier in
-   dashboard; if Workers Paid, downgrade to Free (verify Vectorize free-tier
-   eligibility first). Only lever worth >$0.10/mo at idle; staging usage is
-   otherwise ~$0 (433 cron invocations/day ≈ 0.13% of Paid bucket).
+3. **Account plan**. No downgrade is qualified. Check full-account usage,
+   feature eligibility and per-invocation CPU before proposing a plan change.
 4. **Retention wiring (owner-gated)**: `pruneAppendOnlyTables` exists and is
    tested but unwired — wire `change_log` (90d/keep5000) + `audit_log`
    (365d/keep1000, compliance call) + `schema_snapshots` into nightly cron;
@@ -112,27 +245,18 @@ Owner/ops decisions first (no code until answered):
    the offline replay window is bounded (pruning a key = double-execution
    on replay).
 
-Code levers not yet shipped (no owner gate, do in this order):
+Remaining engineering topics from the first audit
 
-5. **AI tenant daily token budget** at `generateCommands` choke point
-   (tenant-scoped KV counter, env `AI_TENANT_DAILY_TOKEN_BUDGET`). Only
-   lever bounding tier-spoofing + retry + prompt-size abuse together.
-   Usage fields are now logged (`result.usage`), so it's measurable.
-6. **AI input narrowing**: filter collections to `collectionSlug` when given;
-   `activeTools` subset by tier (nano: single-CRUD tools only). Est.
-   50–75% input-token cut. Risk: no-slug chat needs all collections.
-7. **Tier misrouting**: `inferTierForPrompt` substring triggers
-   (`transaction`→heavy `qwen3-max`, `bulk|schedule`→mid) are spoofable and
-   self-triggered by workflow boilerplate. Cap auto-tier at mid; heavy only
-   via env/role opt-in.
-8. **RAG topK + batched embeddings**: `topK=min(100,max(limit*3,20))` →
-   `limit+5` (slug-filtered) / `limit*3`; batch embed+upsert calls in bulk
-   reindex. Also `searchRag` OFFSET-pool fallback → single `LIMIT 500`.
-9. **Dashboard query**: after a prod audit proves `entries.tenant_id IS NULL`
-   count = 0, replace correlated `EXISTS` with `eq(entries.tenantId, t)` on
-   index `(tenantId, collectionId)`; add `(tenantId, createdAt DESC)` for the
-   unfiltered entries list; `limit+1` hasNext mode instead of `count(*)`
-   per page (keep exact total non-default).
+5. **AI tenant budgets**. Define usage policy and concurrent accounting
+   before enforcing daily per-tenant quotas.
+6. **Prompt narrowing** shipped for simple scoped edits. Assess multilingual
+   requests and cross-collection commands before expanding it.
+7. **Tier routing** now defaults to a mid-tier ceiling for inferred heavy
+   commands. Check quality and retry rates before changing this default.
+8. **Search** now reads a single scoped fallback pool. Vector overfetch and
+   bulk indexing are separate follow-ups requiring recall and cost evidence.
+9. **Dashboard** uses the collection index without relying on non-null entry
+   tenant IDs. Further pagination or schema changes need separate benchmarks.
 10. **R2 orphans/dedup**: tenant-delete step 4 logs-and-leaks (loop
     `hardDelete` pages instead); GC-abandoned keys requeue after 7d;
     AI-import rollback must enqueue to `r2_gc_outbox` before delete;
@@ -142,10 +266,9 @@ Code levers not yet shipped (no owner gate, do in this order):
 11. **Media follow-ups**: stored-variant-first before edge transform in
     `getAssetVariant`; drop `large` stored variant (serve via `cf.image`);
     cap `MAX_ASSET_VARIANTS` 10→4; base64 round-trip elimination (Blobs —
-    needs offline-queue IDB rework, medium risk); range-request double R2
-    GET → slice first stream.
+    needs offline-queue IDB rework, medium risk). Verified single ranges now reuse the first read.
 12. **DO PublishScheduler**: presence-gate `/remove` fetches (skip arms with
-    no intent row); skip no-op `saveQueue` when queue unchanged.
+    no intent row); no-op queue saves are already skipped.
 13. **Auth/session posture (explicit owner decision)**: cookie-cache
     `maxAge` 300→1800s; access-token TTL 600→3600s; JWT verify cache;
     rate-limiter L1 hoist above lock. Each trades staleness/revocation lag
@@ -206,27 +329,15 @@ Code levers not yet shipped (no owner gate, do in this order):
 # Local lineage (this repo)
 bun run check:all        # typecheck + all tests + lint (the gate)
 bun run check:release    # cron/binding artifact validation (GO expected)
-cd apps/api && bun run typecheck
+(cd apps/api && bun run typecheck)
 
 # Targeted (fast loop while editing)
-cd apps/api && bun test --isolate src/cache/ src/tests/cache/ src/public/ \
+(cd apps/api && bun test --isolate src/cache/ src/tests/cache/ src/public/ \
   src/webhooks/ src/tests/webhooks/ src/ai/ src/auth/ src/tenants/ \
   src/tests/auth/ src/tests/tenants/ src/system/ src/observability/ \
-  src/commands/ src/assets/
-cd apps/admin && bun test --isolate src/features/assets/
+  src/commands/ src/assets/)
+(cd apps/admin && bun test --isolate src/features/assets/)
 
 # Upstream port tree
-cd /tmp/edgecms-cost-merge && bun run check:all   # known-red: packed-consumer (pre-existing)
+(cd edgecms-public && bun run check:all)   # use repo TypeScript for the packed consumer
 ```
-
-## 6. Suggested next sequence for the continuing agent
-
-1. Land PR #63 (check → merge → verify main CI green → unwatch).
-2. Decide the two lineages' future: push local `main` somewhere durable
-   (new remote or skyvis fork branch) so the 5 local commits aren't stranded
-   on a dead origin. Owner call — do not force-push anything.
-3. Ops items 1–3 above (Cache Rule, CDN TTL after purge verification,
-   staging plan) — highest $/effort, zero code risk.
-4. Levers 5–8 (AI budget/narrowing/tier/topK) — largest variable spend.
-5. Re-run one fresh read-only audit slice per surface touched since
-   (pattern in §2) before each new implementation wave; update this file.
