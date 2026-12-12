@@ -178,11 +178,12 @@ describe('getAssetVariant transform fallback declares the type of the bytes it r
       get: vi.fn(async () => ({
         body: new ReadableStream({
           start(controller) {
-            controller.enqueue(PNG_BYTES)
+            controller.enqueue(PNG_BYTES.slice(0, 4))
             controller.close()
           },
         }),
         size: PNG_BYTES.byteLength,
+        range: { offset: 0, length: 4 },
       })),
     } as unknown as R2Bucket
 
@@ -199,6 +200,9 @@ describe('getAssetVariant transform fallback declares the type of the bytes it r
     expect(result.success).toBe(true)
     if (!result.success) return
     expect(result.data.status).toBe(206)
+    expect(result.data.headers.get('content-length')).toBe('4')
+    expect(new Uint8Array(await result.data.arrayBuffer())).toEqual(PNG_BYTES.slice(0, 4))
+    expect(r2.get).toHaveBeenCalledTimes(1)
     expect(result.data.headers.get('content-type')).toBe('image/png')
   })
 })

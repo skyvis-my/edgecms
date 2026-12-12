@@ -11,7 +11,7 @@ import {
 import { type OfflineMutationDescriptor, useOfflineMutation } from '@/features/sync/use-offline-mutation'
 import { edenDelete, edenGet, edenPost, edenPut } from '@/lib/eden-client'
 import { currentTenantQueryKey } from '@/lib/tenant-query-key'
-import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas'
+import { FIELD_TYPES, type AllFieldType } from '@edgecms/schemas/editor'
 
 /**
  * Query key factory for collections (tenant-scoped).

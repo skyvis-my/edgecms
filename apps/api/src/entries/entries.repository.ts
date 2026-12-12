@@ -74,6 +74,31 @@ function resolveTenantScope(tenantId?: string): string {
  * database connection created from the D1 binding.
  */
 export const entriesRepository = {
+  /** One bounded search pool. The parent join enforces scope even on legacy NULL tenant_id rows. */
+  async findRagCandidates(db: Database, filters: { tenantId: string; collectionSlug?: string }) {
+    const rows = await db
+      .select({
+        id: entries.id,
+        slug: entries.slug,
+        status: entries.status,
+        publishAt: entries.publishAt,
+        unpublishAt: entries.unpublishAt,
+        data: entries.data,
+        collectionSlug: collections.slug,
+      })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(and(
+        eq(collections.tenantId, resolveTenantScope(filters.tenantId)),
+        filters.collectionSlug ? eq(collections.slug, filters.collectionSlug) : undefined,
+        eq(entries.status, 'published'),
+        ...buildPublicVisibilityConditions(new Date().toISOString()),
+      ))
+      .orderBy(desc(entries.createdAt))
+      .limit(500)
+    return { rows }
+  },
+
   /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,

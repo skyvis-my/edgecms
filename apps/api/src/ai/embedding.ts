@@ -37,15 +37,30 @@ export function isEmbeddingConfigured(env: EmbeddingEnv | undefined): boolean {
  * Workers AI. A character-hash bag: 768-shaped and normalized, which is
  * exactly why it must never be silently indexed as a model vector.
  */
-export function createDeterministicEmbedding(text: string): number[] {
-  const vector = Array.from({ length: EMBEDDING_DIMENSION }, () => 0)
+export function createDeterministicEmbedding(
+  text: string,
+  vector: number[] = []
+): number[] {
+  vector.length = EMBEDDING_DIMENSION
+  vector.fill(0)
   for (let i = 0; i < text.length; i++) {
     const charCode = text.charCodeAt(i)
     const idx = (charCode * 31 + i) % EMBEDDING_DIMENSION
     vector[idx] = ((vector[idx] ?? 0) + charCode / 255) % 1
   }
   const magnitude = Math.sqrt(vector.reduce((sum, val) => sum + val * val, 0)) || 1
-  return vector.map((val) => Number((val / magnitude).toFixed(6)))
+  for (let i = 0; i < vector.length; i++) {
+    if (!vector[i]) continue
+    const normalized = vector[i]! / magnitude
+    const scaled = normalized * 1_000_000
+    // Values are nonnegative. Only an exact half after scaling might
+    // have rounded across a decimal tie, so preserve toFixed there.
+    const rounded = Math.round(scaled)
+    vector[i] = rounded - scaled === 0.5
+      ? Number(normalized.toFixed(6))
+      : rounded / 1_000_000
+  }
+  return vector
 }
 
 function toNumberArray(value: unknown): number[] | null {

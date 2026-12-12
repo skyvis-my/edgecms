@@ -674,6 +674,7 @@ test('smoke: offline queue replay processes pending media task', async ({ page }
               resolve()
             }
             tx.objectStore('mediaQueue').add({
+              tenantSlug: 'acme',
               type: 'delete',
               payload: { ids: ['asset-1'] },
               status: 'pending',

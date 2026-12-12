@@ -23,7 +23,7 @@ import type { Env } from '@/env'
 import { getEmbedding, ragService } from '@/ai/rag.service'
 
 vi.mock('@/entries/entries.repository', () => ({
-  entriesRepository: { findById: vi.fn(), findAll: vi.fn() },
+  entriesRepository: { findById: vi.fn(), findRagCandidates: vi.fn() },
 }))
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: { findById: vi.fn(), findByIds: vi.fn(), findBySlug: vi.fn() },
@@ -182,7 +182,7 @@ describe('getEmbedding provenance (r10u F3)', () => {
       const vectorQuery = vi.fn().mockResolvedValue({ matches: [] })
       const env = configuredEnv({ ASSET_VECTORS: { query: vectorQuery } })
       globalThis.fetch = vi.fn().mockRejectedValue(new Error('AI unavailable')) as unknown as typeof fetch
-      ;(entriesRepository.findAll as any).mockResolvedValue({
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
         rows: [
           {
             id: 'post-alpha',
@@ -212,7 +212,7 @@ describe('getEmbedding provenance (r10u F3)', () => {
       mockFetch(async () =>
         ({ ok: true, json: async () => ({ result: { data: [MODEL_VECTOR] } }) }) as unknown as Response
       )
-      ;(entriesRepository.findAll as any).mockResolvedValue({ rows: [] })
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({ rows: [] })
 
       await ragService.searchRag({
         db: mockDb,

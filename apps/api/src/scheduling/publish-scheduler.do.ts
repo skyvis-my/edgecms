@@ -627,7 +627,7 @@ export class PublishScheduler {
       )
 
       // Save the updated queue
-      await this.saveQueue(filteredQueue)
+      if (filteredQueue.length !== queue.length) await this.saveQueue(filteredQueue)
 
       // Q1: a cancelled transition must also leave any stale inflight record,
       // otherwise the inflight merge would resurrect it and publish content

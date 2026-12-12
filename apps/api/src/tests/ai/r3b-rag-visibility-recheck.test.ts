@@ -19,7 +19,7 @@ import { collectionsRepository } from '@/collections/collections.repository'
 vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
-    findAll: vi.fn(),
+    findRagCandidates: vi.fn(),
     findByIds: vi.fn(),
   },
 }))
@@ -71,7 +71,7 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
     ;(entriesRepository.findByIds as any).mockResolvedValue([
       { id: 'e1', collectionId: 'c1', status: 'published', data: { title: 'ok' } },
     ])
-    ;(entriesRepository.findAll as any).mockResolvedValue({ rows: [], total: 0 })
+    ;(entriesRepository.findRagCandidates as any).mockResolvedValue({ rows: [], total: 0 })
   })
 
   it('drops an index match whose D1 row is no longer published', async () => {
@@ -160,7 +160,7 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
 
   it('falls through to the authoritative DB ranking when every vectorize match is stale', async () => {
     ;(entriesRepository.findByIds as any).mockResolvedValue([])
-    ;(entriesRepository.findAll as any).mockResolvedValue({
+    ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
       rows: [
         {
           id: 'e9',
@@ -180,7 +180,7 @@ describe('searchRag D1 visibility re-check (index cannot outrank reality)', () =
     })
 
     expect(results.map((r) => r.entryId)).toEqual(['e9'])
-    expect(entriesRepository.findAll).toHaveBeenCalled()
+    expect(entriesRepository.findRagCandidates).toHaveBeenCalled()
   })
 
   it('survives a throwing visibility read (degrades to the DB fallback, never throws at the caller)', async () => {

@@ -9,7 +9,7 @@ vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
     findByIds: vi.fn(),
-    findAll: vi.fn(),
+    findRagCandidates: vi.fn().mockResolvedValue({ rows: [] }),
   },
 }))
 
@@ -97,7 +97,7 @@ function stubModelEmbeddingFetch(): void {
       ],
     })
     const env = { CF_API_TOKEN: 'cf-token', CLOUDFLARE_ACCOUNT_ID: 'cf-account', ASSET_VECTORS: { query: mockQuery } } as unknown as Env
-    ;(entriesRepository.findAll as any).mockResolvedValue({ rows: [], total: 0 })
+    ;(entriesRepository.findRagCandidates as any).mockResolvedValue({ rows: [], total: 0 })
 
     const results = await ragService.searchRag({
       db: mockDb,
@@ -108,35 +108,30 @@ function stubModelEmbeddingFetch(): void {
     expect(results).toEqual([])
   })
 
-  it('resolves collection slugs with one batched findByIds call instead of per-row findById', async () => {
-    ;(entriesRepository.findAll as any).mockResolvedValue({
+  it('reads slugs from the candidate join without loading collection schemas', async () => {
+    ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
       rows: [
         {
           id: 'e1',
-          collectionId: 'c1',
+          collectionSlug: 'tech',
           status: 'published',
           data: { title: 'Edge computing guide', body: 'Workers D1 KV' },
         },
         {
           id: 'e2',
-          collectionId: 'c2',
+          collectionSlug: 'food',
           status: 'published',
           data: { title: 'Baking bread', body: 'Flour water salt' },
         },
         {
           id: 'e3',
-          collectionId: 'c1',
+          collectionSlug: 'tech',
           status: 'published',
           data: { title: 'Another edge post', body: 'Latency cold starts' },
         },
       ],
       total: 3,
     })
-    ;(collectionsRepository.findByIds as any).mockResolvedValue([
-      { id: 'c1', slug: 'tech' },
-      { id: 'c2', slug: 'food' },
-    ])
-
     const results = await ragService.searchRag({
       db: mockDb,
       env: undefined,
@@ -145,12 +140,7 @@ function stubModelEmbeddingFetch(): void {
       limit: 5,
     })
 
-    expect(collectionsRepository.findByIds).toHaveBeenCalledTimes(1)
-    expect(collectionsRepository.findByIds).toHaveBeenCalledWith(
-      mockDb,
-      ['c1', 'c2'],
-      'tenant-a'
-    )
+    expect(collectionsRepository.findByIds).not.toHaveBeenCalled()
     expect(collectionsRepository.findById).not.toHaveBeenCalled()
     expect(results.find((r) => r.entryId === 'e1')?.collectionSlug).toBe('tech')
     expect(results.find((r) => r.entryId === 'e2')?.collectionSlug).toBe('food')

@@ -1,3 +1,4 @@
+import { hasSlice, readAsset } from './r2-range'
 import { assetsService } from '@/assets/assets.service'
 import { CacheMetadataTracker } from '@/cache/cache-metadata'
 import { kvService } from '@/cache/kv.service'
@@ -501,12 +502,13 @@ export const publicService = {
       return { success: false, error: { status: 404, message: resolved.error.message } }
     }
 
-    let object = await r2.get(resolved.data.key)
+    const readRange = hasTransform ? null : rangeHeader
+    let object = await readAsset(r2, resolved.data.key, readRange)
     let contentType = resolved.data.contentType
     let objectKey = resolved.data.key
     if (!object && resolved.data.fallbackKey !== resolved.data.key) {
       // Single-DB-call fallback: reuse originalKey from the first resolve (no second query).
-      object = await r2.get(resolved.data.fallbackKey)
+      object = await readAsset(r2, resolved.data.fallbackKey, readRange)
       contentType = resolved.data.fallbackContentType
       objectKey = resolved.data.fallbackKey
     }
@@ -566,12 +568,12 @@ export const publicService = {
       if (typeof total === 'number' && Number.isFinite(total) && total > 0) {
         const range = parseRangeHeader(rangeHeader, total)
         if (range) {
-          const ranged = await r2.get(objectKey, {
-            range: { offset: range.start, length: range.end - range.start + 1 },
-          })
+          const length = range.end - range.start + 1
+          const ranged = hasSlice(object, range.start, length)
+            ? object
+            : await r2.get(objectKey, { range: { offset: range.start, length } })
           const body = (ranged as unknown as { body?: unknown } | null)?.body
           if (ranged && body !== undefined) {
-            const rangedSize = (ranged as unknown as { size?: unknown }).size
             return {
               success: true,
               data: new Response(ranged.body as unknown as typeof object.body, {
@@ -579,9 +581,7 @@ export const publicService = {
                 headers: {
                   ...headers,
                   'Content-Range': `bytes ${range.start}-${range.end}/${total}`,
-                  'Content-Length': String(
-                    typeof rangedSize === 'number' ? rangedSize : range.end - range.start + 1
-                  ),
+                  'Content-Length': String(range.end - range.start + 1),
                 },
               }),
             }

@@ -2,8 +2,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { eq } from 'drizzle-orm'
 import { collections, entries } from '@/database/schema'
-import { entriesRepository, type EntryRow } from '@/entries/entries.repository'
-import { buildPublicVisibilityConditions } from '@/entries/visibility'
+import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { logger } from '@/observability/logger'
 import {
@@ -407,6 +406,17 @@ export const ragService = {
     tenantId?: string
   ): Promise<boolean> {
     try {
+      // Vectorize binding resolves BEFORE any embedding spend: with no index
+      // bound, the paid embedding was computed and discarded.
+      const vectorize = env?.ASSET_VECTORS as unknown as {
+        upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
+        getByIds?: (ids: string[]) => Promise<Array<{ id: string; metadata?: Record<string, unknown> }>>
+      } | undefined
+      if (!vectorize || typeof vectorize.upsert !== 'function') {
+        logger.warn('rag_index_skipped_vectorize_unbound', { entryId })
+        return false
+      }
+
       const tenantScope = tenantId?.trim() || 'global'
       const entry = await entriesRepository.findById(db, entryId, tenantScope)
       if (!entry || entry.status !== 'published') {
@@ -415,6 +425,17 @@ export const ragService = {
       if (!isWithinPublishWindow(entry, Date.now())) {
         // Future-window or expired rows must not be indexed: the embedding
         // spend is wasted and a stale vector can outlive the window.
+        return false
+      }
+
+      if (!isEmbeddingConfigured(env)) {
+        // Deterministic stand-in (no AI source configured): writing it into
+        // the shared live index would mix provenance with model vectors —
+        // after credentials arrive, hash vectors rank as confident noise and
+        // a later publish silently overwrites good vectors. Skip the write;
+        // DB hash-vs-hash search still covers retrieval meanwhile. (The
+        // asset vector path has always refused this write.)
+        logger.warn('rag_index_skipped_deterministic_embedding', { entryId })
         return false
       }
 
@@ -428,17 +449,6 @@ export const ragService = {
       if (!fullText) return false
 
       const vectorId = `content:${tenantScope}:${entryId}`
-
-      // Vectorize binding resolves BEFORE any embedding spend: with no index
-      // bound, the paid embedding was computed and discarded.
-      const vectorize = env?.ASSET_VECTORS as unknown as {
-        upsert?: (vectors: Array<{ id: string; values: number[]; metadata?: Record<string, unknown> }>) => Promise<unknown>
-        getByIds?: (ids: string[]) => Promise<Array<{ id: string; metadata?: Record<string, unknown> }>>
-      } | undefined
-      if (!vectorize || typeof vectorize.upsert !== 'function') {
-        logger.warn('rag_index_skipped_vectorize_unbound', { entryId })
-        return false
-      }
 
       // Unchanged-content guard: status-only edits and re-publish of the same
       // content re-embedded identical text on every save. Fail-open: any
@@ -457,16 +467,6 @@ export const ragService = {
         // here would overwrite a good vector with a character hash and still
         // report success, so the write is skipped and the caller sees `false`.
         logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
-        return false
-      }
-      if (!isEmbeddingConfigured(env)) {
-        // Deterministic stand-in (no AI source configured): writing it into
-        // the shared live index would mix provenance with model vectors —
-        // after credentials arrive, hash vectors rank as confident noise and
-        // a later publish silently overwrites good vectors. Skip the write;
-        // DB hash-vs-hash search still covers retrieval meanwhile. (The
-        // asset vector path has always refused this write.)
-        logger.warn('rag_index_skipped_deterministic_embedding', { entryId })
         return false
       }
       await vectorize.upsert([
@@ -518,20 +518,6 @@ export const ragService = {
     const cleanQuery = query.trim().slice(0, 512)
     if (!cleanQuery) return []
 
-    const queryVector = await getEmbedding(env, cleanQuery)
-    // A failed embedding is never queried against the index: the index holds model
-    // vectors, so a deterministic stand-in would score as noise and the confident
-    // 4-decimal results would be meaningless. The database ranking below always
-    // scores hash-vs-hash (deterministic query vector against deterministic
-    // entry vectors) regardless of how the query itself was embedded — mixing
-    // a model query vector into that comparison ranks by noise.
-    if (!queryVector) {
-      logger.warn('rag_query_embedding_unavailable_falling_back', {
-        tenantScope,
-      })
-    }
-
-    // 1. If Vectorize binding is available, perform vector similarity search
     const vectorize = env?.ASSET_VECTORS as unknown as {
       query?: (
         vector: number[],
@@ -539,12 +525,15 @@ export const ragService = {
       ) => Promise<{ matches?: Array<{ id: string; score: number; metadata?: Record<string, unknown> }> }>
     } | undefined
 
+    // The DB fallback uses its own deterministic ranking. A paid model
+    // vector is useful only when a live index can actually consume it.
     let partialIndexHits: RagSearchResult[] | null = null
-    // Provenance gate: a deterministic query vector (no AI source
-    // configured) must never be queried against the live index — it scores
-    // as noise against model vectors, and noise hits at `limit` would
-    // suppress the authoritative DB ranking below.
-    if (queryVector && isEmbeddingConfigured(env) && vectorize && typeof vectorize.query === 'function') {
+    const canQuery = typeof vectorize?.query === 'function' && isEmbeddingConfigured(env)
+    const queryVector = canQuery ? await getEmbedding(env, cleanQuery) : null
+    if (canQuery && !queryVector) {
+      logger.warn('rag_query_embedding_unavailable_falling_back', { tenantScope })
+    }
+    if (queryVector && vectorize?.query) {
       try {
         // Tenant isolation at the index layer: metadata.tenantId is written by
         // indexPublishedEntry ('global' when unscoped). Filter server-side so
@@ -600,84 +589,21 @@ export const ragService = {
 
     // 2. Resilient fallback: Query published entries from database and rank by embedding similarity
     try {
-      let filterCollectionId: string | undefined
-      if (collectionSlug) {
-        try {
-          if (typeof collectionsRepository?.findBySlug === 'function') {
-            const targetCol = await collectionsRepository.findBySlug(db, collectionSlug, tenantScope)
-            if (!targetCol) return partialIndexHits ?? []
-            filterCollectionId = targetCol.id
-          }
-        } catch {
-          // Fall through
-        }
-      }
-
-      // Window-filtered pooled fallback (W5-06 P2): the old single page of
-      // the newest max(limit*3, 20) published rows made every older entry
-      // unreachable and let out-of-window rows burn pool slots before the
-      // JS window check. Publish-window conditions now run in SQL (same
-      // builder as the public read path), and pages of 100 accumulate up to
-      // a 500-row candidate pool so ranking sees far more than the newest
-      // page. The JS isWithinPublishWindow check below stays as the
-      // fail-closed guard for unparsable stored dates (SQL compares
-      // lexically).
-      const visibilityNowIso = new Date().toISOString()
-      const FALLBACK_PAGE_SIZE = 100
-      const FALLBACK_MAX_POOL = 500
-      const rows: EntryRow[] = []
-      for (let page = 1; rows.length < FALLBACK_MAX_POOL; page++) {
-        const entriesResult = await entriesRepository.findAll(db, {
-          tenantId: tenantScope,
-          collectionId: filterCollectionId,
-          status: 'published',
-          page,
-          perPage: FALLBACK_PAGE_SIZE,
-          extraConditions: buildPublicVisibilityConditions(visibilityNowIso),
-          // Fallback pool reads rows only; a full count per search is waste (W4-03).
-          skipCount: true,
-        })
-        const pageRows = Array.isArray(entriesResult) ? entriesResult : (entriesResult?.rows ?? [])
-        rows.push(...pageRows)
-        if (pageRows.length < FALLBACK_PAGE_SIZE) break
-      }
-      const slugMap = new Map<string, string>()
-      if (collectionSlug && filterCollectionId) {
-        slugMap.set(filterCollectionId, collectionSlug)
-      }
-
-      // Batch-resolve collection slugs in one query instead of a serialized
-      // findById round-trip per entry row.
-      const missingCollectionIds = [
-        ...new Set(
-          rows
-            .map((entry) => entry.collectionId)
-            .filter((collectionId): collectionId is string =>
-              Boolean(collectionId) && !slugMap.has(collectionId)
-            )
-        ),
-      ]
-      if (missingCollectionIds.length > 0) {
-        try {
-          if (typeof collectionsRepository?.findByIds === 'function') {
-            const collections = await collectionsRepository.findByIds(
-              db,
-              missingCollectionIds,
-              tenantScope
-            )
-            for (const col of collections) {
-              slugMap.set(col.id, col.slug)
-            }
-          }
-        } catch {
-          // Ignore collection lookup failure; fall back to collectionId below.
-        }
-      }
+      // Keep the 500-row recall window without repeating the sort for
+      // each OFFSET or fetching whole collection schemas to read slugs.
+      const { rows } = await entriesRepository.findRagCandidates(db, {
+        tenantId: tenantScope,
+        collectionSlug,
+      })
+      if (!rows.length) return partialIndexHits ?? []
 
       // Hash-vs-hash: the DB ranking always compares deterministic vectors,
       // whatever provenance the query embedding had (see searchRag head).
       const dbQueryVector = createDeterministicEmbedding(cleanQuery)
+      const scratch: number[] = []
       const scored: RagSearchResult[] = []
+      const seen = new Set(partialIndexHits?.map((hit) => hit.entryId))
+      const remaining = limit - (partialIndexHits?.length ?? 0)
       const fallbackNow = Date.now()
       for (const entry of rows) {
         // The fallback is the path taken exactly when the index is stale or
@@ -685,48 +611,29 @@ export const ragService = {
         // vector path's retain check — status alone would serve rows past
         // unpublishAt (missed scheduler flip) or before publishAt.
         if (entry.status !== 'published' || !isWithinPublishWindow(entry, fallbackNow)) continue
+        if (seen.has(entry.id) || (collectionSlug && entry.collectionSlug !== collectionSlug)) continue
         const entryData = (entry.data ?? {}) as Record<string, unknown>
         const title = resolveDisplayTitle(entryData, [entry.slug, entry.id])
         const fullText = `${title} ${extractTextFromContent(entryData, RAG_EXTRACTION_CHAR_BUDGET)}`.trim()
         if (!fullText) continue
 
-        const entryColSlug = slugMap.get(entry.collectionId) || entry.collectionId || ''
-
-        const entryVector = createDeterministicEmbedding(fullText)
-        const score = cosineSimilarity(dbQueryVector, entryVector)
-
-        scored.push({
+        const entryVector = createDeterministicEmbedding(fullText, scratch)
+        const score = Number(cosineSimilarity(dbQueryVector, entryVector).toFixed(4))
+        // Insert after ties, preserving the previous stable sort. Retain
+        // snippets for at most 20 winners instead of all 500 candidates.
+        let rank = scored.length
+        while (rank > 0 && scored[rank - 1]!.score < score) rank--
+        if (rank >= remaining) continue
+        scored.splice(rank, 0, {
           entryId: entry.id,
-          collectionSlug: entryColSlug ?? '',
+          collectionSlug: entry.collectionSlug,
           title,
           snippet: fullText.slice(0, 200),
-          score: Number(score.toFixed(4)),
+          score,
         })
+        if (scored.length > remaining) scored.pop()
       }
-
-      scored.sort((a, b) => b.score - a.score)
-      if (!partialIndexHits || partialIndexHits.length === 0) {
-        return scored.slice(0, limit)
-      }
-      // Backfill: index hits keep their (model) ranking; DB rows fill the
-      // remaining slots in hash-rank order, deduped by entry. When a slug
-      // filter could not be resolved to a collection, only DB rows whose
-      // resolved slug matches may append (others may belong to any
-      // collection) — the already-verified index hits still stand.
-      const merged = [...partialIndexHits]
-      const seen = new Set(merged.map((m) => m.entryId))
-      const appendable =
-        collectionSlug && !filterCollectionId
-          ? scored.filter((row) => row.collectionSlug === collectionSlug)
-          : scored
-      for (const row of appendable) {
-        if (merged.length >= limit) break
-        if (!seen.has(row.entryId)) {
-          merged.push(row)
-          seen.add(row.entryId)
-        }
-      }
-      return merged.slice(0, limit)
+      return partialIndexHits ? [...partialIndexHits, ...scored] : scored
     } catch {
       return []
     }

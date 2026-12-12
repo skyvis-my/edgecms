@@ -13,7 +13,7 @@ vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: {
     findById: vi.fn(),
     findByIds: vi.fn(),
-    findAll: vi.fn(),
+    findRagCandidates: vi.fn().mockResolvedValue({ rows: [] }),
   },
 }))
 
@@ -133,19 +133,20 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
 
     it('skips non-existent or draft entries', async () => {
       ;(entriesRepository.findById as any).mockResolvedValueOnce(null)
-      const res1 = await ragService.indexPublishedEntry(mockDb, undefined, 'entry-none')
+      const env = { ASSET_VECTORS: { upsert: vi.fn() } } as unknown as Env
+      const res1 = await ragService.indexPublishedEntry(mockDb, env, 'entry-none')
       expect(res1).toBe(false)
 
       ;(entriesRepository.findById as any).mockResolvedValueOnce({
         id: 'entry-draft',
         status: 'draft',
       })
-      const res2 = await ragService.indexPublishedEntry(mockDb, undefined, 'entry-draft')
+      const res2 = await ragService.indexPublishedEntry(mockDb, env, 'entry-draft')
       expect(res2).toBe(false)
     })
 
     it('indexes published entry into Vectorize binding when provided', async () => {
-      ;(entriesRepository.findById as any).mockResolvedValueOnce({
+      ;(entriesRepository.findById as any).mockResolvedValue({
         id: 'entry-published',
         collectionId: 'articles',
         status: 'published',
@@ -157,7 +158,7 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
           },
         },
       })
-      ;(collectionsRepository.findById as any).mockResolvedValueOnce({
+      ;(collectionsRepository.findById as any).mockResolvedValue({
         id: 'articles',
         slug: 'articles',
       })
@@ -181,6 +182,13 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(upsertArgs[0]!.id).toBe('content:tenant-1:entry-published')
       expect(upsertArgs[0]!.metadata.title).toBe('Building Edge CMS')
       expect(upsertArgs[0]!.metadata.collectionSlug).toBe('articles')
+      const repeated = {
+        ...mockEnv,
+        ASSET_VECTORS: { upsert: mockUpsert, getByIds: vi.fn(async () => upsertArgs) },
+      } as unknown as Env
+      expect(await ragService.indexPublishedEntry(mockDb, repeated, 'entry-published', 'tenant-1')).toBe(true)
+      expect(mockUpsert).toHaveBeenCalledTimes(1)
+      expect(globalThis.fetch).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -240,7 +248,7 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     })
 
     it('falls back to database cosine similarity ranking when Vectorize is absent', async () => {
-      ;(entriesRepository.findAll as any).mockResolvedValue({
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
         rows: [
           {
             id: 'post-alpha',
@@ -279,7 +287,7 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     it('never queries the index with a deterministic vector when AI is unconfigured (ticket 5)', async () => {
       const mockQuery = vi.fn().mockResolvedValue({ matches: [] })
       const mockEnv = { ASSET_VECTORS: { query: mockQuery } } as unknown as Env
-      ;(entriesRepository.findAll as any).mockResolvedValue({
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
         rows: [
           {
             id: 'post-alpha',
@@ -307,7 +315,7 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     it('database fallback excludes rows outside the publish window (ticket 5)', async () => {
       const now = Date.now()
       const iso = (ms: number) => new Date(ms).toISOString()
-      ;(entriesRepository.findAll as any).mockResolvedValue({
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
         rows: [
           {
             id: 'post-live',
@@ -356,15 +364,11 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
     })
 
     it('filters database search by collectionSlug and resolves collectionSlug on results', async () => {
-      ;(collectionsRepository.findBySlug as any).mockResolvedValue({
-        id: 'col-tech',
-        slug: 'tech',
-      })
-      ;(entriesRepository.findAll as any).mockResolvedValue({
+      ;(entriesRepository.findRagCandidates as any).mockResolvedValue({
         rows: [
           {
             id: 'post-1',
-            collectionId: 'col-tech',
+            collectionSlug: 'tech',
             status: 'published',
             data: { title: 'Edge Cloud', body: 'Edge computing is fast.' },
           },
@@ -380,9 +384,9 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
 
       expect(results).toHaveLength(1)
       expect(results[0]?.collectionSlug).toBe('tech')
-      expect(entriesRepository.findAll).toHaveBeenCalledWith(
+      expect(entriesRepository.findRagCandidates).toHaveBeenCalledWith(
         mockDb,
-        expect.objectContaining({ collectionId: 'col-tech' })
+        { tenantId: 'global', collectionSlug: 'tech' }
       )
     })
   })

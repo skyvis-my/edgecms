@@ -198,6 +198,7 @@ describe('env schema', () => {
       'GOOGLE_CLIENT_SECRET',
       'QWEN_API_KEY',
       'GEMINI_API_KEY',
+      'AI_ALLOW_HEAVY',
       'AI_GATEWAY_URL',
       'AI_GATEWAY_ROUTE_ID',
       'AI_GATEWAY_GUARDRAILS_PROFILE_ID',

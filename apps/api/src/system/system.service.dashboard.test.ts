@@ -46,7 +46,7 @@ describe('systemService.getDashboardSummary', () => {
       totalBytes: 1024,
     })
     // getStats is unmocked here: stub the db select chain it uses.
-    const selectResults = [[{ count: 2 }], [{ total: 7, published: 4 }]]
+    const selectResults = [[{ collections: 2, entries: 7, publishedEntries: 4 }]]
     let call = 0
     const db = {
       select: vi.fn(() => ({

@@ -1,4 +1,4 @@
-import { and, count, eq, sql } from 'drizzle-orm'
+import { count, eq, sql } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { collections, entries } from '@/database/schema'
 import type { Env } from '@/env'
@@ -15,47 +15,28 @@ export type { WebhookStatusSummary }
 
 export const systemService = {
   async getStats(db: Database, tenantId?: string) {
-    // Single conditional aggregation (W5-03 P3): total + published in ONE
-    // entries scan instead of two count(*) passes (the tenant variant paid
-    // the correlated EXISTS probe twice). Collections count is a separate
-    // table, so it stays its own query.
-    const collectionQuery = db.select({ count: count() }).from(collections)
-    const entryAggregate = db
+    // Start with the tenant's collection IDs, then seek the covering
+    // (collectionId, status, createdAt) index. Legacy entries may still
+    // have a NULL tenant_id. Only undefined means a verified all-tenant read.
+    const scope = tenantId === undefined ? undefined : tenantId || 'global'
+    const owner = scope === undefined ? undefined : eq(collections.tenantId, scope)
+    const collectionCount = owner
+      ? sql<number>`(SELECT count(*) FROM ${collections} WHERE ${owner})`
+      : sql<number>`(SELECT count(*) FROM ${collections})`
+    const query = db
       .select({
-        total: count(),
-        published: sql<number>`COALESCE(SUM(CASE WHEN ${entries.status} = 'published' THEN 1 ELSE 0 END), 0)`,
+        collections: collectionCount,
+        entries: count(),
+        publishedEntries: sql<number>`COALESCE(SUM(CASE WHEN ${entries.status} = 'published' THEN 1 ELSE 0 END), 0)`,
       })
       .from(entries)
-
-    if (tenantId) {
-      const tenantEntryExists = sql`EXISTS (SELECT 1 FROM ${collections} WHERE ${collections.id} = ${entries.collectionId} AND ${collections.tenantId} = ${tenantId})`
-      const [collectionCount, aggregate] = await Promise.all([
-        (typeof (collectionQuery as unknown as { where?: unknown }).where === 'function'
-          ? collectionQuery.where(eq(collections.tenantId, tenantId))
-          : collectionQuery
-        ).then((r) => r[0]?.count ?? 0),
-        (typeof (entryAggregate as unknown as { where?: unknown }).where === 'function'
-          ? entryAggregate.where(tenantEntryExists)
-          : entryAggregate
-        ).then((r) => r[0]),
-      ])
-
-      return {
-        collections: collectionCount,
-        entries: Number(aggregate?.total ?? 0),
-        publishedEntries: Number(aggregate?.published ?? 0),
-      }
-    }
-
-    const [collectionCount, aggregate] = await Promise.all([
-      collectionQuery.then((r) => r[0]?.count ?? 0),
-      entryAggregate.then((r) => r[0]),
-    ])
-
+    const [row] = await (owner
+      ? query.where(sql`${entries.collectionId} IN (SELECT ${collections.id} FROM ${collections} WHERE ${owner})`)
+      : query)
     return {
-      collections: collectionCount,
-      entries: Number(aggregate?.total ?? 0),
-      publishedEntries: Number(aggregate?.published ?? 0),
+      collections: Number(row?.collections ?? 0),
+      entries: Number(row?.entries ?? 0),
+      publishedEntries: Number(row?.publishedEntries ?? 0),
     }
   },
 
@@ -87,12 +68,9 @@ export const systemService = {
     webhooks: WebhookStatusSummary
     assets: AssetUsageSummary
   }> {
-    // KV-cached 60s: the admin dashboard polls this every minute per open tab,
-    // and each uncached poll pays full-table aggregates (entries EXISTS scan,
-    // asset count+SUM, webhook subquery). Client already tolerates 60s
-    // staleness. Key = verbatim scope vocabulary — the undefined super-admin
-    // scope gets its own 'all-tenants' key, never a tenant key. Fail-open.
-    const cacheKey = `dashboard:${tenantId === undefined ? 'all-tenants' : tenantId || 'global'}`
+    // Scope discriminator prevents a tenant named "all-tenants" from
+    // colliding with the unscoped super-admin aggregate.
+    const cacheKey = tenantId === undefined ? 'dashboard:v2:all' : `dashboard:v2:tenant:${tenantId || 'global'}`
     if (kv) {
       try {
         const hit = await kv.get(cacheKey, 'json')

@@ -22,6 +22,16 @@ function fakeKv(initial: Record<string, string> = {}) {
 }
 
 describe('auth-revision', () => {
+  it('observes a revision updated by another isolate before incrementing it', async () => {
+    const kv = fakeKv()
+    expect(await bumpPermissionRevision(kv, 't1')).toBe(1)
+    // Simulate a second isolate with a separate binding to the same store.
+    const other = { get: kv.get, put: kv.put } as KVNamespace
+    expect(await bumpPermissionRevision(other, 't1')).toBe(2)
+    expect(await getPermissionRevision(kv, 't1')).toBe(2)
+    expect(await bumpPermissionRevision(kv, 't1')).toBe(3)
+  })
+
   it('returns undefined for unknown revisions (treated as fresh)', async () => {
     const kv = fakeKv()
     expect(await getAuthRevision(kv, 'u1', 't1')).toBeUndefined()

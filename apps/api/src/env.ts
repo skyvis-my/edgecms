@@ -28,6 +28,8 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string
   QWEN_API_KEY?: string
   GEMINI_API_KEY?: string
+  /** Explicitly allow automatic routing to the most expensive model tier. */
+  AI_ALLOW_HEAVY?: string
   AI_GATEWAY_URL?: string
   AI_GATEWAY_ROUTE_ID?: string
   AI_GATEWAY_GUARDRAILS_PROFILE_ID?: string
@@ -73,6 +75,7 @@ export const envSchema = {
   GOOGLE_CLIENT_SECRET: 'string',
   QWEN_API_KEY: 'string',
   GEMINI_API_KEY: 'string',
+  AI_ALLOW_HEAVY: 'string',
   AI_GATEWAY_URL: 'string',
   AI_GATEWAY_ROUTE_ID: 'string',
   AI_GATEWAY_GUARDRAILS_PROFILE_ID: 'string',
