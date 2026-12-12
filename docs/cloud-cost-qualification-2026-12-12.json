@@ -361,6 +361,12 @@
   },
   "hosted": {
     "pullRequest": "https://github.com/skyvis-my/edgecms-saas/pull/197",
+    "githubCi": {
+      "head": "3a6e1c9a581019062f882e18c7e18f22ffc64e4a",
+      "url": "https://github.com/skyvis-my/edgecms-saas/actions/runs/48912002563/job/150429593799",
+      "status": "success",
+      "unresolvedReviewThreadsAtHandoff": 0
+    },
     "revisions": {
       "before": "6b201eb0bad15db535a140dde2a0d538c62da6fa",
       "firstCandidate": "4875d42e4182a7a1fc4cc8290015ae5be7efc1aa",

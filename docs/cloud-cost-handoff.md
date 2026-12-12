@@ -33,6 +33,8 @@ times below are in ms and memory is in decimal MB unless stated otherwise.
   [Main CI passed](https://github.com/skyvis-my/edgecms/actions/runs/48911844804).
 - [Hosted PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) is a
   draft on `perf/worker-query-cost`. Hosted main can promote to production.
+  [Hosted CI passed](https://github.com/skyvis-my/edgecms-saas/actions/runs/48912002563/job/150429593799)
+  on the deployed revision with no unresolved review threads at handoff.
   The staging-only path deployed `3a6e1c9a581019062f882e18c7e18f22ffc64e4a`
   to [UAT](https://edgecms-api-staging.cheongnanfeng.workers.dev/api/health).
   Cloudflare reported version `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7` at 100%.
