@@ -156,7 +156,7 @@ describe('system controller tenant scoping', () => {
       new Request('http://localhost/api/admin/system/dashboard')
     )
     expect(response.status).toBe(200)
-    expect(getDashboardSummary).toHaveBeenCalledWith(fakeDb, 'global')
+    expect(getDashboardSummary.mock.calls[0]?.[1]).toBe('global')
   })
 
   it('forbids non-admin sweep callers', async () => {

@@ -29,7 +29,7 @@ import {
 import { hasSuperAdminRole } from '@/auth/super-admin'
 import { rbacService } from '@/auth/rbac.service'
 import { usersRepository } from '@/users/users.repository'
-import { commandsRepository } from './commands.repository'
+import { commandsRepository, trimAuditChanges } from './commands.repository'
 import { computeDiff } from './diff.service'
 import { createPreviewReceipt, markPreviewReceiptConsumed, verifyPreviewReceipt } from '@/ai/preview-receipt.service'
 import {
@@ -468,7 +468,7 @@ async function recordCommandBatch(args: {
           entityType: entry.entityType,
           entityId: entry.entityId,
           action: entry.action,
-          changes: entry.changes ?? null,
+          changes: trimAuditChanges(entry.changes),
           timestamp: now,
         }))
       )

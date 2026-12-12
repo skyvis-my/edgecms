@@ -12,25 +12,7 @@ export const supportedCollectionFieldTypes = [
   'array',
 ] as const
 
-export const FIELD_TYPES = [
-  'text',
-  'richtext',
-  'markdown',
-  'number',
-  'boolean',
-  'date',
-  'media',
-  'relation',
-  'json',
-  'array',
-  'select',
-  'email',
-  'url',
-  'slug',
-  'color',
-] as const
-
-export type AllFieldType = (typeof FIELD_TYPES)[number]
+export { FIELD_TYPES, type AllFieldType } from './editor'
 
 export const fieldType = createSchema(
   Type.Union([

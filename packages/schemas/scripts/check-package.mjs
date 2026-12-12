@@ -8,13 +8,14 @@ import {
 
 const { packageRoot, packageJson } = loadPackage(import.meta.url)
 
-const requiredFiles = ['src/index.ts', 'src/commands.ts', 'README.md']
+const requiredFiles = ['src/index.ts', 'src/commands.ts', 'src/editor.ts', 'README.md']
 
 requireFiles(packageRoot, requiredFiles)
 requirePublishable(packageJson)
 requireExactExports(packageJson, {
   '.': './src/index.ts',
   './commands': './src/commands.ts',
+  './editor': './src/editor.ts',
 })
 
 // Schemas ship raw TypeScript, so the tarball keeps src/ and only excludes suites.

@@ -276,8 +276,12 @@ export const createApp = (options: CreateAppOptions = {}) => {
               set.status = 403
               return createErrorEnvelope('FORBIDDEN', 'Tenant membership required')
             }
-            rv = (await getAuthRevision(typedEnv.CACHE, actor.actorId, tid)) ?? 0
-            pv = (await getPermissionRevision(typedEnv.CACHE, tid)) ?? 0
+            const [authRevision, permissionRevision] = await Promise.all([
+              getAuthRevision(typedEnv.CACHE, actor.actorId, tid),
+              getPermissionRevision(typedEnv.CACHE, tid),
+            ])
+            rv = authRevision ?? 0
+            pv = permissionRevision ?? 0
           }
 
           const mfaVerified = actor.mfaVerified === true
@@ -463,9 +467,12 @@ export function resetPublicCacheWarmingState(): void {
 
 export function warmPublicCacheInBackground(workerEnv?: Env, executionCtx?: ExecutionContext): void {
   if (hasWarmedCache) return
-  hasWarmedCache = true
 
   const targetEnv = (workerEnv ?? env) as Env
+  // Default OFF: every isolate birth paid up to 150 collections of D1 reads
+  // + KV puts for first-hit latency CDN + singleflight already absorb.
+  if (targetEnv.EDGE_CACHE_WARMING !== '1') return
+  hasWarmedCache = true
   const hasWarmableBindings =
     !!targetEnv.CACHE &&
     typeof targetEnv.CACHE.get === 'function' &&

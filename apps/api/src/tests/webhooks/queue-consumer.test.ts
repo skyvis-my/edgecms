@@ -229,7 +229,7 @@ describe('handleQueue', () => {
       })
     )
 
-    const mockMessage = queueMessage(buildMessage(), { attempts: 2 /* 3rd attempt */ })
+    const mockMessage = queueMessage(buildMessage(), { attempts: 1 /* 2nd attempt (< budget 3) */ })
 
     await consume(mockMessage)
 
@@ -630,12 +630,11 @@ describe('handleQueue', () => {
       expect(d2).toBeGreaterThanOrEqual(5)
       expect(d2).toBeLessThanOrEqual(20)
 
+      // attempts:2 => currentAttempt 3 exhausts the budget of 3 and
+      // dead-letters instead of requeueing (former 3rd backoff leg).
       const mockMessage3 = queueMessage(message, { id: 'msg-retry-3', attempts: 2 })
       await consume(mockMessage3)
-      expectRequeuedWithBackoff(mockMessage3)
-      const d3 = retryDelaySeconds(mockMessage3)
-      expect(d3).toBeGreaterThanOrEqual(5)
-      expect(d3).toBeLessThanOrEqual(40)
+      expectAckedWithoutRetry(mockMessage3)
     })
 
     it('exhausts retries and commits dead-letter terminal failure with msg.ack() when attempts >= maxRetries', async () => {

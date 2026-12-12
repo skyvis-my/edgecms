@@ -35,44 +35,35 @@ function createFailoverModel(
         try {
           return await (originalValue as (...args: unknown[]) => Promise<unknown>)(...args)
         } catch (primaryError) {
+          // No same-provider retry: it re-billed the full prompt on every
+          // failure class. Fail over once.
           logger.warn('ai_provider_primary_failed', {
             tier,
             error: primaryError instanceof Error ? primaryError.message : String(primaryError),
-            willRetry: true,
+            hasFallback: !!fallback,
           })
-          
-          try {
-            return await (originalValue as (...args: unknown[]) => Promise<unknown>)(...args)
-          } catch (retryError) {
-            logger.warn('ai_provider_retry_failed', {
-              tier,
-              error: retryError instanceof Error ? retryError.message : String(retryError),
-              hasFallback: !!fallback,
-            })
-            
-            if (fallback) {
-              try {
-                const fallbackModel = fallback()
-                const fallbackMethod = Reflect.get(fallbackModel as object, prop)
-                if (typeof fallbackMethod === 'function') {
-                  logger.info('ai_provider_failover_triggered', {
-                    tier,
-                    from: 'primary',
-                    to: 'fallback',
-                  })
-                  return await (fallbackMethod as (...args: unknown[]) => Promise<unknown>)(...args)
-                }
-              } catch (fallbackError) {
-                logger.error('ai_provider_fallback_failed', {
+
+          if (fallback) {
+            try {
+              const fallbackModel = fallback()
+              const fallbackMethod = Reflect.get(fallbackModel as object, prop)
+              if (typeof fallbackMethod === 'function') {
+                logger.info('ai_provider_failover_triggered', {
                   tier,
-                  error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+                  from: 'primary',
+                  to: 'fallback',
                 })
-                throw primaryError
+                return await (fallbackMethod as (...args: unknown[]) => Promise<unknown>)(...args)
               }
+            } catch (fallbackError) {
+              logger.error('ai_provider_fallback_failed', {
+                tier,
+                error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError),
+              })
             }
-            
-            throw primaryError
           }
+
+          throw primaryError
         }
       }
     },
@@ -109,6 +100,7 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
         routeClass: options?.routeClass,
         tenantId: options?.tenantId,
         tenantSlug: options?.tenantSlug,
+        cacheTtl: 3600,
       }
       const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl, gatewayConfig)
       switch (tier) {
@@ -137,6 +129,7 @@ export function getModel(tier: ModelTier, env: AIEnv, options?: ModelRequestOpti
         routeClass: options?.routeClass,
         tenantId: options?.tenantId,
         tenantSlug: options?.tenantSlug,
+        cacheTtl: 3600,
       }
       const providers = createGatewayProviders(qwenKey, geminiKey, gatewayUrl, gatewayConfig)
       switch (tier) {

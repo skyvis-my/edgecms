@@ -140,7 +140,18 @@ export const kvService = {
         }
         try {
           const parsed = JSON.parse(value)
-          writeFrozenMemorySnapshot(key, parsed, getMemoryTTL(namespace), value.length * 2)
+          // Honor embedded dynamicTTL (capped to next scheduled transition
+          // at put time) instead of pinning the full ceiling in-isolate.
+          const embedded =
+            typeof parsed === 'object' && parsed !== null
+              ? (parsed as { cache?: { dynamicTTL?: unknown } }).cache?.dynamicTTL
+              : undefined
+          const ceiling = getMemoryTTL(namespace)
+          const l1TTL =
+            typeof embedded === 'number' && Number.isFinite(embedded)
+              ? Math.min(ceiling, Math.max(5, Math.floor(embedded)))
+              : ceiling
+          writeFrozenMemorySnapshot(key, parsed, l1TTL, value.length * 2)
           return parsed
         } catch {
           logger.error('snapshot_json_parse_failed', { key })
@@ -171,8 +182,10 @@ export const kvService = {
     inFlightGetOrSet.delete(key)
     const boundedTTL = Math.max(60, Math.min(ttl, 3600))
     const serialized = JSON.stringify(data)
-    await kv.put(key, serialized, { expirationTtl: boundedTTL })
+    // L1 first: KV write throttling must not leave the isolate empty-handed
+    // (every next request would regenerate from D1 and retry the put).
     writeFrozenMemorySnapshot(key, data, getMemoryTTL(namespace), serialized.length * 2)
+    await kv.put(key, serialized, { expirationTtl: boundedTTL })
   },
 
   async deleteSnapshot(kv: KVNamespace, key: string): Promise<void> {

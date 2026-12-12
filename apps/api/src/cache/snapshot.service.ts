@@ -383,7 +383,6 @@ export const snapshotService = {
   },
 
   async storeCacheTags(db: Database, snapshotKey: string, tags: string[]): Promise<void> {
-    const hasBatch = typeof (db as unknown as { batch?: unknown }).batch === 'function'
     const now = new Date().toISOString()
     const rows = dedupeWithinTagBudget(tags, snapshotKey).map((tag) => ({
       id: crypto.randomUUID(),
@@ -391,21 +390,12 @@ export const snapshotService = {
       snapshotKey,
       createdAt: now,
     }))
-    const deleteBuilder = db.delete(cacheTags).where(eq(cacheTags.snapshotKey, snapshotKey))
-    if (rows.length === 0) {
-      await deleteBuilder
-      return
-    }
-    const insertBuilder = db.insert(cacheTags).values(rows)
-    if (hasBatch) {
-      await (db as unknown as { batch: (q: unknown[]) => Promise<unknown> }).batch([
-        deleteBuilder,
-        insertBuilder,
-      ])
-      return
-    }
-    await deleteBuilder
-    await insertBuilder
+    if (rows.length === 0) return
+    // Tag set is a deterministic function of the snapshot key, so the old
+    // DELETE+INSERT rewrite re-wrote identical rows on every snapshot miss.
+    // Insert-or-ignore against the unique (tag, snapshotKey) index: steady
+    // state writes 0 rows, swept rows heal, stale tags only over-purge.
+    await db.insert(cacheTags).values(rows).onConflictDoNothing()
   },
 
   async getSnapshotKeysByTag(db: Database, tag: string): Promise<string[]> {

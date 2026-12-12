@@ -3,6 +3,21 @@ import type { Database } from '@/database/db'
 import { auditLog, changeLog, processedCommands } from '@/database/schema'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
+/**
+ * audit_log has no reader anywhere, yet handlers stored the FULL entry row
+ * in `changes` per command. Trim to identity fields at insert.
+ */
+export function trimAuditChanges(
+  changes: Record<string, unknown> | undefined | null
+): Record<string, unknown> | null {
+  if (!changes || typeof changes !== 'object') return null
+  const summary: Record<string, unknown> = {}
+  for (const key of ['id', 'version', 'status', 'slug']) {
+    if (changes[key] !== undefined) summary[key] = changes[key]
+  }
+  return Object.keys(summary).length > 0 ? summary : null
+}
+
 type AuditEntry = {
   entityType: string
   entityId: string
@@ -76,7 +91,7 @@ export const commandsRepository = {
         entityType: entry.entityType,
         entityId: entry.entityId,
         action: entry.action,
-        changes: entry.changes ?? null,
+        changes: trimAuditChanges(entry.changes),
         timestamp,
       }))
     )

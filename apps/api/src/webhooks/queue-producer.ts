@@ -40,7 +40,7 @@ export interface WebhookQueueMessage {
   originRequestId?: string
 }
 
-const QUEUE_MAX_RETRIES = 5
+const QUEUE_MAX_RETRIES = 3
 
 export function resolveEventTenantScope(event: WebhookEvent): string | 'global' | null {
   const metadata = event.data.metadata as { syncChannel?: string } | undefined

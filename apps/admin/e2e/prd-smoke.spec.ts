@@ -292,7 +292,8 @@ test('smoke: entries CRUD flow (create + delete)', async ({ page }) => {
   await expect(page).toHaveURL(/\/tenants\/acme\/collections\/posts\/entries/)
   await expect(page.getByText('smoke-entry').first()).toBeVisible()
 
-  await page.getByRole('button', { name: 'Delete' }).first().click()
+  const created = page.getByRole('row').filter({ hasText: 'smoke-entry' })
+  await created.getByRole('button', { name: 'Delete', exact: true }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
 
   await expect(page.getByText('smoke-entry')).toHaveCount(0)
@@ -327,6 +328,7 @@ test('smoke: offline queue replay processes pending media task', async ({ page }
               resolve()
             }
             tx.objectStore('mediaQueue').add({
+              tenantSlug: 'acme',
               type: 'delete',
               payload: { ids: ['asset-1'] },
               status: 'pending',

@@ -56,6 +56,7 @@ export interface ContextBuilderOptions {
 
 export interface DbContextBuilderOptions extends ContextBuilderOptions {
   db: Database
+  commandSchemasOnly?: boolean
 }
 
 // fallow-ignore-next-line unused-export
@@ -97,7 +98,15 @@ export async function buildContextPackFromDb(
   options: DbContextBuilderOptions
 ): Promise<ContextPack> {
   const { db, collectionSlug, entryId, tenantId } = options
-  const collectionRows = await collectionsRepository.findAll(db, tenantId)
+  const scope = tenantId ?? 'global'
+  // Command generation consumes only schemas. Avoid fetching an entry
+  // (potentially a large document) or enumerating unrelated schemas.
+  if (options.commandSchemasOnly && collectionSlug) {
+    const selected = await collectionsRepository.findBySlug(db, collectionSlug, scope)
+    if (!selected) throw new Error('Collection not found')
+    return { collections: [selected], locale: options.locale ?? 'en', tenant: options.tenant }
+  }
+  const collectionRows = await collectionsRepository.findAll(db, scope)
   const collections: Collection[] = collectionRows.map((row) => ({
     id: row.id,
     name: row.name,
@@ -110,7 +119,7 @@ export async function buildContextPackFromDb(
 
   const base = buildContextPack({ ...options, collections })
 
-  if (!entryId) {
+  if (options.commandSchemasOnly || !entryId) {
     return base
   }
 

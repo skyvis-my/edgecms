@@ -227,7 +227,7 @@ describe('publicService', () => {
       size: fullSize,
       ...(httpEtag ? { httpEtag } : {}),
     }
-    const rangedObject = { body: new ReadableStream(), size: rangedSize }
+    const rangedObject = { ...fullObject, range: { offset: 0, length: rangedSize } }
     const getMock = r2GetMock()
     getMock.mockImplementation(
       (key: string, opts?: { range?: { offset: number; length: number } }) =>
@@ -375,6 +375,7 @@ describe('publicService', () => {
       expect(response.headers.get('Accept-Ranges')).toBe('bytes')
       expect(response.headers.get('Cache-Tag')).toBe('t:tenant-x:a:a1')
       expect(response.headers.get('Content-Type')).toBe('video/mp4')
+      expect(getMock).toHaveBeenCalledTimes(1)
       expect(getMock).toHaveBeenCalledWith('assets/a1/original/video.mp4', {
         range: { offset: 0, length: 100 },
       })

@@ -48,6 +48,31 @@ function resolveTenantScope(tenantId?: string): string {
 }
 
 export const entriesRepository = {
+  /** One bounded search pool. Resolve slugs without a second collection query. */
+  async findRagCandidates(db: Database, filters: { tenantId: string; collectionSlug?: string; limit: number }) {
+    const rows = await db
+      .select({
+        id: entries.id,
+        slug: entries.slug,
+        status: entries.status,
+        publishAt: entries.publishAt,
+        unpublishAt: entries.unpublishAt,
+        data: entries.data,
+        collectionSlug: collections.slug,
+      })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(and(
+        eq(collections.tenantId, resolveTenantScope(filters.tenantId)),
+        filters.collectionSlug ? eq(collections.slug, filters.collectionSlug) : undefined,
+        eq(entries.status, 'published'),
+        ...buildPublicVisibilityConditions(new Date().toISOString()),
+      ))
+      .orderBy(desc(entries.createdAt))
+      .limit(Math.max(filters.limit * 3, 20))
+    return { rows }
+  },
+
   async findAll(
     db: Database,
     filters: EntryFilters = {}

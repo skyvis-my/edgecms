@@ -51,7 +51,14 @@ const member = { user: { id: 'member-1', email: 'editor@acme.test', emailVerifie
 const superAdmin = { user: { id: 'root-1', email: 'root@example.com', emailVerified: true }, session: { id: 's2' } }
 
 async function call(method: string, path: string) {
-  const response = await app.handle(new Request(`http://localhost${path}`, { method }))
+  // Session-mocked cases need a credential header: tenant middleware now
+  // skips session resolution entirely for header-less (anonymous) requests.
+  const response = await app.handle(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { cookie: 'better-auth.session_token=abc' },
+    })
+  )
   const body = (await response.json().catch(() => ({}))) as {
     error?: { code: string }
   }

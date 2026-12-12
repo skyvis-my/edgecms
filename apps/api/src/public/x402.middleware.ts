@@ -149,15 +149,8 @@ export async function verifyL402Token(
 
   const cleanToken = token.startsWith('L402 ') ? token.slice(5).trim() : token.trim()
 
-  if (kv) {
-    try {
-      const kvSettlement = await kv.get(`x402:settled:${cleanToken}`)
-      if (kvSettlement) {
-        return { valid: true, settled: true, challengeId: kvSettlement }
-      }
-    } catch {
-    }
-  }
+  // No KV settlement pre-check: nothing writes `x402:settled:*`, so the
+  // read was a guaranteed miss billed per gated request. Crypto below rules.
 
   const parts = cleanToken.split('.')
   if (parts.length !== 2) {

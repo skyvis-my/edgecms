@@ -228,6 +228,11 @@ async function resolveAuthenticatedTenantContext(
   tenantSlug: string,
   superAdminOnly: boolean
 ): Promise<TenantContext | undefined> {
+  // Anonymous requests (public tenant routes) have no session to resolve:
+  // skip auth construction + getSession when no credential headers present.
+  if (!request.headers.has('authorization') && !request.headers.has('cookie')) {
+    return undefined
+  }
   const typedEnv = env as unknown as Env
   const auth = createAuthForEnv(typedEnv, getRequestUrl(request).origin)
   const session = await getSessionForRequest(auth, request)
