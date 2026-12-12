@@ -1,6 +1,115 @@
 # EdgeCMS cloud cost and performance handoff
 
-## Current result, 12 December 2026
+## 10 ms CPU qualification, 12 December 2026
+
+**Cached reads passed the paced sample. The full workload failed.**
+The requested target is strictly below 10,000 microseconds of CPU for every
+Worker invocation. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+separate CPU from time waiting on I/O. Network latency remains above 10 ms.
+No runtime cutoff was added. A cutoff could terminate legitimate sign-ins or
+writes. This read and authentication sample cannot certify unmeasured writes,
+uploads, AI, queue consumers, scheduled jobs or production.
+
+- Hosted [PR 197](https://github.com/skyvis-my/edgecms-saas/pull/197) remains
+  a draft. Its clean revision `8483b3294d28a455212a56cdd491784b6fac20af`
+  passed local release checks, coverage and 22 benchmarks. The
+  [hosted CI run](https://github.com/skyvis-my/edgecms-saas/actions/runs/48917703817)
+  is tracked separately. The approved
+  staging deployment reported no pending migrations. Cloudflare reported
+  `492f4ab2-9bbf-4227-bffd-fc13c07774d4` at 100%, and live health returned
+  the same revision. The immediate rollback version is
+  `22c0e1fd-2a29-486e-8342-c85a8ab2d3b7`. No production change was made.
+  The separate website edits in the development checkout were excluded.
+  Nine mocked flows, live health and live viewer sign-in and entries read
+  passed without retries. The owner probes verified the real workspace role.
+- [Public PR 64](https://github.com/skyvis-my/edgecms/pull/64) passed six
+  checks and merged as `9fd3d2d6`. Its source tree matches the tested head.
+  [Public main CI passed](https://github.com/skyvis-my/edgecms/actions/runs/48917947055).
+  The independent local version is `b92ca04a`. Both passed `check:all`,
+  build, release, coverage and nine browser smoke checks. External consumers
+  used the repository's TypeScript 5.9.3. Bun measured lines and functions.
+- The hosted Worker now separates public variants by tenant URL, channel,
+  locale, origin, perspective and Accept. Only public REST content ignores
+  `utm_*`, `gclid` and `fbclid`. Filters, projection, pagination, cache busts
+  and other query bytes are retained. The original request still reaches the
+  application on a miss. Credentials, cookies, signed routes, preview and
+  private responses bypass sharing. Stored copies exclude tracing, timing,
+  quota and D1 session metadata. Existing TTLs and purge tags are preserved.
+  A new cache key namespace makes old ambiguous entries unreachable.
+- All three versions reuse scoped parameterized stats statements, limit the
+  auth adapter to its own tables, and use Better Auth's native workerd scrypt
+  implementation with unchanged password parameters. The hosted dashboard
+  also reuses the plan while fetching current rows. There is no new cache of
+  passwords, authorizations or signed-in responses. A repeated SQLite fixture
+  went from 1,500 preparations per 1,500 calls to zero after warm-up.
+
+### Maximum observed Worker CPU in ms
+
+The [qualification data](./worker-cpu-qualification-2026-12-12.json) includes both
+181-call UAT samples, deployment identity, response hashes, client timings
+and the time intervals used for Cloudflare GraphQL. Run from Singapore with
+one request at a time. The baseline was `3a6e1c9`, the candidate `8483b32`.
+Every timed response hash matched its baseline. Initial cache fills count.
+
+| Group | Calls per revision | Baseline max | Candidate max | Under 10 ms |
+|---|---:|---:|---:|---|
+| Partner home and campaign URLs | 48 | 23.781 | 20.984 | Fail |
+| Release article list | 32 | 14.592 | 10.741 | Fail |
+| Liveness | 32 | 0.206 | 0.385 | Pass |
+| Password sign-in | 1 | 354.891 | 110.441 | Fail |
+| Session | 1 | 6.465 | 5.751 | Pass |
+| Memberships | 1 | 7.659 | 5.463 | Pass |
+| Access-token issuance | 1 | 13.710 | 9.087 | Pass |
+| Tenant owner stats and dashboard | 64 | 16.200 | 10.624 | Fail |
+| Sign-out | 1 | 20.185 | 16.144 | Fail |
+
+The 16 distinct campaign URLs went from 0 hits to 16. Across 80 public content
+GETs per build, 62 hit before and 78 hit after. Candidate client p95 improved
+for campaigns (88.41 → 30.55 ms), stats (134.52 → 85.83) and dashboard
+(89.48 → 57.58). It rose for home (73.12 → 91.58) and list (25.92 → 28.94).
+Each auth operation has one observation. These are diagnostic samples.
+
+Post-deploy, 96 of 96 paced anonymous GETs hit cache, with 96 distinct traces
+and request IDs. Maximum CPU was **2.200 ms**, maximum Worker wall time
+14.359 ms and maximum client elapsed time 184.38 ms. Live checks also
+confirmed HEAD, cookie and no-store bypass, separate fills and hits for two
+origins, retained tags and no replayed rate counters or timings.
+
+### Repeat the check
+
+Use the approved UAT account with a non-super-admin owner role. Verify the
+revision at `/api/health` and leave at least two seconds between groups.
+Read `/api/tenants/partner/public/pages/home?locale=en` 32 times, then 16
+times with distinct campaign parameters. Read the release smoke article list
+and `/api/health/live` 32 times each. Sign in and verify session, memberships
+and tenant-scoped token. Read tenant admin system stats and dashboard 32
+times each, then sign out. For the separate warm run, prime both public
+paths with eight total reads and alternate 96 calls at 90 ms spacing after
+each response, with a campaign parameter on every other home call.
+
+Query Cloudflare `workersInvocationsAdaptive` for the staging Worker over
+each UTC window, rounded out to whole seconds. Collect `max.cpuTime`,
+`sum.requests`, `sum.errors`, version, outcome and HTTP status. Adaptive
+counts differed in some subwindows. The two adjacent home groups and the
+two adjacent owner groups are each evaluated together on both builds.
+All nine grouped counts matched. A separate unpaced burst recorded 97
+invocations for 96 client reads and is retained as inconclusive. Matching
+counts help detect contamination but cannot prove full event coverage.
+
+```bash
+receipt=docs/worker-cpu-qualification-2026-12-12.json
+bun scripts/check-worker-cpu.ts "$receipt" warm       # exit 0
+bun scripts/check-worker-cpu.ts "$receipt" candidate  # exit 1, five groups over budget
+bun test --isolate scripts/check-worker-cpu.test.ts
+```
+
+The offline check rejects missing or mismatched counts, wrong versions,
+unsuccessful requests and maxima at or above 10 ms. It does not change the
+live Worker. Further work needs separate profiling of uncached delivery,
+sign-out audit work and sign-in. Do not cache password verification or
+weaken verification to pass a CPU budget.
+
+## Previous qualification, 12 December 2026 at 01:18 UTC
 
 **Functional UAT passed. The system-wide 5% target remains unverified.**
 [Cloudflare's lowest Workers plan](https://developers.cloudflare.com/workers/platform/limits/)

@@ -1,0 +1,1272 @@
+{
+  "dateUtc": "2026-12-12",
+  "cpuBudgetExclusiveUs": 10000,
+  "source": "Cloudflare GraphQL workersInvocationsAdaptive, edgecms-api-staging, eventType fetch, scriptVersion and status dimensions. Worker max.cpuTime and quantiles are microseconds. Query intervals round fromUtc down and toUtc up to whole seconds, end exclusive. Cloudflare adaptively samples. Only matched windows are used for the gate. Diagnostic subwindows can disagree with client counts.",
+  "method": "Sequential client, Singapore. Timed reads include body transfer in milliseconds. No warm-ups removed from the 181-call run. Warm-only checks used 8 setup reads, then 96 alternating home, article and tagged home GETs. The paced run waited 90 ms before each request. Revision checks, browser tests and bypass assertions fall outside the named windows.",
+  "public": {
+    "pr": "https://github.com/skyvis-my/edgecms/pull/64",
+    "head": "fe995fa4ace550fda9c2637455fa6f134bbf54e5",
+    "merge": "9fd3d2d6f0a2bba3198c3cf21e8618c70df94e96"
+  },
+  "hosted": {
+    "pr": "https://github.com/skyvis-my/edgecms-saas/pull/197",
+    "deployment": {
+      "deployment": "51213e29-39b9-4055-a39a-23833f189c49",
+      "active": [
+        {
+          "version_id": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+          "percentage": 100
+        }
+      ],
+      "created": "2026-12-12T02:09:35.653329Z",
+      "tag": "8483b3294d28a455212a56cdd491784b6fac20af"
+    },
+    "release": {
+      "schemaVersion": 1,
+      "scope": "release",
+      "source": "local",
+      "started": {
+        "head": "8483b3294d28a455212a56cdd491784b6fac20af",
+        "clean": true
+      },
+      "finished": {
+        "head": "8483b3294d28a455212a56cdd491784b6fac20af",
+        "clean": true
+      },
+      "verifiedCommit": "8483b3294d28a455212a56cdd491784b6fac20af",
+      "passed": true,
+      "checks": [
+        {
+          "script": "check:all",
+          "exitCode": 0,
+          "signal": null,
+          "error": null
+        },
+        {
+          "script": "check:release",
+          "exitCode": 0,
+          "signal": null,
+          "error": null
+        }
+      ]
+    },
+    "live": {
+      "origin": "https://edgecms-api-staging.cheongnanfeng.workers.dev",
+      "status": "ok",
+      "version": "0.2.0",
+      "revision": "8483b3294d28a455212a56cdd491784b6fac20af"
+    },
+    "pendingMigrations": 0,
+    "smoke": {
+      "mocked": 9,
+      "live": 2,
+      "retries": 0
+    },
+    "cacheChecks": [
+      "HEAD without body",
+      "separate origin fills and hits",
+      "no-store bypass",
+      "cookie bypass",
+      "per-request trace IDs",
+      "no replayed quota counters or timings",
+      "body hash equality"
+    ]
+  },
+  "local": {
+    "revision": "b92ca04a55ed0e9c40ef2bf22bd02dda2f5376ed",
+    "description": "Hosted SQLite fixture, fresh processes, 24 warm-ups and 1500 timed reads per operation alternating tenant a and b. CPU and elapsed totals in milliseconds. Each sum is the total entries count returned.",
+    "before": [
+      {
+        "op": "getStats",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 102.488,
+        "elapsed": 46.142583,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 145.373,
+        "elapsed": 101.313959,
+        "sum": 2250
+      },
+      {
+        "op": "getStats",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 99.844,
+        "elapsed": 45.691291,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 149.011,
+        "elapsed": 102.90108300000001,
+        "sum": 2250
+      },
+      {
+        "op": "getStats",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 101.424,
+        "elapsed": 45.277375000000006,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 1500,
+        "calls": 1500,
+        "cpuMs": 147.697,
+        "elapsed": 103.210625,
+        "sum": 2250
+      }
+    ],
+    "after": [
+      {
+        "op": "getStats",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 12.911,
+        "elapsed": 7.995584000000001,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 32.801,
+        "elapsed": 29.916292000000002,
+        "sum": 2250
+      },
+      {
+        "op": "getStats",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 17.031,
+        "elapsed": 8.993499999999997,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 30.92,
+        "elapsed": 27.9945,
+        "sum": 2250
+      },
+      {
+        "op": "getStats",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 13.471,
+        "elapsed": 8.228666,
+        "sum": 2250
+      },
+      {
+        "op": "getDashboardSummary",
+        "prepares": 0,
+        "calls": 1500,
+        "cpuMs": 32.072,
+        "elapsed": 29.163583,
+        "sum": 2250
+      }
+    ],
+    "workerdVerifierElapsedMs": {
+      "browser": [71, 57, 56, 53],
+      "native": [35, 32, 33, 32]
+    }
+  },
+  "runs": {
+    "baseline": {
+      "revision": "3a6e1c9a581019062f882e18c7e18f22ffc64e4a",
+      "version": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+      "requests": 181,
+      "windows": [
+        {
+          "name": "Home and campaign URLs",
+          "fromUtc": "2026-12-12T01:58:09.927Z",
+          "toUtc": "2026-12-12T01:58:14.093Z",
+          "requests": 48,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 23781,
+                "startupCpuTimeUs": 0,
+                "wallTime": 106823
+              },
+              "quantiles": {
+                "cpuTimeP50": 607,
+                "cpuTimeP95": 5757
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 48
+              }
+            }
+          ]
+        },
+        {
+          "name": "Article list",
+          "fromUtc": "2026-12-12T01:58:16.196Z",
+          "toUtc": "2026-12-12T01:58:17.819Z",
+          "requests": 32,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 14592,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 975594
+              },
+              "quantiles": {
+                "cpuTimeP50": 541,
+                "cpuTimeP95": 892
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "Liveness",
+          "fromUtc": "2026-12-12T01:58:19.922Z",
+          "toUtc": "2026-12-12T01:58:20.456Z",
+          "requests": 32,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 206,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 319
+              },
+              "quantiles": {
+                "cpuTimeP50": 143,
+                "cpuTimeP95": 206
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in",
+          "fromUtc": "2026-12-12T01:58:25.770Z",
+          "toUtc": "2026-12-12T01:58:26.547Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 354891,
+                "gcTimeUs": 30474,
+                "startupCpuTimeUs": 0,
+                "wallTime": 650391
+              },
+              "quantiles": {
+                "cpuTimeP50": 354891,
+                "cpuTimeP95": 354891
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Session",
+          "fromUtc": "2026-12-12T01:58:28.649Z",
+          "toUtc": "2026-12-12T01:58:29.123Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 6465,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 382986
+              },
+              "quantiles": {
+                "cpuTimeP50": 6465,
+                "cpuTimeP95": 6465
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Memberships",
+          "fromUtc": "2026-12-12T01:58:31.225Z",
+          "toUtc": "2026-12-12T01:58:31.346Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 7659,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 32430
+              },
+              "quantiles": {
+                "cpuTimeP50": 7659,
+                "cpuTimeP95": 7659
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Token issuance",
+          "fromUtc": "2026-12-12T01:58:33.448Z",
+          "toUtc": "2026-12-12T01:58:33.959Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 13710,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 425079
+              },
+              "quantiles": {
+                "cpuTimeP50": 13710,
+                "cpuTimeP95": 13710
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stats and dashboard",
+          "fromUtc": "2026-12-12T01:58:36.163Z",
+          "toUtc": "2026-12-12T01:58:43.737Z",
+          "requests": 64,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 16200,
+                "startupCpuTimeUs": 0,
+                "wallTime": 446989
+              },
+              "quantiles": {
+                "cpuTimeP50": 4842,
+                "cpuTimeP95": 9129
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 64
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-out",
+          "fromUtc": "2026-12-12T01:58:45.941Z",
+          "toUtc": "2026-12-12T01:58:46.067Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 20185,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 101280
+              },
+              "quantiles": {
+                "cpuTimeP50": 20185,
+                "cpuTimeP95": 20185
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        }
+      ],
+      "client": [
+        {
+          "name": "home",
+          "from": "2026-12-12T01:58:09.927Z",
+          "to": "2026-12-12T01:58:11.113Z",
+          "count": 32,
+          "hits": 31,
+          "distinctIds": 1,
+          "bytes": 1758,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "1e7a1d9708e5ce58683a02db4218058050db89f764d88345bd01ea31ec391b11",
+          "elapsed": [155.29, 52.94, 52.15, 51.05, 51.34, 21.03, 54.05, 49.9, 73.12, 19.83, 50.14, 20.98, 20.99, 21.38, 20.29, 21.47, 20.92, 22.9, 20.77, 54, 21.11, 21.59, 51.84, 21.01, 21.05, 52.51, 22.67, 23.32, 22.23, 22.42, 26.15, 21.86],
+          "clientP95Ms": 73.12,
+          "clientMaxMs": 155.29,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 23781,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 106823
+              },
+              "quantiles": {
+                "cpuTimeP50": 589,
+                "cpuTimeP95": 1217
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "campaign",
+          "from": "2026-12-12T01:58:13.217Z",
+          "to": "2026-12-12T01:58:14.093Z",
+          "count": 16,
+          "hits": 0,
+          "distinctIds": 16,
+          "bytes": 1758,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "1e7a1d9708e5ce58683a02db4218058050db89f764d88345bd01ea31ec391b11",
+          "elapsed": [88.41, 51.26, 50.64, 55.27, 46.42, 47.2, 49.52, 45.88, 69.65, 46.64, 50.43, 48.37, 51.13, 78.88, 45.69, 49.28],
+          "clientP95Ms": 88.41,
+          "clientMaxMs": 88.41,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 5780,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 55534
+              },
+              "quantiles": {
+                "cpuTimeP50": 4227,
+                "cpuTimeP95": 5780
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 16
+              }
+            }
+          ]
+        },
+        {
+          "name": "articles",
+          "from": "2026-12-12T01:58:16.196Z",
+          "to": "2026-12-12T01:58:17.819Z",
+          "count": 32,
+          "hits": 31,
+          "distinctIds": 1,
+          "bytes": 274,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "be34095831672232e77a23ba7e57d8b80c44ed1830f7c6466354473722a8548f",
+          "elapsed": [989.53, 20.68, 20.27, 20.38, 19.64, 18.68, 23.25, 20.93, 19.85, 19.7, 18.82, 20.9, 19.34, 20.56, 19.49, 21.09, 21.17, 20.82, 20.86, 19.59, 19.07, 21.68, 19.29, 19.64, 20.14, 19.35, 25.92, 20.74, 19.97, 20.45, 19.34, 19.32],
+          "clientP95Ms": 25.92,
+          "clientMaxMs": 989.53
+        },
+        {
+          "name": "liveness",
+          "from": "2026-12-12T01:58:19.922Z",
+          "to": "2026-12-12T01:58:20.456Z",
+          "count": 32,
+          "hits": 0,
+          "distinctIds": 0,
+          "bytes": 15,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "a29ee2b15c494311c52521766e44af56a3ad2248e7a8ab465e5206463c13d288",
+          "elapsed": [16.89, 16.78, 17.28, 16.64, 17.56, 16.78, 16.94, 15.34, 16.04, 16.3, 15.86, 17.42, 16.37, 17.98, 17.29, 16.36, 15.43, 16.88, 15.92, 16.64, 16.74, 16.39, 16.67, 15.92, 17.37, 16.62, 16.31, 15.37, 16.38, 16.17, 16.89, 16.91],
+          "clientP95Ms": 17.56,
+          "clientMaxMs": 17.98
+        },
+        {
+          "name": "signin",
+          "from": "2026-12-12T01:58:25.770Z",
+          "to": "2026-12-12T01:58:26.547Z",
+          "count": 1
+        },
+        {
+          "name": "session",
+          "from": "2026-12-12T01:58:28.649Z",
+          "to": "2026-12-12T01:58:29.123Z",
+          "count": 1
+        },
+        {
+          "name": "memberships",
+          "from": "2026-12-12T01:58:31.225Z",
+          "to": "2026-12-12T01:58:31.346Z",
+          "count": 1
+        },
+        {
+          "name": "token",
+          "from": "2026-12-12T01:58:33.448Z",
+          "to": "2026-12-12T01:58:33.959Z",
+          "count": 1
+        },
+        {
+          "name": "stats",
+          "from": "2026-12-12T01:58:36.163Z",
+          "to": "2026-12-12T01:58:39.245Z",
+          "count": 32,
+          "hash": "2d12554152d11b96f22f571500112bf3b3f6a3848025e96424477850cd2763b1",
+          "bytes": 50,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [481.46, 134.52, 87.73, 65.43, 107.28, 65.03, 70.88, 127.59, 121.47, 72.19, 66.66, 70.31, 115.25, 81.08, 60.3, 116.41, 70.37, 61.63, 112.25, 65.97, 65.39, 66.84, 58.5, 84.53, 90.15, 116.73, 70.38, 59.28, 62.34, 65.1, 62.05, 123.84],
+          "clientP95Ms": 134.52,
+          "clientMaxMs": 481.46,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 16200,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 446989
+              },
+              "quantiles": {
+                "cpuTimeP50": 4962,
+                "cpuTimeP95": 9700
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 34
+              }
+            }
+          ]
+        },
+        {
+          "name": "dashboard",
+          "from": "2026-12-12T01:58:41.447Z",
+          "to": "2026-12-12T01:58:43.737Z",
+          "count": 32,
+          "hash": "aef177d6035c9bfda8d3980f51ffe7d6e25e5588f50104b4b5812074b5964521",
+          "bytes": 223,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [89.48, 70.78, 75.2, 70.86, 67.98, 67.16, 65.3, 58.41, 69.46, 60, 67.47, 65.82, 67.99, 64.7, 73.43, 59.43, 57.7, 64.18, 57.17, 60.35, 134.73, 71.74, 69.04, 74.78, 77.11, 69.92, 88.22, 68.57, 61.96, 79.64, 72.22, 86.69],
+          "clientP95Ms": 89.48,
+          "clientMaxMs": 134.73,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "httpResponseStatus": 200,
+                "scriptVersion": "22c0e1fd-2a29-486e-8342-c85a8ab2d3b7",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 10241,
+                "gcTimeUs": 1619,
+                "startupCpuTimeUs": 0,
+                "wallTime": 108152
+              },
+              "quantiles": {
+                "cpuTimeP50": 4711,
+                "cpuTimeP95": 7525
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 30
+              }
+            }
+          ]
+        },
+        {
+          "name": "signout",
+          "from": "2026-12-12T01:58:45.941Z",
+          "to": "2026-12-12T01:58:46.067Z",
+          "count": 1
+        }
+      ]
+    },
+    "candidate": {
+      "revision": "8483b3294d28a455212a56cdd491784b6fac20af",
+      "version": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+      "requests": 181,
+      "windows": [
+        {
+          "name": "Home and campaign URLs",
+          "fromUtc": "2026-12-12T02:09:46.046Z",
+          "toUtc": "2026-12-12T02:09:50.173Z",
+          "requests": 48,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 20984,
+                "startupCpuTimeUs": 0,
+                "wallTime": 454472
+              },
+              "quantiles": {
+                "cpuTimeP50": 590,
+                "cpuTimeP95": 1215
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 48
+              }
+            }
+          ]
+        },
+        {
+          "name": "Article list",
+          "fromUtc": "2026-12-12T02:09:52.276Z",
+          "toUtc": "2026-12-12T02:09:53.605Z",
+          "requests": 32,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 10741,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 626068
+              },
+              "quantiles": {
+                "cpuTimeP50": 618,
+                "cpuTimeP95": 736
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "Liveness",
+          "fromUtc": "2026-12-12T02:09:55.708Z",
+          "toUtc": "2026-12-12T02:09:56.275Z",
+          "requests": 32,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 385,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 746
+              },
+              "quantiles": {
+                "cpuTimeP50": 181,
+                "cpuTimeP95": 234
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-in",
+          "fromUtc": "2026-12-12T02:09:59.893Z",
+          "toUtc": "2026-12-12T02:10:00.359Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 110441,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 381271
+              },
+              "quantiles": {
+                "cpuTimeP50": 110441,
+                "cpuTimeP95": 110441
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Session",
+          "fromUtc": "2026-12-12T02:10:02.461Z",
+          "toUtc": "2026-12-12T02:10:02.844Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 5751,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 361875
+              },
+              "quantiles": {
+                "cpuTimeP50": 5751,
+                "cpuTimeP95": 5751
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Memberships",
+          "fromUtc": "2026-12-12T02:10:04.946Z",
+          "toUtc": "2026-12-12T02:10:05.022Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 5463,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 21834
+              },
+              "quantiles": {
+                "cpuTimeP50": 5463,
+                "cpuTimeP95": 5463
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Token issuance",
+          "fromUtc": "2026-12-12T02:10:07.126Z",
+          "toUtc": "2026-12-12T02:10:07.667Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 9087,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 493085
+              },
+              "quantiles": {
+                "cpuTimeP50": 9087,
+                "cpuTimeP95": 9087
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        },
+        {
+          "name": "Stats and dashboard",
+          "fromUtc": "2026-12-12T02:10:09.869Z",
+          "toUtc": "2026-12-12T02:10:16.071Z",
+          "requests": 64,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 10624,
+                "startupCpuTimeUs": 0,
+                "wallTime": 405739
+              },
+              "quantiles": {
+                "cpuTimeP50": 3265,
+                "cpuTimeP95": 6091
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 64
+              }
+            }
+          ]
+        },
+        {
+          "name": "Sign-out",
+          "fromUtc": "2026-12-12T02:10:18.271Z",
+          "toUtc": "2026-12-12T02:10:18.373Z",
+          "requests": 1,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 16144,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 83906
+              },
+              "quantiles": {
+                "cpuTimeP50": 16144,
+                "cpuTimeP95": 16144
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 1
+              }
+            }
+          ]
+        }
+      ],
+      "client": [
+        {
+          "name": "home",
+          "from": "2026-12-12T02:09:46.046Z",
+          "to": "2026-12-12T02:09:47.713Z",
+          "count": 32,
+          "hits": 31,
+          "distinctIds": 32,
+          "bytes": 1758,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "1e7a1d9708e5ce58683a02db4218058050db89f764d88345bd01ea31ec391b11",
+          "elapsed": [496.08, 56.55, 20.63, 50.63, 62.99, 54.36, 22.44, 23.24, 25.15, 53.81, 91.58, 55.08, 46.88, 20.44, 56.5, 57.75, 22.82, 21.16, 21.65, 56.46, 62.75, 19.81, 20.8, 54.64, 21.22, 22.96, 20.86, 33.33, 21.31, 20.68, 25.22, 25.78],
+          "clientP95Ms": 91.58,
+          "clientMaxMs": 496.08,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 20984,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 454472
+              },
+              "quantiles": {
+                "cpuTimeP50": 590,
+                "cpuTimeP95": 1215
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 36
+              }
+            }
+          ]
+        },
+        {
+          "name": "campaign",
+          "from": "2026-12-12T02:09:49.816Z",
+          "to": "2026-12-12T02:09:50.173Z",
+          "count": 16,
+          "hits": 16,
+          "distinctIds": 16,
+          "bytes": 1758,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "1e7a1d9708e5ce58683a02db4218058050db89f764d88345bd01ea31ec391b11",
+          "elapsed": [20.7, 20.2, 20.63, 23.58, 22.46, 22.35, 20.47, 20.33, 23.95, 21.86, 20.47, 30.55, 22.07, 22.57, 22.68, 21.2],
+          "clientP95Ms": 30.55,
+          "clientMaxMs": 30.55,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 592,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 4291
+              },
+              "quantiles": {
+                "cpuTimeP50": 542,
+                "cpuTimeP95": 592
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 12
+              }
+            }
+          ]
+        },
+        {
+          "name": "articles",
+          "from": "2026-12-12T02:09:52.276Z",
+          "to": "2026-12-12T02:09:53.605Z",
+          "count": 32,
+          "hits": 31,
+          "distinctIds": 32,
+          "bytes": 274,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "be34095831672232e77a23ba7e57d8b80c44ed1830f7c6466354473722a8548f",
+          "elapsed": [638.49, 21.29, 20.63, 20.29, 21.31, 21.14, 20.7, 23.11, 19.82, 21.56, 21.48, 20.86, 20.55, 20.08, 22.44, 21.98, 22.45, 22.84, 20.62, 22.02, 22.57, 21.78, 20.89, 22.29, 23.66, 20.99, 28.94, 21.46, 21.58, 20.58, 26.3, 23.67],
+          "clientP95Ms": 28.94,
+          "clientMaxMs": 638.49
+        },
+        {
+          "name": "liveness",
+          "from": "2026-12-12T02:09:55.708Z",
+          "to": "2026-12-12T02:09:56.275Z",
+          "count": 32,
+          "hits": 0,
+          "distinctIds": 0,
+          "bytes": 15,
+          "pop": [
+            "SIN"
+          ],
+          "hash": "a29ee2b15c494311c52521766e44af56a3ad2248e7a8ab465e5206463c13d288",
+          "elapsed": [15.56, 17.31, 16.68, 16.77, 17.5, 17.2, 15.81, 16.64, 17.28, 16.87, 18.59, 17.32, 17.21, 17.15, 19.38, 16.94, 15.86, 15.69, 19.35, 16.95, 20.59, 16.43, 18.2, 17.37, 17.94, 17.25, 17.31, 18.14, 32.38, 15.85, 16.24, 16.41],
+          "clientP95Ms": 20.59,
+          "clientMaxMs": 32.38
+        },
+        {
+          "name": "signin",
+          "from": "2026-12-12T02:09:59.893Z",
+          "to": "2026-12-12T02:10:00.359Z",
+          "count": 1
+        },
+        {
+          "name": "session",
+          "from": "2026-12-12T02:10:02.461Z",
+          "to": "2026-12-12T02:10:02.844Z",
+          "count": 1
+        },
+        {
+          "name": "memberships",
+          "from": "2026-12-12T02:10:04.946Z",
+          "to": "2026-12-12T02:10:05.022Z",
+          "count": 1
+        },
+        {
+          "name": "token",
+          "from": "2026-12-12T02:10:07.126Z",
+          "to": "2026-12-12T02:10:07.667Z",
+          "count": 1
+        },
+        {
+          "name": "stats",
+          "from": "2026-12-12T02:10:09.869Z",
+          "to": "2026-12-12T02:10:12.264Z",
+          "count": 32,
+          "hash": "2d12554152d11b96f22f571500112bf3b3f6a3848025e96424477850cd2763b1",
+          "bytes": 50,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [468.73, 85.83, 77.22, 85.56, 84.61, 84.4, 47.64, 51.32, 57.36, 84.87, 50.93, 83.85, 57.35, 53.96, 51, 52.41, 79.18, 79.8, 51.46, 48.79, 57.04, 45.98, 54.83, 54.69, 82.49, 50.85, 54.24, 50.6, 56.08, 51.37, 52.19, 47.5],
+          "clientP95Ms": 85.83,
+          "clientMaxMs": 468.73,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 10624,
+                "gcTimeUs": 4097,
+                "startupCpuTimeUs": 0,
+                "wallTime": 405739
+              },
+              "quantiles": {
+                "cpuTimeP50": 3299,
+                "cpuTimeP95": 5466
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "dashboard",
+          "from": "2026-12-12T02:10:14.466Z",
+          "to": "2026-12-12T02:10:16.071Z",
+          "count": 32,
+          "hash": "aef177d6035c9bfda8d3980f51ffe7d6e25e5588f50104b4b5812074b5964521",
+          "bytes": 223,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [70.35, 51.14, 47.69, 47.4, 57.58, 48.27, 51.34, 51.32, 52.03, 50.71, 48.82, 51.7, 49.36, 49.96, 50.93, 49.34, 46.6, 49.77, 51.02, 47.43, 49.53, 45.09, 51.02, 44.55, 46.25, 45.06, 50.06, 48.62, 48.42, 51.01, 50.48, 50.24],
+          "clientP95Ms": 57.58,
+          "clientMaxMs": 70.35,
+          "diagnosticSubwindow": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 9629,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 51043
+              },
+              "quantiles": {
+                "cpuTimeP50": 3124,
+                "cpuTimeP95": 6091
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 32
+              }
+            }
+          ]
+        },
+        {
+          "name": "signout",
+          "from": "2026-12-12T02:10:18.271Z",
+          "to": "2026-12-12T02:10:18.373Z",
+          "count": 1
+        }
+      ]
+    },
+    "warmBurst": {
+      "revision": "8483b3294d28a455212a56cdd491784b6fac20af",
+      "version": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+      "requests": 96,
+      "windows": [
+        {
+          "name": "Warm public burst",
+          "fromUtc": "2026-12-12T02:12:38.887Z",
+          "toUtc": "2026-12-12T02:12:41.366Z",
+          "requests": 96,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 1020,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 5126
+              },
+              "quantiles": {
+                "cpuTimeP50": 726,
+                "cpuTimeP95": 854
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 97
+              }
+            }
+          ]
+        }
+      ],
+      "client": [
+        {
+          "name": "warm",
+          "from": "2026-12-12T02:12:38.887Z",
+          "to": "2026-12-12T02:12:41.366Z",
+          "count": 96,
+          "hits": 96,
+          "distinctIds": 96,
+          "traces": 96,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [21.79, 23.36, 51.48, 58.12, 54.59, 53.46, 20.74, 30.15, 57.44, 23.72, 51.65, 20.52, 23.35, 21.34, 20.77, 21.53, 21.53, 21.91, 49.73, 52.29, 50.58, 53.35, 20.76, 20.61, 20.63, 23.07, 45.22, 21.87, 20.5, 22.46, 19.65, 21.96, 21.98, 22.29, 23.54, 21.67, 20.23, 22.52, 20.92, 21.25, 19.5, 20.91, 20.89, 23.51, 19.79, 21.81, 20.7, 22.02, 22.98, 22.04, 21.15, 25.36, 22.2, 24.5, 21.33, 22.67, 20.59, 21.65, 20.96, 21.16, 22.45, 21.52, 21.57, 22.58, 21.7, 22.44, 21.62, 21.52, 21.39, 25.12, 20.35, 21.1, 20.48, 21.95, 21.73, 23.21, 20.55, 22.68, 20.43, 22.13, 20.19, 21.58, 19.86, 69.56, 23.53, 21.6, 19.87, 21.37, 21.91, 22.04, 21.45, 20.6, 20.32, 24.88, 20.66, 20.91],
+          "clientP95Ms": 53.46,
+          "clientMaxMs": 69.56
+        }
+      ]
+    },
+    "warm": {
+      "revision": "8483b3294d28a455212a56cdd491784b6fac20af",
+      "version": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+      "requests": 96,
+      "windows": [
+        {
+          "name": "Warm public paced",
+          "fromUtc": "2026-12-12T02:13:59.116Z",
+          "toUtc": "2026-12-12T02:14:11.320Z",
+          "requests": 96,
+          "worker": [
+            {
+              "dimensions": {
+                "eventType": "fetch",
+                "httpResponseStatus": 200,
+                "scriptVersion": "492f4ab2-9bbf-4227-bffd-fc13c07774d4",
+                "status": "success"
+              },
+              "max": {
+                "cpuTime": 2200,
+                "gcTimeUs": 0,
+                "startupCpuTimeUs": 0,
+                "wallTime": 14359
+              },
+              "quantiles": {
+                "cpuTimeP50": 1349,
+                "cpuTimeP95": 1907
+              },
+              "sum": {
+                "errors": 0,
+                "requests": 96
+              }
+            }
+          ]
+        }
+      ],
+      "client": [
+        {
+          "name": "warm",
+          "from": "2026-12-12T02:13:59.116Z",
+          "to": "2026-12-12T02:14:11.320Z",
+          "count": 96,
+          "hits": 96,
+          "distinctIds": 96,
+          "traces": 96,
+          "pop": [
+            "SIN"
+          ],
+          "elapsed": [84.77, 24.94, 25.89, 108.37, 75.09, 34.53, 30.36, 35.91, 27.16, 32.38, 100.48, 24.9, 25.67, 31.33, 30.89, 27.75, 27.3, 27.04, 28.07, 31.11, 25.13, 27.49, 98.42, 25.44, 34.41, 25.57, 31.15, 26.86, 37.84, 90.68, 31.12, 45.74, 29.32, 32.3, 30.58, 26.36, 24.05, 24.68, 25.38, 77.47, 25.52, 26.35, 27.3, 27.68, 22.66, 24, 33.57, 24.22, 37.93, 26.21, 24.87, 24.77, 36.21, 26.6, 30.26, 28.91, 28.99, 26.17, 25.94, 24.27, 42.88, 37.01, 31.75, 24.38, 27.48, 25.4, 83.76, 25.99, 30.71, 31.43, 25.9, 30.61, 23.26, 30.55, 23.63, 25.19, 33.49, 184.38, 27.5, 27.48, 25.63, 25.86, 25.24, 23.77, 29.77, 29.97, 23.64, 38.15, 27.95, 27.7, 29.83, 25.48, 28.46, 23.01, 28.8, 36.29],
+          "clientP95Ms": 90.68,
+          "clientMaxMs": 184.38
+        }
+      ]
+    }
+  }
+}
