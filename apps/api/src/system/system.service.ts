@@ -7,26 +7,40 @@ import { sweepScheduleIntents, type ScheduleSweepResult } from '@/scheduling/sch
 import { webhooksRepository, type WebhookStatusSummary } from '@/webhooks/webhooks.repository'
 
 
+function prepareStats(db: Database, scoped: boolean) {
+  // Start with the tenant's collection IDs, then seek the covering
+  // (collectionId, status, createdAt) index. Legacy entries may still
+  // have a NULL tenant_id. Only undefined means a verified all-tenant read.
+  const owner = scoped ? eq(collections.tenantId, sql.placeholder('tenantId')) : undefined
+  const collectionCount = owner
+    ? sql<number>`(SELECT count(*) FROM ${collections} WHERE ${owner})`
+    : sql<number>`(SELECT count(*) FROM ${collections})`
+  const query = db
+    .select({
+      collections: collectionCount,
+      entries: count(),
+      publishedEntries: sql<number>`COALESCE(SUM(CASE WHEN ${entries.status} = 'published' THEN 1 ELSE 0 END), 0)`,
+    })
+    .from(entries)
+  return (owner
+    ? query.where(sql`${entries.collectionId} IN (SELECT ${collections.id} FROM ${collections} WHERE ${owner})`)
+    : query).prepare()
+}
+
+// Reuse the parameterized statement only. Every call binds its own scope
+// and executes against the current database, even after a write.
+const scopedPlans = new WeakMap<Database, ReturnType<typeof prepareStats>>()
+const unscopedPlans = new WeakMap<Database, ReturnType<typeof prepareStats>>()
+
 export const systemService = {
   async getStats(db: Database, tenantId?: string) {
-    // Start with the tenant's collection IDs, then seek the covering
-    // (collectionId, status, createdAt) index. Legacy entries may still
-    // have a NULL tenant_id. Only undefined means a verified all-tenant read.
-    const scope = tenantId === undefined ? undefined : tenantId || 'global'
-    const owner = scope === undefined ? undefined : eq(collections.tenantId, scope)
-    const collectionCount = owner
-      ? sql<number>`(SELECT count(*) FROM ${collections} WHERE ${owner})`
-      : sql<number>`(SELECT count(*) FROM ${collections})`
-    const query = db
-      .select({
-        collections: collectionCount,
-        entries: count(),
-        publishedEntries: sql<number>`COALESCE(SUM(CASE WHEN ${entries.status} = 'published' THEN 1 ELSE 0 END), 0)`,
-      })
-      .from(entries)
-    const [row] = await (owner
-      ? query.where(sql`${entries.collectionId} IN (SELECT ${collections.id} FROM ${collections} WHERE ${owner})`)
-      : query)
+    const plans = tenantId === undefined ? unscopedPlans : scopedPlans
+    let plan = plans.get(db)
+    if (!plan) {
+      plan = prepareStats(db, tenantId !== undefined)
+      plans.set(db, plan)
+    }
+    const row = await plan.get({ tenantId: tenantId || 'global' })
     return {
       collections: Number(row?.collections ?? 0),
       entries: Number(row?.entries ?? 0),

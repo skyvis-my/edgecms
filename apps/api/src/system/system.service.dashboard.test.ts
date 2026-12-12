@@ -51,9 +51,8 @@ describe('systemService.getDashboardSummary', () => {
       select: vi.fn(() => ({
         from: vi.fn(() => {
           const rows = selectResults[call++] ?? [{ count: 0 }]
-          return Object.assign(Promise.resolve(rows), {
-            where: vi.fn(async () => rows),
-          })
+          const prepare = () => ({ get: async () => rows[0] })
+          return { prepare, where: vi.fn(() => ({ prepare })) }
         }),
       })),
     }

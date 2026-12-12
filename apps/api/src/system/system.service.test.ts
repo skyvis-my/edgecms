@@ -12,7 +12,7 @@ describe('systemService.getStats', () => {
     let call = 0
     const whereSpy = vi.fn((_cond: unknown) => {
       const rows = selectResults[call++] ?? [{ count: 0 }]
-      return Promise.resolve(rows)
+      return { prepare: () => ({ get: async () => rows[0] }) }
     })
     const db = {
       select: vi.fn(() => ({

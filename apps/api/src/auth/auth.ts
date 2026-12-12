@@ -90,8 +90,14 @@ function senderKey(sender: AuthEmailSender | undefined): string {
   return String(id)
 }
 
-const authCache = new WeakMap<object, Map<string, any>>()
-const activeAuthMaps = new Set<Map<string, any>>()
+let authCache = new WeakMap<object, Map<string, any>>()
+const authTables = {
+  user: schema.user,
+  session: schema.session,
+  account: schema.account,
+  verification: schema.verification,
+  twoFactor: schema.twoFactor,
+}
 
 function buildOptionsKey(options?: CreateAuthOptions): string {
   const policies = options?.policies ?? DEFAULT_POLICIES
@@ -111,10 +117,7 @@ function buildOptionsKey(options?: CreateAuthOptions): string {
 }
 
 export function __resetAuthCacheForTests(): void {
-  for (const map of activeAuthMaps) {
-    map.clear()
-  }
-  activeAuthMaps.clear()
+  authCache = new WeakMap()
 }
 
 type SignupGuards = {
@@ -149,7 +152,6 @@ function storeCachedAuth(d1: D1Database, cacheKey: string, instance: any): void 
   if (!d1Map) {
     d1Map = new Map()
     authCache.set(d1, d1Map)
-    activeAuthMaps.add(d1Map)
   }
   d1Map.set(cacheKey, instance)
 }
@@ -286,7 +288,7 @@ export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
     return cached
   }
 
-  const db = drizzle(d1, { schema })
+  const db = drizzle(d1, { schema: authTables })
   const guards: SignupGuards = {
     gateDb: createDb(d1),
     policies: options?.policies ?? DEFAULT_POLICIES,
@@ -310,13 +312,7 @@ export function createAuth(d1: D1Database, options?: CreateAuthOptions) {
     trustedOrigins: buildTrustedOrigins(options?.baseURL, options?.environment),
     database: drizzleAdapter(db, {
       provider: 'sqlite',
-      schema: {
-        user: schema.user,
-        session: schema.session,
-        account: schema.account,
-        verification: schema.verification,
-        twoFactor: schema.twoFactor,
-      },
+      schema: authTables,
     }),
     appName: 'EdgeCMS',
     emailAndPassword: {
