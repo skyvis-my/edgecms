@@ -12,7 +12,7 @@ test('live quickstart: smoke admin signs in and opens the entry list by slug', a
   const tenantSlug = getEnvOrDefault('E2E_TENANT_SLUG', 'smoke')
   const collectionSlug = getEnvOrDefault('E2E_COLLECTION_SLUG', 'smoke-posts')
 
-  await page.goto('/sign-in')
+  await page.goto('./sign-in')
   await page.getByRole('textbox', { name: 'Email' }).fill(email)
   const passwordInput = page.getByRole('textbox', { name: 'Password' })
   await passwordInput.fill(password)
@@ -28,7 +28,7 @@ test('live quickstart: smoke admin signs in and opens the entry list by slug', a
       response.url().includes(`/api/tenants/${tenantSlug}/admin/entries?`) &&
       response.request().method() === 'GET'
   )
-  await page.goto(`/tenants/${tenantSlug}/collections/${collectionSlug}/entries`)
+  await page.goto(`./tenants/${tenantSlug}/collections/${collectionSlug}/entries`)
   expect((await entriesList).status()).toBe(200)
   await expect(page.getByRole('table')).toBeVisible()
 })

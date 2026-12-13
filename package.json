@@ -9,7 +9,7 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "bun run --filter '*' dev",
+    "dev": "bun run --filter edgecms-admin build:local && bun run dev:api",
     "dev:admin": "bun run --filter edgecms-admin dev",
     "dev:api": "bun run --filter edgecms-api dev",
     "build": "bun run --filter '*' build",

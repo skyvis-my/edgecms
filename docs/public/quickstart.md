@@ -37,7 +37,7 @@ bunx wrangler --version
    bun run db:migrate:local
    ```
 
-   This runs `wrangler d1 migrations apply DB --local` from `apps/api`. The tables land in `apps/api/.wrangler/state`, the same store `bun run dev:api` reads.
+   This runs `wrangler d1 migrations apply DB --local` from `apps/api`. The tables land in `apps/api/.wrangler/state`, the same store `bun run dev` reads.
 
 2. Seed a sample admin, tenant and collection:
 
@@ -64,31 +64,17 @@ The seed is idempotent. Running it again keeps the same tenant, owner membership
 
 ## Start the API and admin
 
-1. In one terminal, start the API:
+1. Start the Worker from the repository root.
 
    ```bash
-   bun run dev:api
+   bun run dev
    ```
 
-2. In a second terminal, start the admin:
+2. Open `http://localhost:8787/cms/`, sign in as the seeded admin, then open [the seeded collection](http://localhost:8787/cms/tenants/smoke/collections/smoke-posts/entries).
 
-   ```bash
-   bun run dev:admin
-   ```
+The Worker serves the admin at `/cms/` and the API at `/api/` on port 8787. Restart `bun run dev` after editing the admin to rebuild it.
 
-3. Open `http://localhost:5173`, sign in as the seeded admin, then go to `http://localhost:5173/tenants/smoke/collections/smoke-posts/entries` to see the seeded collection.
-
-| Service | URL |
-| --- | --- |
-| API | `http://localhost:8787` |
-| Admin | `http://localhost:5173` |
-
-Vite proxies `/api` from the admin to the API. If the API runs on another port, set `EDGECMS_API_PROXY_TARGET`.
-
-On first run, `dev:api` prepares the checkout through `scripts/prepare-local-dev.ts`:
-
-- It writes `apps/api/.dev.vars` with generated `BETTER_AUTH_SECRET` and `JWT_HS256_SECRET` values and `SUPER_ADMIN_EMAILS=smoke.admin@example.com`. Existing keys are kept. The file is gitignored.
-- It creates a placeholder `apps/admin/dist/index.html` if no admin build exists, because the Worker's static assets binding needs the directory. Run `bun run build:admin` to serve the real admin from the Worker instead.
+On first run, `scripts/prepare-local-dev.ts` writes `apps/api/.dev.vars` with generated `BETTER_AUTH_SECRET` and `JWT_HS256_SECRET` values and `SUPER_ADMIN_EMAILS=smoke.admin@example.com`. Existing keys are kept. The file is gitignored.
 
 ## Publish and read your first entry
 
@@ -121,7 +107,7 @@ Draft content is never returned by public routes. `filter[status]=published` is 
 | Publishes content, reads it through the public API and uploads media, using the seeded data | see below |
 | The sign-in and entry list path above, against running services | see below |
 
-Run `smoke:e2e:local-live` from a clean terminal while port `8787` is free; it starts its own processes. Keep your dev terminals for browsing.
+Run `smoke:e2e:local-live` from a clean terminal while port `8787` is free; it starts its own processes.
 
 Live persisted smoke, after seeding:
 
@@ -137,7 +123,7 @@ Quickstart path against your running dev servers:
 
 ```bash
 cd apps/admin
-BASE_URL=http://localhost:5173 E2E_LIVE_PERSISTED=1 bunx playwright test e2e/live-quickstart.spec.ts
+BASE_URL=http://localhost:8787/cms/ E2E_LIVE_PERSISTED=1 bunx playwright test e2e/live-quickstart.spec.ts
 ```
 
 ## Migrations

@@ -82,6 +82,7 @@ const queryClient = new QueryClient({
 })
 
 const router = createRouter({
+  ...(import.meta.env.VITE_LOCAL_CMS === '1' ? { basepath: '/cms' } : {}),
   routeTree,
   context: { queryClient },
   defaultPreload: 'intent',

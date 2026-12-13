@@ -42,26 +42,19 @@ secrets or hosting targets here.
 
 For the full local path from checkout to first public read, see `docs/public/quickstart.md`.
 
-Install:
+Install dependencies, prepare local D1 and start the Worker:
 
 ```bash
 bun install
-```
-
-Run interactively in two terminals:
-
-```bash
-bun run dev:api    # API on http://localhost:8787
-bun run dev:admin  # Admin on http://localhost:5173
-```
-
-Apply local database migrations and seed smoke data:
-
-```bash
 bun run db:migrate:local
 bun run db:seed:smoke
-bun run smoke:e2e:local
+bun run dev
 ```
+
+Open [the admin](http://localhost:8787/cms/). The same Worker serves the API at
+`http://localhost:8787/api/`. Restart `bun run dev` after admin edits to rebuild the frontend.
+
+Run `bun run smoke:e2e:local` for the local smoke checks.
 
 For live local API/admin proof, run `bun run smoke:e2e:local-live -- --live-persisted` with the smoke credentials from the quickstart.
 
@@ -69,7 +62,7 @@ For live local API/admin proof, run `bun run smoke:e2e:local-live -- --live-pers
 
 | Command | Description |
 |---------|-------------|
-| `bun run dev` | Start all apps in development mode |
+| `bun run dev` | Build the admin and serve it with the API on port 8787 |
 | `bun run dev:admin` | Start admin dashboard only |
 | `bun run dev:api` | Start API server only |
 | `bun run build` | Build all apps |
