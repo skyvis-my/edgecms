@@ -72,7 +72,7 @@ The seed is idempotent. Running it again keeps the same tenant, owner membership
 
 2. Open `http://localhost:8787/cms/`, sign in as the seeded admin, then open [the seeded collection](http://localhost:8787/cms/tenants/smoke/collections/smoke-posts/entries).
 
-The Worker serves the admin at `/cms/` and the API at `/api/` on port 8787. Restart `bun run dev` after editing the admin to rebuild it.
+Use port 8787 for both the admin (`/cms/`) and API (`/api/`). Vite applies admin edits with React Fast Refresh. Wrangler rebuilds and reloads the local Worker when API source files change.
 
 On first run, `scripts/prepare-local-dev.ts` writes `apps/api/.dev.vars` with generated `BETTER_AUTH_SECRET` and `JWT_HS256_SECRET` values and `SUPER_ADMIN_EMAILS=smoke.admin@example.com`. Existing keys are kept. The file is gitignored.
 

@@ -51,8 +51,8 @@ bun run db:seed:smoke
 bun run dev
 ```
 
-Open [the admin](http://localhost:8787/cms/). The same Worker serves the API at
-`http://localhost:8787/api/`. Restart `bun run dev` after admin edits to rebuild the frontend.
+Open [the admin](http://localhost:8787/cms/). The API is available at
+`http://localhost:8787/api/`. Admin and API source edits reload automatically.
 
 Run `bun run smoke:e2e:local` for the local smoke checks.
 
@@ -62,7 +62,7 @@ For live local API/admin proof, run `bun run smoke:e2e:local-live -- --live-pers
 
 | Command | Description |
 |---------|-------------|
-| `bun run dev` | Build the admin and serve it with the API on port 8787 |
+| `bun run dev` | Start the admin and API with hot reload on port 8787 |
 | `bun run dev:admin` | Start admin dashboard only |
 | `bun run dev:api` | Start API server only |
 | `bun run build` | Build all apps |
