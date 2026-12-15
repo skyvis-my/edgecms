@@ -76,7 +76,7 @@ mock.module('@/ai/imports.service', () => ({
 let importCounter = 0
 async function getScheduled() {
   importCounter += 1
-  const mod = await import(`../../main?bypass=${Date.now()}-${importCounter}`)
+  const mod = await import(`../../main?cb=${Date.now()}-${importCounter}`)
   return mod.scheduled as (
     controller: { cron: string },
     env: Env,
@@ -128,7 +128,7 @@ describe('asset_gc cron dispatch', () => {
     }
     const scheduled = await getScheduled()
 
-    await scheduled({ cron: '*/15 * * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '*/5 * * * *' }, mockWorkerEnv, executionCtx)
 
     expect(gcCalls).toBe(1)
     // Distinct, alertable message name at a distinct LEVEL from the ok line.
@@ -149,7 +149,7 @@ describe('asset_gc cron dispatch', () => {
     gcResult = { deletedIds: ['a1'], r2Failures: [] }
     const scheduled = await getScheduled()
 
-    await scheduled({ cron: '*/15 * * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '*/5 * * * *' }, mockWorkerEnv, executionCtx)
 
     expect(
       infoLines.some((l) => l.includes('cron_sweep_ok') && l.includes('asset_gc'))
@@ -164,7 +164,7 @@ describe('asset_gc cron dispatch', () => {
     gcResult = undefined
     const scheduled = await getScheduled()
 
-    await scheduled({ cron: '*/15 * * * *' }, mockWorkerEnv, executionCtx)
+    await scheduled({ cron: '*/5 * * * *' }, mockWorkerEnv, executionCtx)
 
     expect(gcCalls).toBe(1)
     expect(all().some((l) => l.includes('cron_asset_gc_inconclusive'))).toBe(false)

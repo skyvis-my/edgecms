@@ -19,7 +19,7 @@ vi.mock('sonner', () => ({
 }))
 
 async function loadForm() {
-  return import(`./forgot-password-form?bypass=${Date.now()}`)
+  return import(`./forgot-password-form`)
 }
 
 async function submitEmail(email: string) {

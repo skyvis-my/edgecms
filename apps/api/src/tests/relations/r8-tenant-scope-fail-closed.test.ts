@@ -30,7 +30,7 @@ import { createDb } from '@/database/db'
 import { collections, entries } from '@/database/schema'
 
 const { relationsRepository } = await import(
-  `../../relations/relations.repository?bypass=${Date.now()}`
+  `../../relations/relations.repository`
 )
 
 type Captured = Array<{ sql: string; params: unknown[] }>

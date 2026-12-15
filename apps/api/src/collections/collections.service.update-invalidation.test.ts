@@ -42,7 +42,7 @@ vi.mock('@/cache/cdn-purge.service', () => ({
   },
 }))
 
-const { collectionsService } = await import(`./collections.service?bypass=${Date.now()}`)
+const { collectionsService } = await import(`./collections.service`)
 const { invalidateByTags, destroyCollectionCache } = await import('@/cache/invalidation.service')
 const { cdnPurgeService } = await import('@/cache/cdn-purge.service')
 import type { Database } from '@/database/db'

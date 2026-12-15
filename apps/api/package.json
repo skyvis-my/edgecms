@@ -22,7 +22,6 @@
     "test": "bun test --isolate",
     "test:coverage": "bun test --isolate --coverage",
     "test:real": "bun test --isolate src/tests/tenants/tenant-isolation.test.ts src/tests/database/migration-drift.test.ts src/tests/webhooks/real-d1-queue-smoke.test.ts",
-    "deploy": "bun run --filter edgecms-admin build && bun run build:worker && cf deploy",
     "deploy:staging": "bun run --filter edgecms-admin build && bun run build:worker && cf deploy --mode staging",
     "deploy:production": "bun run --filter edgecms-admin build && bun run build:worker && cf deploy --mode production",
     "typecheck": "tsc --noEmit",

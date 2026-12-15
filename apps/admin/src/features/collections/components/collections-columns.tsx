@@ -64,10 +64,12 @@ export const collectionsColumns: ColumnDef<CollectionDefinition>[] = [
     ),
   },
   {
-    accessorKey: 'singleton',
+    id: 'singleton',
+    accessorFn: (collection) => String(Boolean(collection.singleton)),
+    filterFn: (row, id, selected: string[]) => selected.includes(row.getValue<string>(id)),
     header: ({ column }) => <DataTableColumnHeader column={column} title='Type' />,
     cell: ({ row }) => {
-      const singleton = row.getValue('singleton') as boolean
+      const singleton = row.original.singleton
       return (
         <Badge
           variant='outline'

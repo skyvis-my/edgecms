@@ -2,7 +2,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'bun:test'
-import { scanClaims } from './docs-claim-scan'
+import { readFileSync } from 'node:fs'
+import { scanClaims, scanRateLimitClaims } from './docs-claim-scan'
 import { findBrokenLocalLinks } from './docs-link-check'
 
 describe('docs quality scripts', () => {
@@ -75,5 +76,41 @@ describe('docs quality scripts', () => {
     writeFileSync(join(root, 'index.md'), '[Target](target.md)')
 
     expect(findBrokenLocalLinks(root)).toEqual([])
+  })
+})
+
+describe('rate-limit numeric claims', () => {
+  const middleware = [
+    'const DEFAULT_POLICY = { windowMs: 60_000, limit: 120 }',
+    'const AUTH_POLICY = { windowMs: 60_000, limit: 30 }',
+    'const ADMIN_MUTATION_POLICY = { windowMs: 60_000, limit: 60 }',
+    'const PUBLIC_READ_POLICY = { windowMs: 60_000, limit: 300 }',
+  ].join('\n')
+
+  const opsGuide = (authLimit: number) =>
+    [
+      '| `/api/auth/*` | ' + authLimit + ' requests | 60 seconds | 429 response |',
+      '| `/api/tenants/*/public/*` (public reads) | 300 requests | 60 seconds | 429 response |',
+      '| `/api/tenants/*/admin/*` and admin mutations | 60 requests | 60 seconds | 429 response |',
+      '| All other routes (default) | 120 requests | 60 seconds | 429 response |',
+    ].join('\n')
+
+  it('passes when documented limits match code defaults', () => {
+    expect(scanRateLimitClaims(opsGuide(30), middleware)).toEqual([])
+  })
+
+  it('flags a mismatched documented limit', () => {
+    const findings = scanRateLimitClaims(opsGuide(20), middleware)
+    expect(findings).toHaveLength(1)
+    expect(findings[0]).toContain('AUTH_POLICY')
+  })
+
+  it('real operations guide matches the real limiter defaults', () => {
+    const guide = readFileSync(new URL('../docs/operations-guide.md', import.meta.url), 'utf8')
+    const mw = readFileSync(
+      new URL('../apps/api/src/auth/rate-limit.middleware.ts', import.meta.url),
+      'utf8'
+    )
+    expect(scanRateLimitClaims(guide, mw)).toEqual([])
   })
 })

@@ -51,3 +51,7 @@ apps/api/.wrangler
 apps/api/.cloudflare
 .agents/
 .claude/settings.local.json
+
+# Nested fork checkouts (separate Git repositories; never commit into MAIN)
+edgecms-public/
+edgecms-saas/

@@ -59,7 +59,7 @@ import { handlePublishNow } from '../../commands/handlers/publishing-handlers'
 import { handleLinkRelation } from '../../commands/handlers/relation-handlers'
 
 // Dynamic import to bypass cache/mock from other tests
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`../../commands/engine`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof mock>
 const mockUpdateEntry = handleUpdateEntry as unknown as ReturnType<typeof mock>
@@ -906,7 +906,10 @@ describe('executeCommand', () => {
 
       expect(result.status).toBe('success')
       expect(verifyReceiptSpy).toHaveBeenCalled()
-      expect(markConsumedSpy).toHaveBeenCalledWith('rcpt-valid-1', ctx.kv, undefined)
+      // Global-mount ctx (tenantScope undefined) normalizes to 'global' in
+      // executeCommand; the receipt service maps 'global' back to the
+      // unscoped partition for keys and tenant comparison.
+      expect(markConsumedSpy).toHaveBeenCalledWith('rcpt-valid-1', ctx.kv, 'global')
 
       markConsumedSpy.mockRestore()
       verifyReceiptSpy.mockRestore()

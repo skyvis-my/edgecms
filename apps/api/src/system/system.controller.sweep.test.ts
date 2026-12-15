@@ -36,6 +36,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: unknown) => {
     if (!mockTenantContext || typeof ctx !== 'object' || ctx === null) return false
     Object.assign(ctx as Record<string, unknown>, { tenant: mockTenantContext })
@@ -53,7 +54,7 @@ vi.mock('./system.service', () => ({
   },
 }))
 
-const { systemController } = await import(`./system.controller?bypass=${Date.now()}`)
+const { systemController } = await import(`./system.controller`)
 
 const SWEEP_RESULT = { claimed: 0, notified: 0, cancelled: 0, stale: 0, failed: 0 }
 

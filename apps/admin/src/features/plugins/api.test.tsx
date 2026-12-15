@@ -30,7 +30,7 @@ describe('plugins api hooks', () => {
   })
 
   it('fetches loaded, disabled, and blocked plugins from admin API', async () => {
-    const { usePlugins } = await import(`./api?bypass=${Date.now()}`)
+    const { usePlugins } = await import(`./api`)
     edenGet.mockResolvedValueOnce([
       {
         name: 'audit-trace',
@@ -112,7 +112,7 @@ describe('plugins api hooks', () => {
   })
 
   it('optimistically toggles plugins and rolls back on failure', async () => {
-    const { pluginsKeys, useTogglePlugin } = await import(`./api?bypass=${Date.now()}`)
+    const { pluginsKeys, useTogglePlugin } = await import(`./api`)
     const { queryClient, wrapper } = createWrapper()
     queryClient.setQueryData(pluginsKeys.all, [
       {

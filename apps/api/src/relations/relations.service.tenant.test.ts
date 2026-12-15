@@ -16,7 +16,7 @@ vi.mock('./relations.repository', () => ({
   },
 }))
 
-const { relationsService } = await import(`./relations.service?bypass=${Date.now()}`)
+const { relationsService } = await import(`./relations.service`)
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'

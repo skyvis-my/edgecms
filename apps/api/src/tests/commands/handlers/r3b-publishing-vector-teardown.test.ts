@@ -22,7 +22,7 @@ import type { Env } from '@/env'
 import type { CommandContext } from '../../../commands/engine'
 
 const { handlePublishNow, handleUnpublishNow } = await import(
-  `../../../commands/handlers/publishing-handlers?bypass=${Date.now()}`
+  `../../../commands/handlers/publishing-handlers`
 )
 
 vi.mock('@/entries/entries.service', () => ({

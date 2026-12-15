@@ -12,6 +12,12 @@ closed 2026-12-11 (see below). A 20-subagent multi-provider Ember 1.1 sweep
 (Muse/Cursor/OpenCode routes) re-verified the owner-gated leftovers and the
 runtime probes; refinements are noted inline.
 
+Fork worktrees were dirty on 2026-12-14 (MAIN ahead of origin with
+uncommitted admin/api edits; both forks carry dozens of modified files).
+Treat fork gate evidence as describing dirty trees, not committable
+HEADs, until each fork owner commits or reverts deliberately. Nested
+fork checkouts are gitignored in MAIN so `git add .` cannot absorb them.
+
 ## Hard constraints (do not violate)
 
 - **Commits/PRs need explicit authorization per wave.** The backlog was
@@ -165,7 +171,7 @@ deprovision/validators; SAAS demo-routes (683 uncovered lines),
 releases.controller HTTP layer, entry bulk batch leg, media
 `replaceInPlace`/`semanticSearch`. MAIN untouched this wave.
 
-## Ticket 59 (IN PROGRESS — fork gates RED, resume here)
+## Ticket 59 (RESOLVED 2026-12-11 — fork gates EXIT 0)
 
 **Goal:** port MAIN's actorless-path anonymous pre-charge to PUBLIC+SAAS
 (W5-27 P3). In MAIN, `api-security.plugin.ts` charges actorless paths
@@ -264,8 +270,10 @@ and a 30s TTL boundary could split policies mid-request (T02).
 
 ## Owner-gated leftovers (need user input/external state — do not improvise)
 
-1. PUBLIC root `.dockerignore` exists on disk, untracked. Fresh clones omit
-   it → images can bake `.dev.vars`/keys. Needs commit authorization.
+1. `.dockerignore` files are tracked in both forks (verified 2026-12-14).
+   PUBLIC is hardened. SAAS gained `**/*.crt` and `.npmrc` exclusions
+   on 2026-12-14 (uncommitted). No commit authorization is outstanding
+   for the PUBLIC file.
 2. Image digests: `minio/minio:latest`, `minio/mc:latest`,
    `ghcr.io/skyvis-my/edgecms-api:oss` still mutable (PUBLIC+SAAS). Registry
    unreachable from this environment; digests cannot be resolved/verified.
@@ -275,8 +283,10 @@ and a 30s TTL boundary could split policies mid-request (T02).
    allowlisted in the guard. Residuals: live envs record migrations only through
    0031 (0032–0038 pending next deploy); live-only auth objects/drift not in MAIN
    schema/migrations tracked in guard header item 2.
-4. Scheduler wrangler tomls carry `LOCAL_*` placeholder IDs (annotated NOT
-   DEPLOYABLE); real per-env values are owner-supplied.
+4. Scheduler wrangler tomls in both forks are committed with `LOCAL_*`
+   placeholder IDs (annotated NOT DEPLOYABLE, byte-identical across
+   forks). Real per-env values are still owner-supplied before any
+   scheduler deploy.
 5. `grv` global-role fence: MAIN mints/checks `grv` but has no bumper or
    caller; forks use `mfa` instead. Finish-it-or-drop-it product decision.
 6. Accepted residuals (assessed, left by design): DNS-rebinding TOCTOU on
@@ -288,14 +298,13 @@ and a 30s TTL boundary could split policies mid-request (T02).
 
 **2026-12-11 sweep refinements (T12–T20, read-only evidence):**
 
-- `.dockerignore` (T12): PUBLIC file is untracked on `main`, 235 B / 19 lines,
-  covers `**/.dev.vars*`, `**/.env*` (nested `.env.example` also excluded),
-  keys/certs, `**/.git`/`node_modules` via `**/`; gaps vs SAAS working-tree
-  version: no `**/*.log`, no `.npmrc`/`*.crt`. SAAS `.dockerignore` is tracked
-  but HEAD is incomplete; the working-tree diff (+12 lines) is the hardened
-  version. Bake risk is real for dirty-tree builds (`COPY . .` stages;
-  `apps/api/.dev.vars` reaches the final image), low for pristine clones.
-  Authorization must be scoped to the single file in each repo.
+- `.dockerignore` (T12, corrected 2026-12-14): both files are tracked.
+  PUBLIC (hardened) excludes `**/*.crt`, `.npmrc`, `**/.npmrc`, logs,
+  keys, `.dev.vars`, and env files. SAAS lacked the cert/npmrc lines
+  until 2026-12-14, when they were added to match PUBLIC (uncommitted).
+  Bake risk remains real for dirty-tree builds (`COPY . .` stages
+  untracked secret files) even with hardened ignores; build only from
+  clean trees for release images.
 - Image digests (T13): 6 runtime mutable refs per fork (minio/minio:latest ×3,
   minio/mc:latest, ghcr api:oss ×2 via values/templates). No in-repo evidence
   of a registry blocker — postgres/redis/bun/nginx are already `@sha256:`-

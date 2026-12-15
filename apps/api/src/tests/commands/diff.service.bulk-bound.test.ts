@@ -13,7 +13,7 @@ mock.module('@/entries/entries.repository', () => ({
 
 import { entriesRepository } from '@/entries/entries.repository'
 
-const { computeDiff } = await import(`../../commands/diff.service?bypass=${Date.now()}`)
+const { computeDiff } = await import(`../../commands/diff.service`)
 
 const mockFindById = entriesRepository.findById as unknown as ReturnType<typeof vi.fn>
 const mockFindByIds = entriesRepository.findByIds as unknown as ReturnType<typeof vi.fn>

@@ -45,7 +45,7 @@ import { handleCreateEntry } from '../../commands/handlers/entry-handlers'
 import { eventBus, type WebhookEvent } from '../../webhooks/event-bus'
 import { toQueueMessages } from '../../webhooks/queue-producer'
 
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`../../commands/engine`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof vi.fn>
 

@@ -67,7 +67,7 @@ import { eventBus } from '@/webhooks/event-bus'
 import { rbacService } from '@/auth/rbac.service'
 import { __resetPreviewReceiptStoreForTests } from '@/ai/preview-receipt.service'
 
-const { executeCommand } = await import(`@/commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`@/commands/engine`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof vi.fn>
 const mockUpdateEntry = handleUpdateEntry as unknown as ReturnType<typeof vi.fn>

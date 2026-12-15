@@ -36,7 +36,7 @@ mock.module('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
 
-const { mcpController } = await import(`@/mcp/mcp.controller?bypass=${Date.now()}`)
+const { mcpController } = await import(`@/mcp/mcp.controller`)
 
 describe('MCP Controller Authentication & API Key Enforcement (C-21)', () => {
   beforeEach(() => {

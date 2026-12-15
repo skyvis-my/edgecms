@@ -99,7 +99,7 @@ vi.mock('./local-db', async () => {
 })
 
 const { buildPushIdempotencyKey, pullChanges, pushPendingCommands, sync } = await import(
-  `./sync-engine?bypass=${Date.now()}`
+  `./sync-engine`
 )
 
 /** The command bodies the engine handed to POST /admin/sync/push on call `n`. */

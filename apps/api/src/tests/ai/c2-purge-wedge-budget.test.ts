@@ -85,7 +85,7 @@ type ScheduledHandler = (controller: { cron: string }, env: Env, ctx: ExecutionC
 let importCounter = 0
 async function getScheduled(): Promise<ScheduledHandler> {
   importCounter += 1
-  const mod = await import(`../../main?bypass=${Date.now()}-${importCounter}`)
+  const mod = await import(`../../main?cb=${Date.now()}-${importCounter}`)
   return mod.scheduled as ScheduledHandler
 }
 
@@ -361,7 +361,7 @@ describe('ai_import_purge wedge is surfaced by the cron sweep (real scheduled en
       ...workerEnv,
       DB: harness.db,
     } as unknown as Env
-    await scheduled({ cron: '*/15 * * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *' }, envAt, executionCtx)
 
     expect(failedForPurge()).toBe(true)
     expect(okForPurge()).toBe(false)
@@ -388,7 +388,7 @@ describe('ai_import_purge wedge is surfaced by the cron sweep (real scheduled en
 
     const scheduled = await getScheduled()
     const envAt = { ...workerEnv, DB: harness.db } as unknown as Env
-    await scheduled({ cron: '*/15 * * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *' }, envAt, executionCtx)
 
     expect(mediaDelete).toHaveBeenCalledWith(`${TENANT}/ai-imports/${BATCH}/src-healthy/x.png`)
     expect(okForPurge()).toBe(true)

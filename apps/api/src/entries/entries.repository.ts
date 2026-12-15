@@ -99,6 +99,24 @@ export const entriesRepository = {
     return { rows }
   },
 
+  /**
+   * Most recently updated published entries across tenants (id + owning
+   * tenant from the collections join). Feeds the RAG reindex sweep: rows
+   * whose deferred indexing failed transiently are retried here instead
+   * of staying unsearchable until republish.
+   */
+  async findRecentlyPublished(db: Database, limit = 25) {
+    const boundedLimit = Math.min(100, Math.max(1, Math.trunc(limit) || 25))
+    const rows = await db
+      .select({ id: entries.id, tenantId: collections.tenantId })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(eq(entries.status, 'published'))
+      .orderBy(desc(entries.updatedAt))
+      .limit(boundedLimit)
+    return rows.map((row) => ({ id: row.id, tenantId: row.tenantId ?? 'global' }))
+  },
+
   /** List entries with optional filtering and pagination. */
   async findAll(
     db: Database,

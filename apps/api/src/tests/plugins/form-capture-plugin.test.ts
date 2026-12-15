@@ -5,8 +5,8 @@ const {
   createLoadedPluginRoutesController,
   getLoadedPlugins,
   loadPlugins,
-} = await import(`../../plugins/plugin-loader?bypass=${Date.now()}`)
-const { pluginRegistry } = await import(`../../plugins/plugin-registry?bypass=${Date.now()}`)
+} = await import(`../../plugins/plugin-loader`)
+const { pluginRegistry } = await import(`../../plugins/plugin-registry`)
 
 describe('form-capture trusted plugin fixture', () => {
   afterEach(() => {

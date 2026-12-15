@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, mock, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
 // Use cache-busted dynamic imports to avoid mock pollution from other test files
-const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+const { kvService } = await import(`../../cache/kv.service`)
 
 // Mock snapshotService at module level so invalidateByTags picks it up
 const mockGetSnapshotKeysByTag = vi.fn().mockResolvedValue([])
@@ -47,7 +47,7 @@ mock.module('../../cache/kv.service', () => ({
   },
 }))
 
-const { invalidateByTags } = await import(`../../cache/invalidation.service?bypass=${Date.now()}`)
+const { invalidateByTags } = await import(`../../cache/invalidation.service`)
 
 /**
  * Test suite for cache tenant isolation.

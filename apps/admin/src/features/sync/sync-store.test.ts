@@ -41,7 +41,7 @@ vi.mock('./local-db', () => {
   }
 })
 
-const { useSyncStore } = await import(`./sync-store?bypass=${Date.now()}`)
+const { useSyncStore } = await import(`./sync-store`)
 
 describe('SyncStore', () => {
   beforeEach(() => {

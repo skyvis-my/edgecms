@@ -1,5 +1,17 @@
 import { isDevEnvironment, type Env } from '@/env'
 
+/**
+ * Accepted residual (re-confirmed 2026-12-14): this policy validates the
+ * destination hostname at request-build time. Workers `fetch` resolves
+ * DNS again at connect time with no pin-to-validated-IP API, so a public
+ * hostname that rebinds to a private address between validation and
+ * connect (or across retries) is not closable from this layer. Mitigations
+ * in force: literal private/loopback/CGNAT hosts refused, HTTPS-only,
+ * allowlist-gated by environment. Closing the residual needs a
+ * resolver-pinning transport (e.g. a Durable Object TCP dialer), which
+ * is tracked as future hardening, not silently assumed solved.
+ */
+
 export type WebhookDestinationPolicy = {
   allowedHosts?: string[]
   denyWhenAllowlistUnset?: boolean
@@ -196,7 +208,7 @@ function isBlockedIpv6(groups: number[]): boolean {
   return false
 }
 
-function isPrivateOrLocalHost(hostname: string): boolean {
+export function isPrivateOrLocalHost(hostname: string): boolean {
   const normalizedHost = normalizeHost(hostname)
   const isLocalHost =
     normalizedHost === 'localhost' ||

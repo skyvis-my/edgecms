@@ -14,7 +14,7 @@ import type { Env } from '@/env'
 import type { WebhookQueueMessage } from './queue-producer'
 import { toQueueMessages } from './queue-producer'
 
-const { handleQueue } = await import(`./queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = await import(`./queue-consumer`)
 
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch

@@ -23,10 +23,10 @@ import { getMetric, resetMetrics } from '../../observability/metrics'
 import type { TrustedPluginDefinition } from '../../plugins/trusted-plugin-catalog'
 
 const { getLoadedPluginAiTools, loadPlugins } = await import(
-  `../../plugins/plugin-loader?bypass=${Date.now()}`
+  `../../plugins/plugin-loader`
 )
 const { createPluginRegistry, pluginRegistry } = await import(
-  `../../plugins/plugin-registry?bypass=${Date.now()}`
+  `../../plugins/plugin-registry`
 )
 
 const toolParameters = createSchema(Type.Object({ id: Type.String() }))

@@ -20,6 +20,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { QueryErrorState } from '@/components/query-error-state'
 import {
   Table,
   TableBody,
@@ -50,12 +51,19 @@ export function PublishingOverview() {
   const queryClient = useQueryClient()
 
   // Fetch collections for filter
-  const { data: collectionsResponse, isLoading: isLoadingCollections } = useCollections()
+  const {
+    data: collectionsResponse,
+    isLoading: isLoadingCollections,
+    isError: isCollectionsError,
+    refetch: refetchCollections,
+  } = useCollections()
 
   // Fetch scheduled entries
   const {
     data: entriesResponse,
     isLoading: isLoadingEntries,
+    isError: isEntriesError,
+    refetch: refetchEntries,
   } = useEntries({
     status: 'scheduled',
     collectionId: selectedCollection === 'all' ? undefined : selectedCollection,
@@ -63,6 +71,9 @@ export function PublishingOverview() {
   })
 
   const isLoading = isLoadingCollections || isLoadingEntries
+  // A failed fetch is not an empty schedule: surface it with retry
+  // instead of rendering "No scheduled entries".
+  const loadError = isCollectionsError || isEntriesError
   const scheduledEntries = entriesResponse?.data || []
   const collections = collectionsResponse || []
 
@@ -135,13 +146,26 @@ export function PublishingOverview() {
 
         {isLoading && (
           <Card>
-            <CardContent className='p-6'>
+            <CardContent className='p-6' aria-hidden='true'>
               <Skeleton className='h-64 w-full' />
             </CardContent>
           </Card>
         )}
 
-        {!isLoading && scheduledEntries.length === 0 && (
+        {!isLoading && loadError && (
+          <Card>
+            <CardContent className='p-6'>
+              <QueryErrorState
+                onRetry={() => {
+                  void refetchCollections()
+                  void refetchEntries()
+                }}
+              />
+            </CardContent>
+          </Card>
+        )}
+
+        {!isLoading && !loadError && scheduledEntries.length === 0 && (
           <Card>
             <CardContent className='flex flex-col items-center justify-center p-12 text-center'>
               <Calendar className='mb-4 h-12 w-12 text-muted-foreground' />
@@ -153,7 +177,7 @@ export function PublishingOverview() {
           </Card>
         )}
 
-        {!isLoading && scheduledEntries.length > 0 && (
+        {!isLoading && !loadError && scheduledEntries.length > 0 && (
           <Card>
             <CardContent className='p-0'>
               <div className='overflow-x-auto'>

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { rbacRepository } = await import(`../../auth/rbac.repository?bypass=${Date.now()}`)
+const { rbacRepository } = await import(`../../auth/rbac.repository`)
 
 describe('rbacRepository', () => {
   it('covers role and permission CRUD operations', async () => {

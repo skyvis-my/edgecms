@@ -3,7 +3,6 @@ import {
   Bug,
   Building2,
   CalendarClock,
-  Command,
   Construction,
   FileX,
   Images,
@@ -22,6 +21,7 @@ import {
   Webhook,
   Wrench,
 } from 'lucide-react'
+import { Logo } from '@/assets/logo'
 import { hasGlobalAdminAccess, hasSuperAdminRole } from '@/lib/admin-role'
 import type { SidebarData } from '../types'
 
@@ -125,7 +125,7 @@ export const sidebarData: SidebarData = {
   teams: [
     {
       name: 'EdgeCMS',
-      logo: Command,
+      logo: Logo,
       plan: 'Admin Console',
     },
   ],

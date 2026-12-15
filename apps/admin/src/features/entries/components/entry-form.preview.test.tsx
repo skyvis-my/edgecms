@@ -71,9 +71,24 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
     queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     })
-    globalThis.fetch = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ token: 'mock-signed-hmac-token-123' }),
+    globalThis.fetch = vi.fn(async (url: unknown) => {
+      const href = String(url)
+      if (href.includes('/csrf')) {
+        const payload = { success: true, data: { csrfToken: 'test-csrf-token' } }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => payload,
+          text: async () => JSON.stringify(payload),
+        }
+      }
+      const payload = { token: 'mock-signed-hmac-token-123' }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => payload,
+        text: async () => JSON.stringify(payload),
+      }
     }) as unknown as typeof globalThis.fetch
   })
 
@@ -125,6 +140,15 @@ describe('EntryForm Live Split-Pane Draft Preview & PostMessage Bridge', () => {
         expect.objectContaining({ method: 'POST' })
       )
       expect(screen.getByText('Token Signed')).toBeDefined()
+      const previewCall = (
+        globalThis.fetch as unknown as {
+          mock: { calls: Array<[string, RequestInit]> }
+        }
+      ).mock.calls.find(
+        ([url, init]) => String(url).includes('/preview-token') && init?.method === 'POST'
+      )
+      expect(previewCall?.[1]?.credentials).toBe('include')
+      expect(previewCall?.[1]?.headers).toMatchObject({ 'x-csrf-token': 'test-csrf-token' })
     })
 
     // Iframe is rendered

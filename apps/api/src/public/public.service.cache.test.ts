@@ -29,7 +29,7 @@ vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 vi.mock('@/assets/assets.service', () => ({ assetsService }))
 
-const { publicService } = await import(`./public.service?bypass=${Date.now()}`)
+const { publicService } = await import(`./public.service`)
 
 const db = {} as Database
 const kv = {} as KVNamespace

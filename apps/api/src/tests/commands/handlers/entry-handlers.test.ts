@@ -21,7 +21,7 @@ const {
   handleDeleteEntry,
   handleUpdateEntry,
   handleUpdateSingleton,
-} = await import(`../../../commands/handlers/entry-handlers?bypass=${Date.now()}`)
+} = (await import(`../../../commands/handlers/entry-handlers`)) as any
 
 const mockService = entriesService as unknown as {
   create: ReturnType<typeof vi.fn>

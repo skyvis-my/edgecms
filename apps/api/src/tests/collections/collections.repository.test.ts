@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { collectionsRepository } = await import(
-  `../../collections/collections.repository?bypass=${Date.now()}`
-)
+const { collectionsRepository } = (await import(
+  `../../collections/collections.repository`
+)) as any
 
 // Since Drizzle compiles queries to SQL and calls D1 under the hood,
 // we mock the entire repository module at the service level.

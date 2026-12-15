@@ -37,7 +37,7 @@ vi.mock('./entries.service', () => ({
   },
 }))
 
-const { entriesController } = await import(`./entries.controller?bypass=${Date.now()}`)
+const { entriesController } = await import(`./entries.controller`)
 
 describe('entries controller optimistic CAS + effects wiring', () => {
   const app = new Elysia().use(entriesController)

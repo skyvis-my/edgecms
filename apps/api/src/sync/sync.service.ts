@@ -233,8 +233,9 @@ export async function executeSyncPushCommands(params: {
 }): Promise<SyncPushResult[]> {
   const { commands, userId, db, kv, syncChannel, executeCommandFn, env } = params
   const findEntryByIdFn = params.findEntryByIdFn ?? entriesRepository.findById
-  // Never fall back to an unscoped read: 'global' channel means global scope.
-  const tenantScope = params.tenantScope ?? (syncChannel === 'global' ? undefined : syncChannel)
+  // Never fall back to an unscoped read: 'global' channel means the
+  // 'global' partition (the string itself), matching engine normalization.
+  const tenantScope = params.tenantScope ?? syncChannel ?? 'global'
 
   const results: SyncPushResult[] = []
 

@@ -69,11 +69,11 @@ mock.module('@/plugins/plugin-registry', () => ({
 import { handleCreateEntry } from '@/commands/handlers/entry-handlers'
 import { eventBus } from '@/webhooks/event-bus'
 
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`../../commands/engine`)
 const {
   commandsRepository,
   COMMAND_IDEMPOTENCY_STALE_LEASE_MS,
-} = await import(`../../commands/commands.repository?bypass=${Date.now()}`)
+} = await import(`../../commands/commands.repository`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof vi.fn>
 

@@ -108,10 +108,10 @@ const mockService = entriesService as unknown as {
 }
 
 const { handleDeleteEntry } = await import(
-  `../../commands/handlers/entry-handlers?bypass=${Date.now()}`
+  `../../commands/handlers/entry-handlers`
 )
 const { entriesController } = await import(
-  `../../entries/entries.controller?bypass=${Date.now()}`
+  `../../entries/entries.controller`
 )
 const { executeCommand } = await import('@/commands/engine')
 const intents = await import('@/scheduling/schedule-intents.repository')

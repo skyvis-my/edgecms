@@ -53,7 +53,7 @@ import {
   __resetPreviewReceiptStoreForTests,
 } from '@/ai/preview-receipt.service'
 
-const { executeCommand } = await import(`@/commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`@/commands/engine`)
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof vi.fn>
 
 describe('engine mandatory preview receipt for AI-originated commands', () => {

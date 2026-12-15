@@ -60,7 +60,7 @@ mock.module('../../webhooks/webhooks.service', () => ({
 }))
 
 const { webhooksController } = await import(
-  `./webhooks.controller?bypass=${Date.now()}`
+  `./webhooks.controller`
 )
 
 const TENANT_CTX = {

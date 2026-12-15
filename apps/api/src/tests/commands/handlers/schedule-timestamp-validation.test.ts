@@ -40,7 +40,7 @@ vi.mock('@/observability/logger', () => ({
 }))
 
 const { handleSchedulePublish, handleScheduleUnpublish } = await import(
-  `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
+  `../../../commands/handlers/scheduling-handlers`
 )
 
 import { entriesService } from '@/entries/entries.service'

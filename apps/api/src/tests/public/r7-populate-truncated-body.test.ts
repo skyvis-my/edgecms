@@ -47,7 +47,7 @@ const mockWorkerEnv: Record<string, unknown> = {}
 vi.mock('cloudflare:workers', () => ({ env: mockWorkerEnv }))
 vi.mock('@/auth/auth.middleware', () => ({ betterAuthPlugin: new Elysia() }))
 
-const { publicController } = await import(`@/public/public.controller?bypass=${Date.now()}`)
+const { publicController } = await import(`@/public/public.controller`)
 const app = new Elysia().use(publicController)
 
 const { POPULATE_MAX_RELATION_STATEMENTS, getActivePopulateBudget, runWithPopulateBudget } =

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 
-const { assetsRepository } = await import(`../../assets/assets.repository?bypass=${Date.now()}`)
+const { assetsRepository } = (await import(`../../assets/assets.repository`)) as any
 
 describe('assetsRepository', () => {
   beforeEach(() => vi.clearAllMocks())

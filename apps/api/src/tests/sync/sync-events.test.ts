@@ -3,7 +3,7 @@ import type { SyncEvent } from '../../sync/sync-events'
 
 // Use cache-busted dynamic import to avoid cross-file mock contamination
 const { publishSyncEvent, subscribeSyncEvents } = await import(
-  `../../sync/sync-events?_t=${Date.now()}`
+  `../../sync/sync-events`
 )
 
 describe('sync-events', () => {

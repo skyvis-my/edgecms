@@ -83,6 +83,7 @@ export async function refreshSessionAfterLogin() {
   // user's (or a pre-login in-flight) access token survive into the new
   // session's requests. The authenticated route prefetch mints fresh tokens.
   clearAccessTokens()
+  clearQueryCache()
   return getSessionWithLocalCache(getSessionWithEffectiveRole, { forceRefresh: true })
 }
 

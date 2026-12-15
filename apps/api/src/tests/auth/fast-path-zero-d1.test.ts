@@ -84,12 +84,12 @@ mock.module('../../auth/rbac.service', () => rbacServiceMock)
 
 const cacheBuster = Date.now()
 const { createApiSecurityGuardPlugin } = await import(
-  `../../auth/api-security.plugin?bypass=${cacheBuster}`
+  `../../auth/api-security.plugin`
 )
-const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${cacheBuster}`)
-const { betterAuthPlugin } = await import(`../../auth/auth.middleware?bypass=${cacheBuster}`)
-const { createAccessToken } = await import(`../../auth/jwt?bypass=${cacheBuster}`)
-const { bumpAuthRevision } = await import(`../../auth/auth-revision?bypass=${cacheBuster}`)
+const { tenantMiddleware } = await import(`../../tenants/tenant.middleware`)
+const { betterAuthPlugin } = await import(`../../auth/auth.middleware`)
+const { createAccessToken } = await import(`../../auth/jwt`)
+const { bumpAuthRevision } = await import(`../../auth/auth-revision`)
 
 function buildApp() {
   const security = createApiSecurityGuardPlugin({

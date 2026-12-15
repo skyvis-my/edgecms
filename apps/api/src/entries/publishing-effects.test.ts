@@ -45,7 +45,7 @@ vi.mock('@/ai/rag.service', () => ({
   },
 }))
 
-const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
+const { entriesService } = await import(`./entries.service`)
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { entriesRepository } from '@/entries/entries.repository'

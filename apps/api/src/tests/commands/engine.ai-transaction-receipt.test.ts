@@ -175,10 +175,10 @@ import {
 } from '@/ai/preview-receipt.service'
 
 // Real engine, real receipt service — no engine mock anywhere in this file.
-const { executeCommand } = await import(`@/commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`@/commands/engine`)
 
 // ai.service must also see the real engine (it imports @/commands/engine).
-const { executeGeneratedCommands } = await import(`@/ai/ai.service?bypass=${Date.now()}`)
+const { executeGeneratedCommands } = await import(`@/ai/ai.service`)
 
 const mockCreateEntry = handleCreateEntry as unknown as ReturnType<typeof vi.fn>
 const mockUpdateEntry = handleUpdateEntry as unknown as ReturnType<typeof vi.fn>

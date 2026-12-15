@@ -96,6 +96,7 @@ describe('AppSidebar Component', () => {
     )
 
     const searchInput = screen.getByLabelText('Filter collections')
+    expect(searchInput.getAttribute('placeholder')).toBe('Filter collections...')
     fireEvent.change(searchInput, { target: { value: 'Blog' } })
 
     await waitFor(() => {

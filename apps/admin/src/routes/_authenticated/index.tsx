@@ -1,3 +1,4 @@
+import { getCurrentTenantSlug, setCurrentTenantSlug } from '@/lib/tenant-storage'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { ErrorBanner } from '@/components/error-banner'
 import { AuthPageHeader } from '@/components/layout/auth-page-header'
@@ -8,12 +9,15 @@ import { useTenantWorkspaces } from '@/features/tenants/api'
 import { hasSuperAdminRole } from '@/lib/admin-role'
 
 export const Route = createFileRoute('/_authenticated/')({
+  beforeLoad: ({ preload }) => {
+    if (!preload && getCurrentTenantSlug()) setCurrentTenantSlug(null)
+  },
   component: HomePage,
 })
 
 function HomePage() {
   const { user } = Route.useRouteContext()
-  return hasSuperAdminRole(user.role) ? <DashboardPage /> : <WorkspacePicker userId={user.id} />
+  return hasSuperAdminRole(user.role) ? <DashboardPage actorId={user.id} /> : <WorkspacePicker userId={user.id} />
 }
 
 function WorkspacePicker({ userId }: { userId: unknown }) {

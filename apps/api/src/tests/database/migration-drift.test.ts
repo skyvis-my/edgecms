@@ -354,6 +354,40 @@ describe('migration drift (schema -> migrated DB)', () => {
     const violations = await fkViolations()
     expect(violations, `foreign-key drift (schema declares constraints the DB never had):\n${violations.join('\n')}`).toEqual([])
   })
+
+  it('migrated DB index names exactly match the latest drizzle snapshot (bidirectional)', async () => {
+    const { readdirSync } = await import('node:fs')
+    const metaDir = join(MIGRATIONS_DIR, 'meta')
+    const snapshots = readdirSync(metaDir)
+      .filter((name) => name.endsWith('_snapshot.json'))
+      .sort()
+    expect(snapshots.length).toBeGreaterThan(0)
+    const latest = snapshots[snapshots.length - 1]!
+    const snapshot = JSON.parse(readFileSync(join(metaDir, latest), 'utf8')) as {
+      tables?: Record<string, { indexes?: Record<string, unknown> }>
+    }
+    const snapshotIndexes = new Set<string>()
+    for (const table of Object.values(snapshot.tables ?? {})) {
+      for (const indexName of Object.keys(table.indexes ?? {})) {
+        snapshotIndexes.add(indexName)
+      }
+    }
+    expect(snapshotIndexes.size).toBeGreaterThan(0)
+
+    const dbIndexes = new Set(
+      (
+        await harness.execute(
+          "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%'"
+        )
+      ).rows.map((r) => String(r[0]))
+    )
+    const dbOnly = [...dbIndexes].filter((name) => !snapshotIndexes.has(name)).sort()
+    const snapshotOnly = [...snapshotIndexes].filter((name) => !dbIndexes.has(name)).sort()
+    expect(
+      { dbOnly, snapshotOnly },
+      `index drift vs ${latest}: DB-only=${dbOnly.join(', ')} snapshot-only=${snapshotOnly.join(', ')}`
+    ).toEqual({ dbOnly: [], snapshotOnly: [] })
+  })
 })
 
 /**

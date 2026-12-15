@@ -70,6 +70,57 @@ export function requireScannedFiles(files: readonly string[], root: string, labe
   }
 }
 
+/**
+ * Numeric-claim guard: the operations guide rate table must match the
+ * application limiter defaults. The guide previously documented
+ * 20/100/60/30 against code defaults of 30/300/60/120 with no gate
+ * noticing. Policies are parsed from rate-limit.middleware.ts so a
+ * deliberate policy change fails here until the guide is updated.
+ */
+export function parseRateLimitPolicies(middlewareText: string): Map<string, number> {
+  const policies = new Map<string, number>()
+  for (const match of middlewareText.matchAll(/const\s+(\w+_POLICY)[^=]*=\s*\{([^}]*)\}/g)) {
+    const limit = /limit:\s*(\d+)/.exec(match[2] ?? '')?.[1]
+    if (limit) policies.set(match[1]!, Number(limit))
+  }
+  return policies
+}
+
+const RATE_LIMIT_ROLES: ReadonlyArray<{ policy: string; fragments: readonly string[] }> = [
+  { policy: 'AUTH_POLICY', fragments: ['/api/auth/'] },
+  { policy: 'PUBLIC_READ_POLICY', fragments: ['public/*', 'public reads'] },
+  { policy: 'ADMIN_MUTATION_POLICY', fragments: ['admin/*', 'admin mutations'] },
+  { policy: 'DEFAULT_POLICY', fragments: ['All other routes', '(default)'] },
+]
+
+export function scanRateLimitClaims(opsGuideText: string, middlewareText: string): string[] {
+  const findings: string[] = []
+  const policies = parseRateLimitPolicies(middlewareText)
+  const lines = opsGuideText.split('\n')
+  for (const role of RATE_LIMIT_ROLES) {
+    const expected = policies.get(role.policy)
+    if (expected === undefined) {
+      findings.push(`rate-limit policy ${role.policy} not found in rate-limit.middleware.ts`)
+      continue
+    }
+    const rowIndex = lines.findIndex(
+      (line) =>
+        role.fragments.some((fragment) => line.includes(fragment)) && line.includes('requests')
+    )
+    if (rowIndex === -1) {
+      findings.push(`${role.policy}: no operations-guide rate row found (expected limit ${expected})`)
+      continue
+    }
+    const documented = /\|\s*(\d+)\s+requests\s*\|/.exec(lines[rowIndex] ?? '')?.[1]
+    if (documented === undefined || Number(documented) !== expected) {
+      findings.push(
+        `${role.policy}: operations-guide line ${rowIndex + 1} documents ${documented ?? 'no numeric'} requests, code default is ${expected}`
+      )
+    }
+  }
+  return findings
+}
+
 export function scanClaims(root: string, files: readonly string[] = listMarkdownFiles(root)): string[] {
   const findings: string[] = []
   for (const file of files) {
@@ -95,6 +146,12 @@ if (import.meta.main) {
     process.exit(1)
   }
   const findings = scanClaims(root, files)
+  findings.push(
+    ...scanRateLimitClaims(
+      readFileSync('docs/operations-guide.md', 'utf8'),
+      readFileSync('apps/api/src/auth/rate-limit.middleware.ts', 'utf8')
+    )
+  )
   if (findings.length > 0) {
     console.error(findings.join('\n'))
     process.exit(1)

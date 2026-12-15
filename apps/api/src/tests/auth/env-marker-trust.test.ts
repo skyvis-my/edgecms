@@ -27,7 +27,7 @@ mock.module('better-auth', () => ({ betterAuth: betterAuthMock }))
 mock.module('better-auth/adapters/drizzle', () => ({ drizzleAdapter: mock(() => ({ adapter: true })) }))
 mock.module('drizzle-orm/d1', () => ({ drizzle: mock(() => ({ db: true })) }))
 
-const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+const { createAuth } = await import(`../../auth/auth`)
 
 function trustedOriginsFor(env: Partial<Env>): string[] {
   betterAuthMock.mockClear()

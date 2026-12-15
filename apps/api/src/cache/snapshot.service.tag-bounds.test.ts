@@ -22,7 +22,7 @@ vi.mock('@/relations/relations.resolver', () => ({
 }))
 
 const { snapshotService, CACHE_TAG_STORE_MAX_TAGS } = await import(
-  `./snapshot.service?bypass=${Date.now()}`
+  `./snapshot.service`
 )
 
 function createDb(): Database {

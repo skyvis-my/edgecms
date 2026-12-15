@@ -28,7 +28,7 @@ import type { Env } from '@/env'
 import { webhooks } from '@/database/schema/webhooks.schema'
 import type { WebhookQueueMessage } from './queue-producer'
 
-const consumer = await import(`./queue-consumer?bypass=${Date.now()}`)
+const consumer = await import(`./queue-consumer`)
 const handleQueue = consumer.handleQueue as (
   batch: MessageBatch<WebhookQueueMessage>,
   env: Env

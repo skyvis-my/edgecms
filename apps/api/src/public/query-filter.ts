@@ -425,7 +425,7 @@ function applyOperator(
       // Literal substring semantics: `%`/`_`/`\` in the needle are escaped so
       // they cannot act as wildcards (the assets search path already does this
       // via likeLiteral + ESCAPE).
-      const escaped = needle.replace(/[\%_]/g, (char) => `\${char}`)
+      const escaped = needle.replace(/[\\%_]/g, (char) => `\${char}`)
       return sql`${column} LIKE ${'%' + escaped + '%'} ESCAPE ${'\\'}`
     }
     case 'in': {

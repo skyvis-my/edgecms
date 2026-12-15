@@ -37,6 +37,7 @@ vi.mock('@/tenants/tenant-context', async () => {
         'resources' in ((ctx as { tenant: unknown }).tenant as object),
       getTenantContext: (ctx: { tenant: unknown }) => ctx.tenant,
       resolveTenantBindings: () => ({ db: mockDb, kv: {} as KVNamespace, r2: mockR2 }),
+      resolveRequestMembershipRole: async () => undefined,
       verifyTenantMembership: vi.fn(async () => 'owner'),
     }
   }
@@ -68,7 +69,7 @@ vi.mock('./assets.service', () => ({
 import { assetsService } from './assets.service'
 import { setCachedMembership } from '@/tenants/tenant-cache'
 
-const { assetsController } = await import(`./assets.controller?bypass=${Date.now()}`)
+const { assetsController } = await import(`./assets.controller`)
 
 const mockService = assetsService as unknown as {
   softDelete: ReturnType<typeof vi.fn>

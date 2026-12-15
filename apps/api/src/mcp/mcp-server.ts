@@ -12,6 +12,7 @@ import {
 import { ragService } from '@/ai/rag.service'
 import { Type, createSchema, SchemaError } from '@/shared/schemas/typebox'
 import { deriveAiCommandIdempotencyKey } from '@/shared/utils/idempotency-key'
+import { publicEntryStatuses } from '@/shared/schemas/entry'
 import type { CommandEnvelope, CommandResult, CommandType } from '@edgecms/schemas/commands'
 
 export interface McpJsonRpcRequest {
@@ -57,6 +58,37 @@ function mcpRoleCanMutate(role: string): boolean {
  * unknown principals to 'viewer'. Contexts without actorRole are internal /
  * trusted callers (e.g. the command engine itself) and are not role-gated here.
  */
+/**
+ * Viewer-equivalent callers (resolved role cannot mutate, including via
+ * tenant membership) may use read tools but only for publicly visible
+ * rows. Contexts without actorRole are internal/trusted (see above).
+ */
+function mcpViewerRestricted(ctx: CommandContext): boolean {
+  return ctx.actorRole !== undefined && !mcpMutationAllowed(ctx)
+}
+
+function isoTime(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString()
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+/** Mirrors buildPublicVisibilityConditions (entries/visibility.ts) in JS. */
+function isPubliclyVisibleEntry(entry: {
+  status?: unknown
+  publishAt?: unknown
+  unpublishAt?: unknown
+}): boolean {
+  const status = typeof entry.status === 'string' ? entry.status : ''
+  if (!(publicEntryStatuses as readonly string[]).includes(status)) return false
+  const publishAt = isoTime(entry.publishAt)
+  const unpublishAt = isoTime(entry.unpublishAt)
+  if (status !== 'published' && !publishAt) return false
+  const now = new Date().toISOString()
+  if (publishAt && publishAt > now) return false
+  if (unpublishAt && unpublishAt <= now) return false
+  return true
+}
+
 function mcpMutationAllowed(ctx: CommandContext): boolean {
   if (ctx.actorRole === undefined || mcpRoleCanMutate(ctx.actorRole)) return true
   // W4-02: a tenant owner/editor persona can carry only the global viewer
@@ -345,13 +377,19 @@ export async function handleMcpToolCall(
         const perPage = Math.min(100, Math.max(1, Number(args.perPage) || 20))
         const status = args.status as string | undefined
 
-        const entriesResult = await entriesRepository.findAll(ctx.db, {
-          collectionId: collection.id,
-          tenantId,
-          page,
-          perPage,
-          status,
-        })
+        const entriesResult = mcpViewerRestricted(ctx)
+          ? await entriesRepository.findVisibleByCollection(ctx.db, {
+              collectionId: collection.id,
+              page,
+              perPage,
+            })
+          : await entriesRepository.findAll(ctx.db, {
+              collectionId: collection.id,
+              tenantId,
+              page,
+              perPage,
+              status,
+            })
         return {
           content: [{ type: 'text', text: JSON.stringify(entriesResult) }],
         }
@@ -364,7 +402,7 @@ export async function handleMcpToolCall(
         }
         const tenantId = ctx.tenantScope ?? 'global'
         const entry = await entriesRepository.findById(ctx.db, entryId, tenantId)
-        if (!entry) {
+        if (!entry || (mcpViewerRestricted(ctx) && !isPubliclyVisibleEntry(entry))) {
           return {
             content: [{ type: 'text', text: `Entry '${entryId}' not found` }],
             isError: true,

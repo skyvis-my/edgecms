@@ -9,7 +9,7 @@ vi.mock('sonner', () => ({
   toast: { error: toastError },
 }))
 
-const { handleServerError } = await import(`./handle-server-error?_t=${Date.now()}`)
+const { handleServerError } = await import(`./handle-server-error`)
 
 describe('handleServerError', () => {
   beforeEach(() => {

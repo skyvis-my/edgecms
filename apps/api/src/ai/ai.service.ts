@@ -3,7 +3,7 @@ import { type CommandContext, executeCommand } from '@/commands/engine'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
-import { incrementMetric } from '@/observability/metrics'
+import { incrementMetric, observeMetric } from '@/observability/metrics'
 import type { PluginHookContext } from '@/plugins/plugin-hooks'
 import { getLoadedPluginAiTools } from '@/plugins/plugin-loader'
 import { pluginRegistry } from '@/plugins/plugin-registry'
@@ -474,12 +474,14 @@ export async function executeGeneratedCommands(options: {
   // When previewReceipt is provided for execution, verify the immutable receipt
   // and execute the exact reviewed commands without re-prompting the LLM.
   if (previewReceipt) {
+    const verifyStartedAt = Date.now()
     const verification = await verifyPreviewReceipt({
       receiptId: previewReceipt,
       userId,
       tenantId: metadata?.tenantId,
       kv,
     })
+    observeMetric('ai_receipt_verify_duration_seconds', (Date.now() - verifyStartedAt) / 1000)
 
     if (!verification.valid || !verification.receipt) {
       throw new Error(
@@ -537,7 +539,9 @@ export async function executeGeneratedCommands(options: {
         receiptCommands.length > 1
           ? { ...envelope, previewReceipt: undefined, transactionId: previewReceipt, idempotencyKey: executionKeys[index] }
           : { ...envelope, previewReceipt, idempotencyKey: executionKeys[index] }
+      const executeStartedAt = Date.now()
       const result = await executeCommand(executionContext, envelopeToRun)
+      observeMetric('ai_execute_duration_seconds', (Date.now() - executeStartedAt) / 1000)
       results.push(result)
       // Anything but 'success' ends the batch. The receipt is spent either way:
       // commands before this one already persisted (D1 has no rollback) and
@@ -572,6 +576,7 @@ export async function executeGeneratedCommands(options: {
     throw new Error('Either prompt or previewReceipt must be provided')
   }
 
+  const generateStartedAt = Date.now()
   const { commands, explanation } = await generateCommands({
     prompt,
     context,
@@ -583,6 +588,7 @@ export async function executeGeneratedCommands(options: {
     env,
     db,
   })
+  observeMetric('ai_generate_duration_seconds', (Date.now() - generateStartedAt) / 1000)
 
   // Model-generated output is never trusted to describe who is calling:
   // `actor` is rebuilt from the authenticated userId (server-controlled) with
@@ -640,7 +646,9 @@ export async function executeGeneratedCommands(options: {
       stagedCommands.length > 1
         ? { ...envelope, previewReceipt: undefined, transactionId: receipt.receiptId, idempotencyKey: executionKeys[index] }
         : { ...envelope, previewReceipt: receipt.receiptId, idempotencyKey: executionKeys[index] }
+    const executeStartedAt = Date.now()
     const result = await executeCommand(executionContext, envelopeToRun)
+    observeMetric('ai_execute_duration_seconds', (Date.now() - executeStartedAt) / 1000)
     results.push(result)
     // Same rule as the replay path: a non-success outcome ends the batch, and
     // the receipt must not survive it (earlier commands already applied).

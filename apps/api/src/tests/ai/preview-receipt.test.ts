@@ -39,7 +39,7 @@ vi.mock('../../ai/context/context-builder', () => ({
   })),
 }))
 
-const { executeGeneratedCommands } = await import(`../../ai/ai.service?bypass=${Date.now()}`)
+const { executeGeneratedCommands } = await import(`../../ai/ai.service`)
 
 const mockDb = {} as Database
 const mockEnv = {

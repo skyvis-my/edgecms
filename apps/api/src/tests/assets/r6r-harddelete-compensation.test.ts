@@ -34,7 +34,7 @@ vi.mock('../../assets/assets.repository', () => ({
 
 import { assetsRepository } from '../../assets/assets.repository'
 
-const { assetsService } = await import(`../../assets/assets.service?bypass=${Date.now()}`)
+const { assetsService } = await import(`../../assets/assets.service`)
 
 const mockRepo = assetsRepository as unknown as {
   findByIdsIncludingDeleted: ReturnType<typeof vi.fn>

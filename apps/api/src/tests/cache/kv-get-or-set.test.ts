@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach } from 'bun:test'
 
-const { kvService } = await import(`@/cache/kv.service?bypass=${Date.now()}`)
+const { kvService } = (await import(`@/cache/kv.service`)) as any
 
 describe('kvService.getOrSet', () => {
   beforeEach(() => {

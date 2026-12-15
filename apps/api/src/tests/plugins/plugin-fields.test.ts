@@ -10,15 +10,15 @@ describe('plugin field type extension', () => {
   })
 
   it('registers custom field types from plugin definition', async () => {
-    const { pluginRegistry } = await import(
-      `../../plugins/plugin-registry?bypass=${Date.now()}`
-    )
+    const { pluginRegistry } = (await import(
+      `../../plugins/plugin-registry`
+    )) as any
 
     mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
 
-    const { loadPlugins, getLoadedPluginFields } = await import(
-      `../../plugins/plugin-loader?bypass=${Date.now()}`
-    )
+    const { loadPlugins, getLoadedPluginFields } = (await import(
+      `../../plugins/plugin-loader`
+    )) as any
 
     await loadPlugins([
       {
@@ -34,15 +34,15 @@ describe('plugin field type extension', () => {
   })
 
   it('field definitions include type, label, validator, and defaultValue', async () => {
-    const { pluginRegistry } = await import(
-      `../../plugins/plugin-registry?bypass=${Date.now()}`
-    )
+    const { pluginRegistry } = (await import(
+      `../../plugins/plugin-registry`
+    )) as any
 
     mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
 
-    const { loadPlugins, getLoadedPluginFields } = await import(
-      `../../plugins/plugin-loader?bypass=${Date.now()}`
-    )
+    const { loadPlugins, getLoadedPluginFields } = (await import(
+      `../../plugins/plugin-loader`
+    )) as any
 
     await loadPlugins([
       {
@@ -63,15 +63,15 @@ describe('plugin field type extension', () => {
   })
 
   it('fields from disabled plugins are not returned', async () => {
-    const { pluginRegistry } = await import(
-      `../../plugins/plugin-registry?bypass=${Date.now()}`
-    )
+    const { pluginRegistry } = (await import(
+      `../../plugins/plugin-registry`
+    )) as any
 
     mock.module('@/plugins/plugin-registry', () => ({ pluginRegistry }))
 
-    const { loadPlugins, getLoadedPluginFields } = await import(
-      `../../plugins/plugin-loader?bypass=${Date.now()}`
-    )
+    const { loadPlugins, getLoadedPluginFields } = (await import(
+      `../../plugins/plugin-loader`
+    )) as any
 
     await loadPlugins([
       {
@@ -86,9 +86,9 @@ describe('plugin field type extension', () => {
   })
 
   it('plugin with custom fields registers them correctly', async () => {
-    const { getTrustedPluginDefinition } = await import(
-      `../../plugins/trusted-plugin-catalog?bypass=${Date.now()}`
-    )
+    const { getTrustedPluginDefinition } = (await import(
+      `../../plugins/trusted-plugin-catalog`
+    )) as any
 
     const definition = getTrustedPluginDefinition('audit-trace')
     
@@ -102,10 +102,10 @@ describe('plugin field type extension', () => {
   })
 
   it('keeps trusted plugin fields compatible without merging them into core field types', async () => {
-    const { FIELD_TYPES } = await import('../../shared/schemas/field-types')
-    const { getTrustedPluginDefinition } = await import(
-      `../../plugins/trusted-plugin-catalog?bypass=${Date.now()}`
-    )
+    const { FIELD_TYPES } = ((await import('../../shared/schemas/field-types')) as any) as any
+    const { getTrustedPluginDefinition } = (await import(
+      `../../plugins/trusted-plugin-catalog`
+    )) as any
 
     const definition = getTrustedPluginDefinition('seo-metadata')
     const field = definition?.fields?.[0]

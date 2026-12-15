@@ -18,14 +18,14 @@ describe('OtpForm', () => {
   })
 
   it('renders the OTP input and a disabled Verify button', async () => {
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     render(<OtpForm />)
     expect(screen.getByLabelText('One-Time Password')).toBeDefined()
     expect(screen.getByRole('button', { name: 'Verify' })).toBeDisabled()
   })
 
   it('shows a validation error when submitted with an incomplete code', async () => {
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     const { toast } = await import('sonner')
     const { container } = render(<OtpForm />)
     const form = container.querySelector('form')
@@ -38,7 +38,7 @@ describe('OtpForm', () => {
   })
 
   it('enables Verify only after 6 digits and reports verification is not configured', async () => {
-    const { OtpForm } = await import(`./otp-form?bypass=${Date.now()}`)
+    const { OtpForm } = await import(`./otp-form`)
     const { toast } = await import('sonner')
     const user = userEvent.setup()
     render(<OtpForm />)

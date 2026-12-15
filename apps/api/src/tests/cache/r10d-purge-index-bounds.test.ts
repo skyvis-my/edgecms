@@ -45,10 +45,10 @@ import { createRealD1, type RealD1Harness } from '../../../test-utils/real-d1'
 import { createMockKV } from '../../../test-utils/mock-env'
 
 const { snapshotService, CACHE_TAG_PURGE_INDEX_MAX_KEYS } = await import(
-  `@/cache/snapshot.service?bypass=${Date.now()}`
+  `@/cache/snapshot.service`
 )
 const { invalidateByTags, PURGE_INDEX_TRUNCATED_MARKER } = await import(
-  `@/cache/invalidation.service?bypass=${Date.now()}`
+  `@/cache/invalidation.service`
 )
 
 const TAG = 'collection:flooded'
@@ -337,7 +337,7 @@ describe('destroyCollectionCache reports a capped teardown read', () => {
     await seedKeys(SEEDED, TAG, 't1')
     const bumps = vi.spyOn(kvService, 'incrementVersion').mockResolvedValue(2)
     const { destroyCollectionCache } = await import(
-      `@/cache/invalidation.service?bypass=${Date.now() + 1}`
+      `@/cache/invalidation.service`
     )
 
     const result = await destroyCollectionCache({
@@ -365,7 +365,7 @@ describe('destroyCollectionCache reports a capped teardown read', () => {
     await seedKeys(2, TAG, 't1')
     vi.spyOn(kvService, 'incrementVersion').mockResolvedValue(2)
     const { destroyCollectionCache } = await import(
-      `@/cache/invalidation.service?bypass=${Date.now() + 2}`
+      `@/cache/invalidation.service`
     )
 
     const result = await destroyCollectionCache({

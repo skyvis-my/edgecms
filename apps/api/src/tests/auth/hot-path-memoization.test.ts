@@ -16,8 +16,8 @@ import { describe, expect, it, mock } from 'bun:test'
 mock.module('cloudflare:workers', () => ({ env: {} }))
 
 const { buildAdminCorsAllowedOrigins, buildHstsHeader, buildPublicCorsAllowedOrigins } =
-  await import(`../../auth/cors?bypass=${Date.now()}`)
-const { parseSuperAdminEmails } = await import(`../../auth/super-admin?bypass=${Date.now() + 1}`)
+  await import(`../../auth/cors`)
+const { parseSuperAdminEmails } = await import(`../../auth/super-admin`)
 
 describe('buildAdminCorsAllowedOrigins memoization', () => {
   it('returns equal sets for equal env inputs across config objects', () => {

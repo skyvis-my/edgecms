@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 
-const mod = await import(`../../public/query-filter?bypass=${Date.now()}`)
+const mod = await import(`../../public/query-filter`)
 const { parsePublicFilters, hashFilterParams, MAX_VALUE_LEN, MAX_FILTERS } = mod as unknown as {
   parsePublicFilters: (query: Record<string, string | undefined>) => {
     filters: Array<{ field: string; operator: string; value: string | string[] }>

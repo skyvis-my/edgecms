@@ -52,18 +52,18 @@ vi.mock('@/plugins/plugin-registry', () => ({
   pluginRegistry: { execute: vi.fn() },
 }))
 
-const { handlePublishNow, handleUnpublishNow } = await import(
-  `../../../commands/handlers/publishing-handlers?bypass=${Date.now()}`
-)
+const { handlePublishNow, handleUnpublishNow } = (await import(
+  `../../../commands/handlers/publishing-handlers`
+)) as any
 const {
   handleSchedulePublish,
   handleScheduleUnpublish,
   handleCancelSchedule,
-} = await import(`../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`)
-const { executeCommand } = await import(`../../../commands/engine?bypass=${Date.now()}`)
-const { executeSyncPushCommands } = await import(
-  `../../../sync/sync.service?bypass=${Date.now()}`
-)
+} = ((await import(`../../../commands/handlers/scheduling-handlers`)) as any) as any
+const { executeCommand } = ((await import(`../../../commands/engine`)) as any) as any
+const { executeSyncPushCommands } = (await import(
+  `../../../sync/sync.service`
+)) as any
 
 import { entriesService } from '@/entries/entries.service'
 import * as schedulerService from '@/scheduling/scheduler.service'

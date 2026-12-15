@@ -3,6 +3,12 @@
 @plugin "@tailwindcss/typography";
 @import "./theme.css";
 
+@theme {
+  --font-inter: Inter, system-ui, sans-serif;
+  --font-manrope: Manrope, system-ui, sans-serif;
+  --font-system: system-ui, sans-serif;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @layer base {

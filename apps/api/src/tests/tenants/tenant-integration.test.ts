@@ -11,7 +11,7 @@ vi.mock('../../tenants/tenants.repository', () => ({
 
 // Use cache-busted dynamic import to avoid mock pollution from other test files
 const { hasTenantContext, resolveTenantBindings, verifyTenantMembership } = await import(
-  `../../tenants/tenant-context?bypass=${Date.now()}`
+  `../../tenants/tenant-context`
 )
 
 import { tenantsRepository } from '../../tenants/tenants.repository'

@@ -5,6 +5,7 @@ import {
   extractTextFromContent,
   getEmbedding,
   ragService,
+  sweepRagReindex,
 } from '@/ai/rag.service'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
@@ -14,6 +15,7 @@ vi.mock('@/entries/entries.repository', () => ({
     findById: vi.fn(),
     findByIds: vi.fn(),
     findRagCandidates: vi.fn().mockResolvedValue({ rows: [] }),
+    findRecentlyPublished: vi.fn().mockResolvedValue([]),
   },
 }))
 
@@ -189,6 +191,55 @@ describe('Vectorize Content RAG Pipeline (C-18)', () => {
       expect(await ragService.indexPublishedEntry(mockDb, repeated, 'entry-published', 'tenant-1')).toBe(true)
       expect(mockUpsert).toHaveBeenCalledTimes(1)
       expect(globalThis.fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it('retries transient upsert failures before giving up', async () => {
+      ;(entriesRepository.findById as any).mockResolvedValue({
+        id: 'entry-retry',
+        collectionId: 'articles',
+        status: 'published',
+        data: { title: 'Retry me' },
+      })
+      ;(collectionsRepository.findById as any).mockResolvedValue({ id: 'articles', slug: 'articles' })
+      stubModelEmbeddingFetch()
+      const mockUpsert = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('vectorize 503'))
+        .mockRejectedValueOnce(new Error('vectorize 503'))
+        .mockResolvedValue({})
+      const env = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+        ASSET_VECTORS: { upsert: mockUpsert, getByIds: vi.fn(async () => []) },
+      } as unknown as Env
+      expect(await ragService.indexPublishedEntry(mockDb, env, 'entry-retry', 'tenant-1')).toBe(true)
+      expect(mockUpsert).toHaveBeenCalledTimes(3)
+    })
+  })
+
+  describe('sweepRagReindex', () => {
+    it('reindexes recently published entries across tenants', async () => {
+      ;(entriesRepository.findRecentlyPublished as any).mockResolvedValue([
+        { id: 'e1', tenantId: 'tenant-a' },
+        { id: 'e2', tenantId: 'tenant-b' },
+      ])
+      ;(entriesRepository.findById as any).mockResolvedValue({
+        id: 'e1',
+        collectionId: 'articles',
+        status: 'published',
+        data: { title: 'T' },
+      })
+      ;(collectionsRepository.findById as any).mockResolvedValue({ id: 'articles', slug: 'articles' })
+      stubModelEmbeddingFetch()
+      const upsert = vi.fn().mockResolvedValue({})
+      const env = {
+        CF_API_TOKEN: 'cf-token',
+        CLOUDFLARE_ACCOUNT_ID: 'cf-account',
+        ASSET_VECTORS: { upsert, getByIds: vi.fn(async () => []) },
+      } as unknown as Env
+      const res = await sweepRagReindex({} as Database, env)
+      expect(res).toEqual({ attempted: 2, indexed: 2 })
+      expect(upsert).toHaveBeenCalledTimes(2)
     })
   })
 

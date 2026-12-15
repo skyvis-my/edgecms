@@ -32,7 +32,7 @@ vi.mock('../../collections/collections.service', () => ({
 }))
 
 const { collectionsController } = await import(
-  `../../collections/collections.controller?bypass=${Date.now()}`
+  `../../collections/collections.controller`
 )
 
 describe('collectionsController delete route hands the cache layer to the service', () => {

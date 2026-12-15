@@ -4,7 +4,7 @@ This document serves as the authoritative guide for architectural patterns, codi
 
 # AGENTS
 **Instruction for AI Agents:**
-*   **Context First:** Before proposing changes, strictly adhere to the `GEMINI.md` and `CLAUDE.md` context files.
+*   **Context First:** Before proposing changes, strictly adhere to the `AGENTS.md` and `CLAUDE.md` context files. No `GEMINI.md` exists in this repo.
 *   **Documentation:** Maintain this file (`docs/best-practices.md`) as a living document. If you identify a recurring pattern or a specific fix that prevents future errors, append it here.
 *   **Intentional Deviations:** If you must deviate from a standard pattern (e.g., ArkType + TypeBox coexistence), explicitly document the *why* in the code and here to prevent "cleanup" refactors from breaking the design.
 
@@ -69,5 +69,5 @@ This document serves as the authoritative guide for architectural patterns, codi
 ## Testing & Quality Assurance
 
 ### Bun & Vitest
-*   **Isolation:** For Bun test stability in this workspace, prefer isolated suite execution for admin tests. Mixed-suite runs can intermittently fail with false module export errors (e.g., `edenPostForTenant`). Treat combined-run failures as suspect until confirmed by an isolated rerun.
+*   **Isolation:** Always run tests as `bun test --isolate <files>` in this workspace (all suites, not only admin). `bunfig.toml` isolate is ignored by Bun 1.4.4, and bare `bun test` leaks `mock.module` state between files. Gate scripts already pass `--isolate`; keep manual runs identical.
 *   **E2E Testing:** Focus Playwright tests on critical "Smoke" paths (Login -> Create Entry -> Publish) rather than exhaustive component permutation testing.

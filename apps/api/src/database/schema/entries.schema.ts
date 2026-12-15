@@ -43,6 +43,9 @@ export const entries = sqliteTable(
     index('entries_collection_published_idx')
       .on(table.collectionId, table.createdAt)
       .where(sql`${table.status} = 'published'`),
+    // Mixed-status admin lists ORDER BY createdAt within a collection;
+    // the partial published index above cannot serve those sorts.
+    index('entries_collection_created_idx').on(table.collectionId, table.createdAt),
     index('entries_collection_status_created_idx').on(
       table.collectionId,
       table.status,

@@ -63,7 +63,7 @@ vi.mock('../../commands/engine', () => ({
 }))
 
 const { commandsController } = await import(
-  `../../commands/commands.controller?bypass=${Date.now()}`
+  `../../commands/commands.controller`
 )
 
 describe('Publish/Unpublish Cache Purge & Revalidation Integration', () => {

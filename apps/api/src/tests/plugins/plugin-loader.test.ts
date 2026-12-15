@@ -10,8 +10,8 @@ const {
   getLoadedPlugins,
   loadPlugins,
   parsePluginConfig,
-} = await import(`../../plugins/plugin-loader?bypass=${Date.now()}`)
-const { pluginRegistry } = await import(`../../plugins/plugin-registry?bypass=${Date.now()}`)
+} = await import(`../../plugins/plugin-loader`)
+const { pluginRegistry } = await import(`../../plugins/plugin-registry`)
 
 function asTrustedDefinition({
   hooks,

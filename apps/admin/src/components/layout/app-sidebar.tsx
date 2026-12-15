@@ -86,7 +86,7 @@ export function AppSidebar({ user }: { user?: { id?: unknown; role?: unknown } }
                 <Input
                   value={collectionFilter}
                   onChange={(event) => setCollectionFilter(event.target.value)}
-                  placeholder='Filter entries...'
+                  placeholder='Filter collections...'
                   className='h-8 pl-7 text-xs'
                   aria-label='Filter collections'
                 />

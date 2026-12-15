@@ -1,3 +1,4 @@
+import { bindQueryActor } from '@/lib/query-client'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { lazy, Suspense } from 'react'
 import { RoutePending } from '@/components/route-pending'
@@ -27,8 +28,14 @@ export const Route = createFileRoute('/_authenticated')({
 
     // Prefetch the stateless RBAC token so admin API calls skip D1 reads.
     // Best-effort: failures fall back to cookie-session requests.
+    bindQueryActor(session.user.id, session.user.role)
     try {
-      await ensureAccessToken(getCurrentTenantSlug())
+      // Home can render its cached view while the optional bearer token warms.
+      // Its first reads can use the authenticated session cookie.
+      const home = location.pathname === '/'
+      const prefetch = ensureAccessToken(home ? null : getCurrentTenantSlug())
+      if (home) void prefetch.catch(() => {})
+      else await prefetch
     } catch {
       // Ignore prefetch failures
     }

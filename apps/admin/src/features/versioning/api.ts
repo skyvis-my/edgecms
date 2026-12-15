@@ -27,12 +27,11 @@ export type EntryVersion = {
   id: string
   entryId: string
   version: number
-  data: Record<string, unknown>
-  slug: string
-  status: string
+  // List rows omit the snapshot payload on the fast path; detail rows carry it.
+  data?: Record<string, unknown>
   createdAt: string
   createdBy: string | null
-  changeSummary?: string
+  tenantId?: string | null
 }
 
 export type VersionDiff = {
@@ -42,16 +41,20 @@ export type VersionDiff = {
   action: 'add' | 'update' | 'remove'
 }
 
+// Mirrors versioningService.listVersions: data is {versions,total,page,perPage,latestDiff}.
 export type VersionsListResponse = {
-  data: EntryVersion[]
-  meta: {
-    pagination: {
-      total: number
-      page: number
-      perPage: number
-      hasMore: boolean
-    }
-  }
+  versions: EntryVersion[]
+  total: number
+  page: number
+  perPage: number
+  latestDiff: VersionDiff[]
+}
+
+// Mirrors versioningService.rollback: data is {entry,newVersion,message}.
+export type RollbackResponse = {
+  entry: { id: string; [key: string]: unknown }
+  newVersion: EntryVersion
+  message: string
 }
 
 const rollbackDescriptor: OfflineMutationDescriptor<{ entryId: string; versionId: string }> = {
@@ -94,11 +97,10 @@ export function useVersionDiff(entryId: string, v1: string, v2: string) {
   return useQuery({
     queryKey: versionsKeys.diff(entryId, v1, v2),
     queryFn: async ({ signal }) => {
-      const response = await edenGet<{ diffs: VersionDiff[] }>(
-        `/admin/entries/${entryId}/versions/${v1}/diff/${v2}`,
-        { signal }
-      )
-      return response.diffs
+      // API returns the bare diff array as the envelope data payload.
+      return edenGet<VersionDiff[]>(`/admin/entries/${entryId}/versions/${v1}/diff/${v2}`, {
+        signal,
+      })
     },
     enabled: !!entryId && !!v1 && !!v2,
     staleTime: 5 * 60 * 1000,
@@ -124,32 +126,34 @@ export function prefetchVersion(queryClient: QueryClient, entryId: string, versi
  * Hook to rollback to a specific version
  */
 export function useRollback() {
-  return useOfflineMutation<EntryVersion, { entryId: string; versionId: string }>({
+  return useOfflineMutation<RollbackResponse, { entryId: string; versionId: string }>({
     descriptor: rollbackDescriptor,
     runOnline: ({ entryId, versionId }) =>
-      edenPost<EntryVersion>(`/admin/entries/${entryId}/versions/${versionId}/rollback`),
+      edenPost<RollbackResponse>(`/admin/entries/${entryId}/versions/${versionId}/rollback`),
     buildOfflineResult: (queryClient, { entryId, versionId }) => {
       const cachedVersions =
-        queryClient.getQueryData<VersionsListResponse>(versionsKeys.list(entryId, 1))?.data ?? []
+        queryClient.getQueryData<VersionsListResponse>(versionsKeys.list(entryId, 1))
+          ?.versions ?? []
       const fallback = cachedVersions.find((version) => version.id === versionId)
-      if (fallback) {
-        return fallback
-      }
-
+      const newVersion: EntryVersion =
+        fallback ??
+        ({
+          id: versionId,
+          entryId,
+          version: 0,
+          data: {},
+          createdAt: new Date().toISOString(),
+          createdBy: null,
+        } satisfies EntryVersion)
       return {
-        id: versionId,
-        entryId,
-        version: 0,
-        data: {},
-        slug: '',
-        status: 'draft',
-        createdAt: new Date().toISOString(),
-        createdBy: null,
-      } satisfies EntryVersion
+        entry: { id: entryId },
+        newVersion,
+        message: 'Rolled back offline',
+      } satisfies RollbackResponse
     },
     onMutationSuccess: (queryClient, data) => {
       queryClient.invalidateQueries({ queryKey: versionsKeys.lists() })
-      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.entryId) })
+      queryClient.invalidateQueries({ queryKey: entriesKeys.detail(data.entry.id) })
     },
   })
 }

@@ -23,6 +23,26 @@ function pruneMemoryReceiptStoreIfNeeded(): void {
   }
 }
 
+/**
+ * Receipt tenant normalization: engine/repository scope plumbing spells
+ * the global partition 'global', but receipts minted on the global mount
+ * historically carry no tenantId. Treat 'global' as the unscoped
+ * partition when compared; receiptKvKey maps it back to the 'global'
+ * key prefix so mint, verify, and consume agree. Real tenant ids are
+ * never the string 'global'.
+ */
+function normalizeReceiptTenantId(tenantId?: string): string | undefined {
+  return tenantId && tenantId !== 'global' ? tenantId : undefined
+}
+
+function receiptKvKey(tenantId: string | undefined, receiptId: string): string {
+  // Global-mount receipts are keyed under the 'global' partition prefix:
+  // mint and verify have always used `global:preview_receipt:<id>`, so the
+  // consumed write must land there too (mcp-receipt-kv-key-parity.test.ts).
+  const scope = normalizeReceiptTenantId(tenantId) ?? 'global'
+  return `${scope}:${RECEIPT_KEY_PREFIX}${receiptId}`
+}
+
 export function __resetPreviewReceiptStoreForTests(): void {
   memoryReceiptStore.clear()
 }
@@ -98,7 +118,8 @@ export interface CreatePreviewReceiptOptions {
 export async function createPreviewReceipt(
   options: CreatePreviewReceiptOptions
 ): Promise<PreviewReceiptRecord> {
-  const { commands, userId, tenantId, ttlSeconds = DEFAULT_RECEIPT_TTL_SECONDS, kv } = options
+  const { commands, userId, tenantId: rawTenantId, ttlSeconds = DEFAULT_RECEIPT_TTL_SECONDS, kv } = options
+  const tenantId = normalizeReceiptTenantId(rawTenantId)
   const hash = await computeCommandsHash(commands)
   const receiptId = `rcpt_${crypto.randomUUID()}`
   const now = new Date()
@@ -130,9 +151,7 @@ export async function createPreviewReceipt(
   // Store in KV if available
   if (kv && typeof kv.put === 'function') {
     try {
-      const kvKey = tenantId
-        ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
-        : `${RECEIPT_KEY_PREFIX}${receiptId}`
+      const kvKey = receiptKvKey(tenantId, receiptId)
       await kv.put(kvKey, JSON.stringify(record), { expirationTtl: ttlSeconds })
     } catch {
       // Non-fatal if KV fails, memory fallback is present
@@ -173,9 +192,7 @@ export async function markPreviewReceiptConsumed(
   const memoryEntry = memoryReceiptStore.get(receiptId)
 
   if (kv && typeof kv.get === 'function' && typeof kv.put === 'function') {
-    const kvKey = tenantId
-      ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
-      : `${RECEIPT_KEY_PREFIX}${receiptId}`
+    const kvKey = receiptKvKey(tenantId, receiptId)
     try {
       const raw = await kv.get(kvKey)
       const record: PreviewReceiptRecord | null = raw
@@ -217,9 +234,7 @@ export async function getPreviewReceipt(
 ): Promise<PreviewReceiptRecord | null> {
   if (kv && typeof kv.get === 'function') {
     try {
-      const kvKey = tenantId
-        ? `${tenantId}:${RECEIPT_KEY_PREFIX}${receiptId}`
-        : `${RECEIPT_KEY_PREFIX}${receiptId}`
+      const kvKey = receiptKvKey(tenantId, receiptId)
       const raw = await kv.get(kvKey)
       if (raw) {
         const parsed = JSON.parse(raw) as PreviewReceiptRecord
@@ -294,8 +309,8 @@ export async function verifyPreviewReceipt(options: {
   }
 
   // Tenant boundary check
-  const receiptTenant = receipt.tenantId ?? null
-  const expectedTenant = tenantId ?? null
+  const receiptTenant = normalizeReceiptTenantId(receipt.tenantId) ?? null
+  const expectedTenant = normalizeReceiptTenantId(tenantId) ?? null
   if (receiptTenant !== expectedTenant) {
     return {
       valid: false,

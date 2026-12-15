@@ -41,7 +41,7 @@ vi.mock('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
 
-const { mcpController } = await import(`@/mcp/mcp.controller?bypass=${Date.now()}`)
+const { mcpController } = await import(`@/mcp/mcp.controller`)
 
 const KEY_HEADER = { 'x-edgecms-api-key': 'test-mcp-key-secret' }
 

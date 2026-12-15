@@ -7,7 +7,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/env'
 import { createMockEnv } from '../../../test-utils'
 
-const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = await import(`../../webhooks/queue-consumer`)
 
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 
@@ -1118,6 +1118,110 @@ describe('handleQueue', () => {
       expect(msgDeadLetter.ack).toHaveBeenCalledTimes(1)
       expect(msgDeadLetter.retry).not.toHaveBeenCalled()
     })
+  })
+
+  it('acks and reports success when the ledger write fails after a 2xx POST', async () => {
+    mockFetch.mockResolvedValue(new Response('OK', { status: 200 }))
+    // Claim insert still works; the outcome UPDATE fails (D1 write error).
+    mockOrm.update.mockImplementation(() => ({
+      set: () => ({
+        where: async () => {
+          throw new Error('d1 write failed')
+        },
+      }),
+    }))
+
+    const message: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-record-fail',
+        event: 'entry.created',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-1' }, metadata: { syncChannel: 'global' } },
+      },
+      webhookUrl: 'https://example.com/webhook',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+    const mockMessage = {
+      id: 'msg-record-fail',
+      timestamp: new Date(),
+      body: message,
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    await handleQueue(createMessageBatch([mockMessage]), mockEnv)
+
+    // The receiver already has the event: ack (no duplicate POST via queue
+    // redelivery, never dead-letter a delivered webhook), ledger gap logged.
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    expect(mockMessage.ack).toHaveBeenCalledTimes(1)
+    expect(mockMessage.retry).not.toHaveBeenCalled()
+  })
+
+  it('isolates chunk mates when one message processing rejects', async () => {
+    // The consumer re-derives the URL from the webhook row, so route by
+    // the event id embedded in the signed body, not the URL path.
+    mockFetch.mockImplementation(async (_url: unknown, init?: RequestInit) => {
+      const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as { id?: string }) : {}
+      if (body.id === 'event-poison') {
+        return new Response('boom', { status: 500 })
+      }
+      return new Response('OK', { status: 200 })
+    })
+
+    const poison: WebhookQueueMessage = {
+      webhookId: 'webhook-1',
+      eventPayload: {
+        id: 'event-poison',
+        event: 'entry.created',
+        timestamp: '2025-01-01T00:00:00.000Z',
+        data: { after: { id: 'entry-poison' }, metadata: { syncChannel: 'global' } },
+      },
+      webhookUrl: 'https://example.com/fail',
+      webhookSecret: 'test-secret',
+      maxRetries: 5,
+      timeout: 30,
+      tenantId: 'global',
+    }
+    const mate: WebhookQueueMessage = {
+      ...poison,
+      eventPayload: {
+        ...poison.eventPayload,
+        id: 'event-mate',
+        data: { after: { id: 'entry-mate' }, metadata: { syncChannel: 'global' } },
+      },
+      webhookUrl: 'https://example.com/webhook',
+    }
+    const poisonMsg = {
+      id: 'msg-poison',
+      timestamp: new Date(),
+      body: poison,
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(() => {
+        throw new Error('queue retry unavailable')
+      }),
+    }
+    const mateMsg = {
+      id: 'msg-mate',
+      timestamp: new Date(),
+      body: mate,
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    }
+
+    // Must resolve: the poison rejection is logged per-message, not
+    // propagated to abort the chunk (Promise.allSettled isolation).
+    await handleQueue(createMessageBatch([poisonMsg, mateMsg]), mockEnv)
+
+    expect(mateMsg.ack).toHaveBeenCalledTimes(1)
+    expect(poisonMsg.ack).not.toHaveBeenCalled()
   })
 })
 

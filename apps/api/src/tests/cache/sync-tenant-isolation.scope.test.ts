@@ -59,7 +59,7 @@ function whereOf(sql: string): string {
 // `eq(changeLog.tenantScope, tenantScope)` from sync.repository.ts:21 leaves all
 // 68 of those tests green. This block is what pins it.
 
-const { syncRepository } = await import(`../../sync/sync.repository?bypass=${Date.now()}`)
+const { syncRepository } = await import(`../../sync/sync.repository`)
 
 describe('Sync change_log query tenant predication (real sync.repository)', () => {
   let captured: CapturedQuery
@@ -227,7 +227,7 @@ mock.module('../../sync/sync.repository', () => ({
   },
 }))
 
-const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
+const { syncController } = await import(`../../sync/sync.controller`)
 
 describe('Sync scope gate (GET /pull, real route handler)', () => {
   const app = new Elysia().use(syncController)

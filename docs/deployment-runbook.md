@@ -73,6 +73,19 @@ wrangler queues create edgecms-webhook-dlq-<env>
 wrangler vectorize create edgecms-assets-vectors-<env> \
   --dimensions 768 \
   --metric cosine
+
+# Enable metadata filtering for every field the code filters on.
+# MAIN queries filter by `tenantId` and `kind` (content and asset vectors
+# share this index). Without these metadata indexes, filtered queries
+# fail or degrade silently. Hosted forks may filter additional fields;
+# create a metadata index for every filtered field in that codebase.
+wrangler vectorize create-metadata-index edgecms-assets-vectors-<env> \
+  --propertyName tenantId --type string
+wrangler vectorize create-metadata-index edgecms-assets-vectors-<env> \
+  --propertyName kind --type string
+
+# Verify both metadata indexes exist before calling provisioning complete
+wrangler vectorize list-metadata-index edgecms-assets-vectors-<env>
 ```
 
 ### Durable Objects
@@ -257,10 +270,10 @@ This runs `cf deploy --mode production`, deploying to the `edgecms-api-productio
 
 ### Default Environment (Development)
 
-```bash
-cd apps/api
-bun run deploy
-```
+There is no bare `bun run deploy` script. A modeless `cf deploy` resolves
+development bindings silently, which once shipped the wrong configuration
+class. Deploy with an explicit mode instead: `bun run deploy:staging` or
+`bun run deploy:production`.
 
 ### Full Deployment Checklist
 
@@ -426,6 +439,57 @@ Two gates will act on a reverse migration and both are intended:
   order, not just yours. If the target environment is behind for an unrelated
   reason, this ships that too. Read the `migrations list` output above before
   saying yes.
+
+#### Pre-Deploy Census for the Pending 0032–0038 + 0043 Set
+
+Live staging/production databases were recorded only through `0031` (see the
+journal guard header in `apps/api/drizzle/check-migration-journal.mjs`). The
+next deploy therefore applies `0032`–`0038` together, plus
+`0043_youthful_dragon_man.sql` (collection-created ordering index and drops
+of the two phantom indexes `entries_published_idx` /
+`webhooks_enabled_events_idx`; classifier-flagged for its DROPs, but it
+deletes no rows). A classifier dry run on
+2026-12-14 (`bun scripts/classify-migrations.ts` with the ten pending
+filenames) flags `0032_dedupe_unique_indexes.sql`,
+`0036_r2_gc_tenant_unique.sql`, `0037_dead_deliveries_tenant_id.sql`, and
+`0043_youthful_dragon_man.sql` as
+destructive. Expect the release to halt until
+`allow_destructive_migrations=true` plus environment reviewer approval. Before
+approving, run this read-only census per environment and attach the output to
+the release record:
+
+```bash
+# 1. Confirm the pending set and ledger tail
+bunx wrangler d1 migrations list DB --env <env> --remote
+bunx wrangler d1 execute DB --env <env> --remote \
+  --command "SELECT name FROM d1_migrations ORDER BY id DESC LIMIT 5"
+
+# 2. Count duplicate groups 0032 will delete (survivor is MIN(rowid) per key;
+#    any count above zero means live rows will be deleted — export them first
+#    and confirm the survivors with the data owner before approving)
+bunx wrangler d1 execute DB --env <env> --remote --command "
+  SELECT 'account' AS t, COUNT(*) AS dup_groups FROM (SELECT 1 FROM account GROUP BY providerId, accountId HAVING COUNT(*) > 1)
+  UNION ALL SELECT 'schema_snapshots', COUNT(*) FROM (SELECT 1 FROM schema_snapshots GROUP BY tenant_id, schema_version HAVING COUNT(*) > 1)
+  UNION ALL SELECT 'roles', COUNT(*) FROM (SELECT 1 FROM roles GROUP BY tenant_id, name HAVING COUNT(*) > 1)
+  UNION ALL SELECT 'relations', COUNT(*) FROM (SELECT 1 FROM relations WHERE relationType = 'one-to-one' GROUP BY sourceEntryId, fieldName HAVING COUNT(*) > 1)
+  UNION ALL SELECT 'asset_variants', COUNT(*) FROM (SELECT 1 FROM asset_variants GROUP BY asset_id, variant, format HAVING COUNT(*) > 1)
+  UNION ALL SELECT 'cache_tags', COUNT(*) FROM (SELECT 1 FROM cache_tags GROUP BY tag, snapshotKey HAVING COUNT(*) > 1)"
+
+# 3. Count NULL and legacy-'global' tenant rows the 0033 backfill and any
+#    future fail-closed rebuild must account for
+bunx wrangler d1 execute DB --env <env> --remote --command "
+  SELECT 'entries_null' AS t, COUNT(*) FROM entries WHERE tenant_id IS NULL
+  UNION ALL SELECT 'entry_versions_null', COUNT(*) FROM entry_versions WHERE tenant_id IS NULL
+  UNION ALL SELECT 'cache_tags_null', COUNT(*) FROM cache_tags WHERE tenant_id IS NULL
+  UNION ALL SELECT 'collections_global', COUNT(*) FROM collections WHERE tenantId = 'global'
+  UNION ALL SELECT 'assets_global', COUNT(*) FROM assets WHERE tenant_id = 'global'
+  UNION ALL SELECT 'webhooks_global', COUNT(*) FROM webhooks WHERE tenant_id = 'global'"
+```
+
+If `0025`/`0026` previously aborted on an environment, `migrations apply`
+retries `0025` and fails before reaching `0032`. Follow the operational note
+at the top of `0032_dedupe_unique_indexes.sql` for that environment (apply
+`0032` manually first, then re-run migrations apply).
 
 #### Rolled-Back Worker vs. New Schema (the 0033 class)
 

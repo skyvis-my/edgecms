@@ -22,7 +22,7 @@ vi.mock('@/versioning/retention.service', () => ({
 }))
 vi.mock('@/commands/deferred-work', () => ({ scheduleDeferredWork: vi.fn() }))
 
-const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
+const { entriesService } = await import(`./entries.service`)
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'

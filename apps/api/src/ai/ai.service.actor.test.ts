@@ -95,7 +95,7 @@ vi.mock('./context/context-builder', () => ({
   })),
 }))
 
-const { executeGeneratedCommands } = await import(`./ai.service?bypass=${Date.now()}`)
+const { executeGeneratedCommands } = await import(`./ai.service`)
 const { createPreviewReceipt, __resetPreviewReceiptStoreForTests } = await import(
   '@/ai/preview-receipt.service'
 )

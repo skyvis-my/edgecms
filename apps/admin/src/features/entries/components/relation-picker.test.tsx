@@ -4,6 +4,8 @@ import type { Entry } from '../api/entries-api'
 
 const mockEntries: Entry[] = []
 let mockLoading = false
+let mockError = false
+const mockRefetch = vi.fn()
 const mockCollection = { id: 'col-1', name: 'Articles', slug: 'articles' }
 
 vi.mock('@/features/collections/api/collections-api', () => ({
@@ -14,6 +16,8 @@ vi.mock('../api/entries-api', () => ({
   useEntries: () => ({
     data: { data: mockEntries },
     isLoading: mockLoading,
+    isError: mockError,
+    refetch: mockRefetch,
   }),
 }))
 
@@ -24,6 +28,7 @@ describe('RelationPicker', () => {
     vi.clearAllMocks()
     mockEntries.length = 0
     mockLoading = false
+    mockError = false
   })
 
   it('renders one-to-one button with default placeholder when nothing selected', () => {
@@ -226,5 +231,24 @@ describe('RelationPicker', () => {
       />
     )
     expect(screen.getByText('No entries found.')).toBeDefined()
+  })
+
+  it('shows alert with retry on fetch error instead of empty state', () => {
+    mockError = true
+    render(
+      <RelationPicker
+        targetCollectionId='col-1'
+        relationType='one-to-one'
+        selectedEntryIds={[]}
+        onSelect={() => {}}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('combobox'))
+    expect(screen.getByRole('alert')).toBeDefined()
+    expect(screen.queryByText('No entries found.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /retry/i }))
+    expect(mockRefetch).toHaveBeenCalledTimes(1)
   })
 })

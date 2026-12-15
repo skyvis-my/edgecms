@@ -62,9 +62,9 @@ vi.mock('@/tenants/with-tenant-bindings', () => ({
 
 // `systemService` is deliberately NOT mocked: the tenant predicate is the thing
 // under test. It is imported through the SAME specifier the controller uses
-// (no `?bypass=`), otherwise the spy below would wrap a second module instance
+// (no ``), otherwise the spy below would wrap a second module instance
 // and `toHaveBeenCalledWith` could never fire.
-const { systemController } = await import(`./system.controller?bypass=${Date.now()}`)
+const { systemController } = await import(`./system.controller`)
 const { systemService } = await import('./system.service')
 
 const NOW = '2026-01-01T00:00:00.000Z'

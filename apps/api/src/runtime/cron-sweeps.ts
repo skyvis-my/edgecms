@@ -3,18 +3,28 @@
  *
  * Keep in sync with [env.staging.triggers] / [env.production.triggers] in
  * wrangler.toml (cron-sweeps.test.ts asserts the wrangler side matches).
- * Cadences:
- * - every 5 min: schedule intents + webhook outbox (latency-sensitive recovery)
- * - every 15 min: soft-deleted asset GC + expired AI import source purge (both are
- *   storage reclamation over the same R2 bucket, and the cadence matches an upload burst)
- * - daily 03:07: retention prune + stale cache-tag sweep, drained to convergence
- *   inside an explicit budget. (The former 30-minute trigger was deleted: cache-tag
- *   legacy scan rescans survivors forever and the light prune re-ran 30-day-window
- *   deletes 48x/day against a nightly drain that already converges.)
- *   Deliberately offset from the minute-0 marks: the 5/15/30-minute step crons all fire
- *   at 03:00, and concurrent invocations competing for D1 connections make the 20s drain
- *   budget of the heaviest sweep (retention_prune) the one most likely to be cut off
- *   mid-drain. cron-sweeps.test.ts pins the no-coincidence invariant.
+ *
+ * Exactly ONE trigger (every five minutes) runs every sweep that needs recovery latency:
+ * schedule intents + webhook outbox relay (latency-sensitive), soft-deleted
+ * asset GC, expired AI import purge, and RAG reindex (storage/search
+ * housekeeping; a 15-minute cadence bought nothing over 5-minute dispatch —
+ * each sweep is internally bounded, so tick frequency only changes how soon
+ * its next bounded pass starts). Fewer triggers also means fewer deploy-time
+ * moving parts to keep in sync across wrangler.toml and cloudflare.config.ts.
+ *
+ * (The former 30-minute trigger was deleted: cache-tag legacy scan rescans
+ * survivors forever and the light prune re-ran 30-day-window deletes 48x/day
+ * against a nightly drain that already converges.)
+ *
+ * The two daily sweeps (retention prune + stale cache-tag sweep) run only
+ * inside DAILY_SWEEP_HOUR_UTC, gated on the invocation's scheduledTime. The
+ * one-hour window gives twelve 5-minute slots per night; the prune drains to
+ * convergence on the first slot and later slots find little left, so a
+ * delayed or dropped slot still lands the nightly drain. Deliberately offset
+ * from 00:00 UTC: minute-0 step crons cluster at the top of the hour across
+ * the fleet, and competing invocations make the 20s drain budget of the
+ * heaviest sweep (retention_prune) the one most likely to be cut off
+ * mid-drain.
  *
  * An unrecognized cron falls back to ALL sweeps so a misconfigured or legacy
  * single-cron trigger still recovers everything (logged by the caller).
@@ -32,6 +42,7 @@ export const SWEEP_NAMES = [
   'webhook_outbox',
   'asset_gc',
   'ai_import_purge',
+  'rag_reindex',
   'cache_tags',
   'retention_prune',
 ] as const
@@ -39,9 +50,33 @@ export const SWEEP_NAMES = [
 export type SweepName = (typeof SWEEP_NAMES)[number]
 
 export const CRON_SWEEPS: Readonly<Record<string, readonly SweepName[]>> = {
-  '*/5 * * * *': ['schedule_intents', 'webhook_outbox'],
-  '*/15 * * * *': ['asset_gc', 'ai_import_purge'],
-  '7 3 * * *': ['cache_tags', 'retention_prune'],
+  '*/5 * * * *': [
+    'schedule_intents',
+    'webhook_outbox',
+    'asset_gc',
+    'ai_import_purge',
+    'rag_reindex',
+    'cache_tags',
+    'retention_prune',
+  ],
+}
+
+/** Sweeps that run only inside the daily window (see header). */
+export const DAILY_SWEEPS: readonly SweepName[] = ['cache_tags', 'retention_prune']
+
+/** UTC hour whose 5-minute slots carry the daily sweeps (03:00–03:55). */
+export const DAILY_SWEEP_HOUR_UTC = 3
+
+/**
+ * Whether an invocation scheduled at `scheduledTime` (epoch ms or Date, as
+ * carried by ScheduledController) falls in the daily window. An absent time
+ * is outside the window: callers without a real scheduledTime (unit-test
+ * controller doubles) must not accidentally run the nightly drain.
+ */
+export function isDailySweepWindow(scheduledTime?: number | Date): boolean {
+  if (scheduledTime === undefined) return false
+  const date = scheduledTime instanceof Date ? scheduledTime : new Date(scheduledTime)
+  return date.getUTCHours() === DAILY_SWEEP_HOUR_UTC
 }
 
 /**
@@ -62,8 +97,16 @@ export const RETENTION_PRUNE_BUDGET = {
   relayLimit: 50,
 } as const
 
-export function sweepsForCron(cron: string): { sweeps: readonly SweepName[]; known: boolean } {
-  const sweeps = CRON_SWEEPS[cron]
-  if (sweeps) return { sweeps, known: true }
+export function sweepsForCron(
+  cron: string,
+  scheduledTime?: number | Date
+): { sweeps: readonly SweepName[]; known: boolean } {
+  if (CRON_SWEEPS[cron]) {
+    const daily = isDailySweepWindow(scheduledTime)
+    return {
+      sweeps: SWEEP_NAMES.filter((name) => daily || !DAILY_SWEEPS.includes(name)),
+      known: true,
+    }
+  }
   return { sweeps: SWEEP_NAMES, known: false }
 }

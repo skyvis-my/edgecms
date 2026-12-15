@@ -23,10 +23,11 @@ import { bindings, defineConfig, exports, triggers } from "cf/config";
  * scripts/check-release-readiness.sh asserts these land in the RESOLVED
  * `.cloudflare/output/v0/workers/default/worker.config.json`, not in this text.
  */
+// Exactly one trigger. The daily cache-tag sweep + retention prune ride the
+// same */5 tick but gate on the 03:00-03:55 UTC scheduledTime window inside
+// the handler (src/runtime/cron-sweeps.ts), so no second cron is needed.
 const CRON_SCHEDULES = [
-	"*/5 * * * *", // schedule intents + webhook outbox relay
-	"*/15 * * * *", // soft-deleted asset GC + expired AI import purge
-	"7 3 * * *", // daily cache-tag sweep + retention prune drained to convergence (03:07, clear of the minute-0 sweeps)
+	"*/5 * * * *",
 ] as const;
 
 /**

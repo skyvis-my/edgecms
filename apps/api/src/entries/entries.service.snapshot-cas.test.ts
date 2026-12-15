@@ -27,7 +27,7 @@ vi.mock('./publishing-effects', () => ({
   runPublishingEffects: vi.fn().mockResolvedValue(undefined),
 }))
 
-const { entriesService } = await import(`./entries.service?bypass=${Date.now()}`)
+const { entriesService } = await import(`./entries.service`)
 import { SQL } from 'drizzle-orm'
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'

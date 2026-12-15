@@ -5,6 +5,7 @@ import { collections, entries } from '@/database/schema'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'
 import { logger } from '@/observability/logger'
+import { incrementMetric, observeMetric } from '@/observability/metrics'
 import {
   EMBEDDING_DIMENSION,
   EMBEDDING_MODEL,
@@ -175,7 +176,7 @@ function cosineSimilarity(a: number[], b: number[]): number {
  * report success, after which `searchRag` returned arbitrary neighbours with
  * confident 4-decimal scores. Callers that write to Vectorize must not.
  */
-export async function getEmbedding(env: Env | undefined, text: string): Promise<number[] | null> {
+async function getEmbeddingImpl(env: Env | undefined, text: string): Promise<number[] | null> {
   if (isEmbeddingConfigured(env)) {
     // One retry on transient failure lives in fetchModelEmbedding; the warn
     // hooks preserve this module's rag-prefixed log events.
@@ -196,6 +197,22 @@ export async function getEmbedding(env: Env | undefined, text: string): Promise<
     return outcome.status === 'ok' ? outcome.vector : null
   }
   return createDeterministicEmbedding(text)
+}
+
+/**
+ * Timing wrapper: embedding cost attribution (configured remote fetch vs
+ * deterministic stand-in) via histogram, so AI route latency can be
+ * split into embed / verify / execute phases from the metrics registry.
+ */
+export async function getEmbedding(env: Env | undefined, text: string): Promise<number[] | null> {
+  const startedAt = Date.now()
+  try {
+    return await getEmbeddingImpl(env, text)
+  } finally {
+    observeMetric('ai_embedding_duration_seconds', (Date.now() - startedAt) / 1000, {
+      configured: String(isEmbeddingConfigured(env)),
+    })
+  }
 }
 
 /**
@@ -461,34 +478,51 @@ export const ragService = {
         // Fall through to embedding.
       }
 
-      const vector = await getEmbedding(env, fullText)
-      if (!vector) {
-        // Configured AI that did not answer. Writing the deterministic stand-in
-        // here would overwrite a good vector with a character hash and still
-        // report success, so the write is skipped and the caller sees `false`.
-        logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
-        return false
-      }
-      await vectorize.upsert([
-        {
-          id: vectorId,
-          values: vector,
-          metadata: {
-            // Kind stamp: this index is shared with asset vectors, which
-            // also carry tenantId — without `kind`, neither query filter
-            // can keep the other namespace out of its topK server-side.
-            kind: 'content',
-            contentHash,
+      // Bounded retries for transient embedding/Vectorize failures: the
+      // deferred caller runs this exactly once, so a single 503 must not
+      // leave the entry unsearchable until republish. The cron reindex
+      // sweep (sweepRagReindex) is the backstop for longer outages.
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          const vector = await getEmbedding(env, fullText)
+          if (!vector) {
+            // Configured AI that did not answer. Writing the deterministic
+            // stand-in here would overwrite a good vector with a character
+            // hash and still report success, so the write is skipped and
+            // the caller sees `false` (no retry: same answer expected).
+            logger.warn('rag_index_skipped_embedding_unavailable', { entryId })
+            return false
+          }
+          await vectorize.upsert([
+            {
+              id: vectorId,
+              values: vector,
+              metadata: {
+                // Kind stamp: this index is shared with asset vectors, which
+                // also carry tenantId — without `kind`, neither query filter
+                // can keep the other namespace out of its topK server-side.
+                kind: 'content',
+                contentHash,
+                entryId,
+                collectionSlug,
+                title: title.slice(0, 100),
+                snippet: fullText.slice(0, 300),
+                tenantId: tenantScope,
+              },
+            },
+          ])
+          return true
+        } catch (attemptError) {
+          if (attempt === 3) throw attemptError
+          logger.warn('rag_index_retrying', {
             entryId,
-            collectionSlug,
-            title: title.slice(0, 100),
-            snippet: fullText.slice(0, 300),
-            tenantId: tenantScope,
-          },
-        },
-      ])
-
-      return true
+            attempt,
+            error: attemptError instanceof Error ? attemptError.message : String(attemptError),
+          })
+          await new Promise((resolve) => setTimeout(resolve, attempt * 250))
+        }
+      }
+      return false
     } catch (err) {
       logger.warn('rag_indexing_failed', {
         entryId,
@@ -588,12 +622,19 @@ export const ragService = {
     }
 
     // 2. Resilient fallback: Query published entries from database and rank by embedding similarity
+    const fallbackStartedAt = Date.now()
     try {
       // Keep the 500-row recall window without repeating the sort for
       // each OFFSET or fetching whole collection schemas to read slugs.
       const { rows } = await entriesRepository.findRagCandidates(db, {
         tenantId: tenantScope,
         collectionSlug,
+      })
+      incrementMetric('rag_search_fallback_total', { tenantScope })
+      logger.info('rag_search_fallback_used', {
+        tenantScope,
+        candidates: rows.length,
+        tookMs: Date.now() - fallbackStartedAt,
       })
       if (!rows.length) return partialIndexHits ?? []
 
@@ -634,8 +675,37 @@ export const ragService = {
         if (scored.length > remaining) scored.pop()
       }
       return partialIndexHits ? [...partialIndexHits, ...scored] : scored
-    } catch {
+    } catch (err) {
+      // Never silent: a broken fallback must be distinguishable from a
+      // legitimately empty result set in logs and metrics.
+      incrementMetric('rag_search_fallback_failed_total', { tenantScope })
+      logger.warn('rag_search_fallback_failed', {
+        tenantScope,
+        error: err instanceof Error ? err.message : String(err),
+      })
       return []
     }
   },
+}
+
+/**
+ * Cron backstop for entries whose deferred indexing failed beyond the
+ * inline retries (outage longer than the publish-time attempt). Reindexes
+ * the most recently updated published entries across tenants; unchanged
+ * content short-circuits on the stored contentHash guard.
+ */
+export async function sweepRagReindex(
+  db: Database,
+  env: Env | undefined,
+  limit = 25
+): Promise<{ attempted: number; indexed: number }> {
+  const targets = await entriesRepository.findRecentlyPublished(db, limit)
+  let indexed = 0
+  for (const target of targets) {
+    if (await ragService.indexPublishedEntry(db, env, target.id, target.tenantId)) {
+      indexed++
+    }
+  }
+  logger.info('rag_reindex_sweep_done', { attempted: targets.length, indexed })
+  return { attempted: targets.length, indexed }
 }

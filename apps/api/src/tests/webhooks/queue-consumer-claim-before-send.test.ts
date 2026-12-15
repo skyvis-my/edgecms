@@ -22,7 +22,7 @@ import { webhooks } from '../../database/schema/webhooks.schema'
 import { signPayload } from '../../webhooks/webhook-delivery.service'
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 
-const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = await import(`../../webhooks/queue-consumer`)
 
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch
@@ -203,12 +203,16 @@ describe('W2a in-flight deliveries are claimed before the POST', () => {
     ;(drizzle as unknown as ReturnType<typeof vi.fn>).mockReturnValue(fake.db)
 
     // Attempt 1: POST succeeds, the 'delivered' write throws (eviction).
+    // Contract changed 2026-12-14: the receiver already has the event, so
+    // the consumer acks (log+metric on the ledger gap) instead of throwing
+    // into the retry gate — retrying redelivers a duplicate POST after
+    // lease expiry and can eventually dead-letter a delivered webhook.
     fake.failWriteStatuses.add('delivered')
     const first = queueMessage(buildMessage('event-inflight-1'), 1)
     await handleQueue(createBatch([first]), mockEnv)
     expect(mockFetch).toHaveBeenCalledTimes(1)
-    expect(first.retry).toHaveBeenCalledTimes(1)
-    expect(first.ack).not.toHaveBeenCalled()
+    expect(first.retry).not.toHaveBeenCalled()
+    expect(first.ack).toHaveBeenCalledTimes(1)
 
     // The claim row survived the lost result write.
     expect(fake.deliveries).toHaveLength(1)

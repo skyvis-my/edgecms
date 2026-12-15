@@ -30,7 +30,7 @@ vi.mock('sonner', () => ({
 }))
 
 async function loadForm() {
-  return import(`./user-auth-form?bypass=${Date.now()}`)
+  return import(`./user-auth-form`)
 }
 
 async function fillAndSubmit(email = 'user@example.com', password = 'Password1') {

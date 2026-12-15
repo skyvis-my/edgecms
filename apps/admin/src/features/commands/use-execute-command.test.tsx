@@ -45,7 +45,7 @@ const mockedCanQueueOfflineMutation = canQueueOfflineMutation as unknown as Retu
 
 // Dynamic import
 const { useDryRunCommand, useExecuteCommand } = await import(
-  `./use-execute-command?bypass=${Date.now()}`
+  `./use-execute-command`
 )
 type CommandStatus = Awaited<
   ReturnType<ReturnType<typeof useExecuteCommand>['mutateAsync']>

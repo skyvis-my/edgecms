@@ -16,9 +16,9 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import { drizzle } from 'drizzle-orm/d1'
 import { eventBus } from '../../webhooks/event-bus'
 
-const { relayOutbox } = await import(`../../webhooks/outbox-relay?bypass=${Date.now()}`)
-const { initWebhookProducer } = await import(`../../webhooks/queue-producer?bypass=${Date.now()}`)
-const budget = await import(`../../webhooks/queue-payload-budget?bypass=${Date.now()}`)
+const { relayOutbox } = await import(`../../webhooks/outbox-relay`)
+const { initWebhookProducer } = await import(`../../webhooks/queue-producer`)
+const budget = await import(`../../webhooks/queue-payload-budget`)
 
 vi.mock('drizzle-orm/d1', () => ({ drizzle: vi.fn() }))
 

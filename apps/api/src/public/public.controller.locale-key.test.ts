@@ -56,7 +56,7 @@ vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 vi.mock('@/assets/assets.service', () => ({ assetsService }))
 
-const { publicController } = await import(`./public.controller?bypass=${Date.now()}`)
+const { publicController } = await import(`./public.controller`)
 
 const app = new Elysia().use(publicController)
 

@@ -2170,6 +2170,17 @@ export async function executeCommand(
   ctx: CommandContext,
   envelope: CommandEnvelope
 ): Promise<CommandResult> {
+  // Global-mount normalization: HTTP/MCP/sync/AI boundaries on the global
+  // mount have no tenantCtx and materialize tenantScope as undefined.
+  // Entry/collection repositories fail closed on undefined, which broke
+  // every global-partition engine write. The partition name is 'global',
+  // matching the asset/webhook defaults. Tenant-mounted callers always
+  // carry a real tenant id, so they are unaffected. actorTenantId is
+  // deliberately NOT normalized: it means "the actor's tenant", which
+  // stays absent on the global mount.
+  if (!ctx.tenantScope) {
+    ctx.tenantScope = 'global'
+  }
   // Executor-side RBAC: authenticated-principal envelopes ('admin'/'ai'/'sync')
   // must hold a mutation ability regardless of which surface invoked the
   // engine. Machine sources and userId-less system flows stay exempt.

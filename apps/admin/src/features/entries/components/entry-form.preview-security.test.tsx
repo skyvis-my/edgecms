@@ -76,7 +76,7 @@ let bypassSeq = 0
 
 function freshEntryFormModule(): Promise<typeof import('./entry-form')> {
   bypassSeq += 1
-  return import(`./entry-form?bypass=${FILE_TOKEN}-${bypassSeq}`)
+  return import(`./entry-form?cb=${FILE_TOKEN}-${bypassSeq}`)
 }
 
 function dispatchReady(options: { origin: string; source: unknown }) {
@@ -124,9 +124,12 @@ describe('EntryForm preview postMessage security', () => {
   beforeEach(() => {
     cleanup()
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // The mint now goes through the shared eden client, which reads
+    // response.text() (payload parse) and fetches a CSRF envelope first.
     globalThis.fetch = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ token: 'mock-token' }),
+      text: async () => JSON.stringify({ token: 'mock-token' }),
     }) as unknown as typeof globalThis.fetch
   })
 

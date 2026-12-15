@@ -246,7 +246,7 @@ export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown
             luxuryMotion.surface
           )}
         >
-          <div className='mb-2 flex items-center gap-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-sidebar-foreground/60'>
+          <div className='mb-2 flex items-center gap-1.5 px-1 text-xs font-semibold uppercase tracking-wide text-sidebar-foreground/75'>
             <Clock3 className='size-3.5' />
             <span>Recent History</span>
           </div>
@@ -319,7 +319,7 @@ export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown
               )
             })}
             {history.length === 0 && (
-              <div className='px-2 py-1.5 text-xs text-sidebar-foreground/50'>
+              <div className='px-2 py-1.5 text-xs text-sidebar-foreground/75'>
                 No recent history
               </div>
             )}
@@ -328,7 +328,7 @@ export function TenantSwitcher({ user }: { user?: { id?: unknown; role?: unknown
       </SidebarMenuItem>
 
       <SidebarMenuItem className='group-data-[collapsible=icon]:hidden'>
-        <div className='flex items-center gap-2 rounded-lg px-2 py-1 text-[11px] text-sidebar-foreground/60'>
+        <div className='flex items-center gap-2 rounded-lg px-2 py-1 text-xs text-sidebar-foreground/75'>
           <Globe className='size-3.5' />
           <span className='truncate'>
             {activeTenant ? `${activeTenant.slug}.edgecms.local` : 'global.edgecms.local'}

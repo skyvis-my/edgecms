@@ -18,7 +18,7 @@
  * instead of logging cron_sweep_ok.
  *
  * RED BEFORE the fix: the repo prunes resolve(0) (not reject), and the scheduled
- * run of `7 3 * * *` logs cron_sweep_ok with converged:true while the rows survive.
+ * daily-window run logs cron_sweep_ok with converged:true while the rows survive.
  */
 import { afterEach, beforeEach, describe, expect, it, mock } from 'bun:test'
 import type { Env } from '@/env'
@@ -168,8 +168,8 @@ mock.module('@/ai/imports.service', () => ({
 let importCounter = 0
 async function getScheduled() {
   importCounter += 1
-  const mod = await import(`../../main?bypass=${Date.now()}-${importCounter}`)
-  return mod.scheduled as (controller: { cron: string }, env: Env, ctx: ExecutionContext) => Promise<void>
+  const mod = await import(`../../main?cb=${Date.now()}-${importCounter}`)
+  return mod.scheduled as (controller: { cron: string; scheduledTime?: number }, env: Env, ctx: ExecutionContext) => Promise<void>
 }
 
 const executionCtx = {
@@ -205,7 +205,7 @@ describe('retention_prune sweep records an inconclusive outcome (real scheduled 
     const envAt = { ...workerEnv, DB: poisoningDb(harness.db, ['webhook_outbox', 'dead_deliveries']) } as unknown as Env
 
     const scheduled = await getScheduled()
-    await scheduled({ cron: '7 3 * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *', scheduledTime: Date.UTC(2026, 0, 1, 3, 5) }, envAt, executionCtx)
 
     expect(lineHas('cron_sweep_ok', 'retention_prune')).toBe(false)
     expect(lineHas('cron_sweep_failed', 'retention_prune')).toBe(true)
@@ -220,7 +220,7 @@ describe('retention_prune sweep records an inconclusive outcome (real scheduled 
     const envAt = { ...workerEnv, DB: harness.db } as unknown as Env
 
     const scheduled = await getScheduled()
-    await scheduled({ cron: '7 3 * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *', scheduledTime: Date.UTC(2026, 0, 1, 3, 5) }, envAt, executionCtx)
 
     expect(lineHas('cron_sweep_ok', 'retention_prune')).toBe(true)
     expect(await outboxCount()).toBe(0)

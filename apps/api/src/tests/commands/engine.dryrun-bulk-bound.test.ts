@@ -44,7 +44,7 @@ import { entriesRepository } from '@/entries/entries.repository'
 import { handleBulkUpdate } from '@/commands/handlers/entry-handlers'
 import { eventBus } from '@/webhooks/event-bus'
 
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
+const { executeCommand } = await import(`../../commands/engine`)
 
 const mockFindById = entriesRepository.findById as unknown as ReturnType<typeof vi.fn>
 const mockFindByIds = entriesRepository.findByIds as unknown as ReturnType<typeof vi.fn>

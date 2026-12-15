@@ -62,7 +62,7 @@ mock.module('@/auth/auth.middleware', () => ({
 }))
 mock.module('../../tenants/tenants.service', () => ({ tenantsService: mockService }))
 
-const { tenantsController } = await import(`../../tenants/tenants.controller?bypass=${Date.now()}`)
+const { tenantsController } = await import(`../../tenants/tenants.controller`)
 
 describe('tenantsController (repo-backed)', () => {
   const app = new Elysia().use(tenantsController)

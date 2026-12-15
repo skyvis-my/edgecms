@@ -20,9 +20,9 @@ const mockRbacRepository = {
 }
 vi.mock('../../auth/rbac.repository', () => ({ rbacRepository: mockRbacRepository }))
 
-const { rbacService } = await import(`../../auth/rbac.service?bypass=${Date.now()}`)
-const { authorizeApiRequest } = await import(`../../auth/authorization?bypass=${Date.now()}`)
-const { BUILTIN_PERMISSIONS } = await import(`../../auth/builtin-roles?bypass=${Date.now()}`)
+const { rbacService } = await import(`../../auth/rbac.service`)
+const { authorizeApiRequest } = await import(`../../auth/authorization`)
+const { BUILTIN_PERMISSIONS } = await import(`../../auth/builtin-roles`)
 
 async function createWith(permission: { subject: string; action: string }) {
   mockRbacRepository.findRoleByTenantAndName.mockResolvedValue(undefined)

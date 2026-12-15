@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import type { Database } from '@/database/db'
 const { relationsRepository, RELATION_ROWS_MAX_PER_SOURCE } = await import(
-  `./relations.repository?bypass=${Date.now()}`
+  `./relations.repository`
 )
 
 /**

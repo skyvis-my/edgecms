@@ -135,6 +135,7 @@ export function MediaGridView({
   const [viewportWidth, setViewportWidth] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth : 0
   )
+  const [focusedAssetId, setFocusedAssetId] = useState<string | null>(null)
 
   const scrollRafRef = useRef<number | null>(null)
 
@@ -216,6 +217,19 @@ export function MediaGridView({
   const visibleEntries = virtualized
     ? assetEntries.slice(startIndex, endIndex)
     : assetEntries
+
+  // Focus retention across virtualization: when the focused card scrolls
+  // out of the rendered window it unmounts and focus falls to <body>.
+  // Move focus to the first rendered card instead of dropping it, but
+  // only when focus was actually lost (never steal an active focus).
+  useEffect(() => {
+    if (!focusedAssetId || !virtualized) return
+    if (visibleEntries.some((entry) => entry.asset.id === focusedAssetId)) return
+    if (typeof document !== 'undefined' && document.activeElement && document.activeElement !== document.body) {
+      return
+    }
+    gridWrapRef.current?.querySelector<HTMLElement>('[data-asset-card]')?.focus()
+  }, [focusedAssetId, virtualized, visibleEntries])
 
   return (
     <div className='space-y-3'>
@@ -313,9 +327,14 @@ export function MediaGridView({
             <div
               key={`asset:${asset.id}`}
               data-asset-card='true'
+              data-asset-id={asset.id}
+              tabIndex={0}
+              role='button'
+              aria-label={isSelected ? `${basename}, selected` : basename}
+              aria-pressed={isSelected}
               className={cn(
                 'group relative flex h-full cursor-pointer flex-col rounded-lg border bg-card',
-                'border-border'
+                'border-border focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2'
               )}
               onClick={(event) =>
                 handleAssetClick(asset.id, assetIndex >= 0 ? assetIndex : idx, event)
@@ -324,6 +343,22 @@ export function MediaGridView({
               onContextMenu={(event) =>
                 onContextMenuAsset(event, entry, assetIndex >= 0 ? assetIndex : idx)
               }
+              onFocus={() => setFocusedAssetId(asset.id)}
+              onBlur={() => setFocusedAssetId(null)}
+              onKeyDown={(event) => {
+                const index = assetIndex >= 0 ? assetIndex : idx
+                if (event.key === ' ' || event.key === 'Spacebar') {
+                  event.preventDefault()
+                  handleAssetClick(asset.id, index, event as unknown as React.MouseEvent)
+                } else if (event.key === 'Enter') {
+                  // stopPropagation keeps the manager's global Enter
+                  // shortcut from previewing a stale selection instead.
+                  event.preventDefault()
+                  event.stopPropagation()
+                  handleAssetClick(asset.id, index, event as unknown as React.MouseEvent)
+                  openPreviewAt(asset.id)
+                }
+              }}
             >
               {isSelected && (
                 <span className='pointer-events-none absolute left-1.5 top-1/2 z-20 h-1.5 w-1.5 -translate-y-1/2 rounded-full bg-primary/80' />

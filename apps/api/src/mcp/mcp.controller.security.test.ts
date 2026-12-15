@@ -41,7 +41,7 @@ vi.mock('cloudflare:workers', () => ({
   env: mockWorkerEnv,
 }))
 
-const { mcpController } = await import(`@/mcp/mcp.controller?bypass=${Date.now()}`)
+const { mcpController } = await import(`@/mcp/mcp.controller`)
 
 function mcpRequest(headers: Record<string, string> = {}) {
   return new Request('http://localhost/api/mcp', {

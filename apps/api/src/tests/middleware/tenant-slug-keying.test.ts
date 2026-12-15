@@ -43,10 +43,10 @@ mock.module('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new MockElysia({ name: 'better-auth' }),
 }))
 
-const { extractTenantSlug } = await import(`@/tenants/tenant-path?bypass=${Date.now()}`)
-const { tenantMiddleware } = await import(`@/tenants/tenant.middleware?bypass=${Date.now()}`)
+const { extractTenantSlug } = await import(`@/tenants/tenant-path`)
+const { tenantMiddleware } = await import(`@/tenants/tenant.middleware`)
 const { __resetRateLimitState, getRateLimitKey } = await import(
-  `@/auth/rate-limit.middleware?bypass=${Date.now()}`
+  `@/auth/rate-limit.middleware`
 )
 
 function app() {

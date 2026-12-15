@@ -4,7 +4,7 @@ const {
   signPayload,
   signSerializedPayload,
   calculateBackoffDelay,
-} = await import(`../../webhooks/webhook-delivery.service?bypass=${Date.now()}`)
+} = (await import(`../../webhooks/webhook-delivery.service`)) as any
 
 describe('webhook delivery service', () => {
   describe('calculateBackoffDelay', () => {

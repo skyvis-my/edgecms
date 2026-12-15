@@ -17,7 +17,7 @@ This guide focuses on practical coding standards for this repository, grounded i
 ## 2. Contract-First Validation and API Docs
 
 - Define runtime validation for all external boundaries (`params`, `query`, `body`, `headers`, `cookie`) and set response schemas on endpoints.
-- Keep request/response contracts close to route definitions to preserve E2E type inference for Eden clients.
+- Keep request/response contracts close to route definitions for readability and tests. Do not claim E2E Eden inference in EdgeCMS today: `apps/admin/src/types/edgecms-api-contract.d.ts` declares `App = Elysia` (bare instance, no route schema), so admin route types are not inferred from the server. See `AGENTS.md`.
 - Use `@elysiajs/openapi` for API docs generation. Do not add new usage of deprecated `@elysiajs/swagger`.
 - Name route params by the resource they identify. Never add vague params such as `/:id`; use `/:assetId`, `/:collectionId`, `/:entryId`, `/:tenantSlug`, or another domain-specific name. This avoids handler bugs when nested routes or fallback routes mix multiple IDs.
 

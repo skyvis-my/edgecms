@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'bun:test'
 import { render, screen } from '@testing-library/react'
 
 // Dynamic import to bypass cache from other tests
-const { Header } = await import(`./header?bypass=${Date.now()}`)
+const { Header } = await import(`./header`)
 
 // Mock SidebarTrigger to avoid context issues and conflicts with other tests
 vi.mock('@/components/ui/sidebar', () => ({

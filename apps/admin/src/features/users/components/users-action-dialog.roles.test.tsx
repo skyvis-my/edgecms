@@ -23,7 +23,7 @@ function createWrapper() {
   }
 }
 
-const { UsersActionDialog } = await import(`./users-action-dialog?bypass=${Date.now()}`)
+const { UsersActionDialog } = await import(`./users-action-dialog`)
 
 const mockUser = {
   id: 'u1',

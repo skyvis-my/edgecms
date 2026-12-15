@@ -8,6 +8,7 @@ import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
 import { eventBus, type EventType } from '@/webhooks/event-bus'
+import { outboxRepository } from '@/webhooks/outbox.repository'
 import type { EntryRow } from './entries.repository'
 
 /**
@@ -255,21 +256,49 @@ export async function runPublishingEffects(input: PublishingEffectsInput): Promi
           : undefined
 
       const eventType = resolveEventType(input)
-      const eventPayload = {
-        before: before ?? null,
-        after: after ?? null,
-        metadata: {
-          actor: { userId: effects.userId ?? null, source: 'rest' },
-          syncChannel: tenantId?.trim() || 'global',
-          ...(revalidate ? { revalidate } : {}),
-        },
+      const baseMetadata: Record<string, unknown> = {
+        actor: { userId: effects.userId ?? null, source: 'rest' },
+        syncChannel: tenantId?.trim() || 'global',
+        ...(revalidate ? { revalidate } : {}),
       }
-      await eventBus.emit(eventType, eventPayload)
+      // Durable intent first, mirroring the engine's H1 outbox: enqueue a
+      // pending row BEFORE the live emit, linked via metadata.outboxEventId
+      // so the relay replay dedups against the live delivery. A producer
+      // failure or eviction after enqueue no longer loses the webhook.
+      // (The mutation already committed before this step, so enqueue here
+      // narrows — but cannot fully close — the commit-to-enqueue window;
+      // enqueue failure is logged loudly and live emit is still attempted.)
+      const emitDurable = async (type: EventType) => {
+        const outboxEventId = crypto.randomUUID()
+        const metadata: Record<string, unknown> = { ...baseMetadata, outboxEventId }
+        try {
+          await outboxRepository.enqueue(db, {
+            eventId: outboxEventId,
+            eventType: type,
+            payload: {
+              event: type,
+              metadata,
+              after: after ?? null,
+              before: before ?? null,
+            },
+            tenantScope: tenantId?.trim() || 'global',
+            commandId: null,
+          })
+        } catch (err) {
+          logger.error('rest_webhook_outbox_enqueue_failed', {
+            entryId,
+            eventType: type,
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+        await eventBus.emit(type, { before: before ?? null, after: after ?? null, metadata })
+      }
+      await emitDurable(eventType)
       // REST create-as-published (slice-14 P3-10): subscribers keyed on
       // entry.published never fired for rows born published. Emit it too
       // (created first, published second) instead of choosing one audience.
       if (input.action === 'create' && after?.status === 'published') {
-        await eventBus.emit('entry.published', eventPayload)
+        await emitDurable('entry.published')
       }
 
       if (effects.env?.FRONTEND_REVALIDATE_URL && revalidate) {

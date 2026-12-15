@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/command'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import { QueryErrorState } from '@/components/query-error-state'
 import { useCollection } from '@/features/collections/api/collections-api'
 import { useEntries } from '../api/entries-api'
 import type { RelationType } from '../api/relations-api'
@@ -39,7 +40,12 @@ export function RelationPicker({
   const { data: targetCollection } = useCollection(targetCollectionId)
 
   // Fetch all entries from the target collection
-  const { data: entriesResponse, isLoading } = useEntries({
+  const {
+    data: entriesResponse,
+    isLoading,
+    isError,
+    refetch,
+  } = useEntries({
     collectionId: targetCollectionId,
     perPage: 100, // Large enough to show most collections
   })
@@ -107,7 +113,11 @@ export function RelationPicker({
             onValueChange={setSearchQuery}
           />
           <CommandList>
-            <CommandEmpty>{isLoading ? 'Loading entries...' : 'No entries found.'}</CommandEmpty>
+            {isError ? (
+              <QueryErrorState message='Could not load entries for this collection.' onRetry={() => void refetch()} />
+            ) : (
+              <CommandEmpty>{isLoading ? 'Loading entries...' : 'No entries found.'}</CommandEmpty>
+            )}
             <CommandGroup>
               <ScrollArea className='h-[300px]'>
                 {filteredEntries.map((entry) => {

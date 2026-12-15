@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { drizzle } from 'drizzle-orm/sqlite-proxy'
 import type { Database } from '@/database/db'
-const { relationsRepository } = await import(`./relations.repository?bypass=${Date.now()}`)
+const { relationsRepository } = await import(`./relations.repository`)
 
 function makeCaptureDb() {
   const captured: Array<{ sql: string; params: unknown[] }> = []

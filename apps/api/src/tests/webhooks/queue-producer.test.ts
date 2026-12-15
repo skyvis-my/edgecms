@@ -8,7 +8,7 @@ import { createMockQueue } from '../../../test-utils'
 import { eventBus } from '../../webhooks/event-bus'
 
 const { initWebhookProducer } = await import(
-  `../../webhooks/queue-producer?bypass=${Date.now()}`
+  `../../webhooks/queue-producer`
 )
 
 // Mock drizzle-orm/d1
@@ -47,6 +47,9 @@ describe('initWebhookProducer', () => {
       })
       .then(() => {
         expect(mockOrm.select).toHaveBeenCalledTimes(1)
+        expect(Object.keys(mockOrm.select.mock.calls[0]?.[0] ?? {}).sort()).toEqual([
+          'events', 'id', 'retryMaxRetries', 'retryTimeout', 'tenantId', 'url',
+        ])
       })
   })
 

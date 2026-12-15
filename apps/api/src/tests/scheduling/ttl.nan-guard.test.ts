@@ -19,7 +19,7 @@ vi.mock('@/observability/logger', () => ({
 }))
 
 const { getNearestTransitionSeconds, computeDynamicTTL } = await import(
-  `../../scheduling/ttl.service?bypass=${Date.now()}`
+  `../../scheduling/ttl.service`
 )
 import { logger } from '@/observability/logger'
 const mockLogger = logger as unknown as { warn: ReturnType<typeof vi.fn> }

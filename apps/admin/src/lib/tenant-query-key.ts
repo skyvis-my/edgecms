@@ -6,7 +6,7 @@ import { getCurrentTenantSlug } from './tenant-storage'
  * Every tenant-scoped feature key factory MUST build its keys through
  * `tenantQueryKey` / `currentTenantQueryKey` so cached data can never leak
  * across tenants: the active tenant slug is always part of the key, and
- * switching tenants clears the whole query cache (see `eden-client.ts` and
+ * switching tenants evicts everything except fresh, explicitly reusable Home queries (see `eden-client.ts` and
  * `auth-client.ts`).
  *
  * Keys are prefixed (not suffixed) so `invalidateQueries({ queryKey })`

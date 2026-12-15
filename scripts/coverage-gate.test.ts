@@ -9,7 +9,9 @@ import {
   isProductionSourceFile,
   parseCoverageOptions,
   parseLcov,
+  parseLcovExecutedFiles,
   parseLcovFiles,
+  highRiskCoverageFailures,
   runCoverageGate,
 } from './coverage-gate'
 
@@ -187,5 +189,33 @@ describe('coverage-gate source denominator (ticket 47)', () => {
         '--require-files-from=admin:apps/admin/src',
       ])
     ).toThrow('has no matching --target')
+  })
+})
+
+describe('high-risk coverage presence', () => {
+  const lcovWith = (da: string) =>
+    ['SF:apps/api/src/auth/auth.ts', da, 'end_of_record'].join('\n')
+
+  it('executed files require a DA hit above zero', () => {
+    expect(parseLcovExecutedFiles(lcovWith('DA:1,3')).has('apps/api/src/auth/auth.ts')).toBe(true)
+    expect(parseLcovExecutedFiles(lcovWith('DA:1,0')).has('apps/api/src/auth/auth.ts')).toBe(false)
+  })
+
+  it('flags listed files with no executed lines and passes executed ones', () => {
+    const files = parseLcovFiles(lcovWith('DA:1,0'))
+    const failures = highRiskCoverageFailures('api', files, parseLcovExecutedFiles(lcovWith('DA:1,0')))
+    expect(failures.some((f) => f.includes('src/auth/auth.ts'))).toBe(true)
+
+    const executedLcov = lcovWith('DA:1,2')
+    const authFailure = highRiskCoverageFailures(
+      'api',
+      parseLcovFiles(executedLcov),
+      parseLcovExecutedFiles(executedLcov)
+    ).find((f) => f.includes('src/auth/auth.ts'))
+    expect(authFailure).toBeUndefined()
+  })
+
+  it('ignores labels without a high-risk list', () => {
+    expect(highRiskCoverageFailures('admin', new Set(), new Set())).toEqual([])
   })
 })

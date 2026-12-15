@@ -100,7 +100,19 @@ export function snapshotTenantId(
   scope: string | null | undefined,
   row?: { tenantId?: string | null } | null
 ): string {
-  return scope ?? row?.tenantId ?? 'global'
+  if (scope) return scope
+  if (row?.tenantId) return row.tenantId
+  // Both request scope and denormalized column are absent. Tenant-owned
+  // rows are unreachable here (reads fail closed on collections.tenant_id),
+  // so 'global' is the only consistent label — but a NULL-tenant legacy row
+  // served without scope would be silently mislabeled. Stay loud instead
+  // of throwing: snapshot writes run after the main mutation commits, so
+  // failing here would report failure for a committed write.
+  incrementMetric('snapshot_tenant_fallback_global_total')
+  logger.warn('snapshot_tenant_fallback_global', {
+    detail: 'no request scope and NULL denormalized tenant_id; labeling snapshot global',
+  })
+  return 'global'
 }
 
 /**

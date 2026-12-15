@@ -1,8 +1,14 @@
 import { env } from 'cloudflare:workers'
 import { Elysia, ValidationError, t } from 'elysia'
 import { GraphQLError, execute, parse, specifiedRules, validate, visit } from 'graphql'
-import { validateRequestJwt } from '@/auth/jwt'
+import { parseAccessClaims, validateRequestJwt } from '@/auth/jwt'
 import { resolveActorSessionDetails } from '@/auth/rbac'
+import {
+  hasSuperAdminRole,
+  isSuperAdminEmail,
+  parseSuperAdminEmails,
+} from '@/auth/super-admin'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import type { Database } from '@/database/db'
 import type { Env } from '@/env'
 import { logger } from '@/observability/logger'
@@ -27,13 +33,40 @@ export const GRAPHQL_MAX_VARIABLES_BYTES = 16 * 1024
 /** Operation names are developer-written identifiers; 256 is generous. */
 export const GRAPHQL_MAX_OPERATION_NAME_BYTES = 256
 
+type IntrospectionTenantCtx = Parameters<typeof resolveRequestMembershipRole>[3]
+
+const INTROSPECTION_EDITOR_ROLES = ['editor', 'admin', 'owner'] as const
+
+function isEditorRole(role: string | undefined): boolean {
+  return !!role && (INTROSPECTION_EDITOR_ROLES as readonly string[]).includes(role)
+}
+
 /**
- * True when the request carries a verified session cookie or a valid bearer
- * access token. Used to gate the GraphiQL playground and introspection; the
- * public query delivery endpoint itself stays readable without auth.
+ * Tenant-bound gate for GraphQL introspection and the playground.
+ *
+ * Any-authenticated is not enough: a token minted for tenant A must not
+ * introspect tenant B's schema. Allowed callers:
+ *   - super-admins (role or verified-email grant, any mount);
+ *   - on a tenant mount: editor+ MEMBERSHIP role in that tenant
+ *     (resolved fresh, or from a bearer token bound to that tenant —
+ *     a bearer token for a different tenant is denied outright);
+ *   - on the global mount: editor+ global role.
+ * Public query delivery itself stays readable without auth; only
+ * schema enumeration and the credentialed playground are gated.
  */
-async function isAuthenticatedRequest(request: Request): Promise<boolean> {
+export async function canAccessGraphQLIntrospection(
+  request: Request,
+  db: Database,
+  tenantId: string,
+  tenantCtx?: IntrospectionTenantCtx
+): Promise<boolean> {
   const typedEnv = env as Env
+  let actorId: string | undefined
+  let globalRole: string | undefined
+  let tokenTenantId: string | undefined
+  let tokenTenantRole: string | undefined
+  let isSuperAdmin = false
+
   if (request.headers.get('authorization')) {
     const jwtValidation = await validateRequestJwt(request, {
       secret: typedEnv.JWT_HS256_SECRET,
@@ -42,16 +75,48 @@ async function isAuthenticatedRequest(request: Request): Promise<boolean> {
       required: false,
     })
     if (jwtValidation.valid && jwtValidation.payload) {
-      return true
+      const claims = parseAccessClaims(jwtValidation.payload)
+      actorId = claims?.sub
+      globalRole = claims?.role
+      tokenTenantId = claims?.tid
+      tokenTenantRole = claims?.trl
+      isSuperAdmin = claims?.sa === 1 || hasSuperAdminRole(globalRole)
     }
   }
-  try {
-    const actor = await resolveActorSessionDetails(request)
-    if (actor.actorId) return true
-  } catch {
-    // Session backend unavailable/misconfigured: treat as anonymous.
+
+  if (!actorId) {
+    try {
+      const actor = await resolveActorSessionDetails(request)
+      actorId = actor.actorId
+      globalRole = actor.actorRole
+      isSuperAdmin =
+        hasSuperAdminRole(actor.actorUserRoleRaw) ||
+        hasSuperAdminRole(actor.actorSessionRoleRaw) ||
+        isSuperAdminEmail(
+          { email: actor.actorEmail, emailVerified: actor.actorEmailVerified === true },
+          parseSuperAdminEmails(typedEnv.SUPER_ADMIN_EMAILS)
+        )
+    } catch {
+      // Session backend unavailable/misconfigured: treat as anonymous.
+    }
   }
-  return false
+
+  if (!actorId) return false
+  if (isSuperAdmin) return true
+
+  if (tenantId === 'global') {
+    return hasSuperAdminRole(globalRole) || isEditorRole(globalRole)
+  }
+
+  // Tenant mount: a bearer token bound to another tenant never qualifies.
+  if (tokenTenantId && tokenTenantId !== tenantId) return false
+
+  const membershipRole = tenantCtx
+    ? await resolveRequestMembershipRole(db, request, actorId, tenantCtx)
+    : undefined
+  const effectiveTenantRole =
+    membershipRole ?? (tokenTenantId === tenantId ? tokenTenantRole : undefined)
+  return isEditorRole(effectiveTenantRole)
 }
 
 function documentUsesIntrospection(document: ReturnType<typeof parse>): boolean {
@@ -70,6 +135,7 @@ async function executeGraphQLQuery(options: {
   request: Request
   db: Database
   tenantId: string
+  tenantCtx?: IntrospectionTenantCtx
   queryString: string
   variableValues?: Record<string, unknown>
   operationName?: string
@@ -87,10 +153,16 @@ async function executeGraphQLQuery(options: {
     }
   }
 
-  // Introspection is auth-gated: anonymous clients cannot enumerate the schema.
+  // Introspection is tenant-bound: unauthorized clients cannot enumerate
+  // another tenant's schema (see canAccessGraphQLIntrospection).
   let allowIntrospection = true
   if (documentUsesIntrospection(document)) {
-    allowIntrospection = await isAuthenticatedRequest(options.request)
+    allowIntrospection = await canAccessGraphQLIntrospection(
+      options.request,
+      options.db,
+      options.tenantId,
+      options.tenantCtx
+    )
     if (!allowIntrospection) {
       return {
         status: 401 as const,
@@ -205,11 +277,19 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
     }
 
     // If text/html requested or no query given, render GraphiQL HTML.
-    // The playground is an admin tool: require authentication so anonymous
-    // visitors cannot probe the API interactively. Public query delivery
-    // (GET with ?query= / POST) below remains unauthenticated.
+    // The playground is an admin tool: require tenant-bound editor+
+    // access (see canAccessGraphQLIntrospection) so anonymous or
+    // cross-tenant callers cannot probe the API interactively. Public
+    // query delivery (GET with ?query= / POST) below remains open.
     if (!queryString || acceptHeader.includes('text/html')) {
-      if (!(await isAuthenticatedRequest(request))) {
+      if (
+        !(await canAccessGraphQLIntrospection(
+          request,
+          db,
+          tenantCtx?.tenant.id || 'global',
+          tenantCtx
+        ))
+      ) {
         set.status = 401
         return {
           errors: [{ message: 'Authentication required to access the GraphiQL playground.' }],
@@ -240,6 +320,7 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
         request,
         db,
         tenantId,
+        tenantCtx,
         queryString,
         variableValues,
         operationName: query.operationName,
@@ -330,6 +411,7 @@ export const graphqlController = new Elysia({ prefix: '/api/graphql' })
         request,
         db,
         tenantId,
+        tenantCtx,
         queryString: body.query,
         variableValues: body.variables as Record<string, unknown> | undefined,
         operationName: body.operationName,

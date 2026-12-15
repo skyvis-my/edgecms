@@ -40,9 +40,9 @@ import * as lifecycleService from '@/scheduling/lifecycle.service'
 import * as schedulerService from '@/scheduling/scheduler.service'
 
 // Import handlers with cache bypass after mocks are configured.
-const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = await import(
-  `../../../commands/handlers/scheduling-handlers?bypass=${Date.now()}`
-)
+const { handleSchedulePublish, handleScheduleUnpublish, handleCancelSchedule } = (await import(
+  `../../../commands/handlers/scheduling-handlers`
+)) as any
 
 const mockEntriesService = entriesService as unknown as {
   findById: ReturnType<typeof vi.fn>

@@ -14,6 +14,7 @@ import { isRetentionPruneError } from '@/webhooks/outbox.repository'
 import { DEAD_DELIVERIES_QUEUE_NAME } from '@/webhooks/dead-letter.repository'
 import { assetsService } from '@/assets/assets.service'
 import { aiImportService } from '@/ai/imports.service'
+import { sweepRagReindex } from '@/ai/rag.service'
 import { sweepCacheTags } from '@/cache/snapshot.service'
 import type { Env } from './env'
 
@@ -271,11 +272,12 @@ async function handleScheduled(
       }
       return result
     },
+    rag_reindex: () => sweepRagReindex(db, env),
     cache_tags: () => sweepCacheTags(db),
     retention_prune: () => drainRetentionPrune(db, env),
   }
 
-  const { sweeps, known } = sweepsForCron(cron)
+  const { sweeps, known } = sweepsForCron(cron, controller.scheduledTime)
   if (!known) {
     // Unknown/legacy trigger: recover everything rather than silently no-op.
     logger.warn('cron_sweep_unknown_cron', { cron, fallback: 'all_sweeps' })

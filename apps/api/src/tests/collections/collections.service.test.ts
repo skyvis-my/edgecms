@@ -36,9 +36,9 @@ mock.module('../../collections/schema-snapshots.repository', () => ({
   },
 }))
 
-const { collectionsService } = await import(
-  `../../collections/collections.service?bypass=${Date.now()}`
-)
+const { collectionsService } = (await import(
+  `../../collections/collections.service`
+)) as any
 
 import type { Database } from '@/database/db'
 // Import after mocking

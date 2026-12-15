@@ -19,7 +19,7 @@ import { webhooksRepository } from '../../webhooks/webhooks.repository'
 import { resolveWebhookDestinationPolicy } from '../../webhooks/webhook-destination-policy'
 import { signSerializedPayload } from '../../webhooks/webhook-delivery.service'
 
-const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
+const { webhooksService } = await import(`../../webhooks/webhooks.service`)
 
 vi.mock('../../webhooks/webhooks.repository', () => ({
   webhooksRepository: {

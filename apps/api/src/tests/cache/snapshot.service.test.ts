@@ -4,7 +4,7 @@ import type { Database } from '@/database/db'
 import type { EntryRow } from '@/entries/entries.repository'
 import { asMockedObj } from '../../../test-utils/typed-mock'
 
-const { snapshotService } = await import(`../../cache/snapshot.service?bypass=${Date.now()}`)
+const { snapshotService } = (await import(`../../cache/snapshot.service`)) as any
 
 vi.mock('@/collections/collections.repository', () => ({
   collectionsRepository: {

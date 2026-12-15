@@ -4,7 +4,6 @@ import userEvent from '@testing-library/user-event'
 const mockNavigate = vi.fn()
 const mockSignUpEmail = vi.fn()
 const mockRefreshSessionAfterLogin = vi.fn()
-const mockResolveApiBasePath = vi.fn(() => '/api')
 
 vi.mock('@tanstack/react-router', () => ({
   useNavigate: () => mockNavigate,
@@ -15,10 +14,6 @@ vi.mock('@/lib/auth-client', () => ({
     email: (...args: unknown[]) => mockSignUpEmail(...args),
   },
   refreshSessionAfterLogin: (...args: unknown[]) => mockRefreshSessionAfterLogin(...args),
-}))
-
-vi.mock('@/lib/eden-client', () => ({
-  resolveApiBasePath: () => mockResolveApiBasePath(),
 }))
 
 vi.mock('sonner', () => ({
@@ -33,12 +28,16 @@ describe('SignUpForm', () => {
     vi.clearAllMocks()
     mockSignUpEmail.mockResolvedValue({ error: null })
     mockRefreshSessionAfterLogin.mockResolvedValue({ data: null, error: null })
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-      new Response(JSON.stringify({ success: true, data: { slug: 'acme' } }), {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (url: unknown) => {
+      const href = String(url)
+      const payload = href.includes('/csrf')
+        ? { success: true, data: { csrfToken: 'test-csrf-token' } }
+        : { success: true, data: { slug: 'acme' } }
+      return new Response(JSON.stringify(payload), {
         status: 201,
         headers: { 'content-type': 'application/json' },
       })
-    )
+    })
     localStorage.clear()
   })
 
@@ -48,7 +47,7 @@ describe('SignUpForm', () => {
 
   it('uses first and last name fields and submits full name', async () => {
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm />)
 
@@ -71,7 +70,7 @@ describe('SignUpForm', () => {
 
   it('provisions a tenant during onboarding and stores active tenant slug', async () => {
     const user = userEvent.setup()
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
 
     render(<SignUpForm onboarding />)
 
@@ -84,13 +83,20 @@ describe('SignUpForm', () => {
     await user.click(screen.getByRole('button', { name: 'Create Account' }))
 
     await waitFor(() => {
-      expect(globalThis.fetch).toHaveBeenCalledWith('/api/bootstrap/provision-tenant', {
-        method: 'POST',
-        credentials: 'include',
-      })
+      expect(localStorage.getItem('edgecms:active-tenant')).toBe('acme')
     })
 
-    expect(localStorage.getItem('edgecms:active-tenant')).toBe('acme')
+    const provisionCall = (
+      globalThis.fetch as unknown as {
+        mock: { calls: Array<[string, RequestInit]> }
+      }
+    ).mock.calls.find(
+      ([url, init]) =>
+        String(url).includes('/bootstrap/provision-tenant') && init?.method === 'POST'
+    )
+    expect(provisionCall?.[0]).toContain('/bootstrap/provision-tenant')
+    expect(provisionCall?.[1]?.credentials).toBe('include')
+    expect(provisionCall?.[1]?.headers).toMatchObject({ 'x-csrf-token': 'test-csrf-token' })
   })
 
   // Item 4 (lane tau): the raw localStorage write bypassed setCurrentTenantSlug,
@@ -106,7 +112,7 @@ describe('SignUpForm', () => {
     window.addEventListener('edgecms:tenant-switch', listener)
 
     try {
-      const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+      const { SignUpForm } = await import(`./sign-up-form`)
       render(<SignUpForm onboarding />)
 
       await user.type(screen.getByLabelText('First Name'), 'Jane')
@@ -133,6 +139,14 @@ describe('SignUpForm', () => {
     const fetchSpy = globalThis.fetch as unknown as {
       mockResolvedValueOnce: (value: Response) => void
     }
+    // The shared client fetches a CSRF token before the provision POST,
+    // so queue that response first, then the malformed-slug provision.
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ success: true, data: { csrfToken: 'test-csrf-token' } }), {
+        status: 201,
+        headers: { 'content-type': 'application/json' },
+      })
+    )
     fetchSpy.mockResolvedValueOnce(
       new Response(JSON.stringify({ success: true, data: { slug: '../evil%00' } }), {
         status: 201,
@@ -140,7 +154,7 @@ describe('SignUpForm', () => {
       })
     )
 
-    const { SignUpForm } = await import(`./sign-up-form?bypass=${Date.now()}`)
+    const { SignUpForm } = await import(`./sign-up-form`)
     render(<SignUpForm onboarding />)
 
     await user.type(screen.getByLabelText('First Name'), 'Mallory')

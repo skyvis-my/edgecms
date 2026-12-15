@@ -778,7 +778,11 @@ describe('0033 rollback claims are true of the repo right now', () => {
 
     const versioning = readFileSync(join(API, 'src', 'versioning', 'versioning.service.ts'), 'utf8')
     expect(versioning).toMatch(/export function snapshotTenantId\(/)
-    expect(versioning).toMatch(/scope \?\? row\?\.tenantId \?\? 'global'/)
+    // Precedence is pinned, not the old one-liner spelling: request scope
+    // wins, then the denormalized row tenant, then the loud 'global' label.
+    expect(versioning).toMatch(/if \(scope\) return scope/)
+    expect(versioning).toMatch(/if \(row\?\.tenantId\) return row\.tenantId/)
+    expect(versioning).toMatch(/return 'global'/)
   })
 
   test('the one cache_tags.tenant_id predicate stays INCLUSIVE of NULL rows', () => {

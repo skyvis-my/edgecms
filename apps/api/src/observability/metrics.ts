@@ -309,6 +309,14 @@ export function incrementMetric(name: string, labels: Record<string, string> = {
   defaultMetricsRegistry.add(name, labels, 1, normalizeKey(name, labels))
 }
 
+export function observeMetric(
+  name: string,
+  valueSeconds: number,
+  labels: Record<string, string> = {}
+): void {
+  defaultMetricsRegistry.observe(name, valueSeconds, labels)
+}
+
 export function getMetric(name: string, labels: Record<string, string> = {}): number {
   return defaultMetricsRegistry.get(name, labels)
 }

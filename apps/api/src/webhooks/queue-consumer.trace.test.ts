@@ -21,7 +21,7 @@ import type { Env } from '@/env'
 import { TRACEPARENT_REGEX } from '@/observability/tracing'
 import type { WebhookQueueMessage } from './queue-producer'
 
-const { handleQueue } = await import(`./queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = await import(`./queue-consumer`)
 
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch

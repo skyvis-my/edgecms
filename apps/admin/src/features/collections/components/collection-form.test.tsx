@@ -115,7 +115,7 @@ vi.mock('./field-editor', () => ({
   ),
 }))
 
-const { CollectionForm } = await import(`./collection-form?bypass=${Date.now()}`)
+const { CollectionForm } = await import(`./collection-form`)
 
 beforeEach(() => {
   navigate.mockClear()

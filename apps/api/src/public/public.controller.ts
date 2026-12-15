@@ -10,6 +10,7 @@ import {
 import { isLocaleCode } from '@/shared/schemas/locale'
 import { parsePublicFilters } from '@/public/query-filter'
 import { withTenantBindings } from '@/tenants/with-tenant-bindings'
+import { resolveRequestMembershipRole } from '@/tenants/tenant-context'
 import { getRequestUrl } from '@/shared/utils/request-url'
 import { clampPage, clampPerPage, parsePositiveInt } from '@/shared/utils/pagination'
 import {
@@ -483,7 +484,7 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
       ttlSeconds: t.Optional(t.Number()),
     }, { additionalProperties: false } ),
   }, async (ctx) => {
-    const { body, params, set, tenantCtx, workerEnv, user, session } = ctx
+    const { body, params, set, tenantCtx, workerEnv, user, session, db, request } = ctx
 
     const userRole = (user as { role?: unknown } | undefined)?.role
     const sessionRole = (session as { role?: unknown } | undefined)?.role
@@ -494,10 +495,24 @@ export const publicController = new Elysia({ prefix: '/api/public', normalize: '
         superAdminEmailSubject(user),
         parseSuperAdminEmails(workerEnv?.SUPER_ADMIN_EMAILS)
       )
-    const isEditorOrAdmin =
-      isSuperAdmin ||
+    // Tenant-bound minting: on a tenant mount the caller's MEMBERSHIP role
+    // in that tenant must be editor/admin/owner. The global role alone
+    // minted draft previews for tenants where the caller is only a
+    // viewer. On the global mount (no tenantCtx) the global role decides.
+    const tenantRole = tenantCtx
+      ? await resolveRequestMembershipRole(
+          db,
+          request,
+          (user as { id?: string } | undefined)?.id,
+          tenantCtx
+        )
+      : undefined
+    const hasTenantEditorRole = ['editor', 'admin', 'owner'].includes(tenantRole ?? '')
+    const hasGlobalEditorRole =
       ['editor', 'admin', 'owner'].includes(typeof userRole === 'string' ? userRole : '') ||
       ['editor', 'admin', 'owner'].includes(typeof sessionRole === 'string' ? sessionRole : '')
+    const isEditorOrAdmin =
+      isSuperAdmin || hasTenantEditorRole || (!tenantCtx && hasGlobalEditorRole)
 
     if (!isEditorOrAdmin) {
       set.status = 403

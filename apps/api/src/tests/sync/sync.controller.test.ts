@@ -91,7 +91,7 @@ vi.mock('@/tenants/tenant-context', () => ({
   verifyTenantMembership: vi.fn(async () => 'owner'),
 }))
 
-const { syncController } = await import(`../../sync/sync.controller?bypass=${Date.now()}`)
+const { syncController } = await import(`../../sync/sync.controller`)
 const { publishSyncEvent } = await import('../../sync/sync-events')
 
 describe('syncController', () => {

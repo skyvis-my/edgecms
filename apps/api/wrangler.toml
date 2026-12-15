@@ -136,11 +136,11 @@ SIGNUP_POLICY = "invite-only"
 # binding = "ANALYTICS"
 # dataset = "edgecms_metrics"
 
-# Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
-#   */5  schedule intents + webhook outbox | */15 asset GC + AI import purge
-#   7 3  cache-tag sweep + outbox/dead-letter/deliveries retention prune
+# Recovery sweeps — ONE trigger dispatched in src/runtime/cron-sweeps.ts:
+#   */5  all latency-sensitive sweeps; the daily cache-tag sweep + retention
+#        prune additionally gate on the 03:00-03:55 UTC scheduledTime window
 [env.staging.triggers]
-crons = ["*/5 * * * *", "*/15 * * * *", "7 3 * * *"]
+crons = ["*/5 * * * *"]
 
 [env.production]
 name = "edgecms-api-production"
@@ -196,8 +196,8 @@ SIGNUP_POLICY = "invite-only"
 # binding = "ANALYTICS"
 # dataset = "edgecms_metrics"
 
-# Recovery sweeps — dispatched per cron in src/runtime/cron-sweeps.ts:
-#   */5  schedule intents + webhook outbox | */15 asset GC + AI import purge
-#   7 3  cache-tag sweep + outbox/dead-letter/deliveries retention prune
+# Recovery sweeps — ONE trigger dispatched in src/runtime/cron-sweeps.ts:
+#   */5  all latency-sensitive sweeps; the daily cache-tag sweep + retention
+#        prune additionally gate on the 03:00-03:55 UTC scheduledTime window
 [env.production.triggers]
-crons = ["*/5 * * * *", "*/15 * * * *", "7 3 * * *"]
+crons = ["*/5 * * * *"]

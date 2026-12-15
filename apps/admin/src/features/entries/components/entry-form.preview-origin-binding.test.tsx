@@ -71,7 +71,7 @@ const FILE_TOKEN = `entry-form-preview-origin-${process.pid}-${Math.random().toS
 let moduleSeq = 0
 function freshEntryFormModule(): Promise<typeof import('./entry-form')> {
   moduleSeq += 1
-  return import(`./entry-form?bypass=${FILE_TOKEN}-${moduleSeq}`)
+  return import(`./entry-form?cb=${FILE_TOKEN}-${moduleSeq}`)
 }
 
 async function settle(pendingMs = 20, rounds = 3): Promise<void> {
@@ -95,7 +95,13 @@ describe('EntryForm preview target is bound to the tenant and to its mint', () =
       const url = String(input)
       if (url.includes('/public/preview-token')) {
         tokenMintCalls.push(url)
-        return { ok: true, status: 200, json: async () => ({ token: 'mock-token-1' }) }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ token: 'mock-token-1' }),
+          // The mint goes through the shared eden client, which parses via text().
+          text: async () => JSON.stringify({ token: 'mock-token-1' }),
+        }
       }
       if (url.includes('/admin/tenants/')) {
         return {
@@ -111,7 +117,9 @@ describe('EntryForm preview target is bound to the tenant and to its mint', () =
       return {
         ok: true,
         status: 200,
-        text: async () => JSON.stringify({ success: true, data: null }),
+        // Shared-client CSRF prefetch reads json(); other reads use text().
+        json: async () => ({ success: true, data: { csrfToken: 'mock-csrf' } }),
+        text: async () => JSON.stringify({ success: true, data: { csrfToken: 'mock-csrf' } }),
       }
     }) as unknown as typeof globalThis.fetch
   })

@@ -21,7 +21,7 @@ async function importCorsFresh(env: Record<string, unknown>): Promise<CorsModule
   for (const key of Object.keys(workerEnv)) delete workerEnv[key]
   Object.assign(workerEnv, env)
   importSeq += 1
-  return await import(`./cors?bypass=${importSeq}-${Date.now()}`)
+  return await import(`./cors?cb=${importSeq}-${Date.now()}`)
 }
 
 function adminPreflight(origin: string): Request {

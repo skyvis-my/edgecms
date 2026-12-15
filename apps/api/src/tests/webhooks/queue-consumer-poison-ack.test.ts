@@ -14,7 +14,7 @@ import { drizzle } from 'drizzle-orm/d1'
 import type { Env } from '@/env'
 import type { WebhookQueueMessage } from '../../webhooks/queue-producer'
 
-const { handleQueue } = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)
+const { handleQueue } = await import(`../../webhooks/queue-consumer`)
 
 const mockFetch = vi.fn()
 global.fetch = mockFetch as unknown as typeof fetch

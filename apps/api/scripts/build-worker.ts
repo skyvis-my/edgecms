@@ -27,12 +27,19 @@ export function formatBundleSize(bytes: number): string {
 // The browser target alone selects the JS password fallback. Better Auth
 // provides the same scrypt parameters and hash format for workerd. Preserve
 // that import for nodejs_compat instead of Bun's browser crypto shim.
+// node:async_hooks needs the same treatment: relations.resolver instantiates
+// AsyncLocalStorage at module scope, and Bun's browser target otherwise
+// stubs the module to an empty object (deploy validation then fails with
+// "AsyncLocalStorage is not a constructor" before the worker can boot).
 export const workerRuntimeOptions = {
   conditions: ['workerd'],
   plugins: [{
     name: 'workerd-native-crypto',
     setup(build) {
-      build.onResolve({ filter: /^node:crypto$/ }, () => ({ path: 'node:crypto', external: true }))
+      build.onResolve({ filter: /^node:(crypto|async_hooks)$/ }, (args) => ({
+        path: args.path,
+        external: true,
+      }))
     },
   } satisfies Bun.BunPlugin],
 }

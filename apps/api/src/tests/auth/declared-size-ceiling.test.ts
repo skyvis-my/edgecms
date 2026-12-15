@@ -23,10 +23,10 @@ mock.module('cloudflare:workers', () => ({
 }))
 
 const { createApiSecurityGuardPlugin, MAX_DECLARED_REQUEST_BYTES } = await import(
-  `../../auth/api-security.plugin?bypass=${Date.now()}`
+  `../../auth/api-security.plugin`
 )
 const { MEDIA_UPLOAD_MAX_BYTES_HARD_CEILING } = await import(
-  `../../assets/file-policy?bypass=${Date.now() + 1}`
+  `../../assets/file-policy`
 )
 
 const handler = vi.fn(() => ({ ok: true }))

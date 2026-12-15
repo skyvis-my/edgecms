@@ -6,10 +6,12 @@ const state: {
   workerEnv: Record<string, string | undefined>
   tenantCtx: { tenant: { id: string; slug: string } } | undefined
   auth: { user: { id: string; role?: string; email?: string }; session: { role?: string } } | null
+  tenantRole: string | undefined
 } = {
   workerEnv: {},
   tenantCtx: undefined,
   auth: null,
+  tenantRole: undefined,
 }
 
 const kvService = {
@@ -53,13 +55,16 @@ vi.mock('@/auth/auth.middleware', () => ({
     },
   }),
 }))
+vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: vi.fn(async () => state.tenantRole),
+}))
 vi.mock('@/cache/kv.service', () => ({ kvService }))
 vi.mock('@/cache/snapshot.service', () => ({ snapshotService }))
 vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 vi.mock('@/assets/assets.service', () => ({ assetsService }))
 
-const { publicController } = await import(`./public.controller?bypass=${Date.now()}`)
+const { publicController } = await import(`./public.controller`)
 const { generatePreviewToken, verifyPreviewToken } = await import('./preview-token')
 
 const app = new Elysia().use(publicController)
@@ -78,6 +83,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   state.workerEnv = { PREVIEW_SECRET: 'test-preview-secret' }
   state.tenantCtx = { tenant: { id: 't1', slug: 'acme' } }
+  state.tenantRole = 'editor'
   state.auth = { user: { id: 'u1', role: 'editor' }, session: {} }
   kvService.getCurrentVersion.mockResolvedValue(1)
   kvService.getVersionedKey.mockImplementation(
@@ -111,6 +117,14 @@ describe('POST /api/public/preview-token auth', () => {
 
   it('rejects viewer role with 403', async () => {
     state.auth = { user: { id: 'u1', role: 'viewer' }, session: {} }
+    state.tenantRole = 'viewer'
+    const res = await post('/api/public/preview-token', { entrySlug: 'draft-post' })
+    expect(res.status).toBe(403)
+  })
+
+  it('rejects a global editor who is only a tenant viewer', async () => {
+    state.auth = { user: { id: 'u1', role: 'editor' }, session: {} }
+    state.tenantRole = 'viewer'
     const res = await post('/api/public/preview-token', { entrySlug: 'draft-post' })
     expect(res.status).toBe(403)
   })
@@ -152,8 +166,9 @@ describe('POST /api/public/preview-token auth', () => {
     expect(body.tenantSlug).toBe('other-tenant')
   })
 
-  it('accepts tenant owner role from the session', async () => {
-    state.auth = { user: { id: 'u1', role: 'viewer' }, session: { role: 'owner' } }
+  it('accepts tenant owner membership role', async () => {
+    state.auth = { user: { id: 'u1', role: 'viewer' }, session: {} }
+    state.tenantRole = 'owner'
     const res = await post('/api/public/preview-token', {})
     expect(res.status).toBe(200)
   })

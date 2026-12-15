@@ -69,6 +69,10 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  // Preview-token tests mint as tenant editors; the tenant-bound mint gate
+  // resolves membership through this stub (global-role viewer case uses the
+  // unmounted `app`, so it still denies on the global role).
+  resolveRequestMembershipRole: async () => 'editor',
   hasTenantContext: (ctx: unknown) =>
     typeof ctx === 'object' &&
     ctx !== null &&
@@ -99,7 +103,7 @@ vi.mock('@/entries/entries.repository', () => ({ entriesRepository, ENTRY_BATCH_
 vi.mock('@/public/public.repository', () => ({ publicRepository }))
 vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 
-const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)
+const { publicController } = await import(`../../public/public.controller`)
 
 describe('publicController', () => {
   const app = applyPublicAssetFormatAliases(new Elysia().use(publicController))

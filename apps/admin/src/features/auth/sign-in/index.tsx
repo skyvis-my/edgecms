@@ -8,6 +8,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { LegalDocuments } from '../legal-documents'
 import { AuthLayout } from '../auth-layout'
 import { UserAuthForm } from './components/user-auth-form'
 
@@ -61,14 +62,7 @@ export function SignIn({ bootstrapUnavailable = false }: SignInProps) {
         <CardFooter>
           <p className='px-8 text-center text-sm text-muted-foreground'>
             By clicking sign in, you agree to our{' '}
-            <a href='/terms' className='underline underline-offset-4 hover:text-primary'>
-              Terms of Service
-            </a>{' '}
-            and{' '}
-            <a href='/privacy' className='underline underline-offset-4 hover:text-primary'>
-              Privacy Policy
-            </a>
-            .
+            <LegalDocuments />
           </p>
         </CardFooter>
       </Card>

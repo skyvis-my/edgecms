@@ -14,7 +14,11 @@ import { incrementMetric } from '@/observability/metrics'
 import type { EventType, WebhookEvent } from './event-bus'
 import { outboxRepository } from './outbox.repository'
 import { WEBHOOK_FANOUT_CEILING, webhooksRepository } from './webhooks.repository'
-import { sendQueueMessages } from './queue-payload-budget'
+import {
+  QUEUE_MESSAGE_MAX_BYTES,
+  sendQueueMessages,
+  serializedByteLength,
+} from './queue-payload-budget'
 
 /**
  * Queue message format for webhook delivery.
@@ -141,7 +145,83 @@ function resolveOriginRequestId(event: WebhookEvent): string | undefined {
   return requestId === resolveCorrelationId(event) ? undefined : requestId
 }
 
-type WebhookRow = typeof webhooks.$inferSelect
+type WebhookRow = Pick<typeof webhooks.$inferSelect,
+  'id' | 'tenantId' | 'url' | 'events' | 'retryMaxRetries' | 'retryTimeout'
+>
+
+/**
+ * Slimming threshold for queue-bound events. The platform cap is
+ * QUEUE_MESSAGE_MAX_BYTES (128_000); events above this budget get their
+ * entry `data` replaced with a truncated marker so the delivery still
+ * happens instead of dead-lettering deterministically on every retry.
+ * Receivers can detect `data.__webhookTruncated === true` and refetch the
+ * entry through the API when they need the full payload.
+ */
+export const WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES = 100_000
+
+function truncateEntryData(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  const record = row as Record<string, unknown>
+  const data = record.data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return row
+  return {
+    ...record,
+    data: { __webhookTruncated: true, keys: Object.keys(data).slice(0, 20) },
+  }
+}
+
+function minimalEntrySummary(row: unknown): unknown {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return row
+  const record = row as Record<string, unknown>
+  const summary: Record<string, unknown> = {}
+  for (const key of ['id', 'slug', 'status', 'collectionId', 'tenantId', 'createdAt', 'updatedAt', 'publishedAt']) {
+    const value = record[key]
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null) {
+      summary[key] = value
+    }
+  }
+  summary.data = { __webhookTruncated: true, keys: [] }
+  return summary
+}
+
+/**
+ * Return a queue-safe copy of an oversized event. Small events pass
+ * through untouched (same object). Slimming only replaces entry `data`
+ * payloads; ids, slugs, statuses, timestamps, and metadata are kept.
+ */
+export function slimWebhookEventForQueue(event: WebhookEvent): WebhookEvent {
+  const sizeOf = (candidate: WebhookEvent) => serializedByteLength(candidate) ?? Number.POSITIVE_INFINITY
+  if (sizeOf(event) <= WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES) return event
+
+  const data = (event.data ?? {}) as { before?: unknown; after?: unknown; metadata?: unknown }
+  let candidate: WebhookEvent = {
+    ...event,
+    data: { ...data, after: truncateEntryData(data.after) },
+  }
+  if (sizeOf(candidate) > WEBHOOK_EVENT_SLIM_THRESHOLD_BYTES) {
+    candidate = { ...candidate, data: { ...candidate.data, before: truncateEntryData(data.before) } }
+  }
+  if (sizeOf(candidate) > QUEUE_MESSAGE_MAX_BYTES) {
+    const current = candidate.data as { before?: unknown; after?: unknown; metadata?: unknown }
+    candidate = {
+      ...candidate,
+      data: {
+        ...current,
+        after: minimalEntrySummary(current.after),
+        before: minimalEntrySummary(current.before),
+      },
+    }
+  }
+  incrementMetric('webhook_payload_slimmed_total', { event: event.event })
+  logger.warn('webhook_payload_slimmed_for_queue', {
+    eventId: event.id,
+    eventType: event.event,
+    originalBytes: sizeOf(event),
+    slimmedBytes: sizeOf(candidate),
+    maxBytes: QUEUE_MESSAGE_MAX_BYTES,
+  })
+  return candidate
+}
 
 /**
  * Map subscription rows to queue messages for an event.
@@ -160,9 +240,13 @@ export function toQueueMessages(
   const deliverableWebhooks = subscriptionRows.filter((webhook) =>
     canDeliver(webhook.tenantId, eventScope)
   )
+  // Single choke point for live emission and outbox-relay replay: slim
+  // here so oversized events deliver (truncated) instead of throwing at
+  // send time and dead-lettering after the retry ceiling.
+  const queuedEvent = slimWebhookEventForQueue(event)
   return deliverableWebhooks.map((webhook) => ({
     webhookId: webhook.id,
-    eventPayload: event,
+    eventPayload: queuedEvent,
     webhookUrl: webhook.url,
     // webhookSecret / webhookHeaders intentionally omitted: secrets and
     // auth headers must not persist in queue bodies. The consumer re-reads
@@ -203,7 +287,14 @@ async function findMessagesForEvent(
 
   // One row past the ceiling is what proves the ceiling was reached.
   const subscriptions = await db
-    .select()
+    .select({
+      id: webhooks.id,
+      tenantId: webhooks.tenantId,
+      url: webhooks.url,
+      events: webhooks.events,
+      retryMaxRetries: webhooks.retryMaxRetries,
+      retryTimeout: webhooks.retryTimeout,
+    })
     .from(webhooks)
     .where(and(eq(webhooks.tenantId, eventScope), eq(webhooks.enabled, true)))
     .limit(WEBHOOK_FANOUT_CEILING + 1)

@@ -29,7 +29,7 @@ const collection = {
 } as unknown as CollectionDefinition
 
 async function renderInspector(entryData: Record<string, unknown>) {
-  const { EntryPreviewPanel } = await import(`./entry-preview-panel?bypass=${Date.now()}`)
+  const { EntryPreviewPanel } = await import(`./entry-preview-panel`)
   return render(
     <EntryPreviewPanel
       iframeReady={false}
@@ -87,7 +87,7 @@ describe('EntryPreviewPanel richtext inspector XSS isolation', () => {
   })
 
   it('still renders the live preview iframe in iframe mode', async () => {
-    const { EntryPreviewPanel } = await import(`./entry-preview-panel?bypass=${Date.now()}`)
+    const { EntryPreviewPanel } = await import(`./entry-preview-panel`)
     render(
       <EntryPreviewPanel
         iframeReady={false}

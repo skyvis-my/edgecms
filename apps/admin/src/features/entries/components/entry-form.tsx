@@ -4,7 +4,7 @@ import { type ComponentProps, useCallback, useEffect, useMemo, useRef, useState 
 import { Controller, type Control, type FieldValues, useForm, useWatch } from 'react-hook-form'
 import { toast } from 'sonner'
 import type { z } from 'zod'
-import { edenGet } from '@/lib/eden-client'
+import { edenGet, edenPost } from '@/lib/eden-client'
 import { ApiClientError } from '@/lib/api-error'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
@@ -369,7 +369,7 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   const { errors, isSubmitting } = formState
 
   // Live Draft Preview & Real-Time PostMessage Streaming State
-  const tenantSlug = useTenantStore((s) => s.tenantSlug) || 'default'
+  const tenantSlug = useTenantStore((s) => s.tenantSlug) ?? ''
   const [showLivePreview, setShowLivePreview] = useState(false)
   const [previewTargetUrl, setPreviewTargetUrl] = useState('http://localhost:3000/preview')
   const [previewToken, setPreviewToken] = useState<string | null>(null)
@@ -396,32 +396,36 @@ export function EntryForm({ collection, entry, mode, onSaved }: EntryFormProps) 
   )
 
   const fetchPreviewToken = useCallback(async () => {
-    if (!tenantSlug) return
+    if (!tenantSlug) {
+      toast.error('Select a tenant before previewing')
+      return
+    }
     const mintedOrigin = getPreviewTargetOrigin(previewTargetUrl, tenantPreviewOrigins)
     if (!mintedOrigin) {
       toast.error('Preview target URL must be a valid http(s) URL on the tenant front-end')
       return
     }
     try {
-      const res = await fetch(`/api/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      // Shared client supplies the CSRF header, bearer token, and cookies
+      // the mint route requires; a raw fetch fails the CSRF gate silently.
+      const data = await edenPost<{ token: string }>(
+        `/tenants/${encodeURIComponent(tenantSlug)}/public/preview-token`,
+        {
           tenantSlug,
           entrySlug: getValues('slug') || entry?.slug || 'draft-entry',
           entryId: entry?.id,
           collectionSlug: collection.slug,
           previewUrl: previewTargetUrl,
           ttlSeconds: 3600,
-        }),
-      })
-      if (res.ok) {
-        const data = (await res.json()) as { token: string }
-        setPreviewToken(data.token)
-        setPreviewMintedOrigin(mintedOrigin)
-      }
+        }
+      )
+      setPreviewToken(data.token)
+      setPreviewMintedOrigin(mintedOrigin)
     } catch (err) {
       logger.warn('Failed to fetch preview token', err)
+      toast.error(
+        'Failed to sign preview token. Your session may have expired; sign in again and retry.'
+      )
     }
   }, [tenantSlug, getValues, entry?.slug, entry?.id, collection.slug, previewTargetUrl, tenantPreviewOrigins])
 

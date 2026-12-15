@@ -38,7 +38,7 @@ const {
   clearGraphQLSchemaCache,
   isSessionBoundDb,
   GRAPHQL_COLLECTION_SCAN_LIMIT,
-} = await import(`../../graphql/graphql-schema.builder?bypass=${Date.now()}`)
+} = await import(`../../graphql/graphql-schema.builder`)
 const { getMetric } = await import('@/observability/metrics')
 const { createDb } = await import('../../database/db')
 import { collectionsRepository } from '@/collections/collections.repository'

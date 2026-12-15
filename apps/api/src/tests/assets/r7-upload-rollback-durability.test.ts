@@ -47,7 +47,7 @@ vi.mock('../../assets/assets.repository', () => ({
 
 import { assetsRepository } from '../../assets/assets.repository'
 
-const { assetsService } = await import(`../../assets/assets.service?bypass=${Date.now()}`)
+const { assetsService } = await import(`../../assets/assets.service`)
 
 const mockRepo = assetsRepository as unknown as {
   createAsset: ReturnType<typeof vi.fn>
@@ -303,11 +303,13 @@ describe('upload original-phase rollback (createAsset failed) is durable too', (
       'D1 insert failed'
     )
 
+    // The pre-put GC intent covers the original and its variant keys; the
+    // rollback finalises that same intent row in place (no duplicate).
     const rows = await ledger()
-    expect(rows).toHaveLength(1)
-    expect(rows[0]?.object_key).toBe(putKeys(r2)[0])
-    expect(rows[0]?.status).toBe('pending')
-    expect(rows[0]?.tenant_id).toBe(TENANT)
+    const original = rows.find((row) => row.object_key === putKeys(r2)[0])
+    expect(original).toBeDefined()
+    expect(original?.status).toBe('pending')
+    expect(original?.tenant_id).toBe(TENANT)
     // The swallowed-failure alert name still fires and now names the key.
     const failed = warnEvents().find((e) => e.message === 'asset_orphan_cleanup_failed')
     expect(failed).toBeDefined()
@@ -323,9 +325,9 @@ describe('upload original-phase rollback (createAsset failed) is durable too', (
     )
 
     const rows = await ledger()
-    expect(rows).toHaveLength(1)
-    expect(rows[0]?.object_key).toBe(putKeys(r2)[0])
-    expect(rows[0]?.status).toBe('sent')
+    const original = rows.find((row) => row.object_key === putKeys(r2)[0])
+    expect(original).toBeDefined()
+    expect(original?.status).toBe('sent')
     expect(getMetric('asset_gc_rollback_enqueued_total', { phase: 'upload_original' })).toBe(1)
   })
 

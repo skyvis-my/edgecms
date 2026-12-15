@@ -72,7 +72,7 @@ describe('metrics', () => {
   })
 
   it('increments cache hit/miss metrics via KV service', async () => {
-    const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+    const { kvService } = await import(`../../cache/kv.service`)
     kvService.__resetInMemorySnapshotCacheForTests()
     const kv = {
       get: vi
@@ -90,7 +90,7 @@ describe('metrics', () => {
   })
 
   it('tracks memory-layer cache hits when snapshot is served from in-memory cache', async () => {
-    const { kvService } = await import(`../../cache/kv.service?bypass=${Date.now()}`)
+    const { kvService } = await import(`../../cache/kv.service`)
     const kv = {
       get: vi.fn().mockResolvedValue(null),
       put: vi.fn().mockResolvedValue(undefined),

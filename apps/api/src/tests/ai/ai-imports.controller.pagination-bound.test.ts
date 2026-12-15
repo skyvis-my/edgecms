@@ -31,7 +31,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   }),
 }))
 
-const { aiImportsController } = await import(`../../ai/ai-imports.controller?bypass=${Date.now()}`)
+const { aiImportsController } = await import(`../../ai/ai-imports.controller`)
 
 // No tenant context is resolved in this harness, so the route reads under the
 // 'global' tenantScope fallback that imports.repository applies.

@@ -17,7 +17,7 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 import { refreshSessionAfterLogin, signUp } from '@/lib/auth-client'
-import { resolveApiBasePath } from '@/lib/eden-client'
+import { edenPost } from '@/lib/eden-client'
 import { setCurrentTenantSlug } from '@/lib/tenant-storage'
 import { cn } from '@/lib/utils'
 
@@ -76,38 +76,16 @@ export function SignUpForm({ className, onboarding = false, ...props }: SignUpFo
 
     if (onboarding) {
       try {
-        const response = await fetch(`${resolveApiBasePath()}/bootstrap/provision-tenant`, {
-          method: 'POST',
-          credentials: 'include',
-        })
-
-        let payload: unknown = null
-        if (response.status !== 204 && response.status !== 205) {
-          const text = await response.text()
-          payload = text ? (JSON.parse(text) as unknown) : null
-        }
-
-        if (!response.ok) {
-          toast.error('Account created, but tenant setup failed. Please sign in and try again.')
-          return
-        }
-
-        if (
-          payload &&
-          typeof payload === 'object' &&
-          'success' in payload &&
-          (payload as { success: boolean }).success &&
-          'data' in payload
-        ) {
-          const tenantData = (payload as { data?: { slug?: string } }).data
-          if (tenantData?.slug) {
-            // Through the setter, not a raw localStorage write: it validates
-            // the slug and dispatches edgecms:tenant-switch, which eden-client
-            // listens for to refresh its cached scope and drop the previous
-            // (pre-login) scope's tokens/query cache. refreshSessionAfterLogin
-            // then clears access tokens for the new identity on top.
-            setCurrentTenantSlug(tenantData.slug)
-          }
+        // Shared client supplies the CSRF header and cookies this
+        // cookie-session POST requires; a raw fetch fails the CSRF gate.
+        const tenantData = await edenPost<{ slug?: string }>('/bootstrap/provision-tenant')
+        if (tenantData?.slug) {
+          // Through the setter, not a raw localStorage write: it validates
+          // the slug and dispatches edgecms:tenant-switch, which eden-client
+          // listens for to refresh its cached scope and drop the previous
+          // (pre-login) scope's tokens/query cache. refreshSessionAfterLogin
+          // then clears access tokens for the new identity on top.
+          setCurrentTenantSlug(tenantData.slug)
         }
       } catch {
         toast.error('Account created, but tenant setup failed. Please sign in and try again.')

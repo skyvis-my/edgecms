@@ -62,13 +62,13 @@ mock.module('@/assets/assets.service', () => ({
   assetsService: { ...assetsModule.assetsService, gcSoftDeleted: async () => undefined },
 }))
 
-type ScheduledCron = { cron: string }
+type ScheduledCron = { cron: string; scheduledTime?: number }
 type ScheduledHandler = (controller: ScheduledCron, env: Env, ctx: ExecutionContext) => Promise<void>
 
 let importCounter = 0
 async function getScheduled(): Promise<ScheduledHandler> {
   importCounter += 1
-  const mod = await import(`../../main?bypass=${Date.now()}-${importCounter}`)
+  const mod = await import(`../../main?cb=${Date.now()}-${importCounter}`)
   return mod.scheduled as ScheduledHandler
 }
 
@@ -119,9 +119,16 @@ describe('ai_import_purge dispatch plan (c1 item 6)', () => {
   it('names the purge sweep and binds it to exactly one cron slot', () => {
     expect(SWEEP_NAMES).toContain('ai_import_purge')
     const slots = Object.entries(CRON_SWEEPS).filter((entry) => entry[1].includes('ai_import_purge'))
-    expect(slots.map((entry) => entry[0])).toEqual(['*/15 * * * *'])
-    expect(sweepsForCron('*/15 * * * *')).toEqual({
-      sweeps: ['asset_gc', 'ai_import_purge'],
+    expect(slots.map((entry) => entry[0])).toEqual(['*/5 * * * *'])
+    // Outside the daily window the single trigger runs the frequent sweeps.
+    expect(sweepsForCron('*/5 * * * *', Date.UTC(2026, 0, 1, 12, 0))).toEqual({
+      sweeps: [
+        'schedule_intents',
+        'webhook_outbox',
+        'asset_gc',
+        'ai_import_purge',
+        'rag_reindex',
+      ],
       known: true,
     })
   })
@@ -136,11 +143,11 @@ describe('ai_import_purge dispatch plan (c1 item 6)', () => {
 })
 
 describe('ai_import_purge runs from worker.scheduled', () => {
-  it('deletes the R2 object and stamps the ledger when the 15-minute trigger fires', async () => {
+  it('deletes the R2 object and stamps the ledger when the 5-minute trigger fires', async () => {
     const db = await seedExpiringSource()
     const scheduled = await getScheduled()
 
-    await scheduled({ cron: '*/15 * * * *' }, workerEnv, executionCtx)
+    await scheduled({ cron: '*/5 * * * *', scheduledTime: Date.UTC(2026, 0, 1, 12, 0) }, workerEnv, executionCtx)
 
     expect(mediaDelete).toHaveBeenCalledWith('tenant-c1p/uploads/c1p-source/spec.pdf')
     // The sweep is handed to the execution context (the asset_gc shape) so a truncated
@@ -159,17 +166,17 @@ describe('ai_import_purge runs from worker.scheduled', () => {
     expect(row?.audit).toMatchObject({ reason: 'retention_window_elapsed', r2KeyDeleted: true })
   })
 
-  it('does not purge on a trigger the plan never assigned it to', async () => {
+  it('still purges via the unknown-cron fallback (legacy configs recover everything)', async () => {
     const db = await seedExpiringSource()
     const scheduled = await getScheduled()
 
-    await scheduled({ cron: '*/5 * * * *' }, workerEnv, executionCtx)
+    await scheduled({ cron: '0 2 * * *' }, workerEnv, executionCtx)
 
-    expect(mediaDelete).not.toHaveBeenCalled()
-    const stamped = await db
-      .select({ id: aiImportSources.id })
+    expect(mediaDelete).toHaveBeenCalledWith('tenant-c1p/uploads/c1p-source/spec.pdf')
+    const [row] = await db
+      .select({ purgedAt: aiImportSources.purgedAt })
       .from(aiImportSources)
-      .where(and(eq(aiImportSources.id, 'c1p-source'), isNotNull(aiImportSources.purgedAt)))
-    expect(stamped).toHaveLength(0)
+      .where(eq(aiImportSources.id, 'c1p-source'))
+    expect(row?.purgedAt).not.toBeNull()
   })
 })

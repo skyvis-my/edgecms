@@ -109,7 +109,22 @@ async function runWithConcurrency<T>(
   fn: (item: T) => Promise<void>
 ) {
   for (let i = 0; i < items.length; i += concurrency) {
-    await Promise.all(items.slice(i, i + concurrency).map((item) => fn(item)))
+    // Per-message isolation: one poison message rejecting must not abort
+    // its chunk mates (Promise.all rejects fast and strands in-flight
+    // siblings unawaited). Settle every item, log rejections with the
+    // item index, and let the platform redeliver only the unacked ones.
+    const settled = await Promise.allSettled(
+      items.slice(i, i + concurrency).map((item) => fn(item))
+    )
+    settled.forEach((result, offset) => {
+      if (result.status === 'rejected') {
+        logger.error('webhook_queue_message_processing_rejected', {
+          batchIndex: i + offset,
+          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+        })
+        incrementMetric('webhook_queue_message_rejected_total')
+      }
+    })
   }
 }
 
@@ -785,13 +800,27 @@ export async function handleQueue(
       const result = await deliverWebhook(effectiveMessage)
 
       if (result.success) {
-        // Delivery succeeded — record as 'delivered'
-        await recordDelivery(orm, {
-          ...deliveryValues,
-          status: 'delivered',
-          responseStatus: result.status,
-          responseBody: result.body,
-        })
+        // Delivery succeeded — record as 'delivered'. If the ledger write
+        // fails, the receiver ALREADY has the event: ack-and-log instead of
+        // throwing into the retry gate, which would redeliver (duplicate
+        // POST after lease expiry) and eventually dead-letter a webhook
+        // that actually delivered. The ledger gap stays visible via log +
+        // metric; the outbox row was already settled at queue-send time.
+        try {
+          await recordDelivery(orm, {
+            ...deliveryValues,
+            status: 'delivered',
+            responseStatus: result.status,
+            responseBody: result.body,
+          })
+        } catch (recordError) {
+          incrementMetric('webhook_delivery_record_failed_after_success_total')
+          logger.error('webhook_delivery_record_failed_after_success', {
+            webhookId: message.webhookId,
+            eventId: message.eventPayload.id,
+            error: recordError instanceof Error ? recordError.message : String(recordError),
+          })
+        }
 
         // Acknowledge the message to remove it from the queue
         msg.ack()
@@ -808,14 +837,25 @@ export async function handleQueue(
           const delaySeconds = jitteredBackoffDelay(currentAttempt, result.retryAfterSeconds)
           const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString()
 
-          // Record the failed attempt
-          await recordDelivery(orm, {
-            ...deliveryValues,
-            status: 'pending',
-            nextRetryAt,
-            responseStatus: result.status,
-            responseBody: result.body,
-          })
+          // Record the failed attempt. A ledger failure here must not
+          // skip the retry below — the receiver never succeeded, so
+          // re-POSTing on redelivery is the correct outcome regardless.
+          try {
+            await recordDelivery(orm, {
+              ...deliveryValues,
+              status: 'pending',
+              nextRetryAt,
+              responseStatus: result.status,
+              responseBody: result.body,
+            })
+          } catch (recordError) {
+            incrementMetric('webhook_delivery_record_failed_total')
+            logger.error('webhook_delivery_record_failed', {
+              webhookId: message.webhookId,
+              eventId: message.eventPayload.id,
+              error: recordError instanceof Error ? recordError.message : String(recordError),
+            })
+          }
 
           // Retry the message through the shared budget gate. With today's
           // constants maxRetries <= QUEUE_MAX_RETRIES < the final platform

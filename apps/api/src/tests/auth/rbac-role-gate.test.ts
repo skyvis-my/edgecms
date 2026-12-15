@@ -35,7 +35,7 @@ vi.mock('../../auth/rbac.service', () => ({
 
 // Cache-busted import: @/app (loaded by app/main tests) binds the real
 // rbac.controller; a plain import would reuse that copy with real auth.
-const { rbacController } = await import(`../../auth/rbac.controller?bypass=${Date.now()}`)
+const { rbacController } = await import(`../../auth/rbac.controller`)
 const { setCachedMembership } = await import('../../tenants/tenant-cache')
 
 const mockTenantCtx = {

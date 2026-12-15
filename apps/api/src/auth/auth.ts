@@ -52,7 +52,7 @@ type SessionRevocationContext = {
  * adapter primitives better-auth's own `/revoke-other-sessions` endpoint uses
  * (dist/api/routes/session.mjs:469-478), never raw SQL against the session table.
  */
-async function revokeOtherSessionsAfterPasswordChange(
+export async function revokeOtherSessionsAfterPasswordChange(
   rawContext: SessionRevocationContext
 ): Promise<void> {
   const path = typeof rawContext.path === 'string' ? rawContext.path : ''
@@ -82,7 +82,13 @@ async function revokeOtherSessionsAfterPasswordChange(
     logger.warn('change_password_session_revocation_skipped', {
       detail: 'internal session adapter unavailable; other sessions stay live',
     })
-    return
+    // Degraded contract: the password is already rotated, but reporting
+    // success while other (possibly hijacked) sessions stay live is false
+    // assurance. Fail visibly instead; the victim signs in again with the
+    // new password and can review sessions from a clean login.
+    throw new Error(
+      'Password session revocation unavailable: other sessions may still be live; sign in again with your new password'
+    )
   }
 
   try {
@@ -90,17 +96,38 @@ async function revokeOtherSessionsAfterPasswordChange(
     const others = (await listSessions(userId)).filter(
       (session) => new Date(session.expiresAt).getTime() > now && session.token !== currentToken
     )
-    await Promise.all(others.map((session) => deleteSession(session.token)))
+    // Attempt every delete even when one fails, so a single bad row does
+    // not strand the remaining revocations.
+    const results = await Promise.allSettled(
+      others.map((session) => deleteSession(session.token))
+    )
+    const failed = results.filter((result) => result.status === 'rejected')
+    if (failed.length > 0) {
+      throw new Error(`${failed.length} session delete(s) failed`)
+    }
     logger.info('change_password_other_sessions_revoked', { revoked: others.length })
   } catch (error) {
-    // The password itself is already rotated; failing the request would tell the
-    // victim nothing useful and leave them on the old credential. Revocation
-    // state is unknown from here, so it is logged and counted, not swallowed.
+    // The password itself is already rotated, so the caller must not be
+    // told the change simply failed. But silent success is worse: a
+    // hijacker's session would outlive the password change by days.
+    // End the caller's own session too (forces re-login with the new
+    // password on this device), then fail visibly with the degraded
+    // contract above.
     incrementMetric('change_password_session_revocation_failed_total', { reason: 'adapter_error' })
     logger.warn('change_password_session_revocation_failed', {
       error: error instanceof Error ? error.message : String(error),
       detail: 'password rotated but other sessions may still be live',
     })
+    try {
+      await deleteSession(currentToken)
+    } catch (ownError) {
+      logger.warn('change_password_own_session_revoke_failed', {
+        error: ownError instanceof Error ? ownError.message : String(ownError),
+      })
+    }
+    throw new Error(
+      'Password session revocation failed: other sessions may still be live; sign in again with your new password'
+    )
   }
 }
 

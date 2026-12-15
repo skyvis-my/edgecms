@@ -8,7 +8,7 @@ import {
 } from './access-token'
 import { getCookie } from './cookies'
 import { logger } from './logger'
-import { clearQueryCache } from './query-client'
+import { clearQueryCache, invalidateDashboardAfterWrite } from './query-client'
 import { isValidTenantSlug } from './tenant-slug'
 import {
   ACTIVE_TENANT_STORAGE_KEY,
@@ -83,7 +83,7 @@ if (typeof window !== 'undefined') {
     clearAccessTokens()
     // Drop the previous tenant's cached data so it can never render under
     // the new tenant (query keys are tenant-scoped, but clear eagerly).
-    clearQueryCache()
+    clearQueryCache('workspace-switch')
   })
   window.addEventListener('storage', (event) => {
     if (event.key === ACTIVE_TENANT_STORAGE_KEY) {
@@ -287,6 +287,10 @@ async function request<T>(
       message: response.statusText || 'Request failed',
       body: payload,
     })
+  }
+
+  if (!SAFE_METHODS.has(method) && (!isApiEnvelope(payload) || payload.success)) {
+    invalidateDashboardAfterWrite(path)
   }
 
   if (isApiEnvelope(payload)) {

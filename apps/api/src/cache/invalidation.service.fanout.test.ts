@@ -18,7 +18,7 @@ vi.mock('@/entries/entries.repository', () => ({
 }))
 
 const { invalidateByTags, INVALIDATION_FANOUT_CONCURRENCY, INVALIDATION_FANOUT_WARN_AFTER } =
-  await import(`./invalidation.service?bypass=${Date.now()}`)
+  await import(`./invalidation.service`)
 
 const db = {} as Database
 const kv = {} as KVNamespace

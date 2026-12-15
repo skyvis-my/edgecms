@@ -256,9 +256,16 @@ async function rollbackUploadedKeys(
     error: unknown
     /** Destructive DB step run immediately after the durable intent lands. */
     afterIntent?: () => Promise<unknown>
+    /**
+     * The pre-put GC intent already durably covers every key: finalise those
+     * rows in place instead of enqueueing duplicates per key.
+     */
+    alreadyDurable?: boolean
   }
 ): Promise<void> {
-  const durable = await r2GcRepository.enqueueKeys(db, tenantScope, keys).catch(() => false)
+  const durable =
+    opts.alreadyDurable ??
+    (await r2GcRepository.enqueueKeys(db, tenantScope, keys).catch(() => false))
   if (durable) incrementMetric('asset_gc_rollback_enqueued_total', { phase: opts.phase })
 
   // Row removal stays best-effort by design — the caller-facing error must
@@ -643,6 +650,23 @@ export const assetsService = {
       })
     }
 
+    // Durable GC intent BEFORE the first R2 write (same ordering as
+    // hardDelete): an eviction between put and createAsset otherwise
+    // orphans objects no sweep can see (nothing lists R2). On success the
+    // pending intents name live keys and sweepR2GcOutbox's live-row guard
+    // retires them without deleting. A failed enqueue only downgrades to
+    // the previous rollback-only behavior, so it never blocks the upload.
+    const gcIntentKeys = [originalKey, ...variantRows.map((variant) => variant.objectKey)]
+    const durableGcIntent = await r2GcRepository
+      .enqueueKeys(db, tenantScope, gcIntentKeys)
+      .catch(() => false)
+    if (!durableGcIntent) {
+      logger.warn('asset_upload_gc_intent_failed', {
+        assetId,
+        detail: 'upload proceeding without durable GC intent; rollback path still enqueues on failure',
+      })
+    }
+
     await r2.put(originalKey, originalBytes, {
       httpMetadata: { contentType: mimeType },
     })
@@ -676,6 +700,7 @@ export const assetsService = {
         phase: 'upload_original',
         assetId,
         error: err,
+        alreadyDurable: durableGcIntent,
       })
       throw err
     }
@@ -711,6 +736,7 @@ export const assetsService = {
         assetId,
         context: { variantCount: uploadedVariantKeys.length },
         error: err,
+        alreadyDurable: durableGcIntent,
         afterIntent: () => db.delete(assets).where(eq(assets.id, assetId)),
       })
       throw err
@@ -1299,6 +1325,20 @@ export const assetsService = {
     tenantId?: string
   ) {
     const tenantScope = tenantId ?? 'global'
+    const asset = await assetsRepository.findById(db, id, tenantScope)
+    if (!asset) {
+      return null
+    }
+    // Published-reference gate: draft-only media must not resolve
+    // anonymously just because slug+UUID are known.
+    const referenced = await assetsRepository.hasPublishedReference(db, {
+      assetId: asset.id,
+      filename: asset.filename,
+      tenantId: tenantScope,
+    })
+    if (!referenced) {
+      return null
+    }
     const assetVariant = await assetsRepository.findVariant(db, id, variant, format, tenantScope)
     if (!assetVariant) {
       return null
@@ -1327,6 +1367,15 @@ export const assetsService = {
   > {
     const asset = await assetsRepository.findById(db, id, tenantId)
     if (!asset) {
+      return { success: false, error: { message: 'Asset not found' } }
+    }
+
+    const referenced = await assetsRepository.hasPublishedReference(db, {
+      assetId: asset.id,
+      filename: asset.filename,
+      tenantId: tenantId ?? 'global',
+    })
+    if (!referenced) {
       return { success: false, error: { message: 'Asset not found' } }
     }
 

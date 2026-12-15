@@ -8,6 +8,16 @@ async function bearerToken(): Promise<string> {
   return `Bearer ${token}`
 }
 
+// Tenant-bound token: playground/introspection on a tenant mount now
+// requires an editor+ membership in that tenant (or a token bound to it).
+async function tenantBearerToken(): Promise<string> {
+  const token = await createAccessToken(
+    { sub: 'user-1', role: 'viewer', tid: 'tenant-acme', tsl: 'acme', trl: 'editor' },
+    JWT_SECRET
+  )
+  return `Bearer ${token}`
+}
+
 const mockCollectionsRepository = {
   findAll: vi.fn(),
 }
@@ -28,6 +38,16 @@ vi.mock('@/entries/entries.repository', () => ({
   entriesRepository: mockEntriesRepository,
 }))
 
+vi.mock('@/tenants/tenant-context', async () => {
+  // Computed specifier: query suffix loads the real module beside the
+  // mock at runtime without tsc trying to resolve the suffixed path.
+  const actual = (await import('@/tenants/tenant-context' + '?actual=1')) as any
+  return {
+    ...actual,
+    resolveRequestMembershipRole: vi.fn(async () => 'editor'),
+  }
+})
+
 vi.mock('cloudflare:workers', () => ({
   env: {
     DB: {} as D1Database,
@@ -38,7 +58,7 @@ vi.mock('cloudflare:workers', () => ({
 }))
 
 const { graphqlController } = await import(
-  `../../graphql/graphql.controller?bypass=${Date.now()}`
+  `../../graphql/graphql.controller`
 )
 const { clearGraphQLSchemaCache } = await import(
   '../../graphql/graphql-schema.builder'
@@ -106,7 +126,7 @@ describe('GraphQL Controller & GraphiQL Playground', () => {
   it('renders GraphiQL HTML for authenticated tenant-scoped GET', async () => {
     const response = await app.handle(
       new Request('http://localhost/api/tenants/acme/api/graphql', {
-        headers: { accept: 'text/html', authorization: await bearerToken() },
+        headers: { accept: 'text/html', authorization: await tenantBearerToken() },
       })
     )
 

@@ -27,7 +27,7 @@ vi.mock('@/scheduling/ttl.service', () => ({ computeDynamicTTL }))
 vi.mock('@/assets/assets.service', () => ({ assetsService }))
 
 const { publicService, INFLIGHT_SNAPSHOT_REQUEST_CAP, getInflightSnapshotRequestCount } =
-  await import(`./public.service?bypass=${Date.now()}`)
+  await import(`./public.service`)
 
 const db = {} as Database
 const kv = {} as KVNamespace

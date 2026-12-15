@@ -94,7 +94,7 @@ describe('executeSyncPushCommands context threading', () => {
     expect(findEntryByIdFn).toHaveBeenCalledWith(db, 'e1', 'tenant-acme')
   })
 
-  it('global channel conflict reads use global (undefined) scope, not another tenant', async () => {
+  it('global channel conflict reads use the global partition scope, not another tenant', async () => {
     const executeCommandFn = vi.fn().mockResolvedValue({
       commandId: 'c1',
       type: 'updateEntry',
@@ -114,6 +114,6 @@ describe('executeSyncPushCommands context threading', () => {
       findEntryByIdFn,
     })
 
-    expect(findEntryByIdFn).toHaveBeenCalledWith(db, 'e1', undefined)
+    expect(findEntryByIdFn).toHaveBeenCalledWith(db, 'e1', 'global')
   })
 })

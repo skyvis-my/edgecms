@@ -104,7 +104,7 @@ export function VersionHistory({
                   >
                     <ScrollArea className='h-[400px]'>
                       <div className='space-y-3'>
-                        {data.data.map((version) => (
+                        {(data.versions ?? []).map((version) => (
                           <div
                             key={version.id}
                             className={`p-3 border rounded-md hover:bg-accent transition-colors ${
@@ -142,11 +142,6 @@ export function VersionHistory({
                                       <span>{version.createdBy}</span>
                                     </div>
                                   )}
-                                  {version.changeSummary && (
-                                    <p className='text-xs text-muted-foreground mt-1'>
-                                      {version.changeSummary}
-                                    </p>
-                                  )}
                                 </label>
                               </div>
 
@@ -175,7 +170,7 @@ export function VersionHistory({
                   </RadioGroup>
                 </div>
 
-                {data.meta.pagination.hasMore && (
+                {data.page * data.perPage < data.total && (
                   <>
                     <Separator />
                     <Button

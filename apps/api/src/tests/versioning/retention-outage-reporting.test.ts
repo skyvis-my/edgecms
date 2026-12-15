@@ -29,9 +29,9 @@ vi.mock('@/entries/entries.repository', () => ({
 }))
 
 const { retentionService, isRetentionInconclusive, RETENTION_INCONCLUSIVE_REASON } =
-  await import(`../../versioning/retention.service?bypass=${Date.now()}`)
+  await import(`../../versioning/retention.service`)
 // Imported WITHOUT a cache-buster so getMetric reads the same module instance the service
-// increments; a second `?bypass=` copy would read a different counters Map.
+// increments; a second `` copy would read a different counters Map.
 const { getMetric } = await import('@/observability/metrics')
 
 import type { Database } from '@/database/db'

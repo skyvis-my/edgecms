@@ -31,6 +31,7 @@ vi.mock('@/auth/auth.middleware', () => ({
   betterAuthPlugin: new Elysia(),
 }))
 vi.mock('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: (ctx: unknown) =>
     typeof ctx === 'object' &&
     ctx !== null &&
@@ -67,8 +68,8 @@ vi.mock('../../assets/assets.service', () => ({
 
 import { assetsService } from '../../assets/assets.service'
 
-const { assetsController } = await import(`../../assets/assets.controller?bypass=${Date.now()}`)
-const { buildOriginalKey } = await import(`../../assets/r2-keys?bypass=${Date.now()}`)
+const { assetsController } = await import(`../../assets/assets.controller`)
+const { buildOriginalKey } = await import(`../../assets/r2-keys`)
 
 const mockService = assetsService as unknown as {
   upload: ReturnType<typeof vi.fn>

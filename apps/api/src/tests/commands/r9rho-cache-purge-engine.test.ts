@@ -80,8 +80,8 @@ mock.module('@/plugins/plugin-registry', () => ({
 import { handlePublishNow } from '../../commands/handlers/publishing-handlers'
 import { eventBus } from '@/webhooks/event-bus'
 
-const { executeCommand } = await import(`../../commands/engine?bypass=${Date.now()}`)
-const { getMetric, resetMetrics } = await import('@/observability/metrics')
+const { executeCommand } = (await import(`../../commands/engine`)) as any
+const { getMetric, resetMetrics } = (await import('@/observability/metrics')) as any
 
 const mockPublishNow = handlePublishNow as unknown as ReturnType<typeof mock>
 

@@ -1,5 +1,6 @@
 import type { PluginCapability, PluginHookContext } from '@edgecms/plugin-sdk'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
+import { isPrivateOrLocalHost } from '@/webhooks/webhook-destination-policy'
 
 export const VALID_PLUGIN_CAPABILITIES: ReadonlySet<PluginCapability> = new Set([
   'content:read',
@@ -13,8 +14,18 @@ const SENSITIVE_KEY_PATTERNS = [
   /secret/i,
   /token/i,
   /password/i,
+  /passwd/i,
+  /^pwd$/i,
   /credential/i,
-  /key/i,
+  /api[_-]?key/i,
+  /private[_-]?key/i,
+  /access[_-]?key/i,
+  /(?<![a-z])key(?![a-z])/i,
+  /email/i,
+  /auth/i,
+  /cookie/i,
+  /session/i,
+  /jwt/i,
   /^db$/i,
   /^cf_api/i,
   /^cloudflare_account/i,
@@ -147,6 +158,10 @@ export class UntrustedPluginSandboxAdapter {
   }
 
   private isSsrfTarget(hostname: string): boolean {
+    // Shared webhook-policy ranges (CGNAT, documentation/benchmark spans,
+    // IPv4-mapped forms, fail-closed unparseable IPv6) on top of the
+    // legacy checks below.
+    if (isPrivateOrLocalHost(hostname)) return true
     const raw = hostname.toLowerCase().trim()
     const lower = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw
 
@@ -247,12 +262,48 @@ export class UntrustedPluginSandboxAdapter {
               ? input
               : new URL(input.url)
 
-        // Block SSRF to loopback and cloud metadata endpoints
-        if (this.isSsrfTarget(targetUrl.hostname) && !this.allowedHostnames.has(targetUrl.hostname)) {
-          throw new Error(`Access to private or local network address '${targetUrl.hostname}' is prohibited`)
+        const assertSafeTarget = (url: URL) => {
+          if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+            throw new Error(`Blocked non-http(s) fetch target '${url.protocol}//${url.hostname}'`)
+          }
+          // Block SSRF to loopback and cloud metadata endpoints
+          if (this.isSsrfTarget(url.hostname) && !this.allowedHostnames.has(url.hostname)) {
+            throw new Error(`Access to private or local network address '${url.hostname}' is prohibited`)
+          }
         }
+        assertSafeTarget(targetUrl)
 
-        return this.fetchProvider(input, init)
+        // Manual redirect follow: every hop is re-validated, so a public
+        // URL cannot bounce the plugin into a private/metadata target.
+        // Bodies are not replayed across hops (init passes through; 303
+        // becomes GET), which matches plugin GET-ingestion usage.
+        let currentInput: string | URL | Request = input
+        let currentInit: RequestInit | undefined = init
+        let currentUrl = targetUrl
+        for (let hop = 0; hop <= 5; hop++) {
+          const response = await this.fetchProvider(currentInput, {
+            ...currentInit,
+            redirect: 'manual',
+          })
+          if (![301, 302, 303, 307, 308].includes(response.status)) {
+            return response
+          }
+          const location = response.headers?.get?.('location')
+          if (!location) return response
+          if (hop === 5) {
+            throw new Error('Plugin safeFetch exceeded 5 redirects')
+          }
+          const nextUrl = new URL(location, currentUrl)
+          assertSafeTarget(nextUrl)
+          currentUrl = nextUrl
+          currentInit = {
+            ...currentInit,
+            method: response.status === 303 ? 'GET' : currentInit?.method,
+            redirect: 'manual',
+          }
+          currentInput = nextUrl
+        }
+        throw new Error('Plugin safeFetch exceeded 5 redirects')
       },
     }
   }

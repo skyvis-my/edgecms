@@ -8,7 +8,7 @@ vi.mock('@/entries/entries.repository', () => ({
   },
 }))
 
-const { retentionService } = await import(`./retention.service?bypass=${Date.now()}`)
+const { retentionService } = await import(`./retention.service`)
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 

@@ -22,9 +22,9 @@ const mockRbacRepository = {
 }
 vi.mock('../../auth/rbac.repository', () => ({ rbacRepository: mockRbacRepository }))
 
-const { rbacService } = await import(`../../auth/rbac.service?bypass=${Date.now()}`)
+const { rbacService } = await import(`../../auth/rbac.service`)
 const { authorizeApiRequest, createAuthorizationAbility } = await import(
-  `../../auth/authorization?bypass=${Date.now()}`
+  `../../auth/authorization`
 )
 
 describe('r3b: conditions are never silently ignored', () => {

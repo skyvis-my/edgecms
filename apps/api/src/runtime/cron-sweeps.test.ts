@@ -1,41 +1,59 @@
 /**
  * Per-sweep cron dispatch regression (round-1 runtime gates fix #2).
  * Hypotheses:
- * - H1: each configured cron runs ONLY its own sweeps (no all-sweeps fan-out
- *   on every trigger, which multiplied D1/R2/KV work 4x per 5 minutes).
+ * - H1: the single configured cron runs the frequent sweeps on every tick
+ *   and the daily pair only inside the 03:00 UTC scheduledTime window (no
+ *   all-sweeps fan-out on every tick, which multiplied D1/R2/KV work).
  * - H2: an unknown/legacy cron still runs every sweep (recovery must not
  *   silently no-op) and is flagged as unknown for logging.
  * - H3: wrangler.toml staging/production triggers stay in sync with the plan.
  */
 import { describe, expect, it } from 'bun:test'
-import { CRON_SWEEPS, RETENTION_PRUNE_BUDGET, SWEEP_NAMES, sweepsForCron } from './cron-sweeps'
+import {
+  CRON_SWEEPS,
+  DAILY_SWEEPS,
+  RETENTION_PRUNE_BUDGET,
+  SWEEP_NAMES,
+  isDailySweepWindow,
+  sweepsForCron,
+} from './cron-sweeps'
+
+const FREQUENT_SWEEPS = [
+  'schedule_intents',
+  'webhook_outbox',
+  'asset_gc',
+  'ai_import_purge',
+  'rag_reindex',
+] as const
 
 describe('sweepsForCron', () => {
-  it('dispatches the 5-minute cron to schedule intents + webhook outbox only', () => {
+  it('dispatches the single 5-minute cron to the frequent sweeps outside the daily window', () => {
+    expect(sweepsForCron('*/5 * * * *', Date.UTC(2026, 0, 1, 12, 0))).toEqual({
+      sweeps: [...FREQUENT_SWEEPS],
+      known: true,
+    })
+  })
+
+  it('adds the daily sweeps inside the 03:00 UTC window', () => {
+    expect(sweepsForCron('*/5 * * * *', Date.UTC(2026, 0, 1, 3, 30))).toEqual({
+      sweeps: [...SWEEP_NAMES],
+      known: true,
+    })
+  })
+
+  it('without a scheduledTime the daily sweeps stay off (test doubles must not drain nightly)', () => {
     expect(sweepsForCron('*/5 * * * *')).toEqual({
-      sweeps: ['schedule_intents', 'webhook_outbox'],
+      sweeps: [...FREQUENT_SWEEPS],
       known: true,
     })
   })
 
-  it('dispatches the 15-minute cron to asset GC plus the expired import source purge', () => {
-    expect(sweepsForCron('*/15 * * * *')).toEqual({
-      sweeps: ['asset_gc', 'ai_import_purge'],
-      known: true,
-    })
-  })
-
-  it('treats the removed 30-minute trigger as unknown (legacy fallback)', () => {
-    const result = sweepsForCron('*/30 * * * *')
-    expect(result.known).toBe(false)
-    expect([...result.sweeps]).toEqual([...SWEEP_NAMES])
-  })
-
-  it('dispatches the daily cron to cache tags plus the retention prune', () => {
-    expect(sweepsForCron('7 3 * * *')).toEqual({
-      sweeps: ['cache_tags', 'retention_prune'],
-      known: true,
-    })
+  it('treats the removed 15-minute and 30-minute triggers as unknown (legacy fallback)', () => {
+    for (const legacy of ['*/15 * * * *', '*/30 * * * *', '7 3 * * *']) {
+      const result = sweepsForCron(legacy, Date.UTC(2026, 0, 1, 12, 0))
+      expect(result.known).toBe(false)
+      expect([...result.sweeps]).toEqual([...SWEEP_NAMES])
+    }
   })
 
   it('falls back to ALL sweeps for an unknown cron and flags it', () => {
@@ -47,19 +65,30 @@ describe('sweepsForCron', () => {
   it('covers every sweep exactly once across the plan', () => {
     const planned = Object.values(CRON_SWEEPS).flat()
     expect([...planned].sort()).toEqual([...SWEEP_NAMES].sort())
+    // The daily pair rides the same single trigger, gated by scheduledTime.
+    expect(DAILY_SWEEPS).toEqual(['cache_tags', 'retention_prune'])
   })
 })
 
-// R9-M4 regression: the step crons */5, */15 and */30 all fire at the top of 03:00 UTC.
-// The daily retention prune runs a 20s drain loop (RETENTION_PRUNE_BUDGET.deadlineMs), so
-// sharing a minute inside that window with the step sweeps — Worker invocations competing
-// for D1 connections — is exactly when it is most likely to hit its deadline and report an
-// inconclusive drain. The schedule was moved to 03:07. This invariant is computed from the
-// CRON_SWEEPS keys themselves: no punctual schedule (fixed minute AND fixed hour) may share
-// a firing minute inside 03:00–03:14 with any other schedule. Step-vs-step overlap at the
-// window edges is the pre-existing, deliberate cadence design and stays tolerated. The test
-// therefore passes for any future non-coincident minute and fails the moment a punctual
-// schedule is moved back onto a minute another schedule already fires (e.g. 0 3 * * *).
+describe('isDailySweepWindow', () => {
+  it('covers exactly the 03:00-03:55 UTC slots', () => {
+    expect(isDailySweepWindow(Date.UTC(2026, 0, 1, 2, 55))).toBe(false)
+    expect(isDailySweepWindow(Date.UTC(2026, 0, 1, 3, 0))).toBe(true)
+    expect(isDailySweepWindow(Date.UTC(2026, 0, 1, 3, 55))).toBe(true)
+    expect(isDailySweepWindow(Date.UTC(2026, 0, 1, 4, 0))).toBe(false)
+    expect(isDailySweepWindow(new Date(Date.UTC(2026, 0, 1, 3, 30)))).toBe(true)
+    expect(isDailySweepWindow(undefined)).toBe(false)
+  })
+})
+
+// R9-M4 regression (retired shape, invariant kept): the step crons */5, */15 and */30 all
+// fired at the top of 03:00 UTC. The daily retention prune runs a 20s drain loop
+// (RETENTION_PRUNE_BUDGET.deadlineMs), so sharing a minute inside that window with parallel
+// invocations competing for D1 connections is exactly when it is most likely to hit its
+// deadline and report an inconclusive drain. There is now ONE trigger, so no coincidence is
+// possible by construction — but the invariant stays as a guard: if a second, punctual
+// schedule is ever reintroduced, it must not land on a minute the step cron already fires
+// inside 03:00–03:14. Computed from the CRON_SWEEPS keys themselves.
 describe('03:00–03:14 coincidence window', () => {
   const WINDOW_START = 0
   const WINDOW_END = 14

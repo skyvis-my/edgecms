@@ -4,7 +4,7 @@ const createDb = vi.fn((binding) => ({ binding }))
 
 vi.mock('@/database/db', () => ({ createDb }))
 
-const { resolveTenantBindings } = await import(`../../tenants/tenant-context?bypass=${Date.now()}`)
+const { resolveTenantBindings } = (await import(`../../tenants/tenant-context`)) as any
 
 describe('tenant binding resolution', () => {
   it('resolves tenant-specific KV/R2/D1 bindings', async () => {

@@ -33,6 +33,7 @@ mock.module('@/auth/auth.middleware', () => ({
   }),
 }))
 mock.module('@/tenants/tenant-context', () => ({
+  resolveRequestMembershipRole: async () => undefined,
   hasTenantContext: mockHasTenantContext,
   resolveTenantBindings: () => ({ db: mockEnv.DB, kv: {} as KVNamespace, r2: {} as R2Bucket }),
 }))
@@ -47,7 +48,7 @@ mock.module('./users.service', () => ({
 }))
 
 async function loadUsersController() {
-  const module = await import(`./users.controller?bypass=${Date.now()}`)
+  const module = (await import(`./users.controller`)) as any
   return module.usersController
 }
 

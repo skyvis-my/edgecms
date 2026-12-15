@@ -64,10 +64,13 @@ describe('versioning api hooks', () => {
   })
 
   it('fetches versions list and respects disabled state for missing entry id', async () => {
-    const { useVersions } = await import(`./api?bypass=${Date.now()}`)
+    const { useVersions } = await import(`./api`)
     edenGet.mockResolvedValueOnce({
-      data: [],
-      meta: { pagination: { total: 0, page: 2, perPage: 10, hasMore: false } },
+      versions: [],
+      total: 0,
+      page: 2,
+      perPage: 10,
+      latestDiff: [],
     })
 
     const { wrapper } = createWrapper()
@@ -82,21 +85,17 @@ describe('versioning api hooks', () => {
   })
 
   it('fetches single version and version diff with enabled guards', async () => {
-    const { useVersion, useVersionDiff } = await import(`./api?bypass=${Date.now()}`)
+    const { useVersion, useVersionDiff } = await import(`./api`)
     edenGet
       .mockResolvedValueOnce({
         id: 'version_1',
         entryId: 'entry_1',
         version: 1,
         data: {},
-        slug: 'hello',
-        status: 'draft',
         createdAt: '2026-02-07T00:00:00.000Z',
         createdBy: null,
       })
-      .mockResolvedValueOnce({
-        diffs: [{ field: 'title', before: 'A', after: 'B', action: 'update' }],
-      })
+      .mockResolvedValueOnce([{ field: 'title', before: 'A', after: 'B', action: 'update' }])
 
     const { wrapper } = createWrapper()
 
@@ -119,16 +118,18 @@ describe('versioning api hooks', () => {
   })
 
   it('rolls back a version and invalidates related caches', async () => {
-    const { versionsKeys, useRollback } = await import(`./api?bypass=${Date.now()}`)
+    const { versionsKeys, useRollback } = await import(`./api`)
     edenPost.mockResolvedValueOnce({
-      id: 'version_2',
-      entryId: 'entry_1',
-      version: 2,
-      data: {},
-      slug: 'hello',
-      status: 'published',
-      createdAt: '2026-02-07T00:00:00.000Z',
-      createdBy: null,
+      entry: { id: 'entry_1' },
+      newVersion: {
+        id: 'version_2',
+        entryId: 'entry_1',
+        version: 2,
+        data: {},
+        createdAt: '2026-02-07T00:00:00.000Z',
+        createdBy: null,
+      },
+      message: 'Successfully rolled back to version 2',
     })
 
     const { wrapper, queryClient } = createWrapper()
@@ -144,7 +145,7 @@ describe('versioning api hooks', () => {
   })
 
   it('queues rollback mutation offline for sync replay', async () => {
-    const { useRollback } = await import(`./api?bypass=${Date.now()}`)
+    const { useRollback } = await import(`./api`)
     const { wrapper } = createWrapper()
     const { result } = renderHook(() => useRollback(), { wrapper })
 

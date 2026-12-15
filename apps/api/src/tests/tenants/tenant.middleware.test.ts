@@ -49,7 +49,7 @@ mock.module('@/auth/auth.middleware', () => ({
 
 // Cache-busted import: @/app (loaded by app/main tests) binds the real
 // tenant.middleware; a plain import would reuse that copy with real deps.
-const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${Date.now()}`)
+const { tenantMiddleware } = await import(`../../tenants/tenant.middleware`)
 const { setCachedFastActor, resetIsolateTenantCache } = await import('../../tenants/tenant-cache')
 
 describe('Tenant Middleware', () => {

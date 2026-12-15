@@ -54,7 +54,7 @@ const previewToken = {
 }
 vi.mock('@/public/preview-token', () => previewToken)
 
-const { publicController } = await import(`../../public/public.controller?bypass=${Date.now()}`)
+const { publicController } = await import(`../../public/public.controller`)
 
 const app = new Elysia().use(publicController)
 

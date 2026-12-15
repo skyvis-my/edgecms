@@ -4,6 +4,8 @@ import { clampCount } from '@/shared/utils/pagination'
 import { ENTRY_BATCH_MAX_IDS } from '@/entries/entries.repository'
 import { logger } from '@/observability/logger'
 import { assets, assetVariants } from '@/database/schema/assets.schema'
+import { collections, entries } from '@/database/schema'
+import { buildPublicVisibilityConditions } from '@/entries/visibility'
 
 export type AssetRow = typeof assets.$inferSelect
 export type AssetVariantRow = typeof assetVariants.$inferSelect
@@ -204,6 +206,40 @@ export const assetsRepository = {
     return { ...asset, variants }
   },
 
+  /**
+   * True when a publicly visible entry in this tenant references the
+   * asset by id or filename in its data JSON. Public variant delivery is
+   * gated on this check: assets have no visibility column, so without it
+   * draft-only media is anonymously servable by slug+UUID.
+   */
+  async hasPublishedReference(
+    db: Database,
+    args: { assetId: string; filename?: string; tenantId: string }
+  ): Promise<boolean> {
+    const tenantScope = resolveTenantScope(args.tenantId)
+    const needles = [args.assetId, args.filename].filter(
+      (value): value is string => typeof value === 'string' && value.length > 0
+    )
+    if (needles.length === 0) return false
+    const likeConditions = needles.map(
+      (needle) =>
+        sql`${entries.data} LIKE ${`%${escapeLikeLiteral(needle)}%`} ESCAPE ${LIKE_ESCAPE_CHAR}`
+    )
+    const rows = await db
+      .select({ id: entries.id })
+      .from(entries)
+      .innerJoin(collections, eq(entries.collectionId, collections.id))
+      .where(
+        and(
+          eq(collections.tenantId, tenantScope),
+          ...buildPublicVisibilityConditions(new Date().toISOString()),
+          or(...likeConditions)
+        )
+      )
+      .limit(1)
+    return rows.length > 0
+  },
+
   async findVariant(
     db: Database,
     assetId: string,
@@ -241,6 +277,15 @@ export const assetsRepository = {
           wrapped && typeof wrapped === 'object'
             ? (wrapped as AssetVariantRow)
             : (row as AssetVariantRow)
+        // Scope predicates mirror the join path where the row carries
+        // them (mock-driver rows may omit the columns; absent = unknown,
+        // present-and-mismatched = skip, never serve cross-tenant).
+        if (
+          (candidate as { tenantId?: string | null } | undefined)?.tenantId != null &&
+          (candidate as { tenantId?: string | null }).tenantId !== tenantScope
+        )
+          continue
+        if ((candidate as { deletedAt?: unknown } | undefined)?.deletedAt != null) continue
         if (candidate?.variant === variant && candidate?.format === format) return candidate
       }
       return undefined

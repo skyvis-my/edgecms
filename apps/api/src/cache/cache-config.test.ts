@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 
 const { getMemoryTTL, CACHE_NAMESPACE } = await import(
-  `../cache/cache-config?bypass=${Date.now()}`
+  `../cache/cache-config`
 )
 
 describe('cache-config', () => {

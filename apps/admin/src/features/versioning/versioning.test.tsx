@@ -16,8 +16,8 @@ vi.mock('@/lib/eden-client', () => ({
 }))
 
 // Dynamic imports to bypass cache
-const { VersionDiff } = await import(`./components/version-diff?bypass=${Date.now()}`)
-const { VersionHistory } = await import(`./components/version-history?bypass=${Date.now()}`)
+const { VersionDiff } = await import(`./components/version-diff`)
+const { VersionHistory } = await import(`./components/version-history`)
 
 const createTestQueryClient = () =>
   new QueryClient({
@@ -33,19 +33,14 @@ const mockVersions: EntryVersion[] = [
     entryId: 'entry1',
     version: 3,
     data: { title: 'Version 3' },
-    slug: 'test-entry',
-    status: 'published',
     createdAt: new Date(Date.now() - 3600000).toISOString(), // 1 hour ago
     createdBy: 'user@example.com',
-    changeSummary: 'Updated title',
   },
   {
     id: 'v2',
     entryId: 'entry1',
     version: 2,
     data: { title: 'Version 2' },
-    slug: 'test-entry',
-    status: 'draft',
     createdAt: new Date(Date.now() - 7200000).toISOString(), // 2 hours ago
     createdBy: 'user@example.com',
   },
@@ -54,8 +49,6 @@ const mockVersions: EntryVersion[] = [
     entryId: 'entry1',
     version: 1,
     data: { title: 'Version 1' },
-    slug: 'test-entry',
-    status: 'draft',
     createdAt: new Date(Date.now() - 86400000).toISOString(), // 1 day ago
     createdBy: 'admin@example.com',
   },
@@ -89,15 +82,11 @@ describe('VersionHistory', () => {
 
   it('renders version list with timestamps and version numbers', async () => {
     mockedEdenGet.mockResolvedValue({
-      data: mockVersions,
-      meta: {
-        pagination: {
-          total: 3,
-          page: 1,
-          perPage: 10,
-          hasMore: false,
-        },
-      },
+      versions: mockVersions,
+      total: 3,
+      page: 1,
+      perPage: 10,
+      latestDiff: [],
     })
 
     const queryClient = createTestQueryClient()
@@ -117,20 +106,15 @@ describe('VersionHistory', () => {
     expect(screen.getByText('Current')).toBeInTheDocument()
     const userEmails = screen.getAllByText('user@example.com')
     expect(userEmails.length).toBeGreaterThan(0)
-    expect(screen.getByText('Updated title')).toBeInTheDocument()
   })
 
   it('shows "Load More" button when there are more pages', async () => {
     mockedEdenGet.mockResolvedValue({
-      data: mockVersions.slice(0, 2),
-      meta: {
-        pagination: {
-          total: 3,
-          page: 1,
-          perPage: 2,
-          hasMore: true,
-        },
-      },
+      versions: mockVersions.slice(0, 2),
+      total: 3,
+      page: 1,
+      perPage: 2,
+      latestDiff: [],
     })
 
     const queryClient = createTestQueryClient()
@@ -148,15 +132,11 @@ describe('VersionHistory', () => {
 
   it('allows selecting two versions for comparison', async () => {
     mockedEdenGet.mockResolvedValue({
-      data: mockVersions,
-      meta: {
-        pagination: {
-          total: 3,
-          page: 1,
-          perPage: 10,
-          hasMore: false,
-        },
-      },
+      versions: mockVersions,
+      total: 3,
+      page: 1,
+      perPage: 10,
+      latestDiff: [],
     })
 
     const onDiffRequest = vi.fn()
@@ -191,15 +171,11 @@ describe('VersionHistory', () => {
 
   it('shows rollback button for non-current versions', async () => {
     mockedEdenGet.mockResolvedValue({
-      data: mockVersions,
-      meta: {
-        pagination: {
-          total: 3,
-          page: 1,
-          perPage: 10,
-          hasMore: false,
-        },
-      },
+      versions: mockVersions,
+      total: 3,
+      page: 1,
+      perPage: 10,
+      latestDiff: [],
     })
 
     const queryClient = createTestQueryClient()

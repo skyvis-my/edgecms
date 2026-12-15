@@ -38,7 +38,7 @@ vi.mock('./api', () => ({
   useTestWebhook: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }))
 
-const { WebhookForm } = await import(`./webhook-form?bypass=${Date.now()}`)
+const { WebhookForm } = await import(`./webhook-form`)
 
 function createWrapper() {
   const queryClient = new QueryClient({

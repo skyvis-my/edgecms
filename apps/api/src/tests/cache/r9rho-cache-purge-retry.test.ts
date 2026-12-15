@@ -43,9 +43,9 @@ vi.mock('@/relations/relations.resolver', () => ({
   relationsResolver: { populate: vi.fn(), populateMany: vi.fn() },
 }))
 
-const { invalidateByTags } = await import(`@/cache/invalidation.service?bypass=${Date.now()}`)
+const { invalidateByTags } = await import(`@/cache/invalidation.service`)
 const { snapshotService, sweepCacheTags } = await import(
-  `@/cache/snapshot.service?bypass=${Date.now()}`
+  `@/cache/snapshot.service`
 )
 
 const BASE_KEY = 't1:snapshot:posts:en:list:1:20:h'

@@ -70,8 +70,12 @@ const queryClient = new QueryClient({
       }
       if (isApiStatusError(error, 500)) {
         void showErrorToast('Internal Server Error!')
-        // Only navigate to error page in production to avoid disrupting HMR in development
-        if (import.meta.env.PROD) {
+        // Only a query rendered in the tree may hijack navigation (same
+        // rule as 403 below): background 500s (preload, viewport intent,
+        // post-mutation invalidation refetches) are scoped failures, and
+        // yanking the user to /500 mid-work destroys the very state the
+        // failing call was trying to protect.
+        if (import.meta.env.PROD && query.observers.length > 0) {
           router.navigate({ to: '/500' })
         }
       }

@@ -213,8 +213,8 @@ mock.module('@/ai/imports.service', () => ({
 let importCounter = 0
 async function getScheduled() {
   importCounter += 1
-  const mod = await import(`../../main?bypass=${Date.now()}-${importCounter}`)
-  return mod.scheduled as (controller: { cron: string }, env: Env, ctx: ExecutionContext) => Promise<void>
+  const mod = await import(`../../main?cb=${Date.now()}-${importCounter}`)
+  return mod.scheduled as (controller: { cron: string; scheduledTime?: number }, env: Env, ctx: ExecutionContext) => Promise<void>
 }
 
 const executionCtx = {
@@ -252,7 +252,7 @@ describe('retention_prune sweep records an inconclusive outcome for a deliveries
     const envAt = { ...workerEnv, DB: poisoningDb(harness.db, ['webhook_deliveries']) } as unknown as Env
 
     const scheduled = await getScheduled()
-    await scheduled({ cron: '7 3 * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *', scheduledTime: Date.UTC(2026, 0, 1, 3, 5) }, envAt, executionCtx)
 
     expect(lineHas('cron_sweep_ok', 'retention_prune')).toBe(false)
     expect(lineHas('cron_sweep_failed', 'retention_prune')).toBe(true)
@@ -267,7 +267,7 @@ describe('retention_prune sweep records an inconclusive outcome for a deliveries
     const envAt = { ...workerEnv, DB: harness.db } as unknown as Env
 
     const scheduled = await getScheduled()
-    await scheduled({ cron: '7 3 * * *' }, envAt, executionCtx)
+    await scheduled({ cron: '*/5 * * * *', scheduledTime: Date.UTC(2026, 0, 1, 3, 5) }, envAt, executionCtx)
 
     expect(lineHas('cron_sweep_ok', 'retention_prune')).toBe(true)
     expect(await deliveryCount()).toBe(1)

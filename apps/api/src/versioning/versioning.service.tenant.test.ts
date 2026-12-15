@@ -18,7 +18,7 @@ vi.mock('./retention.service', () => ({
   retentionService: { enforceRetention: vi.fn().mockResolvedValue({ deleted: 0, kept: 0, reason: '' }) },
 }))
 
-const { versioningService } = await import(`./versioning.service?bypass=${Date.now()}`)
+const { versioningService } = await import(`./versioning.service`)
 import type { Database } from '@/database/db'
 import { versioningRepository } from './versioning.repository'
 import { commandsRepository } from '@/commands/commands.repository'

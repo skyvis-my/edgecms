@@ -48,7 +48,7 @@ vi.mock('@/observability/logger', () => ({
 }))
 
 const { handlePublishNow, handleUnpublishNow } = await import(
-  `../../../commands/handlers/publishing-handlers?bypass=${Date.now()}`
+  `../../../commands/handlers/publishing-handlers`
 )
 
 import { entriesService } from '@/entries/entries.service'

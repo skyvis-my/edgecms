@@ -35,7 +35,7 @@ vi.mock('../../assets/assets.repository', () => ({
 
 import { assetsRepository } from '../../assets/assets.repository'
 
-const assetsServiceModule = await import(`../../assets/assets.service?bypass=${Date.now()}`)
+const assetsServiceModule = await import(`../../assets/assets.service`)
 const { assetsService } = assetsServiceModule
 const exportedChunk = (assetsServiceModule as unknown as { ASSET_GC_CHUNK_SIZE?: number })
   .ASSET_GC_CHUNK_SIZE

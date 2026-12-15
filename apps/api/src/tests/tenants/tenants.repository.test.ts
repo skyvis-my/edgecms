@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'bun:test'
 import { DEFAULT_ASSET_ALLOWED_MIME_TYPES } from '@/assets/file-policy'
 import type { Database } from '@/database/db'
 
-const { tenantsRepository } = await import(`../../tenants/tenants.repository?bypass=${Date.now()}`)
+const { tenantsRepository } = (await import(`../../tenants/tenants.repository`)) as any
 
 describe('tenantsRepository', () => {
   it('covers tenant CRUD and membership queries', async () => {

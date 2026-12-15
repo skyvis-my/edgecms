@@ -42,7 +42,7 @@ vi.mock('./publishing-effects', () => ({
   runPublishingEffects: vi.fn().mockResolvedValue(undefined),
 }))
 
-const { entriesService } = await import(`../../entries/entries.service?bypass=${Date.now()}`)
+const { entriesService } = await import(`../../entries/entries.service`)
 import type { Database } from '@/database/db'
 import { entriesRepository } from '@/entries/entries.repository'
 import { collectionsRepository } from '@/collections/collections.repository'

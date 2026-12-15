@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 
 const { getModel, getPrimaryProvider, hasAIProvider } = await import(
-  `../../../ai/providers/registry?bypass=${Date.now()}`
+  `../../../ai/providers/registry`
 )
 
 describe('AI Provider Registry', () => {

@@ -24,7 +24,7 @@ vi.mock('@/auth/auth.middleware', () => ({
 }))
 vi.mock('../../auth/rbac.service', () => ({ rbacService: mockRbacService }))
 
-const { rbacController } = await import(`../../auth/rbac.controller?bypass=${Date.now()}`)
+const { rbacController } = await import(`../../auth/rbac.controller`)
 
 const mockTenantCtx = {
   tenant: {

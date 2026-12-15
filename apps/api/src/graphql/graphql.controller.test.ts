@@ -102,7 +102,9 @@ describe('GraphiQL + introspection auth gating (regression)', () => {
   })
 
   it('allows authenticated POST introspection', async () => {
-    mockResolveActorSessionDetails.mockResolvedValue({ actorId: 'user-1' })
+    // Global-mount introspection requires an editor+ global role (see
+    // canAccessGraphQLIntrospection), matching the session GraphiQL test.
+    mockResolveActorSessionDetails.mockResolvedValue({ actorId: 'user-1', actorRole: 'admin' })
     const response = await app.handle(
       new Request('http://localhost/api/graphql', {
         method: 'POST',

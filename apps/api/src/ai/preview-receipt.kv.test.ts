@@ -29,7 +29,10 @@ function envelope(): CommandEnvelope {
   }
 }
 
-const KV_KEY = 'preview_receipt:'
+// Global-mount receipts are keyed under the 'global' partition prefix
+// (mint / verify-read / consumed-write parity — see
+// tests/mcp/mcp-receipt-kv-key-parity.test.ts).
+const KV_KEY = 'global:preview_receipt:'
 
 describe('preview receipt KV authority (cross-isolate replay protection)', () => {
   beforeEach(() => {
@@ -127,7 +130,7 @@ describe('preview receipt KV authority (cross-isolate replay protection)', () =>
       kv,
     })
     await markPreviewReceiptConsumed(receipt.receiptId, kv, 'tenant-a')
-    expect(store.has(`tenant-a:${KV_KEY}${receipt.receiptId}`)).toBe(true)
+    expect(store.has(`tenant-a:preview_receipt:${receipt.receiptId}`)).toBe(true)
 
     const verification = await verifyPreviewReceipt({
       receiptId: receipt.receiptId,

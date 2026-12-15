@@ -281,16 +281,16 @@ Two operational consequences worth knowing here:
 
 ## Rate Limit Tuning
 
-EdgeCMS uses Cloudflare's rate limiting capabilities. Adjust thresholds based on observed traffic patterns.
+EdgeCMS enforces rate limits in the application (`apps/api/src/auth/rate-limit.middleware.ts`). Cloudflare WAF rules are an additional edge layer only. They are not the source of truth, so keep WAF thresholds consistent with the application policies below.
 
 ### Default Rate Limits
 
 | Route Pattern | Limit | Window | Action |
 |---|---|---|---|
-| `/api/auth/*` | 20 requests | 60 seconds | 429 response |
-| `/api/tenants/*/public/*` | 100 requests | 60 seconds | 429 response |
-| `/api/tenants/*/admin/*` | 60 requests | 60 seconds | 429 response |
-| `/api/admin/*` | 30 requests | 60 seconds | 429 response |
+| `/api/auth/*` | 30 requests | 60 seconds | 429 response |
+| `/api/tenants/*/public/*` (public reads) | 300 requests | 60 seconds | 429 response |
+| `/api/tenants/*/admin/*` and admin mutations | 60 requests | 60 seconds | 429 response |
+| All other routes (default) | 120 requests | 60 seconds | 429 response |
 
 ### Adjusting Rate Limits
 

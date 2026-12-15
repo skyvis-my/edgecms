@@ -94,12 +94,6 @@ export function RollbackDialog({ entryId, version, onClose }: RollbackDialogProp
               <div className='bg-muted p-3 rounded-md max-h-[200px] overflow-y-auto'>
                 <div className='space-y-1 text-xs font-mono'>
                   <div>
-                    <span className='text-muted-foreground'>Slug:</span> {versionData.slug}
-                  </div>
-                  <div>
-                    <span className='text-muted-foreground'>Status:</span> {versionData.status}
-                  </div>
-                  <div>
                     <span className='text-muted-foreground'>Data:</span>
                     <pre className='mt-1 text-xs'>{JSON.stringify(versionData.data, null, 2)}</pre>
                   </div>

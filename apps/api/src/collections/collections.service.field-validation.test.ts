@@ -22,7 +22,7 @@ vi.mock('./schema-snapshots.repository', () => ({
 }))
 vi.mock('@/graphql/graphql-schema.builder', () => ({ clearGraphQLSchemaCache: vi.fn() }))
 
-const { collectionsService } = await import(`./collections.service?bypass=${Date.now()}`)
+const { collectionsService } = await import(`./collections.service`)
 import type { Database } from '@/database/db'
 import { collectionsRepository } from './collections.repository'
 

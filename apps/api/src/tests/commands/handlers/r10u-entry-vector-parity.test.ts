@@ -58,7 +58,7 @@ const {
   RAG_BULK_REINDEX_MAX,
   handleUpdateEntry,
   handleUpdateSingleton,
-} = await import(`../../../commands/handlers/entry-handlers?bypass=${Date.now()}`)
+} = await import(`../../../commands/handlers/entry-handlers`)
 
 import { entriesService } from '@/entries/entries.service'
 import { ragService } from '@/ai/rag.service'

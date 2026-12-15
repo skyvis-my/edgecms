@@ -61,7 +61,7 @@ vi.mock('../../commands/engine', () => ({
 }))
 
 const { commandsController } = await import(
-  `../../commands/commands.controller?bypass=${Date.now()}`
+  `../../commands/commands.controller`
 )
 
 const app = new Elysia().use(commandsController)

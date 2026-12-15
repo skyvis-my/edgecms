@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import type { CommandEnvelope } from '@edgecms/schemas/commands'
 
-const { commandsRepository } = await import(`../../commands/commands.repository?bypass=${Date.now()}`)
+const { commandsRepository } = await import(`../../commands/commands.repository`)
 
 function scalarValues(node: unknown): unknown[] {
   const out: unknown[] = []

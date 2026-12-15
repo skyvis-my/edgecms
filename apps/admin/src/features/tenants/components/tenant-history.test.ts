@@ -9,7 +9,7 @@ const {
   removeTenantHistoryItem,
   readTenantHistory,
   recordTenantHistory,
-} = await import(`./tenant-history?_t=${Date.now()}`)
+} = await import(`./tenant-history`)
 
 function createMemoryStorage() {
   const store = new Map<string, string>()

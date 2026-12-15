@@ -502,6 +502,60 @@ test.beforeEach(async ({ page }) => {
 // Authentication & Navigation E2E Tests
 // ============================================================
 
+test('warm Home restores fresh totals after a workspace visit without a second summary request', async ({ page }) => {
+  let returning = false
+  let repeatReads = 0
+  let listReads = 0
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === '/api/admin/tenants') listReads++
+  })
+  await page.route('**/admin/system/dashboard', (route) => {
+    if (returning) {
+      repeatReads++
+      return route.abort()
+    }
+    return route.fulfill({
+      json: {
+        stats: { collections: 2, entries: 738, publishedEntries: 15 },
+        webhooks: { total: 2, enabled: 2, failed: 0, pending: 0, delivered: 2 },
+        assets: { tenantId: 'global', assetCount: 1, totalBytes: 2048 },
+      },
+    })
+  })
+  await page.goto('/')
+  const totals = page.locator('main').getByText(/738/).first()
+  await expect(totals).toBeVisible()
+  const open = page.getByRole('link', { name: 'Open Acme Inc' })
+  await expect(open).toBeVisible()
+  const initialReads = listReads
+  expect(initialReads).toBeGreaterThan(0)
+  await open.click()
+  await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
+  returning = true
+  await page.goBack()
+  await expect(totals).toBeVisible()
+  expect(repeatReads).toBe(0)
+  expect(listReads).toBe(initialReads)
+})
+
+test('keyboard search opens the selected workspace from Home and resolves its media route', async ({ page }) => {
+  await page.goto('/')
+  const search = page.getByPlaceholder('Type a command or search...')
+  await expect(page.locator('main#content')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(search).toBeFocused()
+  await search.fill('acme')
+  await expect(page.getByRole('option', { name: /Open Acme Inc/ })).toBeVisible()
+  await search.press('Enter')
+  await expect(page).toHaveURL(/\/tenants\/acme\/collections\/?$/)
+  await expect(page.getByRole('heading', { name: 'Content Manager' })).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await search.fill('gallery')
+  await expect(page.getByRole('option', { name: 'Go to Media' })).toBeVisible()
+  await search.press('Enter')
+  await expect(page).toHaveURL(/\/tenants\/acme\/media\/?$/)
+})
+
 test('e2e: redirects unauthenticated user to sign-in page', async ({ page, context: _context }) => {
   // Clear auth session
   await page.addInitScript(() => {
@@ -716,4 +770,61 @@ test('e2e: layout adapts to mobile viewport', async ({ page }) => {
 
   // Page should be visible on mobile
   await expect(page.locator('body')).toBeVisible()
+})
+
+test('dashboard refreshes a failed check and keeps workspace navigation on mobile', async ({
+  page,
+}) => {
+  let recovered = false
+  await page.route('**/api/health', (route) =>
+    route.fulfill({
+      json: {
+        status: recovered ? 'ok' : 'unhealthy',
+        timestamp: new Date().toISOString(),
+        subsystems: {
+          database: recovered ? 'ok' : 'error',
+          cache: 'ok',
+          media: 'ok',
+          assets: 'ok',
+          scheduler: 'ok',
+          webhooks: 'ok',
+        },
+      },
+    })
+  )
+  await page.route('**/admin/system/dashboard', (route) =>
+    route.fulfill({
+      json: {
+        stats: { collections: 2, entries: 20, publishedEntries: 15 },
+        webhooks: { total: 2, enabled: 2, failed: 0, pending: 0, delivered: 2 },
+        assets: { tenantId: 'tenant-acme', assetCount: 1, totalBytes: 2048 },
+      },
+    })
+  )
+  await page.goto('/')
+  await expect(page.getByText('Unhealthy', { exact: true }).first()).toBeVisible()
+  await expect(page.getByText(/Production ready/)).toHaveCount(0)
+  const matrix = page.locator('#dashboard-services [data-slot="table-container"]')
+  for (const width of [1440, 1280, 785, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    expect(await matrix.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
+  }
+  await page.getByRole('link', { name: 'Review service checks' }).first().click()
+  await expect(page.locator('#dashboard-services')).toBeFocused()
+  await expect(page.getByText('Service Matrix', { exact: true })).toBeInViewport()
+  recovered = true
+  const refresh = page.getByRole('button', { name: 'Refresh dashboard' })
+  await refresh.focus()
+  await refresh.press('Enter')
+  await expect(page.getByText('All clear', { exact: true })).toBeVisible()
+  await expect(refresh).toBeFocused({ timeout: 1500 })
+  await page.setViewportSize({ width: 375, height: 800 })
+  await page.getByRole('link', { name: 'Find a workspace' }).click()
+  await expect(page.locator('#dashboard-workspaces')).toBeInViewport()
+  for (const width of [375, 320]) {
+    await page.setViewportSize({ width, height: 800 })
+    expect(
+      await page.locator('main#content').evaluate((node) => node.scrollWidth)
+    ).toBeLessThanOrEqual(width)
+  }
 })

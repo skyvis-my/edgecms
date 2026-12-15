@@ -25,7 +25,7 @@ import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-const consumer = await import(`../../webhooks/queue-consumer?bypass=${Date.now()}`)
+const consumer = await import(`../../webhooks/queue-consumer`)
 const PLATFORM_QUEUE_MAX_RETRIES: number | undefined = consumer.PLATFORM_QUEUE_MAX_RETRIES
 const LAST_PLATFORM_DELIVERY_ATTEMPTS: number | undefined = consumer.LAST_PLATFORM_DELIVERY_ATTEMPTS
 const QUEUE_MAX_RETRIES: number | undefined = consumer.QUEUE_MAX_RETRIES

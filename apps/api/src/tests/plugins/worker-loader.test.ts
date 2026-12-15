@@ -196,6 +196,52 @@ describe('Untrusted Plugin Sandboxing via Dynamic Worker Loaders (C-15)', () => 
       expect(mockFetch).toHaveBeenCalled()
     })
 
+    it('blocks CGNAT and validates redirect hops', async () => {
+      const redirectFetch = vi.fn()
+      const sandbox = new UntrustedPluginSandboxAdapter({
+        pluginName: 'redirect-plugin',
+        capabilities: ['network:fetch'],
+        fetchProvider: redirectFetch as any,
+      })
+      const scope = sandbox.createScope()
+
+      // CGNAT (100.64.0.0/10) is shared address space: blocked like RFC1918.
+      redirectFetch.mockResolvedValue(new Response('OK'))
+      await expect(scope.safeFetch('http://100.64.0.1/secret')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+
+      // Redirect into link-local metadata must be refused before following.
+      redirectFetch.mockReset()
+      redirectFetch
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'http://169.254.169.254/latest/meta-data' },
+          })
+        )
+        .mockResolvedValue(new Response('OK'))
+      await expect(scope.safeFetch('https://api.example.com/start')).rejects.toThrow(
+        /Access to private or local network address/
+      )
+      expect(redirectFetch).toHaveBeenCalledTimes(1)
+
+      // Public redirect chain still resolves.
+      redirectFetch.mockReset()
+      redirectFetch
+        .mockResolvedValueOnce(
+          new Response(null, {
+            status: 302,
+            headers: { location: 'https://api.example.com/final' },
+          })
+        )
+        .mockResolvedValue(new Response('OK2'))
+      const final = await scope.safeFetch('https://api.example.com/start')
+      expect(final.status).toBe(200)
+      expect(await final.text()).toBe('OK2')
+      expect(redirectFetch).toHaveBeenCalledTimes(2)
+    })
+
     it('runs hooks within sandbox and handles timeout', async () => {
       const sandbox = new UntrustedPluginSandboxAdapter({
         pluginName: 'timeout-plugin',

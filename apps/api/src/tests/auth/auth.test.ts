@@ -30,7 +30,7 @@ describe('createAuth', () => {
   })
 
   it('includes trusted dev origins for email sign-up requests', async () => {
-    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth } = await import(`../../auth/auth`)
 
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',
@@ -62,7 +62,7 @@ describe('createAuth', () => {
   })
 
   it('does not trust localhost origins unless explicitly in dev', async () => {
-    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now() + 1}`)
+    const { createAuth } = await import(`../../auth/auth`)
 
     createAuth({} as D1Database, {
       baseURL: 'https://cms.example.com',
@@ -78,7 +78,7 @@ describe('createAuth', () => {
   })
 
   it('configures a persisted global user role field', async () => {
-    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth } = await import(`../../auth/auth`)
 
     createAuth({} as D1Database, {
       baseURL: 'http://localhost:8787',
@@ -125,7 +125,7 @@ describe('createAuth', () => {
   })
 
   it('throws when auth secret is missing', async () => {
-    const { createAuth } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth } = await import(`../../auth/auth`)
 
     expect(() =>
       createAuth({} as D1Database, {
@@ -135,7 +135,7 @@ describe('createAuth', () => {
   })
 
   it('deduplicates createAuth calls for the same D1 database and options', async () => {
-    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth`)
     __resetAuthCacheForTests()
     const d1 = {} as D1Database
     const opts = {
@@ -153,7 +153,7 @@ describe('createAuth', () => {
   })
 
   it('separates cache entries when OAuth provider configs differ', async () => {
-    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth`)
     __resetAuthCacheForTests()
     const d1 = {} as D1Database
 
@@ -173,7 +173,7 @@ describe('createAuth', () => {
   })
 
   it('enables session cookieCache for fast-path session lookups', async () => {
-    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth`)
     __resetAuthCacheForTests()
     const d1 = {} as D1Database
 
@@ -197,7 +197,7 @@ describe('createAuth', () => {
   })
 
   it('clears active auth cache on __resetAuthCacheForTests()', async () => {
-    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth?bypass=${Date.now()}`)
+    const { createAuth, __resetAuthCacheForTests } = await import(`../../auth/auth`)
     __resetAuthCacheForTests()
     const d1 = {} as D1Database
     const opts = {

@@ -16,8 +16,8 @@ mock.module('../../commands/commands.repository', () => ({
   },
 }))
 
-const { versioningService } = await import(
-  `../../versioning/versioning.service?bypass=${Date.now()}`
+const { versioningService, snapshotTenantId } = await import(
+  `../../versioning/versioning.service`
 )
 
 import type { Database } from '@/database/db'
@@ -673,3 +673,12 @@ function makeVersion(overrides: Partial<EntryVersionRow> = {}): EntryVersionRow 
     ...overrides,
   } as EntryVersionRow
 }
+
+describe('snapshotTenantId', () => {
+  it('prefers request scope, then denormalized column, then global', () => {
+    expect(snapshotTenantId('tenant-a', { tenantId: 'tenant-b' })).toBe('tenant-a')
+    expect(snapshotTenantId(undefined, { tenantId: 'tenant-b' })).toBe('tenant-b')
+    expect(snapshotTenantId(null, { tenantId: null })).toBe('global')
+    expect(snapshotTenantId(undefined)).toBe('global')
+  })
+})

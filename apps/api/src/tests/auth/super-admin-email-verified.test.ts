@@ -120,11 +120,11 @@ mock.module('@/database/db', () => ({ createDb: () => mockDb }))
 
 const cacheBuster = Date.now()
 const { createApiSecurityGuardPlugin } = await import(
-  `../../auth/api-security.plugin?bypass=${cacheBuster}`
+  `../../auth/api-security.plugin`
 )
-const { tenantMiddleware } = await import(`../../tenants/tenant.middleware?bypass=${cacheBuster}`)
-const { betterAuthPlugin } = await import(`../../auth/auth.middleware?bypass=${cacheBuster}`)
-const { createAccessToken } = await import(`../../auth/jwt?bypass=${cacheBuster}`)
+const { tenantMiddleware } = await import(`../../tenants/tenant.middleware`)
+const { betterAuthPlugin } = await import(`../../auth/auth.middleware`)
+const { createAccessToken } = await import(`../../auth/jwt`)
 
 /**
  * Global admin read (`read:GlobalAdminApi`) and tenant admin read

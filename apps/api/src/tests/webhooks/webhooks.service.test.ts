@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'bun:test'
 import type { Database } from '@/database/db'
 import { webhooksRepository } from '../../webhooks/webhooks.repository'
 
-const { webhooksService } = await import(`../../webhooks/webhooks.service?bypass=${Date.now()}`)
+const { webhooksService } = (await import(`../../webhooks/webhooks.service`)) as any
 
 // Mock the repository
 vi.mock('../../webhooks/webhooks.repository', () => ({

@@ -52,7 +52,7 @@ mock.module('@/tenants/tenant-context', () => ({
 
 vi.mock('../../entries/entries.service', () => ({ entriesService: mockEntriesService }))
 
-const { entriesController } = await import(`../../entries/entries.controller?bypass=${Date.now()}`)
+const { entriesController } = await import(`../../entries/entries.controller`)
 const mockedEntriesService = asMockedObj(mockEntriesService)
 
 describe('entriesController', () => {

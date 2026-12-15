@@ -7,7 +7,7 @@ describe('usersRepository', () => {
   // attributed an arbitrary tenant's role). See
   // src/users/users.repository.tenant-real.test.ts for behavioral coverage.
   it('global listing queries the user table alone with limit/offset (no join)', async () => {
-    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
+    const { usersRepository } = await import(`../../users/users.repository`)
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))
@@ -27,7 +27,7 @@ describe('usersRepository', () => {
   })
 
   it('uses innerJoin for tenant-scoped listing', async () => {
-    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now()}`)
+    const { usersRepository } = await import(`../../users/users.repository`)
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))
@@ -46,7 +46,7 @@ describe('usersRepository', () => {
   })
 
   it('passes pagination limit/offset through to the query', async () => {
-    const { usersRepository } = await import(`../../users/users.repository?bypass=${Date.now() + 1}`)
+    const { usersRepository } = await import(`../../users/users.repository`)
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))

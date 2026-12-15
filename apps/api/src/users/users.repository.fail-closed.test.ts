@@ -3,7 +3,7 @@ import type { Database } from '@/database/db'
 
 describe('usersRepository fail-closed tenant scoping', () => {
   it('treats an empty-string tenantId as scoped (innerJoin), never global', async () => {
-    const { usersRepository } = await import(`./users.repository?bypass=${Date.now()}`)
+    const { usersRepository } = await import(`./users.repository`)
     const all = vi.fn(async () => [])
     const limit = vi.fn(() => ({ offset: vi.fn(() => ({ all })) }))
     const orderBy = vi.fn(() => ({ limit }))
@@ -20,7 +20,7 @@ describe('usersRepository fail-closed tenant scoping', () => {
   })
 
   it('uses NO membership join at all for an explicit undefined tenantId (global scope)', async () => {
-    const { usersRepository } = await import(`./users.repository?bypass=${Date.now() + 1}`)
+    const { usersRepository } = await import(`./users.repository`)
     const all = vi.fn(async () => [])
     const offset = vi.fn(() => ({ all }))
     const limit = vi.fn(() => ({ offset }))
